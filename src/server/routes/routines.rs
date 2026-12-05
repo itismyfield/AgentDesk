@@ -38,6 +38,7 @@ pub struct SearchRoutineRunResultsQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct AttachRoutineBody {
+    pub hook: Option<bool>,
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
     pub max_retries: Option<i32>,
@@ -208,6 +209,8 @@ mod audit;
 mod execution_mode_http_tests;
 #[path = "routines/handlers.rs"]
 mod handlers;
+mod hook;
+pub(super) use hook::routine_hook;
 #[path = "routines/helpers.rs"]
 mod helpers;
 #[path = "routines/responses.rs"]

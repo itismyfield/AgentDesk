@@ -22,6 +22,7 @@ impl RoutineStore {
             execution,
             headless_failure_notice_limit,
             &choice,
+            None,
         )
         .await
     }
@@ -32,6 +33,7 @@ impl RoutineStore {
         execution: Option<&ExecutionDefinition>,
         headless_failure_notice_limit: i32,
         choice: &ProviderChoice,
+        hook_token_sha256: Option<&str>,
     ) -> Result<RoutineRecord> {
         self.attach_routine_with_placement(
             new_routine,
@@ -39,6 +41,7 @@ impl RoutineStore {
             headless_failure_notice_limit,
             choice,
             None,
+            hook_token_sha256,
         )
         .await
     }
@@ -50,6 +53,7 @@ impl RoutineStore {
         headless_failure_notice_limit: i32,
         choice: &ProviderChoice,
         execution_node: Option<String>,
+        hook_token_sha256: Option<&str>,
     ) -> Result<RoutineRecord> {
         if execution.is_some() {
             new_routine.execution_strategy = "fresh".to_string();
@@ -69,6 +73,13 @@ impl RoutineStore {
         } else {
             None
         };
+        let mut runner = execution.map(|definition| definition.runner.clone());
+        if let Some(hash) = hook_token_sha256 {
+            let runner = runner.get_or_insert_with(|| {
+                super::execution_mode::quickjs_runner(&new_routine.script_ref)
+            });
+            runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
+        }
         let id = Uuid::new_v4().to_string();
         sqlx::query_as(
             r#"
@@ -94,13 +105,17 @@ impl RoutineStore {
         .bind(new_routine.execution_strategy)
         .bind(schedule)
         .bind(next_due_at)
-        .bind(new_routine.checkpoint)
+        .bind(
+            new_routine
+                .checkpoint
+                .map(super::action::without_engine_state),
+        )
         .bind(discord_thread_id)
         .bind(new_routine.timeout_secs)
         .bind(fallback_agent_id)
         .bind(max_retries)
         .bind(execution.map(|definition| definition.mode.as_str()))
-        .bind(execution.map(|definition| definition.runner.clone()))
+        .bind(runner)
         .bind(headless_failure_notice_limit)
         .bind(&choice.provider)
         .bind(&choice.model)
@@ -176,7 +191,9 @@ impl RoutineStore {
                 fallback_agent_id = CASE WHEN $14 THEN $15 ELSE fallback_agent_id END,
                 max_retries = CASE WHEN $16 THEN $17 ELSE max_retries END,
                 execution_mode = COALESCE($18, execution_mode),
-                runner = COALESCE($19, runner),
+                runner = CASE WHEN $19::jsonb IS NOT NULL AND runner ? '$adk'
+                              THEN $19 || jsonb_build_object('$adk', runner->'$adk')
+                              ELSE COALESCE($19, runner) END,
                 headless_failure_notice_limit = COALESCE($20, headless_failure_notice_limit),
                 execution_node = CASE WHEN $25 THEN $26 ELSE execution_node END,
                 updated_at = NOW()
@@ -197,7 +214,7 @@ impl RoutineStore {
         .bind(update_next_due_at)
         .bind(next_due_at)
         .bind(patch.checkpoint.is_some())
-        .bind(patch.checkpoint.flatten())
+        .bind(patch.checkpoint.flatten().map(super::action::without_engine_state))
         .bind(discord_thread_id_was_set)
         .bind(discord_thread_id.flatten())
         .bind(timeout_secs_was_set)

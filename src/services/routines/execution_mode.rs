@@ -107,6 +107,7 @@ impl StoredExecutionDefinition {
             runner: self
                 .runner
                 .clone()
+                .map(super::action::without_engine_state)
                 .unwrap_or_else(|| quickjs_runner(&self.script_ref)),
             headless_failure_notice_limit: self.headless_failure_notice_limit,
             execution_node: self.execution_node.clone(),
@@ -114,7 +115,7 @@ impl StoredExecutionDefinition {
     }
 }
 
-fn quickjs_runner(script_ref: &str) -> Value {
+pub(super) fn quickjs_runner(script_ref: &str) -> Value {
     json!({"kind": "quickjs", "script_ref": script_ref})
 }
 

@@ -20,7 +20,7 @@ pub(super) struct RunPlacement<'a> {
 }
 
 impl RoutineStore {
-    /// Both server claim paths call this with the local cluster identity after loader setup.
+    /// Server claim paths supply the local cluster identity and configured lease TTL.
     pub fn with_claim_node(mut self, instance_id: Option<&str>, lease_ttl_secs: u64) -> Self {
         self.claim_node = Some(ClaimNode {
             instance_id: instance_id
@@ -35,6 +35,7 @@ impl RoutineStore {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         requested_node: Option<&'a str>,
+        runtime_loaded: bool,
     ) -> Result<RunPlacement<'a>> {
         let (instance_id, lease_ttl_secs) = match &self.claim_node {
             Some(node) => (node.instance_id.clone(), node.lease_ttl_secs),
@@ -51,7 +52,7 @@ impl RoutineStore {
             }
         };
         let requested_is_local = requested_instance_id.as_deref() == Some(instance_id.as_str());
-        let execution_node_ready = self.claim_node.as_ref().map(|_| true);
+        let execution_node_ready = (runtime_loaded && self.claim_node.is_some()).then_some(true);
         Ok(RunPlacement {
             requested_node,
             requested_instance_id,

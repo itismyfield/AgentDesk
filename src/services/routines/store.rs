@@ -3,7 +3,9 @@ mod agent_start;
 mod definition_reads;
 mod definitions;
 mod execution_modes;
+mod hook;
 mod placement;
+pub use hook::{HookClaim, hook_token_hash};
 mod recovery;
 mod retirement;
 mod session_interrupt;
@@ -636,7 +638,7 @@ impl RoutineStore {
 
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            claimed.push(self.insert_running_run(&mut tx, candidate).await?);
+            claimed.push(self.insert_running_run(&mut tx, candidate, false).await?);
         }
 
         tx.commit().await?;
@@ -1969,7 +1971,7 @@ impl RoutineStore {
         .map_err(|e| anyhow!("claim run-now routine {routine_id}: select candidate: {e}"))?;
 
         let claimed = match candidate {
-            Some(candidate) => Some(self.insert_running_run(&mut tx, candidate).await?),
+            Some(candidate) => Some(self.insert_running_run(&mut tx, candidate, false).await?),
             None => None,
         };
 
@@ -2671,6 +2673,7 @@ impl RoutineStore {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         candidate: RoutineClaimCandidate,
+        from_hook: bool,
     ) -> Result<ClaimedRoutineRun> {
         let run_id = Uuid::new_v4().to_string();
 
@@ -2710,7 +2713,8 @@ impl RoutineStore {
                 candidate.id
             ));
         }
-        self.pin_run_spec(tx, &run_id, &candidate.id).await?;
+        self.pin_run_spec(tx, &run_id, &candidate.id, from_hook)
+            .await?;
 
         Ok(ClaimedRoutineRun {
             run_id,

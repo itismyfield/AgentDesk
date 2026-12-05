@@ -5,20 +5,21 @@
 기준 코드는 `13480a44de`이며, 아래 좌표는 배치 데이터 변경을 포함한 작업 나무 기준이다.
 `RoutineRunPlacement.cfg`는 같은 모듈의 `PlacementSpec`으로 한 루틴과 최대 두 run을 탐색한다. 정의 PATCH와 레지스트리 변경이 진행 중 run 사이에 들어갈 수 있고, 정기·수동 claim은 동일한 in-flight 자리를 경쟁한다. `PlacementPinsImmutable`은 저장된 이력과 재조회가 반환한 배치를 최초 claim 값과 대조한다. `PlacementOneInFlight`는 진행 중인 run을 두 개 허용하지 않고, `PlacementLegacyExecution`은 예약 실행의 리더 한정과 수동 실행의 기존 관리자 API 경계를 확인한다. TLC는 50,090개 고유 상태에서 세 불변식을 통과했다.
 
-`execution_node`는 nullable 문자열이다. POST 생략과 PATCH의 명시적 `null`은 무지정으로 저장되고, PATCH에서 필드를 생략하면 값을 보존한다. claim은 정확한 instance ID를 label보다 먼저 해석한다. label이 여러 노드를 가리키면 `ambiguous`로 기록한다. 실행 노드는 로더를 초기화한 기존 호출자이며, 원격의 heartbeat는 등록 상태를 알려준다. 원격의 루틴 준비 여부는 `null`이다. 지정한 노드와 실제 호출자가 다르면 사유는 `placement_inactive`이며, 무지정에는 사유가 없다.
+`execution_node`는 nullable 문자열이다. POST 생략과 PATCH의 명시적 `null`은 무지정으로 저장되고, PATCH에서 필드를 생략하면 값을 보존한다. claim은 정확한 instance ID를 label보다 먼저 해석한다. label이 여러 노드를 가리키면 `ambiguous`로 기록한다. 실행 노드는 claim을 수행한 호출자이며, 원격의 heartbeat는 등록 상태를 알려준다. 원격 노드의 루틴 준비 여부와 로더 초기화 전 웹훅 claim의 준비 여부는 `null`이다. 지정한 노드와 실제 호출자가 다르면 사유는 `placement_inactive`이며, 무지정에는 사유가 없다.
 
 ### 배치 모델 전이와 진입점
 
 | 모델 전이 또는 관측 | 제품 진입점과 코드 좌표 |
 |---|---|
-| `PlacementInit` · 정의 생성 | `POST /api/routines` → `src/server/routes/routines/handlers.rs:209` → `src/services/routines/store/definitions.rs:46`. 기본 NULL은 `migrations/postgres/0206_routine_execution_node.sql:1`. 내부 생성도 같은 INSERT를 사용한다 (`src/services/routines/store/definitions.rs:6`). |
-| `PlacementPatch` · 정의 변경 | `PATCH /api/routines/{id}` → `src/server/routes/routines/handlers.rs:282` → `src/services/routines/store/definitions.rs:113`. 생략 보존과 null 해제는 `src/services/routines/store/definitions.rs:181`의 같은 행 UPDATE로 직렬화한다. |
-| `PlacementScheduled` · 예약 실행 | `src/server/worker_registry/registry.rs:444` 리더 워커 → loader 초기화와 tick `src/server/mod.rs:2365`, `src/server/mod.rs:2564` → `src/services/routines/runtime.rs:41` → 잠금과 claim `src/services/routines/store.rs:719`. |
-| `PlacementManual` · 즉시 실행 | `POST /api/routines/{id}/run-now` (`src/server/routes/domains/ops.rs:182`) → `src/server/routes/routines/handlers.rs:473`, `src/server/routes/routines/handlers.rs:531` → 잠금과 claim `src/services/routines/store.rs:2103`. 기존 full 프로필에서 요청을 받은 서버가 claim하며 runner 프로필에는 이 경로가 없다 (`src/server/routes/mod.rs:594`). |
-| `PlacementClaim` · 배치 고정 | 두 claim이 `src/services/routines/store.rs:3010`에서 run을 만들고 in-flight 자리를 잡는다. 정의 읽기와 `run_spec.placement` 기록은 `src/services/routines/store/execution_modes.rs:10`, 노드 관측은 `src/services/routines/store/placement.rs:34`의 같은 트랜잭션에서 이뤄진다. |
-| `PlacementWorkerUpdate` · registry 관측 변화 | `src/services/cluster/node_registry.rs:315` heartbeat, `src/services/cluster/node_registry.rs:565` offline 표시, `src/services/cluster/node_registry.rs:600` upsert. 다음 claim에서 `src/services/routines/store/placement.rs:69`가 새 상태를 읽는다. |
-| `PlacementClose` · in-flight 해제 | 일반 종결 `src/services/routines/store/recovery.rs:120`, 만료 복구 `src/services/routines/store.rs:2958`, owner 복구 `src/services/routines/store/recovery.rs:223`. 기존 run ID 조건으로 해당 자리만 해제한다. |
-| 정의 및 이력 재조회 · `PlacementRead` | `GET /api/routines` / `GET /api/routines/{id}`는 정의를 읽는다 (`src/server/routes/routines/handlers.rs:40`, `src/server/routes/routines/handlers.rs:168`). 실행 이력과 최신 run은 저장된 `run_spec`을 읽는다 (`src/services/routines/store.rs:1008`, `src/services/routines/store.rs:1033`). NULL spec과 배치 필드가 없는 이력도 그대로 반환한다. |
+| `PlacementInit` · 정의 생성 | `POST /api/routines` → `src/server/routes/routines/handlers.rs:214` → `src/services/routines/store/definitions.rs:49`. 기본 NULL은 `migrations/postgres/0206_routine_execution_node.sql:1`. 내부 생성도 같은 INSERT를 사용한다 (`src/services/routines/store/definitions.rs:6`). |
+| `PlacementPatch` · 정의 변경 | `PATCH /api/routines/{id}` → `src/server/routes/routines/handlers.rs:294` → `src/services/routines/store/definitions.rs:128`. 생략 보존과 null 해제는 `src/services/routines/store/definitions.rs:198`의 같은 행 UPDATE로 직렬화한다. |
+| `PlacementScheduled` · 예약 실행 | `src/server/worker_registry/registry.rs:451` 리더 워커 → `src/server/routine_runtime.rs:223` → `src/services/routines/runtime.rs:34` → 잠금과 claim `src/services/routines/store.rs:613`. |
+| `PlacementManual` · 즉시 실행 | `POST /api/routines/{id}/run-now` (`src/server/routes/domains/ops.rs:182`) → `src/server/routes/routines/handlers.rs:485` → 잠금과 claim `src/services/routines/store.rs:1955`. full 프로필에서 요청을 받은 서버가 claim한다 (`src/server/routes/mod.rs:595`). |
+| 웹훅 실행 | `POST /api/routines/{id}/hook/{token}` (`src/server/routes/domains/ops.rs:281`) → `src/server/routes/routines/hook.rs:32` → 인증과 claim `src/services/routines/store/hook.rs:17`. 웹훅의 인증과 중복 판정은 배치 모델 범위 밖이다. |
+| `PlacementClaim` · 배치 고정 | 정기·수동·웹훅 claim이 `src/services/routines/store.rs:2672`에서 run을 만들고 in-flight 자리를 잡는다. 정의 읽기와 `run_spec.placement` 기록은 `src/services/routines/store/execution_modes.rs:10`, 노드 관측은 `src/services/routines/store/placement.rs:34`의 같은 트랜잭션에서 이뤄진다. |
+| `PlacementWorkerUpdate` · registry 관측 변화 | `src/services/cluster/node_registry.rs:315` heartbeat, `src/services/cluster/node_registry.rs:565` offline 표시, `src/services/cluster/node_registry.rs:600` upsert. 다음 claim에서 `src/services/routines/store/placement.rs:70`이 새 상태를 읽는다. |
+| `PlacementClose` · in-flight 해제 | 일반 종결 `src/services/routines/store/recovery.rs:120`, 만료 복구 `src/services/routines/store.rs:2555`, owner 복구 `src/services/routines/store/recovery.rs:223`. 기존 run ID 조건으로 해당 자리만 해제한다. |
+| 정의 및 이력 재조회 · `PlacementRead` | `GET /api/routines` / `GET /api/routines/{id}`는 정의를 읽는다 (`src/server/routes/routines/handlers.rs:45`, `src/server/routes/routines/handlers.rs:173`). 실행 이력과 최신 run은 저장된 `run_spec`을 읽는다 (`src/services/routines/store.rs:859`, `src/services/routines/store.rs:884`). NULL spec과 배치 필드가 없는 이력도 그대로 반환한다. |
 
 ## 기존 실행 수명 모델
 

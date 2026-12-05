@@ -12,6 +12,7 @@ impl RoutineStore {
         tx: &mut Transaction<'_, Postgres>,
         run_id: &str,
         routine_id: &str,
+        from_hook: bool,
     ) -> Result<()> {
         let row: ClaimDefinitionRow = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
@@ -23,12 +24,17 @@ impl RoutineStore {
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| anyhow!("claim routine {routine_id}: read definition: {e}"))?;
+        // Webhook delivery is claimed before scripts are loaded.
         let placement = self
-            .observe_placement(tx, row.definition.execution_node.as_deref())
+            .observe_placement(tx, row.definition.execution_node.as_deref(), !from_hook)
             .await?;
+        let mut spec = row.run_spec(json!(placement));
+        if from_hook {
+            spec["source"] = json!("hook");
+        }
         sqlx::query("UPDATE routine_runs SET run_spec = $2 WHERE id = $1")
             .bind(run_id)
-            .bind(row.run_spec(json!(placement)))
+            .bind(spec)
             .execute(&mut **tx)
             .await
             .map_err(|e| anyhow!("claim routine {routine_id}: pin run_spec: {e}"))?;

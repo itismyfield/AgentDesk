@@ -192,7 +192,7 @@ async fn routine_claim_keeps_placement_after_definition_patch_pg() {
     assert_eq!(cleared["routine"]["execution_node"], Value::Null);
     assert_eq!(run_spec(&pool, next_id).await, next_spec);
 
-    let (_, Json(created)) = attach_routine(
+    let (_, _, Json(created)) = attach_routine(
         State(state),
         Json(
             serde_json::from_value(json!({
