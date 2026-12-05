@@ -19,11 +19,14 @@ use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::turn_mode::{TurnConfig, transcript_turns};
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::activation::test_hook::{self, Step};
-use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyView};
+#[cfg(unix)]
+use crate::services::tui_o::writer::adoption::LegacyCursor;
+use crate::services::tui_o::writer::adoption::LegacyView;
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget,
 };
 use crate::services::tui_o::writer::late_adopt;
+#[cfg(unix)]
 use poise::serenity_prelude as serenity;
 
 /// Binds as the hook writer would; reads are counted so a bind can land after the baseline.
@@ -360,11 +363,13 @@ async fn gateway_takeover() {
 }
 
 /// Legacy's delivery for a Claude transcript: its cursor at EOF and the frontier the test sets.
+#[cfg(unix)]
 struct Delivered {
     path: std::path::PathBuf,
     frontier: std::sync::atomic::AtomicU64,
 }
 
+#[cfg(unix)]
 impl LegacyView for Delivered {
     fn started(&self) -> bool {
         true
@@ -388,6 +393,7 @@ impl LegacyView for Delivered {
 }
 
 /// Discord's REST API as the writer's port meets it, recording each posted message's content.
+#[cfg(unix)]
 struct Rest {
     http: Arc<serenity::Http>,
     posts: Arc<Mutex<Vec<String>>>,
@@ -395,6 +401,7 @@ struct Rest {
     server: tokio::task::AbortHandle,
 }
 
+#[cfg(unix)]
 impl Rest {
     const BOT_ID: u64 = 1;
 
@@ -458,6 +465,7 @@ impl Rest {
     }
 }
 
+#[cfg(unix)]
 async fn within(seconds: u64, mut ready: impl FnMut() -> bool) -> bool {
     for _ in 0..seconds * 20 {
         if ready() {
@@ -470,6 +478,7 @@ async fn within(seconds: u64, mut ready: impl FnMut() -> bool) -> bool {
 
 /// Through the real gateway writer, a new Discord turn holds the mailbox and a Row as the next
 /// transcript binds: O takes it, posts its answer once over REST, and Legacy sends none.
+#[cfg(unix)]
 #[test]
 fn claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -480,6 +489,7 @@ fn claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg
     runtime.block_on(busy_takeover());
 }
 
+#[cfg(unix)]
 async fn busy_takeover() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::provider::{CancelToken, ProviderKind};
