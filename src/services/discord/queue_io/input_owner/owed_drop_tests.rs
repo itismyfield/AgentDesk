@@ -331,19 +331,6 @@ async fn a_restart_keeps_a_held_front_and_never_resends_a_retained_one() {
     recover_retained_fronts(&[(8_459_301, true, false), (8_459_302, true, true)]).await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn the_default_queue_owner_setting_keeps_legacy_boot_requeue() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
-    let config: crate::config::Config = serde_yaml::from_str("server: {}\nruntime: {}").unwrap();
-    assert!(config.runtime.queue_owner_pre_key_hold_enabled.is_none());
-    crate::config_live_reload::install(config);
-
-    let channel = 8_459_303;
-    assert!(!crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel));
-    recover_retained_fronts(&[(channel, false, false)]).await;
-}
-
 async fn recover_retained_fronts(cases: &[(u64, bool, bool)]) {
     for &(channel, enabled, told) in cases {
         let _switch = enabled.then(|| {

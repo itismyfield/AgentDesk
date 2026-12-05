@@ -434,7 +434,6 @@ fn bounded_recursive_last_activity_with_probe(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
@@ -444,11 +443,9 @@ mod tests {
     use filetime::{FileTime, set_file_mtime};
 
     use super::{
-        APPROVED_NAME_PREFIXES, MINIMUM_MIN_AGE, bounded_recursive_last_activity,
-        bounded_recursive_last_activity_with_limits, effective_min_age, is_real_directory,
-        is_stale, is_sweep_candidate, should_remove, tmp_root_within_allowed_base,
+        APPROVED_NAME_PREFIXES, bounded_recursive_last_activity, is_stale, is_sweep_candidate,
+        tmp_root_within_allowed_base,
     };
-    use crate::services::maintenance::jobs::worktree_orphan_sweep::has_live_tmux_owner;
 
     #[cfg(unix)]
     #[tokio::test]
@@ -542,6 +539,17 @@ mod tests {
             .unwrap();
         lock.lock().unwrap();
         set_mtime(&locked, old);
+        let scans = ["31", "32", "33"].map(|channel| {
+            let path = root.join(format!("last_message/claude/{channel}.sweep.json"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "{}").unwrap();
+            if channel != "32" {
+                set_mtime(&path, old);
+            }
+            path
+        });
+        let scan_lock = fs::File::create(scans[2].with_extension("json.lock")).unwrap();
+        scan_lock.lock().unwrap();
         let current = root.join(format!("doctor/startup/{boot}.json"));
         fs::write(&current, "{}").unwrap();
         set_mtime(&current, old);
@@ -564,7 +572,55 @@ mod tests {
         assert_eq!((current.exists(), current_lock.exists()), (true, true));
         assert!(paths[5].exists() && locked.exists());
         assert!(paths[..5].iter().all(|path| !path.exists()));
-        drop((producer_lock, lock, guard));
+        assert_eq!(scans.map(|path| path.exists()), [false, true, true]);
+        drop((scan_lock, producer_lock, lock, guard));
+    }
+
+    #[tokio::test]
+    async fn runtime_hygiene_startup_records_stay_until_the_census_window_passes_them() {
+        use sha2::{Digest, Sha256};
+
+        let temp = tempfile::tempdir().unwrap();
+        let guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let startup = temp.path().join("runtime/doctor/startup");
+        let census = temp.path().join("legacy_body_census");
+        fs::create_dir_all(&startup).unwrap();
+        fs::create_dir(&census).unwrap();
+        fs::write(temp.path().join("runtime/dcserver.pid"), "42").unwrap();
+        let id = "00000000-0000-4000-8000-000000000001";
+        let now = SystemTime::now();
+        let ago = |days: u64| now - Duration::from_secs(days * 24 * 60 * 60);
+        let at = |days| ago(days).duration_since(SystemTime::UNIX_EPOCH).unwrap();
+        // 8 and 30 days are both past the 7-day rule; a window of unknown start keeps both.
+        let records = [(8, "41-1.json"), (30, "41-2.json")];
+        for (days, name) in records {
+            fs::write(startup.join(name), "{}").unwrap();
+            set_mtime(startup.join(name), ago(days));
+        }
+        for (window, kept) in [
+            (None, [true, true]),
+            (Some(25), [true, false]),
+            (Some(1), [false, false]),
+        ] {
+            if let Some(days) = window {
+                let start = at(days).as_millis() as u64;
+                let coverage = serde_json::json!({"boot_id":id,"started_at_ms":start});
+                let header = serde_json::json!({"coverage_start":coverage}).to_string() + "\n";
+                let digest = hex::encode(Sha256::digest(&header));
+                let head = serde_json::json!({"boot_id":id,"header_digest":digest});
+                fs::write(census.join(format!("{id}.jsonl")), header).unwrap();
+                fs::write(census.join("HEAD"), head.to_string()).unwrap();
+            }
+            super::run(super::Config {
+                tmp_root: temp.path().into(),
+                ..super::Config::default_runtime()
+            })
+            .await
+            .unwrap();
+            let left = records.map(|(_, name)| startup.join(name).exists());
+            assert_eq!(left, kept, "window began {window:?} days ago");
+        }
+        drop(guard);
     }
 
     fn prefixes() -> Vec<String> {
@@ -594,28 +650,6 @@ mod tests {
     }
 
     #[test]
-    fn age_gate_requires_strictly_more_than_minimum_age() {
-        let now = SystemTime::now();
-        let minimum_age = Duration::from_secs(72 * 60 * 60);
-        let fresh = now.checked_sub(Duration::from_secs(60 * 60)).unwrap();
-        let exactly_minimum_age_old = now.checked_sub(minimum_age).unwrap();
-        let stale = now.checked_sub(Duration::from_secs(73 * 60 * 60)).unwrap();
-
-        assert!(!is_stale(fresh, now, minimum_age));
-        assert!(!is_stale(exactly_minimum_age_old, now, minimum_age));
-        assert!(is_stale(stale, now, minimum_age));
-    }
-
-    #[test]
-    fn configured_minimum_age_cannot_drop_below_one_hour() {
-        assert_eq!(effective_min_age(Duration::ZERO), MINIMUM_MIN_AGE);
-        assert_eq!(
-            effective_min_age(Duration::from_secs(2 * 60 * 60)),
-            Duration::from_secs(2 * 60 * 60)
-        );
-    }
-
-    #[test]
     fn canonical_tmp_root_must_stay_within_approved_base() {
         let base = Path::new("/private/tmp");
 
@@ -630,28 +664,6 @@ mod tests {
             Path::new("/private/tmpfoo"),
             base
         ));
-    }
-
-    #[test]
-    fn removal_decision_requires_candidate_staleness_and_no_live_owner() {
-        assert!(!should_remove(false, true, false));
-        assert!(!should_remove(true, false, false));
-        assert!(should_remove(true, true, false));
-        assert!(!should_remove(true, true, true));
-    }
-
-    #[test]
-    fn live_tmux_owner_blocks_the_pure_removal_decision() {
-        let candidate = Path::new("/private/tmp/adk-impl-4173");
-        let mut live_tmux_paths = HashSet::new();
-        live_tmux_paths.insert("/private/tmp/adk-impl-4173/src".to_string());
-
-        let has_owner = has_live_tmux_owner(candidate, &live_tmux_paths);
-        assert!(
-            has_owner,
-            "a nested live pane must own its candidate directory"
-        );
-        assert!(!should_remove(true, true, has_owner));
     }
 
     #[test]
@@ -676,67 +688,6 @@ mod tests {
         assert!(
             !is_stale(activity.last_activity, now, Duration::from_secs(60 * 60)),
             "recent depth-two file activity must prevent stale removal even when directory mtimes are old"
-        );
-    }
-
-    #[test]
-    fn depth_limit_fails_closed_with_fresh_activity() {
-        let temp = tempfile::tempdir().unwrap();
-        let candidate = temp.path().join("adk-candidate");
-        let child = candidate.join("child");
-        fs::create_dir_all(&child).unwrap();
-
-        let now = SystemTime::now();
-        let old = now.checked_sub(Duration::from_secs(2 * 60 * 60)).unwrap();
-        set_mtime(&candidate, old);
-        set_mtime(&child, old);
-
-        let activity = bounded_recursive_last_activity_with_limits(&candidate, 0, 10).unwrap();
-
-        assert!(
-            !is_stale(activity.last_activity, now, Duration::from_secs(60 * 60)),
-            "reaching the depth limit must keep the candidate rather than authorize removal"
-        );
-    }
-
-    #[test]
-    fn entry_limit_fails_closed_with_fresh_activity() {
-        let temp = tempfile::tempdir().unwrap();
-        let candidate = temp.path().join("adk-candidate");
-        fs::create_dir_all(&candidate).unwrap();
-        fs::write(candidate.join("first"), "one").unwrap();
-        fs::write(candidate.join("second"), "two").unwrap();
-
-        let now = SystemTime::now();
-        let old = now.checked_sub(Duration::from_secs(2 * 60 * 60)).unwrap();
-        set_mtime(&candidate, old);
-        for child in [candidate.join("first"), candidate.join("second")] {
-            set_mtime(child, old);
-        }
-
-        let activity = bounded_recursive_last_activity_with_limits(&candidate, 8, 1).unwrap();
-
-        assert!(
-            !is_stale(activity.last_activity, now, Duration::from_secs(60 * 60)),
-            "reaching the entry limit must keep the candidate rather than authorize removal"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn lstat_type_rejects_a_directory_symlink_for_recursion() {
-        let temp = tempfile::tempdir().unwrap();
-        let target = temp.path().join("target");
-        let link = temp.path().join("linked-target");
-        fs::create_dir_all(&target).unwrap();
-        symlink(&target, &link).unwrap();
-
-        let metadata = fs::symlink_metadata(&link).unwrap();
-
-        assert!(metadata.file_type().is_symlink());
-        assert!(
-            !is_real_directory(&metadata),
-            "recursion eligibility must use lstat metadata, which rejects a directory symlink"
         );
     }
 

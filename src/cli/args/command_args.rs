@@ -3,6 +3,8 @@
 
 use clap::Args;
 
+use crate::services::discord::outbound::notification_policy::NoticeClass;
+
 use super::{
     AgentHandoffChannelKindArg, DoctorProfileArg, FastModeStateArg, FeatureStateArg, InputModeArg,
     PhaseAction, QueryAction, ReportProvider,
@@ -19,7 +21,7 @@ pub(crate) struct RestartDcserverArgs {
     /// Discord channel ID for restart completion report
     #[arg(long)]
     pub(crate) report_channel_id: Option<u64>,
-    /// Provider for restart report (claude, codex, opencode, or qwen)
+    /// Provider for restart report (claude, codex, or qwen)
     #[arg(long, value_enum)]
     pub(crate) report_provider: Option<ReportProvider>,
     /// Existing message ID to edit for restart report
@@ -78,6 +80,9 @@ pub(crate) struct SendArgs {
     /// Preferred Discord bot name
     #[arg(long)]
     pub(crate) bot: Option<String>,
+    /// Purpose of the message (answer|progress|unrequested|reminder); without it the source decides
+    #[arg(long)]
+    pub(crate) notice_class: Option<NoticeClass>,
     /// Message body
     #[arg(long)]
     pub(crate) content: String,

@@ -17,25 +17,6 @@ fn synthetic_routine_pair_is_complete_and_message_id_deterministic() {
     assert!(!first.2.trim().is_empty());
 }
 
-#[test]
-fn synthetic_routine_pair_uses_non_empty_default_label() {
-    let pair = synthetic_routine_pair(42, "message-8", "body", Some("  "));
-    assert_eq!(pair.1, "(routine routine posted)");
-}
-
-#[test]
-fn manual_delivery_log_emoji_preserves_legacy_mapping() {
-    assert_eq!(
-        manual_delivery_log_emoji(UtilityBotRole::Announce.alias()),
-        "📨"
-    );
-    assert_eq!(
-        manual_delivery_log_emoji(UtilityBotRole::Notify.alias()),
-        "🔔"
-    );
-    assert_eq!(manual_delivery_log_emoji("provider"), "📨");
-}
-
 // Contract: a custody notice for a DM under a long runtime root is one post from the provider
 // bot that keeps the fixed line, the episode id and the failed-copy line.
 #[tokio::test]
@@ -248,64 +229,83 @@ async fn manual_same_delivery_id_different_bot_does_not_dedupe() {
     assert_eq!(client.posts.lock().unwrap().len(), 2);
 }
 
-#[tokio::test]
-async fn manual_duplicate_surfaces_prior_message_id_not_empty() {
-    // The duplicate path returns the prior delivered message id for callers that parse it.
-    let client = MockManualOutboundClient::default();
-    let dedup = OutboundDeduper::new();
-    let delivery_id = ManualOutboundDeliveryId {
-        correlation_id: "manual:9000:utt-known-id",
-        semantic_event_id: "deliver:1",
-    };
-
-    let _ = deliver_manual_notification(
-        &client,
-        &dedup,
-        super::ManualNotification {
-            channel_id: "9000",
-            content: "transcript",
-            bot: "announce",
-            source: "manual_test",
+// Contract: a direct send posts under an outer scope, else its declared purpose, else its source's
+// outbox class, judged against the secretary channels of the pinned CLI config.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn direct_send_push_follows_declared_purpose_then_source_class() {
+    use super::super::notification_policy::{self as policy, NoticeClass};
+    use super::super::send_gate::wire_support::{CHANNEL_ID, client};
+    use chrono::TimeZone;
+    let (wire, client, task) = client().await;
+    let kst = chrono::FixedOffset::east_opt(9 * 3600).unwrap();
+    let mut config = crate::config::Config::default();
+    let (id, target) = (CHANNEL_ID.to_string(), format!("channel:{CHANNEL_ID}"));
+    let (answer, progress) = (Some(NoticeClass::Answer), Some(NoticeClass::Progress));
+    // (KST hour, secretary channel, source, declared, outer scope, flags)
+    for (hour, secretary, source, declared, outer, flags) in [
+        (23, true, "system", None, None, Some(4096)),
+        (12, true, "system", None, None, None),
+        (23, true, "headless_turn", None, None, None),
+        (23, false, "system", None, None, None),
+        (23, true, "td", answer, None, None),
+        (12, true, "td", progress, None, Some(4096)),
+        (23, true, "td", None, None, Some(4096)),
+        (
+            12,
+            true,
+            "retained_input_notice",
+            None,
+            progress,
+            Some(4096),
+        ),
+    ] {
+        let secretary_channel = if secretary {
+            CHANNEL_ID
+        } else {
+            CHANNEL_ID + 1
+        };
+        config.discord.secretary_channels = vec![secretary_channel.to_string()];
+        let notification = ManualNotification {
+            channel_id: &id,
+            content: "notice",
+            bot: "notify",
+            source,
             summary: None,
-            delivery_id: Some(delivery_id),
+            delivery_id: None,
             headless_nonce_enabled: false,
             attachment: None,
-        },
-    )
-    .await;
-    let dup = deliver_manual_notification(
-        &client,
-        &dedup,
-        super::ManualNotification {
-            channel_id: "9000",
-            content: "transcript",
-            bot: "announce",
-            source: "manual_test",
-            summary: None,
-            delivery_id: Some(delivery_id),
-            headless_nonce_enabled: false,
-            attachment: None,
-        },
-    )
-    .await;
-
-    match dup {
-        ManualDeliveryOutcome::Sent {
-            message_id,
-            delivery,
-        } => {
-            assert!(
-                !message_id.is_empty(),
-                "duplicate must return prior message id, not empty"
-            );
-            assert!(
-                message_id
-                    .chars()
-                    .all(|c| c == '-' || c.is_ascii_alphanumeric()),
-                "message_id should be parseable by callers"
-            );
-            assert_eq!(delivery, Some("duplicate"));
-        }
-        other => panic!("expected Sent(duplicate), got {other:?}"),
+        };
+        let request = ResolvedManualMessage {
+            channel_id_raw: CHANNEL_ID,
+            target: &target,
+            notification,
+            pg_pool: None,
+            record_transcript: false,
+            transcript_source_label: None,
+        };
+        let options = super::super::send_gate::ManualOutboundOptions {
+            notice_class: declared,
+            ..Default::default()
+        };
+        let dedup = OutboundDeduper::new();
+        let send = send_authorized_manual_message(&client, &dedup, request, &options);
+        let at = kst.with_ymd_and_hms(2026, 11, 29, hour, 30, 0).unwrap();
+        let send = policy::pinned(&config, at.to_utc(), send);
+        let (status, _) = match outer {
+            Some(class) => policy::scoped(class, send).await,
+            None => send.await,
+        };
+        assert_eq!(status, "200 OK");
+        let case = format!("{hour}h secretary={secretary} {source} {declared:?} {outer:?}");
+        let posted: Vec<_> = wire
+            .payloads
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|(payload, _)| payload["flags"].as_u64())
+            .collect();
+        assert_eq!(posted, [flags], "{case}");
     }
+    task.abort();
 }

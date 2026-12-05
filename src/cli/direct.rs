@@ -287,7 +287,13 @@ where
     Fut: Future<Output = Result<Value, String>>,
 {
     let state = build_app_state(with_health_registry).await?;
-    let value = operation(state).await?;
+    let config = Arc::clone(&state.config);
+    let value = crate::services::discord::outbound::notification_policy::pinned(
+        &config,
+        chrono::Utc::now(),
+        operation(state),
+    )
+    .await?;
     print_json(&value);
     Ok(())
 }
@@ -296,14 +302,20 @@ pub(crate) async fn cmd_send(
     target: &str,
     source: Option<&str>,
     bot: Option<&str>,
+    notice_class: Option<crate::services::discord::outbound::notification_policy::NoticeClass>,
     content: &str,
 ) -> Result<(), String> {
     run_command(true, false, |state| async move {
+        use crate::services::discord::health as discord;
         let registry = state
             .health_registry
             .as_deref()
             .ok_or_else(|| "Discord health registry not available".to_string())?;
-        let (status, response) = crate::services::discord::health::send_message_with_backends(
+        let options = discord::ManualOutboundOptions {
+            notice_class,
+            ..Default::default()
+        };
+        let (status, response) = discord::send_message_with_backends_and_delivery_options(
             registry,
             state.pg_pool_ref(),
             target,
@@ -311,6 +323,8 @@ pub(crate) async fn cmd_send(
             source.unwrap_or("system"),
             bot.unwrap_or(crate::domain::bot_role::UtilityBotRole::Announce.alias()),
             None,
+            None,
+            options,
         )
         .await;
         let response = response.to_string();
@@ -894,6 +908,17 @@ pub(crate) async fn cmd_discord_thread_create(
     .await?;
     print_json(&result);
     Ok(())
+}
+
+pub(crate) async fn cmd_discord_thread_archive(
+    thread: &str,
+    expect_parent: &str,
+) -> Result<(), String> {
+    run_command(true, false, |state| async move {
+        let http = announce_http_for_cli(&state).await?;
+        super::discord_thread_archive::archive(&http, thread, expect_parent).await
+    })
+    .await
 }
 
 pub(crate) async fn cmd_discord_read(

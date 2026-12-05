@@ -8,6 +8,38 @@ use serde_json::json;
 use std::{io::Read, net::SocketAddr};
 use tower::ServiceExt;
 
+pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> AppState {
+    let mut config = crate::config::Config::default();
+    if let Some(auth_token) = auth_token {
+        config.server.auth_token = Some(auth_token.to_owned());
+    }
+    let engine =
+        crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
+    AppState {
+        pg_pool: Some(pool),
+        engine,
+        config: Arc::new(config),
+        broadcast_tx,
+        batch_buffer,
+        health_registry: None,
+        cluster_instance_id: None,
+    }
+}
+
+pub(super) fn pg_policy_engine(pool: sqlx::PgPool) -> PolicyEngine {
+    let mut config = crate::config::Config::default();
+    config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
+    config.policies.hot_reload = false;
+    PolicyEngine::new_with_pg(
+        &config,
+        Some(pool),
+        crate::services::discord::health::slot_row_host_refusal,
+    )
+    .unwrap()
+}
+
 fn app(root: &std::path::Path, pool: sqlx::PgPool, token: Option<&str>, host: &str) -> Router {
     let mut config = crate::config::Config::default();
     config.server.host = host.into();
@@ -39,6 +71,338 @@ fn request(method: &str, path: &str, peer: &str, body: &str) -> Request<Body> {
     req.extensions_mut()
         .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
     req
+}
+
+#[test]
+fn claude_accounts_public_response_omits_raw_identity() {
+    use super::claude_accounts_api::{list_response, switch_response};
+    use crate::server::ClaudeRateLimitRefreshOutcome;
+    use crate::services::cswap::{ClaudeAccountsResponse, ClaudeAccountsStatus, CswapError};
+    use axum::Json;
+
+    let email = "private.operator@example.com";
+    let secret = "nested-secret-marker";
+    let reset = "2026-12-03T09:00:00+09:00";
+    let fetched_at = "2026-12-02T23:30:00Z".parse().unwrap();
+    let fresh = ClaudeAccountsResponse {
+        schema_version: 1,
+        status: ClaudeAccountsStatus::Ok,
+        hostname: "fixture-node".to_owned(),
+        instance_id: None,
+        fetched_at,
+        served_at: fetched_at,
+        cache_ttl_seconds: 60,
+        usage_data_stale: false,
+        stale_reason: None,
+        active_account_number: Some(2),
+        accounts: serde_json::from_value(json!([{
+            "number": 2,
+            "email": email,
+            "active": true,
+            "usageStatus": "ok",
+            "usageFetchedAt": email,
+            "metadata": {"private": secret},
+            "usage": {
+                "fiveHour": {"pct": 0, "resetsAt": reset, "metadata": {"private": secret}},
+                "sevenDay": {"pct": 23, "resetsAt": email},
+                "7d Fable": {"pct": 64, "resetsAt": reset, "metadata": {"private": secret}},
+                "scoped": [{"name": "Sonnet", "pct": 39, "resetsAt": reset, "private": secret}],
+                "unapprovedWindow": {"pct": 12, "resetsAt": reset, "private": secret}
+            }
+        }, {
+            "number": 3,
+            "active": false,
+            "usageStatus": "token_expired"
+        }]))
+        .unwrap(),
+    };
+    let stale = ClaudeAccountsResponse {
+        status: ClaudeAccountsStatus::UsageDataStale,
+        usage_data_stale: true,
+        stale_reason: Some(format!("CLI refresh failed for {email} with {secret}")),
+        ..fresh.clone()
+    };
+    let failure = CswapError::CommandFailed {
+        status: "exit status: 1".to_owned(),
+        stderr: format!("CLI error for {email} with {secret}"),
+        stdout: format!("CLI output with {secret}"),
+    };
+    let cases = [
+        ("fresh", Ok(fresh), StatusCode::OK, "ok"),
+        ("stale", Ok(stale), StatusCode::OK, "usage_data_stale"),
+        (
+            "failed",
+            Err(failure),
+            StatusCode::BAD_GATEWAY,
+            "execution_failure",
+        ),
+    ];
+    let mut leaks = Vec::new();
+    let responses = cases.map(|(name, input, expected_http, expected_status)| {
+        let (http, Json(body)) = list_response(input, "fixture-node".to_owned(), None);
+        assert_eq!(http, expected_http, "{name}");
+        let body = serde_json::to_value(body).unwrap();
+        assert_eq!(body["status"], expected_status, "{name}");
+        let serialized = body.to_string();
+        if serialized.contains(email) || serialized.contains(secret) {
+            leaks.push(name);
+        }
+        body
+    });
+    assert!(
+        leaks.is_empty(),
+        "raw CLI identity or secret exposed in {leaks:?}"
+    );
+
+    let [fresh, stale, failure] = responses;
+    for body in [&fresh, &stale] {
+        let account = &body["accounts"][0];
+        assert_eq!(body["activeAccountNumber"], 2);
+        assert_eq!(account["number"], 2);
+        assert_eq!(account["active"], true);
+        assert_eq!(account["label"], "#2");
+        assert_eq!(account["usage"]["fiveHour"]["pct"], 0.0);
+        assert_eq!(account["usage"]["fiveHour"]["resetsAt"], reset);
+        assert_eq!(account["usage"]["sevenDay"]["pct"], 23.0);
+        assert!(account["usage"]["sevenDay"]["resetsAt"].is_null());
+        assert_eq!(account["usage"]["7d Fable"]["pct"], 64.0);
+        assert_eq!(account["usage"]["7d Sonnet"]["pct"], 39.0);
+        assert!(account["usage"].get("unapprovedWindow").is_none());
+        assert_eq!(body["accounts"][1]["usageStatus"], "token_expired");
+    }
+    assert_eq!(stale["usageDataStale"], true);
+    assert_eq!(stale["staleCode"], "refresh_failed");
+    assert_eq!(stale["staleReason"], "Claude usage refresh failed");
+    assert_eq!(failure["code"], "execution_failure");
+    let (missing_status, missing) =
+        list_response(Err(CswapError::NotInstalled), "fixture-node".into(), None);
+    let switched = serde_json::from_value(json!({
+        "switched": true, "from": {"email": email}, "to": 2,
+        "reason": email, "debug": {"identity": secret}
+    }))
+    .unwrap();
+    let (switch_status, switch) = switch_response(
+        switched,
+        "fixture-node".into(),
+        None,
+        fetched_at,
+        Some(ClaudeRateLimitRefreshOutcome {
+            triggered: true,
+            dispatch_gate_refreshed: false,
+            refreshed_at: None,
+            reason: Some("refresh_scheduled"),
+            error: Some(email.into()),
+        }),
+    );
+
+    let missing = serde_json::to_value(missing.0).unwrap();
+    for (description, body) in [("missing CLI", &missing), ("switch", &switch.0)] {
+        let serialized = body.to_string();
+        assert!(
+            !serialized.contains(email),
+            "{description} contains raw identity"
+        );
+        assert!(
+            !serialized.contains(secret),
+            "{description} contains raw CLI data"
+        );
+    }
+    assert_eq!(missing_status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(missing["code"], "not_installed");
+    assert_eq!(switch_status, StatusCode::OK);
+    assert_eq!(switch["switched"], true);
+    assert!(switch["from"].is_null());
+    assert_eq!(switch["to"], 2);
+    assert_eq!(switch["rateLimitRefresh"]["triggered"], true);
+}
+
+#[tokio::test]
+async fn search_requires_auth_and_redacts_results_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    sqlx::raw_sql(
+        r#"
+        INSERT INTO agents (id, name, name_ko) VALUES
+            ('search-contract', 'Exact agent', NULL),
+            ('search-contract-prefix', 'Prefix agent', NULL),
+            ('other-agent', 'Another agent', '이름 search-contract');
+        INSERT INTO campaigns (id, revision, document) VALUES
+            ('search-campaign', 1, '{"id":"search-campaign","revision":1,
+                "title":"search-contract legacy","status":"active"}');
+        INSERT INTO server_campaign_keys (campaign_id) VALUES ('search-campaign');
+        INSERT INTO server_campaign_definitions
+            (campaign_id, revision, definition, control, nodes, event_sequence, last_event_at) VALUES
+            ('search-campaign', 1,
+                '{"input":{"title":"search-contract server","repository":"adk"}}',
+                '"prepared"', '{}', 1, now());
+        INSERT INTO github_repos (id) VALUES ('fixture/adk');
+        INSERT INTO kanban_cards (id, repo_id, title, github_issue_number, deleted_at) VALUES
+            ('search-card', 'fixture/adk',
+                'search-contract contact fixture.user@example.test token sk-fake12345678901234',
+                83770, NULL),
+            ('search-deleted', 'fixture/adk', 'search-contract deleted', 83771, now()),
+            ('search-unregistered', 'search-contract/private', 'search-contract hidden card', 83772, NULL),
+            ('pr-repo-card', 'fixture/adk', 'Check pull visibility', 83773, NULL);
+        INSERT INTO pr_tracking (card_id, repo_id, pr_number) VALUES
+            ('search-card', 'fixture/adk', 8377),
+            ('search-deleted', 'fixture/adk', 8378),
+            ('pr-repo-card', 'search-contract/private', 8379),
+            ('search-unregistered', 'fixture/adk', 8380);
+        INSERT INTO routines (id, script_ref, name) VALUES
+            ('routine-owner@example.test', 'fixture.js', 'search-contract routine');
+        INSERT INTO agents (id, name)
+            SELECT 'cap-agent-' || n, 'cap-check agent' FROM generate_series(1, 12) n;
+        INSERT INTO campaigns (id, revision, document)
+            SELECT id, 1, jsonb_build_object('id', id, 'revision', 1, 'title', 'cap-check legacy')
+            FROM (SELECT 'cap-legacy-' || n AS id FROM generate_series(1, 6) n) fixture;
+        INSERT INTO server_campaign_keys (campaign_id)
+            SELECT 'cap-server-' || n FROM generate_series(1, 6) n;
+        INSERT INTO server_campaign_definitions
+            (campaign_id, revision, definition, control, nodes, event_sequence, last_event_at)
+            SELECT campaign_id, 1, '{"input":{"title":"cap-check server"}}', '"prepared"', '{}', 1, now()
+            FROM server_campaign_keys WHERE campaign_id LIKE 'cap-server-%';
+        INSERT INTO routines (id, script_ref, name)
+            SELECT 'cap-routine-' || n, 'fixture.js', 'cap-check routine' FROM generate_series(1, 12) n;
+        INSERT INTO kanban_cards (id, repo_id, title) VALUES ('cap-card', 'fixture/adk', 'cap-check card');
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let app = app(root.path(), pool.clone(), Some("fixture-token"), "0.0.0.0");
+    let get = async |path: &str, authenticated: bool| {
+        let mut req = request("GET", path, "192.168.1.7:1", "");
+        if authenticated {
+            req.headers_mut().insert(
+                header::AUTHORIZATION,
+                "Bearer fixture-token".parse().unwrap(),
+            );
+        }
+        app.clone().oneshot(req).await.unwrap()
+    };
+    let path = "/api/search?q=SEARCH-contract";
+    let started = std::time::Instant::now();
+    let response = get(path, true).await;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    assert_eq!(response.status(), StatusCode::OK);
+    eprintln!("search fixture first request {elapsed_ms:.2} ms (target 50 ms)");
+    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let raw = std::str::from_utf8(&body).unwrap();
+    for sensitive in [
+        "fixture.user@example.test",
+        "routine-owner@example.test",
+        "sk-fake12345678901234",
+    ] {
+        assert!(!raw.contains(sensitive));
+    }
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 8);
+    let ids: Vec<_> = results
+        .iter()
+        .filter(|hit| hit["kind"] == "agent")
+        .map(|hit| hit["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        ["search-contract", "search-contract-prefix", "other-agent"]
+    );
+    assert_eq!(results[0]["id"], "search-contract");
+    for (kind, source, id, title) in [
+        (
+            "campaign",
+            Some("legacy"),
+            "search-campaign",
+            "search-contract legacy",
+        ),
+        (
+            "campaign",
+            Some("server"),
+            "search-campaign",
+            "search-contract server",
+        ),
+        (
+            "card",
+            None,
+            "search-card",
+            "search-contract contact ***@*** token ***",
+        ),
+        (
+            "pr",
+            None,
+            "fixture/adk#8377",
+            "search-contract contact ***@*** token ***",
+        ),
+        ("routine", None, "***@***", "search-contract routine"),
+    ] {
+        assert!(
+            results.iter().any(|hit| {
+                hit["kind"] == kind
+                    && hit["source"].as_str() == source
+                    && hit["id"] == id
+                    && hit["title"] == title
+            }),
+            "missing {kind} result"
+        );
+    }
+    assert_eq!(get(path, false).await.status(), StatusCode::UNAUTHORIZED);
+
+    let started = std::time::Instant::now();
+    let warm_status = get(path, true).await.status();
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    assert_eq!(warm_status, StatusCode::OK);
+    eprintln!("search fixture warm request {elapsed_ms:.2} ms (target 50 ms)");
+
+    for (path, first_id) in [
+        ("/api/search?q=%238377", Some("fixture/adk#8377")),
+        ("/api/search?q=%20%20", None),
+        ("/api/search?q=%25_", None),
+    ] {
+        let response = get(path, true).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["results"][0]["id"].as_str(), first_id);
+        if first_id.is_none() {
+            assert_eq!(body["results"], json!([]));
+        }
+    }
+
+    let response = get("/api/search?q=cap-check", true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 30);
+    for kind in ["agent", "campaign", "card", "pr", "routine"] {
+        assert!(results.iter().filter(|hit| hit["kind"] == kind).count() <= 10);
+    }
+
+    let response = get("/api/docs?format=flat", true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        body["endpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|endpoint| {
+                endpoint["path"] == "/api/search"
+                    && endpoint["method"] == "GET"
+                    && endpoint["params"]["q"]["location"] == "query"
+            })
+    );
+
+    pool.close().await;
+    let response = get(path, true).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["code"], "database");
+    fixture.drop().await;
 }
 
 #[tokio::test]
@@ -188,6 +552,93 @@ async fn get(
         parts.headers,
         to_bytes(body, 1_000_000).await.unwrap().to_vec(),
     )
+}
+
+#[tokio::test]
+async fn skills_trend_groups_direct_calls_by_kst_day_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use chrono::{Days, TimeDelta, TimeZone, Utc};
+    use chrono_tz::Asia::Seoul;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    await_within(
+        async {
+            let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let pool = fixture.connect_and_migrate().await;
+            let today = Utc::now().with_timezone(&Seoul).date_naive();
+            let first_day = today - Days::new(3);
+            let midnight = |day: chrono::NaiveDate| {
+                Seoul
+                    .from_local_datetime(&day.and_hms_opt(0, 0, 0).unwrap())
+                    .single()
+                    .unwrap()
+                    .to_utc()
+            };
+            let boundary = midnight(first_day + Days::new(1));
+            sqlx::query(
+                "INSERT INTO skill_usage (skill_id, used_at) VALUES
+                    ('zeta', $1), ('zeta', $2), ('zeta', $3),
+                    ('alpha', $2), ('alpha', $2), ('beta', $3), ('beta', $3),
+                    ('outside', $4), ('outside', $5)",
+            )
+            .bind(boundary - TimeDelta::seconds(1))
+            .bind(boundary)
+            .bind(midnight(today))
+            .bind(midnight(first_day) - TimeDelta::seconds(1))
+            .bind(midnight(today + Days::new(1)))
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO skill_usage (skill_id, used_at)
+                 SELECT 'extra-' || LPAD(n::text, 2, '0'), $1
+                 FROM generate_series(1, 20) AS extras(n)",
+            )
+            .bind(midnight(first_day))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let app = app(root.path(), pool.clone(), None, "0.0.0.0");
+            let legacy_path = "/api/skills-trend?days=4";
+            let grouped_path = "/api/skills-trend?days=4&group_by=skill";
+            let (legacy_status, legacy_headers, legacy_body) =
+                get(&app, legacy_path, "identity", None).await;
+            let (status, headers, bytes) = get(&app, grouped_path, "identity", None).await;
+            assert_eq!(legacy_status, StatusCode::OK);
+            assert_eq!(status, StatusCode::OK);
+            let legacy: serde_json::Value = serde_json::from_slice(&legacy_body).unwrap();
+            assert!(legacy["trend"].is_array());
+            let matrix: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+
+            let dates: Vec<_> = (0..4).map(|offset| first_day + Days::new(offset)).collect();
+            let mut series = vec![
+                json!({"name": "zeta", "today_calls": 1, "total_calls": 3, "daily": [1, 1, 0, 1]}),
+                json!({"name": "alpha", "today_calls": 0, "total_calls": 2, "daily": [0, 2, 0, 0]}),
+                json!({"name": "beta", "today_calls": 2, "total_calls": 2, "daily": [0, 0, 0, 2]}),
+            ];
+            series.extend((1..=17).map(|n| {
+                json!({"name": format!("extra-{n:02}"), "today_calls": 0, "total_calls": 1, "daily": [1, 0, 0, 0]})
+            }));
+            assert_eq!(matrix, json!({"dates": dates, "series": series}));
+
+            let tag = headers[header::ETAG].to_str().unwrap();
+            assert_ne!(headers[header::ETAG], legacy_headers[header::ETAG]);
+            let (status, _, bytes) = get(&app, grouped_path, "identity", Some(tag)).await;
+            assert_eq!(status, StatusCode::NOT_MODIFIED);
+            assert!(bytes.is_empty());
+            let (status, headers, bytes) = get(&app, legacy_path, "identity", Some(tag)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[header::ETAG], legacy_headers[header::ETAG]);
+            assert_eq!(bytes, legacy_body);
+
+            drop(app);
+            pool.close().await;
+            fixture.drop().await;
+        },
+        WAIT_CAP,
+    )
+    .await;
 }
 
 fn varies_encoding(headers: &HeaderMap) -> bool {

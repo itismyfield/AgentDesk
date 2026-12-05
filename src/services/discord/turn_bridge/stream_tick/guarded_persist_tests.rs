@@ -20,7 +20,7 @@ fn owner_state(channel_id: u64, user_msg_id: u64) -> InflightTurnState {
         ProviderKind::Codex,
         channel_id,
         Some("adk-stream-tick".to_string()),
-        343_742_347_365_974_026,
+        42_531,
         user_msg_id,
         0,
         "user prompt".to_string(),

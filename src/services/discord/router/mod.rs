@@ -29,6 +29,7 @@ pub(in crate::services::discord) fn replay_producers_dormant(channel: &str) -> b
 }
 
 use intake_dispatch::prepare_admitted_live_attachments;
+pub(super) use intake_dispatch::prepare_catch_up_uploads;
 pub(crate) use intake_dispatch::{
     IntakeOrigin, IntakeSubmission, QueuedAdmissionDisposition, admit_queued_intake,
     admit_text_intake, checkpoint_waits_for_admission, dispatch_live_text_intake,

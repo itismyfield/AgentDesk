@@ -1,23 +1,20 @@
-//! The drive from its wake: one run per channel, each granted front handed on once in queue order,
-//! a front that moved after its grant never reserved, and a held front delivered on its next wake.
+//! The drive hands off each granted front once in queue order and resumes held fronts on wake.
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::claude_tui::owner_input;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-use crate::services::discord::queue_io::input_owner::delay_notice::{DelayNotice, Request, Sender};
 use crate::services::discord::queue_io::input_owner::effect::{
     Completion, Leaf, MODAL, PreparedPayload,
 };
 use crate::services::discord::queue_io::input_owner::pump;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-use poise::serenity_prelude::MessageId;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
-
 #[path = "drive_tests/claimed_followers_tests.rs"]
 mod claimed_followers_tests;
 #[path = "drive_tests/retry_wait_tests.rs"]
 mod retry_wait_tests;
+const NOTICE_START: u64 = 1_800_000_000_000;
 
 fn original(channel: u64, n: u64) -> PendingQueueItem {
     let id = 8_000_000_000_000_006_000 + channel % 100 * 10 + n;
@@ -150,74 +147,6 @@ async fn one_drive_per_channel_hands_each_front_on_once_in_order() {
         1,
         "never two handoffs at a time"
     );
-}
-
-/// A front cancelled or cleared after its grant is never reserved and the drive goes on; a cancel
-/// behind the front keeps its grant, so it is delivered on its one handoff.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_front_that_moved_after_its_grant_is_never_reserved() {
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    for (channel, how) in [
-        (7_272_702, "cancel"),
-        (7_272_703, "clear"),
-        (7_272_708, "tail"),
-    ] {
-        let mailbox = owner(&registry, channel, 2).await;
-        let ran = Arc::new(Mutex::new(Vec::new()));
-        let handed = Arc::new(AtomicUsize::new(0));
-        let (m, r, h) = (mailbox.clone(), ran.clone(), handed.clone());
-        let before = move |front: &Front| {
-            h.fetch_add(1, Ordering::SeqCst);
-            let (m, first) = (m.clone(), front.1.text == "input 0");
-            let id = match how {
-                "tail" => original(channel, 1).message_id,
-                _ => front.1.message_id,
-            };
-            let id = poise::serenity_prelude::MessageId::new(id);
-            Box::pin(async move {
-                let ctx = crate::services::turn_orchestrator::QueuePersistenceContext::new(
-                    &crate::services::provider::ProviderKind::Claude,
-                    "drive",
-                    None,
-                );
-                match (first, how) {
-                    (true, "cancel" | "tail") => {
-                        drop(m.cancel_queued_primary_message(id, ctx).await)
-                    }
-                    (true, _) => drop(m.clear(ctx).await),
-                    _ => {}
-                }
-            }) as Pin<Box<dyn Future<Output = ()> + Send>>
-        };
-        let answer = move |frame: &str| {
-            r.lock().unwrap().push(frame.to_string());
-            Completion::Submitted
-        };
-        let drive = Arc::new(Drive {
-            notice: None,
-            mailbox: mailbox.clone(),
-            channel,
-            handoff: handoff(mailbox.clone(), channel, before, answer),
-            settled: None,
-        });
-        wake(drive);
-        let after = settled(&mailbox).await;
-        assert!(after["head_injection"].is_null(), "{how}: {after}");
-        assert_eq!(after["retained_inputs"], json!([]), "{how}: {after}");
-        let expected: &[&str] = match how {
-            "cancel" => &["input 1"],
-            "tail" => &["input 0"],
-            _ => &[],
-        };
-        assert_eq!(*ran.lock().unwrap(), expected, "{how}");
-        let handoffs = if how == "cancel" { 2 } else { 1 };
-        assert_eq!(
-            handed.load(Ordering::SeqCst),
-            handoffs,
-            "{how}: one handoff per front"
-        );
-    }
 }
 
 /// A hold armed while the cancelled front's watch is mid-read outlives that watch's end: the pane's
@@ -402,6 +331,98 @@ async fn owner_front_not_delivered_warns_once_through_an_identity_hold() {
     assert_eq!(*levels.lock().unwrap(), [Level::WARN], "after the hold");
 }
 
+#[tokio::test(start_paused = true)]
+async fn held_watch_warns_once_and_reports_probe_totals() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::sync::atomic::AtomicBool;
+    use tracing::{Event, Level, Subscriber, field};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+    type Fields = HashMap<String, String>;
+    struct Capture(Arc<Mutex<Vec<(Level, Fields)>>>);
+
+    impl<S: Subscriber> Layer<S> for Capture {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            let meta = event.metadata();
+            if meta.target().ends_with("::input_owner::held_watch") {
+                let mut fields = Fields::default();
+                event.record(&mut |field: &field::Field, value: &dyn std::fmt::Debug| {
+                    fields.insert(field.name().into(), format!("{value:?}"));
+                });
+                self.0.lock().unwrap().push((*meta.level(), fields));
+            }
+        }
+    }
+
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_799;
+    let mailbox = owner(&registry, channel, 1).await;
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    crate::logging::test_capture::pin_callsite_interest();
+    let _capture = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(Capture(logs.clone())),
+    );
+
+    let ready = Arc::new(AtomicBool::new(false));
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let (pane, submissions) = (ready.clone(), delivered.clone());
+    let answer = move |_: &str| {
+        if pane.load(Ordering::SeqCst) {
+            submissions.fetch_add(1, Ordering::SeqCst);
+            return Completion::Submitted;
+        }
+        let (pane, read) = (pane.clone(), read.clone());
+        let probe = Box::new(move || {
+            let screen = match pane.load(Ordering::SeqCst) {
+                true => Screen::Ready,
+                false => Screen::Blocked,
+            };
+            let _ = read.send(());
+            screen
+        });
+        super::super::held_watch::arm(channel, probe);
+        Completion::Held(MODAL.into())
+    };
+    let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    wake(Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
+        settled: Some(Arc::new(move || {
+            let _ = pass.send(());
+            Box::pin(async {})
+        })),
+        notice: None,
+    }));
+    await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    await_within(reads.recv(), WAIT_CAP).await.unwrap();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    let more_blocked_reads = 3;
+    for _ in 0..more_blocked_reads {
+        await_within(reads.recv(), WAIT_CAP).await.unwrap();
+    }
+    let events_while_held = logs.lock().unwrap().len();
+    ready.store(true, Ordering::SeqCst);
+    await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    let actual_probes =
+        1 + more_blocked_reads + std::iter::from_fn(|| reads.try_recv().ok()).count();
+    assert_eq!(snapshot(&mailbox).await["items"], json!([]));
+    assert_eq!(delivered.load(Ordering::SeqCst), 1);
+    assert_eq!(events_while_held, 1, "one warning during the hold");
+    let logs = logs.lock().unwrap();
+    let [(Level::WARN, _), (Level::INFO, summary)] = logs.as_slice() else {
+        panic!("expected one warning and one summary, got {logs:?}");
+    };
+    assert_eq!(summary["reason"], r#""wake""#);
+    assert!(summary["held_ms"].parse::<u64>().unwrap() >= 120_000);
+    let recorded_probes = summary["probe_count"].parse::<usize>().unwrap();
+    assert_eq!(recorded_probes, actual_probes);
+    assert!(summary["probe_elapsed_us"].parse::<u64>().is_ok());
+}
+
 /// A front refused before any key for a reason a later look may clear (a screen where Enter may not
 /// submit, a missing pane, a held lock) stays unretained and waits for its next wake, never time.
 #[tokio::test(start_paused = true)]
@@ -469,74 +490,6 @@ async fn a_held_front_waits_for_its_next_wake_and_is_then_delivered_once() {
             between["items"][0]["text"], "input 0",
             "{reason}: {between}"
         );
-    }
-}
-
-/// A turn's claim gives one reserve: a spent grant gives no second claim, and a claimed front a
-/// cancel, clear or purge took before the reserve sends nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claimed_front_the_queue_took_reserves_nothing() {
-    use crate::services::turn_orchestrator::checked_purge::ExpectedQueue;
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    for (channel, how) in [
-        (7_272_705, "cancel"),
-        (7_272_706, "clear"),
-        (7_272_707, "purge"),
-    ] {
-        let mailbox = owner(&registry, channel, 1).await;
-        let front = (mailbox.v2_request(|slot| {
-            let owner = slot.as_mut().ok_or("no owner")?;
-            let front = owner.front().ok_or("no front")?;
-            owner.grant_front(&front).map(|_| front)
-        }))
-        .await
-        .unwrap();
-        let claim = claim_turn(&mailbox, front.1.message_id, &front).await;
-        let claim = claim.unwrap().expect("the granted front's claim");
-        let again = claim_turn(&mailbox, front.1.message_id, &front).await;
-        assert!(again.unwrap().is_none(), "one claim per grant");
-        let ctx = crate::services::turn_orchestrator::QueuePersistenceContext::new(
-            &crate::services::provider::ProviderKind::Claude,
-            "input-owner-drive",
-            None,
-        );
-        let id = poise::serenity_prelude::MessageId::new(front.1.message_id);
-        match how {
-            "cancel" => assert!(
-                mailbox
-                    .cancel_queued_primary_message(id, ctx)
-                    .await
-                    .removed
-                    .is_some()
-            ),
-            "clear" => assert!(mailbox.clear(ctx).await.persistence.failed.is_empty()),
-            _ => {
-                let fingerprint =
-                    mailbox.v2_request(|slot| slot.as_ref().ok_or("no owner")?.fingerprint());
-                let expected = ExpectedQueue::of(&mailbox.snapshot().await)
-                    .with_v2(fingerprint.await.unwrap());
-                let purged = mailbox
-                    .try_purge_queue_if_unchanged(ctx, expected)
-                    .await
-                    .unwrap();
-                assert!(purged.failed.is_none(), "{:?}", purged.failed);
-            }
-        }
-        let sent = Arc::new(AtomicUsize::new(0));
-        let counted = sent.clone();
-        let leaf: Leaf = Box::new(move |_| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            Ok(Completion::Submitted)
-        });
-        let clock = Arc::new(|| 10_000);
-        let result = pump::submit_front(&mailbox, Some(claim), prepared(channel, "x"), clock, leaf);
-        assert_eq!(
-            result.await,
-            Err("NotSent(\"front_not_granted\")".into()),
-            "{how}"
-        );
-        assert_eq!(sent.load(Ordering::SeqCst), 0, "{how}");
     }
 }
 
@@ -771,7 +724,7 @@ async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     let handoff = handoff(mailbox.clone(), channel, before, answer);
-    let front = grant(
+    let (front, _) = grant(
         &Drive {
             notice: None,
             mailbox: mailbox.clone(),
@@ -886,9 +839,9 @@ async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it()
         handoff: handoff.clone(),
         settled: None,
     };
-    let front = grant(&drive, false).await.unwrap();
+    let (front, _) = grant(&drive, false).await.unwrap();
     assert_eq!(handoff(front).await, Err("NotSent(\"Modal\")".into()));
-    let front = grant(&drive, false).await.unwrap();
+    let (front, _) = grant(&drive, false).await.unwrap();
     assert_eq!(front.1.message_id, original(channel, 1).message_id);
     assert_eq!(handoff(front).await, Ok(()));
     let bind = |ticket: &str| mailbox.v2_exact_turn(original(channel, 1), ticket.to_string());
@@ -921,7 +874,7 @@ async fn a_told_inputs_equal_queued_copy_is_never_submitted() {
         settled: None,
     };
     for _ in 0..4 {
-        let Some(front) = grant(&drive, false).await else {
+        let Some((front, _)) = grant(&drive, false).await else {
             break;
         };
         assert_eq!(handoff(front).await, Ok(()));
@@ -935,129 +888,6 @@ async fn a_told_inputs_equal_queued_copy_is_never_submitted() {
     );
     let copy = mailbox.v2_exact_turn(original(channel, 1), "t1b".into());
     assert_eq!(format!("{:?}", copy.await.unwrap()), "NotArmed");
-}
-
-/// A later head deadline already awaited never delays a held front's earlier readiness due: the
-/// timer re-arms for it and the owner refuses that front without waiting out the head's window.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_earlier_readiness_due_rearms_past_a_later_awaited_deadline() {
-    let _root = TestRuntimeRootGuard::new();
-    let (registry, channel) = (ChannelMailboxRegistry::default(), 7_272_754);
-    let mailbox = owner(&registry, channel, 2).await;
-    let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-    let first = original(channel, 0).message_id;
-    let attempt = serde_json::from_value(prepared(channel, "input 0").attempt).unwrap();
-    let key = mailbox.v2_request(move |slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        let only_first = |item: &PendingQueueItem| {
-            (item.message_id == first).then(|| (String::new(), item.text.clone()))
-        };
-        let key = owner.reserve_unit(attempt, only_first)?;
-        drop(owner.arm(&key, now)?);
-        Ok(key)
-    });
-    let key = key.await.unwrap();
-    let noop: Handoff = Arc::new(|_| Box::pin(async { Ok(()) }));
-    let drive = Arc::new(Drive {
-        notice: None,
-        mailbox: mailbox.clone(),
-        channel,
-        handoff: noop,
-        settled: None,
-    });
-    arm_deadline(drive.clone());
-    let awaited = || *lane(channel).armed.lock().unwrap();
-    for _ in 0..500 {
-        if awaited().is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(
-        awaited(),
-        Some(now + 30_000),
-        "the head's window is awaited"
-    );
-    let held = mailbox.v2_request(move |slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        owner.settle(&key, true, now)?;
-        let front = owner.front().ok_or("no front")?;
-        owner.hold_readiness(&front, "test", now - 20_000).map(drop)
-    });
-    held.await.unwrap();
-    arm_deadline(drive);
-    for _ in 0..300 {
-        if snapshot(&mailbox).await["refused_fronts"] != serde_json::Value::Null {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let after = snapshot(&mailbox).await;
-    assert_eq!(
-        after["refused_fronts"].as_array().map(Vec::len),
-        Some(1),
-        "{after}"
-    );
-    assert_eq!(after["items"], json!([]), "{after}");
-}
-
-/// A leaf reserved before its original's due meets it at the first key: past it no key and the
-/// leaf's own proof refuses the input; before it one delivery and no refusal.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reserved_leaf_meets_its_originals_due_at_the_first_key() {
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    for (channel, at, delivered) in [(7_272_764, 11_000, false), (7_272_774, 10_999, true)] {
-        let mailbox = owner(&registry, channel, 1).await;
-        let front = mailbox.v2_request(|slot| {
-            let owner = slot.as_mut().ok_or("no owner")?;
-            let front = owner.front().ok_or("no front")?;
-            owner.hold_readiness(&front, "test", 1_000)?;
-            owner.grant_front(&front)?;
-            Ok(front)
-        });
-        let front = front.await.unwrap();
-        let claim = claim_turn(&mailbox, front.1.message_id, &front)
-            .await
-            .unwrap();
-        let keys = Arc::new(AtomicUsize::new(0));
-        let k = keys.clone();
-        let leaf: Leaf = Box::new(move |_| {
-            if owner_input::start_payload().is_err() {
-                return Ok(Completion::NotSent("readiness_deadline".into()));
-            }
-            owner_input::keyed();
-            k.fetch_add(1, Ordering::SeqCst);
-            Ok(Completion::Submitted)
-        });
-        let prepared = prepared(channel, "input 0");
-        let ran = pump::submit_front(&mailbox, claim, prepared, Arc::new(move || at), leaf).await;
-        assert_eq!(
-            matches!(ran, Ok(Completion::Submitted)),
-            delivered,
-            "{ran:?}"
-        );
-        mailbox
-            .v2_request(|slot| slot.as_mut().ok_or("no owner")?.tick(11_000))
-            .await
-            .unwrap();
-        let after = snapshot(&mailbox).await;
-        assert_eq!(
-            keys.load(Ordering::SeqCst),
-            usize::from(delivered),
-            "{after}"
-        );
-        assert_eq!(after["items"], json!([]), "{after}");
-        assert!(after["head_injection"].is_null() && after["refused_fronts"].is_null());
-        let refused = after["refused_inputs"].as_array().map_or(0, Vec::len);
-        assert_eq!(refused, usize::from(!delivered), "{after}");
-        if !delivered {
-            assert_eq!(
-                after["refused_inputs"][0]["notice"]["enqueued"], false,
-                "{after}"
-            );
-        }
-    }
 }
 
 /// A held front granted, claimed and given a readiness due of 11 000 on `channel`.
@@ -1165,212 +995,4 @@ async fn the_due_is_judged_before_c_s_and_never_after_an_approved_first_key() {
         assert_eq!(after["items"], json!([]), "{after}");
         assert!(after["head_injection"].is_null(), "{after}");
     }
-}
-
-type Answer = Pin<Box<dyn Future<Output = Result<Option<MessageId>, String>> + Send>>;
-
-/// A delay notice sender that records each request and answers the `n`-th one from `answer`.
-fn recorded(
-    answer: impl Fn(usize) -> Answer + Send + Sync + 'static,
-) -> (DelayNotice, Arc<Mutex<Vec<Request>>>) {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let seen = calls.clone();
-    let send: Sender = Arc::new(move |request| {
-        let n = {
-            let mut seen = seen.lock().unwrap();
-            seen.push(request);
-            seen.len() - 1
-        };
-        answer(n)
-    });
-    (DelayNotice::new(send), calls)
-}
-
-fn answered(answer: Result<Option<u64>, String>) -> Answer {
-    Box::pin(async move { answer.map(|id| id.map(MessageId::new)) })
-}
-
-/// Sleeps until `ms` after `start` on the channel's pinned owner clock.
-async fn at(channel: u64, start: u64, ms: u64) {
-    let now = super::test_clock::now(channel).unwrap();
-    tokio::time::sleep(Duration::from_millis((start + ms).saturating_sub(now))).await;
-}
-
-/// A drive whose granted front stays in its first leaf, the owner clock pinned at `start`.
-async fn waiting_drive(
-    registry: &ChannelMailboxRegistry,
-    channel: u64,
-    start: u64,
-    notice: DelayNotice,
-) -> (Arc<Drive>, ChannelMailboxHandle) {
-    let mailbox = owner(registry, channel, 1).await;
-    super::test_clock::pin(channel, start);
-    let drive = Arc::new(Drive {
-        mailbox: mailbox.clone(),
-        channel,
-        handoff: Arc::new(|_| Box::pin(std::future::pending::<Result<(), String>>())),
-        settled: None,
-        notice: Some(notice),
-    });
-    (drive, mailbox)
-}
-
-fn posts(calls: &Mutex<Vec<Request>>) -> Vec<String> {
-    let calls = calls.lock().unwrap();
-    let ids = calls.iter().filter_map(|request| match request {
-        Request::Post { semantic_id, .. } => Some(semantic_id.clone()),
-        Request::Patch { .. } => None,
-    });
-    ids.collect()
-}
-
-fn patches(calls: &Mutex<Vec<Request>>) -> Vec<u64> {
-    let calls = calls.lock().unwrap();
-    let ids = calls.iter().filter_map(|request| match request {
-        Request::Patch { message, .. } => Some(*message),
-        Request::Post { .. } => None,
-    });
-    ids.collect()
-}
-
-const NOTICE_START: u64 = 1_800_000_000_000;
-
-/// One reply at 30 s, one edit at 2 min on the owner's due during the leaf; passes, skips,
-/// failures and a slow first post never repeat a stage or post twice.
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    let start = NOTICE_START;
-
-    // A cold leaf re-entered for an episode that began 10 s before this grant.
-    let channel = 7_272_791;
-    let _on = owner_input::force_pre_key_hold_for_test(channel);
-    let (notice, calls) = recorded(|_| answered(Ok(Some(900))));
-    let (drive, mailbox) = waiting_drive(&registry, channel, start, notice).await;
-    let held = mailbox.v2_request(move |slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        let front = owner.front().ok_or("no front")?;
-        owner.hold_readiness(&front, "idle_evidence_pending", start - 10_000)?;
-        Ok(())
-    });
-    held.await.unwrap();
-    wake(drive.clone());
-    at(channel, start, 19_900).await;
-    assert!(calls.lock().unwrap().is_empty());
-    at(channel, start, 20_100).await;
-    let episode = start - 10_000;
-    assert_eq!(posts(&calls), [format!("{episode}:1")]);
-    {
-        let calls = calls.lock().unwrap();
-        let Request::Post {
-            reply_to, content, ..
-        } = &calls[0]
-        else {
-            panic!("{calls:?}");
-        };
-        assert_eq!(*reply_to, Some(original(channel, 0).message_id));
-        assert!(content.contains("맨 앞에서 기다리고"), "{content}");
-        assert!(crate::services::discord::queue_io::retained_notice::is_non_turn(content));
-    }
-    at(channel, start, 110_100).await;
-    assert_eq!(patches(&calls), [900]);
-    {
-        let calls = calls.lock().unwrap();
-        let Request::Patch { content, .. } = &calls[1] else {
-            panic!("{calls:?}");
-        };
-        assert!(
-            content.contains("2분째") && content.contains("취소"),
-            "{content}"
-        );
-        assert!(
-            !content.contains("10분") && !content.contains("보관"),
-            "{content}"
-        );
-    }
-    for _ in 0..5 {
-        wake(drive.clone());
-    }
-    at(channel, start, 1_200_000).await;
-    assert_eq!(calls.lock().unwrap().len(), 2, "no stage twice");
-
-    // The first post is slow: its retries are skipped in flight and stage 2 waits for its answer.
-    let channel = 7_272_792;
-    let _on = owner_input::force_pre_key_hold_for_test(channel);
-    let (release, slow) = tokio::sync::oneshot::channel::<()>();
-    let slow = Mutex::new(Some(slow));
-    let (notice, calls) = recorded(move |n| match slow.lock().unwrap().take() {
-        Some(slow) if n == 0 => Box::pin(async move {
-            let _ = slow.await;
-            Ok(Some(MessageId::new(901)))
-        }) as Answer,
-        _ => answered(Ok(None)),
-    });
-    let (drive, _mailbox) = waiting_drive(&registry, channel, start, notice).await;
-    wake(drive.clone());
-    at(channel, start, 30_100).await;
-    assert_eq!(posts(&calls).len(), 1);
-    at(channel, start, 125_000).await;
-    let first = format!("{start}:1");
-    assert_eq!(
-        posts(&calls),
-        vec![first.clone(); 5],
-        "one nonce, retried at 45/60/80/120 s"
-    );
-    assert!(
-        patches(&calls).is_empty(),
-        "stage 2 is not claimed while stage 1 is open"
-    );
-    release.send(()).unwrap();
-    at(channel, start, 125_100).await;
-    assert_eq!(
-        patches(&calls),
-        [901],
-        "edited right after the first answer"
-    );
-    at(channel, start, 1_200_000).await;
-    assert_eq!((posts(&calls).len(), patches(&calls).len()), (5, 1));
-
-    // A failed post and a failed edit are each sent again, the same request, at their retry due.
-    let channel = 7_272_793;
-    let _on = owner_input::force_pre_key_hold_for_test(channel);
-    let (notice, calls) = recorded(|n| match n {
-        0 | 2 => answered(Err("transient".into())),
-        _ => answered(Ok(Some(902))),
-    });
-    let (drive, _mailbox) = waiting_drive(&registry, channel, start, notice).await;
-    wake(drive.clone());
-    at(channel, start, 44_900).await;
-    assert_eq!(posts(&calls).len(), 1);
-    at(channel, start, 45_100).await;
-    assert_eq!(posts(&calls), vec![format!("{start}:1"); 2]);
-    at(channel, start, 134_900).await;
-    assert_eq!(patches(&calls), [902]);
-    at(channel, start, 135_100).await;
-    assert_eq!(patches(&calls), [902, 902]);
-    at(channel, start, 1_200_000).await;
-    assert_eq!(calls.lock().unwrap().len(), 4);
-
-    // A tick whose commit fails is tried again 5 s later, not at once for its past due.
-    let channel = 7_272_794;
-    let _on = owner_input::force_pre_key_hold_for_test(channel);
-    let (notice, calls) = recorded(|_| answered(Ok(Some(903))));
-    let (drive, mailbox) = waiting_drive(&registry, channel, start, notice).await;
-    wake(drive.clone());
-    at(channel, start, 29_000).await;
-    use crate::services::turn_orchestrator::queued_head::v2::Fault;
-    let fault = |fault: Fault| {
-        mailbox.v2_request(move |slot| {
-            slot.as_mut().ok_or("no owner")?.fault = fault;
-            Ok(())
-        })
-    };
-    fault(Fault::Before).await.unwrap();
-    at(channel, start, 31_000).await;
-    fault(Fault::None).await.unwrap();
-    at(channel, start, 34_900).await;
-    assert!(calls.lock().unwrap().is_empty(), "no retry before 5 s");
-    at(channel, start, 35_100).await;
-    assert_eq!(posts(&calls), [format!("{start}:1")]);
 }

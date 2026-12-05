@@ -118,6 +118,20 @@ mod tests {
     use crate::config::snapshot_reader_support::{Fixture, isolated};
 
     #[test]
+    fn binding_provider_uses_channel_key_before_agent_default() {
+        let agent: crate::config::AgentDef = serde_yaml::from_str(
+            "id: test-agent\nname: Test\nprovider: claude\nchannels:\n  codex: {id: '9041'}\n",
+        )
+        .unwrap();
+        let channel = agent.channels.get("codex").unwrap();
+
+        assert_eq!(
+            config_projection::binding_provider(&agent, "codex", channel),
+            Some(ProviderKind::Codex)
+        );
+    }
+
+    #[test]
     fn config_snapshot_precedes_org_then_reload_exposes_org_overrides() {
         isolated(|| {
             let fixture = Fixture::new();

@@ -35,6 +35,7 @@ const CampaignsPanel = lazy(() => import("../components/campaigns/CampaignsPanel
 const AgentManagerView = lazy(() => import("../components/AgentManagerView"));
 const SettingsView = lazy(() => import("../components/SettingsView"));
 const AuditPageView = lazy(() => import("../components/audit/AuditPageView"));
+const ReleaseNotesPage = lazy(() => import("../components/release-notes/ReleaseNotesPage"));
 
 export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) {
   const {
@@ -93,6 +94,7 @@ export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) 
         }
       />
       <Route path="/routines" element={<RoutinesPageView />} />
+      <Route path="/release-notes" element={<ReleaseNotesPage />} />
       <Route path="/campaigns" element={<CampaignsPanel language={settings.language} />} />
       <Route path="/audit" element={<AuditPageView isKo={isKo} agents={agents} isMobileViewport={isMobileViewport} />} />
       <Route path="/settings" element={<SettingsView isKo={isKo} language={settings.language} theme={settings.theme} onSaveSettings={handleSettingsSave} onNotify={pushNotification} />} />

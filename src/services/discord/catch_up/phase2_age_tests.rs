@@ -515,10 +515,6 @@ async fn assert_consumed_and_published_prior(early_consumed: bool) {
 #[tokio::test(flavor = "current_thread")]
 async fn t20a_published_earlier_origin_merges_with_consumed_budgets() {
     assert_consumed_and_published_prior(false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn t20b_consumed_earlier_origin_merges_with_published_budgets() {
     assert_consumed_and_published_prior(true).await;
 }
 
@@ -729,10 +725,6 @@ async fn assert_consumed_lower_checkpoint_progress(open_barrier: bool) {
 #[tokio::test(flavor = "current_thread")]
 async fn t20c_a_consumed_lower_checkpoint_allows_settled_phase1_progress() {
     assert_consumed_lower_checkpoint_progress(false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn t20c_b_consumed_lower_checkpoint_keeps_open_frontier_rereadable() {
     assert_consumed_lower_checkpoint_progress(true).await;
 }
 
@@ -762,7 +754,11 @@ async fn t21b_601_seconds_without_retry_keeps_checkpoint_and_warns() {
     let channel_id = ChannelId::new(4_604_332);
     let (b, m) = (at(wall, 1, 900), at(wall, 2, 601));
     fx.seed_checkpoint(channel_id, b);
-    let api = phase2_api(&fx, &clock, channel_id, b, m, false);
+    let sentinel = "AGE_WARN_BODY_SENTINEL_6043";
+    let strict = StrictApi::new(&fx.shared)
+        .with_history(channel_id, vec![own_reply(channel_id, b)])
+        .arriving_at(1, discord_message(channel_id, m, HUMAN_ID, false, sentinel));
+    let api = AgeApi::new(strict, &clock);
     let logs = LogWriter::capture();
 
     sweep(&fx, &api, None).await;
@@ -774,6 +770,10 @@ async fn t21b_601_seconds_without_retry_keeps_checkpoint_and_warns() {
     assert_eq!(fx.pending(channel_id), None);
     assert_eq!(clock.samples(), 1);
     assert_too_old_warn(&logs, channel_id, m);
+    assert!(
+        !logs.contains(sentinel),
+        "WARN must exclude message body: {logs}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -812,33 +812,4 @@ async fn t22_first_deferred_arm_uses_actual_post_fetch_instant() {
     assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
     assert_eq!(clock.samples(), 3);
     assert_too_old_warn(&logs, channel_id, m);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn t23_phase2_age_warn_has_structured_identity_without_message_body() {
-    let fx = Fixture::new().await;
-    let clock = FakeClock::fixed();
-    let wall = clock.pair().0;
-    let channel_id = ChannelId::new(4_604_323);
-    let (b, m) = (at(wall, 1, 900), at(wall, 2, 601));
-    fx.seed_checkpoint(channel_id, b);
-    let sentinel = "AGE_WARN_BODY_SENTINEL_6043";
-    let strict = StrictApi::new(&fx.shared)
-        .with_history(channel_id, vec![own_reply(channel_id, b)])
-        .arriving_at(1, discord_message(channel_id, m, HUMAN_ID, false, sentinel));
-    let api = AgeApi::new(strict, &clock);
-    let logs = LogWriter::capture();
-
-    sweep(&fx, &api, None).await;
-
-    let logs = logs.finish();
-    api.assert_phase2_only(b, m);
-    assert_too_old_warn(&logs, channel_id, m);
-    assert!(
-        !logs.contains(sentinel),
-        "WARN must exclude message body: {logs}"
-    );
-    assert!(api.strict.enqueue_log().is_empty());
-    assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
-    assert_eq!(clock.samples(), 1);
 }

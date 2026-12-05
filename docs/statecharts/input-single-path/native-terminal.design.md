@@ -15,8 +15,8 @@ A/B 모두 새 launch·입력 재전송·kill/삭제 권한을 주지 않는다.
 
 ## 확인한 결함
 
-1. `src/services/tui_o/writer/input_facts/native.rs:452`는 strict interrupt user row도 Prompt로 만든다. `:563`의 foreign Prompt 검사가 `:635`의 aborted Closed보다 앞서 barrier를 저장한다. 직전 PG 실패는 own membership 640..1001, interrupt 1001..1207이며 source Some/AnyKey true다. `src/services/tui_o/shadow/identity.rs:71`은 이미 strict terminator를 우선한다.
-2. raw EOF fixture는 `src/services/discord/router/message_handler/provider_dispatch_herdr_http_start_tests.rs:952`에서 strict turn_duration JSON을 newline 없이 쓴다. 일반 capture `src/services/tui_o/shadow/capture.rs:384,403`과 native prefix decoder `src/services/tui_o/writer/input_facts/native.rs:491`은 그 tail을 완전한 row로 내보내지 않는다. 결과 생성자 `src/services/discord/turn_finalizer/native_supply.rs:689`는 close.end≤observed.through를 요구하므로 raw tail을 별도 증거 없이 완료시킬 수 없다.
+1. `src/services/tui_o/writer/input_facts/native.rs:462`는 strict interrupt user row도 Prompt로 만든다. `src/services/tui_o/writer/input_facts/native/projection/fold.rs:123`의 foreign Prompt 검사가 `:187`의 aborted Closed보다 앞서 barrier를 저장한다. 직전 PG 실패는 own membership 640..1001, interrupt 1001..1207이며 source Some/AnyKey true다. `src/services/tui_o/shadow/identity.rs:71`은 이미 strict terminator를 우선한다.
+2. raw EOF fixture는 `src/services/discord/router/message_handler/provider_dispatch_herdr_http_start_tests.rs:952`에서 strict turn_duration JSON을 newline 없이 쓴다. 일반 capture `src/services/tui_o/shadow/capture.rs:384,403`과 native prefix decoder `src/services/tui_o/writer/input_facts/native.rs:506`은 그 tail을 완전한 row로 내보내지 않는다. 결과 생성자 `src/services/discord/turn_finalizer/native_supply.rs:689`는 close.end≤observed.through를 요구하므로 raw tail을 별도 증거 없이 완료시킬 수 없다.
 
 읽기 전용 main 기준 `ffa099d4f4a6a68c26171fb464f7b5edffca2e5f`: complete-line guard는 `shadow/capture.rs:331,350`, strict terminator 우선은 `shadow/identity.rs:71`에 있다. 둘 다 재구현·완화하지 않는다. 앞선 HTTP 비교(#8148 0/5, #8212/main 5/5)와 B 후 3/5는 이전 보고서의 코드별 실행 증거다. 이번 레그에는 재실행하지 않는다.
 
@@ -82,9 +82,9 @@ Cancel/Terminate/clear/stop의 기존 control witness는 native strict-closer pr
 | 생성·소비 경로 | 좌표 | 처리 |
 |---|---|---|
 | strict row 정본 | `tui_o/shadow/identity.rs:71` | 기존 terminator 우선 재사용, parser 범위 변경 없음 |
-| interrupt projection/barrier | `tui_o/writer/input_facts/native.rs:452,563,635` | strict close에 Prompt/receipt를 붙이지 않음 |
+| interrupt projection/barrier | `tui_o/writer/input_facts/native.rs:462`, `tui_o/writer/input_facts/native/projection/fold.rs:123,187` | strict close에 Prompt/receipt를 붙이지 않음 |
 | 일반 O capture | `tui_o/shadow/capture.rs:307,323,333,384,403` | complete cursor·prefix·partial guard 보존, 새 native raw record 방출 없음 |
-| O seed/reopen | `tui_o/writer/input_facts/native.rs:266,302,311,491`; `tui_o/writer/rotation/owe.rs:279,329` | 기존 prefix pass/receipt 재평가에 terminal overlay만 분리 |
+| O seed/reopen | `tui_o/writer/input_facts/native.rs:258,304,319,506`; `tui_o/writer/rotation/owe.rs:279,329` | 기존 prefix pass/receipt 재평가에 terminal overlay만 분리 |
 | O poll·native offer | `tui_o/writer/actor.rs:419`; `tui_o/writer/rotation/owe.rs:454` | live/boot typed raw proof 요청의 정식 진입점 |
 | port/interface | `tui_o/writer/actor/native_input.rs:18`; `discord/turn_finalizer/native_supply.rs:57,169,578,689` | snapshot read-only, 별도 EOF proof method, observed/current/raw stamp 검증 |
 | B source refinement | `discord/turn_finalizer/native_binding.rs:162,183,264`; `turn_orchestrator/queued_head/v2/cold_source.rs:112,157` | 먼저 기존 B ACK. source None/다른 lineage에 terminal proof 안 줌 |

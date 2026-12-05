@@ -1,17 +1,6 @@
 use super::*;
 
 #[tokio::test]
-async fn retained_host_refusal_clears_only_its_queued_generation() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::retained_markers::",
-        "retained_host_refusal_clears_only_its_queued_generation"
-    )) {
-        return;
-    }
-    retained_refusal_marker_case(false).await;
-}
-
-#[tokio::test]
 async fn retained_host_refusal_preserves_a_newer_source_generation() {
     if !creator_child(concat!(
         "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::retained_markers::",

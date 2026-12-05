@@ -11,6 +11,10 @@ async fn registered_receipt_raw_proof_keeps_exact_keys_empty_queries_and_invalid
         .unwrap();
     let name = "AgentDesk-claude-routine-registered-proof";
     let absent = "AgentDesk-claude-routine-absent-proof";
+    let orphan = "AgentDesk-claude-routine-orphan-proof";
+    let unstarted = "AgentDesk-claude-routine-unstarted-proof";
+    let no_channel = "AgentDesk-claude-routine-no-channel-proof";
+    let mixed = "AgentDesk-claude-routine-mixed-proof";
     let codex_name = "AgentDesk-codex-routine-provider-proof";
     let runtime = |provider, token: &str| ReceiptRuntime {
         provider,
@@ -33,39 +37,46 @@ async fn registered_receipt_raw_proof_keeps_exact_keys_empty_queries_and_invalid
         crate::services::platform::hostname_short()
     );
     let wrong_provider = key("c", &ProviderKind::Codex, name);
+    let [orphan_key, unstarted_key, no_channel_key, mixed_key] =
+        [orphan, unstarted, no_channel, mixed].map(|name| key("a", &ProviderKind::Claude, name));
     for (id, owned, turn, channel) in [
-        ("z-valid", first.as_str(), Some("turn-z"), "69184902"),
-        ("a-valid", first.as_str(), Some("turn-a"), "69184901"),
-        ("invalid", second.as_str(), None, "bad-channel"),
-        ("rogue", rogue.as_str(), Some("turn"), "69184901"),
-        ("wrong-host", wrong_host.as_str(), Some("turn"), "69184901"),
+        ("z-valid", first.as_str(), Some("turn-z"), Some("69184902")),
+        ("a-valid", first.as_str(), Some("turn-a"), Some("69184901")),
+        ("invalid", second.as_str(), None, Some("bad-channel")),
+        ("rogue", rogue.as_str(), Some("turn"), Some("69184901")),
+        (
+            "wrong-host",
+            wrong_host.as_str(),
+            Some("turn"),
+            Some("69184901"),
+        ),
         (
             "wrong-provider",
             wrong_provider.as_str(),
             Some("turn"),
-            "69184901",
+            Some("69184901"),
         ),
+        ("orphan", &orphan_key, Some("turn"), Some("69184902")),
+        ("unstarted", &unstarted_key, None, Some("69184902")),
+        ("no-channel", &no_channel_key, Some("turn"), None),
+        ("mixed-valid", &mixed_key, Some("turn"), Some("69184902")),
+        ("mixed-invalid", &mixed_key, None, Some("69184902")),
     ] {
-        sqlx::query("INSERT INTO routine_runs (id, routine_id, status, owned_tmux_session, turn_id, result_json) VALUES ($1, 'r', 'succeeded', $2, $3, $4)")
+        sqlx::query("INSERT INTO routine_runs (id, routine_id, status, owned_tmux_session, turn_id, result_json, finished_at) VALUES ($1, 'r', 'succeeded', $2, $3, $4, NOW())")
             .bind(id).bind(owned).bind(turn)
-            .bind(serde_json::json!({"channel_id": channel}))
+            .bind(channel.map(|channel| serde_json::json!({"channel_id": channel})))
             .execute(&pool).await.unwrap();
     }
-    let proof = routine_turn_evidence(
-        &pool,
-        &runtimes,
-        &[
-            name.into(),
-            absent.into(),
-            codex_name.into(),
-            "claude".into(),
-        ],
-    )
-    .await
-    .unwrap();
+    let names = [
+        name, absent, codex_name, orphan, unstarted, no_channel, mixed, "claude",
+    ]
+    .map(str::to_owned);
+    let proof = routine_turn_evidence(&pool, &runtimes, &names)
+        .await
+        .unwrap();
     assert_eq!(
         proof.keys.len(),
-        5,
+        13,
         "provider/token pairs were dropped or duplicate runtimes duplicated a key"
     );
     assert_eq!(
@@ -105,21 +116,32 @@ async fn registered_receipt_raw_proof_keeps_exact_keys_empty_queries_and_invalid
     assert!(!proof.keys.contains_key(&wrong_host));
     assert!(!proof.keys.contains_key(&wrong_provider));
     assert!(proof.self_claim(name, 69_184_901));
+    let orphan_receipt = &proof.keys[&orphan_key];
+    assert_eq!(
+        orphan_receipt.channels(),
+        [69_184_902].into_iter().collect()
+    );
+    assert!(!orphan_receipt.invalid());
+    assert!(proof.self_claim(orphan, 69_184_902));
+    for invalid in [&unstarted_key, &no_channel_key] {
+        assert!(proof.keys[invalid].invalid());
+        assert!(proof.keys[invalid].channels().is_empty());
+    }
+    let mixed_receipt = &proof.keys[&mixed_key];
+    assert!(mixed_receipt.invalid());
+    assert_eq!(mixed_receipt.rows.len(), 2);
+    assert_eq!(mixed_receipt.channels(), [69_184_902].into_iter().collect());
     assert_eq!(
         proof,
-        routine_turn_evidence(
-            &pool,
-            &runtimes,
-            &[
-                name.into(),
-                absent.into(),
-                codex_name.into(),
-                "claude".into()
-            ]
-        )
-        .await
-        .unwrap()
+        routine_turn_evidence(&pool, &runtimes, &names)
+            .await
+            .unwrap()
     );
     pool.close().await;
+    assert!(
+        routine_turn_evidence(&pool, &runtimes, &names)
+            .await
+            .is_err()
+    );
     db.drop().await;
 }

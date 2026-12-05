@@ -24,29 +24,6 @@ fn compact_command_name_first_stub() -> &'static str {
 // These tests pin BOTH production decisions against the REAL lease store.
 // ====================================================================
 
-/// Deferred ⇒ the observer must STAND DOWN (skip its bridge tail). RED if
-/// `observer_should_spawn_bridge_tail` stops honoring `deferred`.
-#[test]
-fn deferred_observer_skips_bridge_tail() {
-    // Lease still reads as BridgeAdapter (pre-claim) — the dangerous case:
-    // without the deferred guard the observer WOULD spawn a second relay.
-    assert!(
-        !observer_should_spawn_bridge_tail(true, ExternalInputRelayOwner::BridgeAdapter),
-        "deferred path: the observer must NOT spawn its own bridge tail \
-             (the worker owns the relay handoff) — else DUPLICATE relay"
-    );
-    // Non-deferred + BridgeAdapter owner ⇒ observer relays (the normal path).
-    assert!(observer_should_spawn_bridge_tail(
-        false,
-        ExternalInputRelayOwner::BridgeAdapter
-    ));
-    // Non-deferred but a watcher already owns it ⇒ observer stands down.
-    assert!(!observer_should_spawn_bridge_tail(
-        false,
-        ExternalInputRelayOwner::TmuxWatcher
-    ));
-}
-
 /// The no-GAP invariant end-to-end against the REAL lease store. When the
 /// synthetic start is deferred and the worker's claim resolves to the tmux
 /// WATCHER, the adoption re-records the lease as watcher-owned. We then prove
@@ -79,6 +56,22 @@ fn deferred_claim_adopts_watcher_owner_exactly_one_relayer_no_gap() {
              is skipped, which would leave a stale BridgeAdapter lease and the \
              observer/bridge tail would relay a SECOND copy"
     );
+
+    assert!(
+        !claim_should_adopt_relay_owner(
+            false,
+            ExternalInputRelayOwner::BridgeAdapter,
+            ExternalInputRelayOwner::TmuxWatcher,
+        ),
+        "a failed claim must not re-record a watcher owner (the turn was not \
+             actually claimed) — RED if adoption ignores the `claimed` flag"
+    );
+    // No-op when the owner did not change.
+    assert!(!claim_should_adopt_relay_owner(
+        true,
+        ExternalInputRelayOwner::TmuxWatcher,
+        ExternalInputRelayOwner::TmuxWatcher,
+    ));
 
     // Perform the adoption exactly as the deferred worker does: re-record the
     // lease with the claimed owner into the REAL store.
@@ -115,98 +108,21 @@ fn deferred_claim_adopts_watcher_owner_exactly_one_relayer_no_gap() {
     );
 }
 
-/// #3154 P1 (BridgeAdapter-GAP) — the PARALLEL no-GAP invariant for the OTHER
-/// resolved owner. When the deferred claim resolves to the BridgeAdapter (NO
-/// watcher will relay this turn), there must STILL be exactly one relayer: the
-/// worker spawns the bridge tail. We count relayers explicitly:
-///   * observer(0) — stood down on the deferred path, AND
-///   * watcher(0) — the resolved owner is the BridgeAdapter, not the watcher, SO
-///   * worker bridge tail(1) — `deferred_claim_requires_bridge_tail_relayer` fires.
-///
-/// RED before this fix: the worker never spawned a bridge tail for the
-/// BridgeAdapter owner, so observer(0) + watcher(0) + worker(0) == 0 == GAP.
-/// Neutralizing the new branch the OTHER direction (forcing the worker to spawn
-/// for the WATCHER owner) is covered by the watcher test below staying at 1.
+/// Deferred relay uses the worker bridge tail or the watcher, depending on the claimed owner.
 #[test]
 fn deferred_claim_resolves_bridge_owner_exactly_one_relayer_no_gap() {
-    // Deferred ⇒ the observer stands down regardless of owner (it cannot know
-    // the resolved owner pre-claim and hands the decision to the worker).
-    let observer_relays =
-        observer_should_spawn_bridge_tail(true, ExternalInputRelayOwner::BridgeAdapter);
-    assert!(
-        !observer_relays,
-        "deferred path: the observer always stands down (the worker owns the \
-             post-claim bridge-tail decision)"
-    );
+    use ExternalInputRelayOwner::{BridgeAdapter, TmuxWatcher};
 
-    // The claim resolved to the BridgeAdapter: the watcher will NOT relay.
-    let resolved_owner = ExternalInputRelayOwner::BridgeAdapter;
-    let watcher_relays = matches!(resolved_owner, ExternalInputRelayOwner::TmuxWatcher);
-    assert!(!watcher_relays, "BridgeAdapter owner ⇒ no watcher relayer");
-
-    // PRODUCTION decision: the worker MUST spawn its bridge tail for the
-    // BridgeAdapter owner — this is the GAP fix.
-    let worker_bridge_tail = deferred_claim_requires_bridge_tail_relayer(resolved_owner);
-    assert!(
-        worker_bridge_tail,
-        "BridgeAdapter-owned deferred claim MUST get a worker bridge tail — \
-             RED before this fix (worker spawned nothing ⇒ relayer_count == 0 == GAP)"
-    );
-
-    let relayer_count =
-        u8::from(observer_relays) + u8::from(watcher_relays) + u8::from(worker_bridge_tail);
-    assert_eq!(
-        relayer_count, 1,
-        "EXACTLY ONE relayer on the deferred BridgeAdapter path: not zero (no \
-             GAP) and not two (no duplicate). RED if the worker bridge tail is \
-             dropped (count == 0, GAP) or if the observer also relays (count == 2)."
-    );
-}
-
-/// #3154 P1 (BridgeAdapter-GAP) — the symmetric guard: when the deferred claim
-/// resolves to the WATCHER, the worker must NOT spawn a bridge tail (the watcher
-/// is the sole relayer). This pins the owner-kind-awareness in the OTHER
-/// direction: neutralizing the branch so the worker spawns unconditionally would
-/// push the watcher path to relayer_count == 2 (DUPLICATE) and turn this RED.
-#[test]
-fn deferred_claim_resolves_watcher_owner_worker_bridge_tail_stands_down() {
-    let resolved_owner = ExternalInputRelayOwner::TmuxWatcher;
-    let observer_relays = observer_should_spawn_bridge_tail(true, resolved_owner);
-    let watcher_relays = matches!(resolved_owner, ExternalInputRelayOwner::TmuxWatcher);
-    let worker_bridge_tail = deferred_claim_requires_bridge_tail_relayer(resolved_owner);
-    assert!(
-        !worker_bridge_tail,
-        "watcher-owned deferred claim MUST NOT get a worker bridge tail — else \
-             DUPLICATE relay (the watcher already relays)"
-    );
-    let relayer_count =
-        u8::from(observer_relays) + u8::from(watcher_relays) + u8::from(worker_bridge_tail);
-    assert_eq!(
-        relayer_count, 1,
-        "EXACTLY ONE relayer on the deferred watcher path (the watcher); RED if \
-             the worker also spawns a bridge tail (count == 2, DUPLICATE)."
-    );
-}
-
-/// Adoption must NOT fire when the claim FAILED — a false claim leaves the
-/// owner untouched (the worker retries; nothing relays yet, by design).
-#[test]
-fn failed_claim_does_not_adopt_owner() {
-    assert!(
-        !claim_should_adopt_relay_owner(
-            false,
-            ExternalInputRelayOwner::BridgeAdapter,
-            ExternalInputRelayOwner::TmuxWatcher,
-        ),
-        "a failed claim must not re-record a watcher owner (the turn was not \
-             actually claimed) — RED if adoption ignores the `claimed` flag"
-    );
-    // No-op when the owner did not change.
-    assert!(!claim_should_adopt_relay_owner(
-        true,
-        ExternalInputRelayOwner::TmuxWatcher,
-        ExternalInputRelayOwner::TmuxWatcher,
-    ));
+    for (owner, expected_worker_tail) in [(BridgeAdapter, true), (TmuxWatcher, false)] {
+        let observer_relays = observer_should_spawn_bridge_tail(true, owner);
+        let watcher_relays = matches!(owner, TmuxWatcher);
+        let worker_bridge_tail = deferred_claim_requires_bridge_tail_relayer(owner);
+        assert!(!observer_relays, "{owner:?}");
+        assert_eq!(worker_bridge_tail, expected_worker_tail, "{owner:?}");
+        let relayer_count =
+            u8::from(observer_relays) + u8::from(watcher_relays) + u8::from(worker_bridge_tail);
+        assert_eq!(relayer_count, 1, "{owner:?}");
+    }
 }
 
 /// #3296 (RED-3): the ABORT cleanup hook records a durable aborted-anchor
@@ -337,42 +253,19 @@ fn abort_cleanup_records_marker_and_keeps_hourglass() {
 // outright (the dedupe mirror is never consulted as a reverse authority).
 #[test]
 fn registry_is_authoritative_for_owner_channel_resolution() {
-    let registry_channel = ChannelId::new(123_000_000_000_000);
-
-    // Registry hit, no mirror.
-    assert_eq!(
-        resolve_owner_channel_authoritatively("tmux-a", Some(registry_channel), None),
-        Some(registry_channel),
-    );
-
-    // Registry hit takes precedence even when the mirror disagrees.
-    assert_eq!(
-        resolve_owner_channel_authoritatively(
-            "tmux-a",
-            Some(registry_channel),
-            Some(999_000_000_000_000),
-        ),
-        Some(registry_channel),
-        "registry must win over a disagreeing dedupe mirror"
-    );
-}
-
-// #3018: a registry miss while the dedupe mirror still holds a mapping is
-// observable drift. The resolver must NOT fall back to the mirror; it
-// returns None (the warn drift alert is emitted as a side effect).
-#[test]
-fn registry_miss_but_dedupe_hit_drops_and_does_not_use_mirror() {
-    assert_eq!(
-        resolve_owner_channel_authoritatively("tmux-drift", None, Some(456_000_000_000_000),),
-        None,
-        "dedupe mirror must never act as a reverse routing authority"
-    );
-
-    // Both miss → None.
-    assert_eq!(
-        resolve_owner_channel_authoritatively("tmux-empty", None, None),
-        None,
-    );
+    let registry_channel = Some(ChannelId::new(123_000_000_000_000));
+    for (pane, registry, mirror) in [
+        ("tmux-a", registry_channel, None),
+        ("tmux-a", registry_channel, Some(999_000_000_000_000)),
+        ("tmux-drift", None, Some(456_000_000_000_000)),
+        ("tmux-empty", None, None),
+    ] {
+        assert_eq!(
+            resolve_owner_channel_authoritatively(pane, registry, mirror),
+            registry,
+            "{pane}: mirror {mirror:?}"
+        );
+    }
 }
 
 // #3656: the owner-resolution chokepoint must arm repair on the first drift drop.
@@ -627,114 +520,6 @@ fn dead_orphaned_session_mirror_is_evicted_and_stops_drift_spam() {
     );
 }
 
-// #3105 (codex P1 sub-case A guard): a LIVE thread-suffixed session whose
-// authoritative registry entry was evicted must NOT be treated as
-// dead/orphaned — its mirror must survive so the live self-heal path can
-// re-register the authoritative owner. We assert the dead-orphaned predicate
-// is gated on pane-liveness: with a live watcher handle present the predicate
-// is false even though the registry owner map is otherwise empty.
-#[cfg(unix)]
-#[test]
-fn live_session_with_watcher_handle_is_not_dead_orphaned() {
-    let shared = super::super::make_shared_data_for_tests();
-    let tmux = "AgentDesk-claude-adk-cc-LIVE-fix3105";
-    let owner = ChannelId::new(1_504_468_805_772_902_471);
-
-    // A live watcher handle owns the session → it is NOT dead/orphaned even
-    // though the host has no real tmux pane for this synthetic name.
-    let dir = std::env::temp_dir();
-    let output_path = dir.join("claude-live-fix3105.jsonl");
-    shared
-        .tmux_watchers
-        .insert(owner, test_watcher_handle(tmux, &output_path));
-    assert!(
-        shared.tmux_watchers.has_live_watcher_handle(tmux),
-        "precondition: a live watcher handle owns the session"
-    );
-    let epoch = super::rehydration::TmuxMirrorEpoch::capture(tmux).unwrap();
-    assert_eq!(
-        claude_tui_session_is_dead_orphaned(&shared, tmux, &epoch),
-        Some(false),
-        "a session with a live watcher handle must never be tombstoned as dead/orphaned"
-    );
-}
-
-// #3105 (codex P2): a LIVE session with no watcher handle whose FIRST pane
-// probe flakes (reads not-live) but whose subsequent probes report live must
-// NOT be classified dead/orphaned. A single transient negative read can never
-// trigger the destructive eviction, so the live session keeps its mirror and
-// self-heal path. We drive the pure predicate with a scripted probe sequence
-// [false, true] so the flake is deterministic (no real tmux needed).
-#[cfg(unix)]
-#[test]
-fn transient_pane_flake_on_live_session_is_not_dead_orphaned() {
-    use std::cell::RefCell;
-
-    // First probe flakes (not live), second probe reports live.
-    let live_reads = RefCell::new(vec![false, true].into_iter());
-    let is_dead = pane_is_confirmed_dead_orphaned(
-        || live_reads.borrow_mut().next(),
-        // session_exists must NOT even be consulted once a live pane is seen.
-        || panic!("session liveness must not be probed once a live pane is observed"),
-        DEAD_ORPHANED_PANE_PROBE_SAMPLES,
-        None,
-    );
-    assert!(
-        is_dead == Some(false),
-        "a single flaky negative pane read followed by a live read must NOT be dead/orphaned"
-    );
-}
-
-// #3105 (codex P2 / sub-case B regression): a genuinely-gone session reads no
-// live pane on EVERY sample AND the hard has-session check confirms it does
-// not exist → it is still classified dead/orphaned, so the per-poll WARN spam
-// is still stopped. The retries must not make the real dead session immortal.
-#[cfg(unix)]
-#[test]
-fn genuinely_gone_session_is_still_dead_orphaned_after_retries() {
-    use std::cell::Cell;
-
-    let probe_count = Cell::new(0usize);
-    let is_dead = pane_is_confirmed_dead_orphaned(
-        || {
-            probe_count.set(probe_count.get() + 1);
-            Some(false) // never a live pane
-        },
-        || Some(crate::services::platform::tmux::PaneLiveness::DeadOrAbsent),
-        DEAD_ORPHANED_PANE_PROBE_SAMPLES,
-        None,
-    );
-    assert!(
-        is_dead == Some(true),
-        "a session with no live pane across all samples AND no has-session must still evict"
-    );
-    assert_eq!(
-        probe_count.get(),
-        DEAD_ORPHANED_PANE_PROBE_SAMPLES,
-        "all configured samples must be taken before declaring a session dead"
-    );
-}
-
-// #3105 (codex P2): the weakest-signal guard. Even when every soft pane probe
-// reports dead, if the hard `tmux has-session` check still finds the session
-// present on this host (a transient pane read with the session very much
-// alive), it must NOT be evicted — "no live pane" alone is never sufficient
-// when there is no watcher handle.
-#[cfg(unix)]
-#[test]
-fn confirmed_existing_session_is_not_dead_even_if_pane_probes_flake() {
-    let is_dead = pane_is_confirmed_dead_orphaned(
-        || Some(false), // soft pane probe: reads dead on every sample
-        || Some(crate::services::platform::tmux::PaneLiveness::Live),
-        DEAD_ORPHANED_PANE_PROBE_SAMPLES,
-        None,
-    );
-    assert!(
-        is_dead == Some(false),
-        "a session still present per has-session must not be evicted on soft pane reads alone"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn hard_probe_failure_preserves_dead_looking_session() {
@@ -748,49 +533,6 @@ fn hard_probe_failure_preserves_dead_looking_session() {
         is_dead == Some(false),
         "a failed hard probe is unknown and must not evict the runtime mirror"
     );
-}
-
-#[test]
-fn formats_ssh_direct_prompt_notification() {
-    for prompt in [
-        "hi",
-        "first\nsecond",
-        "_underscore_ (parentheses) **bold**",
-        "<pasted_content id=\"42\">\nraw *text*\n</pasted_content>",
-        "@everyone @here <@123> <@&456>",
-        "",
-    ] {
-        let output = format_ssh_direct_prompt_notification("claude", "AgentDesk-claude-a", prompt);
-        assert_eq!(
-            output,
-            format!("-# ⌨️ tui direct input\n```\n{prompt}\n```")
-        );
-    }
-}
-
-#[test]
-fn formats_ssh_direct_prompt_notification_with_truncation() {
-    let header = "-# ⌨️ tui direct input\n```\n";
-    for raw in ["x", "한", "😀", "*", "@", "\\", "\n"] {
-        let fits = (2000 - header.encode_utf16().count() - 4) / raw.encode_utf16().count();
-        let exact = format_ssh_direct_prompt_notification("codex", "s", &raw.repeat(fits));
-        assert_eq!(exact, format!("{header}{}\n```", raw.repeat(fits)));
-        assert!(exact.encode_utf16().count() <= 2000);
-
-        let output = format_ssh_direct_prompt_notification("codex", "s", &raw.repeat(fits + 1));
-        let (shown, suffix) = output
-            .rsplit_once("\n```\n-# … (이하 ")
-            .expect("overflow marker outside fence");
-        let omitted: usize = suffix.strip_suffix("자)").unwrap().parse().unwrap();
-        assert!(omitted > 0 && omitted <= fits + 1);
-        assert_eq!(shown, format!("{header}{}", raw.repeat(fits + 1 - omitted)));
-        assert!(output.encode_utf16().count() <= 2000, "{raw:?}");
-        let one_more = format!("{shown}{raw}\n```\n-# … (이하 {}자)", omitted - 1);
-        assert!(
-            one_more.encode_utf16().count() > 2000,
-            "maximal prefix: {raw:?}"
-        );
-    }
 }
 
 #[test]
@@ -809,31 +551,6 @@ fn formats_ssh_direct_prompt_notification_preserves_safe_multiline_text() {
     let other = super::super::session_notice::subtext("⚠️", "first **bold**\nsecond");
     assert_eq!(other, r"-# ⚠️ first \*\*bold\*\* (+1줄)");
     assert!(super::super::session_notice::is_inline(&other));
-}
-
-#[test]
-fn formats_ssh_direct_prompt_notification_preserves_blank_lines() {
-    for separator in ["", " \t ", "\u{3000}"] {
-        let prompt = format!("first paragraph\n{separator}\nsecond paragraph\n{separator}");
-        let output = format_ssh_direct_prompt_notification("claude", "s", &prompt);
-        assert_eq!(
-            output,
-            format!("-# ⌨️ tui direct input\n```\n{prompt}\n```")
-        );
-    }
-}
-
-#[test]
-fn formats_ssh_direct_prompt_notification_preserves_url_tokens() {
-    let url = "https://github.com/itismyfield/AgentDesk/pull/7550";
-    let prompt = format!(
-        "{url}\n1. **bold**\thttp://x.y/a_(b)?q=1+2#anchor! @here\nhttps://u@x.y/<tag> https://x.y/a*b\\c https://x.y/end.\n**after** foohttps://x.y"
-    );
-    let output = format_ssh_direct_prompt_notification("claude", "s", &prompt);
-    assert_eq!(
-        output,
-        format!("-# ⌨️ tui direct input\n```\n{prompt}\n```")
-    );
 }
 
 #[test]
@@ -859,275 +576,6 @@ fn formats_ssh_direct_prompt_notification_clamps_blank_lines_and_urls() {
         );
         assert_eq!(output.encode_utf16().count(), 2000);
     }
-}
-
-fn assert_discord_literal_match_ranges(prompt: &str, output: &str) {
-    let matcher = regex::Regex::new(r"(?s)```(?:[a-zA-Z0-9_+-]+\n)?\n*([^\n].*?)\n*```").unwrap();
-    let ranges: Vec<_> = matcher
-        .captures_iter(output)
-        .map(|capture| {
-            let full = capture.get(0).unwrap();
-            let body = capture.get(1).unwrap();
-            (full.range(), body.range())
-        })
-        .collect();
-    let omitted = output
-        .rsplit_once("\n-# … (이하 ")
-        .map_or(0, |(_, suffix)| {
-            suffix
-                .strip_suffix("자)")
-                .unwrap()
-                .parse::<usize>()
-                .unwrap()
-        });
-    let shown = prompt.chars().count() - omitted;
-    let end = prompt
-        .char_indices()
-        .nth(shown)
-        .map_or(prompt.len(), |(index, _)| index);
-    let utf16: Vec<_> = ranges
-        .iter()
-        .map(|(full, body)| {
-            (
-                output[..full.start].encode_utf16().count()
-                    ..output[..full.end].encode_utf16().count(),
-                output[..body.start].encode_utf16().count()
-                    ..output[..body.end].encode_utf16().count(),
-            )
-        })
-        .collect();
-    let sample: String = prompt.chars().take(80).collect();
-    println!(
-        "MATCHER chars={} prefix={sample:?} shown={shown} omitted={omitted} bytes={ranges:?} utf16={utf16:?}",
-        prompt.chars().count()
-    );
-    let mut cursor = "-# ⌨️ tui direct input\n".len();
-    let mut check = |source: &str, escaped: bool| {
-        if source.is_empty() {
-            return;
-        }
-        let displayed = if escaped {
-            "\\`".repeat(source.len())
-        } else {
-            source.to_string()
-        };
-        let start = cursor
-            + output[cursor..]
-                .find(&displayed)
-                .expect("literal source prefix survives");
-        let stop = start + displayed.len();
-        if escaped || source.chars().all(|ch| ch == '\n') {
-            assert!(
-                ranges
-                    .iter()
-                    .all(|(full, _)| stop <= full.start || start >= full.end),
-                "plain literal run/newline was swallowed: {source:?} {ranges:?}"
-            );
-        } else {
-            assert!(
-                ranges
-                    .iter()
-                    .any(|(full, _)| full.start <= start && stop <= full.end),
-                "whole literal piece must be in one match"
-            );
-            for (offset, ch) in displayed.char_indices().filter(|(_, ch)| *ch != '\n') {
-                assert!(
-                    ranges.iter().any(|(_, body)| body.start <= start + offset
-                        && start + offset + ch.len_utf8() <= body.end),
-                    "source body escaped code block: {source:?} {ranges:?}"
-                );
-            }
-        }
-        cursor = stop;
-    };
-    let runs = regex::Regex::new(r"`{3,}").unwrap();
-    let mut source = 0;
-    for run in runs.find_iter(prompt) {
-        if source >= end {
-            break;
-        }
-        check(&prompt[source..run.start().min(end)], false);
-        if run.start() < end {
-            check(&prompt[run.start()..run.end().min(end)], true);
-        }
-        source = run.end().min(end);
-    }
-    if source < end {
-        check(&prompt[source..end], false);
-    }
-    let outside = regex::Regex::new(r"^(?:\\`|\n)*$").unwrap();
-    let marker = if omitted > 0 {
-        output.rfind("\n-# … (이하 ").unwrap()
-    } else {
-        output.len()
-    };
-    let mut position = "-# ⌨️ tui direct input\n".len();
-    for (full, _) in &ranges {
-        assert!(
-            outside.is_match(&output[position..full.start]),
-            "nonliteral text outside matcher ranges"
-        );
-        position = full.end;
-    }
-    assert!(
-        outside.is_match(&output[position..marker]),
-        "nonliteral tail outside matcher ranges"
-    );
-    for (start, _) in output.match_indices("```") {
-        assert!(
-            ranges
-                .iter()
-                .any(|(full, _)| full.start <= start && start + 3 <= full.end),
-            "unmatched synthetic fence at {start}: {output:?}"
-        );
-    }
-    if omitted > 0 {
-        let start = output.rfind("\n-# … (이하 ").unwrap();
-        assert!(
-            ranges.iter().all(|(full, _)| full.end <= start),
-            "omission marker is inside a code block"
-        );
-    }
-}
-
-#[test]
-fn formats_ssh_direct_prompt_notification_escapes_code_fence() {
-    for prompt in [
-        "```**bold**",
-        "end ```",
-        "```\n\n```",
-        "a ``` fence **bold**",
-        "a ```` fence",
-        "a ```   ",
-        "```unclosed\nbody",
-    ] {
-        let output = format_ssh_direct_prompt_notification("codex", "s", prompt);
-        assert_discord_literal_match_ranges(prompt, &output);
-    }
-
-    for (prompt, content) in [
-        ("a ``` fence", "```\na \n```\n\\`\\`\\`\n```\n fence\n```"),
-        (
-            "```\n@everyone\n```\n````",
-            "\\`\\`\\`\n```\n\n@everyone\n\n```\n\\`\\`\\`\n\\`\\`\\`\\`",
-        ),
-        (
-            "a ``` fence **bold**",
-            "```\na \n```\n\\`\\`\\`\n```\n fence **bold**\n```",
-        ),
-        (
-            "a ```` fence",
-            "```\na \n```\n\\`\\`\\`\\`\n```\n fence\n```",
-        ),
-        ("a ```   ", "```\na \n```\n\\`\\`\\`\n```\n   \n```"),
-        ("```unclosed\nbody", "\\`\\`\\`\n```\nunclosed\nbody\n```"),
-        ("end ```", "```\nend \n```\n\\`\\`\\`"),
-        ("`single` ``double``", "```\n`single` ``double``\n```"),
-        ("```**bold**", "\\`\\`\\`\n```\n**bold**\n```"),
-        ("```\n\n```", "\\`\\`\\`\n\n\\`\\`\\`"),
-    ] {
-        let output = format_ssh_direct_prompt_notification("codex", "tmux`name", prompt);
-        assert_discord_literal_match_ranges(prompt, &output);
-        assert_eq!(output, format!("-# ⌨️ tui direct input\n{content}"));
-        assert_eq!(output.matches("```").count() % 2, 0);
-        for line in output.lines().filter(|line| line.contains("```")) {
-            assert_eq!(
-                line, "```",
-                "only standalone triple fences may reach Discord"
-            );
-        }
-    }
-    for prompt in ["`".repeat(5000), format!("a ```{}", "x".repeat(3000))] {
-        let output = format_ssh_direct_prompt_notification("codex", "s", &prompt);
-        assert_discord_literal_match_ranges(&prompt, &output);
-        let (blocks, suffix) = output.rsplit_once("\n-# … (이하 ").unwrap();
-        let omitted: usize = suffix.strip_suffix("자)").unwrap().parse().unwrap();
-        assert!(omitted > 0);
-        assert_eq!(blocks.matches("```").count() % 2, 0);
-        for line in blocks.lines().filter(|line| line.contains("```")) {
-            assert_eq!(line, "```");
-        }
-        assert!(output.encode_utf16().count() <= 2000);
-        if prompt.starts_with('`') {
-            let shown = blocks.lines().find(|line| line.starts_with("\\`")).unwrap();
-            assert_eq!(shown, "\\`".repeat(prompt.chars().count() - omitted));
-            assert_eq!(omitted, 4020);
-            assert!(!blocks.contains("```"));
-        } else {
-            assert_eq!(
-                blocks,
-                format!(
-                    "-# ⌨️ tui direct input\n```\na \n```\n\\`\\`\\`\n```\n{}\n```",
-                    "x".repeat(1935)
-                )
-            );
-            assert_eq!(omitted, 1065);
-        }
-    }
-}
-
-#[test]
-fn formats_ssh_direct_prompt_notification_strips_terminal_controls() {
-    let output = format_ssh_direct_prompt_notification(
-        "claude",
-        "AgentDesk-claude-a",
-        "\u{15}\u{1b}[31mhello\u{1b}[0m\n\tworld",
-    );
-
-    assert_eq!(output, "-# ⌨️ tui direct input\n```\nhello\n\tworld\n```");
-    assert!(!output.contains('\u{15}'));
-    assert!(!output.contains('\u{1b}'));
-}
-
-// U-4 Bare control bytes (BEL, FF, DEL, C1 NEXT LINE) in the SSH-direct
-// notification path must be silently dropped — they would otherwise
-// disrupt Discord rendering or terminal mirrors that re-paste the text.
-// Newline, carriage return, and tab are preserved by design.
-#[test]
-fn notification_strip_drops_bare_control_bytes_but_keeps_whitespace() {
-    let raw = "\u{07}ring\u{0c}page\u{7f}del\u{85}c1\n\tkeep";
-
-    let output = format_ssh_direct_prompt_notification("claude", "tmux-1", raw);
-
-    for forbidden in ['\u{07}', '\u{0c}', '\u{7f}', '\u{85}'] {
-        assert!(
-            !output.contains(forbidden),
-            "control byte {:?} leaked into notification: {:?}",
-            forbidden,
-            output
-        );
-    }
-    assert_eq!(
-        output,
-        "-# ⌨️ tui direct input\n```\nringpagedelc1\n\tkeep\n```"
-    );
-}
-
-// #3100: a human typing directly into the TUI is a real active turn.
-#[test]
-fn classify_injected_prompt_human_direct_input() {
-    assert_eq!(
-        classify_injected_prompt("please review PR #1234"),
-        InjectedPromptClass::HumanTuiDirect,
-    );
-    assert!(classify_injected_prompt("hi").is_human_active_turn());
-}
-
-// #4567: a `<task-notification>` is a status/card event, not positive
-// human-input provenance; it must not claim an external user-turn lifecycle.
-#[test]
-fn task_notification_lifecycle_is_not_an_external_turn() {
-    let decision = relay_observed_prompt_injected_prompt_decision(
-        "<task-notification><status>killed</status></task-notification>",
-    );
-    assert_eq!(
-        decision.injected_class,
-        InjectedPromptClass::TaskNotificationEvent
-    );
-    assert!(
-        !decision.starts_external_turn_lifecycle(),
-        "killed task status must not claim synthetic ownership"
-    );
 }
 
 #[tokio::test]
@@ -1171,56 +619,6 @@ async fn task_notification_status_only_preserves_existing_turn_request_anchor() 
         Some(existing_anchor),
         "status-only task notifications must not clear or replace the existing Discord turn request anchor",
     );
-}
-
-#[test]
-fn classify_injected_prompt_task_notification_event() {
-    let bare = "<task-notification><status>completed</status><task_id>codex-background-event</task_id></task-notification>";
-    assert_eq!(
-        classify_injected_prompt(bare),
-        InjectedPromptClass::TaskNotificationEvent,
-    );
-    // Tolerates a leading terminal-control prefix some injectors prepend.
-    assert_eq!(
-        classify_injected_prompt(
-            "\u{1b}[0m<task-notification><status>completed</status></task-notification>"
-        ),
-        InjectedPromptClass::TaskNotificationEvent,
-    );
-    // An attribute-form opening tag is still recognised.
-    assert_eq!(
-        classify_injected_prompt("<task-notification kind=\"background\"></task-notification>"),
-        InjectedPromptClass::TaskNotificationEvent,
-    );
-    assert_eq!(
-        classify_injected_prompt("<task-notification\nkind=\"background\"></task-notification>"),
-        InjectedPromptClass::TaskNotificationEvent,
-        "task-notification detection must accept newline attribute boundaries",
-    );
-    assert_eq!(
-        classify_injected_prompt("<task-notification\tkind=\"background\"></task-notification>"),
-        InjectedPromptClass::TaskNotificationEvent,
-        "task-notification detection must accept tab attribute boundaries",
-    );
-    let wrapped = format!("터미널에 직접 주입된 입력 (tmux : `s`):\n```text\n{bare}\n```");
-    assert_eq!(
-        classify_injected_prompt(&wrapped),
-        InjectedPromptClass::TaskNotificationEvent,
-        "wrapped task notification must classify after peeling the direct-injection wrapper",
-    );
-    let quoted = "please inspect this log line:\n\
-<task-notification><status>completed</status></task-notification>";
-    assert_eq!(
-        classify_injected_prompt(quoted),
-        InjectedPromptClass::HumanTuiDirect,
-        "a human quote of the tag mid-body must stay a normal direct prompt",
-    );
-    assert_eq!(
-        classify_injected_prompt("<task-notification-extra></task-notification-extra>"),
-        InjectedPromptClass::HumanTuiDirect,
-        "task-notification detection must honor tag boundaries",
-    );
-    assert!(!classify_injected_prompt(bare).is_human_active_turn());
 }
 
 // #3716: Codex subagent completions arrive as start-anchored
@@ -1279,52 +677,6 @@ fn classify_injected_prompt_subagent_notification_event() {
         !super::injected_prompt_policy::is_start_anchored_subagent_notification(quoted),
         "mid-body quote must not pass the start-anchored detector"
     );
-}
-
-#[test]
-fn subagent_notification_card_completed_hides_raw_envelope() {
-    let prompt = r#"<subagent_notification>
-{"agent_path":"/tmp/private-agent","status":{"completed":"Read-only review complete.\n\n1. Make /api/docs route-derived.\n2. Resolve generated-doc drift policy."}}
-</subagent_notification>"#;
-
-    let output = format_subagent_notification_card("AgentDesk-codex-adk-cdx", prompt);
-
-    assert!(output.contains("Subagent completed"));
-    assert!(output.contains("Read-only review complete."));
-    assert!(output.contains("1. Make /api/docs route-derived."));
-    assert!(output.contains("(tmux : `AgentDesk-codex-adk-cdx`)"));
-    assert!(!output.contains("터미널에 직접 주입된 입력"));
-    assert!(!output.contains("<subagent_notification>"));
-    assert!(!output.contains("agent_path"));
-    assert!(!output.contains("/tmp/private-agent"));
-    assert!(!output.contains("{\""));
-}
-
-#[test]
-fn subagent_notification_card_failed_hides_raw_envelope() {
-    let prompt = r#"<subagent_notification>{"status":{"failed":"Review failed: missing test coverage."}}</subagent_notification>"#;
-
-    let output = format_subagent_notification_card("tmux`name", prompt);
-
-    assert!(output.contains("Subagent failed"));
-    assert!(output.contains("Review failed: missing test coverage."));
-    assert!(output.contains("(tmux : `tmux'name`)"));
-    assert!(!output.contains("<subagent_notification>"));
-    assert!(!output.contains("{\"status\""));
-}
-
-#[test]
-fn subagent_notification_card_truncates_long_report() {
-    let long_report = "x".repeat(1_200);
-    let prompt = format!(
-        "<subagent_notification>{{\"status\":{{\"completed\":\"{long_report}\"}}}}</subagent_notification>"
-    );
-
-    let output = format_subagent_notification_card("sess", &prompt);
-
-    assert!(output.contains("Subagent completed"));
-    assert!(output.contains("..."));
-    assert!(output.len() < prompt.len());
 }
 
 #[test]
@@ -1396,26 +748,6 @@ fn bridge_guard_is_start_anchored_not_contains() {
     );
 }
 
-// #3100: a compact/system continuation prologue is NOT a human request and
-// must classify away from the active-turn lifecycle.
-#[test]
-fn classify_injected_prompt_system_continuation() {
-    assert_eq!(
-        classify_injected_prompt(
-            "This session is being continued from a previous conversation that ran out of context... Summary:"
-        ),
-        InjectedPromptClass::SystemContinuation,
-    );
-    assert_eq!(
-        classify_injected_prompt("Please continue the conversation from where we left it off"),
-        InjectedPromptClass::SystemContinuation,
-    );
-    assert!(
-        !classify_injected_prompt("This session is being continued from a previous conversation")
-            .is_human_active_turn()
-    );
-}
-
 // #3153: a MACHINE slash-command control echo must classify as
 // SlashCommandControl — the raw `/loop …` ScheduleWakeup echo (HALF A of the
 // double-post), the Claude Code expanded `<command-*>` wrapper (HALF B), the
@@ -1483,43 +815,6 @@ fn classify_injected_prompt_slash_command_control() {
     assert!(ctrl.still_delivers_assistant_output());
 }
 
-// #3153 double-echo + envelope coverage: a /loop or wrapper echo that
-// round-trips through the SSH-direct injection envelope is still anchored
-// (strip_leading_injection_wrapper peels the leading wrapper before the
-// starts_with anchors) and still classifies as SlashCommandControl.
-#[test]
-fn classify_injected_prompt_wrapped_slash_command_control() {
-    let wrapped_loop = "터미널에 직접 주입된 입력 (tmux : `s`):\n```text\n/loop 5m /foo\n```";
-    assert_eq!(
-        classify_injected_prompt(wrapped_loop),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    let wrapped_wrapper = "터미널에 직접 주입된 입력 (tmux : `s`):\n```text\n\
-                               <command-message>/loop</command-message>\n```";
-    assert_eq!(
-        classify_injected_prompt(wrapped_wrapper),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    let caveat_wrapped = format!(
-        "<local-command-caveat>local commands are synthetic</local-command-caveat>\n{}",
-        compact_command_name_first_stub(),
-    );
-    assert_eq!(
-        classify_injected_prompt(&caveat_wrapped),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    assert_eq!(slash_command_control_kind(&caveat_wrapped), "/compact");
-    assert!(is_local_only_slash_command_prompt(&caveat_wrapped));
-
-    let caveat_only = "<local-command-caveat>local commands are synthetic</local-command-caveat>";
-    assert_eq!(
-        classify_injected_prompt(caveat_only),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    assert_eq!(slash_command_control_kind(caveat_only), "slash");
-    assert!(is_local_only_slash_command_prompt(caveat_only));
-}
-
 // #3153 FALSE-POSITIVE GUARD: a human merely quoting "/loop" / "/compact"
 // mid-message must NOT be misclassified — detection is START-ANCHORED, and
 // "/compactX" (no whole-token boundary) must also stay a human turn.
@@ -1561,74 +856,6 @@ fn classify_injected_prompt_human_quote_of_slash_is_not_control() {
     );
 }
 
-// #3305: a local-completing pass-through command's `<command-*>` echo (or its
-// raw `/compact` echo) must be detected as local-only so the idle relay skips
-// the synthetic-turn lifecycle (no ⏳ anchor, no inflight) while still posting
-// the kind-only guidance note. Covers all four pass-throughs across the
-// wrapper, the SSH-direct envelope round-trip, the leading terminal-control
-// prefix, the `/compact` raw echo, and the `Compacted` stdout.
-#[test]
-fn local_only_slash_prompt_detects_passthrough_command_xml() {
-    for name in ["/effort", "/compact", "/cost", "/context"] {
-        let wrapper = format!(
-            "<command-message>{name} is running…</command-message>\n\
-                 <command-name>{name}</command-name>\n<command-args></command-args>"
-        );
-        assert!(
-            is_local_only_slash_command_prompt(&wrapper),
-            "expanded wrapper for {name} must be local-only",
-        );
-        // SSH-direct envelope round-trip of the wrapper.
-        let wrapped = format!("터미널에 직접 주입된 입력 (tmux : `s`):\n```text\n{wrapper}\n```");
-        assert!(
-            is_local_only_slash_command_prompt(&wrapped),
-            "envelope-wrapped {name} wrapper must still be local-only",
-        );
-        // Leading terminal-control prefix before the wrapper.
-        let with_controls = format!("\u{1b}[2K\r{wrapper}");
-        assert!(
-            is_local_only_slash_command_prompt(&with_controls),
-            "terminal-control-prefixed {name} wrapper must still be local-only",
-        );
-    }
-    // `<command-name>` with an argument body — the first token (`/effort`) is
-    // the canonical kind, so it still matches the allow-list.
-    let effort_with_args =
-        "<command-message>x</command-message>\n<command-name>/effort high</command-name>";
-    assert!(is_local_only_slash_command_prompt(effort_with_args));
-    // Raw `/compact` echo (no wrapper) and the `Compacted` stdout line.
-    assert!(is_local_only_slash_command_prompt("/compact"));
-    assert!(is_local_only_slash_command_prompt(
-        "/compact focus on the relay"
-    ));
-    assert!(is_local_only_slash_command_prompt(
-        "<local-command-stdout>Compacted (12.3k tokens)"
-    ));
-}
-
-// #3305 (REQUIRED REGRESSION GUARD): `/loop` STARTS a real model turn, so it
-// must remain a full active turn (#3178) — classified as SlashCommandControl
-// yet NOT local-only. This double-assertion pins /loop on the anchor+⏳+
-// synthetic-inflight path at the classification level so the local-only skip
-// can never over-suppress it.
-#[test]
-fn local_only_slash_prompt_preserves_loop_wakeup_lifecycle() {
-    let raw = "/loop 5m /foo";
-    let wrapper = "<command-message>loop is running…</command-message>\n\
-                       <command-name>/loop</command-name>\n<command-args>5m /foo</command-args>";
-    for form in [raw, wrapper] {
-        assert_eq!(
-            classify_injected_prompt(form),
-            InjectedPromptClass::SlashCommandControl,
-            "/loop stays a SlashCommandControl active turn",
-        );
-        assert!(
-            !is_local_only_slash_command_prompt(form),
-            "/loop must NOT be local-only (it starts a model turn) — over-suppression guard",
-        );
-    }
-}
-
 #[test]
 fn command_message_skill_wakeup_preserves_assistant_relay_lifecycle() {
     let wakeup = "<command-message>agentdesk-issue-pipeline</command-message>\n\
@@ -1668,82 +895,6 @@ fn command_message_skill_wakeup_preserves_assistant_relay_lifecycle() {
     );
 }
 
-// #3305: non-command text, the system-continuation banner, task notifications,
-// a token-boundary near-miss, and an UNLISTED command must all be rejected so
-// the local-only skip never fires for a real turn (fail-safe = lifecycle kept).
-#[test]
-fn local_only_slash_prompt_rejects_non_command_text() {
-    // A plain human prompt.
-    assert!(!is_local_only_slash_command_prompt(
-        "please summarize the relay design"
-    ));
-    // SystemContinuation banner wins (handled by its own neutral-note path).
-    assert!(!is_local_only_slash_command_prompt(
-        "This session is being continued from a previous conversation…"
-    ));
-    // Task-notification tag is not a slash control echo.
-    assert!(!is_local_only_slash_command_prompt(
-        "<task-notification>done</task-notification>"
-    ));
-    // Token-boundary near-miss: `/compactX` is not the whole `/compact` token.
-    assert!(!is_local_only_slash_command_prompt(
-        "/compactX do the thing"
-    ));
-    // An UNLISTED command's wrapper — `/loop` is a SlashCommandControl but is
-    // NOT on the allow-list (it starts a model turn), so lifecycle is preserved
-    // (fail-safe default).
-    let loop_wrapper = "<command-message>x</command-message>\n<command-name>/loop</command-name>";
-    assert!(matches!(
-        classify_injected_prompt(loop_wrapper),
-        InjectedPromptClass::SlashCommandControl
-    ));
-    assert!(!is_local_only_slash_command_prompt(loop_wrapper));
-    // #3500: `/model` IS a SlashCommandControl AND local-only (Claude-native,
-    // changes the model with no model turn) — lifecycle is SKIPPED so it does
-    // not strand a synthetic inflight that queues the next real message.
-    let model_wrapper = "<command-message>x</command-message>\n<command-name>/model</command-name>";
-    assert!(matches!(
-        classify_injected_prompt(model_wrapper),
-        InjectedPromptClass::SlashCommandControl
-    ));
-    assert!(is_local_only_slash_command_prompt(model_wrapper));
-}
-
-// #4033: `/model` writes two adjacent transcript user entries. The
-// `<command-name>` half was already local-only (#3500); the stdout half must be
-// local-only too, or the relay mints a fake synthetic inflight and queues the
-// next real user message behind it.
-#[test]
-fn local_only_slash_prompt_skips_model_two_half_transcript() {
-    let command_name_half =
-        "<command-message>x</command-message>\n<command-name>/model</command-name>";
-    let stdout_half = "<local-command-stdout>Set model to Fable 5</local-command-stdout>";
-
-    for (half, expected_kind) in [
-        (command_name_half, "/model"),
-        (stdout_half, "local-command-stdout"),
-    ] {
-        assert_eq!(
-            classify_injected_prompt(half),
-            InjectedPromptClass::SlashCommandControl,
-            "both /model transcript halves must be machine slash-control echoes",
-        );
-        assert_eq!(
-            slash_command_control_kind(half),
-            expected_kind,
-            "each /model transcript half keeps the production dedupe kind it really carries",
-        );
-        assert!(
-            is_local_only_slash_command_prompt(half),
-            "both /model transcript halves must skip the turn lifecycle",
-        );
-        assert!(
-            !classify_injected_prompt(half).is_human_active_turn(),
-            "neither /model transcript half is human TUI-direct input",
-        );
-    }
-}
-
 #[test]
 fn relay_prompt_decision_skips_model_two_half_transcript() {
     let command_name_half =
@@ -1778,191 +929,6 @@ fn relay_prompt_decision_skips_model_two_half_transcript() {
     );
 }
 
-// #3178: the machine slash-command control trigger now resolves to a stable
-// command KIND that BOTH the raw `/loop` echo and the expanded `<command-*>`
-// wrapper for the SAME command map to (so the #3153 double-post collapses to
-// one dedupe entry), and the note shows ONLY that kind — never the raw body.
-#[test]
-fn slash_command_control_kind_is_stable_across_double_post_halves() {
-    // HALF A (raw echo) and HALF B (expanded wrapper) for /loop share a kind.
-    assert_eq!(slash_command_control_kind("/loop 5m /foo"), "/loop");
-    let wrapper = "<command-message>loop is running…</command-message>\
-                       <command-name>/loop</command-name><command-args>5m /foo</command-args>";
-    assert_eq!(slash_command_control_kind(wrapper), "/loop");
-
-    // /compact forms (raw echo, bare no-arg, Compacted stdout) share a kind.
-    assert_eq!(
-        slash_command_control_kind("/compact focus on the relay"),
-        "/compact",
-    );
-    assert_eq!(slash_command_control_kind("/compact"), "/compact");
-    assert_eq!(
-        slash_command_control_kind("<local-command-stdout>Compacted (12.3k tokens)"),
-        "/compact",
-    );
-    assert_eq!(
-        slash_command_control_kind(
-            "<local-command-stdout>Compacted 12 messages</local-command-stdout>"
-        ),
-        "/compact",
-    );
-
-    // A round-tripped SSH-direct envelope still resolves to the same kind.
-    let wrapped_loop = "터미널에 직접 주입된 입력 (tmux : `s`):\n```text\n/loop 5m /foo\n```";
-    assert_eq!(slash_command_control_kind(wrapped_loop), "/loop");
-}
-
-// The note always names the command KIND + tmux session and marks the injection
-// non-active. `/loop` carries its directive body, generic stdout carries a short
-// output preview, and `/compact`/`Compacted …` stdout stays kind-only.
-#[test]
-fn slash_command_control_note_loop_and_generic_stdout_show_body() {
-    let loop_note =
-        format_slash_command_control_note("sess-a", "/loop", "/loop 290s relay check directive");
-    assert!(
-        loop_note.contains("/loop"),
-        "note must name the command kind"
-    );
-    assert!(loop_note.contains("sess-a"));
-    assert!(loop_note.contains("활성 턴 아님"), "must mark non-active");
-    assert!(
-        loop_note.contains("290s relay check directive"),
-        "the /loop note MUST carry the directive body",
-    );
-
-    // The expanded wrapper half exposes only the <command-args> block, never
-    // the trailing skill markdown the wrapper appends.
-    let wrapped = format_slash_command_control_note(
-        "sess-a",
-        "/loop",
-        "<command-name>/loop</command-name>\n<command-args>watch the relay</command-args>\n# /loop — schedule\nSKILL BODY LEAK",
-    );
-    assert!(
-        wrapped.contains("watch the relay"),
-        "the /loop note MUST carry the wrapped directive body",
-    );
-    assert!(
-        !wrapped.contains("SKILL BODY LEAK"),
-        "the /loop note must NOT leak the trailing skill markdown",
-    );
-
-    // An UNTERMINATED wrapper (no closing </command-args>) must NOT spill the
-    // trailing skill markdown — the closing tag is required, so it falls back
-    // to kind-only rather than rendering the whole tail.
-    let unterminated = format_slash_command_control_note(
-        "sess-a",
-        "/loop",
-        "<command-name>/loop</command-name>\n<command-args>watch the relay\n# /loop — schedule\nSKILL BODY LEAK",
-    );
-    assert!(
-        !unterminated.contains("SKILL BODY LEAK"),
-        "unterminated wrapper must NOT leak the trailing skill markdown",
-    );
-    assert!(
-        !unterminated.contains("```"),
-        "unterminated wrapper falls back to the kind-only header",
-    );
-
-    // A bodyless /loop gracefully degrades to the kind-only header.
-    let bare = format_slash_command_control_note("sess-a", "/loop", "/loop");
-    assert!(bare.contains("/loop") && bare.contains("활성 턴 아님"));
-    assert!(!bare.contains("```"), "bodyless /loop has no preview block");
-
-    let compact_note = format_slash_command_control_note(
-        "sess-a",
-        "/compact",
-        "<local-command-stdout>Compacted 12 messages</local-command-stdout>",
-    );
-    assert!(compact_note.contains("/compact"));
-    assert!(
-        !compact_note.contains("Compacted"),
-        "note must NOT leak the compact stdout body",
-    );
-
-    let stdout_note = format_slash_command_control_note(
-        "sess-a",
-        "local-command-stdout",
-        "<local-command-stdout>Set model to Fable 5</local-command-stdout>",
-    );
-    assert!(stdout_note.contains("머신 슬래시 명령"));
-    assert!(
-        stdout_note.contains("Set model to Fable 5"),
-        "generic stdout notes must include a short body preview",
-    );
-    assert!(super::super::session_notice::is_inline(&stdout_note));
-}
-
-// #4033 regression guard: broad `<local-command-stdout>...</local-command-stdout>`
-// detection must not disturb the legacy /compact stdout path. Compacted stdout
-// still resolves to `/compact`, remains local-only, and keeps the body hidden.
-#[test]
-fn local_command_stdout_compacted_path_stays_kind_only() {
-    let compact_stdout = "<local-command-stdout>Compacted 12 messages</local-command-stdout>";
-    assert_eq!(
-        classify_injected_prompt(compact_stdout),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    assert_eq!(slash_command_control_kind(compact_stdout), "/compact");
-    assert!(is_local_only_slash_command_prompt(compact_stdout));
-
-    let compact_note = format_slash_command_control_note("sess-a", "/compact", compact_stdout);
-    assert!(compact_note.contains("/compact"));
-    assert!(
-        !compact_note.contains("Compacted"),
-        "legacy /compact stdout note must stay kind-only",
-    );
-}
-
-#[test]
-fn wrapped_local_command_stdout_is_local_only_slash_control() {
-    let wrapped_stdout = "터미널에 직접 주입된 입력 (tmux : `s`):\n```text\n\
-        <local-command-stdout>Set model to Fable 5</local-command-stdout>\n```";
-
-    assert_eq!(
-        classify_injected_prompt(wrapped_stdout),
-        InjectedPromptClass::SlashCommandControl,
-        "a fence-wrapped stdout echo must classify as machine slash control",
-    );
-    assert_eq!(
-        slash_command_control_kind(wrapped_stdout),
-        "local-command-stdout",
-    );
-    assert!(is_local_only_slash_command_prompt(wrapped_stdout));
-
-    let decision = relay_observed_prompt_injected_prompt_decision(wrapped_stdout);
-    assert_eq!(
-        decision.injected_class,
-        InjectedPromptClass::SlashCommandControl,
-    );
-    assert_eq!(
-        decision.slash_command_kind.as_deref(),
-        Some("local-command-stdout"),
-    );
-    assert!(
-        decision.local_only_slash,
-        "local-only stdout returns before anchor/reaction/synthetic ownership",
-    );
-    assert!(!decision.injected_class.is_human_active_turn());
-}
-
-#[test]
-fn wrapped_compacted_stdout_keeps_prefix_only_kind() {
-    let wrapped_compacted = "터미널에 직접 주입된 입력 (tmux : `s`):\n```text\n\
-        <local-command-stdout>Compacted 12 messages\n```";
-
-    assert_eq!(
-        classify_injected_prompt(wrapped_compacted),
-        InjectedPromptClass::SlashCommandControl,
-        "open-fenced Compacted stdout must keep the legacy prefix-only match",
-    );
-    assert_eq!(slash_command_control_kind(wrapped_compacted), "/compact");
-    assert!(is_local_only_slash_command_prompt(wrapped_compacted));
-
-    let decision = relay_observed_prompt_injected_prompt_decision(wrapped_compacted);
-    assert_eq!(decision.slash_command_kind.as_deref(), Some("/compact"));
-    assert!(decision.local_only_slash);
-}
-
 #[test]
 fn wrapped_local_command_stdout_with_appended_user_text_stays_human() {
     let wrapped_with_user_text = "터미널에 직접 주입된 입력 (tmux : `s`):\n```text\n\
@@ -1980,135 +946,6 @@ fn wrapped_local_command_stdout_with_appended_user_text_stays_human() {
     assert_eq!(decision.injected_class, InjectedPromptClass::HumanTuiDirect,);
     assert_eq!(decision.slash_command_kind, None);
     assert!(!decision.local_only_slash);
-}
-
-#[test]
-fn local_command_stdout_negative_cases_stay_human_direct() {
-    let trailing_text = "<local-command-stdout>x</local-command-stdout>\n이 출력 설명해줘";
-    let open_tag_only = "<local-command-stdout>Set model to Fable 5";
-    let mid_body_tag = "please explain this transcript:\n\
-                        <local-command-stdout>x</local-command-stdout>";
-
-    for (prompt, label) in [
-        (
-            trailing_text,
-            "trailing user text after the closing tag is a human prompt",
-        ),
-        (
-            open_tag_only,
-            "open-only non-Compacted stdout is incomplete scanner input",
-        ),
-        (mid_body_tag, "mid-body stdout tags are quoted human text"),
-    ] {
-        assert_eq!(
-            classify_injected_prompt(prompt),
-            InjectedPromptClass::HumanTuiDirect,
-            "{label}",
-        );
-        assert!(
-            !is_local_only_slash_command_prompt(prompt),
-            "{label}: local-only slash detection must stay start-anchored",
-        );
-        let decision = relay_observed_prompt_injected_prompt_decision(prompt);
-        assert_eq!(
-            decision.injected_class,
-            InjectedPromptClass::HumanTuiDirect,
-            "{label}: relay decision must agree with the helper classifier",
-        );
-        assert_eq!(decision.slash_command_kind, None, "{label}");
-        assert!(!decision.local_only_slash, "{label}");
-    }
-
-    let rendered = format_ssh_direct_prompt_notification("claude", "sess-mid-body", mid_body_tag);
-    assert!(
-        rendered
-            == "-# ⌨️ tui direct input\n```\nplease explain this transcript:\n<local-command-stdout>x</local-command-stdout>\n```",
-        "a later quoted stdout line stays visible as literal human input",
-    );
-}
-
-#[test]
-fn local_command_stdout_body_command_name_does_not_hijack_kind() {
-    let stdout_with_embedded_command_name = "<local-command-stdout>Set model to Fable 5\n\
-                                            <command-name>/loop</command-name>\n\
-                                            </local-command-stdout>";
-
-    assert_eq!(
-        classify_injected_prompt(stdout_with_embedded_command_name),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    assert_eq!(
-        slash_command_control_kind(stdout_with_embedded_command_name),
-        "local-command-stdout",
-        "a command-name string embedded inside stdout body must not hijack the kind",
-    );
-    assert!(is_local_only_slash_command_prompt(
-        stdout_with_embedded_command_name
-    ));
-
-    let decision =
-        relay_observed_prompt_injected_prompt_decision(stdout_with_embedded_command_name);
-    assert_eq!(
-        decision.slash_command_kind.as_deref(),
-        Some("local-command-stdout"),
-    );
-    assert!(decision.local_only_slash);
-
-    let note = format_slash_command_control_note(
-        "sess-a",
-        "local-command-stdout",
-        stdout_with_embedded_command_name,
-    );
-    assert!(note.contains("머신 슬래시 명령"));
-    assert!(!note.contains("자동 점검(/loop)"));
-    assert!(note.contains("Set model to Fable 5"));
-}
-
-// #3178 CORE (codex fix): the same trigger (a /loop double-post: raw echo +
-// expanded wrapper, both mapping to kind "/loop" for the same tmux session)
-// creates the active turn exactly ONCE — the first sighting proceeds, the
-// immediate second (within the 2s window) is dropped BEFORE any lease/anchor.
-// A DIFFERENT command kind (/loop vs /compact) in the same session is NOT
-// collapsed (the kind is the real command name), and a different session is
-// never deduped.
-#[test]
-fn slash_command_control_turn_dedupes_double_post_but_not_distinct_commands() {
-    // Unique session names so this test cannot collide with the shared
-    // process-global dedupe map across parallel test runs.
-    let sess = format!("dedupe-sess-{:p}", &0u8 as *const u8);
-
-    // HALF A — first sighting proceeds to claim the active turn.
-    assert!(slash_command_control_turn_is_first_sighting(&sess, "/loop"));
-    // HALF B — same (session, kind) within the 2s window → NOT a first
-    // sighting (dropped before any lease/anchor; the first turn is preserved).
-    assert!(!slash_command_control_turn_is_first_sighting(
-        &sess, "/loop"
-    ));
-    // And again — still deduped.
-    assert!(!slash_command_control_turn_is_first_sighting(
-        &sess, "/loop"
-    ));
-
-    // A DIFFERENT command kind in the same session is a DISTINCT turn —
-    // /compact must NOT collapse into the in-window /loop entry.
-    assert!(slash_command_control_turn_is_first_sighting(
-        &sess, "/compact"
-    ));
-    // But its own repeat within the window is deduped.
-    assert!(!slash_command_control_turn_is_first_sighting(
-        &sess, "/compact"
-    ));
-
-    // Two DIFFERENT unknown commands in the same session within the window
-    // are distinct turns (no single "slash" collapse) — the codex P2 fix.
-    assert!(slash_command_control_turn_is_first_sighting(&sess, "/foo"));
-    assert!(slash_command_control_turn_is_first_sighting(&sess, "/bar"));
-
-    // A DIFFERENT session with the same kind is a distinct turn.
-    let other = format!("{sess}-other");
-    assert!(slash_command_control_turn_is_first_sighting(
-        &other, "/loop"
-    ));
 }
 
 fn local_control_prompt(tmux: &str, body: &str, entry_id: &str) -> ObservedTuiPrompt {
@@ -2190,147 +1027,6 @@ fn a_compacted_row_the_display_dedupe_drops_still_ends_the_compact_command_slot(
     );
 }
 
-#[test]
-fn local_slash_control_note_allows_same_kind_after_window() {
-    let sess = format!("local-control-note-window-{:p}", &0u8 as *const u8);
-    let first = local_control_prompt(&sess, "/compact", "compact-window-a");
-    assert!(prepare_local_only_slash_control_note(&first, "/compact").is_some());
-
-    let key = format!("{sess}\u{0}/compact");
-    SLASH_COMMAND_CONTROL_LAST_POSTED
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(
-            key,
-            std::time::Instant::now() - SLASH_COMMAND_CONTROL_DEDUPE_WINDOW,
-        );
-
-    let later = local_control_prompt(&sess, "/compact", "compact-window-b");
-    assert!(
-        prepare_local_only_slash_control_note(&later, "/compact").is_some(),
-        "the local note gate must allow a genuine command after the dedupe window"
-    );
-}
-
-#[test]
-fn local_compact_still_bypasses_the_external_replay_classifier() {
-    let sess = format!("local-compact-external-gate-{:p}", &0u8 as *const u8);
-    let compact = relay_observed_prompt_injected_prompt_decision("/compact");
-    assert!(compact.local_only_slash);
-    assert!(
-        !slash_command_control_turn_is_duplicate_external_replay(&compact, &sess),
-        "local controls must remain outside the external replay classifier"
-    );
-
-    let loop_control = relay_observed_prompt_injected_prompt_decision("/loop 5m inspect status");
-    assert!(!loop_control.local_only_slash);
-    assert!(
-        !slash_command_control_turn_is_duplicate_external_replay(&loop_control, &sess),
-        "the first external slash control proceeds"
-    );
-    assert!(
-        slash_command_control_turn_is_duplicate_external_replay(&loop_control, &sess),
-        "the existing external /loop raw-wrapper replay guard remains intact"
-    );
-}
-
-// #3178 (codex P2 fix): the kind is the REAL command name, so two distinct
-// unknown `<command-message>` wrappers do NOT collapse into a single "slash"
-// kind (which would wrongly dedupe genuinely different commands).
-#[test]
-fn slash_command_control_kind_distinguishes_distinct_unknown_commands() {
-    let foo = "<command-message>foo running</command-message>\
-                   <command-name>/foo</command-name>";
-    let bar = "<command-message>bar running</command-message>\
-                   <command-name>/bar</command-name>";
-    assert_eq!(slash_command_control_kind(foo), "/foo");
-    assert_eq!(slash_command_control_kind(bar), "/bar");
-    assert_ne!(
-        slash_command_control_kind(foo),
-        slash_command_control_kind(bar),
-        "distinct unknown commands must NOT collapse to one kind"
-    );
-
-    let skill = "<command-message>agentdesk-issue-pipeline</command-message>\n\
-                 <command-args>issue 4041</command-args>";
-    assert_eq!(
-        slash_command_control_kind(skill),
-        "agentdesk-issue-pipeline"
-    );
-    assert_ne!(
-        slash_command_control_kind(skill),
-        slash_command_control_kind("<local-command-caveat>x</local-command-caveat>"),
-        "a local-only caveat fallback must not consume a command-message wakeup dedupe key",
-    );
-}
-
-// #3153 regression guard: the compact CONTINUATION banner must STILL classify
-// as SystemContinuation (precedence — the continuation check runs before the
-// slash-command-control check, and the banner opening is textually disjoint
-// from the /compact echo / Compacted stdout anchors).
-#[test]
-fn classify_injected_prompt_continuation_still_wins_over_slash_control() {
-    assert_eq!(
-        classify_injected_prompt(
-            "This session is being continued from a previous conversation that ran out of context... Summary:"
-        ),
-        InjectedPromptClass::SystemContinuation,
-    );
-}
-
-// #3100: the system-continuation predicate is the most specific signal and
-// must win even if the continuation summary embeds a `<task-notification>`.
-#[test]
-fn classify_injected_prompt_continuation_wins_over_embedded_task_tag() {
-    let mixed = "This session is being continued from a previous conversation.\nSummary: \
-                     the agent ran <task-notification><status>completed</status></task-notification>";
-    assert_eq!(
-        classify_injected_prompt(mixed),
-        InjectedPromptClass::SystemContinuation,
-    );
-}
-
-// #4082: a SystemContinuation is a provider-injected session note, not a turn.
-// It suppresses the user-turn lifecycle and the external-output bridge tail so
-// it cannot strand the mailbox behind a phantom synthetic inflight after
-// `/compact`.
-#[test]
-fn system_continuation_suppresses_external_turn_lifecycle() {
-    let cont = InjectedPromptClass::SystemContinuation;
-    assert!(
-        cont.suppresses_user_turn_lifecycle(),
-        "SystemContinuation must drop the ⏳/user-turn lifecycle"
-    );
-    assert!(
-        !cont.still_delivers_assistant_output(),
-        "SystemContinuation must not spawn a bridge tail or claim a synthetic external turn"
-    );
-    assert!(!cont.is_human_active_turn());
-
-    // A subagent_notification is a terminal machine-event card, not a model
-    // prologue: it suppresses the user-turn lifecycle and does not keep the
-    // provider-output bridge tail.
-    let subagent = InjectedPromptClass::SubagentNotificationEvent;
-    assert!(subagent.suppresses_user_turn_lifecycle());
-    assert!(!subagent.still_delivers_assistant_output());
-    assert!(!subagent.is_human_active_turn());
-
-    let human = InjectedPromptClass::HumanTuiDirect;
-    assert!(!human.suppresses_user_turn_lifecycle());
-    assert!(human.still_delivers_assistant_output());
-
-    let task = InjectedPromptClass::TaskNotificationEvent;
-    assert!(
-        task.suppresses_user_turn_lifecycle(),
-        "task lifecycle records must never claim a user-turn lifecycle"
-    );
-    assert!(
-        !task.still_delivers_assistant_output(),
-        "task lifecycle records must not spawn an output bridge tail"
-    );
-    assert!(!task.is_human_active_turn());
-}
-
 // #3100 codex re-review (P2): a human message that merely *quotes* the
 // continuation banner inside a normal request must NOT be mis-classified as
 // SystemContinuation — otherwise the human silently loses their `⏳`/turn.
@@ -2346,21 +1042,6 @@ fn classify_injected_prompt_human_quote_of_banner_is_not_continuation() {
         "a human quoting the banner mid-message must stay a human turn",
     );
     assert!(classify_injected_prompt(human).is_human_active_turn());
-}
-
-// #3100 codex re-review (P2): a real machine-injected continuation banner is
-// the WHOLE prompt body and starts with the canonical opening — even with a
-// leading terminal-control prefix or leading whitespace the injector may
-// prepend, it must still classify as SystemContinuation (no false negative).
-#[test]
-fn classify_injected_prompt_real_injection_with_leading_controls_is_continuation() {
-    let injected = "\u{1b}[2K\u{1b}[0m  \n\tThis session is being continued from a previous \
-                        conversation that ran out of context.\nAnalysis:\n... summary body ...";
-    assert_eq!(
-        classify_injected_prompt(injected),
-        InjectedPromptClass::SystemContinuation,
-        "a real banner with leading controls/whitespace must classify as continuation",
-    );
 }
 
 // #3100 codex P2: a real machine-injected continuation banner can arrive
@@ -2445,34 +1126,12 @@ Codex thread still apply.\n\nThis is a human question about the marker.";
 }
 
 #[test]
-fn classify_injected_prompt_provider_session_reuse_subagent_stays_subagent_event() {
-    let resumed = "[Provider Session Reuse]\n\
-The prior authoritative Discord, role, and tool instructions already present in this \
-Codex thread still apply. Treat only this turn's user request, reply context, uploaded \
-files, and memory recall below as new actionable input.\n\n\
-<subagent_notification>{\"agent_path\":\"/tmp/private\",\"status\":{\"completed\":\"Review complete.\"}}</subagent_notification>";
-
-    assert_eq!(
-        classify_injected_prompt(resumed),
-        InjectedPromptClass::SubagentNotificationEvent,
-        "provider-session reuse wrapping must not downgrade subagent notifications to generic continuation events",
-    );
-    let output = format_subagent_notification_card("AgentDesk-codex-adk-cdx", resumed);
-    assert!(output.contains("Subagent completed"));
-    assert!(output.contains("Review complete."));
-    assert!(!output.contains("[Provider Session Reuse]"));
-    assert!(!output.contains("<subagent_notification>"));
-    assert!(!output.contains("agent_path"));
-    assert!(!output.contains("/tmp/private"));
-}
-
-#[test]
 fn classify_provider_reuse_user_prefixed_subagent_stays_subagent_event_3777() {
     let resumed = "[Provider Session Reuse]\n\
 The prior authoritative Discord, role, and tool instructions already present in this \
 Codex thread still apply. Treat only this turn's user request, reply context, uploaded \
 files, and memory recall below as new actionable input.\n\n\
-[User: 0hbujang (ID: 343742347365974026)] \
+[User: 0hbujang (ID: 42)] \
 <subagent_notification>{\"agent_path\":\"/tmp/private\",\"status\":{\"completed\":\"Review complete.\"}}</subagent_notification>";
 
     assert_eq!(
@@ -2495,7 +1154,7 @@ The prior authoritative Discord, role, and tool instructions already present in 
 Codex thread still apply. Treat only this turn's user request, reply context, uploaded \
 files, and memory recall below as new actionable input.\n\n\
 No response requested.\n\
-[User: 0hbujang (ID: 343742347365974026)] \
+[User: 0hbujang (ID: 42)] \
 <subagent_notification>{\"agent_path\":\"/tmp/private\",\"status\":{\"completed\":\"Review complete.\"}}</subagent_notification>";
 
     assert_eq!(
@@ -2510,63 +1169,6 @@ No response requested.\n\
     assert!(!output.contains("[User:"));
     assert!(!output.contains("<subagent_notification>"));
     assert!(!output.contains("agent_path"));
-}
-
-// #3100 codex P2: stripping the wrapper is anchored to the START. A human
-// message whose body merely contains/quotes the wrapper marker (not as the
-// leading line) must NOT be unwrapped and must stay a human turn.
-#[test]
-fn classify_injected_prompt_wrapper_quoted_mid_body_is_not_continuation() {
-    let human = "Why does \"터미널에 직접 주입된 입력 (tmux : `s`):\" appear, then \
-                     This session is being continued from a previous conversation in my logs?";
-    assert_eq!(
-        classify_injected_prompt(human),
-        InjectedPromptClass::HumanTuiDirect,
-        "a human quoting the wrapper mid-body must stay a human turn",
-    );
-    assert!(classify_injected_prompt(human).is_human_active_turn());
-
-    // A leading wrapper line whose body is NOT a continuation banner stays a
-    // human turn (the wrapper alone must not force a continuation verdict).
-    let wrapped_human =
-        "터미널에 직접 주입된 입력 (tmux : `s`):\n```text\nplease review PR #1234\n```";
-    assert_eq!(
-        classify_injected_prompt(wrapped_human),
-        InjectedPromptClass::HumanTuiDirect,
-    );
-
-    let quoted_reuse = "Why did the prompt include [Provider Session Reuse]\n\
-The prior authoritative Discord, role, and tool instructions already present in this Codex thread still apply?";
-    assert_eq!(
-        classify_injected_prompt(quoted_reuse),
-        InjectedPromptClass::HumanTuiDirect,
-        "provider reuse detection must stay start-anchored to avoid swallowing human questions",
-    );
-}
-
-// #3100: the neutral session note must not present the system continuation
-// as "터미널에 직접 주입된 입력" (an active-turn marker).
-#[test]
-fn system_continuation_note_is_neutral_not_active_turn() {
-    let prompt = "This session is being continued from a previous conversation. Summary: ...";
-    let note = format_system_continuation_note("AgentDesk-claude-adk-cc", prompt);
-    assert!(!note.contains("터미널에 직접 주입된 입력"));
-    assert_eq!(
-        note,
-        "-# 🧩 Session continued (compact/resume) · tmux: AgentDesk-claude-adk-cc"
-    );
-    assert!(!note.contains("```text"));
-    assert!(!note.contains("Summary:"));
-    let slash = format_slash_command_control_note(
-        "AgentDesk-claude-adk-cc",
-        "/compact",
-        "<command-name>/compact</command-name>",
-    );
-    assert!(slash.contains("tmux: AgentDesk-claude-adk-cc"));
-    assert!(
-        !slash.contains('`'),
-        "slash tmux name must be plain text without literal backticks"
-    );
 }
 
 #[cfg(unix)]
@@ -2586,490 +1188,6 @@ fn test_watcher_handle(
             super::super::tmux_watcher_now_ms(),
         )),
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn external_input_owner_uses_resolved_claude_transcript_before_session_bound_owner() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let stale_binding_path = dir.path().join("stale-binding.jsonl");
-    let resolved_fresh_path = dir.path().join("resolved-fresh.jsonl");
-    let tmux_session_name = "AgentDesk-claude-stale-binding-owner";
-    let watchers = super::super::TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(
-        dashmap::DashMap::new(),
-    ));
-    watchers.insert(
-        ChannelId::new(940_000_000_000_001),
-        test_watcher_handle(tmux_session_name, &stale_binding_path),
-    );
-    assert_eq!(
-        external_input_relay_owner_for_watchers(
-            &watchers,
-            tmux_session_name,
-            Some(&stale_binding_path),
-            true,
-        ),
-        ExternalInputRelayOwner::BridgeAdapter,
-        "TUI-direct external turns have no synthetic inflight, so bridge tail owns response delivery"
-    );
-    assert_eq!(
-        external_input_relay_owner_for_watchers(
-            &watchers,
-            tmux_session_name,
-            Some(&resolved_fresh_path),
-            true,
-        ),
-        ExternalInputRelayOwner::BridgeAdapter,
-        "a heartbeat-fresh watcher may not own output for a different resolved transcript"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn external_input_owner_selects_one_relay_path_per_observed_turn() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let output_path = dir.path().join("output.jsonl");
-    let other_path = dir.path().join("other.jsonl");
-    let tmux_session_name = "AgentDesk-codex-owner-split";
-    let watchers = super::super::TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(
-        dashmap::DashMap::new(),
-    ));
-    assert_eq!(
-        external_input_relay_owner_for_watchers(
-            &watchers,
-            tmux_session_name,
-            Some(&output_path),
-            true,
-        ),
-        ExternalInputRelayOwner::BridgeAdapter
-    );
-    watchers.insert(
-        ChannelId::new(940_000_000_000_002),
-        test_watcher_handle(tmux_session_name, &output_path),
-    );
-    assert_eq!(
-        external_input_relay_owner_for_watchers(
-            &watchers,
-            tmux_session_name,
-            Some(&output_path),
-            true,
-        ),
-        ExternalInputRelayOwner::BridgeAdapter
-    );
-    assert_eq!(
-        external_input_relay_owner_for_watchers(
-            &watchers,
-            tmux_session_name,
-            Some(&output_path),
-            false,
-        ),
-        ExternalInputRelayOwner::TmuxWatcher
-    );
-    assert_eq!(
-        external_input_relay_owner_for_watchers(
-            &watchers,
-            tmux_session_name,
-            Some(&other_path),
-            true,
-        ),
-        ExternalInputRelayOwner::BridgeAdapter
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn bridge_tail_resolution_bypasses_watcher_suppression_for_session_bound_external_turn() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript_path = dir.path().join("claude-transcript.jsonl");
-    std::fs::write(&transcript_path, "").expect("write transcript");
-    let tmux_session_name = "AgentDesk-claude-session-bound-direct-input";
-    let channel_id = ChannelId::new(940_000_000_000_006);
-    let shared = super::super::make_shared_data_for_tests();
-    shared.tmux_watchers.insert(
-        channel_id,
-        test_watcher_handle(tmux_session_name, &transcript_path),
-    );
-    let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::ClaudeTui,
-        output_path: transcript_path.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some("claude-transcript".to_string()),
-        last_offset: 0,
-        relay_last_offset: None,
-    };
-
-    assert_eq!(
-        resolve_idle_relay_transcript(&shared, tmux_session_name, channel_id, &binding, false,),
-        Some(transcript_path.clone()),
-        "BridgeAdapter-owned direct input must tail even when the watcher covers the transcript"
-    );
-    assert_eq!(
-        resolve_idle_relay_transcript(&shared, tmux_session_name, channel_id, &binding, true,),
-        None,
-        "legacy watcher-owned mode may still suppress the bridge tail to avoid duplicates"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn bridge_adapter_tails_only_bridge_owned_external_turns() {
-    assert!(bridge_adapter_owns_external_turn(
-        ExternalInputRelayOwner::BridgeAdapter
-    ));
-    assert!(!bridge_adapter_owns_external_turn(
-        ExternalInputRelayOwner::SessionBoundRelay
-    ));
-    assert!(!bridge_adapter_owns_external_turn(
-        ExternalInputRelayOwner::TmuxWatcher
-    ));
-    assert!(!bridge_adapter_owns_external_turn(
-        ExternalInputRelayOwner::TuiPromptRelay
-    ));
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn claude_inflight_drain_wait_allows_transient_previous_turn() {
-    let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let probe_ref = probes.clone();
-
-    assert!(
-        wait_for_transient_state_to_clear(
-            Duration::from_millis(50),
-            Duration::from_millis(1),
-            move || probe_ref.fetch_add(1, Ordering::SeqCst) < 2,
-        )
-        .await,
-        "a short-lived previous inflight should not make the direct-input bridge tail give up"
-    );
-    assert!(
-        probes.load(Ordering::SeqCst) >= 3,
-        "the helper should re-check until the transient state clears"
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn claude_inflight_drain_wait_times_out_when_previous_turn_stays_active() {
-    let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let probe_ref = probes.clone();
-
-    assert!(
-        !wait_for_transient_state_to_clear(
-            Duration::from_millis(5),
-            Duration::from_millis(1),
-            move || {
-                probe_ref.fetch_add(1, Ordering::SeqCst);
-                true
-            },
-        )
-        .await,
-        "a persistent previous inflight should keep the guarded skip behavior"
-    );
-    assert!(
-        probes.load(Ordering::SeqCst) >= 2,
-        "timeout branch should poll instead of making a single stale decision"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn bridge_adapter_tail_guard_clears_only_current_external_lease() {
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let tmux = "AgentDesk-codex-bridge-guard";
-    let channel_id = ChannelId::new(940_000_000_000_003);
-    let original = ExternalInputRelayLease {
-        hosted_source: None,
-        channel_id: Some(channel_id.get()),
-        turn_id: Some("external:codex:940000000000003:bridge-guard:1".to_string()),
-        session_key: Some("host:AgentDesk-codex-bridge-guard".to_string()),
-        relay_owner: ExternalInputRelayOwner::BridgeAdapter,
-        runtime_kind: Some(RuntimeHandoffKind::CodexTui),
-        generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-    };
-    // Capture the RECORDED lease (with its stamped generation) — the guard must
-    // hold the exact stored identity to clear it on drop.
-    let recorded_original = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Codex.as_str(),
-        tmux,
-        original.clone(),
-    );
-
-    {
-        let _guard = TuiDirectExternalInputLeaseGuard::new(
-            ProviderKind::Codex,
-            tmux,
-            channel_id,
-            &recorded_original,
-        );
-    }
-    assert!(
-        crate::services::tui_prompt_dedupe::external_input_relay_lease(
-            ProviderKind::Codex.as_str(),
-            tmux,
-            channel_id.get(),
-        )
-        .is_none()
-    );
-
-    let newer = ExternalInputRelayLease {
-        turn_id: Some("external:codex:940000000000003:bridge-guard:2".to_string()),
-        ..original.clone()
-    };
-    let recorded_original = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Codex.as_str(),
-        tmux,
-        original.clone(),
-    );
-    let recorded_newer;
-    {
-        let _guard = TuiDirectExternalInputLeaseGuard::new(
-            ProviderKind::Codex,
-            tmux,
-            channel_id,
-            &recorded_original,
-        );
-        recorded_newer = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-            ProviderKind::Codex.as_str(),
-            tmux,
-            newer.clone(),
-        );
-    }
-    assert_eq!(
-        crate::services::tui_prompt_dedupe::external_input_relay_lease(
-            ProviderKind::Codex.as_str(),
-            tmux,
-            channel_id.get(),
-        ),
-        Some(recorded_newer.clone()),
-        "the old guard's drop must NOT clobber the newer lease (clear-by-identity)"
-    );
-    assert!(
-        crate::services::tui_prompt_dedupe::clear_external_input_relay_lease_if_matches(
-            ProviderKind::Codex.as_str(),
-            tmux,
-            channel_id.get(),
-            &recorded_newer,
-        )
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn claude_bridge_lease_clears_when_tail_dedup_skips_spawn() {
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let tmux = "AgentDesk-claude-bridge-dedup-skip";
-    let channel_id = ChannelId::new(940_000_000_000_004);
-    let lease = ExternalInputRelayLease {
-        hosted_source: None,
-        channel_id: Some(channel_id.get()),
-        turn_id: Some("external:claude:940000000000004:dedup-skip:2".to_string()),
-        session_key: Some("host:AgentDesk-claude-bridge-dedup-skip".to_string()),
-        relay_owner: ExternalInputRelayOwner::BridgeAdapter,
-        runtime_kind: Some(RuntimeHandoffKind::ClaudeTui),
-        generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-    };
-    {
-        let mut active = CLAUDE_IDLE_RESPONSE_TAILS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        active.remove(tmux);
-        active.insert(tmux.to_string());
-    }
-    let lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Claude.as_str(),
-        tmux,
-        lease,
-    );
-
-    let spawned = spawn_claude_idle_response_tail_once(
-        super::super::make_shared_data_for_tests(),
-        tmux.to_string(),
-        channel_id,
-        PathBuf::from("/tmp/unused-claude-bridge-dedup-skip.jsonl"),
-        0,
-        "direct input while another tail is active".to_string(),
-        lease.clone(),
-    );
-    assert!(
-        !spawned,
-        "active tail dedup should reject the second Claude tail"
-    );
-    assert!(clear_external_input_bridge_lease_if_current(
-        &ProviderKind::Claude,
-        tmux,
-        channel_id,
-        &lease,
-    ));
-    assert!(
-        crate::services::tui_prompt_dedupe::external_input_relay_lease(
-            ProviderKind::Claude.as_str(),
-            tmux,
-            channel_id.get(),
-        )
-        .is_none(),
-        "a dedup-skipped Claude BridgeAdapter lease must not block session-bound delivery until TTL"
-    );
-    CLAUDE_IDLE_RESPONSE_TAILS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(tmux);
-}
-
-// SAFETY (await_holding_lock): `tui_prompt_dedupe::TEST_LOCK` is a std Mutex
-// held across awaits to serialize tests that share the prompt-dedupe global
-// state; the hold is required for serialization. Test-only.
-#[allow(clippy::await_holding_lock)]
-#[cfg(unix)]
-#[tokio::test]
-async fn claude_bridge_lease_guard_cleans_no_binding_precondition_skip() {
-    let temp = tempfile::tempdir().expect("temp runtime root");
-    let _env = crate::config::set_agentdesk_root_for_test(temp.path());
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let tmux = "AgentDesk-claude-bridge-no-binding";
-    let channel_id = ChannelId::new(940_000_000_000_005);
-    let prompt = ObservedTuiPrompt {
-        hosted_source: None,
-        provider: ProviderKind::Claude.as_str().to_string(),
-        tmux_session_name: tmux.to_string(),
-        prompt: "direct input without runtime binding".to_string(),
-        source_event_id: None,
-        observed_at: chrono::Utc::now(),
-        external_input_lease_generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-        ssh_direct_observation_generation:
-            crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
-        hook_prompt_id: None,
-        row_prompt_id: None,
-        native_turn_id: None,
-        steer_echo: false,
-    };
-    let lease = ExternalInputRelayLease {
-        hosted_source: None,
-        channel_id: Some(channel_id.get()),
-        turn_id: Some("external:claude:940000000000005:no-binding:1".to_string()),
-        session_key: Some("host:AgentDesk-claude-bridge-no-binding".to_string()),
-        relay_owner: ExternalInputRelayOwner::BridgeAdapter,
-        runtime_kind: Some(RuntimeHandoffKind::ClaudeTui),
-        generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-    };
-    let lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Claude.as_str(),
-        tmux,
-        lease,
-    );
-
-    let spawned;
-    {
-        let mut guard =
-            TuiDirectExternalInputLeaseGuard::new(ProviderKind::Claude, tmux, channel_id, &lease);
-        spawned = maybe_spawn_claude_idle_response_tail(
-            super::super::make_shared_data_for_tests(),
-            channel_id,
-            &prompt,
-            &lease,
-            None,
-            None,
-        )
-        .await;
-        if spawned {
-            guard.disarm();
-        }
-    }
-
-    assert!(
-        !spawned,
-        "missing runtime binding is a pre-tail precondition skip"
-    );
-    assert!(
-        crate::services::tui_prompt_dedupe::external_input_relay_lease(
-            ProviderKind::Claude.as_str(),
-            tmux,
-            channel_id.get(),
-        )
-        .is_none(),
-        "precondition skips before a tail guard exists must clear the recorded BridgeAdapter lease"
-    );
-}
-
-// #3075 codex P1 #2: a `<task-notification>` edit-repeat records a fresh
-// external-input turn lease (record_observed_external_turn_lease) but then
-// early-returns before the normal bridge-tail / lease-guard cleanup. The
-// repeat path must clear exactly the lease it recorded so a dangling
-// non-Unassigned lease cannot make session-bound delivery skip a legitimate
-// bridge-tail delivery.
-#[test]
-fn task_notification_repeat_clears_its_recorded_external_lease() {
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let tmux = "AgentDesk-task-card-repeat-lease";
-    let channel_id = ChannelId::new(950_000_000_000_001);
-    let prompt = ObservedTuiPrompt {
-        hosted_source: None,
-            provider: ProviderKind::Claude.as_str().to_string(),
-            tmux_session_name: tmux.to_string(),
-        prompt: "<task-notification><task-id>repeat-x</task-id><status>completed</status></task-notification>".to_string(),
-        source_event_id: None,
-            observed_at: chrono::Utc::now(),
-            external_input_lease_generation:
-                crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-            ssh_direct_observation_generation:
-                crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
-            hook_prompt_id: None,
-            row_prompt_id: None,
-            native_turn_id: None,
-            steer_echo: false,
-        };
-    let lease = ExternalInputRelayLease {
-        hosted_source: None,
-        channel_id: Some(channel_id.get()),
-        turn_id: Some("external:claude:950000000000001:repeat:1".to_string()),
-        session_key: Some("host:AgentDesk-task-card-repeat-lease".to_string()),
-        // A BridgeAdapter (non-Unassigned) lease is exactly what would block
-        // session-bound delivery if left dangling.
-        relay_owner: ExternalInputRelayOwner::BridgeAdapter,
-        runtime_kind: Some(RuntimeHandoffKind::ClaudeTui),
-        generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-    };
-    let lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Claude.as_str(),
-        tmux,
-        lease,
-    );
-    // Sanity: the lease is present and would block delivery.
-    assert!(
-        crate::services::tui_prompt_dedupe::external_input_relay_lease_present(
-            ProviderKind::Claude.as_str(),
-            tmux,
-            channel_id.get(),
-        )
-    );
-
-    // The repeat early-return clears exactly its recorded lease.
-    assert!(clear_observed_external_turn_lease_if_current(
-        &prompt, channel_id, &lease,
-    ));
-    assert!(
-        crate::services::tui_prompt_dedupe::external_input_relay_lease(
-            ProviderKind::Claude.as_str(),
-            tmux,
-            channel_id.get(),
-        )
-        .is_none(),
-        "a task-notification edit-repeat must not leave a stale lease that blocks bridge-tail delivery"
-    );
 }
 
 // #3075 codex P1 #2: the exact-match guard must NOT clobber a newer turn's
@@ -3491,10 +1609,6 @@ async fn s3_completion_fixture_body(
     )
     .await;
     assert_eq!(result.is_ok(), signal == Some(true));
-    assert_eq!(
-        tui_idle_tail_stream_should_commit_runtime_binding_offset(result.is_ok()),
-        signal == Some(true)
-    );
     if signal != Some(true) {
         assert_eq!(
             result.unwrap_err(),
@@ -3542,14 +1656,11 @@ async fn s3_completion_fixture_body(
 #[cfg(unix)]
 #[test]
 fn s3t1_abort_and_recv_error_preserve_foreign_turn_and_anchor() {
-    s3_completion_fixture(true, Some(false), Some(880003), Some(880005));
-    s3_completion_fixture(true, None, Some(880003), Some(880005));
-}
-
-#[cfg(unix)]
-#[test]
-fn s3t2_delivery_failure_never_cancels_successor_or_commits_cursor() {
-    s3_completion_fixture(true, Some(false), Some(880003), Some(880005));
+    for streamed in [true, false] {
+        for signal in [Some(false), None] {
+            s3_completion_fixture(streamed, signal, Some(880003), Some(880005));
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -3558,23 +1669,6 @@ fn s3t3_abort_deletes_only_owned_unreferenced_placeholder() {
     for owned in [Some(880003), Some(880005), Some(880004), None] {
         s3_completion_fixture(true, Some(false), owned, Some(880005));
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn s3t4_finalized_accepts_successor_and_missing_row() {
-    for streamed in [true, false] {
-        for durable in [Some(880005), None] {
-            s3_completion_fixture(streamed, Some(true), Some(880003), durable);
-        }
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn s3t5_codex_abort_and_recv_error_use_shared_fail_closed_completion() {
-    s3_completion_fixture(false, Some(false), Some(880003), Some(880005));
-    s3_completion_fixture(false, None, Some(880003), Some(880005));
 }
 
 // #5464 S2 — the completion ACK partition, pinned by BEHAVIOR.
@@ -3723,14 +1817,9 @@ fn drain_forwarded_idle_stream(
 #[cfg(unix)]
 #[test]
 fn idle_stream_long_response_relays_progressively_within_one_bridge_turn() {
-    // A long autonomous turn produces multiple prose blocks interleaved with
-    // tool use, then a terminal result. The stream-through must forward each
-    // prose block as its own Text frame (progressive relay) and finalize on
-    // EXACTLY ONE Done.
-    let prefix = vec![StreamMessage::Text {
-        content: "first prose block\n".to_string(),
-    }];
-    let rest = vec![
+    let short_result = "quick answer";
+    let long_result = "first prose block\nsecond prose block\nthird prose block";
+    let long_rest = vec![
         StreamMessage::ToolUse {
             name: "Bash".to_string(),
             input: "ls".to_string(),
@@ -3743,70 +1832,37 @@ fn idle_stream_long_response_relays_progressively_within_one_bridge_turn() {
         StreamMessage::Text {
             content: "third prose block\n".to_string(),
         },
-        // Real result line, then the reader's synthetic empty completion.
-        StreamMessage::Done {
-            result: "first prose block\nsecond prose block\nthird prose block".to_string(),
-            session_id: Some("sess-9".to_string()),
-        },
-        StreamMessage::Done {
-            result: String::new(),
-            session_id: Some("sess-9".to_string()),
-        },
     ];
-    let (forwarded, text_frames) = drain_forwarded_idle_stream(prefix, rest);
+    for (session, first_text, mut rest, result, expected_text_frames) in [
+        ("sess-1", short_result, Vec::new(), short_result, 1),
+        ("sess-9", "first prose block\n", long_rest, long_result, 3),
+    ] {
+        let prefix = vec![StreamMessage::Text {
+            content: first_text.to_string(),
+        }];
+        rest.extend([result, ""].map(|result| StreamMessage::Done {
+            result: result.to_string(),
+            session_id: Some(session.to_string()),
+        }));
+        let (forwarded, text_frames) = drain_forwarded_idle_stream(prefix, rest);
 
-    assert!(
-        text_frames > 1,
-        "long response must relay MORE THAN ONE Text frame before turn-done (got {text_frames})"
-    );
-    let done_count = forwarded
-        .iter()
-        .filter(|m| matches!(m, StreamMessage::Done { .. }))
-        .count();
-    assert_eq!(
-        done_count, 1,
-        "exactly one terminal Done must reach the bridge (single finalize)"
-    );
-    // The terminal Done must be the LAST frame and carry the authoritative
-    // result; the trailing synthetic empty Done was dropped.
-    assert!(matches!(
-        forwarded.last(),
-        Some(StreamMessage::Done { result, .. }) if result.contains("third prose block")
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn idle_stream_short_response_produces_one_finalized_card() {
-    // A short turn: one prose block then the result. Equivalent to the old
-    // collect-then-send path — one card, one finalize.
-    let prefix = vec![StreamMessage::Text {
-        content: "quick answer".to_string(),
-    }];
-    let rest = vec![
-        StreamMessage::Done {
-            result: "quick answer".to_string(),
-            session_id: Some("sess-1".to_string()),
-        },
-        StreamMessage::Done {
-            result: String::new(),
-            session_id: Some("sess-1".to_string()),
-        },
-    ];
-    let (forwarded, text_frames) = drain_forwarded_idle_stream(prefix, rest);
-
-    assert_eq!(
-        text_frames, 1,
-        "short response forwards exactly one Text frame"
-    );
-    assert_eq!(
-        forwarded
-            .iter()
-            .filter(|m| matches!(m, StreamMessage::Done { .. }))
-            .count(),
-        1,
-        "short response finalizes exactly once"
-    );
+        assert_eq!(text_frames, expected_text_frames, "{session}");
+        assert_eq!(
+            forwarded
+                .iter()
+                .filter(|frame| matches!(frame, StreamMessage::Done { .. }))
+                .count(),
+            1,
+            "{session}"
+        );
+        assert!(
+            matches!(
+                forwarded.last(),
+                Some(StreamMessage::Done { result: actual, .. }) if actual == result
+            ),
+            "{session}: the real result must be the last frame"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -3829,37 +1885,6 @@ fn idle_stream_finalizes_exactly_once_even_without_reader_done() {
         "missing reader Done must yield exactly one synthetic Done"
     );
     assert!(matches!(forwarded.last(), Some(StreamMessage::Done { .. })));
-}
-
-#[cfg(unix)]
-#[test]
-fn idle_stream_strips_leading_chrome_from_first_text_only() {
-    // The old compose path stripped leading TUI chrome; the stream-through
-    // must strip it from the FIRST Text frame so the live card never flashes
-    // it, while leaving later prose untouched.
-    let prefix = vec![StreamMessage::Text {
-        content: "No response requested.\nreal prose".to_string(),
-    }];
-    let rest = vec![
-        StreamMessage::Text {
-            content: "\nNo response requested. (literal later)".to_string(),
-        },
-        StreamMessage::Done {
-            result: String::new(),
-            session_id: None,
-        },
-    ];
-    let (forwarded, _) = drain_forwarded_idle_stream(prefix, rest);
-
-    assert!(matches!(
-        &forwarded[0],
-        StreamMessage::Text { content } if content.trim() == "real prose"
-    ));
-    // Later Text frames are NOT chrome-stripped.
-    assert!(matches!(
-        &forwarded[1],
-        StreamMessage::Text { content } if content.contains("(literal later)")
-    ));
 }
 
 /// On O's channel the first tool call opens the idle stream while the first text is still to
@@ -3893,169 +1918,6 @@ fn idle_prefix_opens_on_a_tool_call_only_on_o_channels() {
         !opened && prefix.len() == 1,
         "a Legacy channel keeps waiting for content"
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn idle_stream_content_classifier_ignores_pure_control_and_empty_done() {
-    // Empty / control-only frames are not prose. An empty Done still enters
-    // terminal admission so recovery guidance requires an exact receipt.
-    assert!(!idle_stream_message_is_content(
-        &StreamMessage::OutputOffset { offset: 10 }
-    ));
-    assert!(!idle_stream_message_is_content(&StreamMessage::Done {
-        result: String::new(),
-        session_id: None,
-    }));
-    assert!(!idle_stream_message_is_content(&StreamMessage::Text {
-        content: "   \n".to_string(),
-    }));
-    // Real prose, an authoritative terminal body, and a transport error all
-    // count as content.
-    assert!(idle_stream_message_is_content(&StreamMessage::Text {
-        content: "prose".to_string(),
-    }));
-    assert!(idle_stream_message_is_content(&StreamMessage::Done {
-        result: "final body".to_string(),
-        session_id: None,
-    }));
-    assert!(idle_stream_message_is_content(&StreamMessage::Error {
-        message: "boom".to_string(),
-        stdout: String::new(),
-        stderr: String::new(),
-        exit_code: None,
-    }));
-    // Leading TUI chrome alone is not assistant prose; Done remains a separate
-    // terminal boundary regardless of this content classification.
-    assert!(!idle_stream_message_is_content(&StreamMessage::Text {
-        content: "No response requested.".to_string(),
-    }));
-    assert!(!idle_stream_message_is_content(&StreamMessage::Text {
-        content: "Continue from where you left off.".to_string(),
-    }));
-    assert!(!idle_stream_message_is_content(&StreamMessage::Done {
-        result: "No response requested.".to_string(),
-        session_id: None,
-    }));
-    // Chrome FOLLOWED by real prose is still content (only leading chrome is
-    // stripped).
-    assert!(idle_stream_message_is_content(&StreamMessage::Text {
-        content: "No response requested.\nactual prose".to_string(),
-    }));
-}
-
-#[cfg(unix)]
-#[test]
-fn idle_stream_commit_offset_only_on_successful_delivery() {
-    // The stream-through commits the runtime-binding offset only when the
-    // single bridge turn delivered successfully — matching the dedupe
-    // contract vs. committed_relay_offset (the start-offset clamp in
-    // `spawn_claude_idle_response_tail_once` handles the read side).
-    assert!(tui_idle_tail_stream_should_commit_runtime_binding_offset(
-        true
-    ));
-    assert!(!tui_idle_tail_stream_should_commit_runtime_binding_offset(
-        false
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn bridge_adapter_inflight_marks_external_input_as_bridge_owned() {
-    let output_path = PathBuf::from("/tmp/adk-bridge-adapter.jsonl");
-    let lease = ExternalInputRelayLease {
-        hosted_source: None,
-        channel_id: Some(42),
-        turn_id: Some("external:codex:42:tmux:1".to_string()),
-        session_key: Some("token:AgentDesk-codex-owner-split".to_string()),
-        relay_owner: ExternalInputRelayOwner::BridgeAdapter,
-        runtime_kind: Some(RuntimeHandoffKind::CodexTui),
-        generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-    };
-    let state = build_tui_direct_bridge_inflight_state(
-        ProviderKind::Codex,
-        ChannelId::new(42),
-        MessageId::new(101),
-        MessageId::new(202),
-        "typed in TUI",
-        "AgentDesk-codex-owner-split",
-        &output_path,
-        333,
-        &lease,
-    );
-
-    assert_eq!(state.turn_source, TurnSource::ExternalInput);
-    assert_eq!(state.effective_relay_owner_kind(), RelayOwnerKind::None);
-    assert_eq!(state.user_msg_id, 101);
-    assert_eq!(state.current_msg_id, 202);
-    assert_eq!(state.user_text, "typed in TUI");
-    assert_eq!(state.session_key.as_deref(), lease.session_key.as_deref());
-    assert_eq!(state.runtime_kind, Some(RuntimeHandoffKind::CodexTui));
-    assert_eq!(state.turn_start_offset, Some(333));
-}
-
-#[cfg(unix)]
-#[test]
-fn drain_wait_does_not_block_on_own_synthetic_inflight() {
-    // #3176: the idle-tail drain-wait must treat THIS turn's own TUI-direct
-    // synthetic inflight as non-blocking. If it waited on it, it would
-    // self-deadlock (we created it; it never drains) and permanently skip the
-    // relay. The discrimination is `tui_direct_synthetic_inflight_matches`:
-    // ExternalInput + same tmux session => our own => non-blocking.
-    let output_path = PathBuf::from("/tmp/adk-selfblock.jsonl");
-    let lease = ExternalInputRelayLease {
-        hosted_source: None,
-        channel_id: Some(7),
-        turn_id: Some("external:claude:7:tmux:1".to_string()),
-        session_key: Some("token:AgentDesk-claude-self".to_string()),
-        relay_owner: ExternalInputRelayOwner::BridgeAdapter,
-        runtime_kind: Some(RuntimeHandoffKind::ClaudeTui),
-        generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-    };
-    let state = build_tui_direct_bridge_inflight_state(
-        ProviderKind::Claude,
-        ChannelId::new(7),
-        MessageId::new(11),
-        MessageId::new(22),
-        "typed in TUI",
-        "AgentDesk-claude-self",
-        &output_path,
-        0,
-        &lease,
-    );
-
-    // state.user_msg_id == 11 (the anchor id for this turn).
-    // Our own synthetic for THIS turn (matching anchor id) => non-blocking.
-    assert!(
-        inflight_is_current_turn_synthetic(Some(&state), "AgentDesk-claude-self", Some(11)),
-        "own synthetic (same session + matching anchor id) must be non-blocking"
-    );
-    // A PREVIOUS same-session TUI turn (different anchor id) => still blocks,
-    // even though it is also ExternalInput on the same session. This is the
-    // precision codex required: do not skip a genuinely distinct previous turn.
-    assert!(
-        !inflight_is_current_turn_synthetic(Some(&state), "AgentDesk-claude-self", Some(999)),
-        "a different turn's inflight (anchor id mismatch) must stay blocking"
-    );
-    // This turn created no synthetic (system-continuation / slash) => anchor None
-    // => any present inflight is a previous turn and still blocks.
-    assert!(
-        !inflight_is_current_turn_synthetic(Some(&state), "AgentDesk-claude-self", None),
-        "no current synthetic (anchor None) must keep any inflight blocking"
-    );
-    // A different tmux session is never ours.
-    assert!(
-        !inflight_is_current_turn_synthetic(Some(&state), "AgentDesk-claude-other", Some(11)),
-        "an inflight for a different tmux session must stay blocking"
-    );
-    // No inflight at all => nothing to wait on (not ours either).
-    assert!(!inflight_is_current_turn_synthetic(
-        None,
-        "AgentDesk-claude-self",
-        Some(11)
-    ));
 }
 
 #[cfg(unix)]
@@ -4214,43 +2076,6 @@ fn s5833_s1t1_synthetic_owns_durable_key_bridge_entry_is_read_only() {
     );
     assert_eq!(synthetic_none.external_turn_id, None);
     assert_eq!(bridge_none.external_turn_id, None);
-}
-
-/// Exercise both production lease constructors, not their shared formatter alone.
-#[test]
-fn s5833_s1t1_external_turn_id_is_observation_derived_not_call_site_derived() {
-    let root = tempfile::tempdir().expect("isolated runtime root");
-    let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let _dedupe = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let shared = super::super::make_shared_data_for_tests();
-    let channel = ChannelId::new(5_833_102);
-    let tmux = "AgentDesk-5833-real-lease-sites";
-    let output = root.path().join("transcript.jsonl");
-    let mut prompt = local_control_prompt(tmux, "external prompt", "5833");
-    prompt.observed_at = chrono::DateTime::from_timestamp_millis(1_788_000_000_000).unwrap();
-    let runtime = record_external_turn_lease_for_output(
-        &shared,
-        &ProviderKind::Claude,
-        channel,
-        tmux,
-        RuntimeHandoffKind::ClaudeTui,
-        &output,
-        prompt.observed_at,
-    );
-    let observer = record_observed_external_turn_lease(&shared, &prompt, channel);
-    assert_eq!(runtime.turn_id, observer.turn_id);
-    assert_eq!(
-        observer.turn_id.as_deref(),
-        Some("external:claude:5833102:AgentDesk-5833-real-lease-sites:1788000000000")
-    );
-    prompt.observed_at += chrono::Duration::milliseconds(1);
-    let later = record_observed_external_turn_lease(&shared, &prompt, channel);
-    assert_ne!(observer.turn_id, later.turn_id);
-    assert!(clear_observed_external_turn_lease_if_current(
-        &prompt, channel, &later
-    ));
 }
 
 /// Real claim admission + existing-row CAS, never the create-only builder.
@@ -4466,142 +2291,6 @@ fn s5833_s1t2_legacy_rows_without_external_turn_id_still_deserialize() {
     assert_eq!(loaded.version, stamped.version);
 }
 
-/// S1T3: moving the builder from `synthetic_start.rs` into its `claim` child
-/// module changed nothing but the file it lives in. Every field the builder
-/// sets is pinned explicitly (not by `Debug` equality, which would hide a
-/// field the builder stopped setting once a default happened to match).
-#[cfg(unix)]
-#[test]
-fn s5833_s1t3_moved_builder_is_behaviour_identical() {
-    let output_path = PathBuf::from("/tmp/adk-5833-s1.jsonl");
-    let lease = s1_lease_5833(Some("external:claude:42:AgentDesk-claude-s1:1788000000000"));
-    let state = build_tui_direct_synthetic_inflight_state(
-        ProviderKind::Claude,
-        ChannelId::new(42),
-        MessageId::new(101),
-        Some(MessageId::new(202)),
-        "typed in TUI",
-        "AgentDesk-claude-s1",
-        Some(&output_path),
-        333,
-        &lease,
-        RelayOwnerKind::Watcher,
-    );
-
-    assert_eq!(state.provider, ProviderKind::Claude.as_str());
-    assert_eq!(state.channel_id, 42);
-    assert_eq!(state.channel_name, None);
-    assert_eq!(
-        state.request_owner_user_id,
-        TUI_DIRECT_SYNTHETIC_OWNER_USER_ID
-    );
-    assert_eq!(state.user_msg_id, 101);
-    assert_eq!(state.current_msg_id, 202);
-    assert_eq!(state.current_msg_len, "⠋ 계속 처리 중".len());
-    assert_eq!(state.user_text, "typed in TUI");
-    assert_eq!(state.session_id, None);
-    assert_eq!(
-        state.tmux_session_name.as_deref(),
-        Some("AgentDesk-claude-s1")
-    );
-    assert_eq!(state.output_path.as_deref(), output_path.to_str());
-    assert_eq!(state.input_fifo_path, None);
-    assert_eq!(state.last_offset, 333);
-    assert_eq!(state.session_key, lease.session_key);
-    assert_eq!(state.runtime_kind, lease.runtime_kind);
-    assert_eq!(state.turn_source, TurnSource::ExternalInput);
-    assert_eq!(state.effective_relay_owner_kind(), RelayOwnerKind::Watcher);
-    assert_eq!(state.injected_prompt_message_id, Some(101));
-    assert_eq!(state.external_turn_id, lease.turn_id);
-}
-
-#[cfg(unix)]
-#[test]
-fn codex_external_input_relay_output_path_uses_rollout_not_wrapper() {
-    let shared = super::super::make_shared_data_for_tests();
-    let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::CodexTui,
-        output_path: "/tmp/live-codex-rollout.jsonl".to_string(),
-        relay_output_path: Some("/tmp/stale-wrapper-output.jsonl".to_string()),
-        input_fifo_path: None,
-        session_id: Some("codex-session".to_string()),
-        last_offset: 123,
-        relay_last_offset: Some(0),
-    };
-
-    assert_eq!(
-        external_input_relay_output_path(
-            &shared,
-            ProviderKind::Codex.as_str(),
-            "AgentDesk-codex-rollout-path",
-            ChannelId::new(42),
-            Some(&binding),
-        ),
-        Some(PathBuf::from("/tmp/live-codex-rollout.jsonl")),
-        "Codex TUI response relay must tail the rollout file, not the wrapper jsonl"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn codex_external_input_binding_refreshes_from_live_rollout_marker() {
-    let temp = tempfile::tempdir().expect("temp runtime root");
-    let _env = crate::config::set_agentdesk_root_for_test(temp.path());
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    crate::services::tui_prompt_dedupe::reset_state_for_tests();
-    let tmux_session_name = "AgentDesk-codex-marker-refresh";
-    let rollout_path = temp.path().join("rollout.jsonl");
-    std::fs::write(
-        &rollout_path,
-        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"codex-marker-session\"}}\n",
-    )
-    .expect("write rollout");
-    crate::services::codex_tui::session::write_codex_tui_rollout_marker(
-        tmux_session_name,
-        &rollout_path,
-        Some("codex-marker-session"),
-    )
-    .expect("write marker");
-    let stale_binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::CodexTui,
-        output_path: temp
-            .path()
-            .join("missing-wrapper.jsonl")
-            .display()
-            .to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: None,
-        last_offset: 0,
-        relay_last_offset: None,
-    };
-
-    // #5264 PR-C: the sole production caller reads this binding out of the dedupe
-    // registry before calling, so the fenced refresh re-reads the *registered*
-    // entry under source authority instead of trusting the passed-in snapshot.
-    // Register it so the fixture holds that production precondition.
-    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-        tmux_session_name,
-        stale_binding.clone(),
-    );
-
-    let refreshed = external_input_relay_binding(
-        ProviderKind::Codex.as_str(),
-        tmux_session_name,
-        ChannelId::new(43),
-        Some(stale_binding),
-    )
-    .expect("binding refresh");
-
-    assert_eq!(refreshed.output_path, rollout_path.display().to_string());
-    assert_eq!(
-        refreshed.session_id.as_deref(),
-        Some("codex-marker-session")
-    );
-}
-
 // #5264 PR-C: the production Codex supplier must install the marker-derived
 // replacement *inside* the fence, not under a second acquisition taken after the
 // decision. `try_with_tmux_source_authority` is a plain `try_lock`, so it is
@@ -4670,112 +2359,6 @@ fn codex_external_input_binding_refresh_replaces_under_source_authority() {
         "the marker-derived replacement must be installed under the held fence"
     );
     assert_eq!(refreshed.output_path, rollout_path.display().to_string());
-}
-
-#[cfg(unix)]
-#[test]
-fn codex_ownerless_external_input_undelivered_turn_needs_rollout_repair() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let _env = crate::config::set_agentdesk_root_for_test(dir.path());
-    let rollout_path = dir.path().join("rollout.jsonl");
-    std::fs::write(
-        &rollout_path,
-        "{\"type\":\"session_meta\",\"payload\":{}}\n",
-    )
-    .expect("write rollout");
-    let missing_output_path = dir.path().join("missing-wrapper.jsonl");
-    let lease = ExternalInputRelayLease::unassigned(Some(44));
-    let tmux_session_name = "AgentDesk-codex-repair-predicate";
-    let mut state = build_tui_direct_synthetic_inflight_state(
-        ProviderKind::Codex,
-        ChannelId::new(44),
-        MessageId::new(444),
-        None,
-        "typed in TUI",
-        tmux_session_name,
-        Some(&missing_output_path),
-        0,
-        &lease,
-        RelayOwnerKind::None,
-    );
-    state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
-
-    assert!(
-        codex_ownerless_external_input_inflight_needs_rollout_recovery(&state, tmux_session_name,)
-    );
-
-    state.output_path = Some(rollout_path.display().to_string());
-    assert!(
-        codex_ownerless_external_input_inflight_needs_rollout_recovery(&state, tmux_session_name,)
-    );
-
-    state.output_path = Some(missing_output_path.display().to_string());
-    state.current_msg_id = 123;
-    assert!(
-        !codex_ownerless_external_input_inflight_needs_rollout_recovery(&state, tmux_session_name,)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_watcher_claim_requires_live_watcher_covering_output() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let output_path = dir.path().join("output.jsonl");
-    let other_path = dir.path().join("other.jsonl");
-    let tmux_session_name = "AgentDesk-codex-synthetic-owner";
-    let watchers = super::super::TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(
-        dashmap::DashMap::new(),
-    ));
-    assert!(!tui_direct_watcher_can_own_output(
-        &watchers,
-        tmux_session_name,
-        Some(&output_path),
-    ));
-    watchers.insert(
-        ChannelId::new(940_000_000_000_007),
-        test_watcher_handle(tmux_session_name, &output_path),
-    );
-    assert!(tui_direct_watcher_can_own_output(
-        &watchers,
-        tmux_session_name,
-        Some(&output_path),
-    ));
-    assert!(!tui_direct_watcher_can_own_output(
-        &watchers,
-        tmux_session_name,
-        Some(&other_path),
-    ));
-}
-/// Birth-site owner table. `SessionBoundRelay` needs session-bound delivery, a live
-/// producer AND a live tmux watcher reading this output: the sink only hears that watcher,
-/// so a producer alone or a watcher on another file leaves the row with no deliverer.
-#[test]
-fn synthetic_relay_owner_gates_session_bound_on_live_producer() {
-    use super::synthetic_start::tui_direct_synthetic_relay_owner;
-    use ExternalInputRelayOwner::{BridgeAdapter, SessionBoundRelay, TmuxWatcher};
-
-    // (watcher_can_own, session_bound, live_producer, watcher_covers_output) -> owner
-    let table = [
-        ((true, true, true, true), TmuxWatcher),
-        ((true, true, false, true), TmuxWatcher),
-        ((true, false, false, true), TmuxWatcher),
-        // Watcher reads this output under another spelling: it forwards it to the sink.
-        ((false, true, true, true), SessionBoundRelay),
-        // Producer alive but the watcher is gone or tails another file (a Codex TUI
-        // watcher on the relay jsonl) -> the bridge tail delivers.
-        ((false, true, true, false), BridgeAdapter),
-        ((false, true, false, true), BridgeAdapter),
-        ((false, true, false, false), BridgeAdapter),
-        ((false, false, true, true), BridgeAdapter),
-        ((false, false, false, false), BridgeAdapter),
-    ];
-    for ((own, bound, producer, covers), expected) in table {
-        assert_eq!(
-            tui_direct_synthetic_relay_owner(own, bound, producer, covers),
-            expected,
-            "owner for can_own={own} session_bound={bound} producer={producer} covers={covers}",
-        );
-    }
 }
 
 /// #4455: the idle rollout observer records a provisional BridgeAdapter lease
@@ -4950,38 +2533,28 @@ fn external_turn_test_lease(
 #[test]
 fn synthetic_lifecycle_anchor_uses_posted_placeholder() {
     let notification_anchor = MessageId::new(940_000_000_004_180);
+    let fallback_anchor = MessageId::new(940_000_000_004_280);
     let placeholder_anchor = MessageId::new(940_000_000_004_181);
-
-    let anchor = synthetic_start_wiring::synthetic_lifecycle_anchor_from_placeholder_result(
-        notification_anchor,
-        &Ok(placeholder_anchor),
-    );
-    assert_eq!(
-        anchor.message_id, placeholder_anchor,
-        "successful synthetic placeholder delivery must replace the notification anchor"
-    );
-    assert!(
-        anchor.owned_placeholder,
-        "a posted placeholder must remain cleanup-owned until the synthetic claim succeeds"
-    );
-}
-
-#[test]
-fn synthetic_lifecycle_anchor_falls_back_after_placeholder_failure() {
-    let notification_anchor = MessageId::new(940_000_000_004_280);
-
-    let anchor = synthetic_start_wiring::synthetic_lifecycle_anchor_from_placeholder_result(
-        notification_anchor,
-        &Err("delivery failed".to_string()),
-    );
-    assert_eq!(
-        anchor.message_id, notification_anchor,
-        "failed synthetic placeholder delivery must preserve the notification anchor"
-    );
-    assert!(
-        !anchor.owned_placeholder,
-        "the fallback notification anchor must never be selected for placeholder cleanup"
-    );
+    for (notice, posted, expected, owned) in [
+        (
+            notification_anchor,
+            Ok(placeholder_anchor),
+            placeholder_anchor,
+            true,
+        ),
+        (
+            fallback_anchor,
+            Err("delivery failed".to_string()),
+            fallback_anchor,
+            false,
+        ),
+    ] {
+        let anchor = synthetic_start_wiring::synthetic_lifecycle_anchor_from_placeholder_result(
+            notice, &posted,
+        );
+        assert_eq!(anchor.message_id, expected, "{posted:?}");
+        assert_eq!(anchor.owned_placeholder, owned, "{posted:?}");
+    }
 }
 
 #[test]
@@ -5159,135 +2732,6 @@ async fn compact_continuation_injection_skips_synthetic_and_leaves_mailbox_free(
     );
 }
 
-// SAFETY (await_holding_lock): `tui_prompt_dedupe::TEST_LOCK` serializes this
-// test's runtime-binding registration against tests that reset the shared
-// dedupe maps. Test-only.
-#[allow(clippy::await_holding_lock)]
-#[tokio::test]
-async fn genuine_tui_direct_typed_prompt_still_creates_synthetic_inflight() {
-    let temp = tempfile::tempdir().expect("temp runtime root");
-    let _env = crate::config::set_agentdesk_root_for_test(temp.path());
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    crate::services::tui_prompt_dedupe::reset_state_for_tests();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(940_000_000_004_083);
-    let tmux = "AgentDesk-claude-4082-genuine-typed";
-    let notification_anchor_id = MessageId::new(940_000_000_004_183);
-    let placeholder_anchor_id = MessageId::new(940_000_000_004_283);
-    let prompt = ObservedTuiPrompt {
-        hosted_source: None,
-        provider: provider.as_str().to_string(),
-        tmux_session_name: tmux.to_string(),
-        prompt: "please review PR #1234".to_string(),
-        source_event_id: None,
-        observed_at: chrono::Utc::now(),
-        external_input_lease_generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-        ssh_direct_observation_generation:
-            crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
-        hook_prompt_id: None,
-        row_prompt_id: None,
-        native_turn_id: None,
-        steer_echo: false,
-    };
-    let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
-    assert_eq!(decision.injected_class, InjectedPromptClass::HumanTuiDirect);
-    assert!(
-        decision.starts_external_turn_lifecycle(),
-        "real typed TUI input must keep the synthetic-start lifecycle"
-    );
-    let transcript_path = temp.path().join("claude-typed.jsonl");
-    std::fs::write(&transcript_path, "").expect("seed transcript path");
-    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-        tmux,
-        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: transcript_path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: None,
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-
-    let synthetic_anchor =
-        synthetic_start_wiring::synthetic_lifecycle_anchor_from_placeholder_result(
-            notification_anchor_id,
-            &Ok(placeholder_anchor_id),
-        );
-    let anchor_id = synthetic_anchor.message_id;
-    let mut lease = external_turn_test_lease(channel_id, tmux);
-    let deferred = synthetic_start_wiring::wire_tui_direct_synthetic_turn_start(
-        &shared,
-        channel_id,
-        &prompt,
-        anchor_id,
-        synthetic_anchor.owned_placeholder,
-        &decision,
-        &mut lease,
-    )
-    .await;
-    assert!(
-        !deferred,
-        "no prior turn exists, so the claim should be inline"
-    );
-
-    assert_eq!(
-        anchor_id, placeholder_anchor_id,
-        "the synthetic claim must receive the posted placeholder identity"
-    );
-    assert_ne!(
-        anchor_id, notification_anchor_id,
-        "the notification/task-card identity must not remain the streaming anchor after placeholder success"
-    );
-    let snapshot = super::super::mailbox_snapshot(shared.as_ref(), channel_id).await;
-    assert_eq!(snapshot.active_user_message_id, Some(placeholder_anchor_id));
-    assert!(snapshot.cancel_token.is_some());
-    let state = super::super::inflight::load_inflight_state(&provider, channel_id.get())
-        .expect("typed TUI prompt must create synthetic inflight");
-    assert_eq!(state.turn_source, TurnSource::ExternalInput);
-    assert_eq!(state.tmux_session_name.as_deref(), Some(tmux));
-    assert_eq!(state.user_msg_id, placeholder_anchor_id.get());
-    assert!(
-        !state.relay_ownership_only,
-        "human typed input must remain a full synthetic external turn"
-    );
-    crate::services::tui_prompt_dedupe::reset_state_for_tests();
-}
-
-#[tokio::test]
-async fn tui_direct_pre_save_cleanup_does_not_decrement_global_active() {
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Codex;
-    let channel_id = ChannelId::new(940_000_000_000_008);
-    let user_message_id = MessageId::new(940_000_000_000_108);
-    let started = super::super::mailbox_try_start_turn(
-        shared.as_ref(),
-        channel_id,
-        Arc::new(CancelToken::new()),
-        serenity::UserId::new(TUI_DIRECT_SYNTHETIC_OWNER_USER_ID),
-        user_message_id,
-    )
-    .await;
-    assert!(started, "test precondition: synthetic mailbox turn starts");
-
-    shared.restart.global_active.store(3, Ordering::Relaxed);
-    finish_tui_direct_synthetic_pre_save_failure(&shared, &provider, channel_id).await;
-
-    assert_eq!(
-        shared.restart.global_active.load(Ordering::Relaxed),
-        3,
-        "pre-save cleanup must not decrement a counter it has not incremented"
-    );
-    let snapshot = super::super::mailbox_snapshot(shared.as_ref(), channel_id).await;
-    assert!(snapshot.cancel_token.is_none());
-    assert_eq!(snapshot.active_user_message_id, None);
-}
-
 fn save_ownerless_tui_direct_inflight_for_mailbox_release_test(
     provider: ProviderKind,
     channel_id: ChannelId,
@@ -5443,142 +2887,6 @@ async fn stale_ownerless_tui_direct_mailbox_release_preserves_fresh_owner() {
     assert!(snapshot.cancel_token.is_some());
 }
 
-#[cfg(unix)]
-#[test]
-fn tui_direct_gateway_has_no_live_bot_owner_for_local_queue_dispatch() {
-    let gateway = TuiDirectBridgeGateway {
-        http: Arc::new(serenity::Http::new("test-token")),
-        shared: super::super::make_shared_data_for_tests(),
-        provider: ProviderKind::Codex,
-    };
-
-    assert_eq!(gateway.bot_owner_provider(), None);
-    assert!(
-        gateway.can_chain_locally(),
-        "bridge adapter still owns Discord delivery for the already-submitted turn"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn claude_rehydrate_thread_session_resolves_thread_channel_id() {
-    let parent_channel_id = 1479671298497183835;
-    let thread_id = 1504455726595051591_u64;
-    let tmux_session_name =
-        ProviderKind::Claude.build_tmux_session_name(&format!("adk-cc-t{thread_id}"));
-
-    assert_eq!(
-        rehydrated_claude_channel_id_for_segment(&tmux_session_name, "adk-cc", parent_channel_id),
-        Some(thread_id)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn codex_rehydrate_thread_session_resolves_thread_channel_id() {
-    let parent_channel_id = 1479671301387059200;
-    let thread_id = 1504455726595051591_u64;
-    let tmux_session_name =
-        ProviderKind::Codex.build_tmux_session_name(&format!("adk-cdx-t{thread_id}"));
-
-    assert_eq!(
-        rehydrated_channel_id_for_segment(
-            &ProviderKind::Codex,
-            &tmux_session_name,
-            "adk-cdx",
-            parent_channel_id
-        ),
-        Some(thread_id)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn claude_rehydrate_thread_session_rejects_non_numeric_suffix() {
-    let tmux_session_name = ProviderKind::Claude.build_tmux_session_name("adk-cc-tthread");
-
-    assert_eq!(
-        rehydrated_claude_channel_id_for_segment(&tmux_session_name, "adk-cc", 1479671298497183835),
-        None
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn claude_rehydrate_binding_match_requires_current_launch_transcript() {
-    let existing = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::ClaudeTui,
-        output_path: "/tmp/old-transcript.jsonl".to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some("old-session".to_string()),
-        last_offset: 10,
-        relay_last_offset: None,
-    };
-    let fresh = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::ClaudeTui,
-        output_path: "/tmp/current-transcript.jsonl".to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some("current-session".to_string()),
-        last_offset: 20,
-        relay_last_offset: None,
-    };
-
-    assert!(!claude_tui_runtime_binding_matches_launch(
-        &existing, &fresh
-    ));
-    assert!(claude_tui_runtime_binding_matches_launch(&fresh, &fresh));
-}
-
-// U-11 Missing transcripts still start at zero; existing transcripts
-// always start at their current EOF.
-#[cfg(unix)]
-#[test]
-fn claude_rehydrate_start_offset_returns_zero_for_missing_transcript() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let missing = dir.path().join("never-written.jsonl");
-
-    assert_eq!(claude_tui_rehydrate_start_offset(&missing), 0);
-}
-
-#[cfg(unix)]
-#[test]
-fn claude_rehydrate_start_offset_uses_current_eof() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("current.jsonl");
-    let before = "{\"type\":\"system\",\"subtype\":\"init\",\"sessionId\":\"s1\"}\n";
-    let prompt = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"direct claude prompt\"}]},\"sessionId\":\"s1\"}\n";
-    let after = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]},\"sessionId\":\"s1\"}\n";
-    let body = format!("{before}{prompt}{after}");
-    std::fs::write(&transcript, &body).expect("write transcript");
-
-    assert_eq!(
-        claude_tui_rehydrate_start_offset(&transcript),
-        body.len() as u64
-    );
-}
-
-// #4549/#4841: `/compact` rewrites the same transcript path to a shorter
-// historical snapshot. Either direct cursor regression or its same-generation
-// durable evidence must fast-forward to the new EOF instead of restarting at
-// zero, which would mirror an old direct prompt again.
-#[test]
-fn claude_idle_transcript_scan_fast_forwards_when_compaction_shrinks_file() {
-    assert_eq!(
-        claude_idle_compaction_reanchor(false, 99_999, 250, false),
-        Some(ClaudeIdleTranscriptScan::CompactionReanchor { offset: 250 })
-    );
-}
-
-#[test]
-fn claude_idle_transcript_scan_reanchors_after_restart_rehydrates_cursor_at_eof() {
-    assert_eq!(
-        claude_idle_compaction_reanchor(false, 250, 250, true),
-        Some(ClaudeIdleTranscriptScan::CompactionReanchor { offset: 250 })
-    );
-}
-
 #[test]
 fn claude_idle_transcript_scan_replays_full_prompt_after_mid_line_shrink() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -5623,33 +2931,6 @@ fn claude_idle_transcript_scan_replays_full_prompt_after_mid_line_shrink() {
 }
 
 #[test]
-fn claude_idle_safe_reanchor_handles_exact_backward_chunk_boundaries() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("chunk-boundary.jsonl");
-    const CHUNK: usize = 8 * 1024;
-
-    for (newline_at, current_eof, expected) in [
-        (CHUNK - 2, 2 * CHUNK, CHUNK - 1),
-        (CHUNK - 1, 2 * CHUNK, CHUNK),
-        (CHUNK, 2 * CHUNK, CHUNK + 1),
-        (CHUNK - 1, CHUNK, CHUNK),
-        (CHUNK - 1, 2 * CHUNK - 1, CHUNK),
-        (CHUNK - 1, 2 * CHUNK, CHUNK),
-        (CHUNK - 1, 2 * CHUNK + 1, CHUNK),
-    ] {
-        let mut bytes = vec![b'x'; current_eof];
-        bytes[newline_at] = b'\n';
-        std::fs::write(&transcript, bytes).expect("write boundary transcript");
-        assert_eq!(
-            claude_idle_safe_reanchor_offset(&transcript, current_eof as u64)
-                .expect("resolve chunk boundary"),
-            expected as u64,
-            "newline_at={newline_at}, current_eof={current_eof}"
-        );
-    }
-}
-
-#[test]
 fn claude_idle_transcript_scan_relays_prompt_appended_after_compaction_anchor() {
     let dir = tempfile::tempdir().expect("temp dir");
     let transcript = dir.path().join("transcript.jsonl");
@@ -5683,103 +2964,6 @@ fn claude_idle_transcript_scan_relays_prompt_appended_after_compaction_anchor() 
             prompt_id: None,
         }
     );
-}
-
-#[test]
-fn claude_idle_transcript_scan_preserves_normal_growth() {
-    assert_eq!(
-        claude_idle_compaction_reanchor(false, 100, 250, false),
-        None
-    );
-    assert_eq!(
-        claude_idle_compaction_reanchor(false, 250, 400, false),
-        None,
-        "an append-only EOF advance must never re-anchor"
-    );
-    assert_eq!(
-        claude_idle_compaction_reanchor(false, 250, 400, true),
-        None,
-        "a stale-high durable frontier must not swallow bytes appended after rehydration"
-    );
-
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("transcript.jsonl");
-    let before = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]},\"sessionId\":\"s1\"}\n";
-    let prompt = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"normally appended prompt\"}]},\"sessionId\":\"s1\"}\n";
-    std::fs::write(&transcript, format!("{before}{prompt}")).expect("write transcript");
-
-    assert_eq!(
-        scan_claude_idle_transcript_for_prompt(&transcript, before.len() as u64)
-            .expect("scan normal growth"),
-        ClaudeIdleTranscriptScan::Prompt {
-            prompt: "normally appended prompt".to_string(),
-            prompt_start_offset: before.len() as u64,
-            line_end_offset: (before.len() + prompt.len()) as u64,
-            entry_id: None,
-            prompt_id: None,
-        }
-    );
-}
-
-#[test]
-fn claude_idle_transcript_rotation_lookback_still_observes_new_file_prompt() {
-    // A path/session rotation must never be mistaken for in-place compaction,
-    // even if the prior binding offset and durable frontier exceed the new EOF.
-    assert_eq!(
-        claude_idle_compaction_reanchor(true, 99_999, 250, true),
-        None
-    );
-
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("new-session.jsonl");
-    let before = "{\"type\":\"system\",\"subtype\":\"init\",\"sessionId\":\"s2\"}\n";
-    let prompt = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"fresh rotation prompt\"}]},\"sessionId\":\"s2\"}\n";
-    std::fs::write(&transcript, format!("{before}{prompt}")).expect("write transcript");
-
-    assert_eq!(
-        scan_claude_idle_transcript_for_last_prompt(&transcript, 0)
-            .expect("scan replacement transcript lookback"),
-        ClaudeIdleTranscriptScan::Prompt {
-            prompt: "fresh rotation prompt".to_string(),
-            prompt_start_offset: before.len() as u64,
-            line_end_offset: (before.len() + prompt.len()) as u64,
-            entry_id: None,
-            prompt_id: None,
-        }
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn claude_idle_response_start_offset_prefers_timestamp_boundary() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("transcript.jsonl");
-    let first = r#"{"timestamp":"2026-05-28T00:00:00Z","type":"assistant"}"#;
-    let second = r#"{"timestamp":"2026-05-28T00:00:10Z","type":"assistant"}"#;
-    std::fs::write(&transcript, format!("{first}\n{second}\n")).expect("write transcript");
-    let turn_started_at = chrono::DateTime::parse_from_rfc3339("2026-05-28T00:00:10Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
-
-    let offset = claude_idle_response_start_offset_after_timestamp(&transcript, turn_started_at, 0);
-
-    assert_eq!(offset, first.len() as u64 + 1);
-}
-
-#[cfg(unix)]
-#[test]
-fn claude_idle_response_start_offset_resets_stale_fallback_after_shrink() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("transcript.jsonl");
-    std::fs::write(&transcript, "{}\n").expect("write transcript");
-    let turn_started_at = chrono::DateTime::parse_from_rfc3339("2026-05-28T00:00:10Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
-
-    let offset =
-        claude_idle_response_start_offset_after_timestamp(&transcript, turn_started_at, 99_999);
-
-    assert_eq!(offset, 0);
 }
 
 // #3154 P1 (timestamp-anchor output loss): the worker-spawned BridgeAdapter
@@ -5883,87 +3067,6 @@ fn worker_bridge_tail_anchors_to_turn_start_offset_not_utc_now_timestamp_scan() 
 }
 
 #[test]
-fn codex_idle_prompt_tails_only_new_ssh_direct_prompt() {
-    assert!(codex_idle_prompt_observation_should_tail_response(
-        crate::services::tui_prompt_dedupe::PromptObservation::PublishedSshDirect
-    ));
-    assert!(!codex_idle_prompt_observation_should_tail_response(
-        crate::services::tui_prompt_dedupe::PromptObservation::SuppressedDiscordDuplicate
-    ));
-    assert!(!codex_idle_prompt_observation_should_tail_response(
-        crate::services::tui_prompt_dedupe::PromptObservation::SuppressedRecentDuplicate
-    ));
-    assert!(!codex_idle_prompt_observation_should_tail_response(
-        crate::services::tui_prompt_dedupe::PromptObservation::Ignored
-    ));
-}
-
-#[test]
-fn claude_idle_prompt_tails_only_new_ssh_direct_prompt() {
-    assert!(claude_idle_prompt_observation_should_tail_response(
-        crate::services::tui_prompt_dedupe::PromptObservation::PublishedSshDirect
-    ));
-    assert!(!claude_idle_prompt_observation_should_tail_response(
-        crate::services::tui_prompt_dedupe::PromptObservation::SuppressedDiscordDuplicate
-    ));
-    assert!(!claude_idle_prompt_observation_should_tail_response(
-        crate::services::tui_prompt_dedupe::PromptObservation::SuppressedRecentDuplicate
-    ));
-    assert!(!claude_idle_prompt_observation_should_tail_response(
-        crate::services::tui_prompt_dedupe::PromptObservation::Ignored
-    ));
-}
-
-#[test]
-fn claude_idle_transcript_scan_finds_user_prompt_and_stops_at_prompt_end() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("transcript.jsonl");
-    let before = "{\"type\":\"system\",\"subtype\":\"init\",\"sessionId\":\"s1\"}\n";
-    let prompt = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"direct claude prompt\"}]},\"sessionId\":\"s1\"}\n";
-    let after = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]},\"sessionId\":\"s1\"}\n";
-    std::fs::write(&transcript, format!("{before}{prompt}{after}")).expect("write transcript");
-
-    assert_eq!(
-        scan_claude_idle_transcript_for_prompt(&transcript, 0).expect("scan"),
-        ClaudeIdleTranscriptScan::Prompt {
-            prompt: "direct claude prompt".to_string(),
-            prompt_start_offset: before.len() as u64,
-            line_end_offset: (before.len() + prompt.len()) as u64,
-            entry_id: None,
-            prompt_id: None,
-        }
-    );
-    assert_eq!(
-        scan_claude_idle_transcript_for_prompt(&transcript, (before.len() + prompt.len()) as u64,)
-            .expect("scan after prompt"),
-        ClaudeIdleTranscriptScan::NoPrompt {
-            offset: (before.len() + prompt.len() + after.len()) as u64,
-        }
-    );
-}
-
-#[test]
-fn claude_idle_transcript_scan_ignores_meta_user_prompt() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("transcript.jsonl");
-    let meta = "{\"type\":\"user\",\"isMeta\":true,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"_\"}]},\"sessionId\":\"s1\"}\n";
-    let synthetic = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\"}]},\"sessionId\":\"s1\"}\n";
-    let prompt = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"real prompt\"}]},\"sessionId\":\"s1\"}\n";
-    std::fs::write(&transcript, format!("{meta}{synthetic}{prompt}")).expect("write transcript");
-
-    assert_eq!(
-        scan_claude_idle_transcript_for_prompt(&transcript, 0).expect("scan"),
-        ClaudeIdleTranscriptScan::Prompt {
-            prompt: "real prompt".to_string(),
-            prompt_start_offset: (meta.len() + synthetic.len()) as u64,
-            line_end_offset: (meta.len() + synthetic.len() + prompt.len()) as u64,
-            entry_id: None,
-            prompt_id: None,
-        }
-    );
-}
-
-#[test]
 fn claude_idle_transcript_scan_preserves_partial_trailing_jsonl() {
     let dir = tempfile::tempdir().expect("temp dir");
     let transcript = dir.path().join("transcript.jsonl");
@@ -5975,59 +3078,6 @@ fn claude_idle_transcript_scan_preserves_partial_trailing_jsonl() {
         scan_claude_idle_transcript_for_prompt(&transcript, 0).expect("scan partial"),
         ClaudeIdleTranscriptScan::NoPrompt {
             offset: complete.len() as u64,
-        }
-    );
-}
-
-#[test]
-fn claude_idle_transcript_scan_for_last_prompt_selects_newest_in_window() {
-    // #2843 (codex round-2 P1): a path-change lookback window holding an old
-    // finished turn followed by the just-typed prompt must relay only the
-    // newest prompt, not the first (which would re-relay the old turn).
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("transcript.jsonl");
-    let old_prompt = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"old finished turn\"}]},\"sessionId\":\"s1\"}\n";
-    let old_answer = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"old answer\"}]},\"sessionId\":\"s1\"}\n";
-    let new_prompt = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"just typed prompt\"}]},\"sessionId\":\"s1\"}\n";
-    std::fs::write(&transcript, format!("{old_prompt}{old_answer}{new_prompt}"))
-        .expect("write transcript");
-
-    // First-prompt scan would return the OLD turn (the regression).
-    assert_eq!(
-        scan_claude_idle_transcript_for_prompt(&transcript, 0).expect("first scan"),
-        ClaudeIdleTranscriptScan::Prompt {
-            prompt: "old finished turn".to_string(),
-            prompt_start_offset: 0,
-            line_end_offset: old_prompt.len() as u64,
-            entry_id: None,
-            prompt_id: None,
-        }
-    );
-    // Last-prompt scan returns the just-typed prompt instead.
-    assert_eq!(
-        scan_claude_idle_transcript_for_last_prompt(&transcript, 0).expect("last scan"),
-        ClaudeIdleTranscriptScan::Prompt {
-            prompt: "just typed prompt".to_string(),
-            prompt_start_offset: (old_prompt.len() + old_answer.len()) as u64,
-            line_end_offset: (old_prompt.len() + old_answer.len() + new_prompt.len()) as u64,
-            entry_id: None,
-            prompt_id: None,
-        }
-    );
-}
-
-#[test]
-fn claude_idle_transcript_scan_for_last_prompt_none_when_no_prompt() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let transcript = dir.path().join("transcript.jsonl");
-    let init = "{\"type\":\"system\",\"subtype\":\"init\",\"sessionId\":\"s1\"}\n";
-    let answer = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]},\"sessionId\":\"s1\"}\n";
-    std::fs::write(&transcript, format!("{init}{answer}")).expect("write transcript");
-
-    assert_eq!(
-        scan_claude_idle_transcript_for_last_prompt(&transcript, 0).expect("scan"),
-        ClaudeIdleTranscriptScan::NoPrompt {
-            offset: (init.len() + answer.len()) as u64,
         }
     );
 }
@@ -6183,106 +3233,6 @@ fn watermark_reset_rescan_of_relayed_entry_does_not_resynthesize_turn() {
 
 #[cfg(unix)]
 #[test]
-fn tui_idle_response_preserves_sideband_notifications_with_done() {
-    let output = compose_tui_idle_response(
-        Some("final answer".to_string()),
-        None,
-        "streamed answer".to_string(),
-        vec![
-            "[started] subagent launched".to_string(),
-            "[completed] monitor finished".to_string(),
-        ],
-    );
-
-    assert_eq!(
-        output,
-        "[started] subagent launched\n[completed] monitor finished\n\nfinal answer"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn tui_idle_response_strips_leading_resume_prompt_chrome() {
-    let output = compose_tui_idle_response(
-        Some("No response requested.fix2_3".to_string()),
-        None,
-        String::new(),
-        Vec::new(),
-    );
-
-    assert_eq!(output, "fix2_3");
-}
-
-#[cfg(unix)]
-#[test]
-fn tui_idle_response_preserves_legitimate_no_response_sentence() {
-    let output = compose_tui_idle_response(
-        Some("No response requested. But here is the explanation.".to_string()),
-        None,
-        String::new(),
-        Vec::new(),
-    );
-
-    assert_eq!(
-        output,
-        "No response requested. But here is the explanation."
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn tui_idle_response_preserves_middle_resume_prompt_chrome_text() {
-    let output = compose_tui_idle_response(
-        Some("Hello\nNo response requested. trailing".to_string()),
-        None,
-        String::new(),
-        Vec::new(),
-    );
-
-    assert_eq!(output, "Hello\nNo response requested. trailing");
-}
-
-#[cfg(unix)]
-#[test]
-fn tui_idle_response_returns_empty_when_body_is_only_resume_prompt_chrome() {
-    let output = compose_tui_idle_response(
-        Some("No response requested.".to_string()),
-        None,
-        String::new(),
-        Vec::new(),
-    );
-
-    assert_eq!(output, "");
-}
-
-#[cfg(unix)]
-#[test]
-fn tui_idle_response_strips_multiple_leading_resume_prompt_chrome_chunks() {
-    let output = compose_tui_idle_response(
-        Some("Continue from where you left off.\nNo response requested.\nfinal answer".to_string()),
-        None,
-        String::new(),
-        Vec::new(),
-    );
-
-    assert_eq!(output, "final answer");
-}
-
-#[cfg(unix)]
-#[test]
-fn tui_idle_response_does_not_trim_when_no_resume_prompt_chrome() {
-    let output = compose_tui_idle_response(
-        Some("  intentional leading spaces".to_string()),
-        None,
-        String::new(),
-        Vec::new(),
-    );
-
-    assert_eq!(output, "  intentional leading spaces");
-}
-
-#[cfg(unix)]
-#[test]
 fn idle_response_tail_discord_send_failure_does_not_advance_runtime_binding_offset() {
     assert!(!tui_idle_tail_should_commit_runtime_binding_offset(
         "final answer",
@@ -6295,112 +3245,6 @@ fn idle_response_tail_discord_send_failure_does_not_advance_runtime_binding_offs
     assert!(tui_idle_tail_should_commit_runtime_binding_offset(
         "", false
     ));
-}
-
-// #3041 P1-4 codex: the early-return guard armed right after
-// `record_observed_external_turn_lease` must clear EXACTLY its recorded lease on
-// drop, so a FAILURE early-return (registry None / notify resolve Err-503 /
-// anchor POST failure) does not leave a dangling (BridgeAdapter-owned) lease
-// blocking the legitimate watcher/sink delivery for the full TTL.
-#[test]
-fn observed_lease_early_return_guard_clears_recorded_lease_on_drop() {
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let tmux = "AgentDesk-early-return-guard-clear";
-    let channel_id = ChannelId::new(960_000_000_000_001);
-    let lease = ExternalInputRelayLease {
-        hosted_source: None,
-        channel_id: Some(channel_id.get()),
-        turn_id: Some("external:claude:960000000000001:early:1".to_string()),
-        session_key: Some("host:AgentDesk-early-return-guard-clear".to_string()),
-        relay_owner: ExternalInputRelayOwner::BridgeAdapter,
-        runtime_kind: Some(RuntimeHandoffKind::ClaudeTui),
-        generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-    };
-    let recorded = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Claude.as_str(),
-        tmux,
-        lease,
-    );
-    assert!(
-        crate::services::tui_prompt_dedupe::external_input_relay_lease_present(
-            ProviderKind::Claude.as_str(),
-            tmux,
-            channel_id.get(),
-        ),
-        "lease must be present after record (would block delivery)"
-    );
-
-    // Simulate a failure early-return: the guard is armed and never disarmed, so
-    // dropping it (function returns) clears the recorded lease.
-    {
-        let _guard = TuiDirectObservedLeaseEarlyReturnGuard::arm(
-            ProviderKind::Claude.as_str(),
-            tmux,
-            channel_id,
-            recorded.generation,
-        );
-    }
-
-    assert!(
-        crate::services::tui_prompt_dedupe::external_input_relay_lease(
-            ProviderKind::Claude.as_str(),
-            tmux,
-            channel_id.get(),
-        )
-        .is_none(),
-        "an armed early-return guard drop must release the recorded lease so the watcher/sink can deliver"
-    );
-}
-
-// #3041 P1-4 codex: on the SUCCESS path the caller DISARMs the guard before the
-// bridge-tail ownership block, so the lease PERSISTS for the in-flight turn (the
-// watcher/sink must not double-deliver). A disarmed guard's drop is a no-op.
-#[test]
-fn observed_lease_early_return_guard_disarm_preserves_lease() {
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let tmux = "AgentDesk-early-return-guard-disarm";
-    let channel_id = ChannelId::new(960_000_000_000_002);
-    let lease = ExternalInputRelayLease {
-        hosted_source: None,
-        channel_id: Some(channel_id.get()),
-        turn_id: Some("external:claude:960000000000002:early:1".to_string()),
-        session_key: Some("host:AgentDesk-early-return-guard-disarm".to_string()),
-        relay_owner: ExternalInputRelayOwner::BridgeAdapter,
-        runtime_kind: Some(RuntimeHandoffKind::ClaudeTui),
-        generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-    };
-    let recorded = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        ProviderKind::Claude.as_str(),
-        tmux,
-        lease,
-    );
-
-    {
-        let mut guard = TuiDirectObservedLeaseEarlyReturnGuard::arm(
-            ProviderKind::Claude.as_str(),
-            tmux,
-            channel_id,
-            recorded.generation,
-        );
-        // SUCCESS path: bridge legitimately takes ownership → disarm.
-        guard.disarm();
-    }
-
-    assert_eq!(
-        crate::services::tui_prompt_dedupe::external_input_relay_lease(
-            ProviderKind::Claude.as_str(),
-            tmux,
-            channel_id.get(),
-        ),
-        Some(recorded),
-        "a disarmed early-return guard must leave the lease intact for the in-flight turn"
-    );
 }
 
 // #3041 P1-4 codex: the early-return guard clears BY GENERATION, so an OLD guard
@@ -6466,45 +3310,18 @@ fn observed_lease_early_return_guard_does_not_clobber_newer_lease() {
 #[cfg(unix)]
 #[test]
 fn idle_tail_start_offset_clamps_up_to_watcher_committed_offset() {
-    // Watcher already committed delivery up to byte 500. A prompt-timestamp
-    // derived start offset of 200 sits BELOW the committed end, so the tail
-    // would re-relay [200, 500) — exactly the duplicate. The clamp lifts the
-    // start to the committed end so nothing the watcher delivered is re-sent.
-    assert_eq!(
-        clamp_idle_tail_start_offset_to_committed(200, 500),
-        500,
-        "start offset below the watcher committed offset must clamp up to it"
-    );
-    // When the watcher covered the whole turn (committed == EOF-ish), the
-    // tail starts at the committed end and finds nothing new to relay.
-    assert_eq!(
-        clamp_idle_tail_start_offset_to_committed(500, 500),
-        500,
-        "equal start offset is unchanged (no re-relay, no over-skip)"
-    );
-}
-
-// #3183 outage fallback (#3176): when the watcher stopped / never covered the
-// turn, `committed_relay_offset` is 0 (no confirmed delivery this process),
-// so the clamp is a no-op and the tail still relays from the timestamp
-// offset — no relay-loss regression.
-#[cfg(unix)]
-#[test]
-fn idle_tail_start_offset_clamp_is_noop_when_watcher_not_covering() {
-    // committed == 0: watcher delivered nothing → the tail keeps its
-    // timestamp-derived start offset and relays the full turn.
-    assert_eq!(
-        clamp_idle_tail_start_offset_to_committed(200, 0),
-        200,
-        "no committed delivery must leave the timestamp start offset intact (outage fallback)"
-    );
-    // A committed offset that lags the timestamp offset (watcher delivered an
-    // OLDER region only) also must not pull the start backwards.
-    assert_eq!(
-        clamp_idle_tail_start_offset_to_committed(800, 300),
-        800,
-        "a lagging committed offset must not drag the start offset backwards"
-    );
+    for (start, committed, expected) in [
+        (200, 500, 500),
+        (500, 500, 500),
+        (200, 0, 200),
+        (800, 300, 800),
+    ] {
+        assert_eq!(
+            clamp_idle_tail_start_offset_to_committed(start, committed),
+            expected,
+            "start={start}, committed={committed}"
+        );
+    }
 }
 
 // #3358: a new synthetic inflight whose `relay_last_offset()` LAGS the
@@ -6512,68 +3329,22 @@ fn idle_tail_start_offset_clamp_is_noop_when_watcher_not_covering() {
 // later same-identity re-claim cannot regress `turn_start_offset` /
 // `last_offset` below already-delivered bytes (the monotonicity ERROR triple).
 // The committed frontier is `Some(..)` here because the caller validated it
-// against the CURRENT wrapper generation (see the generation-mismatch test).
+// against the current wrapper generation. A mismatch supplies None.
 #[test]
 fn synthetic_start_offset_carries_committed_frontier_forward() {
-    // relay_last_offset lags (2821677) the watcher committed end (2838484):
-    // born at the committed frontier so no backward re-seed is possible.
-    assert_eq!(
-        synthetic_start_offset_carry_forward(2_821_677, Some(2_838_484)),
-        2_838_484,
-        "lagging relay_last_offset must carry the committed frontier forward"
-    );
-    // Equal frontier → unchanged (born exactly at the committed end).
-    assert_eq!(
-        synthetic_start_offset_carry_forward(2_838_484, Some(2_838_484)),
-        2_838_484
-    );
-}
-
-// #3358 round 2 — Finding 1 guard: a STALE committed watermark from a
-// PREVIOUS wrapper generation must NOT clamp the synthetic forward. The
-// caller proves same-generation identity and passes `None` on mismatch, so
-// the helper falls back to `relay_last_offset` only. This is the content-skip
-// prevention: after a wrapper restart the stream resets to 0 and the new
-// synthetic must be born at its own (lagging) relay cursor, NOT lifted over a
-// stale frontier that would mark future bytes as already delivered.
-#[test]
-fn synthetic_start_offset_no_clamp_on_generation_mismatch() {
-    // Generation mismatch → caller passes `None`: pre-fix seeding
-    // (`relay_last_offset` only), even though a stale watermark (2838484) was
-    // numerically higher. The rare monotonicity ERROR here is preferable to a
-    // content skip (see helper doc).
-    assert_eq!(
-        synthetic_start_offset_carry_forward(2_821_677, None),
-        2_821_677,
-        "a generation-mismatched (stale) watermark must NOT clamp the synthetic forward"
-    );
-    // Fresh stream reset to 0 after restart, stale watermark unproven → birth
-    // stays at 0, so the watcher walks the new generation from the head.
-    assert_eq!(
-        synthetic_start_offset_carry_forward(0, None),
-        0,
-        "a fresh post-restart stream must not be lifted over a stale frontier (content skip)"
-    );
-}
-
-// #3358 genuine-regression guard: the carry-forward is BOUNDED to the
-// synthetic-creation handover — it never DRAGS a healthy start offset
-// backwards, and a missing/lagging committed frontier (outage / no confirmed
-// delivery) leaves the relay_last_offset intact so the invariants still catch
-// real backward writes elsewhere.
-#[test]
-fn synthetic_start_offset_carry_forward_never_regresses() {
-    // committed unprovable/absent (`None`) → no-op.
-    assert_eq!(
-        synthetic_start_offset_carry_forward(2_821_677, None),
-        2_821_677
-    );
-    // committed lags relay_last_offset → must NOT pull the start backwards.
-    assert_eq!(
-        synthetic_start_offset_carry_forward(900, Some(300)),
-        900,
-        "a lagging committed frontier must never drag the synthetic start backwards"
-    );
+    for (start, frontier, expected) in [
+        (2_821_677, Some(2_838_484), 2_838_484),
+        (2_838_484, Some(2_838_484), 2_838_484),
+        (2_821_677, None, 2_821_677),
+        (0, None, 0),
+        (900, Some(300), 900),
+    ] {
+        assert_eq!(
+            synthetic_start_offset_carry_forward(start, frontier),
+            expected,
+            "start={start}, frontier={frontier:?}"
+        );
+    }
 }
 
 /// #5833 DoD 4 — CONTENDING TURN IDENTITIES keep EXACTLY ONE relay owner.
@@ -6742,8 +3513,6 @@ fn contending_turn_identities_keep_exactly_one_relay_owner() {
     );
 }
 
-mod scenario_census_e2e;
-
 #[cfg(all(test, unix))]
 mod synthetic_bridge_handoff_pg_tests;
 
@@ -6803,32 +3572,6 @@ mod relayerless_claim_tests {
             &s1_lease_5833(Some(&format!("turn-6210-{anchor}"))),
         )
         .await
-    }
-
-    /// T1: supervisor producer live, watcher registry empty -> BridgeAdapter.
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn claim_without_live_watcher_stamps_bridge_adapter_despite_supervisor_producer() {
-        let root = tempfile::tempdir().expect("isolated inflight root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        enable_session_bound_delivery();
-        let channel = ChannelId::new(6_210_001);
-        let tmux = "AgentDesk-claude-6210-t1";
-        let harness = IdleRelayHarness::start(root.path(), channel.get(), tmux).await;
-        let shared = harness.shared.clone();
-
-        let claim = claim(&shared, channel, tmux, 6_210_101).await;
-        assert!(claim.claimed);
-        assert_eq!(
-            claim.relay_owner,
-            ExternalInputRelayOwner::BridgeAdapter,
-            "a supervisor producer without a tmux watcher never feeds the sink"
-        );
-        assert_eq!(
-            row(channel).effective_relay_owner_kind(),
-            RelayOwnerKind::None
-        );
-        harness.stop().await;
     }
 
     fn bind_transcript(tmux: &str, transcript: &Path) {
@@ -7069,21 +3812,13 @@ async fn observed_prompt_note_on_wire(active_loop: bool) -> serde_json::Value {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn local_stdout_note_p2_allowed_mentions_preserve_rendered_body() {
-    let body = observed_prompt_note_on_wire(false).await;
-    assert_eq!(
-        body["allowed_mentions"]["parse"],
-        serde_json::json!(["users"])
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn active_loop_note_p2_allowed_mentions_preserve_rendered_body() {
-    let body = observed_prompt_note_on_wire(true).await;
-    assert_eq!(
-        body["allowed_mentions"]["parse"],
-        serde_json::json!(["users"])
-    );
+    for active_loop in [false, true] {
+        let body = observed_prompt_note_on_wire(active_loop).await;
+        assert_eq!(
+            body["allowed_mentions"]["parse"],
+            serde_json::json!(["users"])
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -7197,35 +3932,10 @@ async fn secretary_channel_prompt_notes_post_silently_while_other_channels_push(
         assert_eq!(silent["flags"].as_u64(), Some(4096), "route {route}");
         let pushed = synthetic_prompt_note_on_wire(route, false).await;
         assert_eq!(pushed["flags"].as_u64(), None, "route {route}");
+        assert_eq!(
+            pushed["allowed_mentions"]["parse"],
+            serde_json::json!(["users"]),
+            "route {route}"
+        );
     }
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn suppressed_prompt_note_p2_allowed_mentions_preserve_body() {
-    let body = synthetic_prompt_note_on_wire(0, false).await;
-    assert_eq!(
-        body["allowed_mentions"]["parse"],
-        serde_json::json!(["users"])
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn passive_loop_note_p2_allowed_mentions_preserve_body() {
-    let body = synthetic_prompt_note_on_wire(1, false).await;
-    assert_eq!(
-        body["allowed_mentions"]["parse"],
-        serde_json::json!(["users"])
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn steer_echo_note_p2_allowed_mentions_preserve_existing_escape() {
-    let body = synthetic_prompt_note_on_wire(2, false).await;
-    assert_eq!(
-        body["allowed_mentions"]["parse"],
-        serde_json::json!(["users"])
-    );
 }

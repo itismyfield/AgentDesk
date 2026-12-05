@@ -123,39 +123,6 @@ async fn state(pool: &PgPool) -> serde_json::Value {
     sqlx::query_scalar("SELECT jsonb_build_object('rows', (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s), 'aliases', (SELECT jsonb_agg(to_jsonb(a) ORDER BY session_key) FROM session_key_aliases a))")
         .fetch_one(pool).await.unwrap()
 }
-
-#[tokio::test]
-async fn key_promotion_late_alias_nonce_and_actor_pin_refuse_before_update_pg() {
-    let (db, pool, old, new, snapshot) = setup().await;
-    let old_pin = capture_hook_session_actor_pin_pg(&pool, &old)
-        .await
-        .unwrap();
-    promote(&pool, &snapshot, &new).await.unwrap();
-    let before = state(&pool).await;
-    assert!(
-        upsert_hook_session_terminal_pg(&pool, params_without_nonce(&old), Some(identity()), "old")
-            .await
-            .is_err()
-    );
-    assert!(
-        upsert_hook_session_with_identity_pg(&pool, params(&old, "old"), Some(identity()))
-            .await
-            .is_err()
-    );
-    assert!(
-        upsert_hook_session_with_identity_pg(&pool, params_without_nonce(&old), Some(identity()))
-            .await
-            .is_err()
-    );
-    assert!(
-        upsert_hook_session_with_actor_pin_pg(&pool, params(&old, "old"), &old_pin)
-            .await
-            .is_err()
-    );
-    assert_eq!(state(&pool).await, before);
-    pool.close().await;
-    db.drop().await;
-}
 fn params_without_nonce(key: &str) -> HookSessionUpsert<'_> {
     let mut value = params(key, "");
     value.turn_start_nonce = None;

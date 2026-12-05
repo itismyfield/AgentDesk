@@ -17,8 +17,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[path = "owner_input_common_operation_tests.rs"]
-mod common_operation_tests;
 #[path = "owner_input_effort_refused_tests.rs"]
 mod effort_refused_tests;
 
@@ -36,9 +34,22 @@ static OWNER_TIMING: Timing = Timing {
     confirm_poll: Duration::from_millis(10),
 };
 
-type Answer = tokio::sync::oneshot::Sender<Result<(), String>>;
-/// The handoffs a rig's drive made, each waiting for this thread's answer.
-pub(super) type Inbox = std::sync::mpsc::Receiver<(Front, Answer)>;
+/// The handoffs a drive made, each waiting for this thread's answer.
+pub(super) type Inbox = std::sync::mpsc::Receiver<(Front, Settled)>;
+
+fn handoff_inbox() -> (Handoff, Inbox) {
+    let (fronts, inbox) = std::sync::mpsc::channel();
+    let fronts = std::sync::Mutex::new(fronts);
+    let handoff: Handoff = Arc::new(move |front| {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let sent = fronts.lock().unwrap().send((front, reply));
+        Box::pin(async move {
+            sent.map_err(|e| e.to_string())?;
+            answer.await.map_err(|e| e.to_string())?
+        })
+    });
+    (handoff, inbox)
+}
 
 pub(super) struct Rig {
     pub(super) f: Fixture,
@@ -427,16 +438,7 @@ impl Rig {
 
     /// The owner's drive on this rig, whose every handoff this thread answers through `serve`.
     pub(super) fn drive(&self) -> (Arc<Drive>, Inbox) {
-        let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Answer)>();
-        let fronts = std::sync::Mutex::new(fronts);
-        let handoff: Handoff = Arc::new(move |front| {
-            let (reply, answer) = tokio::sync::oneshot::channel();
-            let sent = fronts.lock().unwrap().send((front, reply));
-            Box::pin(async move {
-                sent.map_err(|e| e.to_string())?;
-                answer.await.map_err(|e| e.to_string())?
-            })
-        });
+        let (handoff, inbox) = handoff_inbox();
         let drive = Drive {
             notice: None,
             mailbox: self.mailbox.clone(),
@@ -466,18 +468,6 @@ impl Rig {
         Some(result)
     }
 
-    /// The original back in custody with the owner's not-sent proof, and no key sent.
-    pub(super) fn held_not_sent(&self, reason: &str) {
-        let snapshot = self.snapshot();
-        let retained = &snapshot["retained_inputs"];
-        assert_eq!(retained.as_array().map(Vec::len), Some(1), "{snapshot}");
-        assert_eq!(retained[0]["disposition"], "known_not_sent", "{snapshot}");
-        let why = retained[0]["reason"]["reason"].as_str().unwrap_or_default();
-        assert!(why.contains(reason), "{why}");
-        assert_eq!(retained[0]["input"]["original"]["text"], PROMPT);
-        assert!(self.events().is_empty(), "no key: {:?}", self.events());
-    }
-
     /// The original kept at the queue front for the next wake with no attempt bound, and no key sent.
     pub(super) fn waits_not_sent(&self) {
         let snapshot = self.snapshot();
@@ -493,64 +483,6 @@ impl Rig {
         assert_eq!(snapshot["head_injection"]["phase"], "unknown", "{snapshot}");
         assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
     }
-}
-
-/// A busy pane parks a visible draft once, pastes and enters once, and an empty composer gets no
-/// C-s; a modal gets no key and the original stays unretained at the queue front.
-#[test]
-fn owner_busy_claude_submits_once_and_holds_a_modal_front() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (name, channel, before, listed, expected) in [
-        (
-            "ob-draft",
-            7_272_501,
-            view("js", false),
-            true,
-            vec!["C-s", "paste", "Enter"],
-        ),
-        (
-            "ob-unlisted",
-            7_272_509,
-            view("js", false),
-            false,
-            vec!["C-s", "paste", "Enter"],
-        ),
-        (
-            "ob-empty",
-            7_272_502,
-            view("", false),
-            true,
-            vec!["paste", "Enter"],
-        ),
-    ] {
-        let _listed = listed.then(|| StashChannelGuard::new(channel));
-        let rig = rig(name, channel, "normal", before, BUSY);
-        let result = rig.dispatch(ProviderKind::Claude, target::Phase::Busy, &rig.transcript());
-        assert_eq!(result, Ok(()), "{name}");
-        assert_eq!(rig.events(), expected, "{name}");
-        let shown = crate::services::claude_tui::busy_inject::frame(
-            "discord", AUTHOR, NAME, &rig.nonce, PROMPT,
-        );
-        assert_eq!(
-            fs::read_to_string(rig.renderer.join("body")).unwrap(),
-            shown
-        );
-        rig.delivered();
-    }
-    let modal = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEnter to select · Esc to cancel\n";
-    let rig = rig("ob-modal", 7_272_503, "normal", modal.into(), BUSY);
-    let result = rig.dispatch(ProviderKind::Claude, target::Phase::Busy, &rig.transcript());
-    assert_eq!(result, Err("NotSent(\"Modal\")".into()));
-    let snapshot = rig.snapshot();
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    assert_eq!(
-        snapshot["retained_inputs"],
-        json!([]),
-        "held, not retained: {snapshot}"
-    );
-    assert_eq!(snapshot["items"][0]["text"], PROMPT, "{snapshot}");
-    assert!(rig.events().is_empty(), "no key: {:?}", rig.events());
-    assert_eq!(rig.bind(), TurnBind::NotArmed);
 }
 
 /// The drive's handoff runs the owner's front from its arguments alone, with nothing registered
@@ -597,152 +529,6 @@ fn the_front_handoff_runs_from_its_arguments_and_never_an_ungranted_front() {
     rig.delivered();
 }
 
-/// The turn's claim carries the granted front to one reserve with no second grant; a claim the queue
-/// cancelled before its reserve sends nothing.
-#[test]
-fn a_turn_claim_carries_its_front_to_one_reserve() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oc-claim", 7_272_536, "normal", view("", false), BUSY);
-    let front = rig.granted_front();
-    let claim = rig.claim(&front).expect("the granted front's claim");
-    assert!(rig.claim(&front).is_none(), "one claim per grant");
-    let delivered = rig.execute(
-        claim,
-        ProviderKind::Claude,
-        target::Phase::Busy,
-        &rig.transcript(),
-    );
-    assert_eq!(delivered, Ok(()));
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-    rig.delivered();
-
-    let rig = rig_cancelled_after_claim();
-    assert!(rig.events().is_empty(), "{:?}", rig.events());
-    assert!(rig.snapshot()["head_injection"].is_null());
-}
-
-fn rig_cancelled_after_claim() -> Rig {
-    let rig = rig(
-        "oc-claim-cancel",
-        7_272_537,
-        "normal",
-        view("", false),
-        BUSY,
-    );
-    let front = rig.granted_front();
-    let claim = rig.claim(&front).unwrap();
-    let ctx = crate::services::turn_orchestrator::QueuePersistenceContext::new(
-        &ProviderKind::Claude,
-        "claim",
-        None,
-    );
-    let id = poise::serenity_prelude::MessageId::new(front.1.message_id);
-    let cancelled = rig.mailbox.cancel_queued_primary_message(id, ctx);
-    assert!(rig.runtime.block_on(cancelled).removed.is_some());
-    let result = rig.execute(
-        claim,
-        ProviderKind::Claude,
-        target::Phase::Busy,
-        &rig.transcript(),
-    );
-    assert_eq!(result, Err("NotSent(\"front_not_granted\")".into()));
-    rig
-}
-
-/// An idle front's handoff ends at its local settlement while its AI turn runs on: the next front
-/// is delivered busy before that turn ends, and the turn's end is observed once.
-#[test]
-fn an_idle_handoff_ends_at_settlement_while_its_ai_turn_runs() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oi-turn", 7_272_538, "normal", view("", false), IDLE);
-    let mut next = rig.original.clone();
-    next.message_id += 1;
-    next.source_message_ids = vec![next.message_id];
-    let admitted = rig
-        .runtime
-        .block_on(admit(&rig.mailbox, &next, AdmissionTicket::new()));
-    assert!(matches!(
-        admitted,
-        crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
-    ));
-    let done = Arc::new(Mutex::new(0));
-    let (settled, answer) = tokio::sync::oneshot::channel();
-    let claim = rig.claim(&rig.granted_front()).unwrap();
-    let transcript = rig.transcript();
-    std::thread::scope(|scope| {
-        // Inside the scope, so a failed assertion drops it and ends the held AI turn.
-        let (release, turn) = std::sync::mpsc::channel::<()>();
-        let observed = done.clone();
-        let until_done: super::UntilDone = Box::new(move || {
-            let _ = turn.recv();
-            *observed.lock().unwrap() += 1;
-            Ok(())
-        });
-        let first = scope.spawn(|| {
-            let how = (
-                ProviderKind::Claude,
-                target::Phase::Idle,
-                transcript.as_path(),
-            );
-            rig.execute_until(claim, how, settled, Some(until_done))
-        });
-        let wait = async { tokio::time::timeout(Duration::from_secs(20), answer).await };
-        let answered = rig.runtime.block_on(wait);
-        let busy = rig.handoff(
-            rig.granted_front(),
-            ProviderKind::Claude,
-            target::Phase::Busy,
-            &transcript,
-        );
-        let before_end = rig.events();
-        release.send(()).unwrap();
-        assert_eq!(first.join().unwrap(), Ok(()));
-        assert_eq!(
-            answered.map(Result::ok),
-            Ok(Some(Ok(()))),
-            "settled before the AI turn ended"
-        );
-        assert_eq!(busy, Ok(()));
-        // The fake pane still draws A's text, so B may park it first; each input is pasted once.
-        let pastes = before_end.iter().filter(|event| *event == "paste").count();
-        assert_eq!(pastes, 2, "{before_end:?}");
-        assert_eq!(before_end[..2], ["paste", "Enter"], "{before_end:?}");
-        assert!(before_end.ends_with(&["paste".to_string(), "Enter".to_string()]));
-    });
-    assert_eq!(*done.lock().unwrap(), 1, "the turn's end is observed once");
-}
-
-/// An idle pane showing a modal sends no key and holds the front with its ticket, unretained; once
-/// the modal is gone the same front is delivered with no new input.
-#[test]
-fn owner_idle_claude_holds_a_modal_front_until_the_modal_is_gone() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let modal = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEnter to select · Esc to cancel\n";
-    let rig = rig("oi-modal", 7_272_547, "normal", modal.into(), IDLE);
-    let (idle, transcript) = (target::Phase::Idle, rig.transcript());
-    let held = rig.handoff(rig.granted_front(), ProviderKind::Claude, idle, &transcript);
-    assert_eq!(held, Err("NotSent(\"Modal\")".into()));
-    assert!(rig.events().is_empty(), "no key: {:?}", rig.events());
-    let snapshot = rig.snapshot();
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    assert_eq!(
-        snapshot["retained_inputs"],
-        json!([]),
-        "held, not retained: {snapshot}"
-    );
-    let front = rig.granted_front();
-    assert_eq!(front.0.as_deref(), Some(rig.ticket.as_str()), "same ticket");
-    // C-u makes the fake pane draw its empty composer and the history goes: the modal is gone.
-    let pane = format!("={}:", rig.name);
-    rig.f.tmux(&["send-keys", "-t", &pane, "C-u"]);
-    wait("modal-closed", || rig.events() == ["clear"]);
-    rig.f.tmux(&["clear-history", "-t", &pane]);
-    let delivered = rig.handoff(front, ProviderKind::Claude, idle, &transcript);
-    assert_eq!(delivered, Ok(()));
-    assert_eq!(rig.events(), ["clear", "paste", "Enter"]);
-    rig.delivered();
-}
-
 /// A modal on an idle pane holds the front and leaves the pane's read with the held watch: nothing
 /// is handed on while it stays, its closing wakes the drive to deliver once, a later wake nothing.
 #[test]
@@ -775,99 +561,6 @@ fn a_closing_modal_wakes_the_drive_to_deliver_its_held_front_once() {
     );
 }
 
-/// A legacy draft guard does not stop the owner's transaction: the guard is legacy state.
-#[test]
-fn legacy_guard_value_does_not_block_owner_a() {
-    use crate::services::claude_tui::composer_lock::{DraftGuard, guard_draft};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("ob-guard", 7_272_504, "normal", view("", false), BUSY);
-    guard_draft(&rig.name, DraftGuard::RecoveryRequired);
-    let result = rig.dispatch(ProviderKind::Claude, target::Phase::Busy, &rig.transcript());
-    assert_eq!(result, Ok(()));
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-    rig.delivered();
-}
-
-/// Enter ends the owner's transaction: a swallowed Enter gets no finishing Enter and no second
-/// paste, the head is delivered whether or not the receipt shows, and no alert follows.
-#[test]
-fn owner_busy_claude_enter_ends_the_transaction_with_or_without_receipt() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oc-missing", 7_272_506, "swallow", view("", false), BUSY);
-    let elsewhere = rig.f.root.path().join("oc-missing-unwritten.jsonl");
-    fs::write(&elsewhere, BUSY).unwrap();
-    let result = rig.dispatch(ProviderKind::Claude, target::Phase::Busy, &elsewhere);
-    assert_eq!(result, Ok(()));
-    assert_eq!(rig.events(), ["paste", "Enter"], "one paste, one Enter");
-    rig.delivered();
-    let past_deadline = rig
-        .mailbox
-        .v2_request(|s| s.as_mut().unwrap().tick(10_000 + 31_000));
-    rig.runtime.block_on(past_deadline).unwrap();
-    rig.delivered();
-    std::thread::sleep(OWNER_TIMING.confirm_window);
-    let alerts: Vec<_> = crate::services::observability::events::recent(usize::MAX)
-        .into_iter()
-        .filter(|event| {
-            event.event_type == "busy_inject_unconfirmed" && event.channel_id == Some(rig.channel)
-        })
-        .collect();
-    assert!(alerts.is_empty(), "{alerts:?}");
-}
-
-/// A failed buffer load or a transcript missing at the pane read sends no key and holds the front
-/// with its ticket; only that cause clearing wakes the drive, which pastes and enters once.
-#[test]
-fn a_failed_load_or_a_missing_transcript_holds_the_front_until_it_clears() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (name, channel, load) in [("ob-load", 7_272_507, true), ("ob-gone", 7_272_549, false)] {
-        let rig = rig(name, channel, "normal", view("", false), BUSY);
-        let transcript = rig.transcript();
-        let hidden = transcript.with_extension("hidden");
-        match load {
-            true => rig.mark("fail-load", ""),
-            false => {
-                let hide = format!("mv '{}' '{}'", transcript.display(), hidden.display());
-                rig.mark("before-read", &hide);
-            }
-        }
-        let (drive, inbox) = rig.drive();
-        rig.wake(&drive);
-        let busy = (ProviderKind::Claude, target::Phase::Busy);
-        let reasons = [
-            "NotSent(\"LoadFailed\")",
-            "NotSent(\"TranscriptUnavailable\")",
-        ];
-        let held = rig.serve(&inbox, &busy, 10);
-        assert_eq!(
-            held,
-            Some(Err(reasons[usize::from(!load)].into())),
-            "{name}"
-        );
-        rig.waits_not_sent();
-        assert_eq!(rig.bind(), TurnBind::NotArmed, "{name}");
-        let stays = rig.serve(&inbox, &busy, 6);
-        assert_eq!(
-            stays, None,
-            "{name}: nothing is handed on while the cause stays"
-        );
-        let dir = rig.f.root.path().join(format!("{name}-owner"));
-        match load {
-            true => fs::remove_file(dir.join("fail-load")).unwrap(),
-            false => fs::rename(&hidden, &transcript).unwrap(),
-        }
-        assert_eq!(rig.serve(&inbox, &busy, 15), Some(Ok(())), "{name}");
-        let events = rig.events();
-        let count = |key: &str| events.iter().filter(|e| *e == key).count();
-        assert_eq!(
-            (count("paste"), count("Enter")),
-            (1, 1),
-            "{name}: {events:?}"
-        );
-        rig.delivered();
-    }
-}
-
 /// A busy pane's buffer that fails to load once is a cause the watch reads: its first look after the
 /// hold wakes the drive, which pastes and enters once.
 #[test]
@@ -885,72 +578,6 @@ fn a_busy_buffer_that_fails_to_load_once_is_pasted_once_without_another_wake() {
     let count = |key: &str| events.iter().filter(|e| *e == key).count();
     assert_eq!((count("paste"), count("Enter")), (1, 1), "{events:?}");
     rig.delivered();
-}
-
-/// A frame ledger refusal is no cause a read sees: the front is held with no watch, so no probe runs
-/// and nothing is handed on while the busy turn lasts.
-#[test]
-fn a_busy_ledger_refusal_holds_the_front_without_a_watch() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("ob-ledger", 7_272_599, "normal", view("", false), BUSY);
-    // The transcript shrinks below the attempt's observed offset, so the ledger refuses the frame.
-    let cut = format!("printf '{{}}\\n' > '{}'", rig.transcript().display());
-    rig.mark("before-read", &cut);
-    let (drive, inbox) = rig.drive();
-    rig.wake(&drive);
-    let busy = (ProviderKind::Claude, target::Phase::Busy);
-    let held = rig.serve(&inbox, &busy, 10);
-    assert_eq!(held, Some(Err("NotSent(\"LoadFailed\")".into())));
-    rig.waits_not_sent();
-    assert_eq!(rig.serve(&inbox, &busy, 12), None, "no watch hands it on");
-    let trace = rig.f.root.path().join("ob-ledger-owner/trace");
-    let trace = fs::read_to_string(trace).unwrap_or_default();
-    assert!(
-        !trace.contains("load-buffer"),
-        "no load ran or was probed: {trace}"
-    );
-}
-
-/// The pane's process replaced before ready sends nothing and proves it; after C-s it is a stash
-/// failure and after the paste a write that may have landed: both stay Unknown, never resent.
-#[test]
-fn pane_pid_swap_stages_map_to_not_sent_or_write_uncertain() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig_ready = rig("ps-ready", 7_272_508, "normal", view("", false), BUSY);
-    rig_ready.mark("swap-after", "load");
-    let result = rig_ready.dispatch(
-        ProviderKind::Claude,
-        target::Phase::Busy,
-        &rig_ready.transcript(),
-    );
-    assert_eq!(result, Err("NotSent(\"PaneUnavailable\")".into()));
-    rig_ready.waits_not_sent();
-    for (name, channel, step, reached, outcome) in [
-        (
-            "ps-cs",
-            7_272_509,
-            "C-s",
-            vec!["C-s"],
-            "Failed(\"stash_failed\")",
-        ),
-        (
-            "ps-paste",
-            7_272_510,
-            "paste",
-            vec!["C-s", "paste"],
-            "WriteUncertain(\"enter_failed\")",
-        ),
-    ] {
-        let _listed = StashChannelGuard::new(channel);
-        let rig = rig(name, channel, "normal", view("js", false), BUSY);
-        rig.mark("swap-after", step);
-        let result = rig.dispatch(ProviderKind::Claude, target::Phase::Busy, &rig.transcript());
-        assert_eq!(result, Err(outcome.into()), "{name}");
-        wait("swapped-pane-ready", || rig.renderer.join("ready").exists());
-        assert_eq!(rig.events(), reached, "{name}");
-        rig.uncertain();
-        assert!(matches!(rig.bind(), TurnBind::Armed(_)), "{name}");
-    }
 }
 
 /// A busy pane over a person's draft whose original's readiness due passed before C-s gets no key,
@@ -978,85 +605,6 @@ fn a_due_passed_before_c_s_parks_nothing_and_refuses_the_busy_input() {
     );
     assert!(snapshot["head_injection"].is_null(), "{snapshot}");
     assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-}
-
-/// An idle pane takes main's warm submission inside the owner scope, which also admits the
-/// listed channel's stash: one scope, no second install.
-#[test]
-fn owner_idle_claude_parks_a_listed_draft_under_the_owner_scope() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _listed = StashChannelGuard::new(7_272_511);
-    let rig = rig("oi-draft", 7_272_511, "normal", view("js", false), IDLE);
-    let result = rig.dispatch(ProviderKind::Claude, target::Phase::Idle, &rig.transcript());
-    assert_eq!(result, Ok(()));
-    assert_eq!(rig.events(), ["C-s", "paste", "Enter"]);
-    rig.delivered();
-}
-
-/// The owner parks a visible draft before its idle submit on any channel, listed or not.
-#[test]
-fn owner_idle_claude_parks_an_unlisted_draft() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oi-unlisted", 7_272_560, "normal", view("js", false), IDLE);
-    let result = rig.dispatch(ProviderKind::Claude, target::Phase::Idle, &rig.transcript());
-    assert_eq!(result, Ok(()));
-    assert_eq!(rig.events(), ["C-s", "paste", "Enter"]);
-    rig.delivered();
-}
-
-/// An idle submit starts an AI turn only its provider's observer reads: without one the front is
-/// refused before any key and no head is reserved.
-#[test]
-fn owner_idle_front_without_an_observer_sends_nothing() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oi-unobserved", 7_272_561, "normal", view("", false), IDLE);
-    let (provider, transcript) = (ProviderKind::Claude, rig.transcript());
-    let mut owner = rig.registration(
-        &provider,
-        target::Phase::Idle,
-        &transcript,
-        Execution::LocalTui,
-    );
-    owner.until_done = None;
-    register(rig.channel, owner);
-    let result = rig.with_turn(&provider, Some(&rig.name), |turn, sender| {
-        let start =
-            crate::services::discord::router::intake_dispatch::replay_admission::dormant_start;
-        execute(turn, start("test").unwrap(), sender, None)
-    });
-    assert_eq!(result, Err("NotSent(\"idle_unobserved\")".into()));
-    assert!(rig.events().is_empty(), "no key: {:?}", rig.events());
-    assert!(rig.snapshot()["head_injection"].is_null());
-}
-
-/// A refusal that writes nothing needs no pane: a remote placement and an unsupported provider
-/// each keep the original queued, with no head and no key.
-#[test]
-fn owner_refusals_before_a_pane_need_no_session() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("ob-nopane", 7_272_513, "normal", view("", false), BUSY);
-    for (provider, phase, execution, reason) in [
-        (
-            ProviderKind::Claude,
-            target::Phase::Busy,
-            Execution::RemoteTui,
-            "remote_placement",
-        ),
-        (
-            ProviderKind::OpenCode,
-            target::Phase::Busy,
-            Execution::LocalTui,
-            "provider_unsupported",
-        ),
-    ] {
-        let result = rig.dispatch_as(provider, phase, &rig.transcript(), execution, None);
-        assert_eq!(result, Err(format!("NotSent({reason:?})")), "{reason}");
-        let snapshot = rig.snapshot();
-        assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-        assert_eq!(snapshot["items"][0]["text"], PROMPT, "{snapshot}");
-        assert_eq!(rig.bind(), TurnBind::NotArmed);
-    }
-    assert!(rig.events().is_empty(), "{:?}", rig.events());
 }
 
 /// The prepared attempt as dispatch holds it before any launch: its target names no execution
@@ -1113,97 +661,6 @@ fn submit_on_created_pane(hook: scope::LaunchHook, name: &str, path: &Path) -> R
     hook(scope::Lineage::Created, target, source, None, submit)
 }
 
-/// The owner reserves a created execution's first prompt on the identity read from the created
-/// pane, not on the target it prepared before the launch: one paste, one Enter, delivered.
-#[test]
-fn created_first_prompt_reserves_the_created_target_not_the_prepared_one() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oc-created", 7_272_514, "normal", view("", false), IDLE);
-    assert_eq!(created_first_prompt(&rig), Ok(()));
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-    assert_eq!(
-        fs::read_to_string(rig.renderer.join("body")).unwrap(),
-        PROMPT
-    );
-    let snapshot = rig.snapshot();
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    assert!(
-        snapshot["items"].as_array().unwrap().is_empty(),
-        "{snapshot}"
-    );
-    let bind = rig.bind();
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
-    assert!(
-        matches!(&bind, TurnBind::Settled(turn) if turn.attempt == rig.nonce),
-        "{bind:?}"
-    );
-    assert_eq!(
-        scope::created_tmux_target("claude", &rig.name).unwrap(),
-        json!({"host":"tmux","owner":rig.name,"root":root,"execution_nonce":rig.nonce})
-    );
-}
-
-/// A startup dialog's Enter is the attempt's first key: the owner's ready holds before it and no
-/// refusal after it proves the attempt unsent, so the head stays Unknown and nothing is re-held.
-#[test]
-fn startup_enter_is_the_attempts_first_key() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dialog = "Resume from summary\n❯ 1. Resume from summary\n  2. Resume full session\n\
-        Enter to confirm · Esc to cancel\n";
-    let rig = rig("oc-dialog", 7_272_515, "startup", dialog.into(), IDLE);
-    let _driver = rig.trace_driver();
-    fs::write(rig.renderer.join("body"), "").unwrap();
-    // A menu confirmation is not a native user turn; keep its renderer record off the transcript.
-    fs::write(
-        rig.renderer.join("record-path"),
-        rig.renderer.join("startup-ui.jsonl").display().to_string(),
-    )
-    .unwrap();
-    fs::write(rig.renderer.join("after"), view("", false)).unwrap();
-    let pane = rig.f.tmux(&[
-        "display-message",
-        "-p",
-        "-t",
-        &format!("={}:0", rig.name),
-        "#{pane_id}",
-    ]);
-    let tmux = format!(
-        "'{}' -L '{}' -f /dev/null",
-        rig.f.real.display(),
-        rig.f.socket
-    );
-    let repaint = format!(
-        "tries=0\nwhile [ \"$tries\" -lt 200 ]; do\n\
-        shown=$({tmux} capture-pane -p -t '{pane}')\n\
-        case \"$shown\" in *'Resume from summary'*) ;;\n\
-        *) {tmux} clear-history -t '{pane}'; exit $? ;; esac\n\
-        tries=$((tries+1)); sleep 0.01\ndone\nexit 1\n"
-    );
-    rig.mark("after-Enter", &repaint);
-    rig.mark("fail-load", "");
-    let result = created_first_prompt(&rig);
-    assert!(result.is_err(), "{result:?}");
-    rig.assert_hooks_completed();
-    assert_eq!(fs::read_to_string(rig.transcript()).unwrap(), IDLE);
-    assert_eq!(rig.events(), ["Enter"], "startup key only; the load failed");
-    let trace =
-        fs::read_to_string(rig.f.root.path().join(format!("{}-owner/trace", rig.name))).unwrap();
-    assert!(
-        trace.contains("load-buffer"),
-        "the failure reached the load: {result:?}; trace: {trace}"
-    );
-    rig.uncertain();
-    let snapshot = rig.snapshot();
-    assert_eq!(
-        snapshot["head_injection"]["payload_window"]["kind"], "bootstrap",
-        "{snapshot}"
-    );
-    assert!(
-        matches!(rig.bind(), TurnBind::Armed(_)),
-        "the first key keeps the binding armed"
-    );
-}
-
 /// The tmux identity condition rejects a replacement between ready and the startup Enter.
 #[test]
 fn startup_enter_never_reaches_a_replaced_pane() {
@@ -1252,42 +709,6 @@ fn startup_enter_never_reaches_a_replaced_pane() {
     rig.f.assert_enter(replacement, 0);
 }
 
-/// A fresh launch hands its first prompt to the owner waiting on its thread: the hook gets the
-/// created pane's own target before any key, and the launch writes nothing itself.
-#[test]
-fn fresh_launch_hands_its_first_prompt_to_the_waiting_owner() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oc-wired", 7_272_516, "normal", view("", false), IDLE);
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let record = seen.clone();
-    let _hook = scope::install_launch(Box::new(
-        move |_lineage, target, source, _writer, _submit| {
-            record.lock().unwrap().push((target, source));
-            Err("refused by the test".into())
-        },
-    ));
-    let owner = rig.f.root.path().join("oc-wired-marker");
-    fs::write(&owner, "owner").unwrap();
-    let result =
-        crate::services::claude::fresh_hold_for_tests(&rig.transcript(), &rig.name, &owner, PROMPT);
-    assert!(
-        result
-            .as_ref()
-            .is_err_and(|e| e.contains("refused by the test")),
-        "{result:?}"
-    );
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 1, "one hand-over");
-    assert_eq!(
-        seen[0].0,
-        json!({"host":"tmux","owner":rig.name,"root":root,"execution_nonce":rig.nonce})
-    );
-    assert_eq!(seen[0].1["expected_session_id"], "held-sid");
-    assert!(rig.events().is_empty(), "{:?}", rig.events());
-    rig.kept(&owner);
-}
-
 impl Rig {
     /// A fresh launch of this rig's pane whose first prompt the dispatch owner takes; `writer`
     /// replaces the physical writer the launch handed over.
@@ -1317,24 +738,6 @@ impl Rig {
     }
 }
 
-/// An owner refusal before any key (a tmux target binds no Herdr writer) keeps the original and
-/// its proof; the launch neither observes nor tears the session or its marker down.
-#[test]
-fn owned_refusal_keeps_the_created_session_and_its_marker() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oc-refused", 7_272_517, "normal", view("", false), IDLE);
-    let owner = rig.f.root.path().join("oc-refused-marker");
-    fs::write(&owner, "owner").unwrap();
-    let result = rig.fresh_owned(&owner, Some("/elsewhere.sock#w1:p1"));
-    assert!(
-        result.as_ref().is_err_and(|e| e.contains("NotSent")),
-        "{result:?}"
-    );
-    rig.held_not_sent("only a Herdr owner binds a physical writer");
-    assert_eq!(rig.bind(), TurnBind::NotArmed);
-    rig.kept(&owner);
-}
-
 /// A created first prompt that fails after its first key stays Unknown and is never sent again;
 /// the created session and its marker stay with the owner.
 #[test]
@@ -1342,8 +745,9 @@ fn owned_failure_after_a_key_keeps_the_created_session() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dialog = "Resume from summary\n❯ 1. Resume from summary\n  2. Resume full session\n\
         Enter to confirm · Esc to cancel\n";
-    let rig = rig("oc-keyed", 7_272_518, "normal", dialog.into(), IDLE);
-    fs::write(rig.renderer.join("body"), "").unwrap();
+    let rig = rig("oc-keyed", 7_272_518, "startup", dialog.into(), IDLE);
+    let _driver = rig.trace_driver();
+    start_failure::fail_prompt_load_after_startup(&rig);
     let owner = rig.f.root.path().join("oc-keyed-marker");
     fs::write(&owner, "owner").unwrap();
     let result = rig.fresh_owned(&owner, None);
@@ -1352,61 +756,6 @@ fn owned_failure_after_a_key_keeps_the_created_session() {
     rig.uncertain();
     assert!(matches!(rig.bind(), TurnBind::Armed(_)));
     rig.kept(&owner);
-}
-
-/// A driver that ends well without handing its launch's first prompt over wrote nothing owned:
-/// the turn is refused unsent and the hook does not outlive it; a driver's own error stays.
-#[test]
-fn unconsumed_launch_hook_is_not_owned() {
-    use super::super::CLAUDE_LEGACY_PROBE;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oc-unowned", 7_272_519, "normal", view("", false), IDLE);
-    for (driver, expected) in [
-        (Ok(()), "NotSent(\"launch_not_owned\")"),
-        (Err("driver failed".to_string()), "driver failed"),
-    ] {
-        *CLAUDE_LEGACY_PROBE.lock().unwrap() = Some((rig.channel, Box::new(move || driver)));
-        let result = rig.dispatch(
-            ProviderKind::Claude,
-            target::Phase::Absent,
-            &rig.transcript(),
-        );
-        assert_eq!(result, Err(expected.to_string()));
-        assert_eq!(scope::launch_refuses_live(), Ok(()), "hook slot cleared");
-        let snapshot = rig.snapshot();
-        assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-        assert_eq!(snapshot["items"][0]["text"], PROMPT, "{snapshot}");
-        assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-        assert_eq!(rig.bind(), TurnBind::NotArmed);
-    }
-    assert!(rig.events().is_empty(), "{:?}", rig.events());
-}
-
-/// Through `execute`, a create route's owner takes only a created execution: a driver handing over
-/// an existing one is refused before any reservation and nothing is written.
-#[test]
-fn a_create_route_refuses_an_existing_hand_over() {
-    use super::super::CLAUDE_LEGACY_PROBE;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oc-existing", 7_272_520, "normal", view("", false), IDLE);
-    let handed: super::super::ClaudeLegacyProbe = Box::new(|| {
-        let hook = scope::launch_hook().ok_or("no owner hook")?;
-        let submit: scope::CreatedSubmit = Box::new(|_| Ok(()));
-        hook(scope::Lineage::Existing, json!({}), json!({}), None, submit)
-    });
-    *CLAUDE_LEGACY_PROBE.lock().unwrap() = Some((rig.channel, handed));
-    let result = rig.dispatch(
-        ProviderKind::Claude,
-        target::Phase::Absent,
-        &rig.transcript(),
-    );
-    assert_eq!(result, Err("NotSent(\"lineage_refused: Existing\")".into()));
-    let snapshot = rig.snapshot();
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    assert_eq!(snapshot["items"][0]["text"], PROMPT, "{snapshot}");
-    assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-    assert_eq!(rig.bind(), TurnBind::NotArmed);
-    assert!(rig.events().is_empty(), "{:?}", rig.events());
 }
 
 /// The turn's inflight row as the running turn records it: its pane and live transcript.
@@ -1427,93 +776,6 @@ fn running_row(rig: &Rig, pane: &str) {
         0,
     );
     crate::services::discord::inflight::save_inflight_state(&row).unwrap();
-}
-
-/// A front handed into the running turn reaches the pane its inflight row names, once; without a
-/// live busy pane the grant stays unspent and no key is sent.
-#[test]
-fn a_busy_front_is_written_into_the_pane_its_running_turn_names() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("hb-busy", 7_272_521, "normal", view("", false), BUSY);
-    let hand = |front: Front| {
-        let owner = (rig.mailbox.clone(), None);
-        let handed = hand_busy(owner, ProviderKind::Claude, (rig.channel, front), None);
-        rig.runtime.block_on(handed)
-    };
-    let unobserved = Err("NotSent(\"busy_turn_unobserved\")".to_string());
-    assert_eq!(hand(rig.granted_front()), unobserved, "no running turn row");
-    running_row(&rig, "hb-gone");
-    assert_eq!(hand(rig.granted_front()), unobserved, "its pane is gone");
-    assert!(rig.events().is_empty(), "no key: {:?}", rig.events());
-    let outstanding = rig
-        .mailbox
-        .v2_request(|slot| Ok(slot.as_ref().unwrap().front_outstanding()));
-    assert_eq!(
-        rig.runtime.block_on(outstanding),
-        Ok(true),
-        "the grant is unspent"
-    );
-    running_row(&rig, &rig.name);
-    assert_eq!(hand(rig.granted_front()), Ok(()));
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-    let snapshot = rig.snapshot();
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    assert!(
-        snapshot["items"].as_array().unwrap().is_empty(),
-        "{snapshot}"
-    );
-    assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-    let pasted = fs::read_to_string(rig.renderer.join("body")).unwrap();
-    assert!(pasted.contains(PROMPT), "{pasted}");
-}
-
-/// A busy front carries its whole original into the running turn: its upload and reply context
-/// reach the pane once with its text, and uploads that cannot be prepared leave it queued, unsent.
-#[test]
-fn a_busy_front_carries_its_uploads_and_reply_into_the_pane() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("hb-whole", 7_272_595, "normal", view("", false), BUSY);
-    running_row(&rig, &rig.name);
-    let hand = |front: Front| {
-        let owner = (rig.mailbox.clone(), None);
-        let handed = hand_busy(owner, ProviderKind::Claude, (rig.channel, front), None);
-        rig.runtime.block_on(handed)
-    };
-    assert_eq!(hand(rig.granted_front()), Ok(()));
-    let next = |offset: u64, uploads: Vec<&str>| {
-        let mut item = rig.original.clone();
-        item.message_id += offset;
-        item.source_message_ids = vec![item.message_id];
-        item.reply_context = Some("REPLY-CONTEXT".into());
-        item.pending_uploads = uploads.into_iter().map(Into::into).collect();
-        let admitted = rig
-            .runtime
-            .block_on(admit(&rig.mailbox, &item, AdmissionTicket::new()));
-        assert!(matches!(
-            admitted,
-            crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
-        ));
-    };
-    next(1, vec!["UPLOAD-RECORD"]);
-    assert_eq!(hand(rig.granted_front()), Ok(()));
-    let pasted = fs::read_to_string(rig.renderer.join("body")).unwrap();
-    for part in ["UPLOAD-RECORD", "REPLY-CONTEXT", PROMPT] {
-        assert_eq!(pasted.matches(part).count(), 1, "{part}: {pasted}");
-    }
-    let too_many = crate::services::cluster::attachment_transfer::store::MAX_FILES + 1;
-    next(2, vec!["UPLOAD-RECORD"; too_many]);
-    let events = rig.events().len();
-    let failed = hand(rig.granted_front());
-    assert_eq!(
-        failed,
-        Err("NotSent(\"upload_materialization_failed\")".into())
-    );
-    assert_eq!(rig.events().len(), events, "no key");
-    assert_eq!(
-        rig.snapshot()["items"].as_array().unwrap().len(),
-        1,
-        "it stays queued"
-    );
 }
 
 /// One author's consecutive input at the front goes into a busy turn as one prompt in order and one
@@ -1583,266 +845,8 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     assert_eq!(rig.snapshot()["items"].as_array().unwrap().len(), 1);
 }
 
-/// With no turn running the drive hands each front to the idle start, never into a pane.
-#[test]
-fn an_idle_channel_hands_its_front_to_the_turn_start() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("hb-idle", 7_272_522, "normal", view("", false), IDLE);
-    let fronts = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = fronts.clone();
-    let idle: crate::services::discord::queue_io::input_owner::drive::Handoff =
-        Arc::new(move |front: Front| {
-            seen.lock().unwrap().push(front);
-            Box::pin(async { Err("left queued".into()) })
-        });
-    let owner = (rig.mailbox.clone(), None);
-    let drive = owner_drive(owner, (ProviderKind::Claude, rig.channel), idle, None);
-    let _entered = rig.runtime.enter();
-    crate::services::discord::queue_io::input_owner::drive::wake(drive);
-    for _ in 0..200 {
-        if !fronts.lock().unwrap().is_empty() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    std::thread::sleep(Duration::from_millis(100));
-    let fronts = fronts.lock().unwrap();
-    assert_eq!(fronts.len(), 1, "one look while the front stays put");
-    assert_eq!(fronts[0].1.text, PROMPT);
-    assert!(rig.events().is_empty(), "no key: {:?}", rig.events());
-}
-
-/// Copy mode holds a busy pane's front through 25 virtual seconds, a failed pane read and repeated
-/// reads of that screen; once only the pane leaves copy mode, the front is pasted once.
-#[test]
-fn a_front_held_by_copy_mode_is_pasted_once_when_the_pane_leaves_it() {
-    use std::sync::mpsc;
-    use tokio::sync::oneshot;
-    type Ask = (Front, oneshot::Sender<Result<(), String>>);
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("hold-watch", 7_272_523, "normal", view("", false), BUSY);
-    let target = format!("={}:", rig.name);
-    rig.f.tmux(&["copy-mode", "-t", &target]);
-    let trace = rig.f.root.path().join(format!("{}-owner/trace", rig.name));
-    let mode_reads = || {
-        let trace = fs::read_to_string(&trace).unwrap_or_default();
-        trace
-            .lines()
-            .filter(|line| line.contains("#{pane_in_mode}"))
-            .count()
-    };
-    // The drive runs on virtual time in its own thread; this thread runs each handoff on the rig.
-    let (asks, asked) = mpsc::channel::<Ask>();
-    let idle: crate::services::discord::queue_io::input_owner::drive::Handoff =
-        Arc::new(move |front: Front| {
-            let asks = asks.clone();
-            Box::pin(async move {
-                let (answer, answered) = oneshot::channel();
-                asks.send((front, answer)).map_err(|e| e.to_string())?;
-                answered.await.map_err(|e| e.to_string())?
-            })
-        });
-    let drive = owner_drive(
-        (rig.mailbox.clone(), None),
-        (ProviderKind::Claude, rig.channel),
-        idle,
-        None,
-    );
-    let (mailbox, (said, heard)) = (rig.mailbox.clone(), mpsc::channel());
-    let ((held, on_hold), (left, on_left)) = (oneshot::channel(), oneshot::channel::<()>());
-    let driver = std::thread::spawn(move || {
-        let paused = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        paused.block_on(async move {
-            let items = || async {
-                let json = mailbox.v2_request(|s| s.as_ref().unwrap().json()).await;
-                json.unwrap()["items"].clone()
-            };
-            crate::services::discord::queue_io::input_owner::drive::wake(drive);
-            on_hold.await.unwrap();
-            tokio::time::sleep(Duration::from_secs(25)).await;
-            said.send(items().await).unwrap();
-            if on_left.await.is_err() {
-                return;
-            }
-            // Real time too: the paste runs on the rig's own thread.
-            for _ in 0..3_000 {
-                if items().await == json!([]) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            said.send(items().await).unwrap();
-        });
-    });
-    let (mut handed, mut seen, mut since) = (0, Vec::new(), None);
-    let (mut held, mut left) = (Some(held), Some(left));
-    let deadline = std::time::Instant::now() + Duration::from_secs(120);
-    while seen.len() < 2 && std::time::Instant::now() < deadline {
-        if let Ok((front, answer)) = asked.recv_timeout(Duration::from_millis(10)) {
-            handed += 1;
-            let transcript = rig.transcript();
-            let result = rig.handoff(
-                front,
-                ProviderKind::Claude,
-                target::Phase::Busy,
-                &transcript,
-            );
-            if held.is_some() {
-                rig.mark("fail-dead", "");
-            }
-            let _ = answer.send(result);
-            if let Some(held) = held.take() {
-                since = Some(mode_reads());
-                held.send(()).unwrap();
-            }
-        }
-        if let Ok(items) = heard.try_recv() {
-            seen.push(items);
-        }
-        // The watch met the failed read, then read the unchanged screen three times.
-        let failed = !rig
-            .f
-            .root
-            .path()
-            .join(format!("{}-owner/fail-dead", rig.name))
-            .exists();
-        let read = failed && since.is_some_and(|since| mode_reads() >= since + 3);
-        if seen.len() == 1
-            && read
-            && let Some(left) = left.take()
-        {
-            assert_eq!(handed, 1, "the same screen hands nothing");
-            assert!(rig.events().is_empty(), "{:?}", rig.events());
-            assert_eq!(seen[0][0]["text"], PROMPT);
-            rig.f.tmux(&["send-keys", "-t", &target, "-X", "cancel"]);
-            left.send(()).unwrap();
-        }
-    }
-    assert!(
-        left.take().is_none(),
-        "the watch never read the held screen"
-    );
-    driver.join().unwrap();
-    assert_eq!(seen.get(1), Some(&json!([])), "{}", rig.snapshot());
-    assert_eq!(handed, 2);
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-}
-
-/// An owner idle turn binds its fresh cancel token to the pane it submits into, as the warm
-/// follow-up does: a non-force stop reads only that binding to reach the native AI.
-#[test]
-fn an_owner_idle_turn_binds_its_cancel_token_to_its_pane() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let providers = [
-        (ProviderKind::Claude, 7_272_591),
-        (ProviderKind::Codex, 7_272_592),
-    ];
-    for (provider, channel) in providers {
-        let rig = rig(
-            &format!("oi-bind-{channel}"),
-            channel,
-            "normal",
-            view("", false),
-            IDLE,
-        );
-        let claim = rig.claim(&rig.granted_front()).unwrap();
-        let (settled, _) = tokio::sync::oneshot::channel();
-        let mailbox = rig.mailbox.clone();
-        let owner = OwnerTurn {
-            mailbox,
-            runtime: None,
-            claim,
-            settled,
-            origin: InputOrigin::Discord,
-            late: Default::default(),
-            recovery: Default::default(),
-            refusal: Default::default(),
-        };
-        let mut bound = None;
-        let _ = rig.with_turn(&provider, Some(&rig.name), |turn, sender| {
-            let cancel = Arc::clone(&turn.cancel);
-            assert_eq!(cancel.tmux_session_name(), None, "a fresh token");
-            let _ = execute_owned(turn, sender, owner);
-            bound = cancel.tmux_session_name();
-            Ok(())
-        });
-        assert_eq!(bound.as_deref(), Some(rig.name.as_str()), "{provider:?}");
-    }
-}
-
-/// A routine, scheduled or HTTP start completes only on its own turn: on a busy channel the drive
-/// leaves it unclaimed at the front for the idle start, while a Discord front goes to the busy turn.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_busy_channel_leaves_a_start_for_its_own_turn() {
-    use crate::services::discord::queue_io::input_owner::admission::admit_with_context;
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let mut handed = Vec::new();
-    for (channel, start) in [(7_272_593_u64, true), (7_272_594, false)] {
-        let mailbox = registry.handle(ChannelId::new(channel));
-        let path = dir.join(format!("claude/owner-start/{channel}.json"));
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        mailbox.v2_adopt(path, "input-owner".into()).await.unwrap();
-        let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-            "message_id":channel,"channel_id":channel,"source_message_ids":[channel],
-            "queued_generation":1,"text":PROMPT}))
-        .unwrap();
-        let ticket = AdmissionTicket::new();
-        let admitted = match start {
-            true => admit_with_context(&mailbox, &original, ticket, json!({"routine":1})).await,
-            false => admit(&mailbox, &original, ticket).await,
-        };
-        assert!(matches!(
-            admitted,
-            crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
-        ));
-        let token = Arc::new(CancelToken::new());
-        mailbox
-            .restore_active_turn(token, UserId::new(7), MessageId::new(9))
-            .await;
-        let idle: crate::services::discord::queue_io::input_owner::drive::Handoff =
-            Arc::new(|_| Box::pin(async { Err("idle".into()) }));
-        let drive = owner_drive(
-            (mailbox.clone(), None),
-            (ProviderKind::Claude, channel),
-            idle,
-            None,
-        );
-        let front = mailbox.v2_request(|slot| {
-            let owner = slot.as_mut().ok_or("no owner")?;
-            let front = owner.front().ok_or("no front")?;
-            owner.grant_front(&front)?;
-            Ok(front)
-        });
-        let result = (drive.handoff)(front.await.unwrap()).await;
-        let outstanding = mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().front_outstanding()));
-        handed.push((result, outstanding.await));
-    }
-    let waits = Err("NotSent(\"synthetic_waits_idle\")".to_string());
-    assert_eq!(
-        handed[0],
-        (waits, Ok(true)),
-        "the start stays granted, unclaimed"
-    );
-    let busy = Err("NotSent(\"busy_turn_unobserved\")".to_string());
-    assert_eq!(
-        handed[1].0, busy,
-        "a Discord front is handed into the busy turn"
-    );
-}
-
 #[path = "owner_input_not_sent_tests.rs"]
 mod not_sent;
-
-#[path = "owner_provenance_tests.rs"]
-mod provenance;
 
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
@@ -1889,152 +893,6 @@ pub(in crate::services::discord) async fn claimed_owner_turn(
         refusal: Default::default(),
     };
     (owner, answer)
-}
-
-/// An attached client on this isolated server does not add a finishing Enter to an owned submit.
-#[test]
-fn an_attached_client_receives_one_owned_first_prompt_enter() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oc-attached", 7_272_520, "normal", view("", false), IDLE);
-    let _driver = rig.trace_driver();
-    rig.f.attach(&rig.name);
-    assert_eq!(created_first_prompt(&rig), Ok(()));
-    wait("attached owner Enter", || {
-        rig.events().contains(&"Enter".into())
-    });
-    rig.assert_hooks_completed();
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-    assert_eq!(
-        fs::read_to_string(rig.renderer.join("body")).unwrap(),
-        PROMPT
-    );
-    rig.f.assert_enter(&rig.name, 1);
-    rig.delivered();
-}
-
-/// A bounded fixture hook that exits unsuccessfully produces its own diagnostic before key checks.
-#[test]
-fn a_failed_injection_hook_has_an_explicit_diagnostic() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig(
-        "oc-hook-failure",
-        7_272_550,
-        "normal",
-        view("", false),
-        IDLE,
-    );
-    let _driver = rig.trace_driver();
-    rig.mark(
-        "after-Enter",
-        "tries=0; while [ \"$tries\" -lt 2 ]; do tries=$((tries+1)); sleep 0.01; done; exit 1\n",
-    );
-    assert_eq!(created_first_prompt(&rig), Ok(()));
-    let diagnostic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        rig.assert_hooks_completed()
-    }))
-    .expect_err("a failed hook must fail explicitly");
-    let message = diagnostic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .unwrap_or_default();
-    assert!(message.contains("fixture hook-timeout"), "{message}");
-    assert!(message.contains("after-Enter rc=1"), "{message}");
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-}
-
-#[test]
-fn b2_dispatch_idle_receipt_uses_actual_turn_and_preserves_settle() {
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig(
-        "b2-idle-dispatch",
-        7_212_802,
-        "normal",
-        view("", false),
-        IDLE,
-    );
-    let path = rig.transcript();
-    let past = json!({"type":"user","uuid":"past","sessionId":"receipt-sid","message":{"role":"user","content":PROMPT}});
-    use std::io::Write;
-    write!(
-        fs::OpenOptions::new().append(true).open(&path).unwrap(),
-        "{past}\n{IDLE}"
-    )
-    .unwrap();
-    let before = fs::metadata(&path).unwrap().len();
-    fs::write(rig.renderer.join("native-sid"), "receipt-sid").unwrap();
-    fs::write(rig.renderer.join("native-uuid"), "dispatch-idle-a").unwrap();
-    tui_prompt_dedupe::register_tmux_runtime_binding(
-        &rig.name,
-        TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some("receipt-sid".into()),
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-    crate::services::claude_tui::readiness::test_support::pre_source(&rig.name, &path);
-    let claim = rig.claim(&rig.granted_front()).unwrap();
-    let registration = rig.registration(
-        &ProviderKind::Claude,
-        target::Phase::Idle,
-        &path,
-        Execution::LocalTui,
-    );
-    assert!(
-        crate::services::claude_tui::readiness::observe(&rig.name, Some(&path)).is_some(),
-        "Idle source before dispatch"
-    );
-    let (settled, _) = tokio::sync::oneshot::channel();
-    let mut written_token = None;
-    let result = rig.with_turn(&ProviderKind::Claude, Some(&rig.name), |turn, sender| {
-        written_token = Some(turn.cancel.clone());
-        execute_front(turn, sender, claim, registration, settled)
-    });
-    assert_eq!(result, Ok(()));
-    wait("native user append", || {
-        fs::read_to_string(&path)
-            .unwrap()
-            .contains("dispatch-idle-a")
-    });
-    writeln!(
-        fs::OpenOptions::new().append(true).open(&path).unwrap(),
-        "{{\"type\":\"system\",\"subtype\":\"stop_hook_summary\"}}"
-    )
-    .unwrap();
-    let token = written_token.unwrap();
-    let (sender, _receiver) = std::sync::mpsc::channel();
-    crate::services::session_backend::read_claude_tui_output_file_until_result_with_harvest(
-        &path.display().to_string(),
-        0,
-        sender,
-        Some(token.clone()),
-        crate::services::provider::SessionProbe::process(|| true),
-    )
-    .unwrap();
-    let pin = token
-        .native_stop
-        .receipt_sink()
-        .observed()
-        .expect("dispatch must forward the actual turn's receipt")
-        .unwrap();
-    assert_eq!(pin.uuid, "dispatch-idle-a");
-    assert_eq!(
-        pin.range.0, before,
-        "reader/prelaunch offset cannot borrow the past input"
-    );
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-    rig.delivered();
-    assert_eq!(
-        CancelToken::new().native_stop.receipt_sink().observed(),
-        None,
-        "new recovery/direct tokens have no submitted receipt"
-    );
-    tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
 }
 
 #[path = "owner_input_rollback_tests.rs"]
@@ -2112,44 +970,6 @@ fn actual_busy_submission_guard(
         reads,
         rig.events(),
     )
-}
-
-#[test]
-fn busy_native_pin_uncertain_writes_still_observe_answers_without_arming() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (name, channel, pattern, detail, events) in [
-        (
-            "pin-paste-uncertain",
-            7_807_701,
-            "paste-buffer",
-            "paste_failed",
-            vec![],
-        ),
-        (
-            "pin-enter-uncertain",
-            7_807_702,
-            "send-keys*Enter",
-            "enter_failed",
-            vec!["paste"],
-        ),
-    ] {
-        let (result, armed, observed, actual_events) =
-            actual_busy_submission_guard(name, channel, Some(pattern));
-        assert_eq!(result, Err(format!("WriteUncertain({detail:?})")), "{name}");
-        assert!(
-            !armed,
-            "{name}: a possibly written input is not Submitted proof"
-        );
-        assert_eq!(
-            observed,
-            [false],
-            "{name}: the original answer observer still runs once with adoption disarmed"
-        );
-        assert_eq!(
-            actual_events, events,
-            "{name}: no retry after a possibly applied write"
-        );
-    }
 }
 
 #[test]

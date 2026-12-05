@@ -25,37 +25,34 @@ use std::time::{Duration, Instant, SystemTime};
 
 #[test]
 fn compact_summary_idle_tail_preserves_closed_activity() {
-    let root = tempfile::tempdir().unwrap();
     let rows = compact_fixture();
-    let (probe, path) = claude(root.path(), &rows[..3]);
-    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
-    write(&path, &rows[3..]);
-    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
-    probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
-    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
-    write(&path, &[prompt("real-input-after-compaction")]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    write(&path, &[end()]);
-    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
-}
-
-#[test]
-fn compact_summary_idle_tail_is_closed_after_restart() {
-    let root = tempfile::tempdir().unwrap();
-    let (probe, _) = claude(root.path(), &compact_fixture());
-    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
-}
-
-#[test]
-fn compact_summary_inside_open_turn_keeps_the_original_close() {
-    let root = tempfile::tempdir().unwrap();
-    let rows = compact_fixture();
-    let (probe, path) = claude(root.path(), &rows[..1]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    write(&path, &rows[3..]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    write(&path, &rows[1..3]);
-    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+    {
+        let root = tempfile::tempdir().unwrap();
+        let (probe, path) = claude(root.path(), &rows[..3]);
+        assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+        write(&path, &rows[3..]);
+        assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+        probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
+        assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+        write(&path, &[prompt("real-input-after-compaction")]);
+        assert_eq!(probe.settle(), (Activity::Busy, "open"));
+        write(&path, &[end()]);
+        assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+    }
+    {
+        let root = tempfile::tempdir().unwrap();
+        let (probe, _) = claude(root.path(), &rows);
+        assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+    }
+    {
+        let root = tempfile::tempdir().unwrap();
+        let (probe, path) = claude(root.path(), &rows[..1]);
+        assert_eq!(probe.settle(), (Activity::Busy, "open"));
+        write(&path, &rows[3..]);
+        assert_eq!(probe.settle(), (Activity::Busy, "open"));
+        write(&path, &rows[1..3]);
+        assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+    }
 }
 
 /// Each row of the judgment table, read the way an effect point asks once its worker finished.
@@ -400,43 +397,52 @@ fn b2_generic_observer_keeps_its_existing_unknown_policy() {
 #[test]
 fn b2_superseded_host_read_cannot_borrow_successor_stamp() {
     let root = tempfile::tempdir().unwrap();
-    let (probe, _) = claude(root.path(), &[prompt("A")]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    let (started, entered) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    *lock(&probe.fake.host_pause) = Some((started, released));
-    std::thread::scope(|scope| {
-        let old = scope.spawn(|| strict_reading(&probe));
-        entered.recv_timeout(Duration::from_secs(5)).unwrap();
-        lock(&probe.watch).revision += 1;
-        let successor = strict_reading(&probe);
-        assert_eq!(successor.observed.activity, Activity::Busy);
-        release.send(()).unwrap();
-        let old = old.join().unwrap();
-        assert_eq!(old.observed.reason, "superseded");
-        assert_eq!(publish(&old, || 1), None);
-        assert_eq!(publish(&successor, || 2), Some(2));
-    });
-}
-
-#[test]
-fn b2_superseded_pane_read_cannot_borrow_successor_stamp() {
-    let probe = Probe::new(ShadowProvider::Claude, vec![]);
-    assert_eq!(probe.settle(), (Activity::Idle, "no_turn_evidence_ready"));
-    let (started, entered) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    *lock(&probe.fake.pause) = Some((started, released));
-    std::thread::scope(|scope| {
-        let old = scope.spawn(|| strict_reading(&probe));
-        entered.recv_timeout(Duration::from_secs(5)).unwrap();
-        lock(&probe.watch).revision += 1;
-        let successor = strict_reading(&probe);
-        release.send(()).unwrap();
-        let old = old.join().unwrap();
-        assert_eq!(old.observed.reason, "superseded");
-        assert_eq!(publish(&old, || 1), None);
-        assert_eq!(publish(&successor, || 2), Some(2));
-    });
+    for (host_read, activity, reason) in [
+        (true, Activity::Busy, "open"),
+        (false, Activity::Idle, "no_turn_evidence_ready"),
+    ] {
+        let probe = if host_read {
+            claude(root.path(), &[prompt("A")]).0
+        } else {
+            Probe::new(ShadowProvider::Claude, vec![])
+        };
+        assert_eq!(probe.settle(), (activity, reason));
+        let (started, entered) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let pause = if host_read {
+            &probe.fake.host_pause
+        } else {
+            &probe.fake.pause
+        };
+        *lock(pause) = Some((started, released));
+        std::thread::scope(|scope| {
+            let old = scope.spawn(|| strict_reading(&probe));
+            entered.recv_timeout(Duration::from_secs(5)).unwrap();
+            lock(&probe.watch).revision += 1;
+            let successor = strict_reading(&probe);
+            release.send(()).unwrap();
+            let old = old.join().unwrap();
+            assert_eq!(successor.observed.activity, activity);
+            assert_eq!(old.observed.reason, "superseded");
+            let mut calls = 0;
+            assert_eq!(
+                publish(&old, || {
+                    calls += 1;
+                    1
+                }),
+                None
+            );
+            assert_eq!(calls, 0);
+            assert_eq!(
+                publish(&successor, || {
+                    calls += 1;
+                    2
+                }),
+                Some(2)
+            );
+            assert_eq!(calls, 1);
+        });
+    }
 }
 
 /// Each stored outcome answers from memory for the same key; only an unreadable one retries,
@@ -1258,6 +1264,10 @@ async fn s1_read_now_unbound_invalidates_the_same_bound_watch_before_core_await(
     let old = Reading::bound(observed, stamp, Some(probe.watch.clone()), Some(SESSION));
     assert_eq!(probe.fake.spawns.load(Ordering::SeqCst), 1);
     lock(&WATCHES).insert(channel.get(), probe.watch.clone());
+    let (generation, revision) = {
+        let watch = lock(&probe.watch);
+        (watch.generation, watch.revision)
+    };
     let core = shared.core.lock().await;
     let read = reading_now(&shared, &ProviderKind::Claude, channel);
     tokio::pin!(read);
@@ -1266,9 +1276,19 @@ async fn s1_read_now_unbound_invalidates_the_same_bound_watch_before_core_await(
         lock(&probe.watch).key.is_none(),
         "Unbound allocated another watch or waited before invalidation"
     );
+    {
+        let watch = lock(&probe.watch);
+        assert_eq!(
+            (watch.generation, watch.revision),
+            (generation + 1, revision + 1)
+        );
+    }
     assert!(old.publish_if_current(|| ()).await.is_none());
     drop(core);
     let unbound = read.await;
+    assert_eq!(unbound.observed.activity, Activity::Unknown);
+    assert!(unbound.publish_if_current(|| ()).await.is_some());
+    assert!(lock(&probe.watch).key.is_none());
     assert!(unbound.session().is_none() && unbound.source().is_none());
     let (observed, stamp) = judge(
         &probe.watch,

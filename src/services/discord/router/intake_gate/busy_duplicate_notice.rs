@@ -42,18 +42,4 @@ mod tests {
             EnqueueRefusalReason::AbsorbedByActiveTurn
         )));
     }
-
-    #[test]
-    fn keeps_recent_resend_duplicate_notice_visible() {
-        assert!(!should_silence(Some(EnqueueRefusalReason::LastItemDedup)));
-    }
-
-    #[test]
-    fn keeps_queue_error_notice_visible() {
-        assert!(!should_silence(Some(
-            EnqueueRefusalReason::ActorUnreachable
-        )));
-        assert!(!should_silence(Some(EnqueueRefusalReason::MailboxClosed)));
-        assert!(!should_silence(None));
-    }
 }

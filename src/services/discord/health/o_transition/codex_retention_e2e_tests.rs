@@ -419,36 +419,6 @@ fn codex_twenty_readers_survive_watcher_and_pane_census_skips() {
     }
 }
 
-#[test]
-fn known_live_channels_without_channel_files_form_a_complete_codex_census() {
-    let fixture = Fixture::new(false);
-    mapped_live_panes(&fixture);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let prepared = runtime
-        .block_on(prepare(
-            &HealthRegistry::new(),
-            fixture.shared(None),
-            CHANNEL,
-        ))
-        .expect("known live channels must not depend on channel files");
-    let observed = fixture.observe(&prepared).unwrap();
-    assert_eq!(
-        observed.panes,
-        [model::Pane {
-            name: fixture.context.tmux_session.clone(),
-            state: model::PaneState::Live
-        }]
-    );
-    dedupe::register_tmux_channel(MEMORY_PANE, 11);
-    assert_eq!(
-        fixture.observe(&prepared).err().as_deref(),
-        Some("Codex full-tail/census changed during observation")
-    );
-}
-
 async fn unproven_canary(young: bool, regrow: bool, configured: bool) {
     let stable_age = std::time::Duration::from_secs(24 * 60 * 60);
     let fixture = Fixture::new(false);
@@ -504,37 +474,15 @@ async fn unproven_canary(young: bool, regrow: bool, configured: bool) {
 
 #[test]
 fn unproven_canary_four_aged_sources_retire_and_clear_actual_health() {
-    for configured in [false, true] {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(unproven_canary(false, false, configured));
-    }
-}
-
-#[test]
-fn unproven_canary_recent_source_survives_and_keeps_actual_health() {
-    for configured in [false, true] {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(unproven_canary(true, false, configured));
-    }
-}
-
-#[test]
-fn unproven_canary_retired_source_regrows_is_read_and_alarms() {
-    for configured in [false, true] {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(unproven_canary(false, true, configured));
+    for (young, regrow) in [(false, false), (true, false), (false, true)] {
+        for configured in [false, true] {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            runtime.block_on(unproven_canary(young, regrow, configured));
+        }
     }
 }
 

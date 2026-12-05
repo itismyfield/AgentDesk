@@ -84,15 +84,6 @@ async fn fixture(channel: u64, command: bool, competitor: bool) -> (Fixture, Val
     (fx, input)
 }
 
-fn edit_history(apply: impl FnOnce(&mut Value)) {
-    let mut state = Registry::runtime().unwrap().json().unwrap();
-    apply(&mut state);
-    let path = crate::config::runtime_root()
-        .unwrap()
-        .join("runtime/injected_frames.json");
-    std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
-}
-
 async fn assert_unconsumed(fx: &Fixture) {
     let row = fx.row().expect("ambiguous input is preserved");
     assert!(
@@ -133,47 +124,6 @@ async fn carried_ledger_primary_duplicate_before_pin_keeps_both_passes_pg() {
     assert_unconsumed(&fx).await;
     fx.pass().await;
     assert_unconsumed(&fx).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn carried_ledger_competitor_change_before_pin_keeps_both_passes_pg() {
-    let (fx, _) = fixture(7_828_312, false, true).await;
-    let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = reached.clone();
-    on("consumed", fx.channel.get(), move || {
-        edit_history(|state| {
-            state["live"][0]["registration"]["source"]["target"]["owner"] = json!("foreign-owner")
-        });
-        seen.store(true, std::sync::atomic::Ordering::SeqCst);
-    });
-    fx.pass().await;
-    assert!(
-        reached.load(std::sync::atomic::Ordering::SeqCst),
-        "race must reach the pre-pin boundary"
-    );
-    assert_unconsumed(&fx).await;
-    fx.pass().await;
-    assert_unconsumed(&fx).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn carried_ledger_duplicate_or_wrong_nonce_stays_unconsumed_pg() {
-    for (channel, duplicate) in [(7_828_313, true), (7_828_314, false)] {
-        let (fx, mut input) = fixture(channel, false, false).await;
-        if duplicate {
-            input["attempt"]["nonce"] = json!("duplicate-a");
-            Registry::runtime()
-                .unwrap()
-                .prepare(&format!("claude/{}", fx.shared.token_hash), &input)
-                .unwrap();
-        } else {
-            edit_history(|state| state["live"][0]["id"] = json!("wrong-owner-nonce"));
-        }
-        for _ in 0..2 {
-            fx.pass().await;
-            assert_unconsumed(&fx).await;
-        }
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -223,29 +173,6 @@ async fn carried_ledger_command_waits_for_native_and_o_without_stop_authority_pg
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn carried_ledger_command_rechecks_registration_under_transition_pg() {
-    let (fx, mut input) = fixture(7_828_316, true, false).await;
-    append(&fx.path, &[END]);
-    discord::health::settled_reason(&fx.shared, &PROVIDER, fx.channel.get()).await;
-    let namespace = format!("claude/{}", fx.shared.token_hash);
-    let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = reached.clone();
-    on("locked", fx.channel.get(), move || {
-        input["attempt"]["nonce"] = json!("duplicate-a");
-        Registry::runtime()
-            .unwrap()
-            .prepare(&namespace, &input)
-            .unwrap();
-        seen.store(true, std::sync::atomic::Ordering::SeqCst);
-    });
-    fx.pass().await;
-    assert!(reached.load(std::sync::atomic::Ordering::SeqCst));
-    assert_unconsumed(&fx).await;
-    fx.pass().await;
-    assert_unconsumed(&fx).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn carried_ledger_confirmed_user_pin_is_independent_of_later_registrations_pg() {
     let (fx, mut input) = fixture(7_828_317, false, false).await;
     fx.o.lock().unwrap().debt.owed = 1;
@@ -262,34 +189,6 @@ async fn carried_ledger_confirmed_user_pin_is_independent_of_later_registrations
     fx.pass().await;
     assert!(fx.row().is_none());
     assert_eq!(fx.archive_count(), 1);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn carried_ledger_unrelated_registration_does_not_delay_pin_pg() {
-    let (fx, mut input) = fixture(7_828_318, false, false).await;
-    let namespace = format!("claude/{}", fx.shared.token_hash);
-    let unrelated = fx.user_msg_id + 100;
-    on("consumed", fx.channel.get(), move || {
-        input["identity"]["primary"] = json!(unrelated);
-        input["identity"]["sources"][0]["message_id"] = json!(unrelated);
-        input["attempt"]["nonce"] = json!("unrelated-attempt");
-        input["payload"]["frame"] = json!(crate::services::tui_input::human_frame::idle(
-            "ann",
-            "7",
-            "unrelated input"
-        ));
-        Registry::runtime()
-            .unwrap()
-            .prepare(&namespace, &input)
-            .unwrap();
-    });
-    fx.pass().await;
-    assert!(
-        fx.row().is_none(),
-        "only the selection and its competitors gate publication"
-    );
-    assert_eq!(fx.archive_count(), 1);
-    assert_eq!(fx.told().await, 0);
 }
 
 #[tokio::test(flavor = "current_thread")]

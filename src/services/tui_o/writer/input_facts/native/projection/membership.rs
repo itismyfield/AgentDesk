@@ -23,10 +23,13 @@ impl Projection {
             .collect();
         let mut members: Vec<(String, Ticket, Option<u64>)> = Vec::new();
         // A membership without a row id is evidence only when its record is the absorption.
-        let absorbed = |range: (u64, u64)| {
-            let absorption = |f: &Fact| matches!(f.event, Some(Event::Absorbed(_)));
-            self.facts.iter().any(|f| f.range == range && absorption(f))
-        };
+        let absorptions: std::collections::HashSet<(u64, u64)> = self
+            .facts
+            .iter()
+            .filter(|f| matches!(f.event, Some(Event::Absorbed(_))))
+            .map(|f| f.range)
+            .collect();
+        let absorbed = |range: (u64, u64)| absorptions.contains(&range);
         reduce(
             &self.binding,
             (&self.facts, None),

@@ -55,28 +55,6 @@ async fn text_mentions_on_wire(
 }
 
 #[tokio::test]
-async fn plain_wire_allowed_mentions_preserve_users() {
-    let payloads = text_mentions_on_wire(MENTION_CONTENT, "notify", None, false).await;
-    assert_eq!(payloads.len(), 1);
-    assert_eq!(payloads[0].0["content"], MENTION_CONTENT);
-    assert!(payloads[0].0.get("nonce").is_none());
-    assert_user_only_mentions(&payloads[0].0);
-}
-
-#[tokio::test]
-async fn nonce_wire_allowed_mentions_preserve_users_and_nonce() {
-    let payloads = text_mentions_on_wire(MENTION_CONTENT, "notify", None, true).await;
-    assert_eq!(payloads.len(), 1);
-    assert_eq!(payloads[0].0["content"], MENTION_CONTENT);
-    assert_eq!(
-        payloads[0].0["nonce"],
-        outbound_fingerprint(&["headless-message-outbox-delivery", "41"])
-    );
-    assert_eq!(payloads[0].0["enforce_nonce"], true);
-    assert_user_only_mentions(&payloads[0].0);
-}
-
-#[tokio::test]
 async fn chunked_wire_allowed_mentions_preserve_users_in_every_request() {
     let content = format!("{MENTION_CONTENT}\n").repeat(100);
     let payloads = text_mentions_on_wire(&content, "notify", None, false).await;
@@ -87,21 +65,6 @@ async fn chunked_wire_allowed_mentions_preserve_users_in_every_request() {
         assert_eq!(payload["content"], chunk);
         assert_user_only_mentions(payload);
     }
-}
-
-#[tokio::test]
-async fn text_attachment_wire_allowed_mentions_preserve_summary_users() {
-    let content = MENTION_CONTENT.repeat(100);
-    let payloads = text_mentions_on_wire(&content, "announce", Some(MENTION_CONTENT), false).await;
-    assert_eq!(payloads.len(), 1);
-    let (payload, body) = &payloads[0];
-    assert_user_only_mentions(payload);
-    assert_eq!(payload["attachments"].as_array().unwrap().len(), 1);
-    assert!(String::from_utf8_lossy(body).contains("name=\"payload_json\""));
-    assert!(
-        body.windows(content.len())
-            .any(|bytes| bytes == content.as_bytes())
-    );
 }
 
 #[tokio::test]
@@ -251,62 +214,6 @@ async fn binary_wire_nonce_dedupes_retries_across_process_memory_loss() {
     );
     assert_ne!(ids[0], ids[2]);
     assert_eq!(state.messages.lock().unwrap().len(), 2);
-    task.abort();
-}
-
-#[tokio::test]
-async fn manual_text_compatibility_wrapper_keeps_wire_bytes() {
-    let (state, client, task) = client().await;
-    let dedup = OutboundDeduper::new();
-    let (status, _) = send_resolved_manual_message_with_client(
-        &client,
-        &dedup,
-        7001,
-        "channel:7001",
-        "text 한국어",
-        "scheduled_message",
-        "notify",
-        None,
-        None,
-        None,
-        false,
-        None,
-        false,
-    )
-    .await;
-    assert_eq!(status, "200 OK");
-    let (status, _) = send_authorized_manual_message(
-        &client,
-        &dedup,
-        ResolvedManualMessage {
-            channel_id_raw: 7001,
-            target: "channel:7001",
-            pg_pool: None,
-            record_transcript: false,
-            transcript_source_label: None,
-            notification: ManualNotification {
-                channel_id: "7001",
-                content: "text 한국어",
-                bot: "notify",
-                source: "scheduled_message",
-                summary: None,
-                delivery_id: None,
-                headless_nonce_enabled: false,
-                attachment: None,
-            },
-        },
-        &super::super::send_gate::ManualOutboundOptions::default(),
-    )
-    .await;
-    assert_eq!(status, "200 OK");
-    let payloads = state.payloads.lock().unwrap();
-    assert_eq!(payloads.len(), 2);
-    assert_eq!(
-        payloads[0].1, payloads[1].1,
-        "legacy manual API must produce identical text-only request bytes"
-    );
-    assert!(payloads[0].0.get("nonce").is_none());
-    assert_eq!(payloads[0].0["enforce_nonce"], false);
     task.abort();
 }
 

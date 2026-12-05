@@ -74,6 +74,7 @@ pub(super) fn pending_delivery_outcome(
     signal: BridgeCompletionSignal,
     preserve: bool,
     held_by_other: bool,
+    body_held_for_child_writer: bool,
 ) -> &'static str {
     if !matches!(
         primary_outcome,
@@ -86,7 +87,9 @@ pub(super) fn pending_delivery_outcome(
             "delivery_pending"
         }
         _ if preserve && held_by_other => "delivery_pending",
-        BridgeCompletionSignal::Unresolved if preserve => "delivery_unresolved",
+        BridgeCompletionSignal::Unresolved if preserve || body_held_for_child_writer => {
+            "delivery_unresolved"
+        }
         _ => primary_outcome,
     }
 }
@@ -533,7 +536,7 @@ mod pending_delivery_outcome_tests {
                 (Signal::Finalized, false, false),
             ] {
                 assert_eq!(
-                    pending_delivery_outcome(primary, signal, preserve, held_by_other),
+                    pending_delivery_outcome(primary, signal, preserve, held_by_other, false),
                     primary
                 );
             }
@@ -556,7 +559,7 @@ mod pending_delivery_outcome_tests {
                 (Signal::Finalized, false, false, primary),
             ] {
                 assert_eq!(
-                    pending_delivery_outcome(primary, signal, preserve, held_by_other),
+                    pending_delivery_outcome(primary, signal, preserve, held_by_other, false),
                     expected
                 );
             }

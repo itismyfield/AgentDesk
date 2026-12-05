@@ -509,15 +509,7 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
 
 #[test]
 fn preserve_stop_idle_native_slash_recovers_zombie_and_queue_pg() {
-    native_idle_slash_recovery(false, false);
-}
-
-#[test]
-fn preserve_stop_missing_native_slash_recovers_zombie_and_queue_pg() {
-    native_idle_slash_recovery(true, false);
-}
-
-#[test]
-fn preserve_stop_completed_native_zombie_slash_recovers_queue_pg() {
-    native_idle_slash_recovery(false, true);
+    for (missing, completed) in [(false, false), (true, false), (false, true)] {
+        native_idle_slash_recovery(missing, completed);
+    }
 }

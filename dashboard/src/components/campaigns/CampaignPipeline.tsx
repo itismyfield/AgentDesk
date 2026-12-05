@@ -40,9 +40,13 @@ const METRO_COLORS = ["#0190fe", "#10b981", "#f59e0b", "#06b6d4", "#ec4899", "#3
 
 type StageBucket = "plan" | "build" | "review" | "repair" | "merge" | "done" | "blocked";
 
+function isTaskHeld(task: OverviewTask): boolean {
+  return task.status === "failed" || task.status === "blocked" || (task.attention && !task.gate);
+}
+
 function taskStageBucket(task: OverviewTask): StageBucket {
   if (task.status === "completed" || task.status === "skipped") return "done";
-  if (task.status === "failed" || task.status === "blocked") return "blocked";
+  if (isTaskHeld(task)) return "blocked";
   const step = campaignStageStep(task.stage).index;
   if (step === 4) return "repair";
   if (step >= 5) return "merge";
@@ -52,7 +56,7 @@ function taskStageBucket(task: OverviewTask): StageBucket {
 }
 
 function metroStationForTask(task: OverviewTask): string {
-  if (task.status === "blocked" || task.status === "failed") return "held";
+  if (isTaskHeld(task)) return "held";
   const step = campaignStageStep(task.stage).index;
   if (step === 4) return "move";
   if (step === 6 || task.gate) return "wsl";
@@ -63,7 +67,10 @@ function metroStationForTask(task: OverviewTask): string {
 }
 
 /** Compact stage state-machine & active-task metro-map summary for ledger campaigns. */
+type LedgerPipelineView = "state" | "metro" | "loop" | "petri";
+
 function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; tasks?: OverviewTask[]; tr: Tr }) {
+  const [ledgerView, setLedgerView] = useState<LedgerPipelineView>("state");
   const resolved = useMemo(
     () => tasks ?? (campaign ? campaign.nodes.map((node) => legacyTask(node)) : []),
     [tasks, campaign],
@@ -140,7 +147,7 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
       ?? (mostActive && mostActive.r > 0 ? mostActive.b : null)
       ?? (byBucket.blocked.length > 0 ? "blocked" : byBucket.done.length > 0 && byBucket.done.length === resolved.length ? "done" : "plan");
 
-    const runningTasks = resolved.filter((t) => t.status === "running");
+    const runningTasks = resolved.filter((t) => t.status === "running" && !isTaskHeld(t));
     const byStation = new Map<string, OverviewTask[]>();
     for (const task of resolved) {
       if (task.status === "completed" || task.status === "skipped") continue;
@@ -184,12 +191,12 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
         color: METRO_COLORS[idx % METRO_COLORS.length],
       };
     });
-    if (activeLines.length > 0 && (byStation.get("held")?.length ?? 0) > 0) {
+    if ((byStation.get("held")?.length ?? 0) > 0) {
       const heldCount = byStation.get("held")!.length;
       activeLines.push({
         id: "held-line",
         name: tr(`막힘·보류 ${heldCount}`, `${heldCount} held`),
-        stations: ["held"],
+        stations: ["brief", "held"],
         here: "held",
         status: "idle",
         color: "#e5a000",
@@ -238,33 +245,57 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
           )}
         </div>
       )}
-      <div className="min-w-0">
-        <AgentStateMachine
-          title={campaign?.title ?? tr("캠페인 단계 현황", "Campaign stage summary")}
-          agent={tr(`작업 ${resolved.length}개`, `${resolved.length} tasks`)}
-          current={current}
-          states={states}
-          edges={edges}
-          labels={{
-            transitions: (n) => tr(`전환 ${n.toLocaleString()}회`, `${n} transitions`),
-            waiting: tr("승인 대기", "Waiting for you"),
-            notReached: tr("도달 전", "Not reached"),
-            approve: tr("승인", "Approve"),
-            reject: tr("거부", "Reject"),
-          }}
-          className="[&_.aui-agent-state-machine-head]:flex-wrap [&_.aui-agent-state-machine-head_strong]:min-w-0 [&_.aui-agent-state-machine-head_strong]:truncate [&_.aui-agent-state-machine-head_em]:shrink-0 [&_.aui-agent-state-machine-head_em]:whitespace-nowrap"
-        />
-      </div>
-      {activeLines.length > 0 && (
-        <AgentMetroMap
-          title={tr("활성 작업 위치 노선도", "Active task stage map")}
-          lines={activeLines}
-          stations={stations}
-          className="[&_.aui-agent-metro-map-head]:flex-wrap [&_.aui-agent-metro-map-head_strong]:shrink-0 [&_.aui-agent-metro-map-head_strong]:whitespace-nowrap"
-        />
-      )}
       {resolved.length > 0 && (
-        <CampaignLoopPetriSection campaign={campaign} tasks={resolved} tr={tr} />
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <SegmentedControl<LedgerPipelineView>
+            kind="tabs"
+            variant="tray"
+            size="sm"
+            aria-label={tr("파이프라인 단계 보기 방식", "Pipeline stage view")}
+            value={ledgerView === "metro" && activeLines.length === 0 ? "state" : ledgerView}
+            onChange={setLedgerView}
+            options={[
+              { value: "state", label: tr("단계 흐름", "Stage flow") },
+              ...(activeLines.length > 0
+                ? [{ value: "metro" as const, label: tr("활성 노선", "Active map"), count: activeLines.length }]
+                : []),
+              { value: "loop", label: tr("재작업 루프", "Rework loop") },
+              { value: "petri", label: tr("합류 게이트", "Join gates") },
+            ]}
+          />
+        </div>
+      )}
+      {(resolved.length === 0 || ledgerView === "state" || (ledgerView === "metro" && activeLines.length === 0)) && (
+        <div className="min-w-0" data-testid="ledger-state-machine-view">
+          <AgentStateMachine
+            title={campaign?.title ?? tr("캠페인 단계 현황", "Campaign stage summary")}
+            agent={tr(`작업 ${resolved.length}개`, `${resolved.length} tasks`)}
+            current={current}
+            states={states}
+            edges={edges}
+            labels={{
+              transitions: (n) => tr(`전환 ${n.toLocaleString()}회`, `${n} transitions`),
+              waiting: tr("승인 대기", "Waiting for you"),
+              notReached: tr("도달 전", "Not reached"),
+              approve: tr("승인", "Approve"),
+              reject: tr("거부", "Reject"),
+            }}
+            className="[&_.aui-agent-state-machine-head]:flex-wrap [&_.aui-agent-state-machine-head_strong]:min-w-0 [&_.aui-agent-state-machine-head_strong]:truncate [&_.aui-agent-state-machine-head_em]:shrink-0 [&_.aui-agent-state-machine-head_em]:whitespace-nowrap"
+          />
+        </div>
+      )}
+      {ledgerView === "metro" && activeLines.length > 0 && (
+        <div className="min-w-0" data-testid="ledger-metro-map-view">
+          <AgentMetroMap
+            title={tr("활성 작업 위치 노선도", "Active task stage map")}
+            lines={activeLines}
+            stations={stations}
+            className="[&_.aui-agent-metro-map-head]:flex-wrap [&_.aui-agent-metro-map-head_strong]:shrink-0 [&_.aui-agent-metro-map-head_strong]:whitespace-nowrap"
+          />
+        </div>
+      )}
+      {resolved.length > 0 && (ledgerView === "loop" || ledgerView === "petri") && (
+        <CampaignLoopPetriSection campaign={campaign} tasks={resolved} tr={tr} forcedMode={ledgerView} />
       )}
     </div>
   );
@@ -503,7 +534,7 @@ export default function CampaignPipeline({ source, title, campaign, tasks: ledge
         </div>
         {phoneView === "graph" ? <PipelineCanvas label={tr("파이프라인 그래프", "Pipeline graph")} graph={graph} nodeData={nodeData} eventData={eventData} chosen={chosen} onChoose={setChosen} reveal={reveal} height="360px" defaultMinimapOpen={false} inspector={<PipelineInspector graph={graph} id={chosen} summary={summary} tr={tr} />} tr={tr}><div className="sr-only"><PipelineStateList graph={graph} open tr={tr} /></div></PipelineCanvas>
           : <div className="p-3"><PipelineStateList graph={graph} chosen={chosen} onChoose={setChosen} tr={tr} /></div>}
-      </> : <PipelineCanvas label={tr("파이프라인 그래프", "Pipeline graph")} graph={graph} nodeData={nodeData} eventData={eventData} chosen={chosen} onChoose={setChosen} reveal={reveal} tr={tr}
+      </> : <PipelineCanvas label={tr("파이프라인 그래프", "Pipeline graph")} graph={graph} nodeData={nodeData} eventData={eventData} chosen={chosen} onChoose={setChosen} reveal={reveal} height={!detail ? "520px" : undefined} tr={tr}
         edit={edit ? {
           busy: editor.saving,
           onLink: link,

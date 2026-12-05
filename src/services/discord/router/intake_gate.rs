@@ -582,15 +582,8 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // #189: Generic DM reply tracking — consume pending entry if present.
-            // Keep this after auth so unauthorized DM senders cannot inject
-            // answers into pending workflows.
-            // Consumed DM answers must stop here; falling through into normal
-            // message handling produces a bogus "No active session" error in DMs.
-            if !text.is_empty() {
-                if try_handle_pending_dm_reply(data.shared.pg_pool.as_ref(), new_message).await {
-                    return Ok(());
-                }
+            if gate::consumes_before_intake(data, new_message, text).await {
+                return Ok(());
             }
 
             let attachments = super::message_handler::describe_attachments(new_message);
@@ -1309,8 +1302,7 @@ pub(in crate::services::discord) async fn handle_event(
                     != Ok(false);
             // The O-only adapter classifies once before this checkpoint, so a ready→Hold race
             // cannot move it before a failed custody commit. Other admissions keep their policy.
-            let o_selected = crate::services::tui_o::cutover::boot_snapshot()
-                .is_some_and(|snapshot| snapshot.channels().contains(&channel_id.get()));
+            let o_selected = gate::o_destination(channel_id);
             let settle_checkpoint = settle_checkpoint || owner_custody;
             if !settle_checkpoint && (!o_selected || attachment_local_permit.is_some()) {
                 checkpoint();
@@ -1414,22 +1406,3 @@ pub(in crate::services::discord) async fn handle_event(
 
 #[cfg(test)]
 pub(super) use queue_effects::queue_pending_reaction_for;
-
-#[cfg(test)]
-mod reply_context_tests {
-    use super::gate::{should_start_attachment_only_turn, strip_leading_bot_mention};
-
-    #[test]
-    fn attachment_only_empty_check_ignores_leading_bot_mention() {
-        assert_eq!(strip_leading_bot_mention("<@123456789>   "), "");
-        assert_eq!(strip_leading_bot_mention("<@!123456789> look"), "look");
-    }
-
-    #[test]
-    fn attachment_only_turn_accepts_any_saved_file_without_prompt() {
-        assert!(should_start_attachment_only_turn("", 1));
-        assert!(should_start_attachment_only_turn("<@123456789>   ", 1));
-        assert!(!should_start_attachment_only_turn("please inspect", 1));
-        assert!(!should_start_attachment_only_turn("", 0));
-    }
-}

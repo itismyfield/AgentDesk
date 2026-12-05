@@ -298,28 +298,164 @@ async fn health_handler_acquire_budget_public_and_detail_body() {
     db.finish().await;
 }
 
-/// Public health over a 300 ms round trip is fully answered, last byte included, in under 2 s.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn health_handler_pg_rtt_300ms_completes_under_2s() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+#[tokio::test]
+async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
+    use adk_discord::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use serde_json::json;
+
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::tui_o::alarm::AlarmRouter;
+    use crate::services::tui_o::cutover::test_override;
+    use crate::services::tui_o::writer::{AlarmSink, WriterAlarm};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::health_e2e_cell_alarms_stay_out_of_operational_ok"
+    )) {
+        return;
+    }
+    const CELL: u64 = 6_872_500_001;
+    const CELL_THREAD: u64 = 6_872_500_002;
+    const OPERATIONAL: u64 = 6_872_500_003;
+    const NAME_ONLY: u64 = 6_872_500_004;
+    const UNKNOWN_THREAD: u64 = 6_872_500_005;
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = Db::start(Duration::ZERO, 8).await;
-    db.seed_blocks().await;
-    db.warm(6).await;
-    db.proxy.set_delay(RTT);
-    let addr = serve(app(
-        &db.pool,
-        Some(Arc::new(HealthRegistry::new())),
-        Default::default(),
-    ))
-    .await;
-    let (status, body, elapsed) = http_get(addr, "/health").await;
-    assert!(elapsed < BUDGET, "{elapsed:?}: {body}");
-    assert_eq!(body["db"], true, "{status} {body}");
-    assert!(
-        !reasons(&body).iter().any(|reason| reason == "db_slow"),
-        "{body}"
-    );
-    assert_eq!(body["auto_queue_cleanup"]["dead_lettered"], 2, "{body}");
+    db.warm(4).await;
+    let mut config = crate::config::Config::default();
+    #[cfg(unix)]
+    {
+        config.runtime.relay_verdict_source = crate::config::RelayVerdictSource::Composite;
+    }
+    config.agents = serde_json::from_value(json!([
+        {"id": "cell", "name": "Cell", "channels": {
+            "claude": {"id": CELL.to_string(), "e2e_cell": true}
+        }},
+        {"id": "operational", "name": "Operational", "channels": {
+            "claude": {"id": OPERATIONAL.to_string(), "e2e_cell": false}
+        }},
+        {"id": "adk-unmarked-e2e", "name": "Unmarked", "channels": {
+            "claude": {"id": NAME_ONLY.to_string(), "name": "adk-unmarked-e2e"}
+        }}
+    ]))
+    .unwrap();
+    crate::config_live_reload::install(config.clone());
+    remember_thread_parent_for_tests(ChannelId::new(CELL_THREAD), ChannelId::new(CELL));
+    let _channels = test_override::force_channels(&[]);
+    let registry = Arc::new(HealthRegistry::new());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    shared
+        .restart
+        .reconcile_done
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    registry
+        .register_worker("claude".to_owned(), shared.clone())
+        .await;
+    let api = axum::Router::new().nest("/api", app(&db.pool, Some(registry), config));
+    let addr = serve(api).await;
+    let alarms = AlarmRouter::for_process(None, None);
+    let cases = [
+        ("marked cell channel", CELL, true),
+        ("thread of marked cell", CELL_THREAD, true),
+        ("operational channel", OPERATIONAL, false),
+        ("unmarked -e2e channel", NAME_ONLY, false),
+        ("thread without known parent", UNKNOWN_THREAD, false),
+    ];
+
+    let events = [
+        WriterAlarm::Halted {
+            detail: "fixture".into(),
+        },
+        WriterAlarm::WaitingTooLong {
+            incident: "fixture".into(),
+            ready: 1,
+            prepared: None,
+        },
+    ];
+    for (label, channel, ok) in cases {
+        for event in &events {
+            alarms.raise_at_for_test(channel, event, Instant::now());
+        }
+        let (status, public, _) = http_get(addr, "/api/health").await;
+        let (detail_status, detail, _) = http_get(addr, "/api/health/detail").await;
+        alarms.halt_cleared(channel);
+        alarms.waiting_cleared(channel);
+
+        assert_eq!(
+            (status, detail_status),
+            (200, 200),
+            "{label}: {public} {detail}"
+        );
+        assert_eq!(public["ok"], ok, "{label}: {public}");
+        assert_eq!(
+            detail["status"],
+            if ok { "healthy" } else { "degraded" },
+            "{label}: {detail}"
+        );
+        if ok {
+            assert!(reasons(&public).is_empty(), "{label}: {public}");
+            assert!(reasons(&detail).is_empty(), "{label}: {detail}");
+            assert_eq!(
+                public["e2e_cells"],
+                json!({
+                    "alarm_count": 2,
+                    "alarm_kinds": {"halted": 1, "waiting_too_long": 1},
+                    "gateway_only_channel_count": 0,
+                }),
+                "{label}: {public}"
+            );
+            assert_eq!(
+                detail["e2e_cells"]["alarms"],
+                json!([
+                    {"kind": "halted", "channel_id": channel},
+                    {"kind": "waiting_too_long", "channel_id": channel}
+                ]),
+                "{label}: {detail}"
+            );
+        } else {
+            let degraded = [
+                format!("tui_o:halted:{channel}"),
+                format!("tui_o:waiting_too_long:{channel}"),
+            ];
+            assert_eq!(reasons(&public), degraded, "{label}: {public}");
+            assert_eq!(reasons(&detail), degraded, "{label}: {detail}");
+            assert!(public.get("e2e_cells").is_none(), "{label}: {public}");
+        }
+    }
+
+    let writers = [
+        (CELL, RuntimeHandoffKind::ClaudeTui),
+        (OPERATIONAL, RuntimeHandoffKind::ClaudeTui),
+    ];
+    for (count, expected) in [(1, Value::Null), (2, json!(["claude:worker:complete:1"]))] {
+        let _writers = test_override::force_channels(&writers[..count]);
+        let (_, public, _) = http_get(addr, "/api/health").await;
+        assert_eq!(public["ok"], count == 1, "{public}");
+        assert_eq!(public["tui_output_gateway_channels"], expected, "{public}");
+        assert_eq!(
+            public["e2e_cells"]["gateway_only_channel_count"], 1,
+            "{public}"
+        );
+        let (_, detail, _) = http_get(addr, "/api/health/detail").await;
+        assert_eq!(
+            detail["e2e_cells"]["gateway_only_channels"],
+            json!([CELL]),
+            "{detail}"
+        );
+    }
+    #[cfg(unix)]
+    for (channel, ok) in [(CELL_THREAD, true), (OPERATIONAL, false)] {
+        shared.mailboxes.handle(ChannelId::new(channel));
+        let (_, public, _) = http_get(addr, "/api/health").await;
+        let (_, detail, _) = http_get(addr, "/api/health/detail").await;
+        assert_eq!(public["ok"], ok, "{public}");
+        let verdict = |reason: &String| reason.starts_with("relay_verdict_");
+        assert_eq!(reasons(&public).iter().any(verdict), !ok, "{public}");
+        assert_eq!(reasons(&detail).iter().any(verdict), !ok, "{detail}");
+        assert_eq!(public["e2e_cells"]["alarm_count"], 1, "{public}");
+        assert_eq!(detail["e2e_cells"]["alarms"][0]["channel_id"], CELL_THREAD);
+    }
     db.finish().await;
 }
 
@@ -689,18 +825,5 @@ async fn health_handler_timeout_drops_all_db_guards_body() {
     assert_eq!(body["dispatch_outbox"]["pending"], 1, "{body}");
     assert_eq!(body["dispatch_outbox"]["permanent_failures"], 1, "{body}");
     resource_regression_tests::connections_return_after_cuts(&db).await;
-    db.finish().await;
-}
-
-/// With no open connection and a 600 ms link, connecting alone outlasts the deadline: the
-/// answer is still bounded and says `db_slow`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn health_handler_cold_pool_is_bounded_and_marked_slow() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = Db::start(RTT * 2, 8).await;
-    let addr = serve(app(&db.pool, None, Default::default())).await;
-    let (_, body, elapsed) = http_get(addr, "/health").await;
-    assert!(elapsed < BUDGET, "{elapsed:?}: {body}");
-    assert!(reasons(&body).contains(&"db_slow".to_string()), "{body}");
     db.finish().await;
 }

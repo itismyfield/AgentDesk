@@ -9,6 +9,8 @@ fn default_agentdesk_filter_keeps_observability_targets_and_drops_policy_target(
             target: crate::api_caller_observability::LOG_TARGET,
             "api caller production filter marker"
         );
+        tracing::warn!(target: "maintenance", "maintenance failure marker");
+        tracing::info!(target: "maintenance", "maintenance result marker");
         tracing::info!(
             target: "policy",
             "policy production filter marker"
@@ -23,6 +25,8 @@ fn default_agentdesk_filter_keeps_observability_targets_and_drops_policy_target(
         logs.contains(crate::api_caller_observability::LOG_TARGET),
         "logs={logs}"
     );
+    assert!(logs.contains("maintenance failure marker"), "logs={logs}");
+    assert!(logs.contains("maintenance result marker"), "logs={logs}");
     assert!(
         !logs.contains("policy production filter marker"),
         "logs={logs}"

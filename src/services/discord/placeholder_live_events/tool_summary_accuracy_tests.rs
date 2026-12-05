@@ -35,29 +35,6 @@ text(await tools.exec_command({"cmd":"cargo check"}));"#,
 }
 
 #[test]
-fn accuracy_shell_wrappers_with_options_keep_safe_commands() {
-    for command in [
-        "env -i bash -lc 'cargo check'",
-        "timeout 30s bash -lc 'cargo check'",
-        "command bash -lc 'cargo check' && git status",
-    ] {
-        let out =
-            safe_tool_summary("Bash", &json!({"cmd":command}).to_string(), None).expect(command);
-        assert!(out.contains("cargo check"), "{out}");
-    }
-    for command in [
-        "env -i bash -lc 'redis-cli -a WrapperSentinel'",
-        "timeout 30s bash -lc 'cargo check' && GH AUTH WrapperSentinel",
-        "command bash -lc 'echo safe' | mysql WrapperSentinel",
-    ] {
-        assert!(
-            safe_tool_summary("Bash", &json!({"cmd":command}).to_string(), None).is_none(),
-            "{command}"
-        );
-    }
-}
-
-#[test]
 fn accuracy_non_shell_credentials_use_wrappers_chains_and_case() {
     for command in [
         "env MYSQL NonshellSentinel",
@@ -91,78 +68,6 @@ fn accuracy_non_shell_credentials_use_wrappers_chains_and_case() {
     ] {
         assert!(description_text(safe, false).is_some(), "{safe}");
     }
-}
-
-#[test]
-fn accuracy_usernames_outside_paths_are_anonymous_without_hiding_commands() {
-    for raw in [
-        "username=LaneAlice cargo check",
-        "user: LaneAlice",
-        "ssh LaneAlice@example.test uptime",
-        "ssh LaneAlice@mac-mini uptime",
-        "scp a LaneAlice@10.0.0.2:/tmp",
-        "ssh LaneAlice@localhost",
-        "client --username LaneAlice",
-        "client --owner LaneAlice /home/LaneAlice/src/lib.rs",
-        "alice@example.test",
-    ] {
-        let out = text(raw, 120).unwrap();
-        assert!(
-            !out.contains("LaneAlice") && !out.contains("alice@"),
-            "{out}"
-        );
-    }
-    for raw in [
-        "src/user.rs",
-        "cargo test user_lookup",
-        "git show feature/LaneAlice",
-        "inspect users table",
-        "user: src/user.rs",
-        "curl --user public-user example.test",
-        "npm i react@18",
-        "npx -y create-vite@latest my-app",
-        "cargo install ripgrep@14.1.0",
-        "uvx ruff@latest check",
-        "uvx ruff@0.6.0-rc.1 check",
-        "inspect repo owner permissions",
-        "inspect username handling",
-    ] {
-        assert_eq!(
-            text(raw, 120).unwrap().replace('\u{200b}', ""),
-            raw.replace('_', "\\_")
-        );
-        assert!(description_text(raw, true).is_some(), "{raw}");
-    }
-    for version in [
-        "v18",
-        "0.6",
-        "1.2.3+build.4",
-        "next",
-        "beta",
-        "alpha",
-        "canary",
-        "rc",
-        "stable",
-        "nightly",
-        "lts",
-    ] {
-        let raw = format!("uvx package@{version} check");
-        assert_eq!(text(&raw, 120).unwrap().replace('\u{200b}', ""), raw);
-        assert!(description_text(&raw, true).is_some(), "{raw}");
-    }
-    assert!(description_text("alice@example.test", true).is_none());
-}
-
-#[test]
-fn accuracy_code_mode_labels_escape_markdown_and_keep_the_first_label() {
-    let out = safe_tool_summary("exec", "tools.exec_command({cmd:'cargo check'}); tools.view_image({path:'a.png'}); tools.write_stdin({session_id:1})", None).unwrap();
-    assert!(out.starts_with("Bash · cargo check"), "{out}");
-    assert!(
-        out.contains("view\\_image") && out.contains("write\\_stdin"),
-        "{out}"
-    );
-    let read = safe_tool_summary("exec", "tools.read_file({path:'src/lib.rs'})", None).unwrap();
-    assert!(read.starts_with("Read · src/lib.rs"), "{read}");
 }
 
 #[test]

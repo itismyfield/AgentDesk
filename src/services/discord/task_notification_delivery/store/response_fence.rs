@@ -650,21 +650,6 @@ static MEMORY_RESPONSES: LazyLock<Mutex<HashMap<MemoryResponseKey, MemoryRespons
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[cfg(any(test, feature = "test-support"))]
-static FORCED_DELIVER_FAILURES: LazyLock<Mutex<HashMap<MemoryResponseKey, usize>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-#[cfg(test)]
-pub(in super::super) fn force_response_deliver_failures(
-    claim: &ResponseDeliveryClaim,
-    attempts: usize,
-) {
-    FORCED_DELIVER_FAILURES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(memory_key(&claim.scope, &claim.response_turn_key), attempts);
-}
-
-#[cfg(any(test, feature = "test-support"))]
 fn memory_key(scope: &TaskCardScope, response_turn_key: &str) -> MemoryResponseKey {
     (
         scope.channel_id,
@@ -975,19 +960,6 @@ fn rebind_response_card_memory(
 
 #[cfg(any(test, feature = "test-support"))]
 fn mark_response_delivered_memory(claim: &ResponseDeliveryClaim) -> Result<(), String> {
-    {
-        let key = memory_key(&claim.scope, &claim.response_turn_key);
-        let mut failures = FORCED_DELIVER_FAILURES
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(remaining) = failures.get_mut(&key)
-            && *remaining > 0
-        {
-            *remaining -= 1;
-            return Err("forced final task response delivery CAS failure".to_string());
-        }
-        failures.remove(&key);
-    }
     let mut rows = MEMORY_RESPONSES
         .lock()
         .map_err(|_| "task response memory store poisoned".to_string())?;

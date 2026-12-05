@@ -76,6 +76,8 @@ fn provider_session_body(
         claude_session_id: Some(session_id.to_string()),
         session_id: raw_provider_session_id.map(str::to_string),
         channel_id: Some(channel_id.get().to_string()),
+        parent_channel_id: super::super::session_runtime::known_thread_parent(channel_id)
+            .map(|id| id.to_string()),
         identity_kind: None,
         discord_token_hash: None,
         turn_start_nonce: None,

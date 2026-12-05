@@ -163,11 +163,6 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    #[cfg(test)]
-    pub(crate) fn bound_init_scope(&self) -> bool {
-        self.init_scope.is_some()
-    }
-
     pub(crate) fn with_init_scope(
         mut self,
         scope: Arc<crate::services::session_host::surface_policy::InitScope>,
@@ -358,11 +353,6 @@ impl Candidate {
         *self.lock()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn claim_for_test(&self, channel: u64) -> bool {
-        self.claim(channel)
-    }
-
     /// Whether O owns the channel for a placement, which carries no body; a pending adoption is
     /// released first. A placement is not a Legacy send, so it is not counted.
     pub(in crate::services) fn claim(&self, channel: u64) -> bool {
@@ -383,20 +373,82 @@ impl Candidate {
     ) -> BodyClaimed {
         let (state, reason) = self.take(channel);
         let owned = state.owned();
-        #[cfg(any(test, feature = "test-support"))]
-        if !owned {
-            crate::services::tui_o::writer::activation::test_hook::run(
-                channel,
-                crate::services::tui_o::writer::activation::test_hook::Step::BeforeLegacyStarted,
-            )
-            .expect("Legacy start hook");
-        }
         let send = (!owned).then(|| {
+            #[cfg(any(test, feature = "test-support"))]
+            Self::before_legacy_started(channel);
             let seq = self.sends.started.fetch_add(1, Ordering::SeqCst) + 1;
-            self.sends.stages.begin(seq, origin);
-            let sends = Arc::clone(&self.sends);
-            LegacySend { sends, seq }
+            self.begin_body_send(seq, origin)
         });
+        self.record_body_claim(channel, origin, owned, reason);
+        drop(state);
+        BodyClaimed {
+            owned,
+            send,
+            reason,
+        }
+    }
+
+    /// Why Legacy may post a routine process result here: O reads no process output, so a thread it
+    /// adopted, parked or may still adopt stays open. A pending one is not released by it.
+    pub(in crate::services::tui_o) fn process_body_reason(
+        &self,
+        state: Adoption,
+    ) -> Option<ClaimReason> {
+        let open = match state {
+            Adoption::Committed => true,
+            Adoption::Deferred => self.late_adopt_origin(),
+            Adoption::Released => self.child_parked_in(state),
+            Adoption::Pending | Adoption::Held => false,
+        };
+        open.then(|| state.claim_reason())
+    }
+
+    pub(in crate::services::tui_o) fn claim_process_body(
+        &self,
+        channel: u64,
+        origin: &'static std::panic::Location<'static>,
+    ) -> Option<BodyClaimed> {
+        let state = self.lock();
+        let reason = self.process_body_reason(*state)?;
+        #[cfg(any(test, feature = "test-support"))]
+        Self::before_legacy_started(channel);
+        let seq = self.sends.started.fetch_add(1, Ordering::SeqCst) + 1;
+        let send = self.begin_body_send(seq, origin);
+        self.record_body_claim(channel, origin, false, reason);
+        drop(state);
+        Some(BodyClaimed {
+            owned: false,
+            send: Some(send),
+            reason,
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn before_legacy_started(channel: u64) {
+        crate::services::tui_o::writer::activation::test_hook::run(
+            channel,
+            crate::services::tui_o::writer::activation::test_hook::Step::BeforeLegacyStarted,
+        )
+        .expect("Legacy start hook");
+    }
+
+    fn begin_body_send(
+        &self,
+        seq: u64,
+        origin: &'static std::panic::Location<'static>,
+    ) -> LegacySend {
+        self.sends.stages.begin(seq, origin);
+        let sends = Arc::clone(&self.sends);
+        LegacySend { sends, seq }
+    }
+
+    fn record_body_claim(
+        &self,
+        channel: u64,
+        origin: &'static std::panic::Location<'static>,
+        owned: bool,
+        reason: ClaimReason,
+    ) {
         let (started, finished) = self.sends();
         let (sent, settled) = self.sends.stages.counts();
         let mark = self.turn_mark();
@@ -405,12 +457,6 @@ impl Candidate {
             mark_used = mark.is_some_and(|m| m.order == self.baseline_order.load(Ordering::SeqCst)),
             mark_seq = mark.map(|m| m.seq), mark_sends = ?mark.map(|m| m.sends),
             "[tui_o] body claim");
-        drop(state);
-        BodyClaimed {
-            owned,
-            send,
-            reason,
-        }
     }
 
     fn take(&self, channel: u64) -> (MutexGuard<'_, Adoption>, ClaimReason) {

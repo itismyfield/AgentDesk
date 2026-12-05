@@ -213,11 +213,6 @@ pub fn resume_owner_channel_for_tests(
         .owner_channel_for_tmux_session(tmux_session_name)
 }
 
-#[cfg(unix)]
-pub async fn revoke_notice_author_for_test(shared: &SharedData) {
-    shared.settings.write().await.allowed_user_ids.clear();
-}
-
 /// Moves a file's mtime into the past so any rewrite is visible as an mtime change.
 pub fn age_file(path: &std::path::Path, secs: i64) {
     let at = chrono::Utc::now().timestamp() - secs;

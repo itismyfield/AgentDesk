@@ -10,8 +10,10 @@ use std::sync::OnceLock;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
+use crate::db::turns::load_turn_token_counts_pg;
 use crate::services::agents::query::agent_exists_pg;
-use crate::services::agents::serialization::transcript_json;
+use crate::services::agents::serialization::TranscriptView;
+use crate::services::agents::turn_active_sessions::active_sessions_json;
 use crate::services::session_activity::SessionActivityResolver;
 use crate::utils::api::clamp_api_limit;
 
@@ -143,9 +145,19 @@ fn pg_timestamp_to_rfc3339(value: Option<DateTime<Utc>>) -> Option<String> {
     value.map(|value| value.to_rfc3339())
 }
 
-fn resolve_agent_turn_session_rows(rows: Vec<AgentTurnSessionRow>) -> Option<AgentTurnSession> {
+/// The working session if any, else the most recent one.
+fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnSession> {
+    sessions
+        .iter()
+        .find(|session| session.is_working)
+        .or_else(|| sessions.first())
+        .cloned()
+}
+
+/// Every row's effective session state, in the rows' recency order.
+fn resolve_agent_turn_sessions(rows: Vec<AgentTurnSessionRow>) -> Vec<AgentTurnSession> {
     let mut resolver = SessionActivityResolver::new();
-    let mut latest = None;
+    let mut sessions = Vec::with_capacity(rows.len());
 
     for row in rows {
         let session_key_ref =
@@ -176,15 +188,10 @@ fn resolve_agent_turn_session_rows(rows: Vec<AgentTurnSessionRow>) -> Option<Age
             #[cfg(unix)]
             herdr_stop: row.herdr_stop,
         };
-        if latest.is_none() {
-            latest = Some(candidate.clone());
-        }
-        if candidate.is_working {
-            return Some(candidate);
-        }
+        sessions.push(candidate);
     }
 
-    latest
+    sessions
 }
 
 /// Why a stored session row may not be probed by its tmux name; the owner runtime supplies it.
@@ -201,6 +208,15 @@ pub async fn find_agent_turn_session_pg(
     agent_id: &str,
     row_refusal: RowRefusal,
 ) -> Result<Option<AgentTurnSession>, sqlx::Error> {
+    let sessions = find_agent_turn_sessions_pg(pool, agent_id, row_refusal).await?;
+    Ok(select_agent_turn_session(&sessions))
+}
+
+async fn find_agent_turn_sessions_pg(
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    row_refusal: RowRefusal,
+) -> Result<Vec<AgentTurnSession>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT COALESCE(s.session_key, '') AS session_key,
                 s.id, s.active_turn_nonce, s.hosted_execution,
@@ -252,7 +268,7 @@ pub async fn find_agent_turn_session_pg(
         row.host_unsupported = turn_host_refusal(pool, row, row_refusal).await;
     }
 
-    Ok(resolve_agent_turn_session_rows(rows))
+    Ok(resolve_agent_turn_sessions(rows))
 }
 
 pub async fn load_agent_turn_status_pg(
@@ -264,8 +280,10 @@ pub async fn load_agent_turn_status_pg(
         return Err(AgentTurnLookupError::AgentNotFound);
     }
 
-    let session = find_agent_turn_session_pg(pool, agent_id, row_refusal).await?;
-    Ok(build_agent_turn_status(agent_id, session).await)
+    let sessions = find_agent_turn_sessions_pg(pool, agent_id, row_refusal).await?;
+    let mut status = build_agent_turn_status(agent_id, select_agent_turn_session(&sessions)).await;
+    status["active_sessions"] = active_sessions_json(&sessions);
+    Ok(status)
 }
 
 async fn build_agent_turn_status(
@@ -424,48 +442,66 @@ pub async fn list_agent_turn_history_pg_json(
     .fetch_all(pool)
     .await?;
 
+    let turn_ids = rows
+        .iter()
+        .map(|row| row.try_get::<&str, _>("turn_id"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let token_counts = load_turn_token_counts_pg(pool, &turn_ids).await?;
+
     Ok(rows
         .iter()
-        .map(|row| {
+        .zip(turn_ids)
+        .map(|(row, turn_id)| {
+            let counts = token_counts.get(turn_id).copied().unwrap_or_default();
             let events = row
                 .try_get::<Option<String>, _>("events_json")
                 .ok()
                 .flatten()
                 .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
                 .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-            transcript_json(
-                row.try_get::<i64, _>("id").unwrap_or(0),
-                row.try_get::<String, _>("turn_id").unwrap_or_default(),
-                row.try_get::<Option<String>, _>("session_key")
+            json!(TranscriptView {
+                id: row.try_get::<i64, _>("id").unwrap_or(0),
+                turn_id: turn_id.to_owned(),
+                session_key: row
+                    .try_get::<Option<String>, _>("session_key")
                     .ok()
                     .flatten(),
-                row.try_get::<Option<String>, _>("channel_id")
+                channel_id: row
+                    .try_get::<Option<String>, _>("channel_id")
                     .ok()
                     .flatten(),
-                row.try_get::<Option<String>, _>("agent_id").ok().flatten(),
-                row.try_get::<Option<String>, _>("provider").ok().flatten(),
-                row.try_get::<Option<String>, _>("dispatch_id")
+                agent_id: row.try_get::<Option<String>, _>("agent_id").ok().flatten(),
+                provider: row.try_get::<Option<String>, _>("provider").ok().flatten(),
+                dispatch_id: row
+                    .try_get::<Option<String>, _>("dispatch_id")
                     .ok()
                     .flatten(),
-                row.try_get::<Option<String>, _>("kanban_card_id")
+                kanban_card_id: row
+                    .try_get::<Option<String>, _>("kanban_card_id")
                     .ok()
                     .flatten(),
-                row.try_get::<Option<String>, _>("dispatch_title")
+                dispatch_title: row
+                    .try_get::<Option<String>, _>("dispatch_title")
                     .ok()
                     .flatten(),
-                row.try_get::<Option<String>, _>("card_title")
+                card_title: row
+                    .try_get::<Option<String>, _>("card_title")
                     .ok()
                     .flatten(),
-                row.try_get::<Option<i64>, _>("github_issue_number")
+                github_issue_number: row
+                    .try_get::<Option<i64>, _>("github_issue_number")
                     .ok()
                     .flatten(),
-                row.try_get::<String, _>("user_message").unwrap_or_default(),
-                row.try_get::<String, _>("assistant_message")
+                user_message: row.try_get::<String, _>("user_message").unwrap_or_default(),
+                assistant_message: row
+                    .try_get::<String, _>("assistant_message")
                     .unwrap_or_default(),
+                input_tokens: counts.input_tokens,
+                output_tokens: counts.output_tokens,
                 events,
-                row.try_get::<Option<i64>, _>("duration_ms").ok().flatten(),
-                row.try_get::<String, _>("created_at").unwrap_or_default(),
-            )
+                duration_ms: row.try_get::<Option<i64>, _>("duration_ms").ok().flatten(),
+                created_at: row.try_get::<String, _>("created_at").unwrap_or_default(),
+            })
         })
         .collect())
 }
@@ -830,6 +866,10 @@ pub fn parse_local_timestamp_to_unix(value: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve_agent_turn_session_rows(rows: Vec<AgentTurnSessionRow>) -> Option<AgentTurnSession> {
+        select_agent_turn_session(&resolve_agent_turn_sessions(rows))
+    }
 
     fn session_row(session_key: &str, raw_status: &str) -> AgentTurnSessionRow {
         AgentTurnSessionRow {
