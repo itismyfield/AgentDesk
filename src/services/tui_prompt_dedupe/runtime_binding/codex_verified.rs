@@ -93,6 +93,7 @@ enum SourceReadDecision {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
+    static BEFORE_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
     static PERMISSIONS: std::cell::RefCell<std::collections::HashMap<String, DeliveryPermission>> = Default::default();
 }
 #[cfg(any(test, feature = "test-support"))]
@@ -106,6 +107,21 @@ pub fn set_permission_for_tests(context: &BindingContext, permission: DeliveryPe
 #[cfg(any(test, feature = "test-support"))]
 pub fn clear_permissions_for_tests() {
     PERMISSIONS.with(|values| values.borrow_mut().clear());
+    BEFORE_COMMIT.with(|action| action.borrow_mut().take());
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn before_commit_for_tests(action: impl FnOnce() + 'static) {
+    BEFORE_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(action)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_commit() {
+    BEFORE_COMMIT.with(|action| {
+        if let Some(action) = action.borrow_mut().take() {
+            action();
+        }
+    });
 }
 
 pub(super) fn permission(context: &BindingContext) -> DeliveryPermission {
@@ -302,6 +318,8 @@ fn commit(
             Err(error) => Decision::Rejected(format!("{error:?}")),
         }
     };
+    #[cfg(any(test, feature = "test-support"))]
+    before_commit();
     // A path hint cannot split a retry of the same opened native descriptor.
     let persisted_claim = match (&previous, &decision) {
         (Some(proof), Decision::Verified(source))
@@ -360,6 +378,23 @@ pub fn publication_allowed(
     binding: &TuiRuntimeBinding,
 ) -> bool {
     publication_decision(authority, binding) == OwnershipPublicationDecision::Permitted
+}
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub fn proof_for_binding_for_test(
+    authority: &TmuxSourceAuthority<'_>,
+    context: &BindingContext,
+    binding: &TuiRuntimeBinding,
+) -> io::Result<VerifiedProof> {
+    proof_for_binding(authority, context, binding)
+}
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub fn publication_allowed_for_test(
+    authority: &TmuxSourceAuthority<'_>,
+    binding: &TuiRuntimeBinding,
+) -> bool {
+    publication_allowed(authority, binding)
 }
 
 fn publication_decision(
@@ -565,6 +600,8 @@ fn executed_resume(
             .and_then(|source| source_id(&source))
     };
     let source = descriptor(&probe)?;
+    #[cfg(any(test, feature = "test-support"))]
+    before_commit();
     let same = |claim: &Claim| {
         (descriptor(claim)? == source)
             .then_some(())

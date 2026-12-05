@@ -51,6 +51,11 @@ pub(super) fn install(slot: &'static Mutex<Option<Probe>>, probe: Probe) -> Prob
     ProbeGuard(slot)
 }
 
+#[cfg(test)]
+pub(crate) fn on_owning_commit(probe: impl Fn(&str) + Send + Sync + 'static) -> ProbeGuard {
+    install(&BEFORE_COMMIT, Arc::new(probe))
+}
+
 pub fn on_owning_publish(probe: impl Fn(&str) + Send + Sync + 'static) -> ProbeGuard {
     install(&BEFORE_PUBLISH, Arc::new(probe))
 }

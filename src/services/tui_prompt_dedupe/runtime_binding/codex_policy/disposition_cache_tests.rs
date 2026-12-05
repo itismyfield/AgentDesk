@@ -49,16 +49,22 @@ fn settled(ahead: bool) {
 
 struct Pane {
     context: BindingContext,
+    canonical: PathBuf,
+    marker: PathBuf,
 }
 
 impl Pane {
     fn new(root: &Path, policy: Option<&str>) -> Self {
         let context = codex_context(root, policy);
-        PreparedIncarnation::create(context.clone()).unwrap();
+        let canonical = PreparedIncarnation::create(context.clone()).unwrap().path;
         let marker = PathBuf::from(tc::session_temp_path(&context.tmux_session, "spawn_nonce"));
         fs::create_dir_all(marker.parent().unwrap()).unwrap();
         fs::write(&marker, &context.execution_nonce).unwrap();
-        Self { context }
+        Self {
+            context,
+            canonical,
+            marker,
+        }
     }
 
     fn tmux(&self) -> &str {
@@ -99,5 +105,90 @@ fn settled_inputs_are_judged_once_and_unsettled_inputs_every_time() {
         assert_eq!(judge(pane.tmux()), pane.nonce());
     }
     assert_eq!(judged(), 1, "settled inputs are judged once, then reused");
+    settled(false);
+}
+
+#[test]
+fn a_changed_marker_context_or_binding_log_is_judged_again() {
+    let _locks = locks();
+    let (root, _guards) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
+    let pane = Pane::new(root.path(), Some("verified"));
+    settled(true);
+    judged();
+    assert_eq!(judge(pane.tmux()), pane.nonce());
+    assert_eq!(judge(pane.tmux()), pane.nonce());
+    assert_eq!(judged(), 1);
+
+    // The canonical context now says legacy.
+    let mut legacy = pane.context.clone();
+    legacy.source_policy = None;
+    fs::write(&pane.canonical, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(judge(pane.tmux()), None, "the rewritten context is read");
+    assert_eq!(judged(), 1);
+
+    // The marker names another verified execution.
+    let mut next = codex_context(root.path(), Some("verified"));
+    next.tmux_session = pane.context.tmux_session.clone();
+    PreparedIncarnation::create(next.clone()).unwrap();
+    fs::write(&pane.marker, &next.execution_nonce).unwrap();
+    assert_eq!(judge(pane.tmux()), Some(next.execution_nonce.clone()));
+    assert_eq!(judged(), 1);
+    assert_eq!(judge(pane.tmux()), Some(next.execution_nonce.clone()));
+    assert_eq!(judged(), 0);
+
+    // A pane with a channel also watches that channel's binding log.
+    binding_events::set_test_root(Some(root.path()));
+    dedupe::register_tmux_channel(pane.tmux(), 584_505);
+    assert_eq!(judge(pane.tmux()), Some(next.execution_nonce.clone()));
+    assert_eq!(judged(), 1, "the new channel is a changed input");
+    assert_eq!(judge(pane.tmux()), Some(next.execution_nonce.clone()));
+    assert_eq!(judged(), 0);
+    let log = binding_events::log_path(584_505).unwrap().unwrap();
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, b"").unwrap();
+    assert_eq!(judge(pane.tmux()), Some(next.execution_nonce));
+    assert_eq!(judged(), 1, "a created binding log is a changed input");
+    binding_events::set_test_root(None);
+    settled(false);
+}
+
+#[test]
+fn a_rewrite_that_restores_mtime_or_an_invalidation_is_judged_again() {
+    let _locks = locks();
+    let (root, _guards) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
+    let pane = Pane::new(root.path(), Some("verified"));
+    settled(true);
+    judged();
+    assert_eq!(judge(pane.tmux()), pane.nonce());
+    assert_eq!(judged(), 1);
+
+    // Same length, same mtime: only the inode change time witnesses the rewrite.
+    let before = Fingerprint::of(&fs::metadata(&pane.canonical).unwrap()).unwrap();
+    let mut legacy = pane.context.clone();
+    legacy.source_policy = Some("unverify".into());
+    let bytes = serde_json::to_vec(&legacy).unwrap();
+    assert_eq!(
+        bytes.len() as u64,
+        before.len,
+        "the rewrite keeps the length"
+    );
+    fs::write(&pane.canonical, &bytes).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&pane.canonical)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(before.modified))
+        .unwrap();
+    let after = Fingerprint::of(&fs::metadata(&pane.canonical).unwrap()).unwrap();
+    assert_eq!((after.len, after.modified), (before.len, before.modified));
+    assert_eq!(judge(pane.tmux()), None, "the hidden rewrite is read");
+    assert_eq!(judged(), 1);
+    assert_eq!(judge(pane.tmux()), None);
+    assert_eq!(judged(), 0);
+
+    // An in-process invalidation of the pane's sources drops the kept answer too.
+    tc::with_tmux_source_authority(pane.tmux(), |authority| authority.invalidate());
+    assert_eq!(judge(pane.tmux()), None);
+    assert_eq!(judged(), 1, "a new source revision is a changed input");
     settled(false);
 }
