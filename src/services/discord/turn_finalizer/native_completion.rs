@@ -2,8 +2,10 @@
 //! body: the first input reaction, transcript, session selector, scheduled outcome and work dispatch.
 use super::*;
 use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscriptEvent};
+use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::outbound::completed_turn_ledger::o_pending;
+use crate::services::discord::tmux::tmux_output_stream::{WatcherToolState, process_watcher_lines};
 use crate::services::scheduled_messages::turn_completion::{
     ScheduledTurnOutcome, classify, terminal_error_event,
 };
@@ -11,7 +13,7 @@ use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Settlement};
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use poise::serenity_prelude::MessageId;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "native_completion_hook_test_support.rs"]
@@ -109,19 +111,26 @@ fn read_run(
     source: &Source,
 ) -> Result<(String, Vec<SessionTranscriptEvent>), String> {
     let (start, end) = evidence.range;
-    let start = evidence
-        .run
-        .as_ref()
-        .map_or(start, |run| run.start.max(start));
-    let mut file = std::fs::File::open(&source.transcript).map_err(|e| e.to_string())?;
+    let run_start = evidence.run.as_ref().map(|run| run.start);
+    let start = run_start.map_or(start, |run_start| run_start.max(start));
+    let file = std::fs::File::open(&source.transcript).map_err(|e| e.to_string())?;
     if super::native_terminal::stamp(source, &file)?.len < end || start > end {
         return Err("native completion range is not in the source".into());
     }
+    let mut file = BufReader::new(file);
+    let mut tools = match run_start {
+        Some(run_start) => {
+            // Membership can begin after the opener. Keep the replay range and read only
+            // the opener's timestamp for the offset origin.
+            let started_at = read_opener_timestamp(&mut file, run_start, end);
+            WatcherToolState::for_native_claude_run(started_at)
+        }
+        None => WatcherToolState::new(),
+    };
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(start))
         .map_err(|e| e.to_string())?;
-    (&file)
-        .take(end - start)
+    file.take(end - start)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 != end - start {
@@ -132,11 +141,7 @@ fn read_run(
     if !buffer.ends_with('\n') {
         buffer.push('\n');
     }
-    use crate::services::discord::tmux::tmux_output_stream::{
-        WatcherToolState, process_watcher_lines,
-    };
     let mut state = crate::services::session_backend::StreamLineState::new();
-    let mut tools = WatcherToolState::new();
     let mut body = String::new();
     while !buffer.is_empty() {
         let before = buffer.len();
@@ -150,6 +155,18 @@ fn read_run(
         }
     }
     Ok((body, tools.transcript_events))
+}
+
+fn read_opener_timestamp(
+    file: &mut BufReader<std::fs::File>,
+    start: u64,
+    end: u64,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut line = Vec::new();
+    file.take(end - start).read_until(b'\n', &mut line).ok()?;
+    let record = serde_json::from_slice(&line).ok()?;
+    claude_transcript_line_timestamp(&record)
 }
 
 /// The run's own session becomes the channel's stored and cached provider selector, as a bridge
