@@ -20,10 +20,13 @@ repository is already clippy-clean.
 
 ## Current Staging
 
-`Cargo.toml` configures eleven deny entries: the `correctness` group and ten
-individual lints, `dbg_macro`, `todo`, `unimplemented`, `await_holding_lock`,
-`drop_non_drop`, `mistyped_literal_suffixes`, `large_enum_variant`,
-`result_large_err`, `too_many_arguments` and `type_complexity`.
+The root `Cargo.toml` defines eleven denies in `[workspace.lints.clippy]`.
+The `correctness` group and the individual lints `dbg_macro`, `todo`,
+`unimplemented`, `await_holding_lock`, `drop_non_drop`,
+`mistyped_literal_suffixes`, `large_enum_variant`, `result_large_err`,
+`too_many_arguments` and `type_complexity` apply to each package that opts in.
+Every workspace package, including `agentdesk`, opts in with
+`workspace = true` in its `[lints]` table. New packages need the same declaration.
 The authoritative staged command is
 `cargo clippy --workspace --all-targets --features adk-base/test-support -- -W clippy::all`.
 The trailing group level lowers the Cargo levels of group-member denies;
@@ -33,14 +36,13 @@ Effective denies for lib/bin under the staged command: `dbg_macro`, `todo`,
 `unimplemented`, `await_holding_lock`, `drop_non_drop`, `mistyped_literal_suffixes`
 and the `correctness` group.
 
-The first three are outside `clippy::all`. For the other entries, `src/lib.rs`
-and `src/main.rs` redeclare crate-level `#![deny(clippy::<lint>)]` attributes,
-which keep them denied under this argv. These attributes cover the lib/bin
-crates, including their unit tests; separate integration-test crates are not
-covered by those attributes. The library retains existing individual correctness
-allows for `absurd_extreme_comparisons` and `overly_complex_bool_expr`; the group
-deny does not remove them. Configured Cargo deny entries alone must not be
-mistaken for effective hard gates under this argv.
+The first three are outside `clippy::all`. Each package's library and binary
+crate roots use `#![deny(clippy::<lint>)]` for the other four entries to keep
+them denied under this command. The attributes cover those targets and their
+unit tests. Separate integration-test crates get their lint levels from Cargo
+and the command line. Individual allows for correctness lints such as
+`absurd_extreme_comparisons` and `overly_complex_bool_expr` still take precedence
+over the group deny where declared.
 
 Main and PR lint run this same invocation once, adding only Cargo's JSON output
 format. `check_clippy_warning_count.py` counts compiler warning diagnostics
@@ -96,15 +98,16 @@ production-only, test-aware, or repo-wide before adding hard gates.
 `just test-non-pg` runs the classifier's non-PG lib tests locally using the same
 helper as nightly Windows. CI does not call the recipe. On `main` push and
 dispatch, every nightly, and on PRs whose `rust_tests` filter is on,
-`rust_build` archives the lib tests and plans every listed test
-over six `rust_tests` workers, each with its own PostgreSQL service, and
-`test_evidence` audits that every planned test ran. PR, main and nightly keep the same
-three jobs; `scripts/check-ci-runner-hardening.sh` allows them to differ only in
-`needs`, `if`, the main `nextest-baseline` upload and the
-nightly plan's `--retry-mode policy` (PR and main plan `all-once`, see
-[known-flaky-retry.md](known-flaky-retry.md)). The PR-only `base_compare` job compares
-the plan with the comparison base in parallel with the workers; `CI required` needs it
-as part of N.
+`rust_build` archives the lib tests and plans every listed test. Main derives its
+12-worker matrix from that plan, PR uses up to 12 workers per phase, and Nightly
+uses six. Each worker has its own PostgreSQL service. `test_evidence` audits
+that every planned test ran. Main also compares the compiled inventory with
+source and relay authority requirements in `test_evidence`. The
+`scripts/check-ci-runner-hardening.sh` checks each workflow's job layout. PR and
+Main plan `all-once`, and Nightly plans `policy`.
+See [known-flaky-retry.md](known-flaky-retry.md).
+The PR-only `base_compare` job compares the plan with the comparison base in
+parallel with the workers. `CI required` needs it as part of N.
 
 The `lint` job runs fmt, clippy, the policy JS tests, the non-lib side of the
 recipe's `--all-targets` lines (`--bins --test '*'`), and the `ClaudeBinary`

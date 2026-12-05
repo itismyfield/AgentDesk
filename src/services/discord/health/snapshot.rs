@@ -227,6 +227,8 @@ pub struct DiscordHealthSnapshot {
     recovery_duration: f64,
     bot_token_reload_scopes: BotTokenReloadScopes,
     degraded_reasons: Vec<String>,
+    #[serde(skip_serializing_if = "super::e2e_cells::E2eCells::is_empty")]
+    e2e_cells: super::e2e_cells::E2eCells,
     /// #5942: channels whose reachability ledger outlived every producer that
     /// could resolve it, and which therefore withdrew from the health polarity
     /// instead of pinning the node non-GREEN forever. Beside `degraded_reasons`,
@@ -765,7 +767,11 @@ struct ChannelRelayVerdict {
 
 #[cfg(unix)]
 impl ChannelRelayVerdict {
-    fn compose(input: ChannelVerdictInput<'_>, sinks: &mut PolaritySinks<'_>) -> Self {
+    fn compose(
+        input: ChannelVerdictInput<'_>,
+        e2e_cells: &mut super::e2e_cells::E2eCells,
+        sinks: &mut PolaritySinks<'_>,
+    ) -> Self {
         let ChannelVerdictInput {
             registry,
             provider,
@@ -811,6 +817,12 @@ impl ChannelRelayVerdict {
             now_epoch_ms: operands.now_epoch_ms,
             process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
         });
+        let cell = e2e_cells.contains(channel);
+        if governs && cell && !verdict.permits_health() && !verdict.abstains_from_health_polarity()
+        {
+            e2e_cells.record_relay_alarm(channel, verdict.label());
+        }
+        let governs = governs && !cell;
         let idle = idle_unobserved::quiescent(session, mailbox, executor_witness, relay_health);
         apply_relay_verdict_polarity(governs, idle, &verdict, provider, channel.get(), sinks);
         Self {
@@ -846,6 +858,7 @@ pub(super) async fn build_health_snapshot_with_options(
     let providers = registry.provider_entries_snapshot().await;
     let mut provider_entries = Vec::new();
     let mut degraded_reasons = Vec::new();
+    let mut e2e_cells = super::e2e_cells::E2eCells::new();
     // #5942: expired reachability ledgers are published here instead of in
     // `degraded_reasons`. Separate vector, not a bool or a count: the entry
     // names the channel whose ledger outlived its producer, which is what an
@@ -880,7 +893,7 @@ pub(super) async fn build_health_snapshot_with_options(
 
     let first_reads = health_observation::first_reads(&providers, deadline).await;
     for (entry, observations) in providers.iter().zip(&first_reads) {
-        let provider_probe = provider_probe::probe_provider(entry, observations);
+        let provider_probe = provider_probe::probe_provider(entry, observations, &mut e2e_cells);
 
         deferred_hooks += provider_probe.deferred_hooks;
         queue_depth += provider_probe.queue_depth;
@@ -911,6 +924,8 @@ pub(super) async fn build_health_snapshot_with_options(
             observed_mailboxes,
             &mut tmux,
             health_observation::Sinks {
+                #[cfg(unix)]
+                e2e_cells: &mut e2e_cells,
                 #[cfg(unix)]
                 polarity: PolaritySinks {
                     degraded_reasons: &mut degraded_reasons,
@@ -970,10 +985,7 @@ pub(super) async fn build_health_snapshot_with_options(
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
     }
-    for reason in crate::services::tui_o::alarm::health_reasons() {
-        status = status.worsen(HealthStatus::Degraded);
-        degraded_reasons.push(reason);
-    }
+    e2e_cells.collect_alarms(&mut status, &mut degraded_reasons);
     for reason in super::channel_home_seed::health_reasons(registry).await {
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
@@ -992,6 +1004,7 @@ pub(super) async fn build_health_snapshot_with_options(
         recovery_duration,
         bot_token_reload_scopes: bot_token_reload_scopes(),
         degraded_reasons,
+        e2e_cells,
         expired_relay_ledgers,
         idle_unobserved_relays,
         restart_marking_short_passes: discord::inflight::short_passes(),

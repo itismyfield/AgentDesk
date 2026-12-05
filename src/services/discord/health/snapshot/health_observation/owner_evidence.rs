@@ -9,8 +9,9 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
-use super::super::super::reachability::idle_unobserved;
-use super::super::super::session_enrichment::{TmuxObservationBudget, owned_executors_absent};
+use super::super::super::session_enrichment::{
+    TmuxObservationBudget, mailbox_idle, owned_executors_absent,
+};
 use super::super::super::{HealthRegistry, ProviderEntry};
 use super::super::HealthStatus;
 use crate::services::discord::tmux_watcher_registry::AuthoritativeSessionBinding;
@@ -110,7 +111,7 @@ impl Awaiting {
         session_names(&bound) == *owners
             && shared.tmux_watchers.channel_binding(channel).is_none()
             && matches!(row, Ok(None))
-            && idle_unobserved::mailbox_idle(&discord::mailbox_snapshot(shared, *channel).await)
+            && mailbox_idle(&discord::mailbox_snapshot(shared, *channel).await)
     }
 
     /// Moves the vote beside the degraded reasons. Every `Degraded` of a snapshot names a reason,

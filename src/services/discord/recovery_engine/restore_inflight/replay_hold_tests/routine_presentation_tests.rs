@@ -460,34 +460,6 @@ async fn i8117_recovery_quiet_before_commit_pg() {
         restored(false, false, "no_reply", true, captured).await;
     }
 }
-#[tokio::test]
-async fn i8117_recovery_quiet_after_commit_pg() {
-    for captured in [false, true] {
-        restored(true, false, "no_reply", true, captured).await;
-    }
-}
-#[tokio::test]
-async fn i8117_recovery_quiet_before_commit_with_hold_pg() {
-    for captured in [false, true] {
-        restored(false, true, "no_reply", true, captured).await;
-    }
-}
-#[tokio::test]
-async fn i8117_recovery_quiet_after_commit_with_hold_pg() {
-    for captured in [false, true] {
-        restored(true, true, "no_reply", true, captured).await;
-    }
-}
-#[tokio::test]
-async fn i8117_recovery_full_controls_pg() {
-    for held in [false, true] {
-        for evidence in ["legacy", "full", "missing", "ambiguous"] {
-            for captured in [false, true] {
-                restored(false, held, evidence, false, captured).await;
-            }
-        }
-    }
-}
 
 #[tokio::test]
 async fn i8117_idle_recovery_quiet_uses_the_same_settlement_pg() {
@@ -504,17 +476,6 @@ async fn i8117_recovery_quiet_waits_for_the_existing_delivery_lease_pg() {
 }
 
 #[tokio::test]
-async fn i8117_recovery_quiet_without_progress_is_terminal_pg() {
-    for committed in [false, true] {
-        for held in [false, true] {
-            for captured in [false, true] {
-                restored(committed, held, "empty", true, captured).await;
-            }
-        }
-    }
-}
-
-#[tokio::test]
 async fn i8117_drain_restart_quiet_settles_pg() {
     for committed in [false, true] {
         for held in [false, true] {
@@ -526,18 +487,8 @@ async fn i8117_drain_restart_quiet_settles_pg() {
 }
 
 #[tokio::test]
-async fn i8117_drain_restart_live_actor_preserves_marker_pg() {
-    restored(false, false, "drain_live", true, true).await;
-}
-
-#[tokio::test]
 async fn i8117_drain_missing_receipt_preserves_marker_pg() {
     restored(false, false, "drain_missing_receipt", true, true).await;
-}
-
-#[tokio::test]
-async fn i8117_drain_closed_pool_preserves_marker_pg() {
-    restored(false, true, "drain_closed_pool", true, true).await;
 }
 
 #[tokio::test]

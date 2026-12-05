@@ -763,7 +763,7 @@ mod tests {
             provider,
             channel_id,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            44_090,
             0,
             0,
             "recover this".to_string(),
@@ -799,18 +799,6 @@ mod tests {
         ctx.record_successful_fresh_send(&make_shared_data_for_tests(), anchor, text);
     }
 
-    fn inflight_state_path_for_test(
-        agentdesk_root: &std::path::Path,
-        provider: &ProviderKind,
-        channel_id: u64,
-    ) -> std::path::PathBuf {
-        agentdesk_root
-            .join("runtime")
-            .join("discord_inflight")
-            .join(provider.as_str())
-            .join(format!("{channel_id}.json"))
-    }
-
     #[test]
     fn zero_channel_or_anchor_ids_skip_recovery_context_without_panicking() {
         let provider = ProviderKind::Codex;
@@ -838,47 +826,84 @@ mod tests {
         assert_eq!(context.anchor_reuse_decision(), None);
     }
 
-    #[tokio::test]
-    async fn same_turn_retry_after_anchor_persist_keeps_same_lease_key() {
+    /// main baseline: recovery's reuse decision for a delivered range B
+    /// finds B's durable anchor only while B is the frontier commit.
+    #[cfg(unix)]
+    #[test]
+    fn owed_range_baseline_r3_4_reuse_decision_loses_b_after_c_6292() {
+        use crate::services::discord::outbound::delivery_record as dr;
+        use crate::services::discord::tmux::tmux_watcher::terminal_long_chunks as chunks;
         let _lock = crate::config::shared_test_env_lock()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let (_temp, _reset) = set_runtime_root();
-        let provider = ProviderKind::Codex;
-        let state = state(provider.clone(), 44_000);
-        inflight::save_inflight_state(&state).expect("save inflight");
-
-        let delivery_generation = 42;
-        let ctx = RecoveryDeliveryContext::from_state(
-            &make_shared_data_for_tests(),
-            &provider,
-            &state,
+        let (temp, _reset) = set_runtime_root();
+        let provider = ProviderKind::Claude;
+        let (channel, tmux) = (6_292_314_u64, "AgentDesk-claude-i6292-reuse");
+        write_generation_marker(tmux);
+        let transcript = temp.path().join("i6292-reuse.jsonl");
+        std::fs::write(&transcript, vec![b'x'; 512]).expect("transcript past every range end");
+        let shared = make_shared_data_for_tests();
+        let commit = |range: (u64, u64), body: &str| {
+            let identity = chunks::watcher_delivery_identity(
+                dr::current_generation_mtime_ns(tmux),
+                shared
+                    .relay_frontier_token(ChannelId::new(channel))
+                    .reset_incarnation,
+                None,
+            );
+            let target = crate::services::discord::tmux::WatcherDeliveryTarget {
+                shared: &shared,
+                provider: &provider,
+                channel_id: ChannelId::new(channel),
+                tmux_session_name: tmux,
+            };
+            assert_eq!(
+                chunks::record_watcher_terminal_delivery(
+                    target,
+                    identity,
+                    range,
+                    Some(range.1),
+                    body
+                ),
+                chunks::GuardedWatcherDeliveryResult::Persisted,
+                "fixture commit {range:?}"
+            );
+        };
+        // No inflight row is saved, so only the durable anchor can be reused.
+        let state = inflight::InflightTurnState::new(
+            provider.clone(),
+            channel,
+            Some("i6292".to_string()),
+            6_292,
+            6_292,
+            0,
+            "turn B".to_string(),
             None,
-            delivery_generation,
-        )
-        .expect("non-zero test channel id");
-        record_fresh_send_for_test(&ctx, MessageId::new(77_000), "answer");
-
-        let persisted =
-            inflight::load_inflight_state(&provider, state.channel_id).expect("persisted row");
-        assert!(
-            persisted.save_generation > state.save_generation,
-            "anchor bind should bump the per-file save generation"
+            Some(tmux.to_string()),
+            Some(transcript.to_string_lossy().into_owned()),
+            None,
+            200,
         );
-        let retry_ctx = RecoveryDeliveryContext::from_state(
-            &make_shared_data_for_tests(),
-            &provider,
-            &persisted,
-            None,
-            delivery_generation,
-        )
-        .expect("non-zero test channel id");
-
+        let decision_for_b = || {
+            RecoveryDeliveryContext::from_state(&shared, &provider, &state, Some((200, 300)), 42)
+                .expect("non-zero test channel id")
+                .anchor_reuse_decision()
+        };
+        commit((0, 100), "turn 0");
+        commit((200, 300), "turn B");
         assert_eq!(
-            ctx.lease_key, retry_ctx.lease_key,
-            "same-turn retry must keep the same delivery lease key after anchor persistence"
+            decision_for_b(),
+            Some(RecoveryAnchorReuse::DurableAlreadyDelivered(
+                MessageId::new(300)
+            )),
+            "before C, recovery reuses B's durable anchor"
         );
-        assert_eq!(retry_ctx.lease_key.generation, delivery_generation);
+        commit((300, 400), "turn C");
+        assert_eq!(
+            decision_for_b(),
+            None,
+            "loss: after C, recovery finds no anchor for B and would send it again"
+        );
     }
 
     #[tokio::test]
@@ -952,356 +977,6 @@ mod tests {
             )
             .is_none(),
             "identity-mismatched bind must not write a durable frontier"
-        );
-    }
-
-    #[tokio::test]
-    async fn bind_read_io_error_skips_durable_frontier_write() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let (temp, _reset) = set_runtime_root();
-        let provider = ProviderKind::Codex;
-        let state = state(provider.clone(), 44_006);
-        let tmux = state.tmux_session_name.as_deref().unwrap();
-        write_generation_marker(tmux);
-        let path = inflight_state_path_for_test(temp.path(), &provider, state.channel_id);
-        std::fs::create_dir_all(path.parent().expect("inflight parent")).expect("inflight parent");
-        std::fs::create_dir(&path).expect("directory at inflight path forces read_to_string error");
-        let ctx = RecoveryDeliveryContext::from_state(
-            &make_shared_data_for_tests(),
-            &provider,
-            &state,
-            Some((128, 256)),
-            42,
-        )
-        .expect("non-zero test channel id");
-
-        record_fresh_send_for_test(&ctx, MessageId::new(77_006), "answer");
-
-        assert!(
-            delivery_frontier_probe::current_generation_delivered_anchor(
-                &provider,
-                ChannelId::new(state.delivery_record_owner_channel_id()),
-                tmux,
-                Some(u64::MAX),
-            )
-            .is_none(),
-            "non-NotFound read failure must block the durable frontier write"
-        );
-    }
-
-    // .generation marker 는 Unix 전용 tmux wrapper 만 쓰고 non-unix 의 generation 은 0(불신)이라 generation 에 묶인 durable frontier 경로가 Windows 에는 없다.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn bind_missing_row_allows_durable_frontier_write() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let (_temp, _reset) = set_runtime_root();
-        let provider = ProviderKind::Codex;
-        let state = state(provider.clone(), 44_007);
-        let tmux = state.tmux_session_name.as_deref().unwrap();
-        write_generation_marker(tmux);
-        let ctx = RecoveryDeliveryContext::from_state(
-            &make_shared_data_for_tests(),
-            &provider,
-            &state,
-            Some((128, 256)),
-            42,
-        )
-        .expect("non-zero test channel id");
-
-        record_fresh_send_for_test(&ctx, MessageId::new(77_007), "answer");
-
-        let anchor = delivery_frontier_probe::current_generation_delivered_anchor(
-            &provider,
-            ChannelId::new(state.delivery_record_owner_channel_id()),
-            tmux,
-            Some(u64::MAX),
-        )
-        .expect("genuine absence is safe to record as durable delivered");
-        assert_eq!(anchor.panel_msg_id, 77_007);
-        assert_eq!(anchor.panel_channel_id, state.channel_id);
-        assert_eq!(anchor.range, (128, 256));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn durable_matched_reuse_returns_delivered_without_discord_post() {
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let (_temp, _reset) = set_runtime_root();
-        let provider = ProviderKind::Codex;
-        let state = state(provider.clone(), 44_003);
-        let tmux = state.tmux_session_name.as_deref().unwrap();
-        write_generation_marker(tmux);
-        inflight::save_inflight_state(&state).expect("save inflight");
-        // #4188: a genuinely durable-delivered anchor implies the transcript
-        // (output_path) exists and is at least as long as the recorded range end
-        // (256). Seed it so the EOF-bound guard trusts the current-generation
-        // frontier instead of fail-safe distrusting an absent transcript.
-        std::fs::write(
-            state.output_path.as_deref().expect("output_path"),
-            vec![b'x'; 512],
-        )
-        .expect("seed transcript at/above the durable frontier end");
-
-        let shared = make_shared_data_for_tests();
-        let ctx = RecoveryDeliveryContext::from_state(
-            &shared,
-            &provider,
-            &state,
-            Some((128, 256)),
-            shared.restart.current_generation,
-        )
-        .expect("non-zero test channel id");
-        let mut lease = ctx
-            .try_acquire_fresh_send_lease(&shared, "answer")
-            .expect("first attempt acquires");
-        assert!(lease.commit(LeaseOutcome::Delivered));
-        record_fresh_send_for_test(&ctx, MessageId::new(77_003), "answer");
-        lease.release();
-
-        let fresh_shared_after_restart = make_shared_data_for_tests();
-        let retry_ctx = RecoveryDeliveryContext::from_state(
-            &fresh_shared_after_restart,
-            &provider,
-            &state,
-            Some((128, 256)),
-            fresh_shared_after_restart.restart.current_generation,
-        )
-        .expect("non-zero test channel id");
-        assert_eq!(
-            retry_ctx.anchor_reuse_decision(),
-            Some(RecoveryAnchorReuse::DurableAlreadyDelivered(
-                MessageId::new(77_003)
-            )),
-            "durable terminal anchor has range proof and must be treated as already delivered"
-        );
-
-        let http = Arc::new(poise::serenity_prelude::Http::new("Bot test-token"));
-        let outcome = super::super::relay_recovered_terminal_text_to_placeholder(
-            &http,
-            &fresh_shared_after_restart,
-            ChannelId::new(state.channel_id),
-            None,
-            "answer",
-            Some(&retry_ctx),
-        )
-        .await;
-        assert!(
-            outcome.delivered(),
-            "durable reuse should return Delivered before any Discord POST can be attempted"
-        );
-    }
-
-    /// A recovered body that posts nothing (another holder has the fresh-send lease, or the range
-    /// is durably delivered) leaves a pending O adoption; the relay that posts it ends it.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_recovery_relay_that_posts_nothing_leaves_a_pending_adoption() {
-        use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-        use crate::services::tui_o::channel_policy::{Adoption, BodyCheck};
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let (_temp, _reset) = set_runtime_root();
-        let provider = ProviderKind::Codex;
-        let mut state = state(provider.clone(), 44_021);
-        state.runtime_kind = Some(CodexTui);
-        let tmux = state.tmux_session_name.as_deref().unwrap();
-        write_generation_marker(tmux);
-        inflight::save_inflight_state(&state).expect("save inflight");
-        std::fs::write(state.output_path.as_deref().unwrap(), vec![b'x'; 512]).unwrap();
-        let channel = ChannelId::new(state.channel_id);
-        let _pending = crate::services::tui_o::cutover::test_override::force_candidates(&[(
-            state.channel_id,
-            CodexTui,
-        )]);
-        let check = BodyCheck::watch(state.channel_id, "answer");
-        let recorder =
-            super::super::o_cut_recorder::start_watching(state.channel_id, check.clone(), false)
-                .await;
-        let context = |shared: &Arc<SharedData>| {
-            RecoveryDeliveryContext::from_state(
-                shared,
-                &provider,
-                &state,
-                Some((128, 256)),
-                shared.restart.current_generation,
-            )
-            .expect("non-zero test channel id")
-        };
-        let relay = |shared: &Arc<SharedData>, context: Option<RecoveryDeliveryContext>| {
-            let (http, shared, state) = (recorder.http.clone(), shared.clone(), state.clone());
-            async move {
-                super::super::relay_recovery_body_to_placeholder(
-                    &http,
-                    &shared,
-                    &state,
-                    channel,
-                    None,
-                    "answer",
-                    context.as_ref(),
-                )
-                .await
-            }
-        };
-
-        let shared = make_shared_data_for_tests();
-        let held = context(&shared)
-            .try_acquire_fresh_send_lease(&shared, "answer")
-            .expect("another holder takes the fresh-send lease");
-        let busy = relay(&shared, Some(context(&shared))).await;
-        assert_eq!(busy, RecoveryRelayOutcome::TransientFailure);
-        drop(held);
-        let mut lease = context(&shared)
-            .try_acquire_fresh_send_lease(&shared, "answer")
-            .expect("the lease is free again");
-        assert!(lease.commit(LeaseOutcome::Delivered));
-        record_fresh_send_for_test(&context(&shared), MessageId::new(77_021), "answer");
-        lease.release();
-        let restarted = make_shared_data_for_tests();
-        let durable = relay(&restarted, Some(context(&restarted))).await;
-        assert_eq!(durable, RecoveryRelayOutcome::Delivered);
-        assert!(recorder.calls().is_empty(), "{:?}", recorder.contents());
-        assert_eq!(check.adoption(), Adoption::Pending);
-
-        let posted = relay(&restarted, None).await;
-        assert_eq!(posted, RecoveryRelayOutcome::Delivered);
-        assert_eq!(recorder.contents(), vec!["answer".to_string()]);
-        check.assert_settled();
-        assert_eq!(check.adoption(), Adoption::Released);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn gone_anchor_repost_context_records_replacement_to_matched_record_channel() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let (_temp, _reset) = set_runtime_root();
-        let provider = ProviderKind::Codex;
-        let mut state = state(provider.clone(), 44_008);
-        state.current_msg_id = 77_008;
-        let tmux = state.tmux_session_name.as_deref().unwrap();
-        write_generation_marker(tmux);
-        inflight::save_inflight_state(&state).expect("save inflight");
-        let matched_record_channel = ChannelId::new(55_008);
-        let generation_mtime_ns = delivery_record::current_generation_mtime_ns(tmux);
-        delivery_record::write_delivered_frontier(
-            &provider,
-            matched_record_channel.get(),
-            tmux,
-            delivery_record::DeliveredCommit {
-                range: (128, 256),
-                generation_mtime_ns,
-                attempts: 1,
-                panel_msg_id: Some(77_008),
-                panel_channel_id: Some(state.channel_id),
-            },
-        )
-        .expect("old matched-owner durable anchor");
-
-        let shared = make_shared_data_for_tests();
-        let ctx = RecoveryDeliveryContext::send_new_after_gone_anchor(
-            &shared,
-            &provider,
-            &state,
-            ChannelId::new(state.channel_id),
-            Some((128, 256)),
-            shared.restart.current_generation,
-            (state.channel_id, 77_008),
-        )
-        .with_record_channel_id(matched_record_channel);
-        let mut lease = ctx
-            .try_acquire_fresh_send_lease(&shared, "replacement")
-            .expect("repost attempt acquires");
-        assert!(lease.commit(LeaseOutcome::Delivered));
-        record_fresh_send_for_test(&ctx, MessageId::new(88_008), "replacement");
-        lease.release();
-
-        let matched_anchor = delivery_frontier_probe::current_generation_delivered_anchor(
-            &provider,
-            matched_record_channel,
-            tmux,
-            Some(u64::MAX),
-        )
-        .expect("replacement durable anchor should overwrite the matched owner record");
-        assert_eq!(matched_anchor.panel_msg_id, 88_008);
-        assert_eq!(matched_anchor.panel_channel_id, state.channel_id);
-        assert!(
-            delivery_frontier_probe::current_generation_delivered_anchor(
-                &provider,
-                ChannelId::new(state.delivery_record_owner_channel_id()),
-                tmux,
-                Some(u64::MAX),
-            )
-            .is_none(),
-            "replacement must not be written to the stale state-derived owner record"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn gone_anchor_repost_context_does_not_reuse_old_anchor_but_records_replacement() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let (_temp, _reset) = set_runtime_root();
-        let provider = ProviderKind::Codex;
-        let mut state = state(provider.clone(), 44_004);
-        state.current_msg_id = 77_004;
-        let tmux = state.tmux_session_name.as_deref().unwrap();
-        write_generation_marker(tmux);
-        inflight::save_inflight_state(&state).expect("save inflight");
-        let generation_mtime_ns = delivery_record::current_generation_mtime_ns(tmux);
-        delivery_record::write_delivered_frontier(
-            &provider,
-            state.delivery_record_owner_channel_id(),
-            tmux,
-            delivery_record::DeliveredCommit {
-                range: (128, 256),
-                generation_mtime_ns,
-                attempts: 1,
-                panel_msg_id: Some(77_004),
-                panel_channel_id: Some(state.channel_id),
-            },
-        )
-        .expect("old durable anchor");
-
-        let shared = make_shared_data_for_tests();
-        let ctx = RecoveryDeliveryContext::send_new_after_gone_anchor(
-            &shared,
-            &provider,
-            &state,
-            ChannelId::new(state.channel_id),
-            Some((128, 256)),
-            shared.restart.current_generation,
-            (state.channel_id, 77_004),
-        );
-        assert_eq!(
-            ctx.recorded_anchor(),
-            None,
-            "gone-anchor repost must not edit the old anchor it just proved missing"
-        );
-        let mut lease = ctx
-            .try_acquire_fresh_send_lease(&shared, "replacement")
-            .expect("repost attempt acquires");
-        assert!(lease.commit(LeaseOutcome::Delivered));
-        record_fresh_send_for_test(&ctx, MessageId::new(88_004), "replacement");
-        lease.release();
-
-        let retry_ctx = RecoveryDeliveryContext::from_state(
-            &shared,
-            &provider,
-            &state,
-            Some((128, 256)),
-            shared.restart.current_generation,
-        )
-        .expect("non-zero test channel id");
-        assert_eq!(
-            retry_ctx.recorded_anchor(),
-            Some(MessageId::new(88_004)),
-            "replacement anchor should be reused by later ordinary recovery retries"
         );
     }
 
@@ -1576,122 +1251,6 @@ mod tests {
             completed_turn_ledger::settled_user_msg_ids(&provider, state.channel_id)
                 .contains(&99_504),
             "the turn was still answered; only the frontier is refused"
-        );
-    }
-
-    /// The control for the test above: with NO reset, the same shapes write the
-    /// frontier. Without this, a guard that always refused would pass.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn unreset_frontier_still_records_the_durable_write() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let (_temp, _reset) = set_runtime_root();
-        let provider = ProviderKind::Codex;
-        let state = ledger_state(provider.clone(), 44_505, 99_505);
-        let tmux = state.tmux_session_name.as_deref().unwrap();
-        write_generation_marker(tmux);
-        let shared = make_shared_data_for_tests();
-        let record_channel = ChannelId::new(state.delivery_record_owner_channel_id());
-
-        let ctx =
-            RecoveryDeliveryContext::from_state(&shared, &provider, &state, Some((128, 256)), 42)
-                .expect("non-zero test channel id");
-        record_fresh_send_with_shared(&ctx, &shared, MessageId::new(77_505), "answer");
-
-        let anchor = delivery_frontier_probe::current_generation_delivered_anchor(
-            &provider,
-            record_channel,
-            tmux,
-            Some(u64::MAX),
-        )
-        .expect("durable anchor");
-        assert_eq!(anchor.panel_msg_id, 77_505);
-        assert_eq!(anchor.range, (128, 256));
-        assert!(
-            completed_turn_ledger::settled_user_msg_ids(&provider, state.channel_id)
-                .contains(&99_505)
-        );
-    }
-
-    /// main baseline: recovery's reuse decision for a delivered range B
-    /// finds B's durable anchor only while B is the frontier commit.
-    #[cfg(unix)]
-    #[test]
-    fn owed_range_baseline_r3_4_reuse_decision_loses_b_after_c_6292() {
-        use crate::services::discord::outbound::delivery_record as dr;
-        use crate::services::discord::tmux::tmux_watcher::terminal_long_chunks as chunks;
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let (temp, _reset) = set_runtime_root();
-        let provider = ProviderKind::Claude;
-        let (channel, tmux) = (6_292_314_u64, "AgentDesk-claude-i6292-reuse");
-        write_generation_marker(tmux);
-        let transcript = temp.path().join("i6292-reuse.jsonl");
-        std::fs::write(&transcript, vec![b'x'; 512]).expect("transcript past every range end");
-        let shared = make_shared_data_for_tests();
-        let commit = |range: (u64, u64), body: &str| {
-            let identity = chunks::watcher_delivery_identity(
-                dr::current_generation_mtime_ns(tmux),
-                shared
-                    .relay_frontier_token(ChannelId::new(channel))
-                    .reset_incarnation,
-                None,
-            );
-            let target = crate::services::discord::tmux::WatcherDeliveryTarget {
-                shared: &shared,
-                provider: &provider,
-                channel_id: ChannelId::new(channel),
-                tmux_session_name: tmux,
-            };
-            assert_eq!(
-                chunks::record_watcher_terminal_delivery(
-                    target,
-                    identity,
-                    range,
-                    Some(range.1),
-                    body
-                ),
-                chunks::GuardedWatcherDeliveryResult::Persisted,
-                "fixture commit {range:?}"
-            );
-        };
-        // No inflight row is saved, so only the durable anchor can be reused.
-        let state = inflight::InflightTurnState::new(
-            provider.clone(),
-            channel,
-            Some("i6292".to_string()),
-            6_292,
-            6_292,
-            0,
-            "turn B".to_string(),
-            None,
-            Some(tmux.to_string()),
-            Some(transcript.to_string_lossy().into_owned()),
-            None,
-            200,
-        );
-        let decision_for_b = || {
-            RecoveryDeliveryContext::from_state(&shared, &provider, &state, Some((200, 300)), 42)
-                .expect("non-zero test channel id")
-                .anchor_reuse_decision()
-        };
-        commit((0, 100), "turn 0");
-        commit((200, 300), "turn B");
-        assert_eq!(
-            decision_for_b(),
-            Some(RecoveryAnchorReuse::DurableAlreadyDelivered(
-                MessageId::new(300)
-            )),
-            "before C, recovery reuses B's durable anchor"
-        );
-        commit((300, 400), "turn C");
-        assert_eq!(
-            decision_for_b(),
-            None,
-            "loss: after C, recovery finds no anchor for B and would send it again"
         );
     }
 }

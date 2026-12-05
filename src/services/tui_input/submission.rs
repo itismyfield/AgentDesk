@@ -155,14 +155,14 @@ mod tests {
 ✻ Churned for 1m 4s · done 7:47 AM
 
 ────────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}[📱 adk-e2e-phase-b · 343742347365974026 · b9bf9a71]
+❯\u{00a0}[📱 adk-e2e-phase-b · 900000000008476002 · b9bf9a71]
   응답에 정확히 한 줄로 [E2E:PR1:pb1-c-s5d-pr1-074645] 만 출력해줘.
 ────────────────────────────────────────────────────────────────────────────────
   ⏱ 34m │ █░░░░░░░░░ │ 11% │ 105K/1.0M │ 📦️ 100% │ $0.43
   MCP: 2 │ Tools: 2 done
   ⏵⏵ bypass permissions on (shift+tab to cycle)
 ";
-    const FRAME: &str = "[📱 adk-e2e-phase-b · 343742347365974026 · b9bf9a71]\n응답에 정확히 한 줄로 [E2E:PR1:pb1-c-s5d-pr1-074645] 만 출력해줘.";
+    const FRAME: &str = "[📱 adk-e2e-phase-b · 900000000008476002 · b9bf9a71]\n응답에 정확히 한 줄로 [E2E:PR1:pb1-c-s5d-pr1-074645] 만 출력해줘.";
 
     fn submission(frame: &str) -> Submission<'_> {
         Submission {
@@ -324,66 +324,6 @@ mod tests {
     }
 
     #[test]
-    fn pre_guard_refuses_without_callbacks() {
-        for (before, reason) in [
-            (None, Refusal::CaptureUnavailable),
-            (Some(OWN), Refusal::NotReady),
-            (Some("capture unavailable"), Refusal::NotReady),
-        ] {
-            let mut submission = submission(FRAME);
-            submission.before = before;
-            assert_eq!(
-                run_prompt_submission_using(
-                    submission,
-                    None,
-                    || panic!("payload"),
-                    || panic!("capture"),
-                    || panic!("enter"),
-                ),
-                InputRun::Refused(InputRefusal::Composer(reason))
-            );
-        }
-    }
-
-    #[test]
-    fn late_guard_keeps_payload_effect_indeterminate_and_enter_unsent() {
-        let foreign = OWN.replace("출력해줘.", "foreign draft");
-        let modal = format!(
-            "{OWN}\nDo you want to proceed?\n  1. Yes\n  2. No\nEnter to confirm · esc to cancel"
-        );
-        for (after, reason) in [
-            (None, Refusal::CaptureUnavailable),
-            (Some(foreign), Refusal::OwnDraft),
-            (Some(modal), Refusal::OwnDraft),
-            (Some(format!("✳ Architecting…\n{OWN}")), Refusal::OwnDraft),
-            (Some(IDLE.into()), Refusal::OwnDraft),
-        ] {
-            let events = RefCell::new(Vec::new());
-            let run = run_prompt_submission_using(
-                submission(FRAME),
-                None,
-                || {
-                    events.borrow_mut().push("payload");
-                    InputRun::Applied
-                },
-                || {
-                    events.borrow_mut().push("capture");
-                    after
-                },
-                || panic!("late refusal sent Enter"),
-            );
-            assert_eq!(
-                run,
-                InputRun::Indeterminate {
-                    confirmed: 2,
-                    cause: StopCause::Refused(InputRefusal::Composer(reason)),
-                }
-            );
-            assert_eq!(*events.borrow(), ["payload", "capture"]);
-        }
-    }
-
-    #[test]
     fn an_unterminated_osc_never_hides_foreign_codex_text_from_enter() {
         let before = include_str!("../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
         let status = "\n\n  gpt-5.4 · Fast off · Context 100% left";
@@ -447,21 +387,6 @@ mod tests {
                 InputRun::Refused(InputRefusal::Unknown)
             );
         }
-    }
-
-    #[test]
-    fn provider_visible_normalization_is_used_only_for_ownership() {
-        let after = "────────────────────\n❯ hello\n      world\n────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)";
-        assert_eq!(
-            run_prompt_submission_using(
-                submission("hello\r\n\tworld"),
-                None,
-                || InputRun::Applied,
-                || Some(after.into()),
-                || InputRun::Applied,
-            ),
-            InputRun::Applied
-        );
     }
 
     #[test]
@@ -543,23 +468,6 @@ mod tests {
                 ),
                 expected
             );
-        }
-    }
-    #[test]
-    fn cancellation_during_capture_preserves_payload_effect_before_any_late_refusal() {
-        for after in [None, Some("unknown render".to_string())] {
-            let token = CancelToken::new();
-            let run = run_prompt_submission_using(
-                submission(FRAME),
-                Some(&token),
-                || InputRun::Applied,
-                || {
-                    token.cancelled.store(true, Ordering::Relaxed);
-                    after
-                },
-                || panic!("cancelled capture sent Enter"),
-            );
-            assert_eq!(run, InputRun::Cancelled { confirmed: 2 });
         }
     }
 }

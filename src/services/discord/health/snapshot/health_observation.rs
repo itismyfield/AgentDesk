@@ -180,6 +180,8 @@ impl<'a> PolaritySinks<'a> {
 /// The snapshot-wide values the channel pass adds to.
 pub(super) struct Sinks<'a> {
     #[cfg(unix)]
+    pub(super) e2e_cells: &'a mut super::super::e2e_cells::E2eCells,
+    #[cfg(unix)]
     pub(super) polarity: PolaritySinks<'a>,
     pub(super) mailbox_entries: &'a mut Vec<MailboxHealthSnapshot>,
     pub(super) read_failures: &'a mut Vec<MailboxReadFailure>,
@@ -203,6 +205,8 @@ pub(super) async fn channel_entries<'s>(
         deadline,
     } = pass;
     let Sinks {
+        #[cfg(unix)]
+        e2e_cells,
         #[cfg(unix)]
         mut polarity,
         mailbox_entries,
@@ -306,6 +310,7 @@ pub(super) async fn channel_entries<'s>(
                 executor_witness,
                 governs: composite_governs_polarity && !o_owned_channels.contains(&channel.get()),
             },
+            e2e_cells,
             &mut polarity,
         );
         // The bindings are asked last; the question is only whether their absence would matter.

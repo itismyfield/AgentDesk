@@ -179,11 +179,6 @@ async fn assemble(
             )));
         }
 
-        for reason in opencode_warm_pool_degraded_reasons() {
-            status = status.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(reason);
-        }
-
         apply_worker_recovery_reasons(&mut status, &mut degraded_reasons);
         let worker_restart_flapping = crate::server::worker_recovery::recovery_flapping_info();
         if !worker_restart_flapping.is_empty() {
@@ -247,9 +242,6 @@ async fn assemble(
         }
         if let Some(report) = pipeline_override_report.clone() {
             json["pipeline_overrides"] = report;
-        }
-        if let Some(opencode_block) = opencode_warm_pool_json(detailed) {
-            json["opencode"] = opencode_block;
         }
 
         // Credential-free dispatch-gate counters. Attached on both paths, but only the detail
@@ -327,13 +319,6 @@ async fn assemble(
             degraded_reasons.push(serde_json::json!("db_slow"));
         }
 
-        // Mirror the registry branch so a bad resident warm server cannot sit under
-        // `opencode` while standalone health still reports `ok: true`.
-        for reason in opencode_warm_pool_degraded_reasons() {
-            health_state = health_state.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(reason);
-        }
-
         apply_worker_recovery_reasons(&mut health_state, &mut degraded_reasons);
         let worker_restart_flapping = crate::server::worker_recovery::recovery_flapping_info();
 
@@ -387,9 +372,6 @@ async fn assemble(
         }
         if let Some(report) = pipeline_override_report {
             json["pipeline_overrides"] = report;
-        }
-        if let Some(opencode_block) = opencode_warm_pool_json(detailed) {
-            json["opencode"] = opencode_block;
         }
         json["delivery_record_rollout"] = delivery_record_rollout_health_json();
         json["resident_loops"] = crate::services::resident_loops::health_json();

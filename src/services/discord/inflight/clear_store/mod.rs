@@ -24,12 +24,9 @@ pub use identity::clear_inflight_state_for_captured_episode;
 pub use self::abandon::request_inflight_abandon_for_captured_episode;
 pub use self::abandon::request_inflight_abandon_if_matches;
 #[cfg(any(test, feature = "test-support"))]
-pub use self::abandon::request_inflight_abandon_if_matches_zero_owned;
+pub use self::abandon::request_inflight_abandon_if_matches_in_root;
 #[cfg(any(test, feature = "test-support"))]
-pub use self::abandon::{
-    request_inflight_abandon_if_matches_in_root,
-    request_inflight_abandon_if_matches_zero_owned_in_root, row_has_finalizable_placeholder,
-};
+pub use self::abandon::request_inflight_abandon_if_matches_zero_owned;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::identity::clear_inflight_state_if_matches_identity_in_root;
 pub(super) use self::identity::{

@@ -1,7 +1,7 @@
 //! Which never-observed channel gives up its health vote: one with no input, no turn and nothing
 //! attached has no relay to observe. Its verdict stays `Unknown` and still permits no health.
 
-use super::super::session_enrichment::{ExecutorWitness, SessionEnrichment};
+use super::super::session_enrichment::{ExecutorWitness, SessionEnrichment, mailbox_idle};
 use super::composite::{RelayVerdict, RelayVerdictReport, RelayVerdictTier};
 use super::verdict::ReachabilityUnknownReason;
 use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
@@ -22,15 +22,6 @@ pub(in crate::services::discord::health) fn quiescent(
     let no_row = !session.inflight_state_present;
     let no_executor = !session.watcher_attached && matches!(executor, ExecutorWitness::Absent);
     mailbox_idle(mailbox) && no_turn && no_row && no_executor
-}
-
-/// The mailbox's half: no input owed and no turn held.
-pub(in crate::services::discord::health) fn mailbox_idle(mailbox: &ChannelMailboxSnapshot) -> bool {
-    !mailbox.holds_input()
-        && mailbox.pending_user_dispatch.is_none()
-        && mailbox.cancel_token.is_none()
-        && mailbox.active_request_owner.is_none()
-        && mailbox.recovery_started_at.is_none()
 }
 
 /// Only a never-observed verdict Tier A decided; a worse external claim still degrades.

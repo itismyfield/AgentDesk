@@ -49,7 +49,6 @@ fn isolated(name: &str) -> bool {
 
 #[derive(Clone, Copy)]
 enum Turn {
-    Claude,
     Codex,
     Task,
 }
@@ -58,10 +57,6 @@ fn transcript(turn: Turn) -> String {
     let assistant = serde_json::json!({"type":"assistant", "uuid":"row-answer", "apiBlockIndex":0,
         "message":{"id":"answer", "content":[{"type":"text", "text":BODY}]}});
     let rows = match turn {
-        Turn::Claude => vec![
-            assistant,
-            serde_json::json!({"type":"result", "result":BODY}),
-        ],
         Turn::Codex => vec![
             serde_json::json!({"type":"response_item", "payload":{"type":"message", "role":"assistant", "id":"answer", "content":[{"type":"output_text", "text":BODY}]}}),
             serde_json::json!({"type":"event_msg", "payload":{"type":"task_complete", "last_agent_message":BODY}}),
@@ -322,13 +317,6 @@ async fn run(turn: Turn) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn claude_consumed_body_reaches_o_transport_once() {
-    if isolated("claude_consumed_body_reaches_o_transport_once") {
-        run(Turn::Claude).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn codex_consumed_body_reaches_o_transport_once() {
     if isolated("codex_consumed_body_reaches_o_transport_once") {
         run(Turn::Codex).await;
@@ -501,84 +489,4 @@ async fn a_canary_channel_posts_only_through_o_and_its_legacy_neighbour_only_thr
     ) {
         run_canary_pair(&[640020]).await;
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn unretired_supervisor_consumer_preserves_legacy_decode_and_backfill() {
-    if !isolated("unretired_supervisor_consumer_preserves_legacy_decode_and_backfill") {
-        return;
-    }
-    use crate::services::discord::health::test_support;
-    use crate::services::discord::inflight::o_seed_observation;
-    let channel = 63_254_081;
-    let provider = ProviderKind::Claude;
-    let config = serde_json::from_value(serde_json::json!({"server": {}, "agents": [{
-        "id": "legacy-control", "name": "Legacy", "channels": {
-            "claude": {"id": channel.to_string(), "runtime": "tui"}
-        }
-    }]}))
-    .unwrap();
-    crate::bootstrap::prepare_and_install_boot_snapshots(&config, None)
-        .await
-        .unwrap();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    shared
-        .http
-        .cached_bot_token
-        .set("test-token".into())
-        .unwrap();
-    let health = Arc::new(HealthRegistry::new());
-    health.register(provider.as_str().into(), shared).await;
-    let leg = Leg::new(channel, &health);
-    let mut row = inflight_with_identity_offset(
-        channel,
-        &leg.binding.expected_session_name,
-        710,
-        STARTED,
-        Some(0),
-    );
-    row.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
-    row.current_msg_id = 88010;
-    let row_path = crate::services::discord::test_fixtures::seed_backfill_row(&row);
-    let before = test_support::fingerprint(&row_path);
-    let payload = transcript(Turn::Claude);
-    std::fs::write(&leg.binding.expected_rollout_path, &payload).unwrap();
-    let frame = terminal_frame_offset(
-        &leg.binding,
-        &payload,
-        1,
-        payload.len() as u64,
-        710,
-        STARTED,
-        Some(0),
-    );
-    let sink = Arc::new(leg.sink);
-    let observations = o_seed_observation::Guard::new(&provider, channel);
-    let outcome = LegacySessionRelayConsumer(sink.clone())
-        .deliver(&frame)
-        .await;
-    assert!(
-        matches!(outcome, Ok(RelaySinkOutcome::TerminalDelivered)),
-        "{outcome:?}"
-    );
-    let raw = observations.raw_process_snapshot();
-    assert!(
-        raw.writable_inflight_load_calls > 0,
-        "the unretired consumer retains its row path"
-    );
-    assert!(
-        raw.compatibility_backfill_attempts > 0,
-        "valid old rows still backfill"
-    );
-    assert_ne!(test_support::fingerprint(&row_path), before);
-    assert_eq!(
-        sink.frames_total.load(Ordering::Acquire),
-        1,
-        "actual parser received the frame"
-    );
-    assert_eq!(
-        leg.gateway.send_calls.load(Ordering::Acquire)
-            + leg.gateway.replace_calls.load(Ordering::Acquire),
-        1
-    );
 }

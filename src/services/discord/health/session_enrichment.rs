@@ -8,6 +8,8 @@ use crate::services::discord::{self as discord, SharedData};
 use crate::services::platform::tmux::health_probe::{HealthTmuxAnswer, HealthTmuxQuery};
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
+#[cfg(unix)]
+use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
 use super::liveness_authority::{CaptureCoordinateObservation, CoordinateStatus};
 
@@ -66,6 +68,16 @@ pub(super) async fn owned_executors_absent(
         }
     }
     true
+}
+
+/// The mailbox has no input owed and no turn held.
+#[cfg(unix)]
+pub(super) fn mailbox_idle(mailbox: &ChannelMailboxSnapshot) -> bool {
+    !mailbox.holds_input()
+        && mailbox.pending_user_dispatch.is_none()
+        && mailbox.cancel_token.is_none()
+        && mailbox.active_request_owner.is_none()
+        && mailbox.recovery_started_at.is_none()
 }
 
 /// What a caller could establish about the execution owner behind a channel.
