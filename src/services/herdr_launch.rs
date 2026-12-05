@@ -26,6 +26,7 @@ use crate::config::runtime_root;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
+use crate::db::dispatched_sessions::hosted_execution::resume_plan;
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLocation, HostedLookup,
     HostedLookupKey, HostedObservation, HostedOwner, HostedRecord, HostedState, SourceRef,
@@ -439,6 +440,22 @@ pub async fn launch_herdr_session(
     prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
     host: Arc<dyn HerdrLaunchHost>,
 ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
+    launch_with_preparation(pool, launch, prepare, host, None).await
+}
+
+pub(crate) struct ResumePreparation {
+    pub observed: HostedObservation,
+    pub plan: resume_plan::Preparation,
+    pub recheck: Box<dyn Fn(Option<&str>) -> bool + Send + Sync>,
+}
+
+pub(crate) async fn launch_with_preparation(
+    pool: &PgPool,
+    launch: HerdrLaunch,
+    prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
+    host: Arc<dyn HerdrLaunchHost>,
+    preparation: Option<ResumePreparation>,
+) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
     let launching =
         clear_epoch::Launching::for_launch(&launch.owner).map_err(HerdrLaunchError::Prepare)?;
     let endpoint = admit(launch.endpoint.as_ref())?.clone();
@@ -459,7 +476,10 @@ pub async fn launch_herdr_session(
     )
     .await
     .map_err(HerdrLaunchError::Prepare)?;
-    let observed = load_row(pool, &owner).await?;
+    let observed = match &preparation {
+        Some(prep) => prep.observed.clone(),
+        None => load_row(pool, &owner).await?,
+    };
     if let HostedRecord::Known(record) = &observed.record
         && let Some(location) = awaiting_evidence(record, &endpoint)
     {
@@ -549,14 +569,32 @@ pub async fn launch_herdr_session(
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
     let pending =
         HostedExecution::pending(owner.clone(), nonce.clone(), source_ref(&owner, &nonce));
-    match install_pending_pg(pool, &observed, pending).await {
+    let root = incarnation.context.provider_root.as_deref();
+    let installed = match &preparation {
+        Some(prep) if !(prep.recheck)(None) => Ok(HostedCasOutcome::Stale),
+        Some(prep) => resume_plan::install_pg(
+            pool,
+            &observed,
+            pending,
+            &prep.plan,
+            expected_native.ok_or_else(|| HerdrLaunchError::Prepare("no launch session".into()))?,
+            root.and_then(Path::to_str),
+            launch.resume,
+        )
+        .await
+        .map_err(|error| error.to_string()),
+        None => install_pending_pg(pool, &observed, pending)
+            .await
+            .map_err(|error| format!("{error:?}")),
+    };
+    match installed {
         Ok(HostedCasOutcome::Written) => {}
         Ok(HostedCasOutcome::Stale) => {
             return Err(HerdrLaunchError::Pending(
                 "row changed since it was read".into(),
             ));
         }
-        Err(error) => return Err(HerdrLaunchError::Pending(format!("{error:?}"))),
+        Err(error) => return Err(HerdrLaunchError::Pending(error)),
     }
     // The new execution is held until a reconcile admits it; an earlier admission ends here.
     crate::services::tui_prompt_dedupe::install_herdr_execution(&owner.logical_key, &nonce);
@@ -580,7 +618,7 @@ pub async fn launch_herdr_session(
     if let Err(error) = markers {
         return Err(retire_unsent(pool, &owner, &nonce, error).await);
     }
-    let checked = match launching.scope().check_epoch() {
+    let mut checked = match launching.scope().check_epoch() {
         Ok(checked) => checked,
         Err(detail) => {
             return Err(
@@ -588,6 +626,18 @@ pub async fn launch_herdr_session(
             );
         }
     };
+    if let Some(preparation) = preparation {
+        let (pool, owner, nonce) = (pool.clone(), owner.clone(), nonce.clone());
+        checked.1 = Some(Box::new(move || {
+            let current = tokio::runtime::Handle::current().block_on(async {
+                resume_plan::clear_generation_pg(&pool, &owner).await.ok() == Some(preparation.plan.clear_generation)
+                    && matches!(load_row(&pool, &owner).await, Ok(row)
+                        if matches!(row.record, HostedRecord::Known(ref r)
+                            if r.owner == owner && r.execution_nonce == nonce && r.state == HostedState::Pending))
+            });
+            current && (preparation.recheck)(Some(&nonce))
+        }));
+    }
 
     let prepared::Created {
         witness,
