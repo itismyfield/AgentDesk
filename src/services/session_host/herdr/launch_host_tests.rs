@@ -58,8 +58,8 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
                 &mut master,
                 &mut slave,
                 name.as_mut_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             )
         };
         assert_eq!(rc, 0);
