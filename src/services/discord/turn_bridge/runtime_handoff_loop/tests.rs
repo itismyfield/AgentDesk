@@ -69,6 +69,7 @@ async fn process_runtime_ready_first_population_is_saved() {
         Some("process-session-r2")
     );
     assert_eq!(persisted.last_offset, 4096);
+    assert_eq!(persisted.request_owner_user_id, 42_001);
 }
 
 #[tokio::test]

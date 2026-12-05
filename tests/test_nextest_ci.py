@@ -287,27 +287,26 @@ class Plan(Fixture):
         one = self.plan_ok(self.NAMES, workers=1)
         self.assertEqual(len(one["workers"][0]["tests"]), len(self.NAMES))
 
-    def test_nightly_size_configs_verify_and_audit_on_one_and_six_workers(self):
+    def test_ci_size_configs_verify_and_audit_on_native_nightly_and_main_workers(self):
         import tomllib
         names = [f"m::t{i}" for i in range(9134)] + [FLAKY]
         universe = {(BIN, n) for n in names}
-        for workers in (1, 6):
-            for mode in ("policy", "all-once"):
-                with self.subTest(workers=workers, mode=mode):
-                    plan = self.plan_ok(names, workers=workers, mode=mode)
-                    selected = set()
-                    for worker in plan["workers"]:
-                        cfg = tomllib.loads((self.dir / f"plan/worker-{worker['index']}.toml").read_text())
-                        expr = cfg["profile"]["ci"]["default-filter"]
-                        ids = {tuple(t) for t in worker["tests"]}
-                        self.assertEqual(filter_shape_and_matches(expr, universe)[2], ids)
-                        selected |= ids
-                    self.assertEqual(selected, universe)
-                    results = f"results-{workers}-{mode}"
-                    self.worker_artifacts(plan, results=results)
-                    rc, verdict, err = self.audit(results=results)
-                    self.assertEqual((rc, verdict["verdict"], verdict["totals"]["executed"]),
-                                     (0, "pass", 9135), err)
+        for workers, mode in ((1, "policy"), (6, "policy"), (12, "all-once")):
+            with self.subTest(workers=workers, mode=mode):
+                plan = self.plan_ok(names, workers=workers, mode=mode)
+                selected = set()
+                for worker in plan["workers"]:
+                    cfg = tomllib.loads((self.dir / f"plan/worker-{worker['index']}.toml").read_text())
+                    expr = cfg["profile"]["ci"]["default-filter"]
+                    ids = {tuple(t) for t in worker["tests"]}
+                    self.assertEqual(filter_shape_and_matches(expr, universe)[2], ids)
+                    selected |= ids
+                self.assertEqual(selected, universe)
+                results = f"results-{workers}"
+                self.worker_artifacts(plan, results=results)
+                rc, verdict, err = self.audit(results=results)
+                self.assertEqual((rc, verdict["verdict"], verdict["totals"]["executed"]),
+                                 (0, "pass", len(names)), err)
 
     def test_worker_count_below_one_is_refused(self):
         for workers in (0, -1):
