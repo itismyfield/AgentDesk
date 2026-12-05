@@ -116,14 +116,22 @@ pub(in crate::services::discord) fn preserve_native_before_discard(
     Ok(())
 }
 
-pub(in crate::services::discord) fn native_boot_records(
+/// Boot records that decode, and per channel the error of one that did not. A refused record
+/// holds only its own channel; root, lock and directory faults still refuse the whole boot.
+pub(in crate::services::discord) fn native_boot_records_held(
     root: &Path,
     provider: &ProviderKind,
-) -> Result<Vec<RestoredRecord>, String> {
-    let mut records = native::boot_records(&root.join("injected_frames.json"), provider.as_str())?
-        .into_iter()
-        .map(RestoredRecord::decode)
-        .collect::<Result<Vec<_>, _>>()?;
+) -> Result<(Vec<RestoredRecord>, BTreeMap<u64, String>), String> {
+    let mut held = BTreeMap::new();
+    let mut records = Vec::new();
+    for value in native::boot_records(&root.join("injected_frames.json"), provider.as_str())? {
+        let channel = value["settlement"]["ticket"]["channel_id"].as_u64();
+        match (RestoredRecord::decode(value), channel) {
+            (Ok(record), _) => records.push(record),
+            (Err(error), Some(channel)) => drop(held.insert(channel, error)),
+            (Err(error), None) => return Err(error),
+        }
+    }
     let custody = root.join("discord_custody").join(provider.as_str());
     let _lock =
         super::super::custody_notice::retention::lock(&custody, true).map_err(|e| e.to_string())?;
@@ -194,9 +202,15 @@ pub(in crate::services::discord) fn native_boot_records(
                 if entry["sha256"].as_str() != Some(sha(&bytes).as_str()) {
                     return Err("native custody digest mismatch".into());
                 }
-                let record = RestoredRecord::decode(
-                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
-                )?;
+                let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                let record = match RestoredRecord::decode(value.clone()) {
+                    Ok(record) => record,
+                    Err(error) => {
+                        let channel = held_channel(&value, provider, &episode.file_name())?;
+                        held.insert(channel, error);
+                        continue;
+                    }
+                };
                 let ticket = &record.settlement.ticket;
                 let message = ticket
                     .owning_episode
@@ -215,5 +229,25 @@ pub(in crate::services::discord) fn native_boot_records(
             }
         }
     }
-    Ok(records)
+    Ok((records, held))
+}
+
+/// The channel a refused custody copy names, only when its episode directory is that channel's.
+fn held_channel(
+    value: &Value,
+    provider: &ProviderKind,
+    episode: &std::ffi::OsStr,
+) -> Result<u64, String> {
+    let ticket = &value["settlement"]["ticket"];
+    let message = ticket["owning_episode"]["user_message_id"]
+        .as_u64()
+        .or_else(|| ticket["key"]["identity"]["primary"].as_u64());
+    let (Some(channel), Some(message)) = (ticket["channel_id"].as_u64(), message) else {
+        return Err("native custody identity missing".into());
+    };
+    let key = episode_key(provider, [channel, message], None);
+    if episode.to_str() != Some(sha(key.to_string().as_bytes()).as_str()) {
+        return Err("native custody episode mismatch".into());
+    }
+    Ok(channel)
 }

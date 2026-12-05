@@ -110,9 +110,15 @@ where
             break;
         }
         next = Some(POLL_INTERVAL);
+        // Producers' wakes (new output, clear, cancel, restart witness) and bindings reach re-post
+        // here; a timer wake with unchanged inputs keeps its quiet turn off PostgreSQL.
+        if matches!(wake, idle::Wake::Signal) {
+            actor.writer.wake_repost();
+        }
         actor.writer.retry_cycle = Some(writer::local_retry::RetryCycle::default());
         match actor.rescope() {
             fresh_resume::Rescope::Changed => {
+                actor.writer.wake_repost();
                 quiescent = false;
                 sources_resumed = false;
                 resumed.send_replace(false);
