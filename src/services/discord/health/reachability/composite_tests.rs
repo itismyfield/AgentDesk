@@ -1054,9 +1054,10 @@ fn an_idle_never_observed_channel_withdraws_its_health_vote() {
 /// Legacy relies on; so does any other verdict. A switched-off composite records nothing.
 #[test]
 fn only_an_idle_never_observed_channel_loses_its_health_vote() {
+    type BusyCase = (&'static str, fn(&mut Seen));
     let voted = (1, 0, HealthStatus::Degraded, false);
     let never = in_band_unknown(ReachabilityUnknownReason::NeverObserved);
-    let busy: [(&str, fn(&mut Seen)); 11] = [
+    let busy: [BusyCase; 11] = [
         ("released channel with waiting input", |s| {
             s.1.v2_queue = Some((1, true))
         }),
