@@ -135,18 +135,7 @@ impl NextHost {
 /// The one judgement every reader of the next host shares. A channel's own boot entry is Herdr; a
 /// thread under a Herdr parent is Herdr only while its judged execution already runs there.
 pub(crate) fn next_host(channel: u64, execution: &Execution) -> NextHost {
-    match (parent_policy(channel), execution) {
-        (
-            PolicyHost::Herdr {
-                via_parent: None, ..
-            },
-            _,
-        ) => NextHost::Herdr,
-        (PolicyHost::Herdr { endpoint, .. }, Execution::Herdr(at)) if endpoint == *at => {
-            NextHost::Herdr
-        }
-        _ => NextHost::Tmux,
-    }
+    super::thread_launch::cached_host(parent_policy(channel), execution)
 }
 
 /// [`next_host`] over the execution this process last judged.
