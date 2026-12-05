@@ -9345,7 +9345,14 @@
   },
   {
     "category": "ops",
-    "description": "Cached rate limits per provider and auth profile. Missing profile_id is read as default.",
+    "description": "Quota observations from the serving node, available in Full and Runner profiles under the configured API authentication. Returns hostname, instance_id and provider entries for claude, codex, antigravity_claude and antigravity_gemini. Provider status is ok, stale (last Claude snapshot after a failed refresh) or unavailable (accounts empty). Accounts expose only slot_id, masked label, active, paused, measured_at and windows. Claude windows are 5h, 7d and fable_7d. Codex windows are 5h, 7d and credits. Both Antigravity entries expose an unmeasured usage window. Missing measurements have used: null. Reported credits use native units and may include a balance. Valid reset times use resets_at_kst with +09:00. Account state and measurement timestamps may be null.",
+    "method": "GET",
+    "path": "/api/quotas/local",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Cached rate limits per provider and auth profile. Missing profile_id is read as default. Unmeasured Codex buckets return used and remaining as null after refresh. A missing Codex reset is null.",
     "example": {
       "request": {},
       "response": {
