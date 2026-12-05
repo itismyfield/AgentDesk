@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Serialize)]
@@ -30,9 +30,17 @@ pub struct PolicyHooksResponse {
     pub generated_at_ms: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct AuditLogsResponse {
     pub logs: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_counts: Option<Vec<AuditLogDailyCount>>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct AuditLogDailyCount {
+    pub date: chrono::NaiveDate,
+    pub count: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,6 +78,8 @@ pub struct AuditLogsParams<'a> {
     pub entity_type: Option<&'a str>,
     pub entity_id: Option<&'a str>,
     pub agent_id: Option<&'a str>,
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+    pub actor: Option<&'a str>,
 }
 
 #[cfg(test)]

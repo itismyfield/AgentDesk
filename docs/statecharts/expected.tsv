@@ -325,6 +325,7 @@ execution-authority/ExecutionChildViewRest.cfg	ExecutionChildView	ChildRecordedN
 gateway-lease/GatewayBootShutdownMultiAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownMultiBefore.cfg	GatewayBootShutdown	NoStartAfterTerm	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiLeaseFail.cfg	GatewayBootShutdown	-	BarrierEnds
+gateway-lease/GatewayBootShutdownMultiLeaseFailAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownMultiLeaseFailBefore.cfg	GatewayBootShutdown	NoStartAfterTerm	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiNoExit.cfg	GatewayBootShutdown	-	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiNoHandoff.cfg	GatewayBootShutdown	-	BarrierEnds
