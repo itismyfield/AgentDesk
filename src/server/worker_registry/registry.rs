@@ -444,7 +444,7 @@ impl SupervisedWorkerRegistry {
                     let routine_health_registry = routine_health_registry.clone();
                     let routines_config = routines_config.clone();
                     async move {
-                        super::super::routine_runtime_loop(
+                        super::super::routine_runtime::routine_runtime_loop(
                             routine_pg_pool,
                             routine_health_registry,
                             routines_config,
