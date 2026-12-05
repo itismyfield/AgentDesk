@@ -347,7 +347,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
         &pool,
         OutboxMessage {
             target: TARGET,
-            content: "⚠️ 스톨 의심: 요청자 <@343742347365974026>",
+            content: "⚠️ 스톨 의심: 요청자 <@100000000000000021>",
             bot: "notify",
             source: "stall_watchdog",
             reason_code: Some("stall_watchdog_suspected_stall"),
@@ -367,7 +367,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     let content = posts[1].1["content"].as_str().unwrap();
     assert_inline(content);
     assert!(
-        content.contains("<@343742347365974026>"),
+        content.contains("<@100000000000000021>"),
         "stall provider POST must preserve the requester user mention"
     );
     assert!(
@@ -612,7 +612,7 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
             &pool,
             OutboxMessage {
                 target: TARGET,
-                content: "⚠️ requester <@343742347365974026> · <@!343742347365974026> · <@&343742347365974026> · <@123>\nmore",
+                content: "⚠️ requester <@100000000000000021> · <@!100000000000000021> · <@&100000000000000021> · <@123>\nmore",
                 bot: "notify",
                 source,
                 reason_code: Some(reason),
@@ -637,7 +637,7 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
             "matrix preview preserves omitted-line count: {source}/{reason}"
         );
         assert_eq!(
-            content.contains("<@343742347365974026>"),
+            content.contains("<@100000000000000021>"),
             source == "stall_watchdog",
             "only stall source may preserve strict requester mentions"
         );

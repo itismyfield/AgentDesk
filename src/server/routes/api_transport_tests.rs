@@ -73,6 +73,149 @@ fn request(method: &str, path: &str, peer: &str, body: &str) -> Request<Body> {
     req
 }
 
+#[test]
+fn claude_accounts_public_response_omits_raw_identity() {
+    use super::claude_accounts_api::{list_response, switch_response};
+    use crate::server::ClaudeRateLimitRefreshOutcome;
+    use crate::services::cswap::{ClaudeAccountsResponse, ClaudeAccountsStatus, CswapError};
+    use axum::Json;
+
+    let email = "private.operator@example.com";
+    let secret = "nested-secret-marker";
+    let reset = "2026-12-03T09:00:00+09:00";
+    let fetched_at = "2026-12-02T23:30:00Z".parse().unwrap();
+    let fresh = ClaudeAccountsResponse {
+        schema_version: 1,
+        status: ClaudeAccountsStatus::Ok,
+        hostname: "fixture-node".to_owned(),
+        instance_id: None,
+        fetched_at,
+        served_at: fetched_at,
+        cache_ttl_seconds: 60,
+        usage_data_stale: false,
+        stale_reason: None,
+        active_account_number: Some(2),
+        accounts: serde_json::from_value(json!([{
+            "number": 2,
+            "email": email,
+            "active": true,
+            "usageStatus": "ok",
+            "usageFetchedAt": email,
+            "metadata": {"private": secret},
+            "usage": {
+                "fiveHour": {"pct": 0, "resetsAt": reset, "metadata": {"private": secret}},
+                "sevenDay": {"pct": 23, "resetsAt": email},
+                "7d Fable": {"pct": 64, "resetsAt": reset, "metadata": {"private": secret}},
+                "scoped": [{"name": "Sonnet", "pct": 39, "resetsAt": reset, "private": secret}],
+                "unapprovedWindow": {"pct": 12, "resetsAt": reset, "private": secret}
+            }
+        }, {
+            "number": 3,
+            "active": false,
+            "usageStatus": "token_expired"
+        }]))
+        .unwrap(),
+    };
+    let stale = ClaudeAccountsResponse {
+        status: ClaudeAccountsStatus::UsageDataStale,
+        usage_data_stale: true,
+        stale_reason: Some(format!("CLI refresh failed for {email} with {secret}")),
+        ..fresh.clone()
+    };
+    let failure = CswapError::CommandFailed {
+        status: "exit status: 1".to_owned(),
+        stderr: format!("CLI error for {email} with {secret}"),
+        stdout: format!("CLI output with {secret}"),
+    };
+    let cases = [
+        ("fresh", Ok(fresh), StatusCode::OK, "ok"),
+        ("stale", Ok(stale), StatusCode::OK, "usage_data_stale"),
+        (
+            "failed",
+            Err(failure),
+            StatusCode::BAD_GATEWAY,
+            "execution_failure",
+        ),
+    ];
+    let mut leaks = Vec::new();
+    let responses = cases.map(|(name, input, expected_http, expected_status)| {
+        let (http, Json(body)) = list_response(input, "fixture-node".to_owned(), None);
+        assert_eq!(http, expected_http, "{name}");
+        let body = serde_json::to_value(body).unwrap();
+        assert_eq!(body["status"], expected_status, "{name}");
+        let serialized = body.to_string();
+        if serialized.contains(email) || serialized.contains(secret) {
+            leaks.push(name);
+        }
+        body
+    });
+    assert!(
+        leaks.is_empty(),
+        "raw CLI identity or secret exposed in {leaks:?}"
+    );
+
+    let [fresh, stale, failure] = responses;
+    for body in [&fresh, &stale] {
+        let account = &body["accounts"][0];
+        assert_eq!(body["activeAccountNumber"], 2);
+        assert_eq!(account["number"], 2);
+        assert_eq!(account["active"], true);
+        assert_eq!(account["label"], "#2");
+        assert_eq!(account["usage"]["fiveHour"]["pct"], 0.0);
+        assert_eq!(account["usage"]["fiveHour"]["resetsAt"], reset);
+        assert_eq!(account["usage"]["sevenDay"]["pct"], 23.0);
+        assert!(account["usage"]["sevenDay"]["resetsAt"].is_null());
+        assert_eq!(account["usage"]["7d Fable"]["pct"], 64.0);
+        assert_eq!(account["usage"]["7d Sonnet"]["pct"], 39.0);
+        assert!(account["usage"].get("unapprovedWindow").is_none());
+        assert_eq!(body["accounts"][1]["usageStatus"], "token_expired");
+    }
+    assert_eq!(stale["usageDataStale"], true);
+    assert_eq!(stale["staleCode"], "refresh_failed");
+    assert_eq!(stale["staleReason"], "Claude usage refresh failed");
+    assert_eq!(failure["code"], "execution_failure");
+    let (missing_status, missing) =
+        list_response(Err(CswapError::NotInstalled), "fixture-node".into(), None);
+    let switched = serde_json::from_value(json!({
+        "switched": true, "from": {"email": email}, "to": 2,
+        "reason": email, "debug": {"identity": secret}
+    }))
+    .unwrap();
+    let (switch_status, switch) = switch_response(
+        switched,
+        "fixture-node".into(),
+        None,
+        fetched_at,
+        Some(ClaudeRateLimitRefreshOutcome {
+            triggered: true,
+            dispatch_gate_refreshed: false,
+            refreshed_at: None,
+            reason: Some("refresh_scheduled"),
+            error: Some(email.into()),
+        }),
+    );
+
+    let missing = serde_json::to_value(missing.0).unwrap();
+    for (description, body) in [("missing CLI", &missing), ("switch", &switch.0)] {
+        let serialized = body.to_string();
+        assert!(
+            !serialized.contains(email),
+            "{description} contains raw identity"
+        );
+        assert!(
+            !serialized.contains(secret),
+            "{description} contains raw CLI data"
+        );
+    }
+    assert_eq!(missing_status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(missing["code"], "not_installed");
+    assert_eq!(switch_status, StatusCode::OK);
+    assert_eq!(switch["switched"], true);
+    assert!(switch["from"].is_null());
+    assert_eq!(switch["to"], 2);
+    assert_eq!(switch["rateLimitRefresh"]["triggered"], true);
+}
+
 #[tokio::test]
 async fn search_requires_auth_and_redacts_results_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -409,6 +552,93 @@ async fn get(
         parts.headers,
         to_bytes(body, 1_000_000).await.unwrap().to_vec(),
     )
+}
+
+#[tokio::test]
+async fn skills_trend_groups_direct_calls_by_kst_day_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use chrono::{Days, TimeDelta, TimeZone, Utc};
+    use chrono_tz::Asia::Seoul;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    await_within(
+        async {
+            let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let pool = fixture.connect_and_migrate().await;
+            let today = Utc::now().with_timezone(&Seoul).date_naive();
+            let first_day = today - Days::new(3);
+            let midnight = |day: chrono::NaiveDate| {
+                Seoul
+                    .from_local_datetime(&day.and_hms_opt(0, 0, 0).unwrap())
+                    .single()
+                    .unwrap()
+                    .to_utc()
+            };
+            let boundary = midnight(first_day + Days::new(1));
+            sqlx::query(
+                "INSERT INTO skill_usage (skill_id, used_at) VALUES
+                    ('zeta', $1), ('zeta', $2), ('zeta', $3),
+                    ('alpha', $2), ('alpha', $2), ('beta', $3), ('beta', $3),
+                    ('outside', $4), ('outside', $5)",
+            )
+            .bind(boundary - TimeDelta::seconds(1))
+            .bind(boundary)
+            .bind(midnight(today))
+            .bind(midnight(first_day) - TimeDelta::seconds(1))
+            .bind(midnight(today + Days::new(1)))
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO skill_usage (skill_id, used_at)
+                 SELECT 'extra-' || LPAD(n::text, 2, '0'), $1
+                 FROM generate_series(1, 20) AS extras(n)",
+            )
+            .bind(midnight(first_day))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let app = app(root.path(), pool.clone(), None, "0.0.0.0");
+            let legacy_path = "/api/skills-trend?days=4";
+            let grouped_path = "/api/skills-trend?days=4&group_by=skill";
+            let (legacy_status, legacy_headers, legacy_body) =
+                get(&app, legacy_path, "identity", None).await;
+            let (status, headers, bytes) = get(&app, grouped_path, "identity", None).await;
+            assert_eq!(legacy_status, StatusCode::OK);
+            assert_eq!(status, StatusCode::OK);
+            let legacy: serde_json::Value = serde_json::from_slice(&legacy_body).unwrap();
+            assert!(legacy["trend"].is_array());
+            let matrix: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+
+            let dates: Vec<_> = (0..4).map(|offset| first_day + Days::new(offset)).collect();
+            let mut series = vec![
+                json!({"name": "zeta", "today_calls": 1, "total_calls": 3, "daily": [1, 1, 0, 1]}),
+                json!({"name": "alpha", "today_calls": 0, "total_calls": 2, "daily": [0, 2, 0, 0]}),
+                json!({"name": "beta", "today_calls": 2, "total_calls": 2, "daily": [0, 0, 0, 2]}),
+            ];
+            series.extend((1..=17).map(|n| {
+                json!({"name": format!("extra-{n:02}"), "today_calls": 0, "total_calls": 1, "daily": [1, 0, 0, 0]})
+            }));
+            assert_eq!(matrix, json!({"dates": dates, "series": series}));
+
+            let tag = headers[header::ETAG].to_str().unwrap();
+            assert_ne!(headers[header::ETAG], legacy_headers[header::ETAG]);
+            let (status, _, bytes) = get(&app, grouped_path, "identity", Some(tag)).await;
+            assert_eq!(status, StatusCode::NOT_MODIFIED);
+            assert!(bytes.is_empty());
+            let (status, headers, bytes) = get(&app, legacy_path, "identity", Some(tag)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[header::ETAG], legacy_headers[header::ETAG]);
+            assert_eq!(bytes, legacy_body);
+
+            drop(app);
+            pool.close().await;
+            fixture.drop().await;
+        },
+        WAIT_CAP,
+    )
+    .await;
 }
 
 fn varies_encoding(headers: &HeaderMap) -> bool {

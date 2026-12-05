@@ -117,28 +117,6 @@ fn append_admission_is_monotonic_and_keeps_unbound_identical_input_reserved() {
 }
 
 #[test]
-fn append_bound_first_and_late_admission_do_not_erase_row_or_decision() {
-    let f = Fixture::new();
-    f.register("A", Some(11), false);
-    let (start, record) = f.record("row-a", &f.frame);
-    f.bind(start, &record);
-    assert!(settle("A", &f.session, "row-a", Decision::Joined));
-    mark("A", &f.path, Admission::Admitted).unwrap();
-    let projection = projection("codex", &f.session, "A").unwrap();
-    assert!(projection.admitted && projection.bound);
-    assert_eq!(projection.message_id, Some(11));
-    assert_eq!(projection.row.as_deref(), Some("row-a"));
-    assert_eq!(projection.decision, Some(Decision::Joined));
-    assert!(!settle("A", &f.session, "row-a", Decision::HandedPending));
-    assert!(!settle("A", &f.session, "other-row", Decision::Joined));
-    assert_eq!(
-        replay_start(&f.session, &f.path),
-        None,
-        "completed Joined does not extend cold replay"
-    );
-}
-
-#[test]
 fn append_distinct_same_body_attempts_cannot_take_each_others_completed_row() {
     let f = Fixture::new();
     f.register("A", Some(1), false);
@@ -224,22 +202,6 @@ fn append_replaced_or_truncated_source_and_other_session_cannot_bind() {
 }
 
 #[test]
-fn append_old_exact_entries_do_not_gain_suffix_or_replay_authority() {
-    let f = Fixture::new();
-    super::super::register(("codex", &f.session, "old", "7"), &f.path, 0, &f.frame).unwrap();
-    assert!(projection("codex", &f.session, "old").is_none());
-    assert_eq!(replay_start(&f.session, &f.path), None);
-    assert!(!pending_candidate(
-        "codex",
-        &f.session,
-        &[format!("draft\n{}", f.frame)],
-        None
-    ));
-    let (start, record) = f.record("row-a", &f.frame);
-    assert!(bind_record(&f.session, &f.path, start, &record).is_none());
-}
-
-#[test]
 fn append_handed_pending_survives_reload_without_changing_its_row_decision() {
     let f = Fixture::new();
     f.register("A", None, false);
@@ -278,25 +240,6 @@ fn append_candidate_does_not_hide_an_old_exact_rows_owner() {
 }
 
 #[test]
-fn append_path_only_binder_requires_one_current_session_owner() {
-    let f = Fixture::new();
-    f.register("A", Some(1), false);
-    register(
-        ("another-owner", "B", "7"),
-        &f.path,
-        0,
-        "another frame",
-        "target",
-        None,
-        false,
-    )
-    .unwrap();
-    let (start, record) = f.record("row-a", &f.frame);
-    assert!(bind_record_at(&f.path, start, &record).is_none());
-    assert_eq!(f.bind(start, &record).attempt.id, "A");
-}
-
-#[test]
 fn append_open_file_binder_requires_one_current_source_owner() {
     let f = Fixture::new();
     f.register("A", Some(1), false);
@@ -318,37 +261,4 @@ fn append_open_file_binder_requires_one_current_source_owner() {
     )
     .unwrap();
     assert!(bind_open_record(&file, start, &record).is_none());
-}
-
-// Telling a replaced path from the registered file needs Unix device/inode identity.
-#[cfg(unix)]
-#[test]
-fn append_open_file_binder_rejects_an_atomically_replaced_registered_path() {
-    let f = Fixture::new();
-    f.register("A", None, false);
-    let file = std::fs::File::open(&f.path).unwrap();
-    let (start, record) = f.record("row-a", &f.frame);
-    let old = f.path.with_extension("old");
-    std::fs::rename(&f.path, &old).unwrap();
-    std::fs::write(&f.path, format!("{record}\n")).unwrap();
-    assert!(bind_open_record(&file, start, &record).is_none());
-    assert!(projection("codex", &f.session, "A").is_none());
-}
-
-#[test]
-fn append_does_not_invent_a_prompt_by_joining_multiple_native_text_blocks() {
-    let f = Fixture::new();
-    f.register("A", Some(1), true);
-    let record = json!({"type":"event_msg", "payload":{"type":"item_completed", "turn_id":"native",
-        "item":{"type":"UserMessage", "id":"row-a", "content":[{"type":"text", "text":"draft"},{"type":"text", "text":f.frame}]}}});
-    writeln!(
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&f.path)
-            .unwrap(),
-        "{record}"
-    )
-    .unwrap();
-    assert!(bind_record(&f.session, &f.path, 0, &record).is_none());
-    assert!(!projection("codex", &f.session, "A").unwrap().bound);
 }

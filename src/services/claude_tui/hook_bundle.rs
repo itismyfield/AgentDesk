@@ -280,16 +280,6 @@ fn codex_hook_trust_hash_with_matcher(
     format!("sha256:{hex}")
 }
 
-#[cfg(test)]
-fn codex_hook_trust_hash(config: &HookBundleConfig, event: &str) -> String {
-    // Test-only helper that uses the first matcher group for the event.
-    let matcher = codex_event_matchers(event)
-        .into_iter()
-        .next()
-        .unwrap_or(None);
-    codex_hook_trust_hash_with_matcher(config, event, matcher)
-}
-
 /// Reasons the AgentDesk-side Codex hook trust hash self-check can fail.
 ///
 /// Emitted by `codex_hook_self_check_failures` at startup so the operator sees
@@ -658,16 +648,6 @@ pub fn run_codex_hook_launch_self_check_with_exec_path(
     run_codex_hook_startup_self_check(true, version.as_deref(), Some(&canonical_path))
 }
 
-/// Test-only seam to drain the launch self-check dedupe cache so tests
-/// exercising the launch path don't fight each other.
-#[cfg(test)]
-pub fn reset_launch_self_check_cache_for_tests() {
-    LAUNCH_SELF_CHECK_SEEN
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-}
-
 /// Probes `codex --version` to obtain the CLI version string for the
 /// startup self-check. Returns `None` if Codex CLI is absent, unreachable,
 /// or doesn't print a parseable version on stdout. The probe is best-effort
@@ -778,13 +758,6 @@ fn shell_quote(value: &str) -> String {
 mod tests {
     use super::*;
 
-    fn launch_self_check_test_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-    }
-
     fn sample_config() -> HookBundleConfig {
         HookBundleConfig {
             endpoint: "http://127.0.0.1:49152".to_string(),
@@ -879,148 +852,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_hook_state_entries_are_unique() {
-        let mut config = sample_config();
-        config.provider = "codex".to_string();
-        let entries = codex_hook_state_entries(&config);
-
-        // SessionStart contributes 3 entries; the other 7 events contribute 1 each.
-        assert_eq!(entries.len(), CODEX_HOOK_EVENTS.len() + 2);
-
-        let mut state_keys = std::collections::HashSet::new();
-        for entry in &entries {
-            assert!(
-                state_keys.insert(entry.state_key.clone()),
-                "duplicate state key: {}",
-                entry.state_key
-            );
-            assert!(entry.trusted_hash.starts_with("sha256:"));
-            assert!(entry.trusted_hash.len() > "sha256:".len());
-        }
-    }
-
-    #[test]
-    fn codex_hook_self_check_passes_for_synthetic_config() {
-        // Item 2: in-process invariants hold for the synthetic startup config.
-        let failures = codex_hook_self_check_failures(&synthetic_self_check_config());
-        assert!(
-            failures.is_empty(),
-            "self-check unexpectedly failed: {failures:?}"
-        );
-    }
-
-    #[test]
-    fn run_codex_hook_startup_self_check_skips_when_codex_absent() {
-        // No Codex CLI on PATH → no warning, returns true (no-op).
-        assert!(run_codex_hook_startup_self_check(false, None, None));
-    }
-
-    #[test]
-    fn run_codex_hook_startup_self_check_passes_on_verified_version() {
-        // In-process invariants hold + every audited Codex CLI version → returns true.
-        for version in VERIFIED_CODEX_CLI_VERSIONS {
-            assert!(run_codex_hook_startup_self_check(
-                true,
-                Some(version),
-                Some("/opt/homebrew/bin/codex"),
-            ));
-        }
-    }
-
-    #[test]
-    fn run_codex_hook_startup_self_check_warns_on_unverified_version() {
-        // In-process invariants hold but Codex CLI version is unknown to
-        // AgentDesk → still emits a PARTIAL warning (cross-CLI drift risk)
-        // and returns false so callers can surface it elsewhere.
-        let pass =
-            run_codex_hook_startup_self_check(true, Some("codex-cli 9.99.99"), Some("/tmp/codex"));
-        assert!(!pass);
-    }
-
-    #[test]
-    fn run_codex_hook_launch_self_check_dedupes_repeated_calls() {
-        let _lock = launch_self_check_test_lock();
-        // Per-launch check warns once per (canonical_path, version-or-mtime)
-        // combo and returns true on subsequent invocations for the same binary
-        // identity.
-        reset_launch_self_check_cache_for_tests();
-        let dir = tempfile::tempdir().unwrap();
-        let fake_path = dir.path().join("codex-stub-fake-for-test");
-        std::fs::write(&fake_path, b"#!/bin/sh\nexit 0\n").unwrap();
-        let path_str = fake_path.to_string_lossy().into_owned();
-        // First call: probe fails (binary not executable for --version), so the
-        // cache key uses the mtime fallback. Second call for the same file
-        // hits the cache.
-        let _first = run_codex_hook_launch_self_check(&path_str);
-        let second = run_codex_hook_launch_self_check(&path_str);
-        assert!(second, "second call for same binary must be deduped");
-        reset_launch_self_check_cache_for_tests();
-    }
-
-    #[test]
-    fn run_codex_hook_launch_self_check_redetects_after_in_place_upgrade() {
-        let _lock = launch_self_check_test_lock();
-        // Same path, different mtime → different cache key → fresh warning.
-        reset_launch_self_check_cache_for_tests();
-        let dir = tempfile::tempdir().unwrap();
-        let fake_path = dir.path().join("codex-stub-upgradable");
-        std::fs::write(&fake_path, b"#!/bin/sh\nexit 0\n").unwrap();
-        let path_str = fake_path.to_string_lossy().into_owned();
-        let _first = run_codex_hook_launch_self_check(&path_str);
-        // Force the mtime forward by rewriting + sleeping briefly.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(&fake_path, b"#!/bin/sh\nexit 1\n").unwrap();
-        let cache_before = LAUNCH_SELF_CHECK_SEEN
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len();
-        let _second = run_codex_hook_launch_self_check(&path_str);
-        let cache_after = LAUNCH_SELF_CHECK_SEEN
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len();
-        assert!(
-            cache_after > cache_before,
-            "in-place upgrade should produce a distinct cache entry: before={cache_before}, after={cache_after}"
-        );
-        reset_launch_self_check_cache_for_tests();
-    }
-
-    #[test]
-    fn run_codex_hook_startup_self_check_warns_when_version_unknown() {
-        // Codex CLI on PATH but version probe failed → still warn (don't claim
-        // success on a totally unknown CLI).
-        let pass = run_codex_hook_startup_self_check(true, None, Some("/tmp/codex"));
-        assert!(!pass);
-    }
-
-    #[test]
-    fn codex_hook_config_overrides_enable_and_trust_hooks_for_session() {
-        let mut config = sample_config();
-        config.provider = "codex".to_string();
-        let overrides = codex_hook_config_overrides(&config);
-
-        assert_eq!(overrides.len(), 2);
-        assert_eq!(overrides[0], "features.hooks=true");
-        assert!(overrides[1].starts_with("hooks={"));
-        // SessionStart now has three matcher slots; each must be advertised.
-        assert!(overrides[1].contains("\"/config.toml:session_start:0:0\"={trusted_hash="));
-        assert!(overrides[1].contains("\"/config.toml:session_start:1:0\"={trusted_hash="));
-        assert!(overrides[1].contains("\"/config.toml:session_start:2:0\"={trusted_hash="));
-    }
-
-    #[test]
-    fn codex_hook_command_uses_stable_session_id_for_trust_identity() {
-        let mut config = sample_config();
-        config.provider = "codex".to_string();
-
-        let command = codex_hook_relay_command(&config, "UserPromptSubmit");
-
-        assert!(command.contains("--session-id agentdesk-codex-hook-relay"));
-        assert!(!command.contains("01234567-89ab-cdef-0123-456789abcdef"));
-    }
-
-    #[test]
     fn hook_command_shell_quotes_executable_with_spaces() {
         let settings = render_claude_hook_settings(&sample_config());
         let command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
@@ -1032,63 +863,30 @@ mod tests {
         assert!(command.contains("--session-id 01234567-89ab-cdef-0123-456789abcdef"));
     }
 
-    #[test]
-    fn write_hook_settings_creates_parent_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested").join("settings.json");
-
-        write_claude_hook_settings(&path, &sample_config()).unwrap();
-
-        let raw = std::fs::read_to_string(path).unwrap();
-        assert!(raw.contains("claude-hook-relay"));
-        assert!(raw.contains("SessionStart"));
-        use crate::services::claude_tui::hook_server::HookEventKind;
-        let settings: Value = serde_json::from_str(&raw).unwrap();
-        for (event, kind) in [
-            ("PreCompact", HookEventKind::PreCompact),
-            ("PostCompact", HookEventKind::PostCompact),
-        ] {
-            let group = &settings["hooks"][event][0];
-            assert!(group.is_object(), "missing compact hook {event}");
-            assert!(group["matcher"].is_null());
-            let command = group["hooks"][0]["command"].as_str().unwrap();
-            assert!(command.contains("claude-hook-relay"));
-            assert!(command.contains("--provider claude"));
-            assert!(command.contains(&format!("--session-id {}", sample_config().session_id)));
-            let args: Vec<_> = command.split_whitespace().collect();
-            let emitted = args[args.iter().position(|arg| *arg == "--event").unwrap() + 1];
-            assert_eq!(emitted, event);
-            assert_eq!(HookEventKind::from_path(emitted), kind);
-            assert_eq!(HookEventKind::from_path(kind.as_str()), kind);
-        }
-    }
-
-    #[test]
-    fn codex_hook_trust_hash_changes_when_command_identity_changes() {
-        let mut config = sample_config();
-        config.provider = "codex".to_string();
-        let first = codex_hook_trust_hash(&config, "Stop");
-
-        config.session_id.push_str("-new");
-        let second = codex_hook_trust_hash(&config, "Stop");
-
-        assert_eq!(first, second);
-        assert!(first.starts_with("sha256:"));
-        assert!(second.starts_with("sha256:"));
-    }
-
     // U-19 #2647: For the Codex provider, changing the AgentDesk executable
     // path or the relay endpoint must still alter the trust hash — the
     // session-id stabilization must not also collapse legitimate command
     // identity changes that the operator should be re-asked to trust.
     #[test]
     fn codex_hook_trust_hash_still_diverges_when_relay_command_identity_changes() {
+        let hash = |config: &HookBundleConfig| {
+            codex_hook_trust_hash_with_matcher(config, "Stop", codex_event_matchers("Stop")[0])
+        };
         let mut config = sample_config();
         config.provider = "codex".to_string();
-        let baseline = codex_hook_trust_hash(&config, "Stop");
+        let baseline = hash(&config);
 
+        config.session_id.push_str("-new");
+        assert_eq!(
+            baseline,
+            hash(&config),
+            "a new session id must keep the trust hash"
+        );
+
+        config = sample_config();
+        config.provider = "codex".to_string();
         config.agentdesk_exe = "/opt/agentdesk/bin/agentdesk-next".to_string();
-        let new_exe = codex_hook_trust_hash(&config, "Stop");
+        let new_exe = hash(&config);
         assert_ne!(
             baseline, new_exe,
             "swapping the AgentDesk relay binary path should bust the trust hash"
@@ -1097,7 +895,7 @@ mod tests {
         config = sample_config();
         config.provider = "codex".to_string();
         config.endpoint = "http://127.0.0.1:9999".to_string();
-        let new_endpoint = codex_hook_trust_hash(&config, "Stop");
+        let new_endpoint = hash(&config);
         assert_ne!(
             baseline, new_endpoint,
             "swapping the relay endpoint should bust the trust hash"

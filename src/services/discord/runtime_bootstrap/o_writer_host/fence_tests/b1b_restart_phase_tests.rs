@@ -80,7 +80,8 @@ pub(super) async fn restart(
                         )
                     })
                     && channel.ledger().piece(1).is_some_and(|piece| {
-                        piece.payload == "-# ✅ 완료"
+                        prepared_payloads_for_test(&init_file.with_file_name("ledger.jsonl"))[&1]
+                            == "-# ✅ 완료"
                             && matches!(
                                 piece.outcome,
                                 Some(crate::services::tui_o::store::ledger::PieceOutcome::Posted(

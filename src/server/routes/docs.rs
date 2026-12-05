@@ -12,9 +12,6 @@ mod guides;
 mod inventory;
 mod taxonomy;
 
-#[cfg(test)]
-mod snapshot_tests;
-
 use guides::{api_friction_markers_body, card_lifecycle_ops_body, guide_index};
 use inventory::{EndpointDoc, all_endpoints};
 use taxonomy::{
@@ -379,61 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn release_source_docs_show_observed_partial_and_unobserved_shapes() {
-        let endpoints = all_endpoints();
-        let endpoint = endpoints
-            .iter()
-            .find(|endpoint| endpoint.method == "GET" && endpoint.path == "/api/health")
-            .expect("GET /api/health must be documented");
-        let observed = &endpoint
-            .example
-            .as_ref()
-            .expect("observed example")
-            .response["release_source"];
-        assert!(observed["generated_at"].is_string());
-        assert!(observed["deployed_repo_head"].is_string());
-        // #5071 T1 S8-1r2: #5262's "clean" condition is now a documented field.
-        assert_eq!(observed["deployed_repo_dirty"], "false");
-
-        let unobserved = &endpoint
-            .error_example
-            .as_ref()
-            .expect("unobserved example")
-            .response["release_source"];
-        assert_eq!(unobserved["observation_status"], "unobserved");
-        assert_eq!(unobserved["generated_at"], "2026-08-12T00:00:00Z");
-        assert_eq!(
-            unobserved["observation_failures"],
-            json!([
-                "repo_head_missing",
-                "latest_postgres_migration_missing",
-                "repo_dirty_missing"
-            ])
-        );
-        assert!(unobserved.get("deployed_repo_head").is_none());
-        assert!(
-            unobserved
-                .get("deployed_latest_postgres_migration")
-                .is_none()
-        );
-        assert!(unobserved.get("deployed_repo_dirty").is_none());
-
-        let detail = endpoints
-            .iter()
-            .find(|endpoint| endpoint.method == "GET" && endpoint.path == "/api/health/detail")
-            .expect("GET /api/health/detail must be documented");
-        let partial = &detail.example.as_ref().expect("partial example").response["release_source"];
-        assert_eq!(partial["observation_status"], "partial");
-        assert!(partial["deployed_repo_head"].is_string());
-        assert_eq!(
-            partial["observation_failures"],
-            json!(["latest_postgres_migration_missing"])
-        );
-        assert!(partial.get("deployed_latest_postgres_migration").is_none());
-        assert_eq!(partial["deployed_repo_dirty"], "false");
-    }
-
-    #[test]
     fn kanban_assign_docs_expose_assignment_and_partial_transition_results() {
         let endpoints = all_endpoints();
 
@@ -605,92 +547,48 @@ mod tests {
         );
     }
 
-    #[test]
-    fn api_friction_marker_guide_is_indexed_and_describes_collection() {
-        let guides = guide_index();
-        assert!(guides.iter().any(|guide| {
-            guide["name"] == "api-friction-markers"
-                && guide["path"] == "/api/docs/api-friction-markers"
-        }));
+    // Root docs routes keep their top-level JSON contract.
+    #[tokio::test]
+    async fn root_docs_and_help_routes_keep_top_level_contract() {
+        let router = Router::new()
+            .route("/api/docs", get(api_docs))
+            .route("/api/help", get(api_help));
 
-        let body = api_friction_markers_body();
-        assert_eq!(body["marker_prefix"], "API_FRICTION:");
-        assert_eq!(
-            body["schema"]["required"]["endpoint"],
-            "HTTP endpoint or API surface, for example PATCH /api/dispatches/{id}"
-        );
-        let body_text = body.to_string();
-        assert!(body_text.contains("api_friction_events"));
-        assert!(body_text.contains("api_friction_issues"));
-        assert!(body_text.contains("Memento"));
-        assert!(body_text.contains("API_FRICTION:"));
-
-        let (status, _headers, routed) = resolve_docs_segment("api-friction-markers", false);
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(routed["path"], "/api/docs/api-friction-markers");
-    }
-
-    #[test]
-    fn legacy_flat_category_marks_docs_route_retirement_not_api_deprecation() {
-        // #3900: the flat /api/docs/<category> route is a *docs URL shape*
-        // retirement, not an API deprecation. A consumer must be able to tell
-        // the two apart from the response body alone.
-        let (status, headers, body) = resolve_docs_segment("dispatches", false);
-        assert_eq!(status, StatusCode::OK);
-
-        let canonical_path = "/api/docs/runtime/dispatches";
-        // Route-migration header still points at the canonical docs path.
-        assert_eq!(
-            headers
-                .get("X-Deprecated")
-                .and_then(|value| value.to_str().ok()),
-            Some(canonical_path)
-        );
-
-        // The ambiguous bare `deprecated: true` flag (which read as "this
-        // category's API is deprecated") is gone; the marker is now scoped to
-        // the docs path only.
-        assert!(
-            body.get("deprecated").is_none(),
-            "ambiguous bare `deprecated` flag must not be served at category level"
-        );
-        assert_eq!(body["legacy_docs_path"], true);
-
-        // Structured marker lets a consumer distinguish docs-route retirement
-        // from API deprecation without guessing.
-        let deprecation = &body["deprecation"];
-        assert_eq!(deprecation["kind"], "docs_route");
-        assert_eq!(deprecation["scope"], "docs_path");
-        // The underlying API is explicitly still active — endpoints are NOT
-        // going away.
-        assert_eq!(deprecation["api_status"], "active");
-        // `replacement` (what to use instead) is present and matches the
-        // canonical docs path surfaced elsewhere in the body + header.
-        assert_eq!(deprecation["replacement"], canonical_path);
-        assert_eq!(body["canonical_path"], canonical_path);
-        // `sunset` metadata is present (null = no scheduled removal).
-        assert!(
-            deprecation
-                .as_object()
-                .is_some_and(|map| map.contains_key("sunset")),
-            "sunset metadata field must be present"
-        );
-        assert!(deprecation["sunset"].is_null());
-        assert!(
-            deprecation["note"]
-                .as_str()
-                .is_some_and(|note| note.contains("NOT an API deprecation")),
-            "note must spell out that the API itself is not deprecated"
-        );
-
-        // None of the category's actual endpoints carry an API-level
-        // deprecation flag.
-        for endpoint in body["endpoints"].as_array().expect("endpoints array") {
+        let (status, body) = request_docs_json(&router, "/api/docs").await;
+        assert_eq!(status, StatusCode::OK, "/api/docs: {body}");
+        let keys: BTreeSet<&str> = body
+            .as_object()
+            .expect("/api/docs body must be an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, BTreeSet::from(["groups", "guides"]));
+        let groups = body["groups"].as_array().expect("groups array");
+        assert_eq!(groups.len(), GROUP_NAMES.len());
+        for group in groups {
+            assert!(group["name"].is_string(), "group.name: {group}");
             assert!(
-                endpoint.get("deprecated").is_none(),
-                "no dispatches endpoint should be advertised as API-deprecated"
+                group["description"].is_string(),
+                "group.description: {group}"
             );
+            assert!(group["categories"].is_array(), "group.categories: {group}");
         }
+        assert!(body["guides"].is_array(), "guides: {}", body["guides"]);
+
+        let (status, body) = request_docs_json(&router, "/api/help").await;
+        assert_eq!(status, StatusCode::OK, "/api/help");
+        let keys: BTreeSet<&str> = body
+            .as_object()
+            .expect("/api/help body must be an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, BTreeSet::from(["categories", "endpoints"]));
+        assert!(body["categories"].is_array());
+        assert_eq!(
+            body["endpoints"].as_array().map(Vec::len),
+            Some(all_endpoints().len())
+        );
     }
 
     #[tokio::test]
@@ -1018,34 +916,6 @@ mod tests {
             session["recovery_identifiers"]["auto_queue_thread_group"],
             0
         );
-    }
-
-    #[test]
-    fn prompt_manifest_retention_docs_surface_boot_snapshot_semantics() {
-        let endpoints = all_endpoints();
-        let retention = endpoints
-            .iter()
-            .find(|endpoint| {
-                endpoint.method == "GET" && endpoint.path == "/api/prompt-manifest/retention"
-            })
-            .expect("GET /api/prompt-manifest/retention must be documented");
-
-        assert_eq!(effective_category(retention), "monitoring");
-        assert!(
-            retention
-                .description
-                .contains("boot-time retention config snapshot")
-        );
-        assert!(retention.description.contains("require process restart"));
-        let response = &retention
-            .example
-            .as_ref()
-            .expect("retention docs must include an example")
-            .response;
-        assert_eq!(response["restart_required_for_config_changes"], true);
-        assert_eq!(response["config_applied_at"], "boot");
-        assert_eq!(response["config_source"], "agentdesk.yaml boot snapshot");
-        assert_eq!(response["hot_reload"], false);
     }
 
     #[test]

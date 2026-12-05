@@ -1,6 +1,8 @@
 """Merged documentation policy, real Git fixtures and required CI execution contracts."""
 from __future__ import annotations
 
+import ast
+from functools import partial
 import importlib.util
 import json
 from pathlib import Path
@@ -11,6 +13,8 @@ import unittest
 from unittest.mock import patch
 
 import yaml
+
+from scripts.ci.test_list_merge import FORMATS
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/landing/regen_after_merge.py"
@@ -38,6 +42,7 @@ class LandingRegeneration(unittest.TestCase):
         self.write("docs/agent-maintenance/change-surfaces.md", "manual giant\n" + block("GIANT PATHS"))
         for name in REGEN.WHOLE_FILES:
             self.write(name, "base\n")
+        self.write("scripts/check_crate_cfg_test.py", "")
         self.write("docs/architecture/layers.md", "manual layers\n")
         self.write("docs/generated/README.md", "manual readme\n")
         self.write(".gitattributes", "docs/generated/route-inventory.md merge=regen-inventory\n")
@@ -142,6 +147,24 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(self.git("ls-files", "--stage").stdout, index)
         self.assertTrue((self.root / "artifacts/1/regeneration.diff").read_bytes())
 
+    def test_regeneration_accepts_tla_footer_in_a_pending_merge(self) -> None:
+        name = "docs/statecharts/Model.tla"
+        model = "---- MODULE Model ----\nValue == 1\n=====================\n"
+        self.write(name, model)
+        self.git("add", "--", name)
+        self.git("commit", "-m", "add TLA module")
+        self.git("branch", "lane")
+        changed = model.replace("Value == 1", "Value == 2")
+        self.write(name, changed)
+        self.git("commit", "-am", "update TLA module on main")
+        self.git("switch", "lane")
+        self.write("docs/architecture/layers.md", "lane edit\n")
+        self.git("commit", "-am", "lane edit")
+        self.git("merge", "--no-commit", "main")
+
+        self.assertEqual(self.run_regen()["status"], "REGEN_OK")
+        self.assertEqual((self.root / name).read_text(), changed)
+
     def test_driver_registration_does_not_change_final_bytes(self) -> None:
         self.merge_fixture()
         self.run_regen()
@@ -154,6 +177,139 @@ p.write_text(json.dumps(data)+'\\n')
                          self.git("diff", "--name-only", "--diff-filter=U").stdout)
         self.run_regen()
         self.assertEqual(REGEN.snapshot(self.root), expected)
+
+    def test_keyed_list_merge_matches_unregistered_clone_after_regen(self) -> None:
+        for name in (".gitattributes", "scripts/setup-merge-drivers.sh", "scripts/git-merge-regen-inventory.sh"):
+            self.write(name, (ROOT / name).read_text())
+        for name in ("list_merge.py", "nextest_removal.py", "rust_test_sources.py",
+                     "source_guard_rows.py", "statecharts_tlc.py"):
+            path = f"scripts/ci/{name}"
+            self.write(path, (ROOT / path).read_text())
+
+        wanted = {}
+        base = None
+        for branch, keys in (("base", "bc"), ("ours", "cd"), ("theirs", "abc")):
+            if base is not None:
+                self.git("switch", "-c", branch, base)
+            for path, (header, pattern) in FORMATS.items():
+                self.write(path, header + "".join(pattern.format(key=key, value="base") for key in keys))
+                wanted[path] = (header + "".join(pattern.format(key=key, value="base") for key in "acd")).encode()
+            self.git("add", ".")
+            self.git("commit", "-m", branch)
+            if branch == "base":
+                base = self.git("rev-parse", "HEAD").stdout.strip()
+
+        source = self.root
+        for registered in (True, False):
+            with self.subTest(registered=registered):
+                clone = source / f"clone-{registered}"
+                self.git("clone", "-qb", "ours", str(source), str(clone))
+                self.root = clone
+                try:
+                    self.git("config", "user.name", "Landing fixture")
+                    self.git("config", "user.email", "landing@example.invalid")
+                    if registered:
+                        subprocess.run(["bash", "scripts/setup-merge-drivers.sh"], cwd=clone,
+                                       capture_output=True, check=True)
+                    self.git("config", "--local", "--get", "merge.agentdesk-list.driver",
+                             expected=0 if registered else 1)
+                    self.git("merge", "--no-commit", "origin/theirs", expected=0 if registered else 1)
+                    if not registered:
+                        self.run_regen()
+                    self.assertEqual(self.git("diff", "--name-only", "--diff-filter=U").stdout, "")
+                    self.assertEqual(REGEN.snapshot(clone, FORMATS), wanted)
+                    tree = self.git("write-tree").stdout.strip()
+                    guard = subprocess.run(
+                        [sys.executable, str(ROOT / "scripts/ci/list_merge_guard.py"),
+                         base, "HEAD", "origin/theirs", "--repo", str(clone), "--result", tree],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
+                finally:
+                    self.root = source
+
+    def test_check_detects_a_resurrected_list_row_in_a_merge_commit(self) -> None:
+        name = "docs/statecharts/expected.tsv"
+        header, pattern = FORMATS[name]
+        rows = {key: pattern.format(key=key, value="base") for key in "abcd"}
+        self.write(name, header + rows["b"] + rows["c"])
+        self.run_regen()
+        self.git("add", "--", *REGEN.OUTPUTS, name)
+        self.git("commit", "-m", "canonical base")
+        self.git("branch", "theirs")
+        self.git("switch", "-c", "ours")
+        self.write(name, header + rows["c"] + rows["d"])
+        self.git("commit", "-am", "remove b and add d")
+        self.git("switch", "theirs")
+        self.write(name, header + rows["a"] + rows["b"] + rows["c"])
+        self.git("commit", "-am", "add a")
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs", expected=1)
+        self.run_regen()
+        self.git("commit", "-m", "canonical merge")
+        self.assertEqual(self.run_regen(check=True)["status"], "REGEN_OK")
+
+        tampered = header + "".join(rows.values())
+        self.write(name, tampered)
+        self.git("commit", "-a", "--amend", "-m", "merge that resurrects b")
+        for pr_head in (False, True):
+            with self.subTest(pr_head=pr_head):
+                report = self.run_regen(expected=1, check=True, pr_head=pr_head)
+                self.assertEqual(report["status"], "DRIFT")
+                diff = self.root / f"artifacts/{self.count}/head.diff"
+                self.assertIn(f"+++ b/{name}\n", diff.read_text())
+                self.assertIn("-" + rows["b"], diff.read_text())
+        self.assertEqual(self.git("show", f":{name}").stdout, tampered)
+
+    def test_landing_preserves_reviewed_pins_after_protected_body_changes(self) -> None:
+        from scripts import check_legacy_supervision_census as census
+
+        pin_path = "scripts/check_legacy_supervision_census.py"
+        source_path = "src/services/discord/runtime_bootstrap.rs"
+        original = "fn run_bot() {\n    start();\n    serve();\n    finish();\n}\n"
+        pinned = census.digest(original)
+        self.write(pin_path, f"PROTECTED = {{'{source_path}': {{'run_bot': '{pinned}'}}}}\n")
+        self.write(source_path, original)
+        self.run_regen()
+        self.git("add", "--", *REGEN.OUTPUTS, pin_path, source_path)
+        self.git("commit", "-m", "reviewed base")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+
+        for branch, old, new in (("ours", "start", "prepare"), ("theirs", "finish", "release")):
+            self.git("switch", "-c", branch, base)
+            self.write(source_path, original.replace(old, new))
+            self.git("commit", "-am", branch)
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs")
+
+        before = (self.root / pin_path).read_bytes()
+        self.run_regen()
+        self.run_regen(check=True)
+        self.assertEqual((self.root / pin_path).read_bytes(), before)
+        self.assertEqual(self.git("diff", "HEAD", "--", pin_path).stdout, "")
+        source = (self.root / source_path).read_text()
+        self.assertEqual(source, original.replace("start", "prepare").replace("finish", "release"))
+        pins = ast.literal_eval(before.decode().split(" = ", 1)[1])
+        with patch.object(census.classifier, "_scan_inputs", return_value=([self.root / source_path], set())), \
+                patch.object(census, "audit", partial(census.audit, protected=pins)):
+            ok, report = census.check(self.root)
+        self.assertFalse(ok)
+        self.assertIn("B1_DORMANT=FAIL", report)
+        self.assertIn("protected boot/RETIRED body changed; after review re-pin", report)
+
+        self.git("merge", "--abort")
+        for branch in ("ours", "theirs"):
+            self.git("switch", branch)
+            body = (self.root / source_path).read_text()
+            self.write(pin_path, before.decode().replace(pinned, census.digest(body)))
+            self.git("commit", "-am", f"reviewed {branch} pin")
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs", expected=1)
+        conflicted = (self.root / pin_path).read_bytes()
+        report = self.run_regen(expected=2)
+        self.assertIn(pin_path, report["raw_conflicts"])
+        self.assertEqual(self.git("diff", "--name-only", "--diff-filter=U").stdout.strip(), pin_path)
+        self.assertEqual((self.root / pin_path).read_bytes(), conflicted)
 
     def test_duplicate_markers_fail_before_generator(self) -> None:
         self.merge_fixture()
@@ -201,9 +357,11 @@ p.write_text(json.dumps(data)+'\\n')
         self.run_regen(expected=2)
 
     def test_staged_manual_conflict_markers_still_fail(self) -> None:
-        self.write("docs/architecture/layers.md", "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n")
-        self.git("add", "docs/architecture/layers.md")
-        self.run_regen(expected=2)
+        name = "docs/architecture/layers.md"
+        self.write(name, "ours\n=======\ntheirs\n")
+        self.git("add", "--", name)
+        report = self.run_regen(expected=2)
+        self.assertIn(f"manual conflict markers: {name}", report["error"])
 
     def test_generator_cannot_change_manual_regions(self) -> None:
         p = self.root / "scripts/generate_inventory_docs.py"

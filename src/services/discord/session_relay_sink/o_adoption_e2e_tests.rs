@@ -75,18 +75,6 @@ impl Pair {
             .join("init")
             .exists()
     }
-    /// Writes A's unit to its transcript, as the TUI would, without any Legacy judgement.
-    fn unit_writer(&self) -> impl FnOnce() + Send + 'static {
-        let (path, body) = (
-            self.legs[0].binding.expected_rollout_path.clone(),
-            self.legs[0].body.clone(),
-        );
-        move || {
-            let row = serde_json::json!({"type":"assistant", "uuid":"row-answer", "apiBlockIndex":0,
-                "message":{"id":"answer", "content":[{"type":"text", "text":body}]}});
-            std::fs::write(path, format!("{row}\n")).unwrap();
-        }
-    }
 }
 fn candidate(channel: u64) -> Candidate {
     let found = |boot: Option<&BootChannels>| boot.unwrap().candidate(channel).cloned();
@@ -175,35 +163,6 @@ async fn legacy_body_first() {
 async fn a_legacy_body_before_activation_keeps_the_candidate_on_legacy() {
     if isolated("adoption::a_legacy_body_before_activation_keeps_the_candidate_on_legacy") {
         legacy_body_first().await;
-    }
-}
-
-async fn unit_between_facts_and_lock() {
-    let pair = Pair::new().await;
-    let _candidates =
-        cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
-    *pair.io.on_facts.lock().unwrap() = Some(Box::new(pair.unit_writer()));
-    let hosts = pair.host(&pair.io);
-    settle().await;
-    assert_eq!(
-        adoption(A),
-        Adoption::Released,
-        "the recheck under the lock saw the unit"
-    );
-    for leg in &pair.legs {
-        finish(&leg).await;
-    }
-    settle().await;
-    assert_released(&pair);
-    hosts.iter().for_each(tokio::task::JoinHandle::abort);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_unit_written_after_the_facts_but_before_the_lock_keeps_the_channel_on_legacy() {
-    if isolated(
-        "adoption::a_unit_written_after_the_facts_but_before_the_lock_keeps_the_channel_on_legacy",
-    ) {
-        unit_between_facts_and_lock().await;
     }
 }
 

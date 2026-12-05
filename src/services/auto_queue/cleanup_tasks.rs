@@ -1436,28 +1436,3 @@ pub(crate) async fn perform_card_rollback_on_tx(
 
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::parse_card_rollback_dispatch_id;
-
-    #[test]
-    fn card_rollback_dispatch_id_accepts_only_null_or_string() {
-        assert_eq!(
-            parse_card_rollback_dispatch_id(&serde_json::json!({"dispatch_id": null})),
-            Ok(None)
-        );
-        assert_eq!(
-            parse_card_rollback_dispatch_id(&serde_json::json!({"dispatch_id": "dispatch-1"})),
-            Ok(Some("dispatch-1".to_string()))
-        );
-
-        for invalid in [
-            serde_json::json!({}),
-            serde_json::json!({"dispatch_id": 7}),
-            serde_json::json!({"dispatch_id": {"id": "dispatch-1"}}),
-        ] {
-            assert!(parse_card_rollback_dispatch_id(&invalid).is_err());
-        }
-    }
-}

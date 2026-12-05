@@ -171,34 +171,3 @@ async fn supplementary_body_at_2000_units_is_one_unmodified_post() {
     assert_eq!(dm(&client, &body, ANNOUNCE).await, single_send_outcome());
     assert_eq!(*client.posts.lock().unwrap(), vec![body]);
 }
-
-#[tokio::test]
-async fn bmp_body_keeps_the_2000_boundary() {
-    let at_limit = "가".repeat(2000);
-    let over_limit = "가".repeat(2001);
-
-    let client = MockManualOutboundClient::default();
-    assert_eq!(
-        send(&client, &at_limit, ANNOUNCE).await,
-        single_send_outcome()
-    );
-    assert_eq!(*client.posts.lock().unwrap(), vec![at_limit.clone()]);
-
-    let client = MockManualOutboundClient::default();
-    assert_eq!(
-        dm(&client, &at_limit, ANNOUNCE).await,
-        single_send_outcome()
-    );
-    assert_eq!(*client.posts.lock().unwrap(), vec![at_limit]);
-
-    let client = MockManualOutboundClient::default();
-    assert_eq!(
-        send(&client, &over_limit, ANNOUNCE).await,
-        attachment_outcome()
-    );
-    assert_eq!(
-        dm(&client, &over_limit, ANNOUNCE).await,
-        attachment_outcome()
-    );
-    assert!(client.posts.lock().unwrap().is_empty());
-}

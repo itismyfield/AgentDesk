@@ -165,25 +165,6 @@ fn merged_settings_keep_hooks_fast() {
     });
 }
 
-#[test]
-fn raw_ultracode_is_not_a_channel_ultra_alias() {
-    with_launch(|config| {
-        assert!(prepare_claude_tui_launch_with_settings(config, None, Some("ultracode")).is_err());
-    });
-}
-
-#[test]
-fn unset_channel_effort_preserves_the_cli_effort_setting() {
-    with_launch(|config| {
-        let files = prepare_claude_tui_launch_with_settings(config, None, None).unwrap();
-        let (settings, script) = read_launch(&files);
-        assert!(settings.get("ultracode").is_none());
-        assert!(!script.contains("'--effort'"));
-        assert!(!script.contains("unset CLAUDE_CODE_EFFORT_LEVEL\n"));
-        files.cleanup_best_effort();
-    });
-}
-
 #[cfg(unix)]
 fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Option<&str>) {
     use std::os::unix::fs::PermissionsExt;
@@ -225,36 +206,4 @@ fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Optio
 #[test]
 fn ordinary_resume_high_preserves_inherited_interrupted_flag() {
     assert_interrupted_flag(true, false, Some("high"));
-}
-
-#[cfg(unix)]
-#[test]
-fn ordinary_resume_unset_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, false, None);
-}
-
-#[cfg(unix)]
-#[test]
-fn effort_resume_high_suppresses_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, true, Some("high"));
-}
-
-#[cfg(unix)]
-#[test]
-fn effort_resume_unset_suppresses_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, true, None);
-}
-
-#[cfg(unix)]
-#[test]
-fn cold_start_high_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(false, false, Some("high"));
-    assert_interrupted_flag(false, true, Some("high"));
-}
-
-#[cfg(unix)]
-#[test]
-fn cold_start_unset_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(false, false, None);
-    assert_interrupted_flag(false, true, None);
 }

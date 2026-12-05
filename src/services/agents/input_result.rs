@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use super::delegation::{DelegationOrigin, ORIGIN_PREFIX};
 use crate::db::turns::{OriginReceipt, TerminalOutcome, find_origin_receipt};
 
 pub const MAX_ORIGIN_ID_LEN: usize = 256;
@@ -11,14 +12,43 @@ pub const MAX_ORIGIN_ID_LEN: usize = 256;
 /// The metadata path every start carries its origin on, shared with the deliver route.
 const ORIGIN_POINTER: &str = "/human_input/origin_id";
 
+fn raw_metadata_origin(metadata: Option<&Value>) -> Option<&str> {
+    metadata?.pointer(ORIGIN_POINTER)?.as_str()
+}
+
 /// The origin a start request carried, if any.
 pub fn metadata_origin_id(metadata: Option<&Value>) -> Option<String> {
-    let origin = metadata?.pointer(ORIGIN_POINTER)?.as_str()?.trim();
+    let origin = raw_metadata_origin(metadata)?.trim();
     (!origin.is_empty() && origin.len() <= MAX_ORIGIN_ID_LEN).then(|| origin.to_string())
 }
 
-/// Places a start body's `origin_id` where the execution reads it; a blank one changes nothing.
+/// Checks a caller-supplied origin without changing its spelling.
+pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static str> {
+    if origin_id.is_some_and(|origin| origin.trim().starts_with(ORIGIN_PREFIX)) {
+        return Err("origin_id_reserved");
+    }
+    Ok(())
+}
+
+/// Validates origins supplied in a public start or plain handoff, then places the body origin.
 pub fn start_metadata_with_origin(
+    metadata: Option<Value>,
+    origin_id: Option<&str>,
+) -> Result<Option<Value>, &'static str> {
+    validate_public_origin(origin_id)?;
+    validate_public_origin(raw_metadata_origin(metadata.as_ref()))?;
+    place_start_origin(metadata, origin_id)
+}
+
+/// Carries a server-minted delegation through the same metadata conflict check.
+pub(super) fn start_metadata_with_delegation(
+    metadata: Option<Value>,
+    origin: &DelegationOrigin,
+) -> Result<Option<Value>, &'static str> {
+    place_start_origin(metadata, Some(&origin.id()))
+}
+
+fn place_start_origin(
     metadata: Option<Value>,
     origin_id: Option<&str>,
 ) -> Result<Option<Value>, &'static str> {

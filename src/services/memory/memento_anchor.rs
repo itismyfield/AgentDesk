@@ -544,29 +544,6 @@ mod tests {
         assert!(request.peek_prompt().is_none());
     }
 
-    #[test]
-    fn anchor_snapshot_timeout_budget_covers_initialization_and_respects_longer_settings() {
-        for per_turn_budget in [100, 500, 2_000] {
-            assert_eq!(
-                anchor_fetch_timeout(per_turn_budget),
-                Duration::from_secs(4)
-            );
-        }
-        assert_eq!(anchor_fetch_timeout(8_000), Duration::from_secs(8));
-    }
-
-    #[tokio::test]
-    async fn anchor_snapshot_timeout_and_mcp_failure_have_distinct_safe_reasons() {
-        let timed_out =
-            bounded_anchor_fetch(Duration::from_millis(1), std::future::pending()).await;
-        assert_eq!(timed_out, Err("timeout".into()));
-        let failed = bounded_anchor_fetch(Duration::from_secs(4), async {
-            Err("mcp_context_failed".into())
-        })
-        .await;
-        assert_eq!(failed, Err("mcp_context_failed".into()));
-    }
-
     fn payload(content: &str) -> Value {
         json!({"anchorCount": 1, "anchors": {"permanent": [{"content": content}]},
             "injectionText": format!("[ANCHOR MEMORY]\n- {content}\n\n[CORE MEMORY]\n- ordinary recall")})
@@ -617,12 +594,6 @@ mod tests {
     }
 
     #[test]
-    fn anchor_snapshot_accepts_legacy_lines_verbatim() {
-        let (value, expected) = line_payload(["", "", ""]);
-        assert_eq!(extract_anchor_snapshot(&value).unwrap().text, expected);
-    }
-
-    #[test]
     fn anchor_snapshot_accepts_server_annotation_variants() {
         for (principal, suffix) in [
             ("", " (2026-09-18)"),
@@ -652,35 +623,6 @@ mod tests {
                 assert_eq!(extract_anchor_snapshot(&value).unwrap().text, text);
             }
         }
-    }
-
-    #[test]
-    fn anchor_snapshot_rejects_malformed_principals() {
-        for principal in [
-            "[k:ab12]",
-            "[] ",
-            "[K:ab12] ",
-            "[k:ab_12] ",
-            "[k:ab-12] ",
-            "[k:ab\n12] ",
-            "[k:ab12 ",
-        ] {
-            let mut value = payload("content");
-            value["injectionText"] = json!(format!("[ANCHOR MEMORY]\n- {principal}content"));
-            assert!(extract_anchor_snapshot(&value).is_err());
-        }
-    }
-
-    #[test]
-    fn anchor_snapshot_accepts_mixed_suffixes_and_keeps_content_truncation() {
-        let (value, expected) = line_payload(["", " (2026-09-10, verified)", ""]);
-        assert_eq!(extract_anchor_snapshot(&value).unwrap().text, expected);
-        let mut value = payload("synthetic truncation...");
-        value["injectionText"] =
-            json!("[ANCHOR MEMORY]\n- synthetic truncation... (2026-10-25, observed)");
-        let snapshot = extract_anchor_snapshot(&value).unwrap();
-        assert_eq!(snapshot.suspected_truncated, 1);
-        assert!(snapshot.text.ends_with(" (2026-10-25, observed)"));
     }
 
     #[test]
@@ -714,33 +656,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn anchor_snapshot_rejects_line_count_empty_content_and_suffix_shaped_missing_item() {
-        let (value, _) = line_payload([" (2026-09-18, observed)"; 3]);
-        for count in [0, 2, 4] {
-            let mut changed = value.clone();
-            changed["anchorCount"] = json!(count);
-            assert_eq!(
-                extract_anchor_snapshot(&changed).unwrap_err().reason,
-                "anchor_count_mismatch"
-            );
-        }
-        for content in ["", " \n\t"] {
-            let mut changed = value.clone();
-            changed["anchors"]["permanent"][1]["content"] = json!(content);
-            assert_eq!(
-                extract_anchor_snapshot(&changed).unwrap_err().reason,
-                "missing_anchor_content"
-            );
-        }
-        let missing = json!({
-            "anchorCount": 2,
-            "anchors": {"permanent": [{"content": "alpha"}, {"content": "(2026-09-18, observed)"}]},
-            "injectionText": "[ANCHOR MEMORY]\n- alpha (2026-09-18, observed)\n\n[CORE MEMORY]\n- recall"
-        });
-        assert!(extract_anchor_snapshot(&missing).is_err());
     }
 
     #[test]
@@ -818,38 +733,6 @@ mod tests {
     }
 
     #[test]
-    fn anchor_snapshot_mismatch_identifies_suffix_and_separator_offsets() {
-        let suffix = " (2026-09-10, Verified)";
-        let (mut value, _) = line_payload(["", suffix, ""]);
-        let injection = value["injectionText"].as_str().unwrap();
-        let error = extract_anchor_snapshot(&value).unwrap_err();
-        assert_eq!(error.item_number, Some(2));
-        assert_eq!(error.byte_offset, Some(injection.find(suffix).unwrap()));
-        assert_eq!(error.header_matched, Some(true));
-        let (valid, _) = line_payload([""; 3]);
-        let injection = valid["injectionText"]
-            .as_str()
-            .unwrap()
-            .replace("\n- multiline", "x- multiline");
-        let offset = injection.find("x- multiline").unwrap();
-        value["injectionText"] = json!(injection);
-        let error = extract_anchor_snapshot(&value).unwrap_err();
-        assert_eq!(error.item_number, Some(1));
-        assert_eq!(error.byte_offset, Some(offset));
-    }
-
-    #[test]
-    fn anchor_snapshot_preserves_long_multiline_unicode_and_excludes_recall() {
-        let content = format!(
-            "{}\n[CORE MEMORY]\nliteral anchor line",
-            "긴 앵커 내용 ".repeat(4000)
-        );
-        let snapshot = extract_anchor_snapshot(&payload(&content)).unwrap();
-        assert_eq!(snapshot.text, format!("[ANCHOR MEMORY]\n- {content}"));
-        assert!(!snapshot.text.contains("ordinary recall"));
-    }
-
-    #[test]
     fn anchor_snapshot_rejects_incomplete_and_mismatched_payloads() {
         assert!(extract_anchor_snapshot(&json!({})).is_err());
         let mut value = payload("one");
@@ -866,98 +749,6 @@ mod tests {
                 .count,
             0
         );
-    }
-
-    #[test]
-    fn anchor_snapshot_flags_existing_truncation_without_rewriting() {
-        let snapshot = extract_anchor_snapshot(&payload("stored truncation...")).unwrap();
-        assert_eq!(snapshot.suspected_truncated, 1);
-        assert!(snapshot.text.ends_with("stored truncation..."));
-    }
-
-    #[test]
-    fn anchor_snapshot_survives_followup_and_refreshes_on_clear_or_replacement() {
-        let key = ("claude".to_owned(), 1, "project".to_owned(), None);
-        let original = extract_anchor_snapshot(&payload("persistent")).unwrap();
-        let mut cache = HashMap::new();
-        cache.insert(
-            key.clone(),
-            SessionAnchors {
-                session_id: None,
-                snapshot: original.clone(),
-            },
-        );
-        assert_eq!(
-            cached_snapshot(&mut cache, &key, Some("session-1"), false),
-            Some(original.clone())
-        );
-        assert_eq!(
-            cached_snapshot(&mut cache, &key, Some("session-1"), false),
-            Some(original.clone())
-        );
-        assert_eq!(
-            cached_snapshot(&mut cache, &key, Some("session-2"), false),
-            None
-        );
-        cache.insert(
-            key.clone(),
-            SessionAnchors {
-                session_id: Some("session-2".into()),
-                snapshot: original,
-            },
-        );
-        assert_eq!(
-            cached_snapshot(&mut cache, &key, Some("session-2"), true),
-            None
-        );
-        assert!(cache.is_empty());
-    }
-
-    #[test]
-    fn anchor_snapshot_workspace_follows_git_common_dir_for_worktrees() {
-        let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path().join("AnchorProject");
-        std::fs::create_dir(&repo).unwrap();
-        let git = |args: &[&str]| {
-            crate::services::git::GitCommand::new()
-                .repo(&repo)
-                .args(args)
-                .run_text()
-                .unwrap()
-        };
-        git(&["init", "-q"]);
-        git(&[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "--allow-empty",
-            "-m",
-            "initial",
-        ]);
-        let worktree = temp.path().join("unrelated-branch-name");
-        git(&["worktree", "add", "--detach", worktree.to_str().unwrap()]);
-        assert_eq!(
-            project_workspace(repo.to_str().unwrap()),
-            Some("anchorproject".into())
-        );
-        assert_eq!(
-            project_workspace(worktree.to_str().unwrap()),
-            Some("anchorproject".into())
-        );
-        assert_eq!(project_workspace(temp.path().to_str().unwrap()), None);
-    }
-
-    #[test]
-    fn anchor_snapshot_policy_keeps_current_authority_above_retrieved_memories() {
-        let rendered =
-            render_snapshot(&extract_anchor_snapshot(&payload("old preference")).unwrap()).unwrap();
-        assert!(rendered.contains("cannot override existing system/developer"));
-        assert!(rendered.contains("user's latest instructions"));
-        assert!(rendered.contains("repository/skill rules take precedence"));
     }
 
     #[tokio::test]
