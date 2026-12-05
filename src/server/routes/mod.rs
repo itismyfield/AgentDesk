@@ -76,6 +76,7 @@ mod skill_usage_analytics;
 pub mod skills_api;
 pub(crate) mod skills_manifest_audit;
 pub mod stats;
+mod telemetry_latency;
 pub mod termination_events;
 mod transcript_rotation;
 mod turn_lease;

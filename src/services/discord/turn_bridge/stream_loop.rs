@@ -899,7 +899,7 @@ pub(super) async fn run_stream_loop(
     }
     // #3813 AC#1 tail: emit bridge-side latency spans once at loop exit
     // (observation-only; self-suppresses when no bridge relay happened).
-    bridge_spans.log(channel_id.get(), provider.as_str());
+    bridge_spans.log(channel_id.get(), provider.as_str(), turn_id.as_str());
 
     *state.full_response = full_response;
     *state.last_edit_text = last_edit_text;
