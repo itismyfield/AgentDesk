@@ -33,14 +33,16 @@ pub(super) fn collect(
             .as_deref()
             .is_some_and(|e| same_scope(e, origin))
             && !state.terminal(store.ledger(), id, evidence)
-            && let Ok(Some(prompt)) = evidence.prompt()
+            && evidence.prompt.as_ref().is_some_and(|prompt| {
+                let hashes = class_hashes(prompt);
+                entries.iter().any(|e| {
+                    !e.id.starts_with("legacy:")
+                        && e.append.is_none()
+                        && hashes.contains(&e.class_hash)
+                })
+            })
         {
-            let hashes = class_hashes(&prompt);
-            if entries.iter().any(|e| {
-                !e.id.starts_with("legacy:") && e.append.is_none() && hashes.contains(&e.class_hash)
-            }) {
-                pending.push((evidence, hashes));
-            }
+            pending.push(evidence);
         }
     }
     let mut proven = Proven::new();
@@ -51,13 +53,14 @@ pub(super) fn collect(
         return (proven, consumed);
     };
     let mut reserved = consumed.clone();
-    pending.sort_by_key(|(evidence, _)| evidence.record.start);
-    for (evidence, hashes) in pending {
+    pending.sort_by_key(|evidence| evidence.record.start);
+    for evidence in pending {
         let range = (evidence.record.start, evidence.record.end);
         let Some((digest, owner)) = by_range.get(&range) else {
             continue;
         };
-        let raw_hash: [u8; 32] = Sha256::digest(evidence.raw_record()).into();
+        let raw_hash: [u8; 32] = Sha256::digest(&evidence.raw_record).into();
+        let hashes = class_hashes(evidence.prompt.as_deref().unwrap_or_default());
         if *digest != raw_hash || blocked.iter().any(|(hash, _)| hashes.contains(hash)) {
             continue;
         }

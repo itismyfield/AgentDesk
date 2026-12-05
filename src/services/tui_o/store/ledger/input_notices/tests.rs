@@ -68,14 +68,6 @@ fn apply(state: &mut LedgerState, entry: NoticeEntry) {
     );
 }
 
-fn only_materialized(state: &NoticeState) -> Option<NoticeEvidence> {
-    state
-        .evidence
-        .values()
-        .next()
-        .map(RetainedNoticeEvidence::materialized_for_test)
-}
-
 #[test]
 fn materialized_unresolved_input_replays_raw_evidence_without_a_receipt() {
     let dir = tempfile::tempdir().unwrap();
@@ -109,7 +101,10 @@ fn materialized_unresolved_input_replays_raw_evidence_without_a_receipt() {
     let replay = crate::services::tui_o::store::ledger::recover_for_test(&path, 100).unwrap();
     assert_eq!(replay, expected);
     assert!(replay.violation().is_none());
-    assert_eq!(only_materialized(replay.input_notices()), Some(input));
+    assert_eq!(
+        replay.input_notices().evidence.values().next(),
+        Some(&input)
+    );
     assert_eq!(replay.input_notices().unresolved.len(), 1);
     assert_eq!(
         replay.input_notices().reserved_ids,
@@ -157,7 +152,10 @@ fn rerendered_materialized_replay_keeps_first_payload_and_enriches_missing_field
             let mut expected = first.clone();
             expected.payload = first.payload.or(next.payload);
             expected.origin = next.origin;
-            assert_eq!(only_materialized(state.input_notices()), Some(expected));
+            assert_eq!(
+                state.input_notices().evidence.values().next(),
+                Some(&expected)
+            );
         }
     }
     let first = evidence("p", "first", 0);
@@ -166,7 +164,7 @@ fn rerendered_materialized_replay_keeps_first_payload_and_enriches_missing_field
     partial.origin = None;
     let state = replay_materialized(&[first.clone(), partial]);
     assert_eq!(state.violation(), None);
-    assert_eq!(only_materialized(state.input_notices()), Some(first));
+    assert_eq!(state.input_notices().evidence.values().next(), Some(&first));
 }
 
 #[test]
@@ -184,10 +182,7 @@ fn materialized_prompt_must_match_raw_even_without_digest_or_native_key() {
         );
         assert_eq!(state.input_notices().evidence.len(), inputs.len() - 1);
         if inputs.len() == 2 {
-            assert_eq!(
-                only_materialized(state.input_notices()).as_ref(),
-                Some(&first)
-            );
+            assert_eq!(state.input_notices().evidence.values().next(), Some(&first));
         }
     }
 }
@@ -220,10 +215,7 @@ fn rerendered_materialized_replay_still_rejects_source_field_conflicts() {
         changed.payload = Some("another renderer's payload".into());
         let state = replay_materialized(&[first.clone(), changed]);
         assert!(state.violation().is_some());
-        assert_eq!(
-            only_materialized(state.input_notices()).as_ref(),
-            Some(&first)
-        );
+        assert_eq!(state.input_notices().evidence.values().next(), Some(&first));
     }
 }
 
@@ -418,7 +410,7 @@ fn native_key_partial_evidence_cannot_bypass_conflicts_in_either_order() {
                     .unwrap();
             }
             assert_eq!(state.evidence.len(), 1);
-            assert_eq!(only_materialized(&state).as_ref(), Some(&complete));
+            assert_eq!(state.evidence.values().next(), Some(&complete));
             assert!(state.imported.is_empty());
             assert!(state.reserved_ids.is_empty());
         }

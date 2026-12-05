@@ -95,15 +95,10 @@ pub(crate) fn admit_notice<R>(
         ));
     }
     // Every send, a retry of a debt the released build left included, passes the one floor.
-    let floored = super::evidence::before_migration_floor(
-        notices,
-        &evidence.record,
-        evidence.raw_record(),
-        evidence.origin.as_deref(),
-    );
+    let floored = super::evidence::before_migration_floor(notices, evidence);
     let prompt = evidence
-        .prompt()
-        .map_err(NoticeRefusal::Violation)?
+        .prompt
+        .clone()
         .ok_or_else(|| withheld("input notice prompt missing"))?;
     if floored {
         return exclude(piece, store, "input_notice_migration_floor");

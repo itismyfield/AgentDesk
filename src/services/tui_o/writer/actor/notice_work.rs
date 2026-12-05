@@ -7,7 +7,6 @@ use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, SourceId, UnitKind};
 use crate::services::tui_o::store::ledger::input_notices::{
     MigrationHistory, MigrationSnapshot, MigrationSource, NoticeEntry, NoticeEvidence,
-    RetainedNoticeEvidence,
 };
 use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState};
 use sha2::Digest;
@@ -32,10 +31,12 @@ fn settled(ledger: &LedgerState, key: &UnitKey) -> bool {
             )
         })
 }
-fn covers(kept: &RetainedNoticeEvidence, next: &NoticeEvidence) -> bool {
-    // The projection derived next.prompt from these bytes with the same extractor as validation.
-    kept.raw_record() == next.raw_record.as_slice()
-        && (next.prompt.is_none() || kept.has_prompt())
+fn covers(kept: &NoticeEvidence, next: &NoticeEvidence) -> bool {
+    kept.raw_record == next.raw_record
+        && next
+            .prompt
+            .as_ref()
+            .is_none_or(|v| kept.prompt.as_ref() == Some(v))
         && next
             .prompt_sha256
             .as_ref()
@@ -251,9 +252,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             }
             if super::super::input_notices::evidence::before_migration_floor(
                 self.writer.store().ledger().input_notices(),
-                &evidence.record,
-                &evidence.raw_record,
-                evidence.origin.as_deref(),
+                &evidence,
             ) {
                 if self.exclude_floored_notice(&evidence).is_err() {
                     break;
@@ -276,7 +275,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 .evidence
                 .get(&id)
             {
-                if kept.raw_record() == evidence.raw_record.as_slice() && kept.payload.is_some() {
+                if kept.raw_record == evidence.raw_record && kept.payload.is_some() {
                     evidence.payload = kept.payload.clone();
                 }
                 if covers(kept, &evidence) {
@@ -339,7 +338,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 pending.push(key.clone());
             }
         }
-        let evidence = state
+        let evidence: Vec<_> = state
             .evidence
             .iter()
             .filter(|(id, e)| changed.contains(*id) && !state.terminal(ledger, id, e))
@@ -349,16 +348,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     let (work, logs) = c.get();
                     c.set((work + 1, logs));
                 });
-                e.clone().into_materialized()
+                e.clone()
             })
-            .collect::<Result<Vec<_>, _>>();
-        let mut evidence = match evidence {
-            Ok(evidence) => evidence,
-            Err(detail) => {
-                self.writer.stop(WriterAlarm::LedgerViolation { detail });
-                return;
-            }
-        };
+            .collect();
+        let mut evidence = evidence;
         evidence.retain(|e| !self.settle_notice(e));
         if self.writer.is_stopped() {
             return;
