@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use super::Config;
 use crate::runtime_layout::config_file_path;
@@ -55,6 +55,16 @@ pub fn load_config_file(path: &Path) -> Result<Option<Config>> {
     super::load_from_path(path)
         .map(Some)
         .inspect_err(|error| warn_unloadable(path, format_args!("{error:#}")))
+}
+
+/// An explicit audit also checks that every TUI channel has a host assignment.
+pub fn load_config_file_for_audit(path: &Path) -> Result<Option<Config>> {
+    let config = load_config_file(path)?;
+    if let Some(config) = &config {
+        super::session_hosts::audit_default(config)
+            .with_context(|| format!("Invalid config {}", path.display()))?;
+    }
+    Ok(config)
 }
 
 /// One WARN per file version for a resolved config file that failed to load.

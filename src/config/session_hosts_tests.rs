@@ -32,8 +32,8 @@ fn herdr(endpoints: &str, channels: &str) -> String {
 #[cfg(unix)]
 #[tokio::test]
 async fn session_hosts_boot_default_and_tmux_exceptions() {
+    use crate::config::config_path::load_config_file_for_audit;
     use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
-    use crate::services::discord_config_audit::load_runtime_config_for_audit;
     use approval_store::{ApprovalStore, FileApprovalStore, Loaded};
     use migration::{MigrationRow, NoHoldStore, RowSource, select};
 
@@ -132,13 +132,13 @@ async fn session_hosts_boot_default_and_tmux_exceptions() {
         let loaded = load(&case_root, &section(rules));
         let audit = {
             let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-            load_runtime_config_for_audit(&case_root)
+            load_config_file_for_audit(&case_root.join("agentdesk.yaml"))
         };
         if let Some(message) = audit_error {
-            let error = audit.expect_err(case);
+            let error = format!("{:#}", audit.expect_err(case));
             assert!(error.contains(message), "{case}: {error}");
         } else {
-            audit.expect(case);
+            assert!(audit.expect(case).is_some(), "{case}");
         }
 
         let Some(expected) = boot else {

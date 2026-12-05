@@ -8,9 +8,9 @@ pub use consent_holds::ConsentHolds;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
-use super::BootSessionHosts;
 use super::approval_store::{ApprovalStore, Loaded};
 use super::projection::Projection;
+use super::{BootSessionHosts, ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

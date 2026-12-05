@@ -133,8 +133,19 @@ impl LegacyBotEntry {
 }
 
 pub fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
+    load_runtime_config_with(root, crate::config::config_path::load_config_file)
+}
+
+pub fn load_runtime_config_for_audit(root: &Path) -> Result<LoadedRuntimeConfig, String> {
+    load_runtime_config_with(root, crate::config::config_path::load_config_file_for_audit)
+}
+
+fn load_runtime_config_with(
+    root: &Path,
+    load: fn(&Path) -> anyhow::Result<Option<Config>>,
+) -> Result<LoadedRuntimeConfig, String> {
     let path = crate::config::config_path::config_path_in(root);
-    let loaded = crate::config::config_path::load_config_file(&path)
+    let loaded = load(&path)
         .map_err(|err| format!("Failed to load config '{}': {err:#}", path.display()))?;
     let existed = loaded.is_some();
     let config = loaded.unwrap_or_default();
@@ -144,14 +155,6 @@ pub fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
         path,
         existed,
     })
-}
-
-/// The explicit audit is stricter than the startup reconciliation of a legacy YAML.
-pub fn load_runtime_config_for_audit(root: &Path) -> Result<LoadedRuntimeConfig, String> {
-    let loaded = load_runtime_config(root)?;
-    crate::config::session_hosts::audit_default(&loaded.config)
-        .map_err(|error| format!("Invalid config '{}': {error:#}", loaded.path.display()))?;
-    Ok(loaded)
 }
 
 pub fn audit_and_reconcile_config_only(
