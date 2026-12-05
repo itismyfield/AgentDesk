@@ -1870,8 +1870,8 @@ session-lifecycle/HerdrHandoffHeldPersistentClose.cfg	HerdrHandoffHeld	-	-
 session-lifecycle/HerdrHandoffHeldPersistentCloseHeld1.cfg	HerdrHandoffHeld	BoundedHolds	FrontProgress
 session-lifecycle/HerdrHandoffHeldQueueCancelDropsCustody.cfg	HerdrHandoffHeld	CustodyKept	-
 session-lifecycle/HerdrHandoffHeldReleaseUnended.cfg	HerdrHandoffHeld	OnlyEndedLeftReleased	-
-session-lifecycle/HerdrHandoffHeldRoundCount.cfg	HerdrHandoffHeld	LookupStops,StopsOnStreak	-
 session-lifecycle/HerdrHandoffHeldRetryForever.cfg	HerdrHandoffHeld	BoundedHolds	FrontProgress
+session-lifecycle/HerdrHandoffHeldRoundCount.cfg	HerdrHandoffHeld	LookupStops,StopsOnStreak	-
 session-lifecycle/HerdrHandoffHeldSendBeforeEnd.cfg	HerdrHandoffHeld	NoSendBeforeEnd	-
 session-lifecycle/HerdrHandoffHeldSharedBudget.cfg	HerdrHandoffHeld	OwnBudget,QuietWhenEmpty	-
 session-lifecycle/HerdrHandoffHintBefore.cfg	HerdrSession	-	HandoffProgress

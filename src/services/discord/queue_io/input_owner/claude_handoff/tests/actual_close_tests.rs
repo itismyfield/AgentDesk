@@ -7,6 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState
 use crate::services::claude::session_handoff::pinned_tmux;
 use crate::services::discord::queue_io::input_owner::claude_handoff::hook_tests::{
     close_attempts, herdr_host, install_forced, refuse_host, retry_waiting,
+    schedule_with_lookup_fault,
 };
 use crate::services::discord::queue_io::input_owner::claude_handoff::{
     HELD, now_ms, recover, schedule,
@@ -596,8 +597,6 @@ async fn exact_close_interleaves_with_idle_keep_without_closing_the_remaining_pe
 /// input and journal as they were; a timer whose journal and front are gone clears at DEBUG.
 #[tokio::test(start_paused = true)]
 async fn handoff_mailbox_retry_stops_at_lookup_cap() {
-    use crate::services::discord::queue_io::input_owner::claude_handoff::hook_tests::fail_lookups;
-
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
     let channel = Channel::new(8516002);
@@ -632,33 +631,33 @@ async fn handoff_mailbox_retry_stops_at_lookup_cap() {
     // Six rounds whose deadline look answers and wake look fails never reach two in a row; then
     // every look fails, and the fifth in a row (counting the sixth wake) is a wake look.
     let script = [false, true].repeat(6);
-    let fault = fail_lookups(channel.get(), &script, "mailbox unreachable");
-    schedule(shared.clone(), channel, journal.clone(), 0);
+    let attempts = schedule_with_lookup_fault(shared.clone(), channel, journal.clone(), script);
     tokio::time::sleep(hour).await;
-    let tried = fault.tried();
+    let tried = attempts.load(Ordering::Relaxed);
     tokio::time::sleep(hour).await;
-    assert_eq!(fault.tried(), tried, "timer re-armed after the cap");
+    assert_eq!(
+        attempts.load(Ordering::Relaxed),
+        tried,
+        "timer re-armed after the cap"
+    );
     assert_eq!(
         tried,
         12 + 4,
         "reset on each answer, stop at the fifth failure"
     );
     assert!(!retry_waiting(channel.get(), &journal));
-    drop(fault);
     // The stopped key is free: a fresh chain whose every look fails stops at its fifth, a
     // deadline look, without sleeping toward another.
-    let fault = fail_lookups(channel.get(), &[], "mailbox unreachable");
-    schedule(shared.clone(), channel, journal.clone(), 0);
+    let attempts = schedule_with_lookup_fault(shared.clone(), channel, journal.clone(), Vec::new());
     tokio::time::sleep(hour).await;
-    let tried = fault.tried();
+    let tried = attempts.load(Ordering::Relaxed);
     tokio::time::sleep(hour).await;
     assert_eq!(
-        (tried, fault.tried()),
+        (tried, attempts.load(Ordering::Relaxed)),
         (5, 5),
         "deadline, wake, deadline, wake, deadline"
     );
     assert!(!retry_waiting(channel.get(), &journal));
-    drop(fault);
 
     // Neither a journal nor a front carries this key: an answered look clears it quietly.
     let gone = "front:0:0".to_string();

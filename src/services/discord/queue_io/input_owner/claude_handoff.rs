@@ -421,22 +421,20 @@ async fn refuse(
     Err(HELD.into())
 }
 pub fn schedule(shared: Shared, channel: Channel, id: String, failures: u32) {
-    arm(shared, channel, id, failures, 0);
+    arm(shared, channel, id, failures, 0, || None);
 }
-/// Consecutive failed mailbox lookups of one timer key, apart from the journal's own failures:
-/// the handoff budget's five.
+
+/// The timer's consecutive mailbox failure budget, separate from the journal's retry budget.
 const LOOKUP_CAP: u32 = 5;
 /// One mailbox turn of a handoff timer; a test fault stands in for an unreachable mailbox.
 async fn look<T>(
-    channel: Channel,
+    fault: Option<String>,
     turn: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(error) = hook_tests::lookup_fault(channel.get()) {
-        return Err(error);
+    match fault {
+        Some(error) => Err(error),
+        None => turn.await,
     }
-    let _ = channel;
-    turn.await
 }
 /// Counts one failed look after `lookups` consecutive ones; the cap-th stops the timer with one
 /// WARN and no further look.
@@ -455,7 +453,14 @@ fn failed(channel: Channel, error: &str, lookups: u32) -> Option<u32> {
 }
 /// `lookups` counts every mailbox look of this key in a row that failed; any answered look resets
 /// it. The key is held while the timer sleeps and released before its wake look.
-fn arm(shared: Shared, channel: Channel, id: String, failures: u32, lookups: u32) {
+fn arm(
+    shared: Shared,
+    channel: Channel,
+    id: String,
+    failures: u32,
+    lookups: u32,
+    mut lookup_fault: impl FnMut() -> Option<String> + Send + 'static,
+) {
     let key = (channel.get(), id.clone());
     if !WAITING
         .lock()
@@ -468,7 +473,7 @@ fn arm(shared: Shared, channel: Channel, id: String, failures: u32, lookups: u32
     tokio::spawn(async move {
         let checked = id.clone();
         let deadline = look(
-            channel,
+            lookup_fault(),
             shared.mailbox(channel).v2_request(move |slot| {
                 Ok(slot
                     .as_ref()
@@ -497,7 +502,7 @@ fn arm(shared: Shared, channel: Channel, id: String, failures: u32, lookups: u32
         drop(waiting);
         let checked = id.clone();
         let live = look(
-            channel,
+            lookup_fault(),
             shared.mailbox(channel).v2_request(move |slot| {
                 Ok(slot.as_ref().and_then(|owner| {
                     owner
@@ -515,14 +520,21 @@ fn arm(shared: Shared, channel: Channel, id: String, failures: u32, lookups: u32
         )
         .await;
         match live {
-            Ok(Some(at)) if at > now_ms() => arm(shared, channel, id, failures, 0),
+            Ok(Some(at)) if at > now_ms() => arm(shared, channel, id, failures, 0, lookup_fault),
             Ok(Some(_)) => {
                 recover(shared.clone(), channel);
                 (shared.router_ports.owner_wake)(&shared, channel);
             }
             Err(error) => {
                 if let Some(lookups) = failed(channel, &error, lookups) {
-                    arm(shared, channel, id, failures.saturating_add(1), lookups);
+                    arm(
+                        shared,
+                        channel,
+                        id,
+                        failures.saturating_add(1),
+                        lookups,
+                        lookup_fault,
+                    );
                 }
             }
             Ok(None) => tracing::debug!(

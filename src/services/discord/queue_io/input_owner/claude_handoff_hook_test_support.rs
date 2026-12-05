@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Forced {
     real_close: bool,
@@ -127,30 +128,23 @@ pub fn retry_waiting(channel: u64, handoff: &str) -> bool {
         .contains(&(channel, handoff.to_owned()))
 }
 
-/// Channels whose handoff timer lookups follow a script (`true` fails, `false` asks the mailbox)
-/// and then fail with the given reason, and how many were tried.
-type Script = (std::collections::VecDeque<bool>, String, usize);
-static LOOKUP_FAULT: LazyLock<Mutex<std::collections::HashMap<u64, Script>>> =
-    LazyLock::new(Default::default);
-pub struct LookupFault(u64);
-impl Drop for LookupFault {
-    fn drop(&mut self) {
-        LOOKUP_FAULT.lock().unwrap().remove(&self.0);
-    }
-}
-impl LookupFault {
-    pub fn tried(&self) -> usize {
-        LOOKUP_FAULT.lock().unwrap()[&self.0].2
-    }
-}
-pub fn fail_lookups(channel: u64, script: &[bool], reason: &str) -> LookupFault {
-    let script = (script.iter().copied().collect(), reason.into(), 0);
-    LOOKUP_FAULT.lock().unwrap().insert(channel, script);
-    LookupFault(channel)
-}
-pub(super) fn lookup_fault(channel: u64) -> Option<String> {
-    let mut all = LOOKUP_FAULT.lock().unwrap();
-    let (script, reason, tried) = all.get_mut(&channel)?;
-    *tried += 1;
-    script.pop_front().unwrap_or(true).then(|| reason.clone())
+/// Arms a timer whose scripted lookup failures start returning errors on every attempt
+/// once the script is exhausted. Returns the number of attempted lookups as it changes.
+pub fn schedule_with_lookup_fault(
+    shared: Shared,
+    channel: Channel,
+    id: String,
+    script: Vec<bool>,
+) -> Arc<AtomicUsize> {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = attempts.clone();
+    let mut script = script.into_iter();
+    arm(shared, channel, id, 0, 0, move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        script
+            .next()
+            .unwrap_or(true)
+            .then(|| "mailbox unreachable".into())
+    });
+    attempts
 }
