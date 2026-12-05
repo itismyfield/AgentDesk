@@ -13,8 +13,8 @@ pub struct IdleCleanupRequest<'a> {
 
 pub struct IdleWorkspaceSweep<'a> {
     pub logical_key: &'a str,
-    pub current_panes: &'a [String],
-    pub current_labels: &'a [String],
+    /// Current executions' pane IDs and their recorded launch labels.
+    pub current: &'a [(String, String)],
     pub dispatch_in_flight: bool,
     pub idle_for: std::time::Duration,
     pub witness: &'a super::ServerWitness,

@@ -320,19 +320,49 @@ impl HerdrRegistry {
     ) -> Result<(), &'static str> {
         stored
             .and_then(|stored| self.host_for_execution(stored))
+            .map(|host| host as &dyn InteractiveSessionHost)
             .unwrap_or(&UnconfiguredHerdrHost)
             .idle_cleanup_support()
     }
 
-    fn host_for_execution(&self, stored: &HostedExecution) -> Option<&dyn InteractiveSessionHost> {
+    #[cfg(unix)]
+    pub(crate) fn sweep_idle_channel(
+        &self,
+        stored: &HostedExecution,
+        current: &[(String, String)],
+        dispatch_in_flight: bool,
+        idle_for: std::time::Duration,
+    ) {
+        use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
+
+        let (Some(location), Some(launch)) = (&stored.location, &self.launch) else {
+            return;
+        };
+        let Some(host) = self.host_for_execution(stored) else {
+            return;
+        };
+        let endpoint = HerdrLaunchEndpoint {
+            execution_node: location.execution_node.clone(),
+            config_key: location.endpoint_config_key.clone(),
+            socket_addr: location.socket_addr.clone(),
+            herdr_session: location.named_session.clone(),
+        };
+        let Ok(witness) = launch.unplaced_witness(&endpoint, &stored.execution_nonce) else {
+            return;
+        };
+        host.0.sweep_idle_workspaces(&super::IdleWorkspaceSweep {
+            logical_key: &stored.owner.logical_key,
+            current,
+            dispatch_in_flight,
+            idle_for,
+            witness: &witness,
+        });
+    }
+
+    fn host_for_execution(&self, stored: &HostedExecution) -> Option<&ReadOnlyHerdrHost> {
         let location = stored.location.as_ref()?;
         self.endpoints.iter().find_map(|entry| {
-            let endpoint = &entry.endpoint;
-            (endpoint.config_key() == location.endpoint_config_key
-                && endpoint.execution_node() == location.execution_node
-                && endpoint.socket_path() == std::path::Path::new(&location.socket_addr)
-                && endpoint.herdr_session() == location.named_session)
-                .then_some(&entry.host as &dyn InteractiveSessionHost)
+            super::herdr_gate::on_endpoint(location, &entry.endpoint).then_some(&entry.host)
         })
     }
 

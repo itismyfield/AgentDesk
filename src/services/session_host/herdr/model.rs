@@ -262,6 +262,11 @@ pub enum HerdrRequest {
     },
     #[serde(rename = "pane.close")]
     PaneClose { pane_id: String },
+    #[serde(rename = "workspace.close")]
+    WorkspaceClose {
+        workspace_id: String,
+        close_group: bool,
+    },
     #[serde(rename = "pane.send_text")]
     PaneSendText { pane_id: String, text: String },
     #[serde(rename = "pane.send_keys")]
@@ -318,6 +323,7 @@ pub struct HerdrPane {
     pub revision: u64,
     pub cwd: Option<String>,
     pub foreground_cwd: Option<String>,
+    pub agent_status: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -342,6 +348,7 @@ pub struct HerdrWorkspace {
 pub struct HerdrProcessInfo {
     pub pane_id: String,
     pub shell_pid: Option<u32>,
+    pub tty: Option<String>,
     pub foreground_process_group_id: Option<u32>,
     /// `None` when the server sent no list, which is not the same as an empty one.
     #[serde(default)]

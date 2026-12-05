@@ -30,6 +30,8 @@ pub mod herdr_host;
 pub mod herdr_registry;
 pub mod host_decision;
 mod idle_cleanup;
+#[cfg(unix)]
+pub mod idle_workspaces;
 pub mod surface_policy;
 pub mod thread_host;
 #[cfg(all(any(test, feature = "test-support"), unix))]
