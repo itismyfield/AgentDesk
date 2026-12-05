@@ -361,9 +361,9 @@ class GateProcessTests(unittest.TestCase):
         guide = "prompts/agentdesk-runtime-guide.md"
         self.write(guide, "# Before\n")
         self.write("src/services/discord/prompt_builder/runtime_guide.rs", f'''const GUIDE_PATH: &str = "{guide}";
-fn load(root: &Path, profile: &str) {{ read_profile_prompt(&root.join(GUIDE_PATH), profile,
-    |path| std::fs::read_to_string(path).unwrap()); manifest("agentdesk_runtime_guide",
-        GUIDE_PATH,); }}''')
+fn load(root: &Path, profile: &str) {{
+    let path = match override_path() {{ None => root.join(GUIDE_PATH), Some(path) => path }};
+    read_profile_prompt(&path, profile, std::fs::read_to_string); }}''')
         self.base = self.commit("runtime guide and loader")
         self.write(guide, "# After\n")
         for code_changed in (False, True):

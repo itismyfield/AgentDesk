@@ -1,11 +1,10 @@
 use super::settings::{
-    load_review_tuning_guidance, load_role_prompt, load_shared_prompt_for_profile,
+    load_review_tuning_guidance, load_role_prompt, load_shared_prompt_with_bindings,
     render_peer_agent_guidance,
 };
 use super::*;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest};
 use crate::domain::memory::ResolvedMemorySettings;
-use crate::utils::discord::discord_token_hash;
 
 pub mod audit;
 mod channel_recent_context;
@@ -13,6 +12,7 @@ mod dispatch_contract;
 mod layer_rendering;
 mod manifest;
 mod memory_guidance;
+mod runtime_guide;
 mod session_anchors;
 pub mod system_prompt_audit;
 
@@ -229,6 +229,10 @@ pub fn build_system_prompt_with_manifest(
         shared: shared_prompt_profile,
         inspection,
     } = profiles;
+    let view_model = runtime_guide::PromptViewModel::new(
+        channel_id,
+        role_binding.map(|binding| binding.role_id.as_str()),
+    );
     let mut prompt_manifest_layers = Vec::new();
     // Issue #2659: track per-build appendages so identical large content
     // (SAK / longterm_catalog / future skill listings) is never pushed
@@ -242,13 +246,8 @@ pub fn build_system_prompt_with_manifest(
          {}\n\
          {}\n\
          Current working directory: {}\n\n\
-         When your work produces a file the user would want (generated code, reports, images, archives, etc.),\n\
-         send it by running this bash command:\n\n\
-         agentdesk discord-sendfile <filepath> --channel {} --key {}\n\n\
-         This delivers the file directly to the user's Discord channel.\n\
-         Do NOT tell the user to use /down — use the command above instead.\n\n\
          When referencing files in your text, include the specific path (e.g. \"mod.rs:2700\"). \
-         The user sees tool cards, not tool output; put needed results in your text.\n\n\
+         The user sees tool cards and automatically attached tool result images. Summarize other tool results in your text.\n\n\
          Discord formatting rules:\n\
          - Use inline `code` for short references. Reserve code blocks for actual code snippets.\n\
          - Keep messages concise and scannable on mobile. Prefer short paragraphs and bullet points.\n\
@@ -264,8 +263,6 @@ pub fn build_system_prompt_with_manifest(
         discord_context,
         render_channel_participants(discord_context, channel_participants),
         current_path,
-        channel_id.get(),
-        discord_token_hash(token),
     );
     if let Some(prefix) =
         crate::services::agent_recovery::fallback_prompt_prefix(&channel_id.get().to_string())
@@ -291,6 +288,13 @@ pub fn build_system_prompt_with_manifest(
         PromptContentVisibility::UserDerived,
         &system_prompt_owned,
     ));
+    runtime_guide::append(
+        &mut system_prompt_owned,
+        &mut prompt_manifest_layers,
+        shared_prompt_profile,
+        &view_model,
+        token,
+    );
     let tool_output_guidance = tool_output_efficiency_guidance();
     system_prompt_owned.push_str("\n\n");
     system_prompt_owned.push_str(tool_output_guidance);
@@ -379,7 +383,11 @@ pub fn build_system_prompt_with_manifest(
 
         if profile != DispatchProfile::Lite {
             let shared_profile = shared_prompt_profile.as_str();
-            if let Some(shared_prompt) = load_shared_prompt_for_profile(shared_profile) {
+            if let Some(shared_prompt) =
+                load_shared_prompt_with_bindings(shared_profile, |section| {
+                    view_model.render(&section)
+                })
+            {
                 let shared_rules = format!("\n\n[Shared Agent Rules]\n{shared_prompt}");
                 if dedupe_tracker.record("shared_agent_rules", &shared_rules) {
                     tracing::info!(
@@ -426,6 +434,7 @@ pub fn build_system_prompt_with_manifest(
                 load_role_prompt(binding)
             } {
                 Some(role_prompt) => {
+                    let role_prompt = view_model.render(&role_prompt);
                     prompt_manifest_layers.push(role_prompt_manifest_layer(
                         binding,
                         true,
@@ -711,3 +720,162 @@ pub mod section_dedupe;
 
 #[cfg(test)]
 mod dispatch_contract_tests;
+
+#[cfg(test)]
+mod runtime_guide_tests {
+    use super::dispatch_contract_tests::{build_shared_prompt_profile_for_test, test_role_binding};
+    use super::{DispatchProfile, SharedPromptProfile};
+
+    #[test]
+    fn runtime_guide_uses_profile_budget_and_rereads_file() {
+        const SECTION: &str = "[AgentDesk Runtime Guide]\n";
+        const LAYER: &str = "agentdesk_runtime_guide";
+        let root = tempfile::tempdir().expect("runtime root");
+        let _runtime_guard = crate::config::set_agentdesk_root_for_test(root.path());
+        let guide_path = root.path().join("prompts/agentdesk-runtime-guide.md");
+        let build = |dispatch, shared| {
+            build_shared_prompt_profile_for_test(
+                None,
+                dispatch,
+                shared,
+                None,
+                "turn-runtime-guide-test",
+            )
+        };
+        let missing = build(DispatchProfile::Full, SharedPromptProfile::Full);
+        assert!(!missing.system_prompt.contains(SECTION));
+        assert!(
+            missing
+                .manifest
+                .unwrap()
+                .layers
+                .iter()
+                .all(|layer| layer.layer_name != LAYER)
+        );
+
+        std::fs::create_dir_all(guide_path.parent().unwrap()).expect("create prompts directory");
+        let oversized = "가".repeat(2_000);
+        std::fs::write(
+            &guide_path,
+            format!(
+                "<!-- profile: all -->\nTool result images are attached automatically.\n\
+                 agentdesk discord-sendfile <filepath> --channel {{{{channel_id}}}} --key {{{{sendfile_key}}}}\n<!-- /profile -->\n\
+                 <!-- profile: full -->\nFULL GUIDE\n<!-- /profile -->\n\
+                 <!-- profile: review-lite -->\nREVIEW GUIDE\n<!-- /profile -->\n\
+                 <!-- profile: headless -->\nHEADLESS GUIDE\n<!-- /profile -->\n\
+                 <!-- profile: full -->\nOVERSIZED GUIDE START\n{oversized}\nOVERSIZED GUIDE END\n<!-- /profile -->\n"
+            ),
+        )
+        .expect("write runtime guide");
+
+        let command =
+            "agentdesk discord-sendfile <filepath> --channel 1 --key discord_1a7674eb4ee78df7";
+        for (dispatch, shared, expected) in [
+            (
+                DispatchProfile::Full,
+                SharedPromptProfile::Full,
+                "FULL GUIDE",
+            ),
+            (
+                DispatchProfile::ReviewLite,
+                SharedPromptProfile::ReviewLite,
+                "REVIEW GUIDE",
+            ),
+        ] {
+            let built = build(dispatch, shared);
+            let prompt = &built.system_prompt;
+            assert_eq!(prompt.matches(SECTION).count(), 1);
+            let (_, guide) = prompt.split_once(SECTION).unwrap();
+            assert!(guide.contains("Tool result images are attached automatically."));
+            assert!(guide.contains(command));
+            assert_eq!(prompt.matches("agentdesk discord-sendfile").count(), 1);
+            assert!(!prompt.contains("When your work produces a file"));
+            for marker in ["FULL GUIDE", "REVIEW GUIDE", "HEADLESS GUIDE"] {
+                assert_eq!(guide.contains(marker), marker == expected);
+            }
+            assert!(!guide.contains("OVERSIZED GUIDE START"));
+            assert!(!guide.contains("OVERSIZED GUIDE END"));
+            let manifest = built.manifest.expect("prompt manifest");
+            let mut layers = manifest
+                .layers
+                .iter()
+                .filter(|layer| layer.layer_name == LAYER);
+            let layer = layers.next().expect("runtime guide layer");
+            assert!(layer.enabled);
+            assert!(layer.chars <= SECTION.chars().count() as i64 + 2_000);
+            assert!(layer.full_content.is_none());
+            assert!(
+                !layer
+                    .redacted_preview
+                    .as_deref()
+                    .unwrap()
+                    .contains("discord_1a7674eb4ee78df7")
+            );
+            assert!(layers.next().is_none());
+        }
+        assert!(!missing.system_prompt.contains("discord-sendfile"));
+        let headless = build(DispatchProfile::Full, SharedPromptProfile::Headless);
+        assert!(!headless.system_prompt.contains(SECTION));
+        assert!(
+            headless
+                .manifest
+                .unwrap()
+                .layers
+                .iter()
+                .all(|layer| layer.layer_name != LAYER)
+        );
+
+        std::fs::write(&guide_path, "REWRITTEN GUIDE\n").expect("rewrite runtime guide");
+        let rewritten = build(DispatchProfile::Full, SharedPromptProfile::Full);
+        assert!(
+            rewritten
+                .system_prompt
+                .contains("[AgentDesk Runtime Guide]\nREWRITTEN GUIDE")
+        );
+        assert!(!rewritten.system_prompt.contains("FULL GUIDE"));
+
+        let override_dir = root.path().join("config");
+        std::fs::create_dir_all(&override_dir).unwrap();
+        let override_path = override_dir.join("agentdesk-runtime-guide.md");
+        std::fs::write(&override_path, "INSTALLATION GUIDE\n").unwrap();
+        let overridden = build(DispatchProfile::Full, SharedPromptProfile::Full);
+        assert!(overridden.system_prompt.contains("INSTALLATION GUIDE"));
+        assert!(!overridden.system_prompt.contains("REWRITTEN GUIDE"));
+        std::fs::remove_file(override_path).unwrap();
+        let restored = build(DispatchProfile::Full, SharedPromptProfile::Full);
+        assert!(restored.system_prompt.contains("REWRITTEN GUIDE"));
+
+        let shared_path = crate::runtime_layout::shared_prompt_path(root.path());
+        std::fs::create_dir_all(shared_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &shared_path,
+            "Shared agent {{agent.id}} in channel {{channel_id}}.",
+        )
+        .unwrap();
+        let role_path = root.path().join("role.md");
+        std::fs::write(
+            &role_path,
+            "Role agent {{agent.id}} in channel {{channel_id}}.",
+        )
+        .unwrap();
+        let mut binding = test_role_binding("runtime-guide-agent");
+        binding.prompt_file = role_path.display().to_string();
+        let bound = build_shared_prompt_profile_for_test(
+            Some(&binding),
+            DispatchProfile::Full,
+            SharedPromptProfile::Full,
+            None,
+            "turn-runtime-guide-vault-bindings-test",
+        );
+        assert!(
+            bound
+                .system_prompt
+                .contains("Shared agent runtime-guide-agent in channel 1.")
+        );
+        assert!(
+            bound
+                .system_prompt
+                .contains("Role agent runtime-guide-agent in channel 1.")
+        );
+    }
+}

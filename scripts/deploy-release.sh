@@ -156,6 +156,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=_defaults.sh
 . "$SCRIPT_DIR/_defaults.sh"
 . "$SCRIPT_DIR/_deploy_policy_generation.sh"
+. "$SCRIPT_DIR/lib/deploy_runtime_guide.sh"
 ADK_REL="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"
 POST_DEPLOY_SMOKE_SCOPE="${AGENTDESK_POST_DEPLOY_SMOKE_SCOPE:-full}"
 case "$POST_DEPLOY_SMOKE_SCOPE" in
@@ -1636,6 +1637,7 @@ trap '_handle_cleanup_signal 130' INT
 trap '_handle_cleanup_signal 143' TERM
 
 _self_hosted_release_session() {
+    [ -z "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET:-}" ] || return 1
     [ "$DEPLOY_DETACHED_CHILD" != "1" ] || return 1
     [ -n "${TMUX:-}" ] || return 1
     [ -n "$REPORT_CHANNEL_ID" ] || return 1
@@ -2411,6 +2413,8 @@ fi
 
 _acquire_release_deploy_lock "$@"
 DEPLOY_RUN_STARTED="$SECONDS"
+
+_dispatch_runtime_guide_deploy
 
 # #743: Zero-inflight gate for create-pr dispatches on the release runtime.
 # A restart during an in-flight create-pr dispatch leaves its completion
@@ -3642,6 +3646,7 @@ fi
 # to roll back with no .prev, and a hiccup in a non-critical step (lock, manifest)
 # must never tear down a healthy, health-confirmed binary.
 DEPLOY_OK=1
+_install_release_runtime_guide || exit 1
 echo "▸ [timing] phase=release-health seconds=$((SECONDS - HEALTH_PHASE_STARTED))"
 echo "▸ [timing] phase=release-activation seconds=$((SECONDS - ACTIVATION_PHASE_STARTED))"
 # #5147: ship the .dSYM next to the promoted binary. `sample` (which the

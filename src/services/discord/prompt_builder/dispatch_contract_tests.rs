@@ -45,7 +45,7 @@ fn build_prompt_with_optional_manifest_for(
     )
 }
 
-fn test_role_binding(role_id: &str) -> RoleBinding {
+pub(super) fn test_role_binding(role_id: &str) -> RoleBinding {
     RoleBinding {
         role_id: role_id.to_string(),
         prompt_file: "/nonexistent".to_string(),
@@ -758,8 +758,8 @@ fn review_lite_and_lite_prompts_omit_tool_feedback_contract() {
     }
 }
 
-fn build_shared_prompt_profile_for_test(
-    binding: &RoleBinding,
+pub(super) fn build_shared_prompt_profile_for_test(
+    binding: Option<&RoleBinding>,
     profile: DispatchProfile,
     shared_prompt_profile: SharedPromptProfile,
     shared_knowledge: Option<&str>,
@@ -772,7 +772,7 @@ fn build_shared_prompt_profile_for_test(
         ChannelId::new(1),
         ChannelId::new(1),
         "tok",
-        Some(binding),
+        binding,
         false,
         PromptProfiles::new(profile, shared_prompt_profile),
         (profile == DispatchProfile::ReviewLite).then_some("review"),
@@ -832,7 +832,7 @@ fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
         ),
     ] {
         let built = build_shared_prompt_profile_for_test(
-            &binding,
+            Some(&binding),
             dispatch_profile,
             shared_profile,
             None,
@@ -893,7 +893,7 @@ fn file_backed_shared_rules_obey_prompt_section_dedupe() {
     let binding = test_role_binding("shared-prompt-dedupe-4560");
 
     let built = build_shared_prompt_profile_for_test(
-        &binding,
+        Some(&binding),
         DispatchProfile::Full,
         SharedPromptProfile::Full,
         Some(shared_rules),

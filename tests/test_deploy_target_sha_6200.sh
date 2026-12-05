@@ -355,6 +355,78 @@ git merge --quiet --ff-only origin/main"
     || fail_test "an unset target must send the legacy pre-sync command unchanged; got: $(cat "$PRESYNC_CMD_FILE")"
 [ "$(git -C "$PEER" rev-parse HEAD)" = "$SHA_C" ] || fail_test "default pre-sync must fast-forward the peer to origin/main"
 
+# Exercise the release entry point against two local runtimes and a stubbed SSH
+# transport. A build, CI query, health probe, or restart would hit a stub.
+runtime_guide_deploy() (
+    local guide="prompts/agentdesk-runtime-guide.md" release_sha guide_target root service out status body
+    mkdir -p "$SEED/prompts" "$SEED/scripts/lib" "$TMP_ROOT/stubs"
+    cp "$REPO_ROOT/scripts/"{_defaults.sh,_deploy_policy_generation.sh,build_token.py,build_token_win32.py,deploy-release.sh,release_source.py} "$SEED/scripts/"
+    cp "$REPO_ROOT/scripts/lib/"{deploy_allow_degraded.sh,deploy_peer_verdict.sh,deploy_preexisting_degraded.sh,deploy_runtime_guide.sh} "$SEED/scripts/lib/"
+    printf 'original\n' >"$SEED/$guide"
+    git -C "$SEED" add scripts "$guide"
+    git -C "$SEED" commit --quiet -m 'release with guide support'
+    release_sha="$(git -C "$SEED" rev-parse HEAD)"
+    git --git-dir="$ORIGIN" fetch --quiet "$SEED" main:main
+    for root in "$LEADER" "$PEER"; do
+        git -C "$root" pull --quiet --ff-only origin main
+        mkdir -p "$root.release/bin" "$root.release/prompts"
+        printf 'fixture binary\n' >"$root.release/bin/agentdesk"
+        python3 "$REPO_ROOT/scripts/release_source.py" seal "$root.release/bin/agentdesk" "$release_sha" fixture
+        cp "$root/$guide" "$root.release/$guide"
+    done
+    printf 'pending regular release\n' >"$SEED/pending"
+    git -C "$SEED" add pending
+    git -C "$SEED" commit --quiet -m 'unrelated push ahead of deployed binaries'
+
+    for service in curl gh cargo launchctl rsync; do
+        printf '#!/bin/sh\necho %s >> "$GUIDE_UNEXPECTED_CALLS"\nexit 99\n' "$service" >"$TMP_ROOT/stubs/$service"
+    done
+    cat >"$TMP_ROOT/stubs/ssh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+shift 2
+test "$1" = peer-stub
+test "${GUIDE_FAIL_PEER:-0}" != 1
+export AGENTDESK_ROOT_DIR="$GUIDE_PEER_ROOT"
+unset AGENTDESK_DEPLOY_TARGET_SHA
+exec bash -c "${2/bash -lc/bash -c}"
+SH
+    chmod +x "$TMP_ROOT/stubs/"*
+    export PATH="$TMP_ROOT/stubs:$PATH" GUIDE_PEER_ROOT="$PEER.release"
+    export GUIDE_UNEXPECTED_CALLS="$TMP_ROOT/unexpected-calls"
+    export AGENTDESK_REPO_DIR="$LEADER" AGENTDESK_ROOT_DIR="$LEADER.release"
+    export AGENTDESK_DEPLOY_PEERS=peer-stub AGENTDESK_DEPLOY_NO_DETACH=1
+    export AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=1
+    export AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS=5
+    unset AGENTDESK_DEPLOY_LOCK_HELD AGENTDESK_DEPLOY_TEST_MODE
+
+    for body in updated original; do
+        export AGENTDESK_DEPLOY_RUNTIME_GUIDE_BASE_SHA="$(git -C "$SEED" rev-parse HEAD)"
+        printf '%s\n' "$body" >"$SEED/$guide"
+        git -C "$SEED" commit --quiet -am "guide: $body"
+        guide_target="$(git -C "$SEED" rev-parse HEAD)"
+        git --git-dir="$ORIGIN" fetch --quiet "$SEED" main:main
+        git -C "$LEADER" pull --quiet --ff-only origin main
+        export AGENTDESK_DEPLOY_TARGET_SHA="$guide_target"
+        if [ "$body" = updated ]; then
+            status=0
+            out="$(GUIDE_FAIL_PEER=1 "$LEADER/scripts/deploy-release.sh" 2>&1)" || status=$?
+            [ "$status" -eq 2 ] && grep -q '^═══ DEPLOY FAILED' <<<"$out" || return 1
+            cmp "$LEADER.release/$guide" "$PEER/$guide" || return 1
+            printf 'uncommitted guide\n' >"$LEADER/$guide"
+        fi
+        out="$("$LEADER/scripts/deploy-release.sh" 2>&1)" || { printf '%s\n' "$out"; return 1; }
+        [ "$(grep -cx '═══ Deploy Complete ═══' <<<"$out")" = 1 ] || return 1
+        [ "$(tail -1 <<<"$out")" = "═══ Deploy Complete ═══" ] || return 1
+        for root in "$LEADER" "$PEER"; do
+            cmp "$root.release/$guide" "$SEED/$guide" || return 1
+        done
+        git -C "$LEADER" restore -- "$guide"
+    done
+    [ ! -e "$GUIDE_UNEXPECTED_CALLS" ]
+)
+runtime_guide_deploy || fail_test "guide-only releases must update both copies without a build or restart"
+
 if [ "$failures" -ne 0 ]; then
     printf '%s\n' "test_deploy_target_sha_6200: $failures assertion(s) failed" >&2
     exit 1
