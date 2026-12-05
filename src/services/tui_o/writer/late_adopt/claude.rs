@@ -13,6 +13,7 @@ use crate::services::tui_o::writer::binding::{
 use crate::services::tui_o::writer::host::HostIo;
 use crate::services::tui_o::writer::rotation::bound_source;
 
+pub(super) mod first_successor;
 mod prefix;
 pub mod thread {
     use sha2::{Digest, Sha256};
@@ -280,6 +281,30 @@ pub(super) async fn look<I: HostIo>(
     let Some(bound) = bound else {
         return Look::Pass("no unique transcript bound since the floor".into());
     };
+    commit(at, floor, bound, protected_parent, None).await
+}
+
+pub(super) async fn look_first_successor<I: HostIo>(
+    at: &Channel<'_, I>,
+    events: &[BindingEvent],
+    sends: (u64, u64),
+) -> Option<Look> {
+    let proof = first_successor::Proof::read(at.store, at.candidate, at.channel, events, sends)?;
+    let floor = Floor {
+        seq: proof.after(),
+        sends,
+    };
+    let bound = proof.bound();
+    Some(commit(at, floor, bound, None, Some(&proof)).await)
+}
+
+async fn commit<I: HostIo>(
+    at: &Channel<'_, I>,
+    floor: Floor,
+    bound: (SourceId, u64),
+    protected_parent: Option<u64>,
+    first_successor: Option<&first_successor::Proof>,
+) -> Look {
     let takeover = Takeover {
         io: at.io,
         channel: at.channel,
@@ -295,6 +320,7 @@ pub(super) async fn look<I: HostIo>(
         },
         origin: InitOrigin::LateClaudeTakeover,
         protected_parent,
+        first_successor,
     };
     let prefix = match (takeover.judge)(&bound.0) {
         Verdict::Eligible(prefix) => prefix,
