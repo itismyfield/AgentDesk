@@ -1,9 +1,11 @@
 """Exercise shared libtest and fallback without compiling or running Rust."""
 
+from contextlib import chdir
 import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -236,6 +238,44 @@ class LibTestArtifactTests(unittest.TestCase):
             self.assertEqual(artifact.run(["cargo", "test", "--lib"], self.root), 1)
         self.assertEqual(call.call_count, 1)
         self.assertEqual(call.call_args.args[0], [str(self.directory / "lib-tests")])
+
+    def test_archive_args_use_lf_on_windows(self):
+        out = self.root / "nightly archives"
+        upper = self.root / "crates/adk-upper-fixture"
+        upper.mkdir(parents=True)
+        (upper / "Cargo.toml").write_text('[package]\nname = "adk-upper-fixture"\n')
+        write_text = Path.write_text
+
+        def windows_write_text(path, text, encoding=None, errors=None, newline=None):
+            return write_text(path, text, encoding=encoding, errors=errors,
+                              newline="\r\n" if newline is None else newline)
+
+        def run_archive_command(argv, **kwargs):
+            if argv == ["git", "rev-parse", "HEAD"]:
+                return subprocess.CompletedProcess(argv, 0, "a" * 40 + "\n")
+            if argv[:3] == ["cargo", "nextest", "archive"]:
+                Path(argv[argv.index("--archive-file") + 1]).write_bytes(b"archive fixture")
+                return subprocess.CompletedProcess(argv, 0)
+            self.assertEqual(argv[:3], ["cargo", "nextest", "list"])
+            return subprocess.CompletedProcess(argv, 0, '{"rust-suites": {}}')
+
+        with (chdir(self.root), patch.object(subprocess, "run", side_effect=run_archive_command),
+              patch.object(Path, "write_text", windows_write_text)):
+            self.assertEqual(nextest_ci.main(["archive", "--output", str(out),
+                                              "--workspace-remap", str(self.root)]), 0)
+
+        # Like Bash read -r, consume LF without translating CRLF or splitting spaces.
+        with (out / "archive-args").open(encoding="utf-8", newline="\n") as stream:
+            archive_args = [line.removesuffix("\n") for line in stream if line.endswith("\n")]
+        with patch.object(nextest_ci, "cmd_plan", return_value=0) as plan:
+            self.assertEqual(nextest_ci.main([
+                "plan", "--universe", str(out / "universe.json"), *archive_args,
+                "--workers", "1", "--sha", "a" * 40, "--output", str(out / "plan"),
+            ]), 0)
+        self.assertEqual(plan.call_args.args[0].archive, [
+            str(out / "lib-tests.tar.zst"),
+            str(out / "lib-tests-adk-upper-fixture.tar.zst"),
+        ])
 
     def nextest_source(self):
         source = self.root / "nextest"
