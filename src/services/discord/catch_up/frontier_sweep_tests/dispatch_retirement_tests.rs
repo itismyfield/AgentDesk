@@ -3,7 +3,7 @@ use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::services::discord::catch_up::scan_progress::{self as progress, Origin};
 
 async fn shared_completion_prevents_requeue(phase2: bool) {
-    let root = scoped_runtime_root();
+    let primary_root = scoped_runtime_root();
     let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
         "catch_up_shared_completion",
         "cross-node catch-up completion",
@@ -14,11 +14,6 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
     let channel = ChannelId::new(8_518_041);
     let (checkpoint, pending, completed) = (id(1, 120), id(2, 60), id(3, 30));
     {
-        let primary_root = tempfile::tempdir().unwrap();
-        let _primary_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            primary_root.path(),
-        );
         let primary = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let primary_pool = primary.pg_pool.as_ref().unwrap();
         record_turn_receipt(
@@ -47,7 +42,9 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
             .await
             .unwrap();
     }
+    drop(primary_root);
 
+    let root = scoped_runtime_root();
     let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     {
         let mut settings = shared.settings.write().await;
