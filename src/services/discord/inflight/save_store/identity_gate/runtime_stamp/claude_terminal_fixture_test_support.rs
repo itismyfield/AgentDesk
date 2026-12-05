@@ -61,7 +61,7 @@ impl Fixture {
             provider,
             channel.get(),
             None,
-            343_742_347_365_974_026,
+            42_001,
             77_010,
             18,
             "source witness".into(),

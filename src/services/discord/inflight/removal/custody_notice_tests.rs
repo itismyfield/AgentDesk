@@ -302,6 +302,251 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     assert_eq!(snapshot(&other), before);
 }
 
+/// A retained turn with one Posted piece and one unresolved Prepared piece at boot.
+#[cfg(unix)]
+fn replay_pending(env: &Env, channel: u64) -> crate::services::tui_o::store::ChannelStore {
+    use crate::services::tui_o::shadow::{
+        CaptureBatch, CapturedRecord, ShadowProvider, SourceId, capture,
+    };
+    use crate::services::tui_o::store::{
+        InitSource, Initialized, OStore, StoreConfig, ledger::LedgerEntry,
+    };
+    use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
+
+    let row = tui_direct(env, channel, false);
+    let path = PathBuf::from(row.output_path.unwrap());
+    let mut bytes = Vec::new();
+    let mut pieces = Vec::new();
+    let mut records = Vec::new();
+    let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
+    for id in ["first", "second"] {
+        let line = serde_json::to_vec(&serde_json::json!({
+            "type": "assistant", "apiBlockIndex": 0,
+            "message": {"id": id, "content": [{"type": "text", "text": id}]}
+        }))
+        .unwrap();
+        let start = bytes.len() as u64;
+        bytes.extend_from_slice(&line);
+        bytes.push(b'\n');
+        let record = CapturedRecord {
+            start,
+            end: bytes.len() as u64,
+            line,
+        };
+        let Some(Derived::Piece(piece)) = deriver.derive(&record).pop() else {
+            panic!("expected a TUI O body piece");
+        };
+        pieces.push(piece);
+        records.push(record);
+    }
+    fs::write(&path, &bytes).unwrap();
+    let (dev, ino) = capture::file_identity(&fs::metadata(&path).unwrap());
+    let source = SourceId {
+        session_id: "fixture".into(),
+        path,
+        dev,
+        ino,
+    };
+    let runtime = env.dir().parent().unwrap().to_path_buf();
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &runtime)
+        .unwrap()
+        .unwrap();
+    let at = chrono::Utc::now();
+    store
+        .init_fixture_channel(&Initialized {
+            channel,
+            sources: vec![InitSource {
+                source_id: source.clone(),
+                delivery_start: 0,
+                prefix_hash: super::boot_custody::sha(b""),
+            }],
+            initial_anchor: 100,
+            build_digest: "fixture".into(),
+            at,
+            policy_parent: None,
+        })
+        .unwrap();
+    let era = store
+        .begin_fixture_era(&[], at, |_| unreachable!())
+        .unwrap();
+    let mut writer = store.open_channel(&era, channel).unwrap().unwrap();
+    writer
+        .append_spool(
+            &CaptureBatch {
+                source,
+                records,
+                captured_through: bytes.len() as u64,
+            },
+            &super::boot_custody::sha(&bytes),
+        )
+        .unwrap();
+    for (serial, piece) in pieces.into_iter().enumerate() {
+        let serial = serial as u64;
+        writer
+            .append_ledger(LedgerEntry::Prepared {
+                serial,
+                unit_key: piece.unit_key,
+                piece_index: piece.index,
+                payload: piece.payload,
+                anchor_id: 100 + serial,
+                epoch: 1,
+                local_retry: None,
+                notice_origin: None,
+                reply_to: None,
+            })
+            .unwrap();
+        if serial == 0 {
+            writer
+                .append_ledger(LedgerEntry::Posted {
+                    serial,
+                    msg_id: 101,
+                    confirmation: None,
+                })
+                .unwrap();
+        }
+    }
+    writer
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_output_notice_waits_for_tui_o_replay_pg() {
+    use crate::services::tui_o::store::ledger::LedgerEntry;
+
+    let (env, db, pool) = harness("boot output replay").await.unwrap();
+    let (posted, missed) = (821, 831);
+    let mut delivered = replay_pending(&env, posted);
+    let mut rejected = replay_pending(&env, missed);
+
+    let while_pending = boot(&env, Some(&pool)).await;
+    delivered
+        .append_ledger(LedgerEntry::Posted {
+            serial: 1,
+            msg_id: 102,
+            confirmation: None,
+        })
+        .unwrap();
+    rejected
+        .append_ledger(LedgerEntry::Rejected {
+            serial: 1,
+            status: 403,
+        })
+        .unwrap();
+    enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+
+    assert_eq!(while_pending, 0, "replay can still settle both turns");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, format!("channel:{missed}"));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
+    use crate::services::provider::CancelToken;
+    use crate::services::tui_o::store::ledger::LedgerEntry;
+    use crate::services::tui_o::writer::progress::{ChannelProgress, Publisher};
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+
+    let (env, db, pool) = harness("boot output beside a live turn").await.unwrap();
+    let (posted, missed) = (851, 861);
+    let mut delivered = replay_pending(&env, posted);
+    let mut rejected = replay_pending(&env, missed);
+    rejected
+        .append_ledger(LedgerEntry::Rejected {
+            serial: 1,
+            status: 403,
+        })
+        .unwrap();
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    let registry = ChannelMailboxRegistry::default();
+    let mut writers = Vec::new();
+    for channel in [posted, missed] {
+        let row = load_inflight_state_read_only(&CLAUDE, channel).unwrap();
+        let token = Arc::new(CancelToken::from_persisted_turn_nonce(row.turn_nonce));
+        assert!(
+            registry
+                .handle(ChannelId::new(channel))
+                .try_start_turn(
+                    token,
+                    UserId::new(row.request_owner_user_id),
+                    MessageId::new(row.user_msg_id),
+                )
+                .await
+        );
+        let writer = Publisher::new(channel);
+        writer.publish(ChannelProgress::default());
+        writers.push(writer);
+    }
+
+    enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let while_live = rows(&pool).await;
+    delivered
+        .append_ledger(LedgerEntry::Posted {
+            serial: 1,
+            msg_id: 102,
+            confirmation: None,
+        })
+        .unwrap();
+    for channel in [posted, missed] {
+        registry
+            .handle(ChannelId::new(channel))
+            .finish_turn(QueuePersistenceContext::new(&CLAUDE, "test", None))
+            .await;
+    }
+    enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert!(
+        while_live.is_empty(),
+        "custody warned while replay could still advance"
+    );
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, format!("channel:{missed}"));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn custody_notice_waits_for_writer_start_and_finishes_after_abort_pg() {
+    use super::custody_notice::spawn_boot_custody_notice;
+    use crate::services::discord::inflight::stale_read_test_support::CLAUDE;
+    use crate::services::tui_o::writer::{host, progress};
+    use crate::test_support::wait::await_within;
+    use std::time::Duration;
+
+    let (env, db, pool) = harness("custody notice after writer abort").await.unwrap();
+    let channel = 841;
+    let _writer = replay_pending(&env, channel);
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    let (starting, ()) = host::after_actor_abort_for_test(
+        channel,
+        async {
+            assert!(host::process_readiness().is_hosted(channel));
+            assert!(host::process_readiness().undelivered(channel).is_none());
+            assert!(progress::read(channel).is_none());
+            enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await
+        },
+        async {
+            assert!(host::process_readiness().is_hosted(channel));
+            assert!(progress::read(channel).is_none());
+            age_tree(&custody(&env), chrono::Utc::now().timestamp() - 61);
+            let task = spawn_boot_custody_notice(&CLAUDE, Some(pool.clone())).unwrap();
+            await_within(task, Duration::from_secs(5)).await.unwrap();
+        },
+    )
+    .await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert_eq!(
+        starting, 0,
+        "a claimed writer still starting can replay the turn"
+    );
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, format!("channel:{channel}"));
+}
+
 // Contract: a TUI-direct turn in custody is one notify-bot row for its channel naming the episode,
 // and boots after that row was sent, past any rolling window, add none.
 #[tokio::test(flavor = "current_thread")]
@@ -508,6 +753,15 @@ async fn old_custody_episode_shapes_preserve_bytes_and_persistent_dedupe_pg() {
     finish(db, pool).await;
 }
 
+fn age_tree(path: &Path, timestamp: i64) {
+    if path.is_dir() {
+        for entry in fs::read_dir(path).unwrap().flatten() {
+            age_tree(&entry.path(), timestamp);
+        }
+    }
+    filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(timestamp, 0)).unwrap();
+}
+
 // Delivered custody expires after seven days; unknown and undelivered episodes keep their bytes.
 #[tokio::test(flavor = "current_thread")]
 async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg() {
@@ -611,6 +865,82 @@ async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg()
     finish(db, pool).await;
 }
 
+// Exact retention boundary and a fresh descendant both decide whether the directory is retired.
+#[cfg(unix)]
+#[test]
+fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
+    use super::custody_notice::{notices, retention::remove_expired};
+    use crate::services::discord::inflight::stale_read_test_support::CLAUDE;
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("custody");
+    let dir = root.join("episode");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(dir.join("copy"), "held").unwrap();
+    fs::write(outside.join("sentinel"), "external bytes").unwrap();
+    fs::write(
+        outside.join("episode.json"),
+        json!({"episode": {"channel_id": 7_264_123, "anchorless": "external"}, "tui_direct": true})
+            .to_string(),
+    )
+    .unwrap();
+    let seconds = 1_700_000_000;
+    let cutoff = UNIX_EPOCH + Duration::from_secs(seconds);
+    let now: SystemTime = cutoff + Duration::from_secs(7 * 24 * 60 * 60);
+    age_tree(&dir, seconds as i64);
+    assert_eq!(
+        remove_expired(&dir, cutoff + Duration::from_nanos(1), now).unwrap(),
+        None,
+        "recent delivery must stay"
+    );
+    filetime::set_file_mtime(
+        dir.join("copy"),
+        filetime::FileTime::from_unix_time(seconds as i64, 1),
+    )
+    .unwrap();
+    assert_eq!(
+        remove_expired(&dir, cutoff, now).unwrap(),
+        None,
+        "recent custody copy must stay"
+    );
+    age_tree(&dir, seconds as i64);
+    symlink(&outside, dir.join("linked-revision")).unwrap();
+    filetime::set_symlink_file_times(
+        dir.join("linked-revision"),
+        filetime::FileTime::from_unix_time(seconds as i64, 0),
+        filetime::FileTime::from_unix_time(seconds as i64, 0),
+    )
+    .unwrap();
+    filetime::set_file_mtime(&dir, filetime::FileTime::from_unix_time(seconds as i64, 0)).unwrap();
+    let bytes = 4 + fs::symlink_metadata(dir.join("linked-revision"))
+        .unwrap()
+        .len();
+    assert_eq!(
+        remove_expired(&dir, cutoff, now).unwrap(),
+        Some(bytes),
+        "exactly seven days expires without traversing links"
+    );
+    assert!(!dir.exists(), "retirement removes the entire episode");
+    assert_eq!(
+        fs::read(outside.join("sentinel")).unwrap(),
+        b"external bytes"
+    );
+    symlink(&outside, &dir).unwrap();
+    assert!(
+        notices(&root, &CLAUDE).is_empty(),
+        "linked episode roots are never scanned"
+    );
+    assert!(
+        remove_expired(&dir, cutoff, now).is_err(),
+        "linked episode roots are never retired"
+    );
+    assert!(fs::symlink_metadata(&dir).unwrap().is_symlink());
+}
+
 #[tokio::test]
 async fn runtime_hygiene_custody_expires_inactive_non_direct_episodes() {
     let env = Env::new();
@@ -711,89 +1041,6 @@ async fn runtime_hygiene_owner_custody_keeps_episode_during_pending_to_inflight_
             .is_some()
     );
     assert!(episode.join("episode.json").is_file());
-}
-
-fn age_tree(path: &Path, timestamp: i64) {
-    if path.is_dir() {
-        for entry in fs::read_dir(path).unwrap().flatten() {
-            age_tree(&entry.path(), timestamp);
-        }
-    }
-    filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(timestamp, 0)).unwrap();
-}
-
-// Exact retention boundary and a fresh descendant both decide whether the directory is retired.
-#[cfg(unix)]
-#[test]
-fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
-    use super::custody_notice::retention::remove_expired;
-    use std::os::unix::fs::symlink;
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("custody");
-    let dir = root.join("episode");
-    let outside = temp.path().join("outside");
-    fs::create_dir_all(&dir).unwrap();
-    fs::create_dir_all(&outside).unwrap();
-    fs::write(dir.join("copy"), "held").unwrap();
-    fs::write(outside.join("sentinel"), "external bytes").unwrap();
-    fs::write(
-        outside.join("episode.json"),
-        json!({"episode": {"channel_id": 7_264_123, "anchorless": "external"}, "tui_direct": true})
-            .to_string(),
-    )
-    .unwrap();
-    let seconds = 1_700_000_000;
-    let cutoff = UNIX_EPOCH + Duration::from_secs(seconds);
-    let now: SystemTime = cutoff + Duration::from_secs(7 * 24 * 60 * 60);
-    age_tree(&dir, seconds as i64);
-    assert_eq!(
-        remove_expired(&dir, cutoff + Duration::from_nanos(1), now).unwrap(),
-        None,
-        "recent delivery must stay"
-    );
-    filetime::set_file_mtime(
-        dir.join("copy"),
-        filetime::FileTime::from_unix_time(seconds as i64, 1),
-    )
-    .unwrap();
-    assert_eq!(
-        remove_expired(&dir, cutoff, now).unwrap(),
-        None,
-        "recent custody copy must stay"
-    );
-    age_tree(&dir, seconds as i64);
-    symlink(&outside, dir.join("linked-revision")).unwrap();
-    filetime::set_symlink_file_times(
-        dir.join("linked-revision"),
-        filetime::FileTime::from_unix_time(seconds as i64, 0),
-        filetime::FileTime::from_unix_time(seconds as i64, 0),
-    )
-    .unwrap();
-    filetime::set_file_mtime(&dir, filetime::FileTime::from_unix_time(seconds as i64, 0)).unwrap();
-    let bytes = 4 + fs::symlink_metadata(dir.join("linked-revision"))
-        .unwrap()
-        .len();
-    assert_eq!(
-        remove_expired(&dir, cutoff, now).unwrap(),
-        Some(bytes),
-        "exactly seven days expires without traversing links"
-    );
-    assert!(!dir.exists(), "retirement removes the entire episode");
-    assert_eq!(
-        fs::read(outside.join("sentinel")).unwrap(),
-        b"external bytes"
-    );
-    symlink(&outside, &dir).unwrap();
-    assert!(
-        notices(&root, &CLAUDE).is_empty(),
-        "linked episode roots are never scanned"
-    );
-    assert!(
-        remove_expired(&dir, cutoff, now).is_err(),
-        "linked episode roots are never retired"
-    );
-    assert!(fs::symlink_metadata(&dir).unwrap().is_symlink());
 }
 
 // Both boot writers and retirement take the same stable provider sidecar lock.
