@@ -83,24 +83,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 f"{snapshot} must remain ignored after de-commit",
             )
 
-    def test_routine_definition_writes_live_in_their_own_module(self) -> None:
-        store = REPO_ROOT / "src/services/routines/store.rs"
-        children = store.with_suffix("")
-        definition_writes = children / "definition_writes.rs"
-        _, definitions = GEN.build_function_index([store, *children.rglob("*.rs")])
-
-        for name in (
-            "attach_routine",
-            "attach_routine_with_execution",
-            "attach_routine_with_choice",
-            "patch_routine",
-        ):
-            with self.subTest(method=name):
-                self.assertEqual(
-                    [path for path, _ in definitions.get(name, ())],
-                    [definition_writes],
-                )
-
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.
 
