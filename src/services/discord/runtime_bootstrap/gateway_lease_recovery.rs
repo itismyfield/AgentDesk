@@ -640,7 +640,13 @@ pub(super) async fn spawn_standby_gateway_retry(
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
+    let candidate =
+        crate::services::cluster::intake_worker_capabilities::GatewayCandidate::register(
+            provider.as_str(),
+            &token_hash,
+        );
     tokio::spawn(async move {
+        let _candidate = candidate;
         loop {
             tokio::time::sleep(standby_retry_delay()).await;
             if shared

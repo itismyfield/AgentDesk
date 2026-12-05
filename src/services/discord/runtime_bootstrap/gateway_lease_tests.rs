@@ -568,11 +568,14 @@ mod gateway_admission {
     }
 
     async fn publish_capable_peer(pool: &sqlx::PgPool, token_hash: &str) {
-        let mut capabilities = {
-            let _ready = ScopedExecutionProbe::install(&[("claude", true)]);
-            crate::services::cluster::readiness::fixture::published_capabilities()
+        use crate::services::cluster::intake_worker_capabilities::{
+            GatewayCandidate, capabilities_with_runtime_state,
         };
-        capabilities["discord_gateway_candidates"] = json!({ "claude": [token_hash] });
+        let capabilities = {
+            let _ready = ScopedExecutionProbe::install(&[("claude", true)]);
+            let _candidate = GatewayCandidate::register("claude", token_hash);
+            capabilities_with_runtime_state(&json!({}))
+        };
         sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('book','online',NOW(),$1) ON CONFLICT (instance_id) DO UPDATE SET capabilities = EXCLUDED.capabilities, last_heartbeat_at = EXCLUDED.last_heartbeat_at")
             .bind(capabilities).execute(pool).await.unwrap();
     }

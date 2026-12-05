@@ -299,7 +299,7 @@ pub(super) async fn acquire_as_preferred_gateway(
             return Ok(GatewayLeaseAttempt::Stopped);
         }
         if attempts != 0 {
-            let available = gateway_execution_available(pool, provider).await;
+            let available = gateway_execution_available(pool, token_hash, provider).await;
             #[cfg(unix)]
             if *sigterm.borrow() {
                 return Ok(GatewayLeaseAttempt::Stopped);
@@ -501,7 +501,7 @@ pub(super) async fn try_acquire_standby_gateway(
     handback_breaker: &mut GatewayHandbackBreaker,
     diagnostics: &Diagnostics,
 ) -> Result<Option<crate::db::postgres::AdvisoryLockLease>, String> {
-    if !gateway_execution_available(pool, provider).await {
+    if !gateway_execution_available(pool, token_hash, provider).await {
         return Ok(None);
     }
     diagnostics.context(
@@ -515,7 +515,11 @@ pub(super) async fn try_acquire_standby_gateway(
 
 /// Locally unable nodes yield only to a peer that can execute this provider; when
 /// none can, they acquire as before so the gateway is never left unowned.
-async fn gateway_execution_available(pool: &sqlx::PgPool, provider: &ProviderKind) -> bool {
+async fn gateway_execution_available(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    provider: &ProviderKind,
+) -> bool {
     let Some(config) = crate::config::snapshot().filter(|config| config.cluster.enabled) else {
         return true;
     };
@@ -533,7 +537,7 @@ async fn gateway_execution_available(pool: &sqlx::PgPool, provider: &ProviderKin
         tracing::warn!("GATEWAY-LEASE: could not read worker_nodes for gateway peers: {error}");
         Vec::new()
     });
-    let peer = gateway_capable_peer(&nodes, &self_id, provider);
+    let peer = gateway_capable_peer(&nodes, &self_id, provider, token_hash);
     tracing::info!(
         provider = provider.as_str(),
         ?reasons,
@@ -610,7 +614,7 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                 discord_gateway_lock_id(token_hash),
             );
             // #4351: honor the configured gateway owner before racing for the lock.
-            let available = gateway_execution_available(pool, provider).await;
+            let available = gateway_execution_available(pool, token_hash, provider).await;
             let preference = if available {
                 gateway_preference().await
             } else {
@@ -634,7 +638,9 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                     match yield_to_preferred_gateway(pool, token_hash, pref, provider, shared).await
                     {
                         YieldEnd::RestartPending => Ok(GatewayLeaseAttempt::Held),
-                        YieldEnd::Acquire if gateway_execution_available(pool, provider).await => {
+                        YieldEnd::Acquire
+                            if gateway_execution_available(pool, token_hash, provider).await =>
+                        {
                             diagnostics.context(
                                 pool,
                                 "startup",

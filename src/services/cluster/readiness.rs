@@ -155,11 +155,12 @@ pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
 }
 
 /// The first online peer whose fresh published evidence can execute this
-/// provider's gateway. Intake-poller freshness is not required of a standby.
+/// provider's gateway and advertises the same token hash.
 pub fn gateway_capable_peer<'a>(
     nodes: &'a [Value],
     self_instance_id: &str,
     provider: &ProviderKind,
+    token_hash: &str,
 ) -> Option<&'a str> {
     let now = chrono::Utc::now().timestamp_millis();
     let profile = expected_auth_profile(provider.as_str(), "", "");
@@ -167,6 +168,13 @@ pub fn gateway_capable_peer<'a>(
         let id = node.get("instance_id").and_then(Value::as_str)?;
         let capable = id != self_instance_id
             && node.get("status").and_then(Value::as_str) == Some("online")
+            && node["capabilities"]["discord_gateway_candidates"][provider.as_str()]
+                .as_array()
+                .is_some_and(|tokens| {
+                    tokens
+                        .iter()
+                        .any(|token| token.as_str() == Some(token_hash))
+                })
             && evidence(node, now).is_ok_and(|probe| {
                 gateway_provider_reasons(probe.providers.get(provider.as_str()), provider, &profile)
                     .is_empty()

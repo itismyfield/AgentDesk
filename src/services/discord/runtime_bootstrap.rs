@@ -351,6 +351,12 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     // Resolve the gateway role before spawning the intake worker. Both gateway
     // and confirmed-standby runtimes start it in observe/enforce mode, while an
     // indeterminate lease failure leaves no health-blind detached worker.
+    let _gateway_candidate = shared.pg_pool.as_ref().map(|_| {
+        crate::services::cluster::intake_worker_capabilities::GatewayCandidate::register(
+            provider.as_str(),
+            &token_hash,
+        )
+    });
     let mut handback_breaker = GatewayHandbackBreaker::for_owner(provider.as_str(), &token_hash);
     let gateway_outcome = run_bot_acquire_gateway_lease(
         &shared,

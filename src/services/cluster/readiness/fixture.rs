@@ -40,11 +40,6 @@ impl ScopedExecutionProbe {
     }
 }
 
-/// Capabilities a node heartbeat would publish from the installed probe.
-pub fn published_capabilities() -> Value {
-    local_node()["capabilities"].clone()
-}
-
 impl Drop for ScopedExecutionProbe {
     fn drop(&mut self) {
         *SNAPSHOT.write().unwrap() = self.0.take();
