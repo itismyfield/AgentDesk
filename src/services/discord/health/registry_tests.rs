@@ -196,7 +196,9 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     use axum::http::Method;
     use serde_json::{Value, json};
 
-    use crate::services::agents::delegation::{Click, Delegation, DelegationOrigin, parse_click};
+    use crate::services::agents::delegation::{
+        CardOrigin, Click, Delegation, DelegationOrigin, parse_click,
+    };
     use crate::services::discord::{
         delegation_card::post_accept_card, gateway_context_for_test, make_shared_data_for_tests,
         test_fixtures::discord_http::MockDiscord, tui_prompt_relay::relay_e2e::discord_mock,
@@ -285,7 +287,7 @@ async fn accept_card_uses_the_requesting_channels_bot() {
             buttons.iter().any(|button| {
                 button["label"] == label
                     && button["custom_id"].as_str().and_then(parse_click)
-                        == Some((click, delegation.origin.clone()))
+                        == Some((click, CardOrigin::Minted(delegation.origin.clone())))
             }),
             "missing {label} button for the delegation origin"
         );

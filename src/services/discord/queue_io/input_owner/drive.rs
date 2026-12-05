@@ -133,7 +133,33 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
                 crate::logging::intake_timing::Stage::Front,
             );
             let result = tracing::Instrument::instrument((drive.handoff)(front), timing).await;
-            let is_held = result.is_err() && held(&drive, message).await;
+            let mut is_held = result.is_err() && held(&drive, message).await;
+            if !is_held
+                && let Err(error) = &result
+                && error.starts_with("NotSent(")
+            {
+                let retry = error == crate::domain::retry_wait::IDLE_UNOBSERVED;
+                if timed || retry {
+                    let now = wall_ms(drive.channel);
+                    let front = judged.clone();
+                    let recorded = drive.mailbox.v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                        if timed {
+                            owner.keep_pre_reserve_episode(&front)?;
+                        }
+                        Ok(retry && owner.retry_idle_observer(&front, now, timed)?)
+                    });
+                    match recorded.await {
+                        Ok(retrying) => {
+                            is_held = retrying;
+                            arm_deadline(drive.clone());
+                        }
+                        Err(error) => {
+                            tracing::warn!(channel_id = drive.channel, %error, "pre-reserve hold not recorded")
+                        }
+                    }
+                }
+            }
             let episode = match &result {
                 Err(error) if is_held => Some(hold_once::Episode::of(
                     &drive.mailbox,
@@ -177,7 +203,7 @@ pub(crate) fn arm_deadline(drive: Arc<Drive>) {
 }
 
 /// The owner's next deadline (head window, readiness due, delay notice) is awaited once, never
-/// polled; under the staged policy a tick, failed or not, arms the next one.
+/// polled. A failed tick retries after a delay so a pending deadline still takes effect.
 fn settle_at_deadline(lane: Arc<Lane>, drive: Arc<Drive>) {
     tokio::spawn(async move {
         let staged = staged(&drive);
@@ -225,9 +251,6 @@ fn settle_at_deadline(lane: Arc<Lane>, drive: Arc<Drive>) {
                 }
                 Err(error) => {
                     tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled");
-                    if !staged {
-                        return;
-                    }
                     due = at.saturating_add(TICK_RETRY_MS);
                 }
             }

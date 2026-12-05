@@ -465,7 +465,7 @@ async fn a_channel_moved_to_herdr_drops_the_relaunch_with_a_notice_pg() {
     let said = fx.said();
     let told = said
         .iter()
-        .filter(|call| call.contains("Herdr 채널로 바뀌어"))
+        .filter(|call| call.contains("다음 세션"))
         .count();
     assert_eq!(told, 1, "{said:?}");
     assert!(fx.consume().await.is_none());

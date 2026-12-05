@@ -64,3 +64,13 @@ async fn runner_entry() -> impl axum::response::IntoResponse {
 
 #[cfg(test)]
 mod tests;
+
+fn redact_hook_path(path: &str) -> &str {
+    match path
+        .strip_prefix("/api/routines/")
+        .and_then(|rest| rest.split_once('/'))
+    {
+        Some((_, suffix)) if suffix.starts_with("hook/") => "/api/routines/{id}/hook/***",
+        _ => path,
+    }
+}
