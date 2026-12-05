@@ -18,6 +18,12 @@ use crate::services::herdr_launch::HerdrLaunchHost;
 use crate::services::session_host::ServerWitness;
 use crate::services::session_host::autostart::spawn::{Context, scoped_context};
 
+thread_local! {
+    /// Runs once where a request takes its claim, as a recovery ending there would.
+    pub(super) static BEFORE_CLAIM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub const CHANNEL: u64 = 7_638_200_001;
 /// Hex, as launch contexts name their executions.
 pub(super) const NONCE: &str = "7638b2000000000000000000000000aa";
