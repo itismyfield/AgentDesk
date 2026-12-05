@@ -35,24 +35,34 @@ mod evidence_ack {
     }
 
     async fn with_ack_clock(plan: impl std::future::Future<Output = ()>) {
-        use crate::test_support::wait::await_within;
         use tokio::time::{Instant, advance, pause, resume};
 
         let readback = Arc::new(Notify::new());
         let subscriber = tracing_subscriber::registry().with(ReadbackObserved(readback.clone()));
         let _subscriber = tracing::subscriber::set_default(subscriber);
-        let began = Instant::now();
-        let wall = std::time::Instant::now();
-        tokio::join!(plan, async {
-            // Leave the clock running through the HTTP readback and the evidence decision.
-            await_within(readback.notified(), Duration::from_secs(5)).await;
-            pause();
-            advance(Duration::from_millis(9_901)).await;
-            resume();
+        // A blocking task inhibits Tokio's idle auto-advance while real HTTP and PG I/O runs.
+        // It also bounds the wait if the decision starts another timer past the clock advance.
+        let (finished, released) = std::sync::mpsc::channel::<()>();
+        let wall_limit = tokio::task::spawn_blocking(move || {
+            let _ = released.recv_timeout(crate::test_support::wait::WAIT_CAP);
         });
+        pause();
+        let began = Instant::now();
+        tokio::select! {
+            () = async {
+                tokio::join!(plan, async {
+                    readback.notified().await;
+                    advance(Duration::from_millis(9_901)).await;
+                });
+            } => {}
+            _ = wall_limit => panic!("the terminal decision did not finish at the shared deadline"),
+        }
+        drop(finished);
+        let elapsed = began.elapsed();
+        resume();
         assert!(
-            began.elapsed().saturating_sub(wall.elapsed()) >= Duration::from_millis(9_800),
-            "the ACK deadline must elapse on the test clock"
+            (Duration::from_millis(9_900)..Duration::from_secs(10)).contains(&elapsed),
+            "the ACK and evidence lookup must finish in the shared budget: {elapsed:?}"
         );
     }
 
@@ -319,7 +329,7 @@ mod evidence_ack {
                 .tmux_relay_coord(channel)
                 .confirmed_end_offset
                 .load(Ordering::Acquire);
-            let began = std::time::Instant::now();
+            let began = tokio::time::Instant::now();
             let decision = plan(
                 &f,
                 &shared,
@@ -332,13 +342,13 @@ mod evidence_ack {
             );
             if injected {
                 decision.await;
+                assert!(
+                    began.elapsed() < Duration::from_secs(10),
+                    "the complete terminal decision stays within 10s"
+                );
             } else {
                 with_ack_clock(Box::pin(decision)).await;
             }
-            assert!(
-                began.elapsed() < std::time::Duration::from_secs(10),
-                "the complete terminal decision stays within 10s"
-            );
             assert_eq!(
                 wait_for_session_bound_relay_delivery_ack(
                     Some(&ack_probe),
