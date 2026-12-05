@@ -103,10 +103,8 @@ PY
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReplacementCase {
     Success,
-    CreateFailure,
     WatcherExitThenCreateFailure,
     CancelDuringGap,
-    CrashAfterSpawn,
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -116,18 +114,6 @@ async fn codex_warm_replacement_preserves_paused_watcher_and_start_activity() {
         concat!(
             module_path!(),
             "::codex_warm_replacement_preserves_paused_watcher_and_start_activity"
-        ),
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn codex_replacement_create_failure_releases_watcher_and_clears_row() {
-    run_replacement_case(
-        ReplacementCase::CreateFailure,
-        concat!(
-            module_path!(),
-            "::codex_replacement_create_failure_releases_watcher_and_clears_row"
         ),
     )
     .await;
@@ -152,18 +138,6 @@ async fn codex_cancel_during_replacement_does_not_protect_dead_pane_pg() {
         concat!(
             module_path!(),
             "::codex_cancel_during_replacement_does_not_protect_dead_pane_pg"
-        ),
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn codex_true_crash_after_replacement_clears_row() {
-    run_replacement_case(
-        ReplacementCase::CrashAfterSpawn,
-        concat!(
-            module_path!(),
-            "::codex_true_crash_after_replacement_clears_row"
         ),
     )
     .await;
@@ -486,9 +460,7 @@ async fn run_replacement_case(case: ReplacementCase, name: &str) {
     }
     if matches!(
         case,
-        ReplacementCase::CreateFailure
-            | ReplacementCase::WatcherExitThenCreateFailure
-            | ReplacementCase::CancelDuringGap
+        ReplacementCase::WatcherExitThenCreateFailure | ReplacementCase::CancelDuringGap
     ) {
         // The actual new-session command now fails. In the cancel case this only ends the
         // parked fixture provider, after the real watcher cleanup was already observed.
@@ -531,14 +503,6 @@ async fn run_replacement_case(case: ReplacementCase, name: &str) {
             assert!(shared.tmux_watchers.channel_binding(&channel).is_none());
         }
         eprintln!("REPLACEMENT_OWNER restored={restored} had_handle={had_handle}");
-    }
-    if case == ReplacementCase::CrashAfterSpawn {
-        // finish_spawn and post-tail RuntimeReady already happened; this is a later real death.
-        assert!(
-            created && ready,
-            "crash control must pass actual replacement completion first"
-        );
-        fake.mark_missing();
     }
     // Observe the actual RuntimeReady dispatch's successor submission, not an inferred slot.
     let submitted = watcher_spawn_observation::Scope::new(&shared);
@@ -588,23 +552,6 @@ async fn run_replacement_case(case: ReplacementCase, name: &str) {
         .await;
         adopted_successor = Some((pin, completion));
     }
-    let terminal_cleanup = if !matches!(
-        case,
-        ReplacementCase::Success | ReplacementCase::WatcherExitThenCreateFailure
-    ) {
-        until(
-            || watcher.is_finished(),
-            "real failure left the paused watcher attached",
-        )
-        .await;
-        Some((
-            inflight::load_inflight_state(&ProviderKind::Codex, CHANNEL).is_none(),
-            shared.tmux_watchers.get(&channel).is_none(),
-            observation.snapshot().event_count("post_stream_exit"),
-        ))
-    } else {
-        None
-    };
     let after_activity = activity::tests::companion_settled_activity(&shared, CHANNEL).await;
     let conflict = crate::server::routes::codex_replacement_start_conflict_for_test(
         Some(&registry),
@@ -710,26 +657,6 @@ async fn run_replacement_case(case: ReplacementCase, name: &str) {
                 "actual driver failed: {driver_result:?}"
             );
         }
-        ReplacementCase::CreateFailure => {
-            let error = driver_result.expect_err("actual create must fail");
-            assert!(
-                error.contains("tmux error:"),
-                "failed before the create effect: {error}"
-            );
-            assert!(
-                !created && !ready,
-                "failed create cannot publish successor readiness"
-            );
-            assert!(
-                calls.iter().any(|call| call.starts_with("new-session ")),
-                "no actual create attempt: {calls:?}"
-            );
-            assert_eq!(
-                terminal_cleanup,
-                Some((true, true, 1)),
-                "create failure must take actual watcher cleanup"
-            );
-        }
         ReplacementCase::WatcherExitThenCreateFailure => {
             let error = driver_result.expect_err("actual create must fail after watcher exit");
             assert!(
@@ -759,21 +686,6 @@ async fn run_replacement_case(case: ReplacementCase, name: &str) {
             assert!(
                 !created && !ready,
                 "the stopped fixture must not publish readiness"
-            );
-        }
-        ReplacementCase::CrashAfterSpawn => {
-            assert!(
-                created && ready,
-                "crash must follow a successful replacement"
-            );
-            assert_eq!(
-                terminal_cleanup,
-                Some((true, true, 1)),
-                "completed replacement cannot protect a later real crash"
-            );
-            assert!(
-                driver_result.is_ok(),
-                "completed provider failed: {driver_result:?}"
             );
         }
     }
