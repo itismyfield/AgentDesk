@@ -78,6 +78,30 @@ async fn message_outbox_circuit_stamp_constraints_are_validated_pg() {
 }
 
 #[tokio::test]
+async fn message_outbox_cancelled_metadata_constraint_is_validated_pg() {
+    use crate::dispatch::test_support::DispatchPostgresTestDb;
+
+    let db =
+        DispatchPostgresTestDb::create("outbox_cancelled_metadata", "outbox cancelled metadata")
+            .await;
+    let pool = db.connect_and_migrate().await;
+    let validated: bool = sqlx::query_scalar(
+        "SELECT convalidated FROM pg_constraint
+         WHERE conrelid = 'message_outbox'::regclass
+           AND conname = 'message_outbox_cancelled_metadata'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read message outbox cancelled metadata CHECK validation state");
+    pool.close().await;
+    db.drop().await;
+    assert!(
+        validated,
+        "message_outbox_cancelled_metadata must be validated"
+    );
+}
+
+#[tokio::test]
 async fn episode_transition_allocates_next_epoch_and_stale_cas_fails_pg() {
     let Some((db, pool)) = setup("circuit_allocate_episode").await else {
         return;
