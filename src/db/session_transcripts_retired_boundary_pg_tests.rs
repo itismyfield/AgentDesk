@@ -209,6 +209,75 @@ async fn prompt_boundary_session(pool: &PgPool) -> Result<Option<String>> {
 }
 
 #[tokio::test]
+async fn legacy_clear_does_not_revive_consumed_recent_context_pg() -> Result<()> {
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "agentdesk_legacy_clear_context",
+        "mixed-version clear boundary",
+    )
+    .await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    assert!(persist_turn_db(Some(&pool), entry("session-a")).await?);
+    context_boundary(&pool, Some("session-a")).await?;
+    assert_eq!(
+        prompt_boundary_session(&pool).await?.as_deref(),
+        Some("session-a")
+    );
+    let fence = capture_channel_clear_fence(Some(&pool), CHANNEL).await;
+    assert!(persist_turn_db_with_clear_fence(Some(&pool), entry("session-b"), Some(fence)).await?);
+    assert_eq!(prompt_boundary_session(&pool).await?, None);
+
+    // Run the pre-0210 clear writer under its production channel lock.
+    let mut tx = begin_channel_clear_boundary_tx(&pool).await?;
+    lock_channel_transcript_clear_fence(&mut tx, CHANNEL).await?;
+    sqlx::query(
+        "INSERT INTO channel_session_clear_boundaries (
+             channel_id, cleared_at, cleared_through_id, clear_generation
+         )
+         SELECT $1, NOW(), COALESCE(MAX(id), 0), 1
+           FROM session_transcripts
+          WHERE channel_id = $1
+         ON CONFLICT (channel_id) DO UPDATE SET
+             cleared_at = GREATEST(
+                 channel_session_clear_boundaries.cleared_at,
+                 EXCLUDED.cleared_at
+             ),
+             cleared_through_id = GREATEST(
+                 channel_session_clear_boundaries.cleared_through_id,
+                 EXCLUDED.cleared_through_id
+             ),
+             clear_generation = channel_session_clear_boundaries.clear_generation + 1",
+    )
+    .bind(CHANNEL)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let (legacy_pairs, legacy_boundary) =
+        fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
+
+    // This is the boundary write performed by a fresh goal without a selector.
+    record_recent_context_boundary(
+        Some(&pool),
+        CHANNEL,
+        &RecentContextBoundary {
+            kind: RecentContextBoundaryKind::ContextSevered,
+            previous_session: None,
+        },
+    )
+    .await?;
+    let after_fresh = prompt_boundary_session(&pool).await?;
+
+    pool.close().await;
+    db.drop().await;
+    assert!(
+        legacy_boundary.is_none(),
+        "legacy clear exposed the consumed boundary: {legacy_boundary:?}"
+    );
+    assert!(legacy_pairs.is_empty());
+    assert_eq!(after_fresh, None, "fresh goal inherited a consumed session");
+    Ok(())
+}
+
+#[tokio::test]
 async fn recent_context_reclear_preserves_unconsumed_and_replaces_with_the_new_session_pg()
 -> Result<()> {
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
