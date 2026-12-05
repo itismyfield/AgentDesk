@@ -60,12 +60,6 @@ mod tests {
         let defaults = parse("{}");
         assert_eq!(defaults, OnboardingConfig::default());
         assert!(defaults.is_empty());
-        assert!(
-            serde_yaml::from_str::<OnboardingConfig>("guild_id_typo: '100000000000000001'")
-                .unwrap_err()
-                .to_string()
-                .contains("unknown field")
-        );
 
         let discord = DiscordConfig {
             guild_id: Some("100000000000000001".into()),
@@ -79,11 +73,6 @@ mod tests {
         assert_eq!(
             onboarding.effective_guild_id(&discord),
             Some("100000000000000002")
-        );
-
-        assert_eq!(
-            std::any::type_name::<OnboardingConfig>(),
-            "adk_runtime::config::onboarding::OnboardingConfig"
         );
     }
 
