@@ -201,6 +201,18 @@ fn locked<T>(set: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Readiness {
+    /// Reserves a writer generation through the normal claim path and releases it on drop.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn claim_for_test(self: &Arc<Self>, channel: u64) -> impl Drop + use<> {
+        struct TestClaim(Option<ReadinessClaim>);
+        impl Drop for TestClaim {
+            fn drop(&mut self) {
+                self.0.take().unwrap().release();
+            }
+        }
+        TestClaim(Some(self.claim(channel).expect("channel is unhosted")))
+    }
+
     /// The generation whose claim hosts `channel`, read now. A claim is not a live host: one whose
     /// actor ended abnormally keeps it. No claim does mean no host, as each claims before it spawns.
     pub fn hosted_by(&self, channel: u64) -> Option<u64> {

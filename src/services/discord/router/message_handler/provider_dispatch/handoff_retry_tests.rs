@@ -610,6 +610,7 @@ mod held_once_tests {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
     use crate::services::discord::queue_io::input_owner::drive::{self, Front, Handoff};
     use crate::services::provider::ProviderKind;
+    use crate::services::tui_o::writer::host::process_readiness;
     use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use poise::serenity_prelude::{ChannelId, MessageId};
@@ -670,9 +671,8 @@ mod held_once_tests {
             crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
         ));
 
-        // Five looks under one Modal hold whose detail changes, CopyMode, Modal and a repeat; a
-        // ninth look's reach proves the eighth settled, and it waits until all is observed.
-        const HOLDS: [&str; 8] = [
+        // Repeat the last Modal hold across a writer replacement before the drive records it.
+        const HOLDS: [&str; 9] = [
             "Modal: /tmp/pane-a 1",
             "Modal: /tmp/pane-b 2",
             "Modal: /tmp/pane-c 3",
@@ -681,6 +681,7 @@ mod held_once_tests {
             "CopyMode",
             "Modal",
             "Modal: /tmp/pane-f 6",
+            "Modal",
         ];
         let (looks, observed) = (Arc::new(AtomicUsize::new(0)), Arc::new(Notify::new()));
         let (seen, held, release) = (looks.clone(), mailbox.clone(), observed.clone());
@@ -701,7 +702,32 @@ mod held_once_tests {
             })
         });
         let at = (ProviderKind::Codex, channel);
-        let drive = owner_drive((mailbox.clone(), None), at, idle, Some(shared.clone()));
+        let mut drive = owner_drive((mailbox.clone(), None), at, idle, Some(shared.clone()));
+        let readiness = process_readiness();
+        let writer = Arc::new(Mutex::new(Some(readiness.claim_for_test(channel))));
+        let first_host = readiness.hosted_by(channel).unwrap();
+        let wrap = Arc::get_mut(&mut drive).unwrap();
+        let handoff = wrap.handoff.clone();
+        let handoff_looks = looks.clone();
+        wrap.handoff = Arc::new(move |front| {
+            let (handoff, looks, writer) = (handoff.clone(), handoff_looks.clone(), writer.clone());
+            let readiness = readiness.clone();
+            Box::pin(async move {
+                let result = handoff(front).await;
+                if looks.load(Ordering::SeqCst) == HOLDS.len() - 1 {
+                    assert_eq!(
+                        spy::seen(channel),
+                        (3, 3),
+                        "host A's repeat skipped both effects"
+                    );
+                    let mut writer = writer.lock().unwrap();
+                    drop(writer.take());
+                    *writer = Some(readiness.claim_for_test(channel));
+                    assert_ne!(readiness.hosted_by(channel), Some(first_host));
+                }
+                result
+            })
+        });
         // After each look settled: the queue file's inode and bytes, REST requests, reaction ops.
         let mut after = Vec::new();
         for look in 1..=HOLDS.len() + 1 {
@@ -726,8 +752,8 @@ mod held_once_tests {
         }
         assert_eq!(
             spy::seen(channel),
-            (3, 3),
-            "one notice candidate and marker per hold: Modal, CopyMode, Modal again"
+            (4, 4),
+            "host B's first refusal runs one notice candidate and one marker"
         );
         let (file, rest, ops) = &after[1];
         // The first hold claimed its notice durably, tried its post once and added its marker.
@@ -749,7 +775,12 @@ mod held_once_tests {
             );
         }
         // The failed post is never retried by a later hold either: the claim stays spent.
-        assert_eq!(posts(&after[8].1), 1, "{:?}", after[8].1);
+        assert_eq!(
+            posts(&after[HOLDS.len()].1),
+            1,
+            "{:?}",
+            after[HOLDS.len()].1
+        );
         observed.notify_one();
     }
 }
