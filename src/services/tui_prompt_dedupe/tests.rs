@@ -2353,7 +2353,7 @@ fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
         .unwrap_or_else(|poison| poison.into_inner());
     reset_state();
     let command_args = "매 주기마다: (1) sonnet 모델 서브에이전트를 스폰해 \
-        **adk-cc 채널(1479671298497183835)만** 조사시키고 보고받는다";
+        **adk-cc 채널(100000000000000031)만** 조사시키고 보고받는다";
 
     // 1st observation (hook path): raw invocation echo, published normally.
     let invocation_echo = format!("/loop {command_args}");
