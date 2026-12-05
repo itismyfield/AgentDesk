@@ -170,11 +170,6 @@ pub(crate) fn judge(
                     continue;
                 }
                 match label {
-                    // A different token identifies a different execution of this channel.
-                    Label::Marked(marked)
-                        if pane.label == owner.logical_key
-                            && marked != nonce
-                            && ctx.execution_nonce != nonce => {}
                     Label::Marked(marked) if marked != ctx.execution_nonce => {
                         return held(
                             pane,
