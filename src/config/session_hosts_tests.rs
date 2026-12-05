@@ -1,7 +1,7 @@
 use super::*;
 use crate::config::load_from_path;
 
-const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}\n      gemini: {id: '43'}";
+const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}\n      gemini: {id: '43'}\n      claude_pipe: {id: '44', provider: claude, runtime: pipe}";
 
 /// An endpoint whose paths are written as YAML strings; a temp dir path is absolute everywhere.
 fn endpoint(node: &str, socket: &str, home: &str) -> String {
@@ -27,6 +27,136 @@ fn load(root: &std::path::Path, session_hosts: &str) -> Result<Config> {
 
 fn herdr(endpoints: &str, channels: &str) -> String {
     format!("session_hosts: {{herdr: {{endpoints: {endpoints}, channels: {channels}}}}}")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_hosts_boot_default_and_tmux_exceptions() {
+    use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
+    use crate::services::discord_config_audit::load_runtime_config_for_audit;
+    use approval_store::{ApprovalStore, FileApprovalStore, Loaded};
+    use migration::{MigrationRow, NoHoldStore, RowSource, select};
+
+    struct Rows(bool);
+    impl RowSource for Rows {
+        async fn rows(&self, _: &BTreeSet<u64>) -> std::result::Result<Vec<MigrationRow>, String> {
+            Ok(self
+                .0
+                .then(|| MigrationRow {
+                    id: 1,
+                    channel: 42,
+                    record: HostedRecord::Unknown(serde_json::json!({"schema": 999})),
+                })
+                .into_iter()
+                .collect())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let socket = serde_json::to_string(&root.path().join("herdr.sock")).unwrap();
+    let home = serde_json::to_string(root.path()).unwrap();
+    let mini = endpoint("mac-mini", &socket, &home);
+    let explicit = endpoint("mac-book", &socket, &home);
+    let section = |rules: &str| {
+        format!(
+            "session_hosts:\n  herdr:\n    endpoints: {{mini: {mini}, explicit: {explicit}}}\n{rules}"
+        )
+    };
+    let legacy = "    channels: {'42': explicit}\n";
+    for (case, rules, occupied, boot, audit_error) in [
+        (
+            "default",
+            "    default_endpoint: mini\n",
+            false,
+            Some([Some("mini"), Some("mini")]),
+            None,
+        ),
+        (
+            "overrides",
+            "    default_endpoint: mini\n    channels: {'42': explicit}\n  tmux_channels: ['41', '44']\n",
+            false,
+            Some([None, Some("explicit")]),
+            None,
+        ),
+        (
+            "all assigned",
+            "    channels: {'42': explicit}\n  tmux_channels: ['41']\n",
+            false,
+            Some([None, Some("explicit")]),
+            None,
+        ),
+        (
+            "legacy",
+            legacy,
+            false,
+            Some([None, Some("explicit")]),
+            Some("default_endpoint is required"),
+        ),
+        (
+            "unknown endpoint",
+            "    default_endpoint: unknown\n",
+            false,
+            None,
+            Some("default_endpoint names unknown endpoint"),
+        ),
+        (
+            "unknown explicit endpoint",
+            "    default_endpoint: mini\n    channels: {'42': unknown}\n",
+            false,
+            None,
+            Some("channel 42 names unknown endpoint"),
+        ),
+        (
+            "conflict",
+            "    default_endpoint: mini\n    channels: {'41': mini}\n  tmux_channels: ['041']\n",
+            false,
+            None,
+            Some("listed in both"),
+        ),
+        (
+            "occupied endpoint",
+            "    default_endpoint: mini\n",
+            true,
+            Some([None, Some("explicit")]),
+            None,
+        ),
+    ] {
+        let case_root = root.path().join(case);
+        std::fs::create_dir(&case_root).unwrap();
+        let prior = load(&case_root, &section(legacy)).unwrap();
+        let store = FileApprovalStore(Some(case_root.join("approval")));
+        store
+            .save(&BootSessionHosts::from_config(&prior).unwrap())
+            .unwrap();
+
+        let loaded = load(&case_root, &section(rules));
+        let audit = {
+            let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+            load_runtime_config_for_audit(&case_root)
+        };
+        if let Some(message) = audit_error {
+            let error = audit.expect_err(case);
+            assert!(error.contains(message), "{case}: {error}");
+        } else {
+            audit.expect(case);
+        }
+
+        let Some(expected) = boot else {
+            assert!(loaded.is_err(), "{case} must reject boot");
+            continue;
+        };
+        let config = loaded.expect(case);
+        let candidate = BootSessionHosts::from_config(&config).expect(case);
+        let selection = select(candidate, &store, &Rows(occupied), &NoHoldStore, false).await;
+        let Loaded::Known(approved, None) = store.load() else {
+            panic!("{case}: restart did not leave a readable approval");
+        };
+        for hosts in [selection.hosts(), &approved] {
+            let endpoint = |channel| hosts.herdr_endpoint(channel).map(|ep| ep.key.as_str());
+            assert_eq!([endpoint(41), endpoint(42)], expected, "{case}");
+            assert_eq!([endpoint(43), endpoint(44)], [None, None], "{case}");
+        }
+    }
 }
 
 // The boot loader takes a complete endpoint for registered Claude or Codex TUI channels, refuses

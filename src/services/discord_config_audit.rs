@@ -146,6 +146,14 @@ pub fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
     })
 }
 
+/// The explicit audit is stricter than the startup reconciliation of a legacy YAML.
+pub fn load_runtime_config_for_audit(root: &Path) -> Result<LoadedRuntimeConfig, String> {
+    let loaded = load_runtime_config(root)?;
+    crate::config::session_hosts::audit_default(&loaded.config)
+        .map_err(|error| format!("Invalid config '{}': {error:#}", loaded.path.display()))?;
+    Ok(loaded)
+}
+
 pub fn audit_and_reconcile_config_only(
     root: &Path,
     mut config: Config,

@@ -51,7 +51,7 @@ pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value 
                 view["migration_refused"] =
                     (migration.reason == "session_hosts_migration_refused").into();
                 view["migration"] = serde_json::json!(migration);
-                view["candidate"] = serde_json::json!(metadata.map(|m| m.candidate()));
+                view["candidate"] = serde_json::json!(metadata.map(|m| m.candidate().config()));
                 view["applied"] = serde_json::json!(boot.config());
             }
             managed_herdr::summarize(&mut view);

@@ -419,7 +419,7 @@ async fn returned_inputs_roll_back_twice_and_each_original_runs_once_in_fifo() {
         hold_denied(a, 17);
         let held = hold_denied(b, 18);
         let first = f.legacy(SOCKET);
-        let digest = |hosts: &BootSessionHosts| migration::binding_digest(hosts.config(), CHANNEL);
+        let digest = |hosts: &BootSessionHosts| migration::binding_digest(hosts, CHANNEL);
         let refused = Some("session_hosts_migration_refused");
         assert_eq!(
             boot(&mut slot, &approvals, &first, false, true).await,

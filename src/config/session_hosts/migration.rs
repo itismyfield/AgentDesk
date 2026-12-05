@@ -8,9 +8,9 @@ pub use consent_holds::ConsentHolds;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
+use super::BootSessionHosts;
 use super::approval_store::{ApprovalStore, Loaded};
 use super::projection::Projection;
-use super::{BootSessionHosts, ChannelEndpoint, SessionHostsConfig};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -23,7 +23,7 @@ pub struct Diagnostic {
 
 pub struct HostsBootSelection {
     hosts: BootSessionHosts,
-    candidate: SessionHostsConfig,
+    candidate: BootSessionHosts,
     diagnostic: Option<Diagnostic>,
     admission_stopped: bool,
 }
@@ -36,7 +36,7 @@ impl HostsBootSelection {
     fn new(hosts: BootSessionHosts, candidate: &BootSessionHosts) -> Self {
         Self {
             hosts,
-            candidate: candidate.config.clone(),
+            candidate: candidate.clone(),
             diagnostic: None,
             admission_stopped: false,
         }
@@ -110,24 +110,17 @@ pub trait HoldSource {
 
 /// Names one channel's endpoint binding; a returned input is reserved for exactly this value.
 #[cfg(unix)]
-pub fn binding_digest(hosts: &SessionHostsConfig, channel: u64) -> Option<[u8; 32]> {
+pub fn binding_digest(hosts: &BootSessionHosts, channel: u64) -> Option<[u8; 32]> {
     use sha2::{Digest, Sha256};
-    let mapped = super::projected_channels(hosts).ok()?.remove(&channel)?;
-    let mode = hosts.herdr.endpoints.get(&mapped.key)?.mode;
-    let ChannelEndpoint {
-        key,
-        execution_node,
-        socket_path,
-        herdr_home,
-        herdr_session,
-    } = mapped;
+    let mapped = hosts.herdr_endpoint(channel)?;
+    let mode = hosts.config.herdr.endpoints.get(&mapped.key)?.mode;
     let bound = (
         channel,
-        key,
-        execution_node,
-        socket_path,
-        herdr_home,
-        herdr_session,
+        &mapped.key,
+        &mapped.execution_node,
+        &mapped.socket_path,
+        &mapped.herdr_home,
+        &mapped.herdr_session,
         mode,
     );
     Some(Sha256::digest(serde_json::to_vec(&bound).ok()?).into())

@@ -2165,6 +2165,7 @@ session-lifecycle/SessionTransitionLeaseIdentityRegistryOwn.cfg	SessionTransitio
 session-lifecycle/SessionTransitionLeaseIdentityRegistryShared.cfg	SessionTransitionLeaseIdentity	LeaseFitsOnlyItsMaker,BorrowedFromOwnGuard,HostsHoldSeparateLocks	-
 session-lifecycle/SessionTransitionLeaseIdentitySameToken.cfg	SessionTransitionLeaseIdentity	UnplacedCoversOnlyItsMaker,UnplacedHoldsCoveredHostsLock	-
 session-lifecycle/SessionTransitionLeaseIdentitySharedEngineHost.cfg	SessionTransitionLeaseIdentity	BorrowedFromOwnGuard,HostsHoldSeparateLocks	-
+session-lifecycle/SessionHostSelection.cfg	SessionHostSelection	-	-
 session-lifecycle/TmuxSession.cfg	TmuxSession	NoDeadlock,RowNamesSession,RowOnlyWithTurn	-
 session-lifecycle/TmuxSessionNamingDuplicateKill.cfg	TmuxSession	NoDuplicateKill	-
 session-lifecycle/TmuxSessionNamingFixed.cfg	TmuxSession	-	-

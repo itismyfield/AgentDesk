@@ -2158,7 +2158,7 @@ pub fn cmd_config_audit(dry_run: bool) -> Result<(), String> {
         crate::runtime_layout::ensure_runtime_layout(&root)?;
     }
 
-    let loaded = crate::services::discord_config_audit::load_runtime_config(&root)?;
+    let loaded = crate::services::discord_config_audit::load_runtime_config_for_audit(&root)?;
     let outcome = crate::services::discord_config_audit::audit_and_reconcile_config_only(
         &root,
         loaded.config,

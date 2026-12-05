@@ -85,14 +85,17 @@ fn rollback_target(channel: u64) -> Result<([u8; 32], String), String> {
         }
         let candidate = metadata.candidate();
         let key = candidate
-            .herdr
-            .channels
-            .iter()
-            .find_map(|(raw, key)| (raw.trim().parse() == Ok(channel)).then_some(key))
+            .herdr_endpoint(channel)
+            .map(|mapped| &mapped.key)
             .filter(|key| {
-                candidate.herdr.endpoints.get(*key).is_some_and(|endpoint| {
-                    endpoint.mode == session_hosts::EndpointMode::LegacyDedicated
-                })
+                candidate
+                    .config()
+                    .herdr
+                    .endpoints
+                    .get(*key)
+                    .is_some_and(|endpoint| {
+                        endpoint.mode == session_hosts::EndpointMode::LegacyDedicated
+                    })
             })
             .ok_or("부팅 후보 설정이 이 채널을 legacy_dedicated endpoint로 매핑하지 않습니다.")?;
         let target = binding_digest(candidate, channel)
@@ -168,7 +171,7 @@ async fn close(data: &Data, channel: u64) -> Result<String, String> {
                     )
                 })
         });
-        let approved = || session_hosts::with_boot(|boot| binding_digest(boot?.config(), channel));
+        let approved = || session_hosts::with_boot(|boot| binding_digest(boot?, channel));
         durable.then(approved).flatten()
     });
     let (mut closed, mut waiting, mut elsewhere) = (0, 0, 0);
