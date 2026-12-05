@@ -1475,6 +1475,44 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_owner_bound_during_the_mailbox_read_keeps_its_health_vote() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        runtime.block_on(HealthRegistry::owner_evidence_scope(async {
+            let probes = HealthProbeRuntime::over_fake_tmux(4, false);
+            let registry = HealthRegistry::new();
+            let (channel, shared) = owner_only(&registry, &["gone-first"]).await;
+            let built = built_over(&probes, &registry).await;
+            let vote = format!("relay_verdict_unknown_claude_{channel}");
+            assert!(built.degraded_reasons.contains(&vote));
+            let json = serde_json::to_value(&built).expect("snapshot json");
+            let mut barrier = shared.mailboxes.hold_health_snapshot_for_test(channel);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            let settle = HealthRegistry::settle_owner_evidence(built.status, json, deadline);
+            let bind = async {
+                barrier.first_received().await;
+                assert!(
+                    shared
+                        .tmux_watchers
+                        .retain_owner_during_session_rebind("slowpid-present", channel,)
+                );
+                barrier.release();
+            };
+            let ((status, json), ()) = tokio::join!(settle, bind);
+            assert!(
+                json["degraded_reasons"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&vote.into()),
+                "owner bound during mailbox read lost its health vote"
+            );
+            assert_eq!(status, HealthStatus::Degraded);
+        }));
+    }
+
     /// An in-flight row that cannot be read is not an absent one.
     #[cfg(unix)]
     #[test]
