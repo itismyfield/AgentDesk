@@ -20,11 +20,11 @@ pub use agent_memory::{
     AgentDef, FileMemoryConfig, McpMemoryConfig, MemoryConfig, SharedKnowledgeInjection,
 };
 mod agent_channels;
+use agent_channels::default_true;
 pub use agent_channels::{
     AgentChannel, AgentChannelConfig, AgentChannels, normalize_cache_ttl_minutes,
     normalize_dispatch_profile,
 };
-use agent_channels::default_true;
 mod discord;
 pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
 mod channel_alias;
