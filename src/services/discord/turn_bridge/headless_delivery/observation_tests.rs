@@ -8,7 +8,7 @@ use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::{ChannelId, MessageId};
 use std::sync::Arc;
 
-use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+pub(super) use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
 use crate::services::cluster::intake_router_hook::owner_record::output;
 use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::outbound::raw_output::test_support as recording;
