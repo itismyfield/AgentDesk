@@ -178,6 +178,8 @@ pub(crate) enum Commands {
     Herdr(crate::cli::herdr::HerdrArgs),
     /// Ask the operator to decide, and read a Decision request
     Decision(crate::cli::decision::DecisionArgs),
+    /// Read-only checks of the O writer against local transcripts
+    O(crate::cli::o::OArgs),
 }
 
 /// Subcommands for `adk query` (issue #2651).
@@ -776,6 +778,7 @@ mod tests {
             "activity",
             "herdr",
             "decision",
+            "o",
             "help",
         ];
 

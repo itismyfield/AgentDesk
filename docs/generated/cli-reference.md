@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 56
-- Commands including nested subcommands: 105
+- Top-level commands: 57
+- Commands including nested subcommands: 107
 
 ## Global options
 
@@ -131,6 +131,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
 | [`agentdesk decision ask`](#agentdesk-decision-ask) | Store a Decision request from a JSON body; nothing is posted until publication is wired |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
+| [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
+| [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
 
 ## Commands
 
@@ -1317,3 +1319,25 @@ Usage: `agentdesk decision get <ID>`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `<ID>` | `String` |  | Request id the ask answered |
+
+## `agentdesk o`
+
+Read-only checks of the O writer against local transcripts
+
+Usage: `agentdesk o <COMMAND>`
+
+Subcommands:
+
+- `replay` — Re-derive recent transcripts through the writer's parser, seals and block rules
+
+### `agentdesk o replay`
+
+Re-derive recent transcripts through the writer's parser, seals and block rules
+
+Usage: `agentdesk o replay [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--provider <PROVIDER>` | `claude`, `codex` | `claude` | Transcript provider; picks the default root under the home directory |
+| `--root <ROOT>...` | `PathBuf` (repeatable) |  | Transcript directory inside the home directory (repeatable) |
+| `--days <DAYS>` | `u64` | `7` | Only transcripts modified within this many days |
