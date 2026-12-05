@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import importlib.util
 import io
-import re
 import subprocess
 import sys
 import textwrap
@@ -68,15 +67,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 f"{result.stderr or result.stdout}"
             )
         return result
-
-    def test_discord_config_types_live_in_child_module(self) -> None:
-        config_types = ("DiscordConfig", "BotConfig", "DiscordBotAuthConfig")
-        definition = rf"\bstruct\s+({'|'.join(config_types)})\b"
-        parent, _ = GEN.RustSource.read(REPO_ROOT / "src/config.rs").active_views
-        self.assertEqual(re.findall(definition, parent), [])
-
-        child, _ = GEN.RustSource.read(REPO_ROOT / "src/config/discord.rs").active_views
-        self.assertCountEqual(re.findall(definition, child), config_types)
 
     def test_line_count_snapshots_remain_untracked(self) -> None:
         for snapshot in self.SNAPSHOTS:

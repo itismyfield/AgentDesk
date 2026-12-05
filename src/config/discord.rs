@@ -35,11 +35,8 @@ pub struct DiscordConfig {
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct BotConfig {
-    // Issue #2047 Finding 6 — bot token must never leave the process via
-    // Serialize/Debug. Settings.runtime-config and any future debug log
-    // (`tracing::debug!("{:?}", state.config)`) would otherwise echo the raw
-    // Discord secret. `skip_serializing` drops the field from JSON output and
-    // the manual `Debug` impl below masks the value as `<redacted>`.
+    // Serialization omits the bot token and Debug redacts it so runtime
+    // settings responses and debug logs keep the token private.
     #[serde(default, skip_serializing)]
     pub token: Option<String>,
     #[serde(default)]
