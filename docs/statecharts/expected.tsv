@@ -1862,6 +1862,8 @@ session-lifecycle/HerdrHandoffHeldInProgress.cfg	HerdrHandoffHeld	-	-
 session-lifecycle/HerdrHandoffHeldInProgressRecovers.cfg	HerdrHandoffHeld	-	-
 session-lifecycle/HerdrHandoffHeldInProgressRefused.cfg	HerdrHandoffHeld	-	-
 session-lifecycle/HerdrHandoffHeldInProgressRefusedHeld1.cfg	HerdrHandoffHeld	BoundedHolds	FrontProgress
+session-lifecycle/HerdrHandoffHeldLookupCap.cfg	HerdrHandoffHeld	-	-
+session-lifecycle/HerdrHandoffHeldLookupForever.cfg	HerdrHandoffHeld	LookupStops	-
 session-lifecycle/HerdrHandoffHeldNoCount.cfg	HerdrHandoffHeld	BoundedHolds	FrontProgress
 session-lifecycle/HerdrHandoffHeldNoRelease.cfg	HerdrHandoffHeld	EndedLeftDelivers	-
 session-lifecycle/HerdrHandoffHeldOtherTarget.cfg	HerdrHandoffHeld	-	-
@@ -1873,6 +1875,7 @@ session-lifecycle/HerdrHandoffHeldPersistentCloseHeld1.cfg	HerdrHandoffHeld	Boun
 session-lifecycle/HerdrHandoffHeldQueueCancelDropsCustody.cfg	HerdrHandoffHeld	CustodyKept	-
 session-lifecycle/HerdrHandoffHeldReleaseUnended.cfg	HerdrHandoffHeld	OnlyEndedLeftReleased	-
 session-lifecycle/HerdrHandoffHeldRetryForever.cfg	HerdrHandoffHeld	BoundedHolds	FrontProgress
+session-lifecycle/HerdrHandoffHeldRoundCount.cfg	HerdrHandoffHeld	LookupStops,StopsOnStreak	-
 session-lifecycle/HerdrHandoffHeldSendBeforeEnd.cfg	HerdrHandoffHeld	NoSendBeforeEnd	-
 session-lifecycle/HerdrHandoffHeldSharedBudget.cfg	HerdrHandoffHeld	OwnBudget,QuietWhenEmpty	-
 session-lifecycle/HerdrHandoffHintBefore.cfg	HerdrSession	-	HandoffProgress
