@@ -26,6 +26,13 @@ class PrCacheGate(unittest.TestCase):
         full = simulate(paths, "false", sweep_cache="full")
         self.assertEqual(full.results["rust_build"], "skipped")
         self.assertEqual(full.gate(), "success")
+        needs = {job: {"result": full.results[job]} for job in full.jobs["required_contexts"]["needs"]}
+        needs["changes"]["outputs"] = full.changes
+        with patch.dict(os.environ, {"PINS_OUTCOME": "success", "RUN_CANCELLED": "true"}):
+            with redirect_stdout(StringIO()) as output:
+                rc = fixtures.nci.main(["required-gate", "--needs-json", json.dumps(needs)])
+        self.assertEqual(rc, 1)
+        self.assertIn("run cancelled", output.getvalue())
         rejected_cap = simulate(paths, "false", sweep_cache="full", cap_outcome="failure")
         self.assertEqual(rejected_cap.results["scripts"], "success")
         self.assertEqual(rejected_cap.results["rust_tests"], "success")
@@ -53,7 +60,7 @@ class ReusePrSweep(fixtures.Fixture):
         self.merge = fixtures.SHA
         self.plan = self.plan_ok([f"m::test_{i}" for i in range(12)], workers=12, mode="all-once")
         with patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "1"}):
-            self.worker_artifacts(self.plan)
+            self.worker_artifacts(self.plan, results="nextest-results")
         self.run = {
             "id": 7, "event": "pull_request", "path": ".github/workflows/ci-pr.yml",
             "repository": {"full_name": self.repo}, "head_repository": {"full_name": self.repo},
@@ -88,22 +95,32 @@ class ReusePrSweep(fixtures.Fixture):
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", source)
         return self.git("rev-parse", "HEAD")
 
-    def invoke(self, *, omitted=None, expired=False, tampered=False, pr=False, endpoints_extra=None):
+    def invoke(self, *, omitted=None, expired=False, tampered=False, pr=False, endpoints_extra=None,
+               full_scripts=True, indexed=False):
+        producer_event = self.write("producer.json", {"number": 123, "pull_request": {}})
+        producer_output = self.dir / "producer-output"
+        with chdir(self.checkout), patch.dict(os.environ, {
+            "GITHUB_EVENT_PATH": str(producer_event), "GITHUB_OUTPUT": str(producer_output),
+            "RUNNER_TEMP": str(self.dir),
+        }):
+            reuse_pr_sweep.main("record")
+        self.assertEqual(producer_output.read_text().splitlines()[-1], f"tree={self.git('rev-parse', 'HEAD^{tree}')}")
         blob = BytesIO()
         with ZipFile(blob, "w") as archive:
             archive.write(self.dir / "plan/plan.json", "nextest/plan/plan.json")
-            archive.writestr("nextest-results/sweep-context.json", json.dumps({"pr": 123}))
-            for path in (self.dir / "results").glob("worker-*/*"):
+            if full_scripts:
+                archive.write(self.dir / "nextest-results/sweep-context.json", "nextest-results/sweep-context.json")
+            for path in (self.dir / "nextest-results").glob("worker-*/*"):
                 if (path.parent.name, path.name) != omitted:
                     archive.write(path, f"nextest-results/{path.parent.name}/{path.name}")
         data = blob.getvalue()
-        proof = {"name": f"nextest-reuse-{self.tree if pr else self.merge}", "expired": expired, "id": 17,
+        proof = {"name": f"nextest-reuse-{self.tree if pr or indexed else self.merge}", "expired": expired, "id": 17,
                  "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
                  "workflow_run": {"id": 7}}
         endpoints = {
             f"commits/{self.landed}/pulls?per_page=100": [self.pull],
             f"actions/workflows/ci-pr.yml/runs?event=pull_request&head_sha={self.head['sha']}&per_page=20":
-                {"workflow_runs": [self.run]},
+                {"workflow_runs": [] if indexed else [self.run]},
             "actions/runs/7/artifacts?per_page=100": {"artifacts": [proof]},
             f"actions/artifacts?name=nextest-reuse-{self.tree}&per_page=30": {"artifacts": [proof]},
             f"git/commits/{self.merge}": self.merge_commit,
@@ -158,6 +175,7 @@ class ReusePrSweep(fixtures.Fixture):
             (self.run, {"conclusion": "cancelled"}, {}),
             ({}, {}, {"expired": True}),
             ({}, {}, {"tampered": True}),
+            ({}, {}, {"full_scripts": False}),
             ({}, {}, {"omitted": ("worker-0", "junit.xml")}),
             (non_lib, {"conclusion": "skipped"}, {}),
         ):
@@ -165,6 +183,14 @@ class ReusePrSweep(fixtures.Fixture):
                 self.assertIn("will run the full sweep", self.invoke(**options))
                 self.assertFalse((self.dir / "nextest-reused").exists())
                 self.assertFalse((self.dir / "outputs").exists())
+
+    def test_main_finds_the_original_proof_when_the_landed_pr_reused_it(self):
+        before = self.merge_commit["parents"][0]["sha"]
+        base_tree = self.git("rev-parse", f"{before}^{{tree}}")
+        self.assertIn("Reused full sweep for PR #123", self.invoke(indexed=True, endpoints_extra={
+            f"git/commits/{before}": {"sha": before, "tree": {"sha": base_tree}},
+        }))
+        self.assertEqual((self.dir / "outputs").read_text(), "matched=true\n")
 
     def test_stacked_pr_rebase_reuses_pr_checks_only_while_base_tree_matches(self):
         old_base = self.merge_commit["parents"][0]["sha"]
@@ -188,6 +214,21 @@ class ReusePrSweep(fixtures.Fixture):
         outputs = self.dir / "outputs"
         self.assertEqual(outputs.read_text(), "mode=full\n")
         outputs.unlink()
+
+        compare_route = f"compare/{old_base}...{self.head['sha']}?per_page=1"
+        head_route = f"git/commits/{self.head['sha']}"
+        for route, response in (
+            (compare_route, {"merge_base_commit": {"sha": self.head["sha"]}}),
+            (head_route, {"tree": {"sha": base_tree}}),
+        ):
+            with self.subTest(route=route):
+                self.assertIn("Reuse sweep", self.invoke(pr=True, endpoints_extra={**endpoints, route: response}))
+                outputs.unlink()
+        event = json.loads(self.event.read_text())
+        self.event.write_text(json.dumps({**event, "number": 456}))
+        self.assertIn("Reuse sweep", self.invoke(pr=True, endpoints_extra=endpoints))
+        outputs.unlink()
+        self.event.write_text(json.dumps(event))
 
         endpoints[f"git/commits/{old_base}"]["tree"]["sha"] = self.tree
         self.assertIn("comparison base tree changed", self.invoke(pr=True, endpoints_extra=endpoints))

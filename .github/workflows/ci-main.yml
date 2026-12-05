@@ -382,10 +382,12 @@ jobs:
             --json-out "$NEXTEST_DIR/compare.json"
 
       - name: Bind reusable evidence to the checkout
+        continue-on-error: true
         id: sweep_proof
         if: github.run_attempt == 1 && github.ref == 'refs/heads/main'
         run: python3 scripts/ci/reuse_pr_sweep.py record
       - name: Upload reusable sweep evidence
+        continue-on-error: true
         if: steps.sweep_proof.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:

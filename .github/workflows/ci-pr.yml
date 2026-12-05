@@ -72,7 +72,7 @@ jobs:
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
-        run: timeout 75s python3 scripts/ci/reuse_pr_sweep.py pr
+        run: timeout 30s python3 scripts/ci/reuse_pr_sweep.py pr
       - name: Check current PR cap on a full cache hit
         id: reused_cap
         if: steps.sweep_cache.outputs.mode == 'full'
@@ -815,7 +815,7 @@ jobs:
           BASH_ENV: /dev/null
           GH_TOKEN: ${{ github.token }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_FULL_SWEEP: "1"
+          PR_FULL_SWEEP: ${{ (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && '1' || '0' }}
         run: |
           set -euo pipefail
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
@@ -1155,7 +1155,7 @@ jobs:
 
       - name: Bind reusable evidence to the checkout
         id: sweep_proof
-        if: steps.audit.outcome == 'success' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository
+        if: steps.audit.outcome == 'success' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/'))
         run: python3 scripts/ci/reuse_pr_sweep.py record
       - name: Upload reusable sweep evidence
         if: steps.sweep_proof.outcome == 'success'
@@ -1221,7 +1221,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 1048a2297425daee411c8283bfa0841e5903789a66582e35ab8a3047d88d65ce
-          pin scripts/check-ci-runner-hardening.sh 7de6b7562084e4222b2f38740f611655a0e08595c6a232d912de15e54b1e6697
+          pin scripts/check-ci-runner-hardening.sh a328e4dc3db35921ac9e80a06e44610a163fb046cfb5fc9c0d986cd9344b4caf
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1738,7 +1738,7 @@ jobs:
           # synthetic merge first parent is the exact immutable base snapshot.
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: cargo
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
@@ -1858,7 +1858,7 @@ jobs:
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: guards
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   scripts_census:
@@ -1897,7 +1897,7 @@ jobs:
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: census
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   scripts_contracts:
@@ -1937,7 +1937,7 @@ jobs:
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
       - name: Upload statechart index
@@ -1992,7 +1992,7 @@ jobs:
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts2
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   relay_authority_mutations:

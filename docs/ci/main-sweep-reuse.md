@@ -1,9 +1,12 @@
 # Reusing a full CI sweep
 
 CI PR runs the entire Linux lib inventory and the same non-lib and doctest
-commands as CI Main when its Rust lanes are required. Both use one wave of
-12 workers. The lib evidence job publishes a plan and worker evidence
-indexed by the tree SHA.
+commands as CI Main when its Rust lanes are required. Main-target and
+`land/` PRs use one wave of 12 workers. Other PRs keep scope-first
+execution. Reusable PR runs disable input-based self-test skips in all
+script shards. The lib evidence job publishes a plan and worker evidence
+indexed by the tree SHA. The verifier requires the proof's full-script
+marker and successful shard jobs.
 
 ## CI PR
 
@@ -55,3 +58,19 @@ and an unsuccessful bundle upload all select the normal CI Main sweep.
 Manual dispatch also selects the full sweep. A successful reused run is
 an ordinary CI Main green for deployment. The PR run retains the original
 diagnostics, including any commit-specific release census evidence.
+
+## Rollout measurement
+
+For the first stacked rebase and the next five landing PRs after rollout,
+record PR and CI Main run IDs, lookup duration, the reuse mode, workflow
+start and completion times, the merge timestamp, and the deployment
+`DEPLOY_BEGIN` timestamp. Use the CI required log for a full PR hit, the
+verified sweep and skipped Rust worker jobs for a sweep-only hit, and a
+successful publication with the build skipped for a CI Main hit. Report
+the hit counts over eligible first attempts in each workflow.
+
+The stacked rebase and a matching-tree CI Main hit each target green
+within five minutes. The five-PR average must stay within ten minutes of
+the 36m 46s pre-rollout average. Compare merge-to-deploy intervals with
+the prior five landings and report the removed CI Main waiting time
+separately from deployment queue time.

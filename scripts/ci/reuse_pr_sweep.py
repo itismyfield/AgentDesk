@@ -85,6 +85,8 @@ def verify_source(repo, run, proof, tree, work, *, before=None, base_tree=None):
         if context_path in bundle.namelist():
             copy_member(bundle, context_path, work / "context.json")
             context = json.loads((work / "context.json").read_text())
+        require(not is_pr or context.get("script_checks") == "full",
+                "PR proof does not establish full script checks")
         require(ident["run_id"] == str(run_id) and ident["scope"] == "linux-lib"
                 and plan["retry_mode"] == "all-once" and len(plan["workers"]) == 12,
                 "PR plan identity or sweep differs")
@@ -213,7 +215,7 @@ def prepare(destination):
 
 def record_proof():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    context = {"pr": event["number"]} if "pull_request" in event else {}
+    context = {"pr": event["number"], "script_checks": "full"} if "pull_request" in event else {}
     results = Path(os.environ["RUNNER_TEMP"]) / "nextest-results"
     (results / "sweep-context.json").write_text(json.dumps(context))
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:

@@ -584,7 +584,7 @@ expected_script_check_execution = {
     "GFP_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",
     "TEST_LANE_BASELINE_REF" => "HEAD^1",
     "SCRIPT_CHECK_SHARD" => "cargo",
-    "SCRIPT_CHECK_CHANGES_RESULT" => "${{ needs.changes.result }}",
+    "SCRIPT_CHECK_CHANGES_RESULT" => "${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}",
     "SCRIPT_CHECK_CHANGED_FILES" => "${{ needs.changes.outputs.script_check_files }}",
     "ADK_LIB_TEST_ARTIFACT" => "${{ runner.temp }}/lib-test-artifact",
     "CARGO_PROFILE_DEV_DEBUG" => "0",
@@ -603,7 +603,7 @@ expected_script_check_execution = {
     "GFP_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",
     "TEST_LANE_BASELINE_REF" => "HEAD^1",
     "SCRIPT_CHECK_SHARD" => "cargo",
-    "SCRIPT_CHECK_CHANGES_RESULT" => "${{ needs.changes.result }}",
+    "SCRIPT_CHECK_CHANGES_RESULT" => "${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}",
     "SCRIPT_CHECK_CHANGED_FILES" => "${{ needs.changes.outputs.script_check_files }}",
     "ADK_LIB_TEST_ARTIFACT" => "${{ runner.temp }}/lib-test-artifact",
     "CARGO_PROFILE_DEV_DEBUG" => "0",
@@ -1004,8 +1004,9 @@ warm_workflow=".github/workflows/ci-windows-cache-warm.yml"
 nightly_workflow=".github/workflows/ci-nightly.yml"
 sccache_action=".github/actions/sccache-or-nothing/action.yml"
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb d66fddda72079d906a69f00057d0b5676d4c324fa9174bf0f8231896cfc1e109 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb b0353eb2bcfb6ae17d88cbad4653a3bb25a322e33413feb503cf2eb6b3a1950c || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 61d0a46213b059dfd3706e6ea67fd0ffb8992f0f31a09c14ba9b1348f647d820 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 032b521078b66ea9a3aa5fd610e64dc20ffe62d383b8d951f85a464f11dcd01e || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb fa993b46f502357ef45fd1938c5bbef8d41d5a9fbf099edb252768f828b08667 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml eb2bed4b88d18e067175c1e4055471116da4b9fceb849a16e267dc5fe4686965 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 386d3beee4a400a3460e3d7ff5b6035c4dd946c6a7a8537125f7ca06ace83f0b || exit 1

@@ -67,8 +67,13 @@ unless evidence == [["scripts", {"name" => "Upload giant-file progress evidence"
 end
 clippy_upload = {"name" => "Upload Clippy observation", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "clippy-observation-${{ github.sha }}", "path" => "target/clippy-observation/", "if-no-files-found" => "error"}}
 census_upload = {"name" => "Upload census execution evidence", "if" => "${{ steps.audit.outputs.census_evidence_dir != '' }}", "continue-on-error" => true, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "legacy-body-census-test-evidence-${{ github.run_attempt }}", "path" => "${{ steps.audit.outputs.census_evidence_dir }}", "if-no-files-found" => "warn", "retention-days" => 7}}
+reuse_upload = {"name" => "Upload reusable sweep evidence", "if" => "steps.sweep_proof.outcome == 'success'",
+                "continue-on-error" => true, "uses" => "actions/upload-artifact@v4",
+                "with" => {"name" => "nextest-reuse-${{ steps.sweep_proof.outputs.tree }}",
+                           "path" => "${{ runner.temp }}/nextest/plan/plan.json\n${{ runner.temp }}/nextest-results\n",
+                           "if-no-files-found" => "error", "retention-days" => 7}}
 generated_uploads = GeneratedArtifactSteps.uploads("main")
 nextest_upload = ->(job_id, step) { %w[rust_build rust_tests].include?(job_id) && step["uses"] == "actions/upload-artifact@v4" && step["with"].to_h["name"].to_s.start_with?("nextest-") }
-errors << "artifact uploads must stay in their approved jobs" unless uploads.all? { |job_id, step| %w[scripts reuse_pr_sweep].include?(job_id) || (job_id == "lint" && step == clippy_upload) || (job_id == "scripts_contracts" && generated_uploads.include?(step)) || nextest_upload.(job_id, step) || (job_id == "test_evidence" && (step == census_upload || step["name"] == "Upload reusable sweep evidence")) || (%w[rust_build lint scripts test_non_lib].include?(job_id) && step == memory_specs.fetch("Upload runner memory")) || (job_id == "lint" && step == memory_specs.fetch("Upload runner memory checkpoint")) }
+errors << "artifact uploads must stay in their approved jobs" unless uploads.all? { |job_id, step| %w[scripts reuse_pr_sweep].include?(job_id) || (job_id == "lint" && step == clippy_upload) || (job_id == "scripts_contracts" && generated_uploads.include?(step)) || nextest_upload.(job_id, step) || (job_id == "test_evidence" && (step == census_upload || step == reuse_upload)) || (%w[rust_build lint scripts test_non_lib].include?(job_id) && step == memory_specs.fetch("Upload runner memory")) || (job_id == "lint" && step == memory_specs.fetch("Upload runner memory checkpoint")) }
 errors.each { |message| warn "#{path}: #{message}" }
 exit(errors.empty? ? 0 : 1)
