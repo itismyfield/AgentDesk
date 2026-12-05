@@ -321,6 +321,7 @@ execution-authority/ExecutionChildViewAlias.cfg	ExecutionChildView	ChildOwnPermi
 execution-authority/ExecutionChildViewBefore.cfg	ExecutionChildView	-	ChildRecordRead
 execution-authority/ExecutionChildViewFixed.cfg	ExecutionChildView	-	-
 execution-authority/ExecutionChildViewRest.cfg	ExecutionChildView	ChildRecordedNoRest	-
+gateway-lease/GatewayBootShutdownAgy.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownMultiAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownMultiBefore.cfg	GatewayBootShutdown	NoStartAfterTerm	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiLeaseFail.cfg	GatewayBootShutdown	-	BarrierEnds

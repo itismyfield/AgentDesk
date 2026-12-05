@@ -9,6 +9,26 @@ use std::time::Duration;
 
 use crate::services::provider::CancelToken;
 
+/// Wait until the caller's process-group probe confirms exit.
+#[cfg(unix)]
+pub(crate) fn wait_for_group_exit(
+    timeout: Duration,
+    interval: Duration,
+    mut live: impl FnMut() -> io::Result<bool>,
+) -> io::Result<()> {
+    let deadline = std::time::Instant::now() + timeout;
+    while live()? {
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "process group still live",
+            ));
+        }
+        std::thread::sleep(interval);
+    }
+    Ok(())
+}
+
 type Pending = Arc<PendingQueue>;
 const POLL: Duration = Duration::from_millis(20);
 

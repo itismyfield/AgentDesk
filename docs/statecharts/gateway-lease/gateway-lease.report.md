@@ -147,3 +147,30 @@ retains its ordinary receipt path at
 `src/services/discord/turn_finalizer/terminal_handler.rs:565`. The warning
 tests and the superseded remote-refusal test have removal entries in
 `scripts/ci/test-removal-justifications.txt`.
+
+## Agy print ownership (#8621, S1)
+
+| Model transition | Code |
+| --- | --- |
+| `AgyInit`, `AgyBoot` | `src/cli/dcserver.rs:896`, `src/cli/dcserver/startup.rs:4` |
+| `AgyAccept`, `AgyHold` | `src/services/stream_json_cli/child_ownership/unix.rs:196`, `src/services/stream_json_cli/child_ownership/unix.rs:375` |
+| `AgyRecord` | `src/services/stream_json_cli/child_ownership/unix.rs:292` |
+| `AgySpawn` | `src/services/stream_json_cli/child_ownership/unix.rs:384` |
+| `AgyCrash` | `src/services/discord/inflight/restart_mark_tests.rs:278` |
+| `AgyRequest` | `src/services/stream_json_cli/child_ownership/unix.rs:145` (FIFO) and `src/services/stream_json_cli/child_ownership/unix.rs:27` (own-group signal) |
+| `AgyConfirm`, `AgyRemove` | `src/services/stream_json_cli/child_ownership/unix.rs:128`, `src/services/stream_json_cli/child_ownership/unix.rs:166` |
+
+| Entry point | Code |
+| --- | --- |
+| Normal agy runner | `src/services/stream_json_cli/dialects/agy.rs:20` → `src/services/stream_json_cli/runner.rs:122` |
+| Recorded agy runner | `src/services/stream_json_cli/dialects/agy.rs:37` → `src/services/stream_json_cli/runner.rs:122` |
+| Boot | `src/cli/dcserver.rs:904` |
+
+### Reuse audit
+
+- `agy_acp/child.rs:151` uses persisted PID identity and numeric group signals. Print recovery requires the nonce-bound FIFO guardian. Both paths use `process::reaping::wait_for_group_exit` with their existing probe semantics.
+- `claude_tui/activity/processes.rs:29` probes parent-child ancestry as a veto. An absent child in that table gives no proof that an orphaned group ended.
+- `engine/ops/exec_ops.rs:145` configures a group and bounds the wait on a child held by the current process. There is no surviving authority for a later runtime.
+- `campaign_execution/resource_admission.rs:35` configures the group and uses the live child's PID for local timeout cleanup. Print uses the same shared group probe and requires a persistent endpoint for recovery.
+
+Boot logs report per-node PPID-1 counts before and after collection, with unmarked counts and separate outcomes for retired and held records. An unmarked process remains in the operational count. Any live PPID-1 agy print after deployment leaves the operational DoD unmet.
