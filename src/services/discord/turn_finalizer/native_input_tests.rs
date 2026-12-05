@@ -1387,17 +1387,11 @@ async fn native_8148_p2_transfer_ledger_settlement_is_a_neutral_bridge_exit() {
     drop(handle);
 }
 
-async fn control_next_head(
-    mailbox: crate::services::turn_orchestrator::ChannelMailboxHandle,
+async fn admit_control_next_head(
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
     channel: u64,
     root: &std::path::Path,
 ) {
-    use crate::services::discord::queue_io::input_owner::drive::{self, Drive, Front};
-    use crate::services::turn_orchestrator::PendingQueueItem;
-    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-    use serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     mailbox
         .v2_adopt(
             root.join("runtime").join(format!("next-{channel}.json")),
@@ -1405,12 +1399,32 @@ async fn control_next_head(
         )
         .await
         .unwrap();
-    let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,"message_id":channel+2,
+    let original = serde_json::from_value(serde_json::json!({"author_id":7,"message_id":channel+2,
         "channel_id":channel,"source_message_ids":[channel+2],"queued_generation":1,"text":"다음 원본"})).unwrap();
     mailbox
         .v2_admit_ticket(original, format!("admission-{channel}"))
         .await
         .unwrap();
+}
+
+async fn control_next_head(
+    mailbox: crate::services::turn_orchestrator::ChannelMailboxHandle,
+    channel: u64,
+    root: &std::path::Path,
+) {
+    admit_control_next_head(&mailbox, channel, root).await;
+    drive_control_next_head(mailbox, channel).await;
+}
+
+async fn drive_control_next_head(
+    mailbox: crate::services::turn_orchestrator::ChannelMailboxHandle,
+    channel: u64,
+) {
+    use crate::services::discord::queue_io::input_owner::drive::{self, Drive, Front};
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     let count = Arc::new(AtomicUsize::new(0));
     let hand_count = count.clone();
     let hand_mailbox = mailbox.clone();
@@ -3003,6 +3017,8 @@ async fn a_parent_turn_releases_its_next_input_while_the_async_agent_is_running_
 
     // The following input arrives two seconds after the answer. There has been no live Stop hook
     // delivery, and the provider has yet to put its child completion into the parent transcript.
+    let mailbox = shared.mailbox(key.channel_id);
+    admit_control_next_head(&mailbox, f.ticket.channel_id, runtime.path()).await;
     await_within(capture.poll(&shared), Duration::from_secs(2)).await;
     let settled = || f.history.native_settlement("native-fixture", &f.ticket).unwrap();
     let parent = settled();
@@ -3012,7 +3028,7 @@ async fn a_parent_turn_releases_its_next_input_while_the_async_agent_is_running_
     assert!(crate::services::discord::inflight::load_inflight_state_read_only(
         &ProviderKind::Claude, f.ticket.channel_id
     ).is_none());
-    control_next_head(shared.mailbox(key.channel_id), f.ticket.channel_id, runtime.path()).await;
+    drive_control_next_head(mailbox, f.ticket.channel_id).await;
 
     let note = "<task-notification><task-id>background-1</task-id><status>completed</status></task-notification>";
     let notified = stamp + chrono::Duration::seconds(80);
