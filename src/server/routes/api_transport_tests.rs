@@ -469,6 +469,82 @@ async fn search_requires_auth_and_redacts_results_pg() {
 }
 
 #[tokio::test]
+async fn session_audit_logs_filters_and_counts_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    sqlx::raw_sql(
+        r#"
+        INSERT INTO agents (id, name) VALUES ('audit-agent', 'Audit agent');
+        INSERT INTO kanban_cards (id, title, assigned_agent_id) VALUES
+            ('session-a', 'Audit card', 'audit-agent');
+        INSERT INTO audit_logs (entity_type, entity_id, action, actor, timestamp) VALUES
+            ('session', 'session-a', 'inject', 'api:operator', '2026-12-04 14:59:58+00'),
+            ('session', 'session-a', 'inject', 'api:operator', '2026-12-04 14:59:59+00'),
+            ('session', 'session-a', 'inject', 'api:operator', '2026-12-04 15:00:00+00'),
+            ('session', 'session-a', 'reset', 'api:operator', '2026-12-04 15:00:01+00'),
+            ('session', 'session-b', 'reset', 'api:operator', '2026-12-04 15:00:02+00'),
+            ('session', 'session-a', 'reset', 'api:other', '2026-12-04 15:00:03+00'),
+            ('kanban_card', 'session-a', 'updated', 'api:operator', '2026-12-04 15:00:04+00');
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let app = app(root.path(), pool, Some("fixture-token"), "0.0.0.0");
+    let get = async |path: &str, authenticated: bool| {
+        let mut req = request("GET", path, "192.168.1.7:1", "");
+        if authenticated {
+            req.headers_mut().insert(
+                header::AUTHORIZATION,
+                "Bearer fixture-token".parse().unwrap(),
+            );
+        }
+        app.clone().oneshot(req).await.unwrap()
+    };
+    let path = "/api/audit-logs?entity=session&entityId=session-a&actor=api%3Aoperator&since=2026-12-04T23:59:59%2B09:00&limit=1";
+    assert_eq!(get(path, false).await.status(), StatusCode::UNAUTHORIZED);
+    let response = get(path, true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body["daily_counts"],
+        json!([
+            {"date": "2026-12-04", "count": 1},
+            {"date": "2026-12-05", "count": 2}
+        ])
+    );
+    assert_eq!(body["logs"].as_array().unwrap().len(), 1);
+    assert_eq!(body["logs"][0]["entity_type"], "session");
+    assert_eq!(body["logs"][0]["entity_id"], "session-a");
+    assert_eq!(body["logs"][0]["actor"], "api:operator");
+    assert_eq!(body["logs"][0]["action"], "reset");
+
+    let response = get(
+        "/api/audit-logs?entity=session&since=2026-12-04T23:59:59",
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = get(
+        "/api/audit-logs?entityType=kanban_card&entityId=session-a&agentId=audit-agent",
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["logs"].as_array().unwrap().len(), 1);
+    assert_eq!(body["logs"][0]["entity_type"], "kanban_card");
+    assert_eq!(body["logs"][0]["card_title"], "Audit card");
+    assert_eq!(body["logs"][0]["card_assigned_agent_id"], "audit-agent");
+    fixture.drop().await;
+}
+
+#[tokio::test]
 async fn tailnet_read_and_control_route_matrix_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
