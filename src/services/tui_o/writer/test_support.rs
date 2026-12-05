@@ -441,6 +441,21 @@ impl Harness {
     }
 }
 
+/// Derives assistant output through the scoped writer path. Assistant rows have no input notice origin.
+pub fn derive_scoped_output(
+    deriver: &mut UnitDeriver,
+    source: &SourceId,
+    record: &CapturedRecord,
+) -> Vec<Derived> {
+    deriver.derive_scoped(
+        record,
+        source,
+        crate::services::tui_o::shadow::IDENTITY_VERSION,
+        Err("input notice candidate absent".into()),
+        || None,
+    )
+}
+
 pub fn unit(native_key: &str) -> UnitKey {
     let (provider, kind) = (ShadowProvider::Claude, UnitKind::Body);
     UnitKey {

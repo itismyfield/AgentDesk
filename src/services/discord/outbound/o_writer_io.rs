@@ -469,14 +469,10 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn secretary_channel_tool_cards_post_silently_while_replies_push() {
         use crate::services::discord::krx_tui_o_test_host::repost_io::{Mock, reply};
-        use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKind};
-        use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
-        use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
-        use crate::services::tui_o::writer::test_support::Harness;
+        use crate::services::tui_o::shadow::UnitKind;
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
         use serde_json::json;
 
@@ -487,10 +483,17 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.discord.secretary_channels = vec![channel.to_string()];
         crate::config_live_reload::install(config);
+        #[cfg(unix)]
         let progress = "I’ll check the current status.";
         let answer = "The service is ready.";
-        let responses = ["tool card", "thinking", progress, answer];
-        let replies = responses.iter().enumerate().map(|(index, content)| {
+        let expected = [
+            ("tool card", 4096),
+            ("thinking", 4096),
+            #[cfg(unix)]
+            (progress, 4096),
+            (answer, 0),
+        ];
+        let replies = expected.iter().enumerate().map(|(index, (content, _))| {
             let created = json!({
                 "id": (9001 + index).to_string(), "channel_id": channel.to_string(),
                 "content": content, "timestamp": "2026-11-21T00:00:00+00:00",
@@ -509,6 +512,8 @@ mod tests {
         for (content, kind, is_progress) in [
             ("tool card", UnitKind::Tool, false),
             ("thinking", UnitKind::Body, true),
+            #[cfg(not(unix))]
+            (answer, UnitKind::Body, false),
         ] {
             let outcome = await_within(
                 port.post_unit(channel, content.into(), None, kind, is_progress),
@@ -518,53 +523,67 @@ mod tests {
             assert!(matches!(outcome, PostOutcome::Created(_)), "{kind:?}");
         }
 
-        let harness = Harness::build_channel(channel, |_| Vec::new());
-        harness.gate.acquired();
-        let mut writer = ChannelWriter::new(
-            harness.channel(),
-            harness.gate.clone(),
-            port,
-            harness.lease.clone(),
-            harness.alarms.clone(),
-        );
-        let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
-        let mut start = 0;
-        for (id, reason, text) in [
-            ("progress", "tool_use", progress),
-            ("answer", "end_turn", answer),
-        ] {
-            let line = serde_json::to_vec(&json!({"type": "assistant", "apiBlockIndex": 0,
-                "message": {"id": id, "stop_reason": reason, "content": [{"type": "text", "text": text}]}})).unwrap();
-            let end = start + line.len() as u64 + 1;
-            let items = deriver.derive(&CapturedRecord { start, end, line });
-            let [item @ Derived::Piece(_)] = items.as_slice() else {
-                panic!("expected one piece for {reason}, got {items:?}");
-            };
-            assert_eq!(
-                await_within(writer.deliver(item), WAIT_CAP).await,
-                Step::Done
+        #[cfg(unix)]
+        {
+            use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId};
+            use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
+            use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
+            use crate::services::tui_o::writer::test_support::{Harness, derive_scoped_output};
+
+            let harness = Harness::build_channel(channel, |_| Vec::new());
+            harness.gate.acquired();
+            let mut writer = ChannelWriter::new(
+                harness.channel(),
+                harness.gate.clone(),
+                port,
+                harness.lease.clone(),
+                harness.alarms.clone(),
             );
-            start = end;
+            let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
+            let source = SourceId {
+                session_id: "fixture".into(),
+                path: "/fixture.jsonl".into(),
+                dev: 1,
+                ino: 1,
+            };
+            let mut start = 0;
+            for (id, reason, text) in [
+                ("progress", "tool_use", progress),
+                ("answer", "end_turn", answer),
+            ] {
+                let line = serde_json::to_vec(&json!({"type": "assistant", "apiBlockIndex": 0,
+                    "message": {"id": id, "stop_reason": reason, "content": [{"type": "text", "text": text}]}})).unwrap();
+                let end = start + line.len() as u64 + 1;
+                let items = derive_scoped_output(
+                    &mut deriver,
+                    &source,
+                    &CapturedRecord { start, end, line },
+                );
+                let [item @ Derived::Piece(_)] = items.as_slice() else {
+                    panic!("expected one piece for {reason}, got {items:?}");
+                };
+                assert_eq!(
+                    await_within(writer.deliver(item), WAIT_CAP).await,
+                    Step::Done
+                );
+                start = end;
+            }
         }
         let requests = mock.requests();
-        let posts: Vec<_> = requests
+        let bodies: Vec<serde_json::Value> = requests
             .iter()
-            .map(|(_, body)| {
-                let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+            .map(|(_, body)| serde_json::from_slice(body).unwrap())
+            .collect();
+        let posts: Vec<_> = bodies
+            .iter()
+            .map(|body| {
                 (
-                    body["content"].as_str().unwrap().to_owned(),
+                    body["content"].as_str().unwrap(),
                     body["flags"].as_u64().unwrap_or(0),
                 )
             })
             .collect();
-        assert_eq!(
-            posts,
-            responses
-                .map(str::to_owned)
-                .into_iter()
-                .zip([4096, 4096, 4096, 0])
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(posts, expected);
     }
 
     /// Posts to Discord. Run only on an approved test channel, with `ADK_O_ROUND_TRIP_TOKEN`
