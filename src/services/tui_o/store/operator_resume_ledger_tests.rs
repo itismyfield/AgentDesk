@@ -128,3 +128,21 @@ fn operator_resume_unsent_withdrawal_restores_only_local_approval_consumption() 
     );
     assert_eq!(restored.next_serial(), 1);
 }
+
+#[test]
+fn operator_resume_invalid_and_duplicate_records_neither_grant_nor_violate() {
+    for serial in [0, 9] {
+        let mut state = rejected();
+        if serial == 0 {
+            state.apply(Utc::now(), LedgerEntry::NotFound { serial: 0 });
+        }
+        let before = state.clone();
+        state.apply(Utc::now(), approval(serial));
+        assert_eq!(state, before);
+    }
+    let mut state = rejected();
+    state.apply(Utc::now(), approval(0));
+    let before = state.clone();
+    state.apply(Utc::now(), approval(0));
+    assert_eq!(state, before);
+}
