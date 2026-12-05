@@ -317,11 +317,6 @@ impl RetainedNoticeEvidence {
     pub fn materialized_for_test(&self) -> NoticeEvidence {
         self.clone().into_materialized().unwrap()
     }
-
-    #[cfg(test)]
-    pub(crate) fn retained_prompt_bytes_for_test(&self) -> usize {
-        0
-    }
 }
 
 impl MigrationSnapshot {

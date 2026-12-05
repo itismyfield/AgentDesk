@@ -1,5 +1,13 @@
-use super::ledger::input_notices::{MigrationHistory, MigrationSnapshot, NoticeEntry};
+use super::ledger::input_notices::{
+    MigrationHistory, MigrationSnapshot, NoticeEntry, RetainedNoticeEvidence,
+};
 use super::*;
+
+impl RetainedNoticeEvidence {
+    pub(crate) fn retained_prompt_bytes_for_test(&self) -> usize {
+        0
+    }
+}
 
 fn migration() -> LedgerEntry {
     LedgerEntry::InputNotice {
