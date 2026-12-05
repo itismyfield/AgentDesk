@@ -87,7 +87,7 @@ export function WorkspaceProvider({
     let generation = 0;
     const load = () => {
       const requestId = ++generation;
-      api.getDispatchedSessions(true, { suppressErrorToast: true, maxRetries: 0 })
+      api.getDispatchedSessions("live", { suppressErrorToast: true, maxRetries: 0 })
         .then((next) => {
           if (!active || requestId !== generation) return;
           setSessions(next);

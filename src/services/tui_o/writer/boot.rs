@@ -190,6 +190,7 @@ impl Trace {
                     stage,
                     status,
                     details,
+                    elapsed_ms,
                 });
             }
         });
@@ -239,6 +240,7 @@ pub struct Event {
     pub stage: &'static str,
     pub status: &'static str,
     pub details: Details,
+    pub elapsed_ms: u64,
 }
 
 #[cfg(any(test, feature = "test-support"))]

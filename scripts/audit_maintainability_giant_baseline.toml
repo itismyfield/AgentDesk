@@ -765,11 +765,10 @@
 "src/cli/direct.rs" = 1838
 "src/cli/doctor/orchestrator.rs" = 3958
 "src/cli/init.rs" = 1439
-"src/cli/migrate/apply.rs" = 3238
 "src/cli/migrate/plan.rs" = 1513
 "src/cli/migrate/source.rs" = 1612
 "src/cli/provider_cli/mod.rs" = 1039
-"src/config.rs" = 2644
+"src/config.rs" = 1860
 "src/db/auto_queue/entries.rs" = 1689
 "src/db/auto_queue/phase_gates.rs" = 1556
 "src/db/dispatched_sessions.rs" = 2152
@@ -785,7 +784,7 @@
 "src/pipeline.rs" = 1173
 "src/receipt.rs" = 1842
 "src/reconcile.rs" = 1616
-"src/server/mod.rs" = 2496
+"src/server/mod.rs" = 1990
 "src/server/routes/agents.rs" = 1141
 "src/server/routes/agents_crud.rs" = 1044
 "src/server/routes/agents_setup.rs" = 1357
@@ -820,7 +819,7 @@
 "src/services/qwen.rs" = 1535
 "src/services/routines/agent_executor.rs" = 2134
 "src/services/routines/discord_log.rs" = 1575
-"src/services/routines/store.rs" = 3573
+"src/services/routines/store.rs" = 3156
 "src/services/settings.rs" = 1078
 "src/services/tmux_common.rs" = 2083
 "src/services/discord/outbound/completed_turn_ledger/o_pending_tests.rs" = 1087 # #8549 DoD 시험 3개(264줄)가 모두 계약 대응이라 덜 수 없고, 하위 모듈은 state_lint가 운영 코드로 분류(감사 결함, 별도 이슈) — 메인 12-03 22:35
