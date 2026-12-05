@@ -303,124 +303,6 @@ pub(super) mod boot_observation {
     }
 }
 
-#[cfg(test)]
-mod population_tests {
-    use super::*;
-
-    #[test]
-    fn b2_off_lock_error_detail_and_representative_writer_results_are_unchanged() {
-        let root = tempfile::tempdir().unwrap();
-        let channel = 6_325_311;
-        let blocker = root.path().join("blocker");
-        fs::write(&blocker, b"not a directory").unwrap();
-        let path = blocker.join(format!("claude/{channel}.json"));
-        let expected = open_inflight_lock_file(&path).err().unwrap();
-        assert_eq!(lock_inflight_state_path(&path).err().unwrap(), expected);
-        assert_eq!(try_lock_inflight_state_path(&path).err().unwrap(), expected);
-        let mkdir_error = fs::create_dir_all(path.parent().unwrap()).unwrap_err();
-        #[cfg(not(windows))]
-        assert_eq!(mkdir_error.kind(), std::io::ErrorKind::NotADirectory);
-        #[cfg(windows)]
-        assert_eq!(mkdir_error.kind(), std::io::ErrorKind::AlreadyExists);
-        let state = InflightTurnState::new(
-            ProviderKind::Claude,
-            channel,
-            None,
-            7,
-            8,
-            0,
-            "input".into(),
-            None,
-            Some("off".into()),
-            None,
-            None,
-            0,
-        );
-        assert_eq!(
-            super::super::save_store::save_inflight_state_in_root(&blocker, &state).unwrap_err(),
-            mkdir_error.to_string()
-        );
-        use super::super::ownership_ops::{
-            StatusPanelBindGuard, StatusPanelBindOutcome, bind_status_panel_in_root,
-        };
-        assert_eq!(
-            bind_status_panel_in_root(
-                &blocker,
-                &ProviderKind::Claude,
-                channel,
-                100,
-                &StatusPanelBindGuard::default()
-            ),
-            StatusPanelBindOutcome::IoError
-        );
-        use super::super::watcher_state::{
-            WatcherProgressOutcome, WatcherStreamProgressPatch,
-            persist_watcher_stream_progress_locked_in_root,
-        };
-        let patch = WatcherStreamProgressPatch {
-            current_msg_id: None,
-            full_response: String::new(),
-            response_sent_offset: 0,
-            current_tool_line: None,
-            prev_tool_status: None,
-            task_notification_kind: None,
-            any_tool_used: false,
-            has_post_tool_text: false,
-            streaming_rollover_frozen_msg_ids: vec![],
-        };
-        assert_eq!(
-            persist_watcher_stream_progress_locked_in_root(
-                &blocker,
-                &ProviderKind::Claude,
-                channel,
-                None,
-                "off",
-                patch.clone()
-            ),
-            WatcherProgressOutcome::IoError
-        );
-        let empty = root.path().join("empty");
-        assert_eq!(
-            bind_status_panel_in_root(
-                &empty,
-                &ProviderKind::Claude,
-                channel,
-                100,
-                &StatusPanelBindGuard::default()
-            ),
-            StatusPanelBindOutcome::Missing
-        );
-        assert_eq!(
-            persist_watcher_stream_progress_locked_in_root(
-                &empty,
-                &ProviderKind::Claude,
-                channel,
-                None,
-                "off",
-                patch
-            ),
-            WatcherProgressOutcome::RowAbsent
-        );
-        let absent = empty.join(format!("claude/{channel}.json"));
-        assert!(!absent.exists());
-        assert!(
-            absent.with_extension("json.lock").exists(),
-            "original off writers create sidecar before missing-row result"
-        );
-        let held = lock_inflight_state_path(&absent).unwrap();
-        let baseline = open_inflight_lock_file(&absent)
-            .unwrap()
-            .try_lock()
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            try_lock_inflight_state_path(&absent).err().unwrap(),
-            baseline
-        );
-        drop(held);
-    }
-}
-
 // #3835: shared lock-held persist tail + save-side validation gate, consumed
 // by the CAS save/clear children and sibling modules via `use super::*`.
 
@@ -858,5 +740,123 @@ mod relay_state_contract_refs {
         let _ = super::super::clear_store::refresh_inflight_last_offset_if_matches_identity_in_root;
         let _ = super::super::save_store::save_inflight_state;
         let _ = super::validate_inflight_state_for_save;
+    }
+}
+
+#[cfg(test)]
+mod population_tests {
+    use super::*;
+
+    #[test]
+    fn b2_off_lock_error_detail_and_representative_writer_results_are_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let channel = 6_325_311;
+        let blocker = root.path().join("blocker");
+        fs::write(&blocker, b"not a directory").unwrap();
+        let path = blocker.join(format!("claude/{channel}.json"));
+        let expected = open_inflight_lock_file(&path).err().unwrap();
+        assert_eq!(lock_inflight_state_path(&path).err().unwrap(), expected);
+        assert_eq!(try_lock_inflight_state_path(&path).err().unwrap(), expected);
+        let mkdir_error = fs::create_dir_all(path.parent().unwrap()).unwrap_err();
+        #[cfg(not(windows))]
+        assert_eq!(mkdir_error.kind(), std::io::ErrorKind::NotADirectory);
+        #[cfg(windows)]
+        assert_eq!(mkdir_error.kind(), std::io::ErrorKind::AlreadyExists);
+        let state = InflightTurnState::new(
+            ProviderKind::Claude,
+            channel,
+            None,
+            7,
+            8,
+            0,
+            "input".into(),
+            None,
+            Some("off".into()),
+            None,
+            None,
+            0,
+        );
+        assert_eq!(
+            super::super::save_store::save_inflight_state_in_root(&blocker, &state).unwrap_err(),
+            mkdir_error.to_string()
+        );
+        use super::super::ownership_ops::{
+            StatusPanelBindGuard, StatusPanelBindOutcome, bind_status_panel_in_root,
+        };
+        assert_eq!(
+            bind_status_panel_in_root(
+                &blocker,
+                &ProviderKind::Claude,
+                channel,
+                100,
+                &StatusPanelBindGuard::default()
+            ),
+            StatusPanelBindOutcome::IoError
+        );
+        use super::super::watcher_state::{
+            WatcherProgressOutcome, WatcherStreamProgressPatch,
+            persist_watcher_stream_progress_locked_in_root,
+        };
+        let patch = WatcherStreamProgressPatch {
+            current_msg_id: None,
+            full_response: String::new(),
+            response_sent_offset: 0,
+            current_tool_line: None,
+            prev_tool_status: None,
+            task_notification_kind: None,
+            any_tool_used: false,
+            has_post_tool_text: false,
+            streaming_rollover_frozen_msg_ids: vec![],
+        };
+        assert_eq!(
+            persist_watcher_stream_progress_locked_in_root(
+                &blocker,
+                &ProviderKind::Claude,
+                channel,
+                None,
+                "off",
+                patch.clone()
+            ),
+            WatcherProgressOutcome::IoError
+        );
+        let empty = root.path().join("empty");
+        assert_eq!(
+            bind_status_panel_in_root(
+                &empty,
+                &ProviderKind::Claude,
+                channel,
+                100,
+                &StatusPanelBindGuard::default()
+            ),
+            StatusPanelBindOutcome::Missing
+        );
+        assert_eq!(
+            persist_watcher_stream_progress_locked_in_root(
+                &empty,
+                &ProviderKind::Claude,
+                channel,
+                None,
+                "off",
+                patch
+            ),
+            WatcherProgressOutcome::RowAbsent
+        );
+        let absent = empty.join(format!("claude/{channel}.json"));
+        assert!(!absent.exists());
+        assert!(
+            absent.with_extension("json.lock").exists(),
+            "original off writers create sidecar before missing-row result"
+        );
+        let held = lock_inflight_state_path(&absent).unwrap();
+        let baseline = open_inflight_lock_file(&absent)
+            .unwrap()
+            .try_lock()
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            try_lock_inflight_state_path(&absent).err().unwrap(),
+            baseline
+        );
+        drop(held);
     }
 }

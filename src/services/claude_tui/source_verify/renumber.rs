@@ -12,12 +12,22 @@ use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 pub(crate) fn renumbered(
     pin: &SourceId,
     pinned_at: Option<DateTime<Utc>>,
+    file: (u64, u64),
+) -> bool {
+    renumbered_file((pin.dev, pin.ino), pinned_at, file)
+}
+
+/// The same check for records that save the file identity without a source pin.
+pub(crate) fn renumbered_file(
+    (recorded_dev, recorded_ino): (u64, u64),
+    recorded_at: Option<DateTime<Utc>>,
     (dev, ino): (u64, u64),
 ) -> bool {
-    let earlier_boot = pinned_at
-        .zip(boot_time())
-        .is_some_and(|(at, boot)| at < boot);
-    pin.ino == ino && pin.dev != dev && earlier_boot
+    recorded_ino == ino
+        && recorded_dev != dev
+        && recorded_at
+            .zip(boot_time())
+            .is_some_and(|(at, boot)| at < boot)
 }
 
 /// `pin` under the device `file` was found on, which is what a re-pin records.

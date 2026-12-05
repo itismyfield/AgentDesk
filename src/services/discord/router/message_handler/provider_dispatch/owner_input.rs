@@ -593,12 +593,6 @@ impl OwnerTurn {
         self.claim.front()
     }
 
-    /// Whether this turn starts the greeting an authorized restart queued.
-    #[cfg(test)]
-    pub(in crate::services::discord) fn restart_seed(&self) -> bool {
-        self.origin == InputOrigin::RestartSeed
-    }
-
     /// No effect began: leave the original at the owner's front until another real wake.
     pub(in crate::services::discord) fn defer_before_submit(self, reason: &str) {
         let _ = self.settled.send(Err(effect::unsent(reason.into())));
