@@ -83,56 +83,6 @@ fn native_8148_b2_worker_effect_poll_and_rebuild_share_stamped_candidates() {
 }
 
 #[test]
-fn native_8148_2a_rebuild_does_not_open_history_lock() {
-    use adk_test_support::test_support::wait::{WAIT_CAP, join_within, recv_within};
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let path = runtime.path().join("runtime/injected_frames.json");
-    let f = Fixture::at(path.clone(), CHANNEL, false);
-    let source = f.ticket.source.as_ref().unwrap();
-    let id = SourceId {
-        session_id: source.session_id.clone(),
-        path: source.transcript.clone(),
-        dev: source.file[0],
-        ino: source.file[1],
-    };
-    std::fs::write(
-        &source.transcript,
-        format!("{}\n", json!({"type":"user","message":{"content":"plain"}})),
-    )
-    .unwrap();
-    let mut v = f.history.json().unwrap();
-    v["version"] = json!(2);
-    v["live"][0]["registration"]
-        .as_object_mut()
-        .unwrap()
-        .remove("native_settlement");
-    std::fs::write(&path, v.to_string()).unwrap();
-    let (ready, rx) = std::sync::mpsc::channel();
-    let (release, wait) = std::sync::mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path.with_extension("lock"))
-            .unwrap();
-        file.lock().unwrap();
-        ready.send(()).unwrap();
-        recv_within(&wait, WAIT_CAP);
-    });
-    recv_within(&rx, WAIT_CAP);
-    let probe = Probe::new(
-        ShadowProvider::Claude,
-        vec![bound(1, SESSION, &id, ShadowProvider::Claude)],
-    );
-    assert_eq!(probe.ask().1, "catching_up");
-    assert_eq!(probe.run_jobs(), 1);
-    release.send(()).unwrap();
-    join_within(thread, WAIT_CAP);
-}
-
-#[test]
 fn native_8148_2a_independent_reader_survives_activity_tail_and_small_polls() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::at(

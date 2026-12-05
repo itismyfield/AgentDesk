@@ -17,6 +17,7 @@ pub(crate) mod outbox_worker;
 mod policy_tick_logging;
 use outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
 use outbox_worker::message_outbox_loop;
+mod rate_limit_headers;
 mod rate_limit_profiles;
 mod rate_limit_sync;
 use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cache_entry};
@@ -989,6 +990,8 @@ mod policy_tick_schedule_tests {
 /// Fetch rate limits from the OpenAI API via the models endpoint (free, read-only).
 /// Parses `x-ratelimit-*` response headers into bucket format.
 async fn fetch_openai_rate_limits(api_key: &str) -> Result<Vec<serde_json::Value>, anyhow::Error> {
+    use self::rate_limit_headers::{parse_header_i64, parse_header_reset};
+
     let client = reqwest::Client::new();
     let resp = client
         .get("https://api.openai.com/v1/models")
@@ -1027,81 +1030,11 @@ async fn fetch_openai_rate_limits(api_key: &str) -> Result<Vec<serde_json::Value
     Ok(buckets)
 }
 
-fn parse_header_i64(headers: &reqwest::header::HeaderMap, name: &str) -> Option<i64> {
-    headers.get(name)?.to_str().ok()?.parse().ok()
-}
-
-/// Parse a rate-limit reset header into unix epoch seconds. Accepts RFC3339 (Anthropic) and
-/// relative durations such as `6m0s` (OpenAI).
-fn parse_header_reset(headers: &reqwest::header::HeaderMap, name: &str) -> i64 {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| parse_rate_limit_reset_value(s, chrono::Utc::now().timestamp()))
-        .unwrap_or(0)
-}
-
-fn parse_rate_limit_reset_value(value: &str, now: i64) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|dt| dt.timestamp())
-        .or_else(|| parse_rate_limit_duration_seconds(value).map(|seconds| now + seconds))
-}
-
-fn parse_rate_limit_duration_seconds(value: &str) -> Option<i64> {
-    let input = value.trim();
-    if input.is_empty() {
-        return None;
-    }
-    if let Ok(seconds) = input.parse::<i64>() {
-        return Some(seconds.max(0));
-    }
-
-    let mut total = 0.0_f64;
-    let mut number = String::new();
-    let mut consumed = false;
-    let chars = input.chars().collect::<Vec<_>>();
-    let mut index = 0;
-    while index < chars.len() {
-        let ch = chars[index];
-        if ch.is_ascii_digit() || ch == '.' {
-            number.push(ch);
-            index += 1;
-            continue;
-        }
-        if number.is_empty() {
-            return None;
-        }
-        let amount = number.parse::<f64>().ok()?;
-        number.clear();
-        let multiplier = match ch {
-            'd' => 86_400.0,
-            'h' => 3_600.0,
-            'm' => {
-                if chars.get(index + 1) == Some(&'s') {
-                    index += 1;
-                    0.001
-                } else {
-                    60.0
-                }
-            }
-            's' => 1.0,
-            _ => return None,
-        };
-        total += amount * multiplier;
-        consumed = true;
-        index += 1;
-    }
-
-    if !number.is_empty() || !consumed {
-        return None;
-    }
-    Some(total.ceil().max(0.0) as i64)
-}
-
 #[cfg(test)]
 mod rate_limit_header_tests {
-    use super::{parse_rate_limit_duration_seconds, parse_rate_limit_reset_value};
+    use super::rate_limit_headers::{
+        parse_rate_limit_duration_seconds, parse_rate_limit_reset_value,
+    };
 
     #[test]
     fn parses_openai_relative_reset_duration() {

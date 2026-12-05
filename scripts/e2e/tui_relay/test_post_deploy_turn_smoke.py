@@ -36,7 +36,7 @@ from tui_relay.tests.clear_fresh_session_cases import AfterClearCaptureTests  # 
 SCENARIOS = ROOT / "tests/e2e/tui_relay/scenarios"
 FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
 RUN_ID = "post-deploy-smoke-turns-fixture"
-CHANNELS = {"claude-tui": "1509350490461180105", "codex-tui": "1509350778043895902"}
+CHANNELS = {"claude-tui": "1000000000000047611", "codex-tui": "1000000000000084751"}
 NOTIFY_BOT = "1480000000000000009"
 CLEARED = "세션을 초기화했어요."
 
@@ -531,7 +531,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
     def test_unreadable_or_mismatched_config_fails_the_verdict(self):
         report = self.saved(SAVED_PASS)
         self.config.write_text(self.config.read_text(encoding="utf-8").replace(
-            f"id: '{SAVED_CHANNEL}'", "id: '1509350490461180105'"), encoding="utf-8")
+            f"id: '{SAVED_CHANNEL}'", "id: '100000000000000074'"), encoding="utf-8")
         self.config.rename(self.root / "mismatched.yaml")
         for case in ("missing", "mismatched", "replaced agent only"):
             if case == "mismatched":
@@ -797,21 +797,21 @@ QUEUE_V2_SETTLED = FIXTURES / "saved/pending-queue-v2-settled-20261102T0952.json
 
 class RuntimeQueueWaitingInputs(unittest.TestCase):
     """A V2 queue file is busy only while it holds a queued, head or retained input."""
+    CHANNEL = "900000000008476294"  # synthetic; the file name and the lookup must name one channel
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.target = self.root / "discord_pending_queue/claude/discord_c2adc5461e12b989/1559670200419352696.json"
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.target = self.root / f"discord_pending_queue/claude/discord_c2adc5461e12b989/{self.CHANNEL}.json"
         self.target.parent.mkdir(parents=True)
         self.snapshot = json.loads(QUEUE_V2_SETTLED.read_text(encoding="utf-8"))
 
     def violations(self, payload):
         self.target.write_text(json.dumps(payload), encoding="utf-8")
         return driver._runtime_queue_violations(  # noqa: SLF001
-            runtime_root=self.root, provider="claude", channel_id="1559670200419352696")
+            runtime_root=self.root, provider="claude", channel_id=self.CHANNEL)
 
     def test_drained_v2_file_with_settled_metadata_is_not_waiting(self):
+        self.assertTrue(self.target.stem == self.CHANNEL, "queue file stem is not the synthetic channel")
         self.assertEqual(self.violations(self.snapshot), [])
 
     def test_each_waiting_input_kind_is_still_nonempty(self):
