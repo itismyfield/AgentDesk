@@ -1,7 +1,7 @@
-//! `session_hosts`: the channels a Herdr endpoint runs. Read once at boot; an empty section
-//! changes nothing.
+//! `session_hosts`: the Herdr endpoint assignments selected at boot.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::{Once, OnceLock};
 
@@ -9,9 +9,11 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::Config;
-use crate::services::provider_hosting::channel_effective_tui_request;
+use crate::services::provider_hosting::{channel_effective_tui_request, tui_binding_ids};
 
 const CHANNELS_KEY: &str = "session_hosts.herdr.channels";
+const DEFAULT_KEY: &str = "session_hosts.herdr.default_endpoint";
+const TMUX_KEY: &str = "session_hosts.tmux_channels";
 // The removed Claude submit guard list: an old config or env may still name it.
 const RETIRED_GUARD_KEY: &str = "session_hosts.claude_guard_channels";
 const RETIRED_GUARD_ENV: &str = "AGENTDESK_CLAUDE_SUBMIT_GUARD_CHANNEL_IDS";
@@ -40,6 +42,8 @@ impl EndpointMode {
 pub struct SessionHostsConfig {
     #[serde(default, skip_serializing_if = "HerdrSection::is_empty")]
     pub herdr: HerdrSection,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tmux_channels: Vec<String>,
     /// Accepted only so an old config still boots; its value is never read.
     #[serde(default, rename = "claude_guard_channels", skip_serializing)]
     pub(crate) retired_guard: RetiredKey,
@@ -47,7 +51,7 @@ pub struct SessionHostsConfig {
 
 impl SessionHostsConfig {
     pub fn is_empty(&self) -> bool {
-        self.herdr.is_empty()
+        self.herdr.is_empty() && self.tmux_channels.is_empty()
     }
 }
 
@@ -75,6 +79,8 @@ impl<'de> Deserialize<'de> for RetiredKey {
 pub struct HerdrSection {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub endpoints: BTreeMap<String, EndpointConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_endpoint: Option<String>,
     /// Discord channel id to endpoint key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<String, String>,
@@ -82,7 +88,7 @@ pub struct HerdrSection {
 
 impl HerdrSection {
     pub fn is_empty(&self) -> bool {
-        self.endpoints.is_empty() && self.channels.is_empty()
+        self.endpoints.is_empty() && self.default_endpoint.is_none() && self.channels.is_empty()
     }
 }
 
@@ -179,13 +185,47 @@ pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>
 }
 
 fn validate_effective(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>> {
-    let channels = projected_channels(&config.session_hosts)?;
+    let mut assignments = explicit_channels(&config.session_hosts)?;
     let adapter = crate::services::session_host::policy::peer::SUPPORTED;
     user_default_platform(config, adapter)?;
-    for &channel in channels.keys() {
+    for &channel in assignments.herdr.keys() {
         bound_as_tui(config, CHANNELS_KEY, channel, &["claude", "codex"])?;
     }
-    Ok(channels)
+    if let Some(endpoint) = &assignments.default {
+        let unassigned = unassigned_tui(config, |id| {
+            assignments.herdr.contains_key(id) || assignments.tmux.contains(id)
+        });
+        for channel in unassigned {
+            bound_as_tui(config, DEFAULT_KEY, channel, &["claude", "codex"])?;
+            assignments.herdr.insert(channel, endpoint.clone());
+        }
+    }
+    Ok(assignments.herdr)
+}
+
+/// An explicit audit requires either a default endpoint or explicit assignments for all TUI channels.
+pub fn audit_tui_hosts(config: &Config) -> Result<()> {
+    let hosts = &config.session_hosts;
+    if hosts.herdr.default_endpoint.is_none() {
+        let assigned: BTreeSet<u64> = hosts
+            .herdr
+            .channels
+            .keys()
+            .map(|id| parse_channel_id(id, CHANNELS_KEY))
+            .chain(
+                hosts
+                    .tmux_channels
+                    .iter()
+                    .map(|id| parse_channel_id(id, TMUX_KEY)),
+            )
+            .collect::<Result<_>>()?;
+        let unassigned = unassigned_tui(config, |id| assigned.contains(id));
+        ensure!(
+            unassigned.is_empty(),
+            "{DEFAULT_KEY} is required for unassigned Claude or Codex TUI channels: {unassigned:?}"
+        );
+    }
+    Ok(())
 }
 
 /// A user_default endpoint this node may execute needs a loaded-image adapter here; an endpoint
@@ -209,7 +249,41 @@ fn user_default_platform(config: &Config, adapter: bool) -> Result<()> {
     Ok(())
 }
 
-fn projected_channels(hosts: &SessionHostsConfig) -> Result<BTreeMap<u64, ChannelEndpoint>> {
+struct ExplicitChannels {
+    herdr: BTreeMap<u64, ChannelEndpoint>,
+    tmux: BTreeSet<u64>,
+    default: Option<ChannelEndpoint>,
+}
+
+fn unassigned_tui(config: &Config, assigned: impl Fn(&u64) -> bool) -> BTreeSet<u64> {
+    tui_binding_ids(config)
+        .flatten()
+        .filter(|id| !assigned(id))
+        .collect()
+}
+
+fn parse_channel_id(raw: &str, at: &str) -> Result<u64> {
+    raw.trim()
+        .parse::<NonZeroU64>()
+        .map(NonZeroU64::get)
+        .map_err(|_| anyhow::anyhow!("{at}: {raw:?} is not a channel id"))
+}
+
+fn resolved_endpoint(herdr: &HerdrSection, key: &str, at: &str) -> Result<ChannelEndpoint> {
+    let endpoint = herdr
+        .endpoints
+        .get(key)
+        .ok_or_else(|| anyhow::anyhow!("{at} names unknown endpoint {key:?}"))?;
+    Ok(ChannelEndpoint {
+        key: key.to_owned(),
+        execution_node: endpoint.execution_node.trim().to_owned(),
+        socket_path: endpoint.socket_path.clone(),
+        herdr_home: endpoint.herdr_home.clone(),
+        herdr_session: endpoint.herdr_session.clone(),
+    })
+}
+
+fn explicit_channels(hosts: &SessionHostsConfig) -> Result<ExplicitChannels> {
     let herdr = &hosts.herdr;
     for (key, endpoint) in &herdr.endpoints {
         let at = format!("session_hosts.herdr.endpoints.{key}");
@@ -237,28 +311,38 @@ fn projected_channels(hosts: &SessionHostsConfig) -> Result<BTreeMap<u64, Channe
             "{at}.herdr_home is not absolute"
         );
     }
+    let default = herdr
+        .default_endpoint
+        .as_deref()
+        .map(|key| resolved_endpoint(herdr, key, DEFAULT_KEY))
+        .transpose()?;
     let mut channels = BTreeMap::new();
     for (raw, key) in &herdr.channels {
-        let channel = raw.trim().parse::<u64>().ok().filter(|id| *id != 0);
-        let Some(channel) = channel else {
-            anyhow::bail!("{CHANNELS_KEY}: {raw:?} is not a channel id");
-        };
-        let Some(endpoint) = herdr.endpoints.get(key) else {
-            anyhow::bail!("{CHANNELS_KEY}: channel {channel} names unknown endpoint {key:?}");
-        };
-        let endpoint = ChannelEndpoint {
-            key: key.clone(),
-            execution_node: endpoint.execution_node.trim().to_owned(),
-            socket_path: endpoint.socket_path.clone(),
-            herdr_home: endpoint.herdr_home.clone(),
-            herdr_session: endpoint.herdr_session.clone(),
-        };
+        let channel = parse_channel_id(raw, CHANNELS_KEY)?;
+        let endpoint =
+            resolved_endpoint(herdr, key, &format!("{CHANNELS_KEY}: channel {channel}"))?;
         ensure!(
             channels.insert(channel, endpoint).is_none(),
             "{CHANNELS_KEY}: channel {channel} is listed twice"
         );
     }
-    Ok(channels)
+    let mut tmux = BTreeSet::new();
+    for raw in &hosts.tmux_channels {
+        let channel = parse_channel_id(raw, TMUX_KEY)?;
+        ensure!(
+            !channels.contains_key(&channel),
+            "channel {channel} is listed in both {CHANNELS_KEY} and {TMUX_KEY}"
+        );
+        ensure!(
+            tmux.insert(channel),
+            "{TMUX_KEY}: channel {channel} is listed twice"
+        );
+    }
+    Ok(ExplicitChannels {
+        herdr: channels,
+        tmux,
+        default,
+    })
 }
 
 /// The channel must be bound to an agent, and every binding of it must run as a TUI of `providers`.
@@ -289,18 +373,37 @@ fn bound_as_tui(config: &Config, key: &str, channel: u64, providers: &[&str]) ->
 /// Migration metadata stays outside the boot configuration's equality contract.
 #[derive(Debug, Clone)]
 pub struct BootMigration {
-    candidate: SessionHostsConfig,
+    candidate: BootSessionHosts,
     diagnostic: Option<migration::Diagnostic>,
     admission_stopped: bool,
 }
 
 impl BootMigration {
     pub fn restart_required(&self, config: &Config) -> bool {
-        normalized(config).map_or(true, |effective| self.candidate != effective.session_hosts)
+        normalized(config).map_or(true, |effective| {
+            self.candidate.config != effective.session_hosts
+                || (effective.session_hosts.herdr.default_endpoint.is_some()
+                    && validate_effective(&effective)
+                        .map_or(true, |channels| channels != self.candidate.channels))
+        })
     }
 
-    pub fn candidate(&self) -> &SessionHostsConfig {
+    pub fn candidate(&self) -> &BootSessionHosts {
         &self.candidate
+    }
+
+    pub fn candidate_channel_endpoints(&self) -> BTreeMap<u64, &str> {
+        self.candidate
+            .channels()
+            .iter()
+            .map(|(id, endpoint)| (*id, endpoint.key.as_str()))
+            .collect()
+    }
+
+    pub fn legacy_candidate_endpoint(&self, channel: u64) -> Option<&str> {
+        let key = &self.candidate.herdr_endpoint(channel)?.key;
+        let endpoint = self.candidate.config.herdr.endpoints.get(key)?;
+        (endpoint.mode == EndpointMode::LegacyDedicated).then_some(key.as_str())
     }
 
     pub fn migration(&self) -> Option<&migration::Diagnostic> {
