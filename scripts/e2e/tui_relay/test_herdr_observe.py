@@ -462,6 +462,7 @@ def bot(message_id, content, **extra):
 
 class HerdrProviderHold(unittest.TestCase):
     PROVIDERS = {"claude": "1474932782395293736", "codex": "1479425196824989758"}
+    OUR = "900000000000000018"
     OK, LATE = "[E2E:E18:OK]", "[E2E:E18:LATE]"
 
     def setUp(self):
@@ -474,7 +475,7 @@ class HerdrProviderHold(unittest.TestCase):
             stdout=json.dumps(status([{**row(), "provider": driver.cell_provider(self.args.cell)}])))))
         self.enterContext(patch.object(driver, "post_send_sleep"))
         self.enterContext(patch.object(herdr.time, "sleep"))
-        self.enterContext(patch.object(driver.assertions, "OUR_BOT_ID", "1479017284805722200"))
+        self.enterContext(patch.object(driver.assertions, "OUR_BOT_ID", self.OUR))
         self.enterContext(patch.dict(driver.assertions.PROVIDER_BOT_IDS, self.PROVIDERS))
         self.cancel = self.enterContext(patch.object(driver, "cancel_turn"))
         self.client = Mock()
@@ -515,7 +516,10 @@ class HerdrProviderHold(unittest.TestCase):
     def test_captured_prompt_late_marker_does_not_end_provider_hold(self):
         for provider in self.PROVIDERS:
             with self.subTest(provider=provider):
-                self.assert_reaches_cancel(self.run_hold(provider, self.capture(provider)))
+                rows = self.capture(provider)
+                self.assertEqual(rows[0]["author"]["id"], self.OUR)
+                self.assertTrue(driver.assertions.is_our_send(rows[0]))
+                self.assert_reaches_cancel(self.run_hold(provider, rows))
 
     def test_other_bots_late_marker_does_not_end_provider_hold(self):
         for provider in self.PROVIDERS:
