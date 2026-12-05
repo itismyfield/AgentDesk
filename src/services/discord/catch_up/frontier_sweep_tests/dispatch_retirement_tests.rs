@@ -1,9 +1,13 @@
 use super::*;
+use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
 use crate::db::turns::TerminalOutcome;
 use crate::services::discord::catch_up::scan_progress::{self as progress, Origin};
 
 async fn shared_completion_prevents_requeue(phase2: bool) {
-    let root = scoped_runtime_root();
+    // Keep the fixture's root lock alive through restoration of the config override.
+    let fx;
+    let root = TestRuntimeRootGuard::new();
+    let _config = TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
     let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
         "catch_up_shared_completion",
         "cross-node catch-up completion",
@@ -16,7 +20,7 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
     let kept = id(7, 27);
     {
         let primary_root = tempfile::tempdir().unwrap();
-        let _primary_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        let _primary_env = TestEnvVarGuard::set_path_after_shared_test_env_lock(
             "AGENTDESK_ROOT_DIR",
             primary_root.path(),
         );
@@ -86,7 +90,7 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
         settings.owner_user_id = Some(OWNER_ID);
         settings.allowed_user_ids = vec![HUMAN_ID];
     }
-    let fx = Fixture {
+    fx = Fixture {
         root,
         shared,
         provider,
