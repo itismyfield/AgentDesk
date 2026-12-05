@@ -260,6 +260,7 @@ impl Owner {
             .cloned()
             .collect();
         let mut next = self.snapshot.clone();
+        let scheduled_receipts = next.scheduled_refusal_receipts(unit.iter(), None);
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
         for item in &unit {
             next.items.remove(0);
@@ -273,6 +274,7 @@ impl Owner {
                 identity: expected.identity.clone(),
             },
             members: unit.iter().map(refused::refused_member).collect(),
+            scheduled_receipts,
             reason: format!("readiness_deadline: {}", expected.cause),
             notice: NoticeIntent {
                 kind: refused::READINESS_UNPROVEN.into(),
