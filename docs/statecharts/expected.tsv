@@ -1928,9 +1928,11 @@ session-lifecycle/HerdrMissingBoundAttachAfter.cfg	HerdrMissingBound	-	-
 session-lifecycle/HerdrMissingBoundAttachAfterStale.cfg	HerdrMissingBound	-	-
 session-lifecycle/HerdrMissingBoundAttachBefore.cfg	HerdrMissingBound	NoLiveRestore	-
 session-lifecycle/HerdrMissingBoundAttachDuplicate.cfg	HerdrMissingBound	ExactlyOnce	-
+session-lifecycle/HerdrMissingBoundAttachDuplicateRestore.cfg	HerdrMissingBound	RestoreEventsAreProven	-
 session-lifecycle/HerdrMissingBoundAttachNoRecheck.cfg	HerdrMissingBound	NoDeadPaneWrite,ExactlyOnce	FirstInputDelivered
 session-lifecycle/HerdrMissingBoundAttachNoRecoveryEffects.cfg	HerdrMissingBound	EndedResumeShowsRecovery	-
 session-lifecycle/HerdrMissingBoundAttachNoWake.cfg	HerdrMissingBound	-	FirstInputDelivered
+session-lifecycle/HerdrMissingBoundAttachPendingDropsResume.cfg	HerdrMissingBound	-	ProvenResumePublishes
 session-lifecycle/HerdrMissingBoundAttachTrustRow.cfg	HerdrMissingBound	NoDeadPaneWrite,ExactlyOnce	FirstInputDelivered
 session-lifecycle/HerdrMissingBoundBeforeEffectActive.cfg	HerdrMissingBound	-	-
 session-lifecycle/HerdrMissingBoundBeforeEffectIdle.cfg	HerdrMissingBound	-	InputResolves,WatchResolves

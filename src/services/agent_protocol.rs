@@ -176,6 +176,11 @@ pub struct CapturedTuiTerminalSource {
 
 #[derive(Debug, Clone)]
 pub enum StreamMessage {
+    /// A newly started provider process proved that it resumed this session.
+    ProviderProcessResumed {
+        session_id: String,
+        execution_nonce: String,
+    },
     /// Initialization - contains session_id
     Init {
         session_id: String,

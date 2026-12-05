@@ -16,7 +16,9 @@ pub(super) fn pending_source(
     if adopted && unplaced_resolved(turn, runtime, ports, nonce)? == Resolution::Retired {
         return launched_source(turn, runtime, ports);
     }
-    let session_id = execution_context("claude", nonce)?
+    let context = execution_context("claude", nonce)?;
+    let resume_launch = context.launch_mode == "resume";
+    let session_id = context
         .expected_native_session_id
         .ok_or("herdr turn: the pending launch named no session")?;
     let refused =
@@ -66,7 +68,22 @@ pub(super) fn pending_source(
         };
         return Err(refused(cause, detail));
     }
-    attach(turn, runtime, ports, nonce, &session_id)
+    let resumed =
+        resume_launch && resumed_start_logged(turn.channel_id, logical, nonce, &session_id);
+    attach(turn, runtime, ports, nonce, (&session_id, resumed))
+}
+
+/// Whether the log holds execution `nonce`'s own SessionStart(resume) of `session_id`: the durable
+/// proof a re-entered resume launch carries, as its first attempt's wait would have seen it.
+fn resumed_start_logged(channel: u64, logical: &str, nonce: &str, session_id: &str) -> bool {
+    let events = binding_events_since(channel, 0).unwrap_or_default();
+    events.iter().any(|event| {
+        event.tmux_session == logical
+            && event.execution_nonce.as_deref() == Some(nonce)
+            && event.cause == BindingCause::Resume
+            && event.evidence.hook_event.as_deref() == Some("session_start")
+            && logged_session(&event.new) == Some(session_id)
+    })
 }
 
 /// Pending execution `nonce` read again once its probe recorded the evidence it lacked.

@@ -1,11 +1,10 @@
 use super::super::*;
 use super::response_format::retry_prompt_context::store;
 use crate::services::discord::session_runtime::load_session_runtime_state;
-use crate::services::discord::turn_bridge::retry_prompt_store;
+use crate::services::discord::turn_bridge::{emit_session_strategy_lifecycle, retry_prompt_store};
 use crate::services::observability::recovery_audit::RecoveryAuditRecord;
 use crate::services::observability::turn_lifecycle::{
-    SessionStrategyDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
-    provider_session_fingerprint,
+    SessionStrategyDetails, TurnEvent, provider_session_fingerprint,
 };
 use crate::services::turn_orchestrator::TurnAdmissionOrder;
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -382,59 +381,65 @@ pub(super) fn put_back_voluntary_feedback_reminder(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn emit_session_strategy_lifecycle(
+pub(super) async fn emit_planned_session_strategy(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     turn_id: &str,
     session_key: Option<&str>,
     dispatch_id: Option<&str>,
+    (selection, host, tmux): (
+        &(Option<String>, &'static str, Option<usize>),
+        &crate::services::turn_host::TurnHost,
+        Option<&str>,
+    ),
+) {
+    use crate::services::turn_host::TurnHost;
+    if shared.pg_pool.is_none() {
+        return;
+    }
+    let awaits_proof = matches!(host, TurnHost::Herdr(_) | TurnHost::Refused(_));
+    let Some(event) = planned_session_strategy_event(
+        awaits_proof,
+        selection.0.as_deref(),
+        selection.1,
+        !awaits_proof && cli_just_spawned_for_emit(tmux),
+        selection.2,
+    ) else {
+        return;
+    };
+    emit_session_strategy_lifecycle(
+        shared.pg_pool.as_ref(),
+        channel_id,
+        turn_id,
+        session_key,
+        dispatch_id,
+        event,
+    )
+    .await;
+}
+
+pub(super) fn planned_session_strategy_event(
+    awaits_proof: bool,
     provider_session_id: Option<&str>,
     reason: &'static str,
     cli_was_just_spawned: bool,
     recovery_message_count: Option<usize>,
-) {
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return;
-    };
+) -> Option<TurnEvent> {
     let provider_session_id = provider_session_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    if !should_emit_session_strategy_lifecycle(provider_session_id, reason, cli_was_just_spawned) {
-        return;
+    // A selector on a Herdr turn is not a resume until the new process proves it; a fresh
+    // start has nothing to prove and keeps its lifecycle.
+    if awaits_proof && provider_session_id.is_some() {
+        return None;
     }
-    let resumed = provider_session_id.is_some();
-    let event = session_strategy_lifecycle_event(
-        provider_session_id,
-        reason,
-        if resumed {
-            None
-        } else {
-            recovery_message_count
-        },
-    );
-    let summary = if resumed {
-        format!("selected resumed provider session strategy: {reason}")
-    } else {
-        format!("selected fresh provider session strategy: {reason}")
+    let reason = match reason {
+        "selector_loaded" => "db_provider_session_restored",
+        _ => reason,
     };
-    let mut emit = TurnLifecycleEmit::new(
-        turn_id.to_string(),
-        channel_id.get().to_string(),
-        event,
-        summary,
-    );
-    if let Some(session_key) = session_key.map(str::trim).filter(|value| !value.is_empty()) {
-        emit = emit.session_key(session_key.to_string());
-    }
-    if let Some(dispatch_id) = dispatch_id.map(str::trim).filter(|value| !value.is_empty()) {
-        emit = emit.dispatch_id(dispatch_id.to_string());
-    }
-    if let Err(error) = emit_turn_lifecycle(pool, emit).await {
-        tracing::warn!(
-            "failed to emit session strategy lifecycle event for turn {}: {error}",
-            turn_id
-        );
-    }
+    should_emit_session_strategy_lifecycle(provider_session_id, reason, cli_was_just_spawned).then(
+        || session_strategy_lifecycle_event(provider_session_id, reason, recovery_message_count),
+    )
 }
 
 pub(super) fn should_emit_session_strategy_lifecycle(

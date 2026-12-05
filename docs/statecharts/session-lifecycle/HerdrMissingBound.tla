@@ -254,6 +254,80 @@ RegistrationResolves == <> (submissions = 1 \/ (pane = "Foreign" /\ input = "dis
 
 \* #8280 boot-to-first-input projection. See the design evidence table.
 \* The historical Missing Bound variables remain fixed in this projection.
+\* logged: the new process's own SessionStart(resume) in the durable binding log.
+\* sent: this attempt sent ProviderProcessResumed; sends/handled: deliveries sent and recorded.
+\* events/banner: session_resumed lifecycle rows and the panel banner.
+\* retried: the attempt ended with its row still Pending and the execution was re-entered.
+RestoreInit == [selector |-> FALSE, evidence |-> "unconfirmed", events |-> 0,
+                logged |-> FALSE, sent |-> FALSE, sends |-> 0, handled |-> 0, retried |-> FALSE]
+
+LoadSelector ==
+    /\ attach.phase = "queued" /\ ~attach.restore.selector
+    /\ attach' = [attach EXCEPT !.restore.selector = TRUE]
+    /\ UNCHANGED vars
+
+LiveEvidence(evidence) ==
+    IF evidence = "unconfirmed" THEN "live_reconnected" ELSE evidence
+
+Proved(restore) == [restore EXCEPT !.logged = TRUE, !.evidence = "process_resumed"]
+
+\* The attach that read the proof sends it before its prompt.
+SendRestore ==
+    /\ attach.restore.evidence = "process_resumed" /\ ~attach.restore.sent
+    /\ attach' = [attach EXCEPT !.restore.sent = TRUE, !.restore.sends = @ + 1,
+                  !.phase = IF @ = "resumeProved" THEN "resumed" ELSE @]
+    /\ UNCHANGED vars
+
+\* The stream records a delivery only if no row of its execution nonce exists;
+\* "duplicate-restore" is the record before the nonce key.
+RecordRestore ==
+    /\ attach.restore.handled < attach.restore.sends
+    /\ attach' = [attach EXCEPT !.restore.handled = @ + 1,
+           !.restore.events = IF @ = 0 \/ Policy = "duplicate-restore" THEN @ + 1 ELSE @]
+    /\ UNCHANGED vars
+
+ShowRestoreBanner ==
+    /\ attach.restore.events >= 1 /\ ~attach.banner /\ Policy # "no-recovery-effects"
+    /\ attach' = [attach EXCEPT !.banner = TRUE]
+    /\ UNCHANGED vars
+
+\* The proving attempt ends with its row still Pending: before its send, or after it when the
+\* source attach published but the Bound write failed and the first input was held before its key.
+InterruptAfterProof ==
+    /\ attach.restore.evidence = "process_resumed" /\ ~attach.restore.retried
+    /\ attach.phase # "done"
+    /\ attach' = [attach EXCEPT !.restore.evidence = "unconfirmed", !.restore.retried = TRUE,
+                  !.restore.sent = FALSE]
+    /\ UNCHANGED vars
+
+\* The Pending re-entry reads the durable start; "pending-drops-resume" is the code before #8280 fx2.
+ReenterPending ==
+    /\ attach.restore.retried /\ attach.restore.logged
+    /\ attach.restore.evidence = "unconfirmed"
+    /\ attach' = [attach EXCEPT
+           !.restore.evidence = IF Policy = "pending-drops-resume" THEN "attached" ELSE "process_resumed",
+           !.phase = IF @ = "resumeProved" /\ Policy = "pending-drops-resume" THEN "resumed" ELSE @]
+    /\ UNCHANGED vars
+
+RestoreActions == SendRestore \/ RecordRestore \/ ShowRestoreBanner \/ InterruptAfterProof \/ ReenterPending
+RestoreFair ==
+    /\ WF_attach(SendRestore) /\ WF_attach(RecordRestore) /\ WF_attach(ShowRestoreBanner)
+    /\ WF_attach(ReenterPending)
+
+\* A selector read without the new process's own logged resume start is not a restore.
+SelectorIsNotRestore ==
+    attach.restore.selector /\ ~attach.restore.logged => attach.restore.events = 0
+ReconnectHasNoRestore ==
+    attach.restore.evidence = "live_reconnected" => attach.restore.events = 0
+RestoreEventsAreProven ==
+    /\ attach.restore.events \in 0..1
+    /\ (attach.restore.events = 1 => attach.restore.logged /\ attach.restore.sends >= 1)
+    /\ (attach.banner /\ attach.route # "existing" => attach.restore.events = 1)
+\* Liveness from the durable proof, so a lost attempt or a re-entry cannot drop the restore.
+ProvenResumePublishes ==
+    [](attach.restore.logged =>
+        <>(attach.restore.events >= 1 /\ (attach.banner \/ Policy = "no-recovery-effects")))
+
 AttachInit ==
     /\ Init
     /\ \E target \in (IF Entry = "owner-reattach" THEN {"idle", "busy", "dead", "rowOnly", "shellHeld"}
@@ -264,7 +338,7 @@ AttachInit ==
                  delivered |-> 0, receipt |-> "none", redrive |-> FALSE,
                  banner |-> FALSE, notice |-> FALSE, reinjected |-> FALSE,
                  grant |-> "none", front |-> 1, claimed |-> 0, recovery |-> FALSE,
-                 ownerControl |-> "none", submits |-> 0]
+                 ownerControl |-> "none", submits |-> 0, restore |-> RestoreInit]
 
 Boot ==
     /\ attach.phase = "down"
@@ -283,7 +357,9 @@ ReconcileIntake ==
 
 ReconnectSource ==
     /\ attach.phase # "down" /\ ~attach.scan
-    /\ attach' = [attach EXCEPT !.scan = TRUE, !.mirror = attach.target \in {"idle", "busy"}]
+    /\ attach' = [attach EXCEPT !.scan = TRUE, !.mirror = attach.target \in {"idle", "busy"},
+                  !.restore.evidence = IF attach.target \in {"idle", "busy"} /\ ~attach.restore.logged
+                                       THEN LiveEvidence(@) ELSE @]
     /\ UNCHANGED vars
 
 ChooseRoute ==
@@ -329,8 +405,8 @@ SubmitExisting ==
 
 ResumeEnded ==
     /\ attach.phase = "start" /\ attach.target = "dead"
-    /\ attach' = [attach EXCEPT !.phase = "resumed", !.target = "idle", !.owner = TRUE,
-                  !.banner = Policy # "no-recovery-effects", !.notice = Policy # "no-recovery-effects",
+    /\ attach' = [attach EXCEPT !.phase = "resumeProved", !.target = "idle", !.owner = TRUE,
+                  !.restore = Proved(@), !.notice = Policy # "no-recovery-effects",
                   !.reinjected = Policy # "no-recovery-effects"]
     /\ UNCHANGED vars
 
@@ -355,19 +431,21 @@ AttachDone ==
 AttachNext == Boot \/ FirstInput \/ ReconcileIntake \/ ReconnectSource \/ ChooseRoute
               \/ ReadinessChanges \/ LosePaneBeforeEffect \/ RecheckEffect \/ SubmitExisting
               \/ ResumeEnded \/ SubmitResumed \/ RedriveFront \/ AttachDone
+              \/ LoadSelector \/ RestoreActions
 
 AttachSpec ==
     /\ AttachInit /\ [][AttachNext]_allVars
     /\ WF_attach(Boot) /\ WF_attach(FirstInput) /\ WF_attach(ReconcileIntake)
     /\ WF_attach(ReconnectSource) /\ WF_attach(ChooseRoute) /\ WF_attach(ReadinessChanges)
     /\ WF_attach(LosePaneBeforeEffect) /\ WF_attach(RecheckEffect) /\ WF_attach(SubmitExisting)
-    /\ WF_attach(ResumeEnded) /\ WF_attach(SubmitResumed)
+    /\ WF_attach(ResumeEnded) /\ WF_attach(SubmitResumed) /\ RestoreFair
 
 NoLiveRestore ==
     attach.route = "existing" => ~(attach.banner \/ attach.notice \/ attach.reinjected)
+\* The banner follows the recorded event (RestoreEventsAreProven, ProvenResumePublishes).
 EndedResumeShowsRecovery ==
     attach.route = "ended" /\ attach.phase \in {"resumed", "done"}
-        => attach.banner /\ attach.notice /\ attach.reinjected
+        => attach.notice /\ attach.reinjected
 NoDeadPaneWrite == ~attach.deadWrite
 ExactlyOnce == attach.delivered <= 1 /\ (attach.phase = "done" => attach.delivered = 1)
 FirstInputDelivered == [](attach.phase = "queued" => <>(attach.phase = "done" /\ attach.delivered = 1))
@@ -391,10 +469,12 @@ OwnerSelect ==
              attach' = [attach EXCEPT !.phase = "granted", !.grant = "idle"]
     /\ UNCHANGED vars
 
+\* A dead recovery wakes only on the relaunch's own SessionStart(resume): its proof is logged.
 OwnerWake ==
     /\ attach.phase = "waiting" /\ Policy # "owner-no-wake"
     /\ attach' = [attach EXCEPT !.phase = "queued", !.target = "idle",
-                   !.grant = "none", !.claimed = 0]
+                   !.grant = "none", !.claimed = 0,
+                   !.restore = IF attach.recovery /\ attach.target = "dead" THEN Proved(@) ELSE @]
     /\ UNCHANGED vars
 
 OwnerClaim ==
@@ -446,13 +526,14 @@ OwnerNext ==
     Boot \/ FirstInput \/ ReconcileIntake \/ ReconnectSource \/ OwnerSelect \/ OwnerWake
     \/ OwnerClaim \/ OwnerCatchUp \/ OwnerInterrupt \/ OwnerRejectBeforeKey
     \/ OwnerSubmit \/ OwnerReceipt \/ OwnerRepeatUnknown \/ AttachDone
+    \/ LoadSelector \/ RestoreActions
 
 OwnerAttachSpec ==
     /\ OwnerInit /\ [][OwnerNext]_allVars
     /\ WF_attach(Boot) /\ WF_attach(FirstInput) /\ WF_attach(ReconcileIntake)
     /\ WF_attach(OwnerSelect) /\ WF_attach(OwnerWake) /\ WF_attach(OwnerClaim)
     /\ WF_attach(OwnerInterrupt) /\ WF_attach(OwnerRejectBeforeKey)
-    /\ WF_attach(OwnerSubmit) /\ WF_attach(OwnerReceipt)
+    /\ WF_attach(OwnerSubmit) /\ WF_attach(OwnerReceipt) /\ RestoreFair
 
 SameOriginal ==
     attach.front = 1 /\ (attach.phase \in {"reserved", "unknown", "done"} => attach.claimed = attach.front)
@@ -491,7 +572,8 @@ ParityInit ==
                      provedEnd |-> FALSE, submits |-> 0, headlessClaim |-> "none",
                      elapsed |-> FALSE, sourcePinned |-> FALSE, childEndpoint |-> FALSE,
                      readiness |-> "none", unitKept |-> TRUE, heldReadopted |-> FALSE,
-                     recovery |-> recovery, stopped |-> FALSE]
+                     recovery |-> recovery, stopped |-> FALSE, banner |-> FALSE,
+                     restore |-> RestoreInit]
 
 ParityIdentityConfirmed(hold) ==
     IF hold = "suspended" THEN "none" ELSE hold
@@ -545,6 +627,7 @@ ParityBackgroundAttach ==
     /\ attach.phase = "identityHeld" /\ attach.elapsed /\ attach.recovery # "foreground"
     /\ attach' = [attach EXCEPT !.target = "idle", !.phase = "backgroundAttached",
                   !.reattached = 1, !.route = "named", !.locationFresh = TRUE,
+                  !.restore.evidence = LiveEvidence(@),
                   !.readiness = IF Policy = "parity-keep-old-due" \/ attach.recovery = "lateAdopt"
                                 THEN @ ELSE ParityIdentityConfirmed(@)]
     /\ UNCHANGED vars
@@ -583,6 +666,7 @@ ParityAttach ==
     /\ attach.headlessClaim # "new"
     /\ attach' = [attach EXCEPT !.phase = "attached", !.route = attach.phase,
                   !.locationFresh = attach.phase = "named", !.reattached = @ + 1,
+                  !.restore.evidence = LiveEvidence(@),
                   !.readiness = ParityIdentityConfirmed(@),
                   !.lease = attach.target = "busy",
                   !.grant = IF attach.target = "busy" THEN "busy" ELSE "idle"]
@@ -648,6 +732,13 @@ ParityReject ==
     /\ attach' = [attach EXCEPT !.phase = "rejected", !.readiness = ParityIdentityConfirmed(@)]
     /\ UNCHANGED vars
 
+\* Parity still rejects the original if end is proven. A later eligible launch can resume.
+ParityResumeConfirmed ==
+    /\ attach.phase = "rejected" /\ attach.provedEnd
+    /\ attach.restore.evidence # "process_resumed"
+    /\ attach' = [attach EXCEPT !.restore = Proved(@)]
+    /\ UNCHANGED vars
+
 ParityNext ==
     ParitySaveComposerHold \/ Boot \/ FirstInput \/ ReconcileIntake \/ ParityAssess \/ ParityObserve \/ ParityAttach
     \/ ParityReadoptIdentity \/ ParityIdentityDeadline \/ ParityPinPathless \/ ParityResolveChild
@@ -655,6 +746,7 @@ ParityNext ==
     \/ ParityHeadlessClaim \/ ParityInputRule \/ ParityComposerClears \/ ParityComposerDeadline
     \/ ParitySubmit \/ ParityObserveReceipt
     \/ ParityResendUnknown \/ ParityPublishReply \/ ParityReject \/ AttachDone
+    \/ LoadSelector \/ ParityResumeConfirmed \/ RestoreActions
 
 ParitySpec ==
     /\ ParityInit /\ [][ParityNext]_allVars
@@ -665,6 +757,7 @@ ParitySpec ==
     /\ WF_attach(ParityBackgroundAttach) /\ WF_attach(ParityNativeClaim) /\ WF_attach(ParityNativeWake)
     /\ WF_attach(ParityInputRule) /\ WF_attach(ParityComposerClears) /\ WF_attach(ParitySubmit)
     /\ WF_attach(ParityObserveReceipt) /\ WF_attach(ParityPublishReply) /\ WF_attach(ParityReject)
+    /\ RestoreFair
 
 NoLiveDiscard == attach.target \in {"idle", "busy"} => attach.phase # "discarded"
 NoIdentityLoss == attach.phase # "discarded"

@@ -3,6 +3,120 @@
 //! behavior-preserving — only visibility prefixes and `super::` depth adjusted).
 
 use super::*;
+use crate::services::observability::turn_lifecycle::{
+    SessionStrategyDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
+};
+
+pub fn process_resumed_event(session_id: &str, nonce: &str) -> TurnEvent {
+    let mut details = SessionStrategyDetails::resumed("process_resumed", session_id);
+    details.execution_nonce = Some(nonce.to_owned());
+    TurnEvent::SessionResumed(details)
+}
+
+/// Records one process resume per execution nonce, including on Pending re-entry.
+/// The atomic insert skips an existing record and lets a later delivery retry a failed write.
+pub async fn record_process_resume_once(
+    pool: Option<&sqlx::PgPool>,
+    channel_id: ChannelId,
+    turn_id: &str,
+    (session_key, dispatch_id): (Option<&str>, Option<&str>),
+    (session_id, nonce): (&str, &str),
+) -> bool {
+    let Some(pool) = pool else {
+        return false;
+    };
+    let event = process_resumed_event(session_id, nonce);
+    let summary = "selected resumed provider session strategy: process_resumed";
+    let mut emit = TurnLifecycleEmit::new(turn_id, channel_id.get().to_string(), event, summary);
+    if let Some(session_key) = session_key.map(str::trim).filter(|value| !value.is_empty()) {
+        emit = emit.session_key(session_key.to_string());
+    }
+    if let Some(dispatch_id) = dispatch_id.map(str::trim).filter(|value| !value.is_empty()) {
+        emit = emit.dispatch_id(dispatch_id.to_string());
+    }
+    match emit_turn_lifecycle(pool, emit).await {
+        Ok(recorded) => recorded.is_some(),
+        Err(error) => {
+            tracing::warn!(nonce, turn_id, "failed to record process resume: {error}");
+            false
+        }
+    }
+}
+
+pub async fn emit_session_strategy_lifecycle(
+    pool: Option<&sqlx::PgPool>,
+    channel_id: ChannelId,
+    turn_id: &str,
+    session_key: Option<&str>,
+    dispatch_id: Option<&str>,
+    event: TurnEvent,
+) {
+    let Some(pool) = pool else {
+        return;
+    };
+    let summary = match &event {
+        TurnEvent::SessionResumed(details) => format!(
+            "selected resumed provider session strategy: {}",
+            details.reason
+        ),
+        TurnEvent::SessionFresh(details) => format!(
+            "selected fresh provider session strategy: {}",
+            details.reason
+        ),
+        _ => return,
+    };
+    let mut emit = TurnLifecycleEmit::new(
+        turn_id.to_string(),
+        channel_id.get().to_string(),
+        event,
+        summary,
+    );
+    if let Some(session_key) = session_key.map(str::trim).filter(|value| !value.is_empty()) {
+        emit = emit.session_key(session_key.to_string());
+    }
+    if let Some(dispatch_id) = dispatch_id.map(str::trim).filter(|value| !value.is_empty()) {
+        emit = emit.dispatch_id(dispatch_id.to_string());
+    }
+    if let Err(error) = emit_turn_lifecycle(pool, emit).await {
+        tracing::warn!(
+            "failed to emit session strategy lifecycle event for turn {}: {error}",
+            turn_id
+        );
+    }
+}
+
+pub(super) async fn record_process_resume(
+    shared: &SharedData,
+    channel_id: ChannelId,
+    turn_id: &str,
+    inflight: &InflightTurnState,
+    resumed: &StreamMessage,
+) -> bool {
+    let StreamMessage::ProviderProcessResumed {
+        session_id,
+        execution_nonce: nonce,
+    } = resumed
+    else {
+        return false;
+    };
+    let (session_id, nonce) = (session_id.as_str(), nonce.as_str());
+    tracing::info!(
+        channel_id = channel_id.get(),
+        turn_id,
+        nonce,
+        reason = "process_resumed",
+        "provider confirmed session resume"
+    );
+    let keys = (
+        inflight.session_key.as_deref(),
+        inflight.dispatch_id.as_deref(),
+    );
+    let pool = shared.pg_pool.as_ref();
+    if !record_process_resume_once(pool, channel_id, turn_id, keys, (session_id, nonce)).await {
+        return false;
+    }
+    refresh_session_panel_line_from_lifecycle(shared, channel_id, turn_id, inflight).await
+}
 
 pub(in crate::services::discord) fn record_placeholder_live_event(
     shared: &SharedData,

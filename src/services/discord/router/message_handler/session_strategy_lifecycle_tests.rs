@@ -91,6 +91,110 @@ async fn claimed_runtime_refresh_adopts_late_resume_binding() {
     assert_eq!(reason, "runtime_session_rebound");
 }
 
+#[test]
+fn herdr_restart_classifies_reconnect_without_restore_banner() {
+    use crate::services::discord::placeholder_live_events::PlaceholderLiveEvents;
+    use crate::services::discord::router::turn_start::planned_session_strategy_event;
+    use crate::services::discord::turn_bridge::process_resumed_event;
+    use crate::services::observability::turn_lifecycle::TurnEvent;
+
+    let selected = "provider-session-123";
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        for activity in ["idle", "busy"] {
+            let events = PlaceholderLiveEvents::default();
+            let channel = serenity::ChannelId::new(3_654);
+            let render = |event: Option<&TurnEvent>| {
+                if let Some(event) = event {
+                    events.set_session_panel_lifecycle_event(
+                        channel,
+                        None,
+                        event.meta().kind,
+                        &event.details_json_for_test(),
+                    );
+                }
+                events.claim_session_banner_line(channel, &provider)
+            };
+            let selected_event =
+                planned_session_strategy_event(true, Some(selected), "selector_loaded", true, None);
+            assert!(
+                render(selected_event.as_ref()).is_none(),
+                "{provider:?} {activity}: selector on the reconnected execution must not produce a banner"
+            );
+            assert!(selected_event.is_none());
+            let banner = render(Some(&process_resumed_event(selected, "nonce-1")))
+                .expect("confirmed successor resume produces the existing banner");
+            assert!(banner.contains("기존 세션 복원"));
+            assert!(
+                events
+                    .claim_session_banner_line(channel, &provider)
+                    .is_none()
+            );
+        }
+    }
+}
+
+// A fresh Herdr turn records its lifecycle and recovery count. A stored selector records nothing
+// until the new process proves that it resumed.
+#[cfg(unix)]
+#[tokio::test]
+async fn herdr_turn_start_keeps_fresh_lifecycle_and_defers_selector_resume_pg() {
+    use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let endpoint = crate::services::herdr_launch::HerdrLaunchEndpoint {
+        execution_node: "node".into(),
+        config_key: "herdr".into(),
+        socket_addr: "/tmp/herdr.sock".into(),
+        herdr_session: "agentdesk".into(),
+    };
+    let plan = HerdrTurnPlan {
+        endpoint,
+        row: None,
+        bootstrap: false,
+    };
+    let host = TurnHost::Herdr(Box::new(plan));
+    let channel = serenity::ChannelId::new(4_794_011);
+    let selector = Some("provider-session-123".to_string());
+    let cases = [
+        ("fresh", (None, "new_provider_session", None), Some(None)),
+        (
+            "recovery",
+            (None, "new_provider_session", Some(3)),
+            Some(Some(3)),
+        ),
+        ("selector", (selector, "selector_loaded", None), None),
+    ];
+    for (turn, selection, expected) in cases {
+        emit_planned_session_strategy(
+            &shared,
+            channel,
+            turn,
+            Some("key"),
+            None,
+            (&selection, &host, None),
+        )
+        .await;
+        let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT kind, (details_json->>'recoveryMessageCount')::bigint FROM turn_lifecycle_events
+             WHERE channel_id = $1 AND turn_id = $2",
+        )
+        .bind(channel.get().to_string())
+        .bind(turn)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|count| ("session_fresh".to_string(), count))
+            .collect();
+        assert_eq!(rows, expected, "{turn}");
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 #[test]
 fn claude_tui_structured_busy_followup_blocks_before_prompt_submit() {

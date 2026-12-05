@@ -155,3 +155,49 @@ fn a_row_that_moves_on_after_a_successful_reprobe_is_refused_unproven_then_read_
         }
     }
 }
+
+fn process_resumes(sent: &[StreamMessage]) -> usize {
+    let resumed = |m: &&StreamMessage| matches!(m, StreamMessage::ProviderProcessResumed { .. });
+    sent.iter().filter(resumed).count()
+}
+
+// If the first turn ends waiting for SessionStart(resume), Pending re-entry reports the resume
+// once that start is logged. A later reconnect reports no resume.
+#[test]
+fn a_pending_resume_reentered_after_its_start_reports_one_process_resume_pg() {
+    let fx = Fixture::new("pending-resume", None);
+    let (session, _) = fx.seed_resumable(true);
+    let launcher = Arc::new(Launcher::default());
+    let ports = fx.ports(&launcher);
+    ports.old_tmux.start();
+    let started = Mutex::new(None);
+    let (first, sent) = fx.turn(&HostedRecord::Legacy, &ports, || {
+        *started.lock().unwrap() = fx.start_provider_as(&launcher, false, "resume");
+        fx.cancel_now();
+    });
+    assert!(first.is_err());
+    assert_eq!(process_resumes(&sent), 0);
+    let started = started.into_inner().unwrap().unwrap();
+    assert_eq!(started.session, session);
+    let payload = json!({"session_id": started.session, "source": "resume",
+        "transcript_path": started.path});
+    assert_eq!(started.hook(&fx, "SessionStart", &payload), 202);
+    assert_eq!(fx.row(), Some(HostedState::Pending));
+    let (delivered, sent) = fx.turn(&fx.record(), &fx.ports(&launcher), || fx.answer(&started));
+    assert_eq!(delivered, Ok(()));
+    assert_eq!(
+        process_resumes(&sent),
+        1,
+        "the re-entered resume is reported"
+    );
+    let (again, sent) = fx.turn(&fx.record(), &fx.ports(&launcher), || {
+        fx.answer_after(&started, 2)
+    });
+    assert_eq!(again, Ok(()));
+    assert_eq!(
+        process_resumes(&sent),
+        0,
+        "a reconnect to it is not a resume"
+    );
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+}
