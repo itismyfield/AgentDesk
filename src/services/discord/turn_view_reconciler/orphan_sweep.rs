@@ -784,9 +784,11 @@ mod tests {
         assert_eq!(cleared, 2);
         for (_, target, owned) in paths {
             assert_eq!(
-                shared.turn_view_reconciler.ops().iter().any(|op| {
-                    op.target == target && !op.add && op.emoji == '⏳'
-                }),
+                shared
+                    .turn_view_reconciler
+                    .ops()
+                    .iter()
+                    .any(|op| { op.target == target && !op.add && op.emoji == '⏳' }),
                 !owned,
                 "{target:?}"
             );
