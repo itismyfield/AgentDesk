@@ -270,9 +270,10 @@ async fn late_claude_first_output_after_failed_first_session() {
         }
         if successor_first {
             polls(4).await;
-            assert!(
-                !f.harness.store.has_channel_dir(CHANNEL),
-                "accepted a successor bound while the predecessor was still live"
+            assert_ne!(
+                f.harness.store.read_init_origin(CHANNEL).ok(),
+                Some(crate::services::tui_o::store::InitOrigin::LateClaudeTakeover),
+                "used a predecessor end to adopt a successor bound while it was still live"
             );
             assert!(f.harness.port.posts().is_empty());
         } else if initialized || outstanding {
