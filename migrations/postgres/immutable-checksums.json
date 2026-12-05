@@ -1012,6 +1012,11 @@
       "version": 209
     },
     {
+      "path": "migrations/postgres/0210_intake_outbox_dispatched_clock_validate.sql",
+      "sha256": "8ba5c172c0950aa0af1918a579e359867f9812359b4f15928d2cc4f323d4bc5b",
+      "version": 210
+    },
+    {
       "path": "migrations/postgres/0212_intake_outbox_replay_disposition_validate.sql",
       "sha256": "a31b0a9b23ade7c1ca815702268b2274b2832f2e76e4b158fa24c54bbf21c0e5",
       "version": 212
