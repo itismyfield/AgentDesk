@@ -349,7 +349,9 @@ gateway-lease/GatewayTenureNoGate.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatc
 gateway-lease/GatewayTenureR1Refused.cfg	GatewayTenureQueue	-	NewInputServed
 gateway-lease/GatewayTenureR3Handback.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoDuplicateRun,NoSilentRerun,NoUnsettledDrop,NoLeaselessRetryBlock	-
 gateway-lease/GatewayTenureR3HandbackNoExec.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoUnsettledDrop,NoLeaselessRetryBlock	-
+gateway-lease/GatewayTenureRepairFailover.cfg	GatewayTenureQueue	-	-
 gateway-lease/GatewayTenureSlice1Failover.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoDuplicateRun	-
+gateway-lease/GatewayTenureSlice1FailoverFrontGuard.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue	-
 gateway-lease/GatewayTenureSlice1Handback.cfg	GatewayTenureQueue	-	-
 host-migration/HostMigration.cfg	HostMigration	NoDeadlock,RecordMatchesProcesses	-
 host-migration/HostMigrationClean.cfg	HostMigration	-	-

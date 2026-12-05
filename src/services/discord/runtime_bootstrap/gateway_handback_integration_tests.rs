@@ -4,6 +4,7 @@ use super::gateway_lease::{
 };
 use super::*;
 use crate::db::postgres;
+use crate::services::cluster::readiness::ScopedExecutionProbe;
 use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -23,6 +24,7 @@ struct Fixture {
     database: String,
     _paths: [crate::config::TestEnvVarGuard; 2],
     _lifecycle: postgres::PostgresTestLifecycleGuard,
+    _readiness: ScopedExecutionProbe,
     _environment: crate::config_live_reload::TestLiveGuard,
 }
 
@@ -93,6 +95,7 @@ impl Fixture {
             database,
             _paths: paths,
             _lifecycle: lifecycle,
+            _readiness: ScopedExecutionProbe::install(&[("claude", true), ("codex", true)]),
             _environment: environment,
         }
     }
