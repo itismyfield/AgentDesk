@@ -27,10 +27,54 @@ pub fn json<T: DeserializeOwned>(path: &Path, cap: u64) -> Option<T> {
         .flatten()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn source(root: &Path, channel: u64, path: &Path, file: (u64, u64)) -> Option<spool::Cursor> {
+    source_for_turn(
+        root,
+        channel,
+        path,
+        file,
+        (0, 0),
+        Some(crate::services::tui_o::shadow::IDENTITY_VERSION),
+        Instant::now(),
+    )
+    .map(|(cursor, _)| cursor)
+}
+
+/// `unspooled_version` is used only when no retained segment intersects the requested range.
+pub fn source_for_turn(
+    root: &Path,
+    channel: u64,
+    path: &Path,
+    file: (u64, u64),
+    range: (u64, u64),
+    unspooled_version: Option<u32>,
+    deadline: Instant,
+) -> Option<(spool::Cursor, u32)> {
+    let (dir, _publication, cursor) = source_snapshot(root, channel, path, file)?;
+    let version = spool::turn_version(&dir, &cursor, range, unspooled_version, deadline)?;
+    Some((cursor, version))
+}
+
+/// Checks whether a bound source can still be captured when its turn has no readable layout.
+pub fn source_cursor(
+    root: &Path,
+    channel: u64,
+    path: &Path,
+    file: (u64, u64),
+) -> Option<spool::Cursor> {
+    source_snapshot(root, channel, path, file).map(|(_, _, cursor)| cursor)
+}
+
+fn source_snapshot(
+    root: &Path,
+    channel: u64,
+    path: &Path,
+    file: (u64, u64),
+) -> Option<(PathBuf, super::durable::LockedFile, spool::Cursor)> {
     let store = OStore::existing(root)?;
     let dir = store.channel_dir(channel);
-    let _publication = super::source_refresh::snapshot(&dir).ok()??;
+    let publication = super::source_refresh::snapshot(&dir).ok()??;
     let init = store.read_init(channel).ok()??;
     let mut sources: Vec<SourceId> = init.sources.into_iter().map(|s| s.source_id).collect();
     let boundary = dir.join(rotation::BOUNDARY_FILE);
@@ -52,7 +96,7 @@ pub fn source(root: &Path, channel: u64, path: &Path, file: (u64, u64)) -> Optio
             .join(format!("{}.json", spool::source_key(&source))),
         64 * 1024,
     )?;
-    (cursor.source == source).then_some(cursor)
+    (cursor.source == source).then_some((dir, publication, cursor))
 }
 
 pub fn stamp(root: &Path, channel: u64) -> Option<std::time::SystemTime> {
@@ -162,6 +206,8 @@ thread_local! {
     pub static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
+pub const MAX_REQUESTED_KEYS: usize = 256;
+
 pub fn local(
     root: &Path,
     channel: u64,
@@ -171,7 +217,7 @@ pub fn local(
     const LINE_CAP: usize = 1024 * 1024;
     const PAYLOAD_CAP: usize = 2 * 1024 * 1024;
     if requested.is_empty()
-        || requested.len() > 256
+        || requested.len() > MAX_REQUESTED_KEYS
         || requested
             .iter()
             .map(|(key, _)| key.native_key.len())

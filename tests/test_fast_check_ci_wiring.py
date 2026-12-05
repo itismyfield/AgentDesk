@@ -386,22 +386,18 @@ class FastCheckCiWiringTests(unittest.TestCase):
         job = jobs["lint"]
 
         self.assertEqual(job["name"], "Lint runner")
-        # Same trusted-event routing as rust_build, on the separate lint runner.
-        self.assertEqual(job["runs-on"], jobs["rust_build"]["runs-on"].replace("adk-wsl-rust", "adk-wsl-lint"))
+        self.assertEqual(job["runs-on"], "ubuntu-latest")
         self.assertEqual(job["if"], _LINT_FILTER)
         # Clippy compiles every target with the explicit CI feature set.
         self.assertEqual(
             [line.strip() for step in job["steps"] if step.get("name") not in RUNNER_MEMORY_OBSERVER_NAMES
              for line in str(step.get("run", "")).splitlines() if line.strip()],
             [
-                'bash scripts/ci/preinstalled-tool.sh "$TOOL"',
-                "printf 'RUSTC_WRAPPER=\\nSCCACHE_GHA_ENABLED=\\nADK_CARGO_PRIORITY=1\\n' >> \"$GITHUB_ENV\"",
                 "just fmt-check",
                 "npm run test:policies",
                 "set -o pipefail",
                 "mkdir -p target/clippy-observation",
                 "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
-                "${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}"
                 'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF"',
                 "sccache --show-stats || true",
             ],
@@ -438,9 +434,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             # The workers start at the plan upload; waiting for the base comparison again is red.
             ("rust_scope", "    needs: [changes, rust_build]\n", "    needs: [changes, rust_build, base_compare]\n", "exact needs"),
             ("rust_build", "--retry-mode all-once", "--retry-mode policy", "exact cargo/test command list"),
+            ("rust_build", "--workers 12", "--workers 6", "exact cargo/test command list"),
             # Without CI Main's JUnit times the plan silently splits by test count again.
             ("rust_build", ' "${timings[@]}"\n', "\n", "exact cargo/test command list"),
-            ("rust_build", '          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings" 6)\n', "", "exact cargo/test command list"),
+            ("rust_build", '          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")\n', "", "exact cargo/test command list"),
         )
         for job_id, old, new, reason in mutants:
             with self.subTest(job=job_id, mutation=old):
@@ -452,7 +449,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
         worker = (REPO_ROOT / PR_NEXTEST_WORKER).read_text(encoding="utf-8")
-        changed_worker = worker.replace(" --profile ci --no-tests fail", " --profile ci", 1)
+        changed_worker = worker.replace(" || code=$?", " || true", 1)
         self.assertNotEqual(worker, changed_worker)
         result = self.run_hardening_fixture(workflow, extra_files={PR_NEXTEST_WORKER: changed_worker})
         self.assertNotEqual(result.returncode, 0)
@@ -461,7 +458,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         # Main pins its full sweep and keeps the baseline available to the PR comparison job.
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
         main_mutants = (
-            ("rust_tests", "worker: [0, 1, 2, 3, 4, 5]", "worker: [0, 1, 2, 3, 4]", "main rust_tests must retain the full sweep job"),
+            ("rust_tests", "worker: ${{ fromJSON(needs.rust_build.outputs.workers) }}", "worker: [0, 1, 2, 3, 4, 5]", "main rust_tests must retain the full sweep job"),
+            ("rust_tests", "    needs: rust_build\n", "    needs: [rust_build, scripts]\n", "main rust_tests must keep needs"),
             ("test_evidence", "    needs: [rust_build, rust_tests]\n", "    needs: rust_build\n", "main test_evidence must keep needs"),
             ("rust_build", "          retention-days: 14\n", "          retention-days: 3\n", "nextest-baseline for 14 days"),
             ("rust_build", "          name: nextest-baseline\n", "          name: nextest-plan-copy\n", "nextest-baseline for 14 days"),
@@ -475,11 +473,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(workflow, extra_workflows={"ci-main.yml": main.replace(original, changed, 1)})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
-        # Nightly runs the same N, and no other nightly job may run lib tests outside it.
+        # Nightly has its own six-worker sweep and strict retry policy.
         nightly = NIGHTLY_WORKFLOW.read_text(encoding="utf-8")
         nightly_mutants = (
-            ("rust_tests", "worker: [0, 1, 2, 3, 4, 5]", "worker: [0, 1]", "nightly rust_tests must equal the main job"),
-            ("rust_build", "--retry-mode policy", "--retry-mode all-once", "nightly rust_build must equal the main job"),
+            ("rust_tests", "worker: [0, 1, 2, 3, 4, 5]", "worker: [0, 1]", "nightly rust_tests must retain the full sweep job"),
+            ("rust_build", "--retry-mode policy", "--retry-mode all-once", "nightly rust_build must retain the full sweep job"),
             ("postgres_full", "cargo test --test e2e -- --test-threads=1", "cargo test --lib high_risk_recovery:: -- --test-threads=1",
              "nightly lib tests run only in"),
         )
@@ -616,8 +614,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     path.chmod(0o755)
                 env = {**os.environ, **job["env"], **step.get("env", {}),
                        "PATH": f"{temp}:{os.environ['PATH']}", "LIMIT_LOG": str(Path(temp) / "limit")}
-                run = re.sub(r"\$\{\{ [^{}]+ \}\}", lambda m: eval_expression(m[0], {"runner.environment": "self-hosted"}), step["run"])
-                result = subprocess.run(["bash", "-e", "-c", run], cwd=temp, env=env,
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=temp, env=env,
                                         text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((Path(temp) / "limit").read_text(), "2\n")
@@ -952,19 +949,24 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 if line.strip()
             ],
             [
-                'bash scripts/ci/preinstalled-tool.sh "$TOOL"',
-                "printf 'RUSTC_WRAPPER=\\nSCCACHE_GHA_ENABLED=\\nADK_CARGO_PRIORITY=1\\n' >> \"$GITHUB_ENV\"",
                 "npm run test:policies",
                 "just fmt-check",
                 "set -o pipefail",
                 "mkdir -p target/clippy-observation",
                 "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
-                "${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}"
                 "python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1",
-                *non_lib,
                 "sccache --show-stats || true",
             ],
         )
+        test_job = main_jobs["test_non_lib"]
+        self.assertNotIn("needs", test_job)
+        non_lib_step, = [step for step in test_job["steps"] if step.get("name") == "Non-lib tests and doctests"]
+        self.assertEqual(non_lib_step, {
+            "name": "Non-lib tests and doctests",
+            "shell": "bash",
+            "env": {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"},
+            "run": "\n".join(non_lib) + "\n",
+        })
 
         nightly = NIGHTLY_WORKFLOW.read_text(encoding="utf-8")
         for job_name in ("full_macos", "full_windows"):
@@ -1916,6 +1918,25 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertIn("carries a name filter ['transition']", result.stderr)
         self.assertIn("must not carry a name filter", result.stderr)
 
+    def test_hardening_enforces_main_non_lib_runner_and_independence(self) -> None:
+        main = MAIN_WORKFLOW.read_text(encoding="utf-8")
+        pr = PR_WORKFLOW.read_text(encoding="utf-8")
+        job = job_block(main, "test_non_lib")
+        for changed, message in (
+            (re.sub(r"    runs-on: >-\n(?:      .*\n)+?(?=    \S)", "    runs-on: ubuntu-latest\n", job),
+             "jobs.test_non_lib.runs-on violates repository hosted runner policy"),
+            (job.replace("    name: Main non-lib tests\n", "    name: Main non-lib tests\n    needs: lint\n"),
+             "job test_non_lib must not set needs"),
+            (job.replace("      - name: Non-lib tests and doctests\n",
+                         "      - name: Non-lib tests and doctests\n        continue-on-error: true\n"),
+             "job test_non_lib step \"Non-lib tests and doctests\" must not set continue-on-error"),
+        ):
+            with self.subTest(expected=message):
+                self.assertNotEqual(changed, job)
+                result = self.run_hardening_fixture(pr, {"ci-main.yml": main.replace(job, changed, 1)})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
     def test_registered_step_continue_policy_accepts_absent_and_boolean_false(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         step_name = "Archive, list, compare and plan"
@@ -1931,10 +1952,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 )
                 # Main, Nightly and PR each accept an explicit boolean false on the archive step.
                 same = {
-                    name: path.read_text(encoding="utf-8").replace(
-                        f"      - name: {step_name}\n", f"      - name: {step_name}\n{insertion}", 1
+                    path.name: path.read_text(encoding="utf-8").replace(
+                        f"      - name: {archive_step}\n", f"      - name: {archive_step}\n{insertion}", 1
                     )
-                    for name, path in (("ci-main.yml", MAIN_WORKFLOW), ("ci-nightly.yml", NIGHTLY_WORKFLOW))
+                    for path, archive_step in ((MAIN_WORKFLOW, "Archive, list and plan"), (NIGHTLY_WORKFLOW, step_name))
                 }
                 result = self.run_hardening_fixture(mutated, same)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -2053,6 +2074,24 @@ class FastCheckCiWiringTests(unittest.TestCase):
         rejected = self.run_hardening_fixture(workflow, extra_files={str(PR_NEXTEST_SETUP): no_ripgrep_fallback})
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn(f"{PR_NEXTEST_SETUP} content hash mismatch", rejected.stderr)
+
+    def test_hardening_requires_main_hosted_sccache_fallback(self) -> None:
+        main = MAIN_WORKFLOW.read_text(encoding="utf-8")
+        pr = PR_WORKFLOW.read_text(encoding="utf-8")
+        local = "        uses: ./.github/actions/sccache-or-nothing\n"
+        direct = "        uses: mozilla-actions/sccache-action@v0.0.10\n"
+        for job_id, name in (("lint", "Setup sccache"), ("test_non_lib", "Setup sccache"),
+                             ("scripts", "Setup sccache for lib inventory")):
+            job = job_block(main, job_id)
+            step = step_block(job, name)
+            self.assertIn(local, step)
+            for changed, message in ((step.replace(local, direct, 1), "must install sccache through"),
+                                     ("", f"job {job_id} must retain exactly one")):
+                with self.subTest(job=job_id, expected=message):
+                    mutated = main.replace(job, job.replace(step, changed, 1), 1)
+                    result = self.run_hardening_fixture(pr, {"ci-main.yml": mutated})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
 
     def test_ci_sccache_server_outlives_the_uncached_lib_test_rustc(self) -> None:
         # The lib-test rustc runs 20+ minutes after the last cached request; hardening pins only the PR env.
@@ -2215,7 +2254,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (root / "scripts/ci").mkdir()
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb",
                            "main_script_check_shards.rb", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
-                           "preinstalled_tools_wiring.rb"):
+                           "preinstalled_tools_wiring.rb", "nextest_archives.py"):
                 (root / "scripts/ci" / helper).write_bytes((REPO_ROOT / "scripts/ci" / helper).read_bytes())
             # Workflow fixtures isolate wiring; the real checker has its own declaration tests.
             if nested_checker is not None:

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::pieces::{Derived, PieceWork, TOOL_CALL_CARD, TOOL_CALL_PANEL};
-use crate::domain::tool_summary::{class as tool_class, safe_tool_summary};
+use crate::domain::tool_summary::{class as tool_class, description_text, safe_tool_summary};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
 
 pub struct ToolCardInputs {
@@ -25,6 +25,8 @@ pub(super) struct ToolMeta {
     id: String,
     label: String,
     summary: Option<String>,
+    repl_summary: Option<String>,
+    claude_poll: bool,
 }
 
 struct Row {
@@ -71,6 +73,15 @@ impl ToolCardRun {
             .into_iter()
             .map(|block| {
                 let name = block["name"].as_str().unwrap_or("");
+                let claude = provider == ShadowProvider::Claude;
+                let repl_summary = if claude && name == "REPL" {
+                    block
+                        .pointer("/input/description")
+                        .and_then(Value::as_str)
+                        .and_then(|description| description_text(description, true))
+                } else {
+                    None
+                };
                 let input = ["arguments", "input", "action"]
                     .iter()
                     .find_map(|field| block.get(*field));
@@ -88,6 +99,8 @@ impl ToolCardRun {
                         .into(),
                     label: tool_class(name),
                     summary: safe_tool_summary(name, &input, self.cwd.as_deref()),
+                    repl_summary,
+                    claude_poll: claude && name == "Poll",
                 }
             })
             .collect()
@@ -101,7 +114,9 @@ impl ToolCardRun {
             meta,
             status: '?',
         };
-        if self.rows.len() == 14 || units(&render(self.rows.iter().chain([&row]), true)) > 1800 {
+        if self.rows.len() == 14
+            || units(&render(self.rows.iter().chain([&row]), Layout::Boundary)) > 1800
+        {
             out.extend(self.close());
         }
         // Recorded Card and NonCard dispositions precede today's switch, including global off.
@@ -151,14 +166,17 @@ impl ToolCardRun {
         };
         let mut unit_key = last.key.clone();
         unit_key.native_key.push_str("#card");
-        let mut payload = render(self.rows.iter(), true);
+        let mut payload = render(self.rows.iter(), Layout::Full);
         if units(&payload) > 1800 {
-            payload = render(self.rows.iter(), false);
+            payload = render(self.rows.iter(), Layout::Labels);
         }
         if units(&payload) > 1800 {
-            payload = format!("-# ▸ 도구 {}개", self.rows.len());
+            let visible = self.rows.iter().filter(|row| !row.hidden_poll()).count();
+            payload = format!("-# ▸ 도구 {visible}개");
         }
         self.rows.clear();
+        // Keep the closing key even when no lines are visible. Delivery settles a fresh
+        // empty card, while an older Prepared at that key still owns its saved bytes.
         vec![Derived::Piece(PieceWork {
             output_origin: None,
             unit_key,
@@ -184,17 +202,55 @@ fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-fn render<'a>(rows: impl Iterator<Item = &'a Row>, summaries: bool) -> String {
+impl Row {
+    fn hidden_poll(&self) -> bool {
+        self.meta.claude_poll && self.status == '✓' && self.meta.summary.is_none()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Layout {
+    // Measure the original rows and summaries to preserve existing card identities.
+    Boundary,
+    Full,
+    Labels,
+}
+
+impl Layout {
+    fn includes(self, row: &Row) -> bool {
+        matches!(self, Self::Boundary) || !row.hidden_poll()
+    }
+
+    fn summary(self, row: &Row) -> Option<&str> {
+        match self {
+            Self::Boundary => row.meta.summary.as_deref(),
+            Self::Full => row
+                .meta
+                .repl_summary
+                .as_deref()
+                .or(row.meta.summary.as_deref()),
+            Self::Labels => None,
+        }
+    }
+}
+
+fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
     let rows: Vec<_> = rows.collect();
     let mut lines = Vec::new();
     let mut at = 0;
     while let Some(row) = rows.get(at) {
+        if !layout.includes(row) {
+            at += 1;
+            continue;
+        }
+        let summary = layout.summary(row);
         let mut count = 1;
         if matches!(row.status, '✓' | '·') {
             while rows.get(at + count).is_some_and(|next| {
-                next.status == row.status
+                layout.includes(next)
+                    && next.status == row.status
                     && next.meta.label == row.meta.label
-                    && (!summaries || next.meta.summary == row.meta.summary)
+                    && layout.summary(next) == summary
             }) {
                 count += 1;
             }
@@ -204,9 +260,7 @@ fn render<'a>(rows: impl Iterator<Item = &'a Row>, summaries: bool) -> String {
         } else {
             String::new()
         };
-        let summary = summaries
-            .then_some(row.meta.summary.as_deref())
-            .flatten()
+        let summary = summary
             .filter(|text| !text.chars().any(char::is_control) && !text.contains("://"))
             .map(|text| format!("  {text}"))
             .unwrap_or_default();
