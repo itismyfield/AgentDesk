@@ -327,6 +327,7 @@ gateway-lease/GatewayBootShutdownMultiNoExit.cfg	GatewayBootShutdown	-	BarrierEn
 gateway-lease/GatewayBootShutdownMultiNoHandoff.cfg	GatewayBootShutdown	-	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiNoMark.cfg	GatewayBootShutdown	NoStartAfterTerm	-
 gateway-lease/GatewayBootShutdownMultiStuckLease.cfg	GatewayBootShutdown	-	BarrierEnds
+gateway-lease/GatewayBootShutdownMultiStuckLeaseAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownSingleAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownSingleBefore.cfg	GatewayBootShutdown	-	BarrierEnds
 gateway-lease/GatewayLeaseAfter.cfg	GatewayLease	-	-
