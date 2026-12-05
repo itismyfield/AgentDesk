@@ -99,15 +99,16 @@ production-only, test-aware, or repo-wide before adding hard gates.
 `just test-non-pg` runs the classifier's non-PG lib tests locally using the same
 helper as nightly Windows. CI does not call the recipe. On `main` push and
 dispatch, every nightly, and on PRs whose `rust_tests` filter is on,
-`rust_build` archives the lib tests and plans every listed test
-over six `rust_tests` workers, each with its own PostgreSQL service, and
-`test_evidence` audits that every planned test ran. PR, main and nightly keep the same
-three jobs; `scripts/check-ci-runner-hardening.sh` allows them to differ only in
-`needs`, `if`, the main `nextest-baseline` upload and the
-nightly plan's `--retry-mode policy` (PR and main plan `all-once`, see
-[known-flaky-retry.md](known-flaky-retry.md)). The PR-only `base_compare` job compares
-the plan with the comparison base in parallel with the workers; `CI required` needs it
-as part of N.
+`rust_build` archives the lib tests and plans every listed test. Main derives its
+12-worker matrix from that plan, PR uses up to 12 workers per phase, and Nightly
+uses six. Each worker has its own PostgreSQL service. `test_evidence` audits
+that every planned test ran. Main also compares the compiled inventory with
+source and relay authority requirements in `test_evidence`. The
+`scripts/check-ci-runner-hardening.sh` checks each workflow's job layout. PR and
+Main plan `all-once`, and Nightly plans `policy`.
+See [known-flaky-retry.md](known-flaky-retry.md).
+The PR-only `base_compare` job compares the plan with the comparison base in
+parallel with the workers. `CI required` needs it as part of N.
 
 The `lint` job runs fmt, clippy, the policy JS tests, the non-lib side of the
 recipe's `--all-targets` lines (`--bins --test '*'`), and the `ClaudeBinary`

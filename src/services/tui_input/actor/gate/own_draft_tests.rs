@@ -20,7 +20,7 @@ const CLAUDE_TWO_ROW_PASTE: &str = "\
 ✻ Churned for 1m 4s · done 7:47 AM
 
 ────────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}[📱 adk-e2e-phase-b · 343742347365974026 · b9bf9a71]
+❯\u{00a0}[📱 adk-e2e-phase-b · 900000000000008476 · b9bf9a71]
   응답에 정확히 한 줄로 [E2E:PR1:pb1-c-s5d-pr1-074645] 만 출력해줘.
 ────────────────────────────────────────────────────────────────────────────────
   ⏱ 34m │ █░░░░░░░░░ │ 11% │ 105K/1.0M │ 📦️ 100% │ $0.43
@@ -30,7 +30,7 @@ const CLAUDE_TWO_ROW_PASTE: &str = "\
 
 #[test]
 fn a_flat_claude_paste_is_owned_only_as_drawn() {
-    let frame = "[📱 adk-e2e-phase-b · 343742347365974026 · b9bf9a71]\n\
+    let frame = "[📱 adk-e2e-phase-b · 900000000000008476 · b9bf9a71]\n\
                  응답에 정확히 한 줄로 [E2E:PR1:pb1-c-s5d-pr1-074645] 만 출력해줘.";
     let owns = |capture: &str, frame: &str| own_draft(ShadowProvider::Claude, capture, frame, true);
     assert!(owns(CLAUDE_TWO_ROW_PASTE, frame));
@@ -44,7 +44,7 @@ fn a_flat_claude_paste_is_owned_only_as_drawn() {
     assert!(owns(&second(&row.replace("\n  ", "\n   ")), frame));
     let scrollback_only = CLAUDE_TWO_ROW_PASTE
         .replace(
-            "❯\u{00a0}[📱 adk-e2e-phase-b · 343742347365974026 · b9bf9a71]",
+            "❯\u{00a0}[📱 adk-e2e-phase-b · 900000000000008476 · b9bf9a71]",
             "❯\u{00a0}",
         )
         .replace(row, "")

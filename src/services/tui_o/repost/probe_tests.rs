@@ -6,8 +6,16 @@ use poise::serenity_prelude as serenity;
 pub(crate) use crate::services::discord::krx_tui_o_test_host::repost_probe_support::{
     CHANNEL, Fake, absent_evidence,
 };
+use crate::services::discord::krx_tui_o_test_host::repost_probe_support::{known, message};
 use crate::services::discord::outbound::o_writer_io::GatewayPort;
-use crate::services::tui_o::repost::io::probe::evidence::RunScope;
+use crate::services::tui_o::repost::identity::{IDENTITY_VERSION, SPLIT_VERSION, payload_sha256};
+use crate::services::tui_o::repost::io::probe::evidence::{EvidenceScope, RunScope};
+use crate::services::tui_o::repost::io::probe::matcher::{
+    Attribution, match_observations_with_fallback,
+};
+use crate::services::tui_o::repost::o_piece_attempts::{AttemptKind, AttemptResult, AttemptRow};
+use crate::services::tui_o::repost::o_piece_delivery::{AdmittedBy, DeliveryRow, PieceKey};
+use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome, SeenMessage, confirm};
 
 const BOT: u64 = 42;
@@ -21,6 +29,45 @@ pub(crate) fn run(name: &str) -> RunScope {
         credentials: "creds".into(),
         evidence_generation: 1,
     }
+}
+
+#[test]
+fn an_attributed_fallback_cannot_claim_a_repost_by_exact_content() {
+    let unit = UnitKey {
+        channel_id: CHANNEL,
+        provider: ShadowProvider::Claude,
+        native_key: "fallback-attribution".into(),
+        kind: UnitKind::Body,
+    };
+    let run = run("fallback-attribution");
+    let row = DeliveryRow {
+        key: PieceKey::new(unit, 0).unwrap(),
+        payload: PAYLOAD.into(),
+        payload_sha256: payload_sha256(PAYLOAD),
+        identity_version: IDENTITY_VERSION,
+        split_version: SPLIT_VERSION,
+        original_anchor: ANCHOR,
+        sender_id: BOT,
+        admitted_by: AdmittedBy::Uncertain,
+        origin_serial: 3,
+        origin_node: run.holder.clone(),
+        failure: None,
+        conflict_sha256: None,
+        revision: 3,
+    };
+    let attempts = [AttemptRow {
+        slot: 0,
+        kind: AttemptKind::Original,
+        result: Some(AttemptResult::Uncertain),
+    }];
+    let scope = EvidenceScope::of(&row, &attempts, &run).unwrap();
+    let fallback = message(450, BOT, PAYLOAD);
+    let posted = message(451, BOT, PAYLOAD);
+    let mut into = Attribution::default();
+    match_observations_with_fallback(&scope, &known(), [&fallback, &posted], &mut into, |m| {
+        m.id == fallback.id
+    });
+    assert_eq!(into.found.keys().copied().collect::<Vec<_>>(), [posted.id]);
 }
 
 struct Legacy(GatewayPort);
