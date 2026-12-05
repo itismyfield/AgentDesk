@@ -5,10 +5,17 @@ use crate::services::discord::router::message_handler::provider_dispatch as disp
 use crate::services::tui_prompt_dedupe::binding_events::{
     BindingTarget, binding_events_since, subscribe_binding_events,
 };
+use std::cell::Cell;
+use tokio::sync::{oneshot, watch};
 
 type Passes = tokio::sync::mpsc::UnboundedReceiver<Option<Result<(), String>>>;
 
-fn actual_drive(intake: &Intake) -> (Arc<Drive>, Passes) {
+struct PassPause {
+    reached: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
+fn actual_drive(intake: &Intake, pause: Option<PassPause>) -> (Arc<Drive>, Passes) {
     let shared = intake.shared.clone();
     let channel = ChannelId::new(CHANNEL);
     let idle: Handoff = Arc::new(move |front| {
@@ -34,13 +41,23 @@ fn actual_drive(intake: &Intake) -> (Arc<Drive>, Passes) {
     });
     let settled = drive.settled.clone();
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let pause = Arc::new(Mutex::new(pause));
     Arc::get_mut(&mut drive).unwrap().settled = Some(Arc::new(move || {
         let (result, settled, sender) = (result.clone(), settled.clone(), sender.clone());
+        let pause = pause.clone();
         Box::pin(async move {
             if let Some(settled) = settled {
                 settled().await;
             }
-            let _ = sender.send(result.lock().unwrap().take());
+            let result = result.lock().unwrap().take();
+            if result.as_ref().is_some_and(Result::is_ok) {
+                let pause = pause.lock().unwrap().take();
+                if let Some(pause) = pause {
+                    let _ = pause.reached.send(());
+                    let _ = pause.release.await;
+                }
+            }
+            let _ = sender.send(result);
         })
     }));
     (drive, receiver)
@@ -117,7 +134,7 @@ async fn late_unknown(
     let before = dispatch::OwnerTurn::probes(CHANNEL);
     let original = queued(intake).await;
     let heads = write_on_enter(fx, intake, &started.session, &started.path, false);
-    let (drive, mut passes) = actual_drive(intake);
+    let (drive, mut passes) = actual_drive(intake, None);
     let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
     wake(drive.clone());
     if let Err(error) = entered.recv_timeout(LIMIT) {
@@ -253,45 +270,44 @@ fn resolved(session: &str, path: &Path, logical: &str, nonce: &str) -> bool {
         })
 }
 
+async fn wait_for_resolution(resolved: impl Fn() -> bool, changes: &mut watch::Receiver<u64>) {
+    while !resolved() {
+        changes
+            .changed()
+            .await
+            .expect("the canonical binding log stays observed");
+    }
+}
+
 async fn resolved_and_settled(
     intake: &Intake,
-    fx: &Fixture,
-    session: &str,
-    path: &Path,
-    nonce: &str,
-    heads: &Arc<Mutex<Vec<Value>>>,
-    mut changes: tokio::sync::watch::Receiver<u64>,
+    resolved: impl Fn() -> bool,
+    heads: &Mutex<Vec<Value>>,
+    mut changes: watch::Receiver<u64>,
+    state_reads: &Cell<usize>,
 ) -> Value {
-    tokio::time::timeout(LIMIT, async {
-        while !resolved(session, path, fx.logical(), nonce) {
-            changes
-                .changed()
-                .await
-                .expect("the canonical binding log stays observed");
+    wait_for_resolution(resolved, &mut changes).await;
+    let attempt = heads
+        .lock()
+        .unwrap()
+        .first()
+        .expect("the actual retry pasted")["attempt"]["nonce"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    loop {
+        state_reads.set(state_reads.get() + 1);
+        let snapshot = state(intake).await;
+        let settled = snapshot["admission_binds"].as_array().is_some_and(|binds| {
+            binds
+                .iter()
+                .any(|bind| bind["at"]["kind"] == "settled" && bind["at"]["attempt"] == attempt)
+        });
+        if settled {
+            return snapshot;
         }
-        let attempt = heads
-            .lock()
-            .unwrap()
-            .first()
-            .expect("the actual retry pasted")["attempt"]["nonce"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        loop {
-            let snapshot = state(intake).await;
-            let settled = snapshot["admission_binds"].as_array().is_some_and(|binds| {
-                binds
-                    .iter()
-                    .any(|bind| bind["at"]["kind"] == "settled" && bind["at"]["attempt"] == attempt)
-            });
-            if settled {
-                return snapshot;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the production watch drive resolves and settles the same attempt")
+        tokio::task::yield_now().await;
+    }
 }
 
 #[test]
@@ -337,7 +353,6 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
     });
 }
 
-// Append inside busy_entry_tests::late_tests after applying the canonical retry observer proposal.
 #[test]
 fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
     let fx = Fixture::new("busy-held-own-unwind", None);
@@ -349,7 +364,9 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
     let intake = Intake::new(&fx, &started);
     intake.runtime.block_on(async {
         let original = queued(&intake).await;
-        let (drive, mut passes) = actual_drive(&intake);
+        let (reached, pass_reached) = oneshot::channel();
+        let (release_pass, release) = oneshot::channel();
+        let (drive, mut passes) = actual_drive(&intake, Some(PassPause { reached, release }));
         let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
         wake(drive.clone());
         entered
@@ -458,13 +475,42 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
         retried
             .recv_timeout(LIMIT)
             .expect("own unwind releases the pending source wake");
-        let changes = subscribe_binding_events(CHANNEL).unwrap();
+        let mut changes = subscribe_binding_events(CHANNEL).unwrap();
+        let is_resolved = || resolved(&session, &path, fx.logical(), &nonce);
         release.send(()).unwrap();
-        let settled =
-            resolved_and_settled(&intake, &fx, &session, &path, &nonce, &heads, changes).await;
+        let settled = tokio::time::timeout(LIMIT, async {
+            pass_reached
+                .await
+                .expect("the retry reached drive settlement");
+            wait_for_resolution(is_resolved, &mut changes).await;
+            let state_reads = Cell::new(0);
+            let settlement =
+                resolved_and_settled(&intake, is_resolved, &heads, changes, &state_reads);
+            tokio::pin!(settlement);
+            // Binding is visible and the completed pass has not yet been published.
+            let pending = futures::poll!(&mut settlement).is_pending();
+            assert_eq!(
+                state_reads.get(),
+                0,
+                "mailbox reads before drive completion notification"
+            );
+            assert!(pending, "settlement waits for the completed pass");
+            release_pass.send(()).unwrap();
+            settlement.await
+        })
+        .await
+        .expect("the production watch drive resolves and settles the same attempt");
         assert_eq!(settled["items"], json!([]));
         assert!(settled["head_injection"].is_null());
-        assert_eq!(fx.rig.sends().len() - before, 2);
+        let sends = fx.rig.sends();
+        let [paste, enter] = &sends[before..] else {
+            panic!(
+                "expected one paste and one Enter, got {:?}",
+                &sends[before..]
+            );
+        };
+        assert!(paste["text"].as_str().unwrap().contains(INPUT));
+        assert_eq!(enter["keys"], json!(["enter"]));
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     });
 }
