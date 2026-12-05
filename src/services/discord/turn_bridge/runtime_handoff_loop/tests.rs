@@ -69,6 +69,7 @@ async fn process_runtime_ready_first_population_is_saved() {
         Some("process-session-r2")
     );
     assert_eq!(persisted.last_offset, 4096);
+    assert_eq!(persisted.request_owner_user_id, 42_001);
 }
 
 #[tokio::test]
@@ -127,6 +128,7 @@ async fn transient_runtime_stamp_io_error_restores_local_and_requeues_exact_hand
         serde_json::to_value(&baseline).unwrap(),
         "transient stamp failure must restore the exact pre-mutation local snapshot"
     );
+    assert_eq!(state.request_owner_user_id, 42_001);
 }
 
 // watcher claim 은 Unix 전용 tmux watcher 에만 있어 Windows 에서는 claim·owner stamp 경로가 없다.

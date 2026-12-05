@@ -59,6 +59,7 @@ src/
 │   │   │   ├── managed_herdr_config_tests.rs
 │   │   │   ├── observation_checks.rs
 │   │   │   ├── observation_tests.rs
+│   │   │   ├── optional_connector_checks.rs
 │   │   │   ├── provider_credentials.rs
 │   │   │   ├── repair_response.rs
 │   │   │   ├── report_display.rs
@@ -560,6 +561,7 @@ src/
 │   │   ├── ci_recovery_ops.rs
 │   │   ├── config_ops.rs
 │   │   ├── db_ops.rs
+│   │   ├── db_query_observation.rs
 │   │   ├── dispatch_ops.rs
 │   │   ├── dm_reply_ops.rs
 │   │   ├── escalation_ops.rs
@@ -1596,8 +1598,11 @@ src/
 │   │   └── types.rs
 │   ├── discord/
 │   │   ├── a2ui/
+│   │   │   ├── fence.rs
 │   │   │   ├── mod.rs
+│   │   │   ├── projection.rs
 │   │   │   ├── render.rs
+│   │   │   ├── store.rs
 │   │   │   └── tests.rs
 │   │   ├── abandon_request_store/
 │   │   │   └── probe_contract_tests.rs
@@ -2075,6 +2080,7 @@ src/
 │   │   │   │   ├── custody_notice/
 │   │   │   │   │   ├── delivery.rs
 │   │   │   │   │   ├── input_evidence.rs
+│   │   │   │   │   ├── output_replay.rs
 │   │   │   │   │   └── retention.rs
 │   │   │   │   ├── boot_custody.rs
 │   │   │   │   ├── boot_custody_tests.rs
@@ -4545,6 +4551,7 @@ src/
 │   │   │   ├── execution_modes.rs
 │   │   │   ├── failure_escalation.rs
 │   │   │   ├── recovery.rs
+│   │   │   ├── retirement.rs
 │   │   │   ├── session_interrupt.rs
 │   │   │   └── thread_choices.rs
 │   │   ├── action.rs

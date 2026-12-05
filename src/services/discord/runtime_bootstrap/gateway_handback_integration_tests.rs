@@ -434,7 +434,7 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
         "backend exit clears the heartbeat waiter"
     );
     let mut backup = fixture.backup().await;
-    let observation = mock::observe_two_keepalives(&fixture).await;
+    let observation = mock::observe_keepalives(&fixture, 2).await;
     assert!(!backup.backend.is_finished());
     let waiter = GatewayWaiterGuard::new("claude");
     assert!(fixture.publish_waiter().await);
@@ -669,10 +669,10 @@ async fn deferred_rollback_racing_backend_exit_preserves_another_waiter_pg() {
 async fn normal_deferred_restart_holds_lease_until_backend_exit_pg() {
     let fixture = Fixture::new().await;
     let mut running = fixture.backup().await;
-    fixture.ticks(1).await;
+    mock::advance_lease_ticks(&fixture, &running, 1).await;
     let messages = running.events.messages.load(Ordering::SeqCst);
     assert!(super::deferred_restart::begin_deferred_restart(&running.shared).is_some());
-    fixture.ticks(2).await;
+    mock::advance_lease_ticks(&fixture, &running, 2).await;
     assert!(!running.backend.is_finished());
     assert!(running.events.messages.load(Ordering::SeqCst) > messages);
     assert!(
