@@ -609,6 +609,7 @@ mod held_once_tests {
     use super::super::super::super::owner_input::held_effects::spy;
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
     use crate::services::discord::queue_io::input_owner::drive::{self, Front, Handoff};
+    use crate::services::discord::router::intake_dispatch::WRITER_HELD;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext};
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -670,9 +671,10 @@ mod held_once_tests {
             crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
         ));
 
-        // Five looks under one Modal hold whose detail changes, CopyMode, Modal and a repeat; a
-        // ninth look's reach proves the eighth settled, and it waits until all is observed.
-        const HOLDS: [&str; 8] = [
+        // After the modal and copy-mode cases, the first writer hold returns before settlement.
+        // The next two looks reach settlement with the very same refusal.
+        const FIRST_WRITER_HOLD: usize = 8;
+        const HOLDS: [&str; 11] = [
             "Modal: /tmp/pane-a 1",
             "Modal: /tmp/pane-b 2",
             "Modal: /tmp/pane-c 3",
@@ -681,6 +683,9 @@ mod held_once_tests {
             "CopyMode",
             "Modal",
             "Modal: /tmp/pane-f 6",
+            "writer_boot_held",
+            "writer_boot_held",
+            "writer_boot_held",
         ];
         let (looks, observed) = (Arc::new(AtomicUsize::new(0)), Arc::new(Notify::new()));
         let (seen, held, release) = (looks.clone(), mailbox.clone(), observed.clone());
@@ -701,9 +706,26 @@ mod held_once_tests {
             })
         });
         let at = (ProviderKind::Codex, channel);
-        let drive = owner_drive((mailbox.clone(), None), at, idle, Some(shared.clone()));
+        let mut drive = owner_drive((mailbox.clone(), None), at, idle, Some(shared.clone()));
+        let owner = Arc::get_mut(&mut drive).unwrap();
+        let handoff = owner.handoff.clone();
+        let (seen, held) = (looks.clone(), mailbox.clone());
+        owner.handoff = Arc::new(move |front| {
+            if seen.load(Ordering::SeqCst) != FIRST_WRITER_HOLD {
+                return handoff(front);
+            }
+            seen.fetch_add(1, Ordering::SeqCst);
+            let held = held.clone();
+            Box::pin(async move {
+                held.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                    .await
+                    .unwrap();
+                Err(WRITER_HELD.into())
+            })
+        });
         // After each look settled: the queue file's inode and bytes, REST requests, reaction ops.
         let mut after = Vec::new();
+        let mut effects = Vec::new();
         for look in 1..=HOLDS.len() + 1 {
             drive::wake(drive.clone());
             let reached = async {
@@ -723,12 +745,15 @@ mod held_once_tests {
                 .filter(|op| op.target.message_id.get() == message)
                 .count();
             after.push((file, rest, (ops.len(), marks)));
+            effects.push(spy::seen(channel));
         }
         assert_eq!(
             spy::seen(channel),
-            (3, 3),
-            "one notice candidate and marker per hold: Modal, CopyMode, Modal again"
+            (3, 4),
+            "three notice candidates and one extra marker for the writer hold"
         );
+        assert_eq!(effects[FIRST_WRITER_HOLD + 1], (3, 3), "early return");
+        assert_eq!(effects[FIRST_WRITER_HOLD + 2], (3, 4), "first settlement");
         let (file, rest, ops) = &after[1];
         // The first hold claimed its notice durably, tried its post once and added its marker.
         let stored: serde_json::Value = serde_json::from_slice(&file.1).unwrap();
@@ -749,7 +774,8 @@ mod held_once_tests {
             );
         }
         // The failed post is never retried by a later hold either: the claim stays spent.
-        assert_eq!(posts(&after[8].1), 1, "{:?}", after[8].1);
+        let rest = &after[HOLDS.len()].1;
+        assert_eq!(posts(rest), 1, "{rest:?}");
         observed.notify_one();
     }
 }

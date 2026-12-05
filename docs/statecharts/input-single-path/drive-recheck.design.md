@@ -57,7 +57,7 @@
 
 같은 원본의 기존 routing identity와 host/actor 세대에 최근 typed hold reason을 연결한다. 오류 문자열의 경로·nonce·시각·상세 문구 변화는 reason에 포함하지 않는다. A→B→A 또는 원본 세대 변경은 새 보류로 처리한다. 단순 재판정은 grant stage, 동일 로그·안내 후보, marker, watch arm, retry count, durable hold commit을 반복하지 않는다. 기존 ticket의 영속 notice claim과 outbox dedupe를 사용한다. 사용자 notice 실패의 정산은 기존 영속 의무 경계에 맡긴다. 로그용 메모리는 프로세스 재시작에서 새로 시작한다.
 
-조각 3 구현(#8458)의 부작용별 계약과 증명 시험은 다음과 같다. 반복 판정 여부는 `input_owner/hold_once.rs`의 같은 보류 기록 하나로 정한다.
+조각 3 구현(#8458)은 `input_owner/hold_once.rs`에서 보류의 관측과 안내·marker 처리 완료를 따로 기록한다. 조기 반환으로 관측만 기록한 보류는 이후 효과 처리에 도달하면 한 번 처리한다.
 
 | 부작용 | 단순 재판정의 계약 | 증명 |
 | --- | --- | --- |
@@ -79,7 +79,7 @@
 | 동일 보류 로그·안내 반복 없음 | 같은 typed reason으로 다섯 번 timer/wake 뒤 로그 1, notice claim/게시 최대 1, marker·write·arm 횟수 고정. A→B→A, 원본 세대 교체, 실패한 outbox retry 및 stale watch도 검사한다. |
 | 상태 차트 RED/GREEN | 바뀐 cfg 8건에서 `QueueEventuallyDelivered` 확인. 구현의 timer→판정 전이만 끈 뮤턴트는 runtime RED를 내야 한다. 이후 원복 바이트 확인. |
 | #8422·#8323 회귀 | #8422 m2의 `owner_input_start_wait_tests.rs`, `provider_dispatch_herdr_dead_bound_tests.rs`, `provider_dispatch_herdr_missing_input_tests.rs`, `provider_dispatch_herdr_missing_success_tests.rs`. #8323의 tmux busy 및 직접/백그라운드 turn 종료 fixture와 #8324 E-68을 실제 선택해 검증한다. |
-| 배포 관측 | 배포 뒤 집계로 tick에서 회복한 pending과 hold age/재판정 수, 동일 hold 로그·notice 수를 확인한다. 이 레그는 운영 실행을 포함하지 않는다. |
+| 배포 관측 | 배포 후 첫 1시간에 Herdr·tmux 검증 채널에서 각각 원본을 하나만 보류한다. 같은 사유로 5회 이상 재판정된 구간의 `owner front not delivered` WARN을 채널·사유로 집계하고, 해당 원본을 참조한 Discord 보류 안내를 메시지 ID로 센다. 사유가 안내 대상이고 게시가 성공한 구간에서 합격선은 WARN 1건, 안내 1건이다. 조건 해제 뒤 tick 회복 여부와 보류 지속 시간, 재판정 수도 배포 기록에 남긴다. |
 | 호스트 중립 | 가짜 HC에서 idle·working·unknown, conditional mismatch, reconnect, 제출 불확실을 검사한다. 자동 판정 화면 probe 0, 불확실 뒤 resend 0, 기존 TUI watch fast path를 별도 검증한다. |
 
 TLC의 초 단위는 스케줄링, mailbox와 실제 transport 지연을 추상화한다. 현재 warm readiness는 오래 기다릴 수 있다(`src/services/claude_tui/hosting/warm_followup.rs:248-334`). 따라서 읽기 경계를 짧게 하고 host 준비도가 관측되는 시각과 실제 완료 시각을 각각 시험한다. 명세가 보여 주는 것은 최대 10초 간격의 재판정과 eventual delivery다. 무제한 transport/actor 지연이나 화면에만 드러나는 변화를 포함한 10초 완료 보장은 잔여 한계다.
