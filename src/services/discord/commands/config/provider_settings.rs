@@ -292,7 +292,8 @@ pub(in crate::services::discord) async fn update_channel_model_override(
     super::effort::check_saved_model(&settings, channel_id, provider, next)?;
     // A local Claude TUI takes the new model by restarting on its session, keeping its context.
     let relaunch = claude_local_tui_relaunch_applies(provider, channel_id, &host);
-    let reset = !relaunch
+    let reset = !host.is_herdr()
+        && !relaunch
         && session_reset_required_for_model_change(
             provider,
             current.as_deref(),
@@ -302,6 +303,8 @@ pub(in crate::services::discord) async fn update_channel_model_override(
     let key = channel_id.get().to_string();
     if relaunch {
         candidate.channel_relaunch_pending.insert(key.clone());
+    } else if host.is_herdr() {
+        candidate.channel_relaunch_pending.remove(&key);
     }
     match &next_override {
         Some(model) => {

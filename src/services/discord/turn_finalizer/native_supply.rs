@@ -15,8 +15,6 @@ use std::sync::Mutex;
 pub(in crate::services::discord::turn_finalizer) mod native_abstain;
 #[path = "native_completion.rs"]
 pub mod native_completion;
-#[path = "native_resubmit.rs"]
-pub mod native_resubmit;
 #[path = "native_terminal.rs"]
 pub mod native_terminal;
 #[path = "native_binding.rs"]
@@ -58,8 +56,6 @@ struct Port {
     shared: Arc<SharedData>,
     bindings: Arc<dyn BindingEvents>,
     pending: Mutex<HashMap<String, Job>>,
-    retried: native_resubmit::Seen,
-    offered: native_resubmit::Seen,
 }
 
 pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> NativePort {
@@ -69,8 +65,6 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
             shared,
             bindings,
             pending: Mutex::new(HashMap::new()),
-            retried: Default::default(),
-            offered: Default::default(),
         }),
     }
 }
@@ -186,7 +180,22 @@ fn check_origin(
 impl Port {
     async fn histories(&self) -> Result<Vec<Registry>, String> {
         let (live, boot) = self.custody().await?;
-        native_resubmit::registries_of(&live, !boot.is_empty())
+        let mut histories = Vec::new();
+        for input in live {
+            if !histories
+                .iter()
+                .any(|history: &Registry| history.same_control_registry(&input.history))
+            {
+                histories.push(input.history);
+            }
+        }
+        if !boot.is_empty() {
+            let history = Registry::runtime()?;
+            if !histories.iter().any(|h| h.same_control_registry(&history)) {
+                histories.push(history);
+            }
+        }
+        Ok(histories)
     }
 
     async fn changed_snapshot(
@@ -320,8 +329,6 @@ impl Port {
         .map_err(|e| e.to_string())?
     }
     async fn submit(&self, id: &str, job: Job) -> Result<bool, String> {
-        #[cfg(any(test, feature = "test-support"))]
-        native_resubmit::count_try(self.channel);
         let done = match job {
             Job::Abstain(_) => return Ok(false),
             Job::Live(work, history) => {
@@ -533,33 +540,6 @@ impl Port {
         index: usize,
         origin: NoticeOrigin,
     ) -> Result<bool, String> {
-        let evidence = observed.evidence.get(index).ok_or("native offer missing")?;
-        let id = input_id(&evidence.namespace, &evidence.ticket)?;
-        let custody = self.custody().await?;
-        let offer = (observed.clone(), current.clone(), index, origin.clone());
-        let stamp = self.stamp(&custody, Some(offer)).await?;
-        if self.offered.holds(&id, &stamp) {
-            return Ok(false);
-        }
-        let failures = native_resubmit::db_failures(self.channel);
-        let result = self
-            .offer_held(observed, current, index, origin, custody)
-            .await;
-        let id = (id, self.channel);
-        self.offered.record(id, stamp, &result, failures);
-        result
-    }
-
-    async fn offer_held(
-        &self,
-        observed: Observation,
-        current: Observation,
-        index: usize,
-        origin: NoticeOrigin,
-        (live, boot): Custody,
-    ) -> Result<bool, String> {
-        #[cfg(any(test, feature = "test-support"))]
-        native_resubmit::count_try(self.channel);
         self.origin(&origin)?;
         if observed.binding.channel_id != self.channel
             || observed.binding.source != origin.record.source
@@ -570,6 +550,7 @@ impl Port {
         }
         let evidence = observed.evidence.get(index).ok_or("native offer missing")?;
         let id = input_id(&evidence.namespace, &evidence.ticket)?;
+        let (live, boot) = self.custody().await?;
         let job = if let Some(prepared) = live.into_iter().find(|p| {
             p.ticket.channel_id == evidence.ticket.channel_id
                 && p.namespace == evidence.namespace
@@ -759,78 +740,37 @@ impl EvidencePort for Port {
     fn retry(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             self.retry_source_bindings().await;
-            let pending = self
+            let mut jobs: HashMap<_, _> = self
                 .pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            let custody = self.custody().await;
-            let stamp = match &custody {
-                Ok(custody) => self.stamp(custody, None).await.ok(),
-                Err(_) => None,
-            };
-            let held = |id: &str| stamp.as_ref().is_some_and(|s| self.retried.holds(id, s));
-            // `None` is custody with nothing to submit, remembered so it is not read again.
-            let mut jobs: HashMap<_, _> = (pending.into_iter())
-                .filter(|(id, _)| !held(id))
-                .map(|(id, job)| (id, Some(job)))
-                .collect();
-            if let Ok((live, boot)) = custody {
+            if let Ok((live, boot)) = self.custody().await {
                 for input in live {
-                    let Ok(id) = input_id(&input.namespace, &input.ticket) else {
-                        continue;
-                    };
-                    if held(&id) {
-                        continue;
-                    }
-                    match self.saved_live(&input) {
-                        Ok(Some(job)) => {
-                            jobs.insert(id, Some(job));
-                        }
-                        Ok(None) => {
-                            jobs.entry(id).or_insert(None);
-                        }
-                        Err(_) => {}
+                    if let Ok(Some(job)) = self.saved_live(&input)
+                        && let Ok(id) = input_id(&input.namespace, &input.ticket)
+                    {
+                        jobs.insert(id, job);
                     }
                 }
                 if let Ok(history) = Registry::runtime() {
                     for input in boot {
-                        let (ns, t) = input.identity();
-                        let Ok(id) = input_id(ns, t) else {
-                            continue;
-                        };
-                        if held(&id) {
-                            continue;
-                        }
-                        let Ok(input) = input.refreshed(&history) else {
-                            continue;
-                        };
-                        let (ns, t) = input.identity();
-                        match history.native_settlement(ns, t) {
-                            Ok(saved) if saved.outcome.is_some() && !saved.cleanup_complete => {
-                                let job = Job::Boot(Box::new(input), history.clone(), None);
-                                jobs.insert(id, Some(job));
+                        if let Ok(input) = input.refreshed(&history) {
+                            let (ns, t) = input.identity();
+                            if let Ok(saved) = history.native_settlement(ns, t)
+                                && saved.outcome.is_some()
+                                && !saved.cleanup_complete
+                                && let Ok(id) = input_id(ns, t)
+                            {
+                                jobs.insert(id, Job::Boot(Box::new(input), history.clone(), None));
                             }
-                            Ok(_) => {
-                                jobs.entry(id).or_insert(None);
-                            }
-                            Err(_) => {}
                         }
                     }
                 }
             }
             for (id, job) in jobs {
-                let failures = native_resubmit::db_failures(self.channel);
-                let result = match job {
-                    Some(job) => self.submit(&id, job).await,
-                    None => Ok(false),
-                };
-                if let Err(error) = &result {
+                if let Err(error) = self.submit(&id, job).await {
                     tracing::debug!(%error,"native acknowledgement remains pending");
-                }
-                if let Some(stamp) = &stamp {
-                    let id = (id, self.channel);
-                    self.retried.record(id, stamp.clone(), &result, failures);
                 }
             }
         })
