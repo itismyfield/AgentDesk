@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BootSessionHosts, SessionHostsConfig, projected_channels};
+use super::{BootSessionHosts, SessionHostsConfig, explicit_channels};
 
 pub(super) const SCHEMA: u64 = 1;
 
@@ -19,6 +19,9 @@ impl Projection {
         for endpoint in hosts.herdr.endpoints.values_mut() {
             endpoint.execution_node = endpoint.execution_node.trim().to_owned();
         }
+        // Snapshots store the resolved registry without rules that depend on agent bindings.
+        hosts.herdr.default_endpoint = None;
+        hosts.tmux_channels.clear();
         hosts.herdr.channels = boot
             .channels
             .iter()
@@ -31,7 +34,7 @@ impl Projection {
     }
 
     pub(super) fn into_hosts(self) -> anyhow::Result<BootSessionHosts> {
-        let channels = projected_channels(&self.hosts)?;
+        let channels = explicit_channels(&self.hosts)?.herdr;
         anyhow::ensure!(
             self.local_node
                 .as_deref()

@@ -2120,6 +2120,7 @@ session-lifecycle/HerdrSessionNamingWithoutPromotion.cfg	HerdrSession	PrimaryNam
 session-lifecycle/HerdrSessionNamingWithoutPromotionNonceGuard.cfg	HerdrSession	PromotionNonceWasCurrent	-
 session-lifecycle/HerdrSessionRawAliasFixed.cfg	HerdrSession	-	-
 session-lifecycle/HerdrSessionRawAliasProviderDefault.cfg	HerdrSession	RawProviderFromRecord	-
+session-lifecycle/SessionHostSelection.cfg	SessionHostSelection	-	-
 session-lifecycle/SessionIdentityGateAfter.cfg	SessionIdentityGate	-	-
 session-lifecycle/SessionIdentityGateBefore.cfg	SessionIdentityGate	NoForeignMutation	-
 session-lifecycle/SessionNameDualReadEarlyLegacyRemovalNoDuplicate.cfg	SessionNameDualRead	-	-
