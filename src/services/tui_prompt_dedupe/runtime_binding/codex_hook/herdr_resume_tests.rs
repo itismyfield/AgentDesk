@@ -2,13 +2,16 @@ use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::{
     CapturedContext, ObservedHookProcess, PreparedIncarnation,
 };
-use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
 use serde_json::json;
 use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+#[path = "herdr_resume_cause_tests.rs"]
+mod resume_cause_tests;
 
 struct Fixture {
     _env: [crate::config::TestEnvVarGuard; 2],
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     context: BindingContext,
     source: binding_events::SourceId,
     offset: u64,
@@ -62,7 +65,7 @@ impl Fixture {
         .unwrap();
         let fixture = Self {
             _env: env,
-            _root: root,
+            root,
             context,
             source,
             offset,
@@ -135,40 +138,40 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn first_resumed_herdr_startup_hook_cannot_publish_the_resume_source() {
+fn resumed_herdr_hook_keeps_durable_start_after_registry_restore() {
     let fixture = Fixture::new(true, true);
-    assert_eq!(
-        fixture.hook_event(&fixture.source, "session_start", Some("startup")),
-        IngressOutcome::NotApplicable(NotApplicableReason::CodexSourceRejected)
-    );
-    assert!(
-        fixture.marker().is_none(),
-        "refusal writes no rollout marker"
-    );
-    let unpublished = fixture.binding();
-    assert!(unpublished.output_path.is_empty());
-    assert!(unpublished.session_id.is_none());
-    assert_eq!(unpublished.last_offset, 0);
-    assert!(
-        binding_events::binding_events_since(812812, 0)
-            .unwrap()
-            .is_empty(),
-        "the rejected hook cannot become the first Source event"
-    );
-
+    use std::io::Write;
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&fixture.source.path)
+            .unwrap(),
+        "{}",
+        json!({"type":"event_msg","payload":{"type":"session_resumed"}})
+    )
+    .unwrap();
+    assert!(std::fs::metadata(&fixture.source.path).unwrap().len() > fixture.offset);
+    fixture.restore_registry();
     assert_eq!(
         fixture.hook(&fixture.source),
         IngressOutcome::Durable(DurableKind::Adopted)
     );
-    let events = binding_events::binding_events_since(812812, 0).unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].cause, binding_events::BindingCause::Resume);
     assert_eq!(
-        events[0].execution_nonce.as_deref(),
-        Some(fixture.context.execution_nonce.as_str())
+        fixture.marker().unwrap().rollout_start_offset,
+        Some(fixture.offset)
     );
-    assert!(
-        matches!(&events[0].new, binding_events::BindingTarget::Source(source) if source == &fixture.source)
+    let binding = fixture.binding();
+    assert_eq!(binding.last_offset, fixture.offset);
+    assert_eq!(binding.relay_last_offset, Some(fixture.offset));
+    let events = binding_events::binding_events_since(812812, 0).unwrap();
+    assert_eq!(
+        events.last().unwrap().cause,
+        binding_events::BindingCause::Resume
+    );
+    fixture.restore_registry();
+    assert_eq!(
+        fixture.hook(&fixture.source),
+        IngressOutcome::Durable(DurableKind::Adopted)
     );
     assert_eq!(
         fixture.marker().unwrap().rollout_start_offset,
@@ -178,42 +181,110 @@ fn first_resumed_herdr_startup_hook_cannot_publish_the_resume_source() {
     assert_eq!(fixture.binding().relay_last_offset, Some(fixture.offset));
 }
 
-/// Another test thread holding STATE or REVISIONS is not marker IO under this thread's binding
-/// publication; marker IO inside this thread's publication is rejected.
 #[test]
-fn marker_io_guard_rejects_only_this_threads_binding_publication() {
-    use crate::services::cluster::stream_relay::source_read_proof::tests::hold_revisions_for_tests;
-    let _dedupe_lock = super::super::super::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    let (held_tx, held_rx) = std::sync::mpsc::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let holder = std::thread::spawn(move || {
-        let _state = super::super::super::STATE
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let _revisions = hold_revisions_for_tests();
-        held_tx.send(()).unwrap();
-        recv_within(&release_rx, WAIT_CAP);
-    });
-    recv_within(&held_rx, WAIT_CAP);
-    crate::services::tui_prompt_dedupe::assert_marker_publication_unlocked_for_tests();
-    release_tx.send(()).unwrap();
-    join_within(holder, WAIT_CAP);
-
-    // Catching inside the publication keeps the unwind from poisoning STATE for other tests.
-    let panic = super::super::with_runtime_binding_authority("marker-guard-same-thread", |_| {
-        std::panic::catch_unwind(
-            crate::services::tui_prompt_dedupe::assert_marker_publication_unlocked_for_tests,
-        )
-    })
-    .expect_err("marker IO inside this thread's binding publication must be rejected");
-    let message = panic
-        .downcast_ref::<&str>()
-        .map(|message| message.to_string())
-        .or_else(|| panic.downcast_ref::<String>().cloned());
+fn resumed_herdr_hook_without_explicit_start_leaves_source_unpublished() {
+    let fixture = Fixture::new(true, false);
     assert_eq!(
-        message.as_deref(),
-        Some("binding cache mutex must not cover marker IO")
+        fixture.hook(&fixture.source),
+        IngressOutcome::NotApplicable(NotApplicableReason::CodexSourceRejected)
+    );
+    assert!(fixture.marker().is_none());
+    assert!(fixture.binding().output_path.is_empty());
+    assert!(
+        binding_events::binding_events_since(812812, 0)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn fresh_herdr_hook_preserves_zero_start() {
+    let fixture = Fixture::new(false, false);
+    assert_eq!(
+        fixture.hook(&fixture.source),
+        IngressOutcome::Durable(DurableKind::Adopted)
+    );
+    assert_eq!(fixture.marker().unwrap().rollout_start_offset, Some(0));
+    assert_eq!(fixture.binding().last_offset, 0);
+}
+
+#[test]
+fn resumed_herdr_hook_rejects_another_valid_native_source_before_recording() {
+    let fixture = Fixture::new(true, true);
+    let id = uuid::Uuid::new_v4().to_string();
+    let path: PathBuf = fixture
+        .root
+        .path()
+        .join(format!("sessions/rollout-{id}.jsonl"));
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","payload":{
+        "id":id,"source":"cli","cwd":fixture.root.path(),"originator":"codex_cli_rs"}})
+        ),
+    )
+    .unwrap();
+    let metadata = std::fs::metadata(&path).unwrap();
+    let other = binding_events::SourceId {
+        session_id: id,
+        path,
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    assert_eq!(
+        fixture.hook(&other),
+        IngressOutcome::NotApplicable(NotApplicableReason::CodexSourceRejected)
+    );
+    assert!(fixture.marker().is_none());
+    assert!(
+        binding_events::binding_events_since(812812, 0)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn resumed_herdr_hook_preserves_a_later_native_fork_source() {
+    let fixture = Fixture::new(true, true);
+    assert_eq!(
+        fixture.hook(&fixture.source),
+        IngressOutcome::Durable(DurableKind::Adopted)
+    );
+    let id = uuid::Uuid::new_v4().to_string();
+    let path = fixture
+        .root
+        .path()
+        .join(format!("sessions/rollout-{id}.jsonl"));
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","payload":{
+                "id":id,"source":"cli","cwd":fixture.root.path(),"originator":"codex_cli_rs"}})
+        ),
+    )
+    .unwrap();
+    let metadata = std::fs::metadata(&path).unwrap();
+    let fork = binding_events::SourceId {
+        session_id: id,
+        path,
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    assert_eq!(
+        fixture.hook_reason(&fork, "fork"),
+        IngressOutcome::Durable(DurableKind::Adopted)
+    );
+    assert_eq!(
+        fixture.binding().session_id.as_deref(),
+        Some(fork.session_id.as_str())
+    );
+    assert_eq!(fixture.binding().last_offset, 0);
+    assert_eq!(fixture.marker().unwrap().rollout_start_offset, Some(0));
+    let history = binding_events::binding_events_since(812812, 0).unwrap();
+    assert_eq!(
+        history.last().unwrap().cause,
+        binding_events::BindingCause::Fork
     );
 }

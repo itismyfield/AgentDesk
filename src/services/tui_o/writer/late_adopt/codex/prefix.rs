@@ -120,10 +120,7 @@ pub(in crate::services::tui_o::writer::late_adopt) fn read(
     read_identity(source, false)
 }
 
-pub(in crate::services::tui_o::writer::late_adopt) fn read_identity(
-    source: &SourceId,
-    strict: bool,
-) -> Result<Vec<u8>, Verdict> {
+fn read_identity(source: &SourceId, strict: bool) -> Result<Vec<u8>, Verdict> {
     let shown = source.path.display();
     let wait = |error: std::io::Error| Verdict::Wait(format!("source {shown}: {error}"));
     let file = std::fs::File::open(&source.path).map_err(wait)?;

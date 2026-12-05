@@ -302,6 +302,52 @@ impl TuiPromptDedupeState {
     }
 }
 
+#[cfg(test)]
+mod retained_tests {
+    use super::*;
+    #[test]
+    fn retained_slot_returns_capacity_without_forgetting_or_faking_late_receipt() {
+        let session = "v2-retained-late-receipt";
+        for n in 0..9 {
+            let nonce = format!("retained-{n}");
+            assert!(register_injected_steer(
+                "codex",
+                session,
+                &nonce,
+                "turn",
+                Some(100 + n)
+            ));
+            retain_injected_steer("codex", session, &nonce);
+        }
+        {
+            let mut state = STATE.lock().unwrap();
+            let entry = &mut state
+                .injected_steer_by_tmux
+                .get_mut(&PromptKey::new("codex", session))
+                .unwrap()[0];
+            entry.recorded_at = Instant::now() - INJECTED_STEER_TTL - Duration::from_secs(1);
+        }
+        assert!(register_injected_steer(
+            "codex",
+            session,
+            "tenth",
+            "turn",
+            Some(110)
+        ));
+        let prompts = vec![format!("body{}", marker("retained-0"))];
+        assert_eq!(
+            claim_injected_steer("codex", session, &prompts, None, None),
+            Some(Claim::Deferred),
+            "retention never invents a settled native observation"
+        );
+        assert_eq!(
+            claim_injected_steer("codex", session, &prompts, Some("turn"), None),
+            Some(Claim::Joined { first: true }),
+            "late identity survives retention and the ordinary TTL"
+        );
+    }
+}
+
 #[cfg(all(test, unix))]
 #[path = "claude_row_claim_tests.rs"]
 mod claude_row_claim_tests;

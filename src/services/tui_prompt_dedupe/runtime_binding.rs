@@ -950,6 +950,9 @@ fn clear_evicted_mirror_compact_state(tmux_session_name: &str) {
     crate::services::claude_compact_trigger::clear_for_tmux(tmux_session_name);
 }
 
+#[cfg(test)]
+mod codex_legacy_lock_tests;
+
 pub fn advance_tmux_runtime_binding_offset(
     tmux_session_name: &str,
     output_path: &str,
@@ -966,4 +969,100 @@ pub fn advance_tmux_runtime_binding_offset(
             last_offset,
         )
     })
+}
+
+#[cfg(test)]
+mod s2a1_binding_tests {
+    use super::*;
+    use crate::services::tmux_common as tc;
+
+    fn pin(session: &str) -> crate::services::cluster::stream_relay::source_read_proof::SourcePin {
+        tc::with_tmux_source_authority(session, |authority| authority.pin()).expect("pin")
+    }
+    fn binding(path: &str) -> TuiRuntimeBinding {
+        TuiRuntimeBinding {
+            runtime_kind: RuntimeHandoffKind::ClaudeTui,
+            output_path: path.into(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: None,
+            last_offset: 0,
+            relay_last_offset: None,
+        }
+    }
+    #[test]
+    fn s2a1_runtime_publish_read_offset_noop_clear_and_rehydrate_fence_identity() {
+        let _host = crate::config::pin_runtime_host_for_test();
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        reset_state_for_tests();
+        let session = "s2a1-runtime-binding";
+        let before = pin(session);
+        register_tmux_runtime_binding(session, binding("/s2a1-first"));
+        assert!(!before.is_current());
+        let same = pin(session);
+        register_tmux_runtime_binding(session, binding("/s2a1-first"));
+        assert!(same.is_current());
+        assert!(runtime_binding_for_tmux_session(session).is_some());
+        assert!(tc::with_tmux_source_authority(session, |authority| {
+            advance_tmux_runtime_binding_offset_under_source_authority(authority, "/s2a1-first", 9)
+        }));
+        assert_eq!(
+            runtime_binding_for_tmux_session(session)
+                .expect("binding")
+                .last_offset,
+            9
+        );
+        assert!(same.is_current());
+        register_tmux_runtime_binding(session, binding("/s2a1-next"));
+        assert!(!same.is_current());
+        let current = pin(session);
+        assert!(clear_tmux_runtime_binding(session));
+        assert!(!current.is_current());
+        let cleared = pin(session);
+        assert!(!clear_tmux_runtime_binding(session));
+        assert!(cleared.is_current());
+        assert!(register_rehydrated_tmux_runtime_binding(
+            "claude",
+            session,
+            59_960_301,
+            binding("/s2a1-next")
+        ));
+        assert!(!cleared.is_current());
+        reset_state_for_tests();
+    }
+    #[test]
+    fn s2a1_common_and_lock_held_expiry_invalidate_actual_removal_only() {
+        let _host = crate::config::pin_runtime_host_for_test();
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        for under_authority in [false, true] {
+            reset_state_for_tests();
+            let session = if under_authority {
+                "s2a1-expiry-held"
+            } else {
+                "s2a1-expiry-common"
+            };
+            register_tmux_runtime_binding(session, binding("/s2a1-expiry"));
+            let before = pin(session);
+            {
+                let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+                let stamp =
+                    state.aged_stamp_for_tests(SESSION_MAPPING_TTL + Duration::from_secs(1));
+                state
+                    .runtime_by_tmux
+                    .get_mut(session)
+                    .expect("binding")
+                    .recorded_at = stamp;
+            }
+            if under_authority {
+                assert!(runtime_binding_for_tmux_session(session).is_none());
+            } else {
+                assert!(runtime_bindings_for_kind(RuntimeHandoffKind::ClaudeTui).is_empty());
+            }
+            assert!(!before.is_current());
+            let after = pin(session);
+            assert!(runtime_binding_for_tmux_session(session).is_none());
+            assert!(after.is_current());
+        }
+        reset_state_for_tests();
+    }
 }

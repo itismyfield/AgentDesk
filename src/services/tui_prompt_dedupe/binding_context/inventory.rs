@@ -43,3 +43,7 @@ pub fn inventory(provider: &str, limit: usize) -> Result<Vec<BindingContext>, St
     contexts.sort_by(|a, b| a.execution_nonce.cmp(&b.execution_nonce));
     Ok(contexts)
 }
+
+#[cfg(all(test, unix))]
+#[path = "inventory_tests.rs"]
+mod tests;

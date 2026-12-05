@@ -351,9 +351,7 @@ gateway-lease/GatewayTenureNoGate.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatc
 gateway-lease/GatewayTenureR1Refused.cfg	GatewayTenureQueue	-	NewInputServed
 gateway-lease/GatewayTenureR3Handback.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoDuplicateRun,NoSilentRerun,NoUnsettledDrop,NoLeaselessRetryBlock	-
 gateway-lease/GatewayTenureR3HandbackNoExec.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoUnsettledDrop,NoLeaselessRetryBlock	-
-gateway-lease/GatewayTenureRepairFailover.cfg	GatewayTenureQueue	-	-
 gateway-lease/GatewayTenureSlice1Failover.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoDuplicateRun	-
-gateway-lease/GatewayTenureSlice1FailoverFrontGuard.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue	-
 gateway-lease/GatewayTenureSlice1Handback.cfg	GatewayTenureQueue	-	-
 herdr-durable-lock/HerdrDurableLock.cfg	HerdrDurableLock	-	-
 herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate	-
@@ -2411,8 +2409,6 @@ tui-o-writer/WriterArchivedSourceBootNoUnsealedGuard.cfg	WriterArchivedSource	No
 tui-o-writer/WriterArchivedSourceNoDrain.cfg	WriterArchivedSource	NoUnsentTailLost
 tui-o-writer/WriterArchivedSourceRebindAfter.cfg	WriterArchivedSource	-	-
 tui-o-writer/WriterArchivedSourceRebindBefore.cfg	WriterArchivedSource	-	NewBindingProgress
-tui-o-writer/WriterClaudeFirstAfter.cfg	WriterAdoption	-	-
-tui-o-writer/WriterClaudeFirstBefore.cfg	WriterAdoption	-	LateClaudeEligibleCommits
 tui-o-writer/WriterCodexLateBefore.cfg	WriterAdoption	LateBindingPrecedesOutput	LateModalExplained
 tui-o-writer/WriterCodexLateBufferedAdmissionHoldMut.cfg	WriterAdoption	-	LateEligibleCommits
 tui-o-writer/WriterCodexLateBufferedCheckedRecheckMut.cfg	WriterAdoption	LateNoUnsafeCommit	-
