@@ -663,7 +663,7 @@ async fn canary_clear_reopens_launch_without_releasing_old_source_pg() {
             (true, true, CodexSourceMode::Legacy),
         ),
     ];
-    let Some(case) = isolated_case(test, &cases) else {
+    let Some(case) = absent_launch_tests::isolated_canary_case(test, &cases) else {
         return;
     };
     let (external_inventory, without_core, mode) = case;

@@ -10,6 +10,7 @@ mod cards_ops;
 mod ci_recovery_ops;
 pub mod config_ops;
 mod db_ops;
+mod db_query_observation;
 mod dispatch_ops;
 mod dm_reply_ops;
 mod escalation_ops;
