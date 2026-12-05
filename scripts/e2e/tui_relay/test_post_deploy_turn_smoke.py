@@ -36,7 +36,7 @@ from tui_relay.tests.clear_fresh_session_cases import AfterClearCaptureTests  # 
 SCENARIOS = ROOT / "tests/e2e/tui_relay/scenarios"
 FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
 RUN_ID = "post-deploy-smoke-turns-fixture"
-CHANNELS = {"claude-tui": "1509350490461180105", "codex-tui": "1509350778043895902"}
+CHANNELS = {"claude-tui": "1000000000000047611", "codex-tui": "1000000000000084751"}
 NOTIFY_BOT = "1480000000000000009"
 CLEARED = "세션을 초기화했어요."
 
@@ -531,7 +531,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
     def test_unreadable_or_mismatched_config_fails_the_verdict(self):
         report = self.saved(SAVED_PASS)
         self.config.write_text(self.config.read_text(encoding="utf-8").replace(
-            f"id: '{SAVED_CHANNEL}'", "id: '1509350490461180105'"), encoding="utf-8")
+            f"id: '{SAVED_CHANNEL}'", "id: '100000000000000074'"), encoding="utf-8")
         self.config.rename(self.root / "mismatched.yaml")
         for case in ("missing", "mismatched", "replaced agent only"):
             if case == "mismatched":
