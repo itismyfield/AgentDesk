@@ -153,7 +153,7 @@ impl Outcome {
 
 impl Settlement {
     #[cfg(unix)]
-    pub(super) fn not_sent(&self) -> bool {
+    pub fn not_sent(&self) -> bool {
         self.extra.get("not_sent") == Some(&Value::Bool(true))
     }
 
