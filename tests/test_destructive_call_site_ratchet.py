@@ -514,7 +514,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
 
     def test_host_terminate_is_owner_only_whatever_the_baseline_lists(self) -> None:
         owner = ratchet.HOST_TERMINATE_OWNER
-        outside = "src/services/session_host/herdr_host.rs"
+        outside = "src/services/session_host/herdr_registry.rs"
         body = 'fn close(w: HostTerminateWarrant) { send("pane.close"); }\n'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
