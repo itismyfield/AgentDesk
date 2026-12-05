@@ -145,12 +145,8 @@ pub(super) async fn deliver(
     row: &PendingMessageOutboxRow,
 ) -> (String, String) {
     use crate::services::discord::outbound::notification_policy as policy;
-    policy::outbox_scoped(
-        &row.source,
-        row.reason_code.as_deref(),
-        deliver_row(registry, pg_pool, row),
-    )
-    .await
+    let class = policy::outbox_class(&row.source, row.reason_code.as_deref());
+    policy::scoped(class, deliver_row(registry, pg_pool, row)).await
 }
 
 async fn deliver_row(

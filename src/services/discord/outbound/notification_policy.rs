@@ -12,9 +12,6 @@ const KST_OFFSET_SECS: i32 = 9 * 60 * 60;
 const QUIET_START_HOUR: i64 = 23;
 const QUIET_END_HOUR: i64 = 6;
 
-pub const HEADLESS_DELIVERY_REASON: &str = "headless.delivery";
-pub const SCHEDULED_ROUTINE_DELIVERY_REASON: &str = "headless.scheduled_routine_delivery";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeClass {
     /// Tool cards, input echoes, recaps, rollovers, lifecycle and watchdog notices.
@@ -47,7 +44,6 @@ impl std::str::FromStr for NoticeClass {
 
 pub fn outbox_class(source: &str, reason_code: Option<&str>) -> NoticeClass {
     match (source.trim(), reason_code.map(str::trim)) {
-        ("headless_turn", Some(SCHEDULED_ROUTINE_DELIVERY_REASON)) => NoticeClass::Unrequested,
         ("headless_turn", _) => NoticeClass::Answer,
         ("scheduled_message", _) => NoticeClass::Reminder,
         ("lifecycle_notifier", Some("lifecycle.background_task_complete"))
@@ -144,15 +140,6 @@ pub fn scoped<F: std::future::Future>(
     send: F,
 ) -> impl std::future::Future<Output = F::Output> {
     SCOPE.scope(class, send)
-}
-
-/// Applies a durable row's notification class to its send.
-pub fn outbox_scoped<F: std::future::Future>(
-    source: &str,
-    reason_code: Option<&str>,
-    send: F,
-) -> impl std::future::Future<Output = F::Output> {
-    scoped(outbox_class(source, reason_code), send)
 }
 
 /// A direct send posts under an outer [`scoped`] class (the outbox, which knows the reason
