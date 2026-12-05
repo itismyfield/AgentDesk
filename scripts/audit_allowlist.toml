@@ -50,27 +50,6 @@ direct_discord_sends = [
   # the same direct resume-notice edit already allowlisted in mod.rs; extracted
   # into turn_bridge/status_panel.rs as migrate_separate_status_panel_to_footer).
   "src/services/discord/turn_bridge/status_panel.rs#direct_discord_sends:650f7b34584abb84",
-  # #3089 S2: existing status-panel-v2 response-placeholder send moved out of
-  # turn_bridge/mod.rs into the bridge footer helper while preserving behavior.
-  # #3479 SPC-shadow removal: re-fingerprinted (same `gateway.send_message`
-  # placeholder call; context hash shifted only by deleting the dead
-  # `shadow_register_bridge_panel` helper above it + renaming the now-unused
-  # `shared`/`provider` params to `_shared`/`_provider` — no new direct send).
-  # Re-fingerprinted again when the retired status-panel-v2 argument left the nearby gate call.
-  "src/services/discord/turn_bridge/single_message_footer.rs#direct_discord_sends:36e51bf47d6725a5",
-  # #3805 P2 PR-B: the two-message SINK create — same `gateway.send_message`
-  # status-panel placeholder send as the OFF separate-panel path above, but
-  # gated on `two_message_panel_enabled` and ordered answer-first (the panel is
-  # the NEW message BELOW the answer). Retires with the #1436 outbound v3
-  # extraction alongside the other bridge panel sends.
-  # 2026-07-24 #4860 re-fingerprint: same PR-B `gateway.send_message` panel
-  # create; context hash shifted by the singleton re-anchor sequence (prior-
-  # binding load + durable persist + old-panel retire) around the send.
-  "src/services/discord/turn_bridge/two_message_panel.rs#direct_discord_sends:c4e8a3a063c75061",
-  # #3805 P2 PR-D: the sink rollover re-anchor sends the NEW status panel BELOW
-  # the new tail answer chunk via the same TurnGateway used elsewhere in this
-  # module. Retires with the #1436 outbound v3 extraction alongside the create.
-  "src/services/discord/turn_bridge/two_message_panel.rs#direct_discord_sends:61cdbec4de2fbc9d",
   # #3038 turn_bridge S1: status-panel completion direct gateway calls moved
   # verbatim from turn_bridge/mod.rs to turn_bridge/status_panel.rs.
 
@@ -85,11 +64,7 @@ direct_discord_sends = [
 # and must be removed from this allowlist when the live footer cascade moves into
 # footer_view_reconciler.
 footer_view_writes = [
-  "src/services/discord/tmux_watcher/two_message_panel.rs#footer_view_writes:5337251a73d4d11f",
-  # 2026-07-24 #4860 re-fingerprint: same S4-b2-owned live panel write (create);
-  # context hash shifted by the singleton re-anchor sequence around the send.
-  "src/services/discord/turn_bridge/two_message_panel.rs#footer_view_writes:1e52b256e43e9a29",
-  "src/services/discord/turn_bridge/two_message_panel.rs#footer_view_writes:86e7bb20f9b34ca7"
+  "src/services/discord/tmux_watcher/two_message_panel.rs#footer_view_writes:5337251a73d4d11f"
 ]
 
 # Manual JSON row mapping: legacy mapping callsites pending typed migration.

@@ -1,6 +1,12 @@
 use super::*;
+use crate::services::agent_protocol::StreamMessage;
 use crate::services::discord::formatting::{self, ReplaceLongMessageOutcome};
 use crate::services::discord::gateway::GatewayFuture;
+use crate::services::discord::turn_bridge::bridge_entry_persist::entry_abort_mailbox_tests::seed_context;
+use crate::services::discord::turn_bridge::single_message_footer::SEPARATE_PANEL_FOR_TESTS;
+use crate::services::discord::{inflight, status_panel_singleton_store};
+use crate::test_support::wait::{WAIT_CAP, await_within};
+use poise::serenity_prelude::UserId;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -36,11 +42,14 @@ impl TurnGateway for Gateway {
     }
     fn replace_message_with_outcome<'a>(
         &'a self,
-        _: ChannelId,
-        _: MessageId,
-        _: &'a str,
+        channel: ChannelId,
+        id: MessageId,
+        text: &'a str,
     ) -> GatewayFuture<'a, Result<ReplaceLongMessageOutcome, String>> {
-        Box::pin(async { panic!("retirement never replaces a body") })
+        Box::pin(async move {
+            self.edit_message(channel, id, text).await?;
+            Ok(ReplaceLongMessageOutcome::EditedOriginal)
+        })
     }
     fn schedule_retry_with_history<'a>(
         &'a self,
@@ -96,39 +105,75 @@ fn state(channel: u64) -> InflightTurnState {
     )
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn retired_bridge_creates_no_panel_in_either_layout() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        root.path(),
-    );
-    let shared = shared();
-    let gateway = Gateway::default();
-    for two_message in [false, true] {
-        for footer in [false, true] {
-            let mut current = MessageId::new(42);
-            let mut panel = None;
-            let mut placeholder = None;
-            let mut last_edit = String::new();
-            let mut state = state(8_071_810);
-            let mut generation = 0;
-            let mut dirty = true;
-            super::super::single_message_footer::maybe_create_bridge_separate_status_panel_response(
-                two_message, footer, &gateway, ChannelId::new(state.channel_id), "⠸", &mut current, &mut panel,
-                &mut placeholder, &mut last_edit, &mut state, &mut generation, 0, "body", &mut dirty, &shared, &ProviderKind::Claude,
-            ).await;
-            assert_eq!(current, MessageId::new(42));
-            assert!(panel.is_none() && placeholder.is_none() && last_edit.is_empty());
-            assert_eq!(generation, 0);
-            assert!(dirty);
-        }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let body = "The answer stays on its original message.";
+    for (index, (two_message, separate_panel_mode)) in
+        [(false, false), (true, false), (false, true), (true, true)]
+            .into_iter()
+            .enumerate()
+    {
+        let prior_mode = SEPARATE_PANEL_FOR_TESTS.replace(separate_panel_mode);
+        let mut shared = shared();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .ui
+            .two_message_panel_enabled = two_message;
+        let gateway = Arc::new(Gateway::default());
+        let cancel = Arc::new(crate::services::provider::CancelToken::new());
+        let mut row = state(8_071_810 + index as u64);
+        row.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+        let channel = ChannelId::new(row.channel_id);
+        let answer = MessageId::new(row.current_msg_id);
+        let user_msg = MessageId::new(row.user_msg_id);
+        assert!(
+            crate::services::discord::mailbox_try_start_turn(
+                &shared,
+                channel,
+                cancel.clone(),
+                UserId::new(1),
+                user_msg,
+            )
+            .await
+        );
+        crate::services::discord::increment_global_active(&shared, "footer_retirement_test");
+        inflight::save_inflight_state(&row).unwrap();
+        let mut bridge = seed_context("", row);
+        bridge.provider = ProviderKind::Claude;
+        bridge.gateway = gateway.clone();
+        bridge.user_msg_id = Some(user_msg);
+        bridge.current_msg_id = Some(answer);
+        let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
+        bridge.completion_tx = Some(completion_tx);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(StreamMessage::Text {
+            content: body.into(),
+        })
+        .unwrap();
+        tx.send(StreamMessage::Done {
+            result: body.into(),
+            session_id: None,
+        })
+        .unwrap();
+        drop(tx);
+        super::super::spawn_turn_bridge(shared, cancel, rx, bridge);
+        let completion = await_within(completion_rx, WAIT_CAP).await.unwrap();
+        SEPARATE_PANEL_FOR_TESTS.set(prior_mode);
+        assert_eq!(completion, super::super::BridgeCompletionSignal::Finalized,);
+        assert!(
+            gateway.sent.lock().unwrap().is_empty(),
+            "two_message={two_message}, separate_panel_mode={separate_panel_mode}"
+        );
+        let edits = gateway.edits.lock().unwrap();
+        assert!(
+            edits
+                .iter()
+                .any(|(id, text)| *id == answer && text.contains(body))
+        );
+        assert!(edits.iter().all(|(id, _)| *id == answer));
     }
-    assert!(gateway.sent.lock().unwrap().is_empty());
-    assert!(
-        !super::super::two_message_panel::two_message_should_reanchor_panel_on_rollover(true, true)
-    );
 }
 
 #[tokio::test]
@@ -164,10 +209,8 @@ async fn retired_completion_without_panel_or_after_404_never_posts_fallback() {
             .await
         );
         assert!(gateway.sent.lock().unwrap().is_empty());
-        assert_eq!(
-            gateway.edits.lock().unwrap().len(),
-            usize::from(panel.is_some())
-        );
+        let edits = gateway.edits.lock().unwrap();
+        assert!(edits.iter().map(|(id, _)| *id).eq(panel));
         assert!(last.is_empty(), "an absent panel is not falsely committed");
     }
 }
@@ -180,22 +223,68 @@ async fn retired_upgrade_panels_complete_by_edit_for_success_and_failure() {
         "AGENTDESK_ROOT_DIR",
         root.path(),
     );
+    let provider = ProviderKind::Claude;
     for failure in [false, true] {
+        let channel = ChannelId::new(8_071_812 + u64::from(failure));
+        let panel = MessageId::new(43);
+        let row = state(channel.get());
+        inflight::save_inflight_state(&row).unwrap();
+        assert!(
+            inflight::bind_status_panel(
+                &provider,
+                channel.get(),
+                panel.get(),
+                &inflight::StatusPanelBindGuard {
+                    require_user_msg_id: Some(row.user_msg_id),
+                    bump_status_panel_generation: true,
+                    ..Default::default()
+                },
+            )
+            .is_bound()
+        );
+        let mut restarted = shared();
+        Arc::get_mut(&mut restarted)
+            .unwrap()
+            .ui
+            .two_message_panel_enabled = true;
+        let token_hash = &restarted.token_hash;
+        let binding = status_panel_singleton_store::bind_if_owned(
+            &provider,
+            token_hash,
+            channel.get(),
+            panel.get(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::services::discord::footer_retirement::enqueue_completed_singletons(
+                &provider, token_hash,
+            ),
+            0
+        );
+        let mut restored = inflight::load_inflight_state(&provider, channel.get()).unwrap();
+        assert_eq!(
+            status_panel_singleton_store::load(&provider, token_hash, channel.get()),
+            Some(binding)
+        );
+        let restored_panel = status_panel_message_id_for_turn(&mut restored, true);
+        assert_eq!(restored_panel, Some(panel));
+        assert_eq!(restored.status_panel_generation, binding.generation);
         let gateway = Gateway::default();
         let mut last = String::new();
         assert!(
             complete_status_panel_v2(
-                &shared(),
+                &restarted,
                 &gateway,
-                ChannelId::new(8_071_812 + u64::from(failure)),
-                Some(MessageId::new(43)),
-                &ProviderKind::Claude,
+                channel,
+                restored_panel,
+                &provider,
                 1_700_000_000,
                 &mut last,
                 false,
                 false,
                 "retirement_upgrade",
-                41,
+                restored.user_msg_id,
                 true,
                 failure
             )
@@ -203,7 +292,7 @@ async fn retired_upgrade_panels_complete_by_edit_for_success_and_failure() {
         );
         let edits = gateway.edits.lock().unwrap();
         assert_eq!(edits.len(), 1);
-        assert_eq!(edits[0].0, MessageId::new(43));
+        assert_eq!(edits[0].0, panel);
         assert!(edits[0].1.contains(if failure {
             "⚠️ 실패"
         } else {
