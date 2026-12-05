@@ -629,7 +629,7 @@ async fn w17_direct_fallback_keeps_runtime_mode_while_journal_is_blocked() {
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
     for (kind, expected) in [
         (Some(RuntimeHandoffKind::ClaudeTui), "TUI"),
-        (Some(RuntimeHandoffKind::ProcessBackend), "NON_TUI"),
+        (Some(RuntimeHandoffKind::LegacyTmuxWrapper), "NON_TUI"),
         (None, "UNKNOWN"),
     ] {
         let mock = recording::Mock::start(vec![recording::message(9401)]).await;
