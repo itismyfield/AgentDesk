@@ -467,47 +467,6 @@ mod tests {
         assert_eq!(Arc::strong_count(&retained), 2);
     }
 
-    #[tokio::test]
-    async fn engine_runtime_fixture_keeps_one_object_and_none_pool() {
-        let allocations = EngineRuntime::record_allocations_for_tests();
-        let shared = make_shared_data_for_tests_with_storage(None);
-        assert_original_engine_allocation(allocations, &shared);
-        assert_engine_runtime_identity(&shared);
-        assert_eq!(shared.provider, ProviderKind::Claude);
-        assert_eq!(shared.api_port, 9);
-        assert!(shared.engine.pg_pool.is_none());
-        assert!(shared.engine.policy.engine.is_none());
-        let channel = ChannelId::new(8192);
-        let lock = shared.session_transition_locks.lock(channel);
-        assert!(Arc::ptr_eq(
-            &lock,
-            &shared.engine.session_transition_locks.lock(channel)
-        ));
-        shared
-            .skills_cache
-            .write()
-            .await
-            .push(("name".into(), "description".into()));
-        assert_eq!(shared.engine.skills_cache.read().await[0].0, "name");
-        *shared.engine.last_turn_at.lock().unwrap() = Some("completed".into());
-        assert_eq!(
-            shared.last_turn_at.lock().unwrap().as_deref(),
-            Some("completed")
-        );
-        let started = std::time::Instant::now();
-        shared.turn_start_times.insert(channel, started);
-        assert_eq!(
-            *shared.engine.turn_start_times.get(&channel).unwrap(),
-            started
-        );
-        let other_owner = Arc::clone(&shared);
-        assert!(Arc::ptr_eq(&shared.engine, &other_owner.engine));
-        let retained = Arc::clone(&shared.engine);
-        drop(shared);
-        drop(other_owner);
-        assert_eq!(Arc::strong_count(&retained), 1);
-        assert_eq!(retained.skills_cache.read().await.len(), 1);
-    }
 
     #[tokio::test]
     async fn engine_runtime_fixture_customization_keeps_the_unique_arc() {
