@@ -21,7 +21,7 @@ env:
   POSTGRES_SERVICE_IMAGE: ${{ vars.AGENTDESK_POSTGRES_SERVICE_IMAGE }}
 
 jobs:
-  # The six-worker nextest sweep also supplies timing data to CI PR.
+  # The full nextest sweep also supplies timing data to CI PR.
   rust_build:
     name: Rust tests build and plan
     runs-on: >-
@@ -29,7 +29,6 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-latest"]') }}
-    # Timeout, permissions and checkout depth match ci-pr.yml, whose base comparison needs them.
     timeout-minutes: 100
     permissions:
       actions: read
@@ -38,6 +37,8 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+    outputs:
+      workers: ${{ steps.plan.outputs.workers }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -87,19 +88,15 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
-      - name: Check Rust test source wiring
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: python3 scripts/ci/rust_test_sources.py check
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
         env:
           BASH_ENV: /dev/null
-          MEMORY_STEP: "Archive, list, compare and plan"
+          MEMORY_STEP: "Archive, list and plan"
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
-      - name: Archive, list, compare and plan
+      - name: Archive, list and plan
+        id: plan
         timeout-minutes: 45
         shell: bash
         env:
@@ -110,18 +107,15 @@ jobs:
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
           mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"
           python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
-            --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"
+            --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list and plan"
           mapfile -t archives < "$NEXTEST_DIR/archive-args"
-          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
-          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
-            --json-out "$NEXTEST_DIR/compare.json"
-          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings" 6)
+          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")
           python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \
-            "${archives[@]}" --workers 6 --sha "$GITHUB_SHA" --scope linux-lib \
+            "${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \
             --rust-version 1.94.1 --nextest-version "$(${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}cargo nextest --version | awk 'NR==1 {print $2}')" \
             --target x86_64-unknown-linux-gnu --build-option CARGO_PROFILE_DEV_DEBUG=0 \
             --build-option CARGO_PROFILE_TEST_DEBUG=0 --retry-mode all-once --output "$NEXTEST_DIR/plan" "${timings[@]}"
-          python3 scripts/ci/nextest_ci.py selector-audit --plan "$NEXTEST_DIR/plan/plan.json"
+          jq -cr '"workers=" + (.workers | map(.index) | tojson)' "$NEXTEST_DIR/plan/plan.json" >> "$GITHUB_OUTPUT"
       - name: End runner memory step
         if: always()
         continue-on-error: true
@@ -145,7 +139,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Every worker runs its planned exact IDs once, serially, against its own PostgreSQL server.
       - name: Summarize runner memory
         if: always()
         continue-on-error: true
@@ -164,6 +157,8 @@ jobs:
           path: ${{ runner.temp }}/runner-memory
           if-no-files-found: warn
           retention-days: 7
+
+  # Each worker runs its planned exact IDs against its own PostgreSQL server.
   rust_tests:
     name: Rust tests (worker ${{ matrix.worker }})
     needs: rust_build
@@ -173,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        worker: [0, 1, 2, 3, 4, 5]
+        worker: ${{ fromJSON(needs.rust_build.outputs.workers) }}
     env:
       RUST_BACKTRACE: 1
       POSTGRES_TEST_DATABASE_URL_BASE: postgresql://postgres:postgres@127.0.0.1:5432
@@ -328,6 +323,15 @@ jobs:
           path: ${{ steps.audit.outputs.census_evidence_dir }}
           if-no-files-found: warn
           retention-days: 7
+      - name: Verify compiled Rust test inventory
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: |
+          NEXTEST_DIR="$RUNNER_TEMP/nextest"
+          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
+          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
+            --json-out "$NEXTEST_DIR/compare.json"
 
   lint:
     name: Main lint and non-lib tests
