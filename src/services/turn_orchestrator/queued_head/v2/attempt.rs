@@ -160,7 +160,7 @@ impl Owner {
     pub fn bind_target(
         &mut self,
         key: &AttemptRef,
-        epoch: crate::services::tui_input::target_epoch::PaneEpoch,
+        epoch: adk_base::domain::session_identity::PaneEpoch,
     ) -> Result<(), String> {
         if let Some(expected) = self
             .attempt_readiness_hold(key)

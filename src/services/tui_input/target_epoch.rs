@@ -1,15 +1,5 @@
 //! Serializable epoch evidence is separate from a live observation that admits writes.
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct PaneEpoch {
-    pub host: String,
-    pub endpoint: String,
-    pub owner: String,
-    pub root: String,
-    pub execution_nonce: String,
-    pub physical: [String; 5],
-}
+pub use adk_base::domain::session_identity::PaneEpoch;
 
 #[cfg(unix)]
 pub(crate) struct LiveEpoch(PaneEpoch);
