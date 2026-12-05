@@ -67,6 +67,7 @@ pub(crate) mod provenance;
 mod reader_count;
 #[path = "rotation/readers.rs"]
 mod readers;
+mod replay_order;
 mod scoped;
 pub(crate) mod transition;
 use fork_lineage::Lineage;
@@ -173,22 +174,6 @@ fn record_keys(provider: ShadowProvider, line: &[u8]) -> Option<Vec<(String, Uni
         }
     }
     Some(keys)
-}
-
-/// How many successor links lead back from a source; a predecessor's spool replays before it.
-fn predecessors(rotation: &Rotation, source: &SourceId) -> usize {
-    let (mut key, mut count) = (source_key(source), 0);
-    while count < rotation.successors.len() {
-        let Some(prev) = rotation
-            .successors
-            .iter()
-            .find(|(_, next)| source_key(&next.source) == key)
-        else {
-            break;
-        };
-        (key, count) = (prev.0.clone(), count + 1);
-    }
-    count
 }
 
 /// The session a provider record moves its pane to, when the provider sends that record only on
