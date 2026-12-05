@@ -1,12 +1,12 @@
 //! Durable Pending certificates restore readiness without replacing runtime bindings.
-use super::super::{changed, clear::transcript_missing, ledger};
+use super::super::{changed, ledger};
 use super::{Source, binding_context, nonce};
 use crate::services::tmux_common::{self, TmuxSourceAuthority};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events};
 use binding_context::BindingContext;
 use binding_events::{BindingEvent, BindingTarget};
 use chrono::{DateTime, Utc};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -239,10 +239,8 @@ fn restore_verified(proof: Certified, source: Source) -> Option<Source> {
         entry.clear_start = true;
         // The clear hook's offsets from the file as restored: an empty tail's length, or the
         // certificate time while absent. Any other content keeps the clear fenced.
-        let missing = source
-            .path
-            .metadata()
-            .is_err_and(|e| transcript_missing(&source.path, e.kind()));
+        let missing =
+            std::fs::metadata(&source.path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
         entry.cleared = super::super::evidence::read(&source.path)
             .filter(|tail| tail.empty)
             .map(|tail| tail.stamp.len);

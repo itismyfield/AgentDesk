@@ -341,14 +341,7 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
                 None => {
                     entry.start_open()
                         && entry.file.is_none()
-                        && if entry.clear_start {
-                            source
-                                .path
-                                .metadata()
-                                .is_err_and(|e| clear::transcript_missing(&source.path, e.kind()))
-                        } else {
-                            matches!(source.path.try_exists(), Ok(false))
-                        }
+                        && matches!(source.path.try_exists(), Ok(false))
                 }
             })
             // A resumed run's terminal is its own; the old history's never settles it.
@@ -646,15 +639,14 @@ pub fn note_hook(
                     crate::domain::file_sync::fsync_parent_dir,
                 );
             }
-            let clear_start = payload["source"] == "clear";
-            let clear_missing = clear_start
-                && metadata.is_err_and(|e| clear::transcript_missing(&source.path, e.kind()));
             let entry = state.entries.entry(source).or_default();
             entry.start = true;
             entry.resumed = resumed;
-            entry.clear_start = clear_start;
-            entry.cleared = stamp.filter(|_| clear_start).map(|stamp| stamp.len);
-            entry.clear_missing_at = clear_missing.then_some(at);
+            entry.clear_start = payload["source"] == "clear";
+            entry.cleared = stamp.filter(|_| entry.clear_start).map(|stamp| stamp.len);
+            entry.clear_missing_at = (entry.clear_start
+                && metadata.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+            .then_some(at);
             #[cfg(unix)]
             {
                 entry.launch_start = (payload["source"] == "startup" && ctx.launch_mode == "fresh")
