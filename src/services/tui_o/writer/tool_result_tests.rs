@@ -78,16 +78,20 @@ async fn tool_results_are_excluded_durably_for_strings_arrays_success_and_replay
     assert!(harness.port.posts().is_empty());
 }
 
-#[tokio::test]
-async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_across_replay() {
+fn interrupted_tool_result_rows() -> [CapturedRecord; 2] {
     let user = |text: &str| {
         record(serde_json::json!({"type":"user", "message":{"content":[
         {"type":"tool_result", "tool_use_id":"t", "is_error":true, "content":text}]}}))
     };
-    let rows = [
+    [
         user("[Tool call interrupted: the session ended before this call's result was recorded]"),
         user("Exit code 137"),
-    ];
+    ]
+}
+
+#[tokio::test]
+async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_across_replay() {
+    let rows = interrupted_tool_result_rows();
     let harness = Harness::new();
     harness.gate.acquired();
     // A restart re-reads the same lines into a fresh deriver.
@@ -105,6 +109,65 @@ async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_ac
         );
     }
     assert_eq!(harness.alarms.taken(), []);
+}
+
+#[test]
+fn nightly_replay_counts_blocked_claude_transcripts() {
+    use crate::services::tui_o::writer::nightly_replay::{
+        NightlyReplaySummary, scan_claude_transcripts,
+    };
+    use std::fs::File;
+    use std::io::Write;
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["healthy", "broken", "missing", "old", "future", "later"]
+        .map(|name| dir.path().join(format!("{name}.jsonl")));
+    let [healthy, broken, _, old, future, later] = &paths;
+    let as_of = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let week = Duration::from_secs(7 * 24 * 60 * 60);
+    let assistant = |text: &str| {
+        record(
+            serde_json::json!({"type":"assistant", "uuid":"row", "apiBlockIndex":0,
+            "message":{"id":"msg", "content":[{"type":"text", "text":text}]}}),
+        )
+    };
+    let write = |path: &Path, rows: &[CapturedRecord], extra: &[u8], modified| {
+        let mut file = File::create(path).unwrap();
+        for row in rows {
+            file.write_all(&row.line).unwrap();
+            file.write_all(b"\n").unwrap();
+        }
+        file.write_all(extra).unwrap();
+        file.set_modified(modified).unwrap();
+    };
+    let [placeholder, actual] = interrupted_tool_result_rows();
+    write(
+        healthy,
+        &[placeholder, actual, assistant("first transcript")],
+        b"{unfinished",
+        as_of,
+    );
+    write(broken, &[], b"{broken\n{also broken\n", as_of);
+    let second = Duration::from_secs(1);
+    write(old, &[], b"{broken\n", as_of - week - second);
+    write(future, &[], b"{broken\n", as_of + second);
+    write(later, &[assistant("later transcript")], b"", as_of - week);
+
+    let summary = scan_claude_transcripts(&paths, as_of);
+    assert_eq!(
+        summary,
+        NightlyReplaySummary {
+            scanned: 3,
+            blocked: 1,
+            read_failed: 1,
+        }
+    );
+    assert_eq!(
+        summary.to_string(),
+        "claude_transcript_replay scanned=3 blocked=1/3 read_failed=1"
+    );
 }
 
 #[tokio::test(start_paused = true)]
