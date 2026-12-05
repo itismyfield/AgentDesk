@@ -39,7 +39,7 @@ def jobs_of(name):
     n_gate, own = EXPECTED[name]
     build_gate = ["rust_build", *[term for term in n_gate if term != "rust_tests"]]
     return {"rust_build": build_gate, "test_evidence": build_gate,
-            "base_compare": n_gate, "rust_tests": n_gate, **own}
+            "base_compare": n_gate, "rust_tests": n_gate, "test_non_lib": n_gate, **own}
 
 
 def off(outputs, terms):

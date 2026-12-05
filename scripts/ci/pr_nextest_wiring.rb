@@ -6,6 +6,9 @@ module PrNextestWiring
   SCOPE_GATE = "${{ #{TEST_READY} && needs.rust_build.outputs.scope_workers != '[]' }}"
   SWEEP_GATE = "${{ #{TEST_READY} && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}"
   EVIDENCE_GATE = "${{ !github.event.pull_request.draft && !cancelled() }}"
+  NON_LIB_GATE = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}"
+  MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
+  MAIN_REUSE_JOB_SHA = "458b8160ad672732a639ff94fb458367ac23b29db093bad5ea5c0e39069e28cd"
   MAIN_JOB_SHA = {
     "rust_build" => "4c19720c96d8b8daa2b38929cc4109d8b5cffb32f12ab5abb4ab43434b9eb7d3",
     "rust_tests" => "6cfce0559200dd53bb98743f73210e8ed08e70be0675ae76b56405698af8bb84",
@@ -27,7 +30,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "8ff1d595a6cba2f597c7ce43c38dbf00c6b7176c1b1f8bcd4ba82c9daa1df71d",
+        "job_timeout_minutes" => 100, "job_sha256" => "b1678e13dabe6672b8fd104c4e040ff99c27fda075eacbf22f81f346937d7556",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -55,7 +58,7 @@ module PrNextestWiring
               '--build-option CARGO_PROFILE_TEST_DEBUG=0 --retry-mode all-once --pr-scope "$GITHUB_OUTPUT" --output "$NEXTEST_DIR/plan" "${timings[@]}"',
               'python3 scripts/ci/nextest_ci.py selector-audit --plan "$NEXTEST_DIR/plan/plan.json"',
             ],
-            "timeout_minutes" => 45, "env" => {"BASH_ENV" => "/dev/null", "GH_TOKEN" => "${{ github.token }}", "PR_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}"},
+            "timeout_minutes" => 45, "env" => {"BASH_ENV" => "/dev/null", "GH_TOKEN" => "${{ github.token }}", "PR_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}", "PR_BASE_REF" => "${{ github.base_ref }}"},
           },
         },
       },
@@ -105,7 +108,7 @@ module PrNextestWiring
       "test_evidence" => {
         "label" => "nextest evidence job", "name" => "Rust tests evidence",
         "needs" => %w[changes rust_build rust_scope rust_tests], "if" => EVIDENCE_GATE, "runs_on" => "ubuntu-latest",
-        "job_timeout_minutes" => 15, "job_sha256" => "27e2ef32e230071b757d85900e1ac2b8e479dc03093338b4a0cf75de3008e0ad", "require_debug_env" => false,
+        "job_timeout_minutes" => 15, "job_sha256" => "c0833d50faaedada0e84ed4447b2e332b298b3447ba6bb408be5d440896d8b22", "require_debug_env" => false,
         "cargo_steps" => {
           "Audit worker results" => {
             "commands" => [

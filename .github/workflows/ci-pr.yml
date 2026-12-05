@@ -792,6 +792,7 @@ jobs:
           BASH_ENV: /dev/null
           GH_TOKEN: ${{ github.token }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
@@ -1129,6 +1130,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      - name: Upload reusable sweep evidence
+        if: steps.audit.outcome == 'success' && github.run_attempt == 1 && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextest-reuse-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/nextest/plan/plan.json
+            ${{ runner.temp }}/nextest-results
+          if-no-files-found: error
+          retention-days: 7
+
   # The one branch-protection check: every context nextest_required.py judges over these needs.
   # always(): a failed or cancelled need fails it; under success() it would skip, and a skip passes.
   required_contexts:
@@ -1138,6 +1150,7 @@ jobs:
       - rust_build
       - base_compare
       - rust_tests
+      - test_non_lib
       - test_evidence
       - lint
       - scripts
@@ -1180,8 +1193,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 848002627c31b8d665a0b1488a436ba1c7df2eedbcfd3a67cd3f14f6105a8000
-          pin scripts/check-ci-runner-hardening.sh d53b9d8c46aef8d3fcbecf108f4731950982ce87bb6e0fd242effc83998e87d7
+          pin scripts/ci/nextest_required.py 149725bd1904d7f076dfc4317cb16b4f0cb88eac0637bb23c41ceeae6777f12a
+          pin scripts/check-ci-runner-hardening.sh e76c69d639d85c3b2385d637b2b0e427554a509e20ef93ab24e2a8a1695f01d2
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
@@ -1348,6 +1361,99 @@ jobs:
       - name: Stop PostgreSQL service
         if: always()
         run: ./scripts/ci/postgres-service.sh stop
+      - name: Summarize runner memory
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh finish
+      - name: Upload runner memory
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-memory
+          if-no-files-found: warn
+          retention-days: 7
+
+  test_non_lib:
+    name: Non-lib tests
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}
+    runs-on: >-
+      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+      '["self-hosted","linux","x64","adk-wsl-lint"]' || '["ubuntu-latest"]') }}
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Start runner memory sampler
+        continue-on-error: true
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh start
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.1"
+      - name: Setup sccache
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/sccache-or-nothing
+      - name: Cache Cargo dependencies
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          cache-bin: false
+          shared-key: cargo-dependencies-v2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Ensure swap for non-lib tests
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/ensure-swap
+      - name: Disable remote compiler cache
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
+
+      # The nextest workers run every lib test; this runs every non-lib test once, unfiltered,
+      # and the ClaudeBinary compile-fail doctests.
+      - name: Begin runner memory step
+        continue-on-error: true
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+          MEMORY_STEP: "Non-lib tests and doctests"
+        run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
+      - name: Non-lib tests and doctests
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres
+          cargo test --doc ClaudeBinary
+
+      - name: End runner memory step
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh end
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats || true
       - name: Summarize runner memory
         if: always()
         continue-on-error: true

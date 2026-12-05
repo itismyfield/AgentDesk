@@ -524,7 +524,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         }
         for (rust_tests, outcome), expected_red in red.items():
             n_result = "success" if rust_tests == "true" else "skipped"
-            needs = {job: {"result": n_result} for job in ("rust_build", "base_compare", "rust_tests", "test_evidence")}
+            needs = {job: {"result": n_result} for job in ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")}
             needs.update(changes={"result": "success", "outputs": {"rust_build": rust_tests, "rust_tests": rust_tests}},
                          pg15_owner_proof={"result": outcome})
             with self.subTest(rust_tests=rust_tests, outcome=outcome):
@@ -951,7 +951,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ],
         )
         test_job = main_jobs["test_non_lib"]
-        self.assertNotIn("needs", test_job)
+        self.assertEqual(test_job["needs"], "reuse_pr_sweep")
         non_lib_step, = [step for step in test_job["steps"] if step.get("name") == "Non-lib tests and doctests"]
         self.assertEqual(non_lib_step, {
             "name": "Non-lib tests and doctests",
@@ -1416,7 +1416,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for cross_os_rust in ("true", "false"):
             for check in outcomes:
                 for targets in outcomes:
-                    needs = {job: {"result": "success"} for job in ("rust_build", "base_compare", "rust_tests", "test_evidence")}
+                    needs = {job: {"result": "success"} for job in ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")}
                     needs.update(changes={"result": "success", "outputs": {"rust_build": "true", "rust_tests": "true", "cross_os_rust": cross_os_rust}},
                                  check_fast_cross_os={"result": check}, check_fast_cross_os_targets={"result": targets})
                     with self.subTest(cross_os_rust=cross_os_rust, check=check, targets=targets):
@@ -1917,8 +1917,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for changed, message in (
             (re.sub(r"    runs-on: >-\n(?:      .*\n)+?(?=    \S)", "    runs-on: ubuntu-latest\n", job),
              "jobs.test_non_lib.runs-on violates repository hosted runner policy"),
-            (job.replace("    name: Main non-lib tests\n", "    name: Main non-lib tests\n    needs: lint\n"),
-             "job test_non_lib must not set needs"),
+            (job.replace("    needs: reuse_pr_sweep\n", "    needs: lint\n"),
+             "job test_non_lib must run when no PR sweep was reused"),
             (job.replace("      - name: Non-lib tests and doctests\n",
                          "      - name: Non-lib tests and doctests\n        continue-on-error: true\n"),
              "job test_non_lib step \"Non-lib tests and doctests\" must not set continue-on-error"),

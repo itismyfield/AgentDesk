@@ -8,7 +8,7 @@ shopt -s nullglob
 work="$1"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
-max_age_days=7 # CI Main keeps the worker artifacts for 7 days
+max_age_days=7 # Direct CI Main worker artifacts expire after 7 days.
 
 fallback() {
   echo "::warning title=nextest timing fallback::$1; the plan splits by test count" >&2
@@ -16,18 +16,34 @@ fallback() {
   exit 0
 }
 
+worker_count() {
+  jq -er '.workers | select(type == "array" and length > 0 and map(.index) == [range(length)]) | length' "$1/plan.json"
+}
+
 rm -rf "$work"
 mkdir -p "$work" || fallback "cannot create $work"
 # Only main's own push and dispatch runs: a pull_request run of a changed ci-main.yml must not steer the plan.
 runs="$(timeout 60 gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-main.yml --branch main --limit 20 \
-  --json databaseId,event,createdAt --jq ".[] | select(.event == \"push\" or .event == \"workflow_dispatch\")
-    | select((.createdAt | fromdateiso8601) > now - $max_age_days * 86400) | .databaseId")" ||
+  --json databaseId,event,createdAt,status,conclusion --jq ".[] | select(.event == \"push\" or .event == \"workflow_dispatch\")
+    | select((.createdAt | fromdateiso8601) > now - $max_age_days * 86400)
+    | \"\\(.databaseId) \\(.status)/\\(.conclusion)\"")" ||
   fallback "cannot list CI Main runs"
 run=""
-for candidate in $runs; do
+reports_dir="$work"
+while read -r candidate state; do
+  [ -n "$candidate" ] || continue
   names="$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts?per_page=100" \
     --jq '.artifacts[] | select(.expired | not) | .name')" ||
     fallback "cannot list the artifacts of CI Main run $candidate"
+  if ! grep -Fxq nextest-baseline <<<"$names" && [ "$state" = completed/success ] &&
+    grep -Fxq nextest-reused <<<"$names"; then
+    reports_dir="$work/reuse-$candidate"
+    timeout 60 gh run download "$candidate" --repo "$GITHUB_REPOSITORY" --name nextest-reused --dir "$reports_dir" >&2 ||
+      fallback "cannot download the reused timings of CI Main run $candidate"
+    baseline="$reports_dir"
+    run="$candidate"
+    break
+  fi
   grep -Fxq nextest-baseline <<<"$names" || continue
   grep -Eqx "nextest-worker-0-attempt-[0-9]+" <<<"$names" || continue
   # Use the producer's plan so a six-worker run can seed the first twelve-worker plan, while
@@ -35,22 +51,25 @@ for candidate in $runs; do
   baseline="$work/baseline-$candidate"
   timeout 60 gh run download "$candidate" --repo "$GITHUB_REPOSITORY" --name nextest-baseline --dir "$baseline" >&2 ||
     fallback "cannot download the baseline of CI Main run $candidate"
-  workers="$(jq -er '.workers | select(type == "array" and length > 0 and map(.index) == [range(length)]) | length' \
-    "$baseline/plan.json")" || fallback "invalid baseline worker list from CI Main run $candidate"
+  workers="$(worker_count "$baseline")" || fallback "invalid baseline worker list from CI Main run $candidate"
   for ((i = 0; i < workers; i++)); do
     grep -Eqx "nextest-worker-$i-attempt-[0-9]+" <<<"$names" || continue 2
   done
   run="$candidate"
   break
-done
+done <<<"$runs"
 [ -n "$run" ] || fallback "no CI Main push or dispatch run of the last $max_age_days days kept all planned worker artifacts"
-timeout 300 gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'nextest-worker-*' --dir "$work" >&2 ||
-  fallback "cannot download the worker artifacts of CI Main run $run"
+if [ "$reports_dir" = "$work" ]; then
+  timeout 300 gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'nextest-worker-*' --dir "$work" >&2 ||
+    fallback "cannot download the worker artifacts of CI Main run $run"
+else
+  workers="$(worker_count "$baseline")" || fallback "invalid reused baseline worker list from CI Main run $run"
+fi
 
 # Every attempt of a worker is passed on; the plan keeps each test's slowest observation.
 reports=()
 for ((i = 0; i < workers; i++)); do
-  found=("$work/nextest-worker-$i-attempt-"*/junit.xml)
+  found=("$reports_dir/nextest-worker-$i-attempt-"*/junit.xml)
   [ "${#found[@]}" -gt 0 ] || fallback "CI Main run $run has no JUnit report for worker $i"
   reports+=("${found[@]}")
 done
