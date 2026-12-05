@@ -65,7 +65,7 @@ impl<'a> TmuxSourceAuthority<'a> {
     }
 
     /// The revision [`Self::invalidate`] advances, for answers kept across holds.
-    pub(crate) fn revision(&self) -> Option<u64> {
+    pub fn revision(&self) -> Option<u64> {
         crate::services::cluster::stream_relay::source_read_proof::revision(self.1)
     }
 
