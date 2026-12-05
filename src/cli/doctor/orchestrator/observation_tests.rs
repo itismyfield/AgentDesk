@@ -114,6 +114,36 @@ fn qwen_checks_keep_doctor_contract() {
     assert_eq!(settings.path.as_deref(), Some(expected_path.as_str()));
 }
 
+#[test]
+fn provider_bindings_module_preserves_health_evidence() {
+    let cfg = config::Config::default();
+    let health = snapshot(json!({
+        "providers": [
+            {"name": "slack", "connected": false},
+            {"name": "discord", "connected": true},
+            {"name": "slack", "connected": false},
+            {"name": "discord", "connected": false},
+        ]
+    }));
+
+    let check = super::provider_bindings::check_provider_bindings(&cfg, &health);
+
+    assert_eq!(check.id, "provider_bindings");
+    assert_eq!(check.status, Warn);
+    assert_eq!(check.severity, Severity::Warning);
+    assert_eq!(
+        check.evidence,
+        Some(json!({
+            "bindings": [],
+            "duplicate_providers": ["discordx2", "slackx2"],
+            "disconnected_providers": ["discord", "slack"],
+            "missing_channels": [],
+            "missing_runtime_providers": [],
+            "missing_auth_hints": [],
+        }))
+    );
+}
+
 fn replace(body: &mut Value, key: &str, value: Option<Value>) {
     let object = body.as_object_mut().unwrap();
     if let Some(value) = value {

@@ -18,6 +18,8 @@ use crate::services::auto_queue::transactions;
 // route-SRP gate. axum `Json<T>` extraction is location-independent.
 use super::UpdateDispatchBody;
 
+mod status_patch;
+
 const DISPATCH_COMPLETION_SOURCE_STATUSES: &[&str] = &["pending", "dispatched"];
 
 // ── Query / Body types ─────────────────────────────────────────
@@ -327,74 +329,17 @@ pub async fn update_dispatch(
         };
     }
 
-    if let Some(status) = body.status {
-        let allowed_from_refs = body
-            .allowed_from
-            .as_ref()
-            .map(|statuses| statuses.iter().map(String::as_str).collect::<Vec<_>>());
-        let changed = crate::dispatch::set_dispatch_status_on_pg_async(
-            pool,
-            &id,
-            &status,
-            body.result.as_ref(),
-            "api_update_dispatch",
-            allowed_from_refs.as_deref(),
-            false,
-        )
-        .await;
-        match changed {
-            Ok(0) => {
-                if allowed_from_refs.is_some()
-                    && let Ok(dispatch) = crate::dispatch::query_dispatch_row_pg(pool, &id).await
-                {
-                    let current_status = dispatch
-                        .get("status")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("");
-                    return dispatch_status_conflict(
-                        &id,
-                        format!(
-                            "dispatch {id} is in status '{current_status}' which is not in allowed_from {:?}",
-                            body.allowed_from.as_ref().expect("checked is_some")
-                        ),
-                    );
-                }
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(DispatchRouteResponse::error("dispatch not found")),
-                );
-            }
-            Ok(_) => {}
-            Err(error) => return internal_error(format!("{error}")),
-        }
+    if let Some(status) = body.status.as_deref() {
+        return status_patch::update_status(&state, pool, &id, status, &body).await;
     } else if let Some(result) = body.result {
         match update_dispatch_result_pg(pool, &id, &result).await {
-            Ok(0) => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(DispatchRouteResponse::error("dispatch not found")),
-                );
-            }
+            Ok(0) => return status_patch::dispatch_not_found(),
             Ok(_) => {}
             Err(error) => return internal_error(error),
         }
     }
 
-    match crate::dispatch::query_dispatch_row_pg(pool, &id).await {
-        Ok(dispatch) => {
-            // #2050 P1 finding 1 — broadcast task_dispatch_updated on PATCH success.
-            crate::eventbus::emit_event(
-                &state.broadcast_tx,
-                "task_dispatch_updated",
-                dispatch.clone(),
-            );
-            (
-                StatusCode::OK,
-                Json(DispatchRouteResponse::dispatch(dispatch)),
-            )
-        }
-        Err(error) => internal_error(format!("{error}")),
-    }
+    status_patch::dispatch_response(pool, &id, Some(&state.broadcast_tx)).await
 }
 
 fn pg_unavailable() -> (StatusCode, Json<DispatchRouteResponse>) {
