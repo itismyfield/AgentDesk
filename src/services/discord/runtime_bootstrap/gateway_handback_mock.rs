@@ -216,11 +216,14 @@ impl Fixture {
         Running::start(shared, acquired, Some(breaker)).await
     }
 
-    pub(super) fn hold_handbacks_until(&self, until: u64) -> Vec<u8> {
-        let path = self
-            ._root
+    pub(super) fn handback_breaker_path(&self) -> std::path::PathBuf {
+        self._root
             .path()
-            .join("gateway_handback_breaker/claude-7465737467617465.json");
+            .join("gateway_handback_breaker/claude-7465737467617465.json")
+    }
+
+    pub(super) fn hold_handbacks_until(&self, until: u64) -> Vec<u8> {
+        let path = self.handback_breaker_path();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let state = json!({"pending": null, "empty": [], "activations": [], "suppress_until": until, "manual": false});
         let bytes = serde_json::to_vec(&state).unwrap();

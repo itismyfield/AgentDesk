@@ -1303,8 +1303,12 @@ async fn held_gateway_yields_on_the_first_keepalive_after_the_timed_hold_ends_pg
     let expires = 25;
     let (mut running, clock) = fixture.backup_during_hold(expires).await;
     let cap = Duration::from_secs(10);
-    await_within(fixture.advertise(true), cap).await;
     let pid = await_within(fixture.holder(), cap).await.unwrap();
+    assert!(
+        !fixture.handback_breaker_path().try_exists().unwrap(),
+        "the backup must acquire the lease before the hold is written"
+    );
+    await_within(fixture.advertise(true), cap).await;
     mock::advance_keepalive_clock().await;
     await_within(fixture.ticks(1), cap).await;
     assert_eq!(await_within(fixture.holder(), cap).await, Some(pid));
