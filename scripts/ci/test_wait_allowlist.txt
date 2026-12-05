@@ -40,8 +40,6 @@ src/services/codex_tui/rollout_tail/following_source_tests.rs
 src/services/codex_tui/rollout_tail/parser/herdr_terminal_tests.rs
 src/services/codex_tui/session/source_observation_tests.rs
 src/services/codex_tui/warm_followup/verified_warm_tests.rs
-src/services/discord/catch_up/frontier_sweep_tests/dispatch_retirement_tests.rs
-src/services/discord/catch_up/frontier_sweep_tests/scanner_progress_tests.rs
 src/services/discord/codex_absence/test_setup.rs
 src/services/discord/commands/control/clear_teardown/codex_end_tests.rs
 src/services/discord/commands/control/relaunch_tests.rs
