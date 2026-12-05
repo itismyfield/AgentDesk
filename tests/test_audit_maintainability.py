@@ -128,6 +128,44 @@ class _LayerSrcTree(_FakeSrcTree):
             subprocess.run(["git", "-C", str(root), *command], check=True, capture_output=True)
         return root
 
+class SharedDataReceiverGate(unittest.TestCase):
+    def test_cli_rejects_receiver_growth_even_with_a_raised_baseline(self):
+        source = """
+            struct SharedData;
+            struct Wrapper<T>(T);
+            fn direct<'a, F: Fn(&SharedData)>(
+                _: &'a self::SharedData, _: &mut SharedData, _: F,
+            ) {}
+            fn wrapped(_: &Wrapper<SharedData>, _: fn(&SharedData)) {}
+            fn returns() -> Option<&'static SharedData> { None }
+            fn test_parameter(#[cfg(test)] _: &SharedData, _: u8) {}
+            #[cfg(test)] mod test_file;
+            #[cfg(test)] mod tests { fn ignored(_: &SharedData) {} }
+            const EXAMPLE: &str = r#"fn in_a_string(_: &SharedData) {}"#;
+        """
+        baseline = "scripts/audit_maintainability/baselines/shared_data_receivers.json"
+        with _LayerSrcTree({
+            "src/lib.rs": source,
+            "src/test_file.rs": "fn ignored(_: &crate::SharedData) {}",
+            baseline: '{"max_functions": 1}',
+        }) as repo:
+            script = SCRIPTS_DIR / "audit_maintainability/checks/shared_data_receivers.py"
+            command = [sys.executable, str(script), "--repo", str(repo)]
+
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            _write(repo, "src/lib.rs", source + "\nfn added(_: &crate::SharedData) {}\n")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("2 functions exceed the baseline of 1", result.stderr)
+
+            _write(repo, baseline, '{"max_functions": 2}')
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("baseline increased from 1 to 2", result.stderr)
+
+
 class GiantFilesCheck(unittest.TestCase):
     def test_flags_files_over_threshold(self) -> None:
         big = "fn x() {}\n" * (giant_files.THRESHOLD + 5)
