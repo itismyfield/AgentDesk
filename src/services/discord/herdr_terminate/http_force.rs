@@ -46,15 +46,8 @@ where
     };
     let run = tokio::spawn(async move {
         let service = async {
-            let scoped = terminate_scoped(
-                request,
-                shared,
-                &pool,
-                Some(expected),
-                false,
-                (false, false),
-                None,
-            );
+            let scoped =
+                terminate_scoped(request, shared, &pool, Some(expected), false, false, None);
             match scoped.await {
                 Ok((exclusion, wake)) => {
                     #[cfg(any(test, feature = "test-support"))]
