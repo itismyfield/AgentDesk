@@ -84,8 +84,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
             )
 
     def test_github_settings_keep_public_config_path(self) -> None:
-        from audit_maintainability.checks.module_layers import _code
-        from audit_maintainability.checks.service_server_backflow import USE_TREE, _at_file_scope, _use_paths
         from ci.rust_test_sources import walk
 
         config = REPO_ROOT / "src/config.rs"
@@ -95,15 +93,9 @@ class InventoryTrackingContractTest(unittest.TestCase):
         tokens = [token.value for token in inventory.source_tokens[settings]]
         self.assertIn(("pub", "struct", "GitHubConfig"), zip(tokens, tokens[1:], tokens[2:]))
 
-        code = _code(inventory.source_tokens[config])
-        reexports = {
-            tuple(name for name, _ in path if name != "self")
-            for match in USE_TREE.finditer(code)
-            if (match.group("public") or "").strip() == "pub" and _at_file_scope(code, match.start())
-            for path in _use_paths(code, match.start("tree"), match.end("tree"))
-            if path and not code[path[-1][1] + len(path[-1][0]):].lstrip().startswith("as")
-        }
-        self.assertIn(("github_settings", "GitHubConfig"), reexports)
+        tokens = [token.value for token in inventory.source_tokens[config]]
+        reexport = ["pub", "use", "github_settings", ":", ":", "GitHubConfig", ";"]
+        self.assertTrue(any(tokens[i:i + len(reexport)] == reexport for i in range(len(tokens))))
 
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.
