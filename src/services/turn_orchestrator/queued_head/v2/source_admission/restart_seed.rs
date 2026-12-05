@@ -7,7 +7,8 @@ pub const SOURCE: &str = "agentdesk_restart_seed";
 /// Where a restart's greeting stands, read from its ticket's receipt and binds alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeedStatus {
-    /// The owner never committed this ticket.
+    /// The owner has no receipt or other evidence for this ticket, which can also happen after an
+    /// older committed greeting loses its cache entry and bind.
     Absent,
     Queued,
     Attempt,

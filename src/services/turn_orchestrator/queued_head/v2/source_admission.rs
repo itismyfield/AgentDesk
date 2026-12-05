@@ -143,7 +143,8 @@ pub enum TurnBind {
     Settled(ExactTurn),
     /// Committed, but the owner no longer keeps a record of it; never re-issue.
     Unknown,
-    /// No committed admission under this ticket.
+    /// The owner has no receipt or other evidence for this ticket. An older committed admission
+    /// can reach this state after its cache entry and bind are gone.
     Absent,
 }
 
