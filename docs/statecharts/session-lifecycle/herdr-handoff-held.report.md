@@ -103,7 +103,7 @@ holds, session reset, and the effort continuation.
 
 ## TLC result
 
-Plain TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`; thirty configs, every expected
+Plain TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`; thirty-three configs, every expected
 violation matched.
 
 | Config | Policy and start | Result |
@@ -126,3 +126,49 @@ violation matched.
 | SharedBudget (mutant) | one count per journal | RED OwnBudget, QuietWhenEmpty |
 | NoRelease (mutant) | a left channel's ended journal is kept | RED EndedLeftDelivers |
 | AlwaysLeft, ReleaseUnended (mutants) | a journal is dropped too early | RED OnlyEndedLeftReleased |
+| LookupCap | host refuses; mailbox looks may fail | GREEN (LookupStops, StopsOnStreak; LookupKeepsInput by plain TLC) |
+| LookupForever (mutant) | every failed look re-arms the timer | RED LookupStops |
+| RoundCount (mutant) | one count per failed wake look, blind to the deadline look | RED LookupStops, StopsOnStreak |
+
+## Mailbox lookup failures of the retry timer (#8516)
+
+The retry timer's mailbox look can fail (`mailbox unreachable`,
+`src/services/turn_orchestrator/queued_head/v2/actor.rs:86-106`). Before this change a failed look
+only raised the backoff and re-armed the timer, so a mailbox that stayed unreachable kept the
+timer alive for good. Now every mailbox look of one `(channel, id)` key, the deadline look at
+arming and the look at wake, counts toward the consecutive failures, apart from the journal's own
+`failures`; any answered look resets the count. The fifth failure in a row (`LOOKUP_CAP`, the
+handoff budget) stops the timer with one WARN carrying the channel, the failure and the count,
+and no further look; the backoff is unchanged. The key is free at that point, so a later input or
+recovery arms a fresh chain. A wake look that finds neither the journal nor the front clears the
+timer at DEBUG: that is ordinary settlement, not a fault. A deadline look that finds no journal of
+the key is no deadline (a front key has none), never an absence. No look changes the input, the
+journal or its saved deadline.
+
+| Model step | Code |
+|---|---|
+| `Hold` arms the timer (fresh chain at zero) | `claude_handoff.rs:423` `schedule` -> `:458-463` `arm` key |
+| `DeadlineLook` (answer resets; failure counts, stops at the cap) | `claude_handoff.rs:470-489`, `:443-456` `failed` |
+| `Tick` (timer asleep until its deadline) | `claude_handoff.rs:490-494` |
+| `WakeOk` (due: recover and wake; gone: DEBUG clear) | `claude_handoff.rs:497-522`, `:528-531` |
+| `WakeFail` (counts; re-arms below the cap, WARN and stop at it) | `claude_handoff.rs:523-527` |
+| `Boot` (timer dies; recovery re-arms a pending deadline) | `native_input.rs:188,208` -> `claude_handoff.rs:584` `recover` -> `:606` |
+
+Progress assumes strong fairness of `WakeOk`: a mailbox that answers wake looks infinitely often
+answers one. One that answers every deadline look and fails every wake look keeps the timer by
+design, since no five looks in a row failed.
+
+| Rule | Meaning |
+|---|---|
+| `LookupStops` (safety) | five failed looks in a row leave no timer armed |
+| `StopsOnStreak` (safety) | a timer stops on the cap only after five failed looks in a row |
+| `LookupKeepsInput` (action, plain TLC only) | a failed look changes no input, journal, count or deadline |
+
+Every entry point that arms the timer:
+
+| Entry | Path | Arms |
+|---|---|---|
+| Ordinary input | `owner_input.rs:242` `claude_handoff::prepare` -> `hold`/`spend`/`refuse` | `schedule` with the journal's failures (`claude_handoff.rs:359,397,420`) |
+| Boot recovery | `native_input.rs:188` `recover` -> `:208` `claude_handoff::recover` | `schedule` for an ended journal or a pending deadline (`claude_handoff.rs:606`) |
+| Start-failure cleanup | `start_failure.rs:379` `retry_start` | `schedule` for a future deadline (`claude_handoff.rs:341`) |
+| Timer re-entry | `claude_handoff.rs:518` (later deadline), `:525` (failed look below the cap) | `arm` under the same key |
