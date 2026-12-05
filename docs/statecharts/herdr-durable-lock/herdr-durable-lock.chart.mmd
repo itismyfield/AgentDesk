@@ -1,0 +1,18 @@
+stateDiagram-v2
+    [*] --> Open
+    Open --> Waiting: open sidecar
+    Waiting --> Verify: shared or exclusive lock acquired
+    Verify --> Retry: path missing or inode differs
+    Retry --> Open: attempt remains
+    Retry --> Failed: attempts exhausted
+    Verify --> Read: current inode, shared
+    Verify --> Update: current inode, exclusive
+    Read --> Release: return snapshot result
+    Update --> Release: return publication result
+    Release --> [*]
+    Failed --> [*]
+
+    state Sidecar {
+        [*] --> Current
+        Current --> Current: replace path with another inode
+    }
