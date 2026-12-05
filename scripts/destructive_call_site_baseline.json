@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "a51f0ae92042ad863c846302822add6862138fe1",
+  "measured_at_sha": "98ad65a9fec418a5196ecd694665cd38bd82fbdb",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -32,7 +32,6 @@
         "src/server/routes/provider_auth_profiles.rs": 2,
         "src/services/agents/turn.rs": 1,
         "src/services/claude.rs": 1,
-        "src/services/claude/tui_session_launch/first_writer_end.rs": 4,
         "src/services/cluster/readiness.rs": 1,
         "src/services/codex.rs": 1,
         "src/services/codex_tui/execution_end/capture.rs": 2,
