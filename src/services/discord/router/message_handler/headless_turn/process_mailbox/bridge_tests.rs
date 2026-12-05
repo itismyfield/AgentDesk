@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
+use crate::services::agent_protocol::StreamMessage;
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::gateway::{GatewayFuture, HeadlessGateway, TurnGateway};
 use crate::services::discord::turn_bridge::{TurnBridgeContext, spawn_turn_bridge};
@@ -247,13 +247,21 @@ async fn a_scheduled_bridge_completion_settles_on_the_next_poll_pg() {
             0,
         );
         row.turn_nonce = fixture.token.turn_nonce().map(str::to_owned);
-        row.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
         row.scheduled = ScheduledTurnMark::Scheduled {
             turn_id: TURN.into(),
             isolated: true,
             outcome: None,
         };
         inflight::save_inflight_state(&row).unwrap();
+        let saved = inflight::load_inflight_state_read_only(
+            &fixture.shared.provider,
+            fixture.channel.get(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved.runtime_kind, None,
+            "hostless bridge fixture runtime kind"
+        );
         crate::services::discord::increment_global_active(&fixture.shared, "test_i7420_bridge");
         let completion = lease.watch(tokio::spawn(async {}));
         let shown = Arc::new(RecordingDirectGateway::default());
