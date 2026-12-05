@@ -139,6 +139,7 @@ fn herdr_claude_entry_holds_draft_modal_busy_and_failed_capture_without_paste_or
             force_fresh: false,
             system_prompt: None,
             model: None,
+            effort: None,
             hook_endpoint: None,
             cancel: Some(cancel.clone()),
         };

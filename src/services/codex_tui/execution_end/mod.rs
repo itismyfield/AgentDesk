@@ -4,6 +4,8 @@ pub mod attempt;
 pub mod capture;
 #[cfg(unix)]
 pub mod confirm;
+#[cfg(unix)]
+pub mod herdr;
 pub(crate) mod identity;
 #[cfg(unix)]
 pub mod producer;

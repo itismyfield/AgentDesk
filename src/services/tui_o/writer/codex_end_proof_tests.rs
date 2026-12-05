@@ -34,6 +34,10 @@ fn contexts() -> Contexts {
 }
 
 fn launched(root: &Path) -> BindingContext {
+    launched_with_policy(root, Some("shadow"))
+}
+
+fn launched_with_policy(root: &Path, policy: Option<&str>) -> BindingContext {
     let context = BindingContext {
         schema: 1,
         provider: "codex".into(),
@@ -47,7 +51,7 @@ fn launched(root: &Path) -> BindingContext {
         launch_mode: "fresh".into(),
         provider_root: Some(root.canonicalize().unwrap()),
         first_prompt_digest: None,
-        source_policy: Some("shadow".into()),
+        source_policy: policy.map(str::to_owned),
         resume_start: None,
     };
     PreparedIncarnation::create(context.clone()).unwrap();
@@ -92,6 +96,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_policy(Some("shadow"))
+    }
+
+    fn with_policy(policy: Option<&str>) -> Self {
         let mut initial = None;
         let harness = Harness::build_channel(CHANNEL, |root| {
             let (path, source) = native(root, "old", &answer("before", "before"));
@@ -105,8 +113,8 @@ impl Fixture {
         });
         let (old_path, old) = initial.unwrap();
         let root = old_path.parent().unwrap();
-        let old_context = launched(root);
-        let new_context = launched(root);
+        let old_context = launched_with_policy(root, policy);
+        let new_context = launched_with_policy(root, policy);
         let (new_path, new) = native(root, "new", &answer("new", "new first"));
         let bindings = Arc::new(FakeBindings::new());
         bindings.commit(codex_hop(1, None, &old, &old_context));
@@ -194,6 +202,131 @@ fn codex_hop(
     event.provider = ShadowProvider::Codex;
     event.execution_nonce = context.execution_nonce.clone();
     event
+}
+
+#[tokio::test(start_paused = true)]
+async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, SourceRef,
+    };
+    use crate::services::codex_tui::execution_end::{attempt, herdr};
+    use crate::services::codex_tui::session::source_observation::{
+        CodexHookSourceClaim, CodexRolloutSource, verify_codex_hook_source,
+    };
+    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::tui_prompt_dedupe::binding_events::{self, HookSignal};
+    use std::io::Write;
+
+    let _contexts = contexts();
+    let fixture = Fixture::with_policy(None);
+    let root = crate::config::runtime_root().unwrap();
+    struct RestoreBindingRoot(Option<PathBuf>);
+    impl Drop for RestoreBindingRoot {
+        fn drop(&mut self) {
+            binding_events::set_test_root(self.0.as_deref());
+        }
+    }
+    let binding_root = RestoreBindingRoot(binding_events::test_root());
+    binding_events::set_test_root(Some(&root));
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.old_path)
+        .unwrap()
+        .write_all(&answer("late", "old final"))
+        .unwrap();
+    let bind = |context: &BindingContext, source: &SourceId| {
+        let verified = verify_codex_hook_source(
+            context.provider_root.as_deref().unwrap(),
+            &CodexHookSourceClaim {
+                session_id: &source.session_id,
+                transcript_path: Some(&source.path),
+                expected_source: CodexRolloutSource::Cli,
+            },
+        )
+        .unwrap();
+        let hook = HookSignal {
+            event: "session_start".into(),
+            source: Some("startup".into()),
+            transcript_path: Some(source.path.display().to_string()),
+            received_at: Utc::now(),
+            published_at: None,
+        };
+        assert!(
+            binding_events::codex::record(context, &source.session_id, &hook, Some(&verified))
+                .unwrap()
+        );
+    };
+    bind(&fixture.old_context, &fixture.old);
+    let old = &fixture.old_context;
+    let owner = HostedOwner {
+        provider: old.provider.clone(),
+        channel_id: CHANNEL.to_string(),
+        logical_key: old.tmux_session.clone(),
+        owner_node: "local".into(),
+        discord_token_hash: "test-token".into(),
+        runtime_root: old.owner_runtime_root.clone(),
+    };
+    let source_ref = SourceRef {
+        runtime_root: owner.runtime_root.clone(),
+        channel: owner.channel_id.clone(),
+        provider: owner.provider.clone(),
+        logical_key: owner.logical_key.clone(),
+        execution_nonce: old.execution_nonce.clone(),
+        initial_source: None,
+        baseline_event_seq: None,
+    };
+    let endpoint = HerdrLaunchEndpoint {
+        execution_node: owner.owner_node.clone(),
+        config_key: "test-endpoint".into(),
+        socket_addr: "/fixture/herdr.sock".into(),
+        herdr_session: "test-session".into(),
+    };
+    let mut execution =
+        HostedExecution::pending(owner.clone(), old.execution_nonce.clone(), source_ref);
+    execution.state = HostedState::Bound;
+    execution.location = Some(HostedLocation {
+        host: "herdr".into(),
+        execution_node: endpoint.execution_node.clone(),
+        endpoint_config_key: endpoint.config_key.clone(),
+        socket_addr: endpoint.socket_addr.clone(),
+        named_session: endpoint.herdr_session.clone(),
+        pane_id: "pane-test".into(),
+    });
+    herdr::record_clear(CHANNEL, &execution).unwrap();
+    execution.state = HostedState::Retired;
+    let _attempt = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
+    let claim = herdr::Claim::take(
+        CHANNEL,
+        &owner,
+        &endpoint,
+        Some(&HostedRecord::Known(execution)),
+    )
+    .expect("the first attempt claims the exact clear");
+    bind(&fixture.new_context, &fixture.new);
+    claim.seal(&fixture.new_context, &fixture.new);
+    let mut ends = codex_end::read_durable(&root, CHANNEL).unwrap();
+    let mut end = ends.pop().expect("the exact Herdr clear produced an end");
+    let seal = end
+        .successor
+        .take()
+        .expect("the fresh binding sealed the end");
+    drop(binding_root);
+    fixture.publish(&end, Some(&seal));
+    fixture.bind();
+    let now = SystemTime::now();
+    let (mut sources, mut writer, mut deriver, mut owed) = fixture.engine(false, now);
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    deliver_all(&mut writer, &mut owed).await;
+    let mut posts = fixture.harness.port.posts();
+    posts.sort();
+    assert_eq!(posts, ["new first", "old final"]);
+    sources.tend_at(&mut writer, now).unwrap();
+    tokio::time::advance(RETIRE_QUIET).await;
+    sources.tend_at(&mut writer, now + RETIRE_QUIET).unwrap();
+    assert!(retired(&fixture.harness, &fixture.old));
+    assert!(!retired(&fixture.harness, &fixture.new));
 }
 
 #[tokio::test(start_paused = true)]

@@ -171,6 +171,7 @@ fn cold_launch_first_progress_resolves_presence_output_and_busy_input_pg() {
             force_fresh: true,
             system_prompt: None,
             model: None,
+            effort: None,
             hook_endpoint: None,
             cancel: Some(worker_cancel),
         };
