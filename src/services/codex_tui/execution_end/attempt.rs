@@ -76,6 +76,15 @@ struct Entry {
 }
 
 impl Entry {
+    fn evictable(&self) -> bool {
+        self.active.is_empty()
+            && self.herdr_retries.as_ref().is_none_or(|state| {
+                // Publication takes the registry lock while holding this state's lock.
+                Arc::strong_count(state) == 1
+                    && state.try_lock().is_ok_and(|retries| !retries.is_pending())
+            })
+    }
+
     fn valid(&self, id: &AttemptId) -> bool {
         self.epoch == id.token
             && (self.active.contains_key(&id.token)
@@ -124,12 +133,7 @@ impl Registry {
             let oldest = self
                 .scopes
                 .iter()
-                .filter(|(_, e)| {
-                    e.active.is_empty()
-                        && e.herdr_retries
-                            .as_ref()
-                            .is_none_or(|state| Arc::strong_count(state) == 1)
-                })
+                .filter(|(_, entry)| entry.evictable())
                 .min_by_key(|(_, e)| e.epoch)
                 .map(|(s, _)| s.clone())?;
             self.scopes.remove(&oldest);
@@ -464,6 +468,17 @@ pub fn install_ticket(
     entry.claims.clear();
     entry.ticket = Some(PendingEndTicket(end_id.to_owned()));
     true
+}
+
+pub(super) fn revoke_ticket_under(channel: u64, authority: &tc::TmuxSourceAuthority<'_>) {
+    let Some(scope) = Scope::new(channel, authority.session()) else {
+        return;
+    };
+    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = registry.scopes.get_mut(&scope) {
+        entry.ticket = None;
+        entry.claims.clear();
+    }
 }
 
 pub(super) fn herdr_retries_under(

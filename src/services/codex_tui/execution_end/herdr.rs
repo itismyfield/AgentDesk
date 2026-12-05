@@ -76,7 +76,7 @@ pub fn record_clear(channel: u64, execution: &HostedExecution) -> Result<(), Str
     })
 }
 
-/// A repeated clear can publish only the End captured under the original retirement exclusion.
+/// Retry the exact unfinished clear, or revoke an unspent ticket from an already finished clear.
 pub fn clear_retired(channel: u64, execution: &HostedExecution) -> Result<(), String> {
     if execution.owner.provider != "codex"
         || execution.owner.channel_id != channel.to_string()
@@ -86,15 +86,16 @@ pub fn clear_retired(channel: u64, execution: &HostedExecution) -> Result<(), St
     }
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
     with_tmux_source_authority(&execution.owner.logical_key, |authority| {
-        let Some(retries) = attempt::herdr_retries_under(channel, authority, false) else {
-            return Ok(());
-        };
-        let mut retries = retries.lock().unwrap_or_else(|error| error.into_inner());
-        if retries.clear.as_ref().is_some_and(|(owner, end)| {
-            *owner == execution.owner && end.execution_nonce == execution.execution_nonce
-        }) {
-            retries.persist_clear(&root, authority)?;
+        if let Some(retries) = attempt::herdr_retries_under(channel, authority, false) {
+            let mut retries = retries.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some((owner, end)) = &retries.clear {
+                if *owner == execution.owner && end.execution_nonce == execution.execution_nonce {
+                    retries.persist_clear(&root, authority)?;
+                }
+                return Ok(());
+            }
         }
+        attempt::revoke_ticket_under(channel, authority);
         Ok(())
     })
 }
@@ -106,6 +107,10 @@ pub(super) struct Retries {
 }
 
 impl Retries {
+    pub(super) fn is_pending(&self) -> bool {
+        self.clear.is_some() || self.successor.is_some()
+    }
+
     fn persist_clear(
         &mut self,
         root: &std::path::Path,
