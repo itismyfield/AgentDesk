@@ -157,3 +157,135 @@ fn local_retry_selection_reads_only_budget_roots_of_a_long_ledger() {
         "only budget roots are read, not every serial: {reads}"
     );
 }
+
+#[test]
+fn exclusion_key_storage_preserves_replay() {
+    use crate::services::tui_o::repost::{admission::posted_receipts, identity::PieceKey};
+    use ShadowProvider::{Claude, Codex};
+    use UnitKind::{Body, Tool, ToolImage, ToolResult};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    // This method also measures the replayed map when the test runs against the flat layout.
+    trait ExclusionKeyBytes {
+        fn key_storage_bytes(&self) -> usize;
+    }
+    impl ExclusionKeyBytes for BTreeMap<UnitKey, String> {
+        fn key_storage_bytes(&self) -> usize {
+            size_of_val(self)
+                + self
+                    .keys()
+                    .map(|key| size_of_val(key) + key.native_key.capacity())
+                    .sum::<usize>()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.jsonl");
+    File::create(&path).unwrap();
+    let at = Utc::now();
+    let key = |channel_id, provider, kind, native_key: &str| UnitKey {
+        channel_id,
+        provider,
+        native_key: native_key.into(),
+        kind,
+    };
+    let card = key(7, Claude, Tool, "shared");
+    let other_channel = key(8, Claude, Tool, "shared");
+    let other_provider = key(7, Codex, Tool, "shared");
+
+    let mut legacy = BTreeMap::new();
+    let mut exclude = |unit_key: UnitKey, reason: &str| {
+        legacy.insert(unit_key.clone(), reason.to_owned());
+        let entry = LedgerEntry::Excluded {
+            unit_key,
+            reason: reason.into(),
+        };
+        append(&path, at, &entry).unwrap();
+    };
+    exclude(card.clone(), "tool_call_panel");
+    exclude(other_channel.clone(), "tool_call_panel");
+    exclude(other_provider.clone(), "tool_call_switch");
+    exclude(key(7, Claude, Body, "shared"), "body_excluded");
+    exclude(key(7, Claude, ToolResult, "shared"), "tool_result_panel");
+    exclude(key(7, Claude, Tool, "shared#turn"), "turn_summary_open");
+    exclude(
+        key(7, Claude, ToolImage, "image:current"),
+        "image_attempted",
+    );
+    exclude(
+        key(7, Claude, ToolImage, "img:turn:legacy"),
+        "image_attempted",
+    );
+    for index in 0..32 {
+        exclude(
+            key(7, Claude, Body, &format!("body-{index:03}")),
+            "body_excluded",
+        );
+    }
+    exclude(card.clone(), "tool_call_card");
+
+    let posted_key = key(8, Claude, Body, "shared");
+    let mut prepare = prepared(0, None);
+    if let LedgerEntry::Prepared { unit_key, .. } = &mut prepare {
+        *unit_key = posted_key.clone();
+    }
+    append(&path, at, &prepare).unwrap();
+    let posted = LedgerEntry::Posted {
+        serial: 0,
+        msg_id: 101,
+        confirmation: None,
+    };
+    append(&path, at, &posted).unwrap();
+
+    let replay = recover(&path, 100).unwrap();
+    assert_eq!(replay.violation(), None);
+    for (key, reason) in &legacy {
+        assert_eq!(replay.excluded(key), Some(reason.as_str()), "{key:?}");
+    }
+    assert_eq!(replay.excluded(&posted_key), None);
+    assert_eq!(replay.card_tool_keys(), BTreeSet::from([card]));
+    assert_eq!(
+        replay.non_card_tool_keys(),
+        BTreeSet::from([other_channel, other_provider])
+    );
+    assert_eq!(
+        replay.summary_turn_marks(),
+        BTreeSet::from(["shared#turn".into()])
+    );
+    assert_eq!(
+        replay.tool_result_keys(),
+        HashSet::from(["shared".to_owned()])
+    );
+    assert!(replay.image_attempted("current"));
+    assert!(replay.image_attempted("legacy"));
+    assert!(!replay.image_attempted("shared"));
+    let legacy_disposed = legacy
+        .keys()
+        .chain([&posted_key])
+        .filter(|key| matches!(key.kind, Body | Tool))
+        .map(|key| {
+            let mut hash = DefaultHasher::new();
+            key.hash(&mut hash);
+            hash.finish()
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(replay.disposed_unit_hashes(), legacy_disposed);
+    assert_eq!(replay.anchor(), 101);
+    assert_eq!(
+        replay.disposition(&posted_key, 0),
+        PieceDisposition::Settled
+    );
+    let receipt = PieceKey::new(posted_key, 0).unwrap();
+    let admitted = BTreeSet::from([receipt.clone()]);
+    assert_eq!(
+        posted_receipts([replay.piece(0).unwrap()], &admitted),
+        vec![(receipt, 101)]
+    );
+
+    let legacy_bytes = legacy.key_storage_bytes();
+    let grouped_bytes = replay.excluded.key_storage_bytes();
+    assert!(
+        grouped_bytes < legacy_bytes,
+        "exclusion keys: {legacy_bytes} B flat, {grouped_bytes} B grouped"
+    );
+}
