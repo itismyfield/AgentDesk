@@ -711,6 +711,7 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
             State(state.clone()),
             Query(ListDispatchedSessionsQuery {
                 include_merged: include_all.then(|| "1".to_string()),
+                view: None,
             }),
         )
         .await
@@ -730,6 +731,94 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
     assert_eq!(body.0["session_owner_error"], Value::Null);
     assert_eq!(session_rows(&pool).await, before);
     assert!(tmux.take_calls().is_empty());
+    drop(state);
+    pool.close().await;
+    database.drop().await;
+    drop(tmux);
+    drop(runtime_root);
+}
+
+#[tokio::test]
+async fn listing_live_view_includes_idle_and_direct_input_pg() {
+    let runtime_root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = ScriptedTmux::install();
+    let database = TestPostgresDb::create().await;
+    let pool = database.connect_and_migrate().await;
+    seed_joined_rows(&pool).await;
+
+    let host = std::process::Command::new("hostname")
+        .arg("-s")
+        .output()
+        .unwrap();
+    assert!(host.status.success());
+    let host = String::from_utf8(host.stdout).unwrap();
+    let host = host.trim();
+    let direct_sessions = [
+        ("turn_active", RECENT),
+        ("awaiting_bg", STALE),
+        ("awaiting_user", STALE),
+        ("idle", STALE),
+    ];
+    let terminal_statuses = ["aborted", "disconnected"];
+    for (status, heartbeat) in direct_sessions {
+        let key = format!("{host}:AgentDesk-claude-listing-{status}");
+        seed_session(&pool, &key, status, Some(heartbeat), false).await;
+    }
+    for status in terminal_statuses {
+        let key = format!("{host}:AgentDesk-claude-listing-{status}");
+        seed_session(&pool, &key, status, Some(RECENT), true).await;
+    }
+
+    let state = app_state(&pool, runtime_root.path());
+    for path in [
+        "/api/dispatched-sessions?view=live",
+        "/api/dispatched-sessions?includeMerged=1&view=live",
+    ] {
+        let uri = path.parse().unwrap();
+        let (status, body) = crate::server::routes::dispatched_sessions::list_dispatched_sessions(
+            State(state.clone()),
+            Query::try_from_uri(&uri).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let calls = tmux.take_calls();
+        assert!(calls.is_empty(), "{path} called tmux: {calls:?}");
+        let sessions = body.0["sessions"].as_array().unwrap();
+        for (status, _) in direct_sessions {
+            let name = format!("AgentDesk-claude-listing-{status}");
+            let key = format!("{host}:{name}");
+            let row = sessions
+                .iter()
+                .find(|row| row["session_key"] == key)
+                .unwrap_or_else(|| panic!("{path} did not include {key}: {sessions:?}"));
+            assert_eq!(row["status"], status);
+            assert_eq!(row["active_dispatch_id"], Value::Null);
+            assert_eq!(row["owner"]["instance_id"], "listing-node");
+            let recovery = &row["recovery_identifiers"];
+            assert_eq!(recovery["session_key"], key);
+            assert_eq!(recovery["tmux_session"], name);
+            assert_eq!(recovery["thread_channel_id"], "123456789012345");
+        }
+        assert_eq!(
+            sessions.len(),
+            direct_sessions.len(),
+            "{path}: {sessions:?}"
+        );
+    }
+
+    let uri = "/api/dispatched-sessions?includeMerged=1".parse().unwrap();
+    let (status, body) = crate::server::routes::dispatched_sessions::list_dispatched_sessions(
+        State(state.clone()),
+        Query::try_from_uri(&uri).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let sessions = body.0["sessions"].as_array().unwrap();
+    for status in terminal_statuses {
+        assert!(sessions.iter().any(|row| row["status"] == status));
+    }
     drop(state);
     pool.close().await;
     database.drop().await;

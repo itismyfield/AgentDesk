@@ -231,6 +231,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{id}"));
     let headless = format!("[session-strategy] channel={id}");
     let (drive, mut settled) = rig.drive();
+    let held_watch = matches!(case, Read::Nameless | Read::Unlooked).then(|| drive.clone());
     if matches!(case, Read::UnsettledBootInput | Read::RestartedRow) {
         let blocker = RecoveryHold::install(&rig, case).await;
         let (completed, bridge) = tokio::sync::oneshot::channel();
@@ -513,8 +514,12 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         shim.composer_busy();
     }
     // While the pane reads busy or unknown, the watch hands nothing.
-    let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
-    assert!(again.is_err(), "handed while unreadable: {again:?}");
+    if let Some(drive) = held_watch {
+        observe_held_front(&rig, drive, &mut settled).await;
+    } else {
+        let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
+        assert!(again.is_err(), "handed while unreadable: {again:?}");
+    }
     assert!(events(&rig.renderer).is_empty());
     let (completed, bridge) = tokio::sync::oneshot::channel();
     *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
@@ -532,6 +537,55 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     drop(rig);
     pool.close().await;
     db.drop().await;
+}
+
+async fn observe_held_front(
+    rig: &IntakeRig,
+    drive: Arc<discord::queue_io::input_owner::drive::Drive>,
+    settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
+) {
+    use discord::queue_io::input_owner::held_watch::{self, Verdict};
+    use tokio::sync::mpsc::error::TryRecvError;
+
+    let started = std::time::Instant::now();
+    let message = rig
+        .mailbox
+        .v2_request(|slot| {
+            let front = slot.as_ref().unwrap().front().ok_or("missing held front")?;
+            Ok(front.1.message_id)
+        })
+        .await
+        .unwrap();
+    assert!(
+        held_watch::has_watch(drive.channel) && !held_watch::armed(drive.channel),
+        "the drive starts the held front's watch"
+    );
+    let (generation, completed) = held_watch::watch_observed(drive.clone(), message);
+    crate::test_support::wait::await_within(
+        async {
+            let first = completed.await.unwrap();
+            assert_eq!(
+                (first.generation, first.verdict),
+                (generation, Verdict::Keep)
+            );
+            let (_, completed) = held_watch::watch_observed(drive, message);
+            let second = completed.await.unwrap();
+            assert_eq!(
+                (second.generation, second.verdict),
+                (generation, Verdict::Keep)
+            );
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(
+        matches!(settled.try_recv(), Err(TryRecvError::Empty)),
+        "handed before the pane was ready"
+    );
+    let held = rig.state().await;
+    assert_eq!(held["items"][0]["message_id"], message);
+    assert!(held["head_injection"].is_null(), "unattempted: {held}");
+    eprintln!("held front observation: {:?}", started.elapsed());
 }
 
 /// The start, now on an idle pane, runs once as its own turn with no other wake: one Enter, one

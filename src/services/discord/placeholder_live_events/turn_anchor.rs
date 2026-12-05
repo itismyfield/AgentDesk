@@ -143,8 +143,8 @@ mod tests {
 
     // A real Discord snowflake (well below the 8e18 synthetic floor).
     const REAL_USER_MSG_ID: u64 = 1_520_312_799_245_504_542;
-    const GUILD: &str = "1469870512812462284";
-    const CHANNEL: u64 = 1475086789696946196;
+    const GUILD: &str = "900000000000000101";
+    const CHANNEL: u64 = 900_000_000_000_000_201;
 
     #[test]
     fn request_anchor_uses_each_channels_guild_and_clears_unresolved_identity() {
@@ -166,7 +166,8 @@ mod tests {
             events
                 .request_anchor_line(channel, &snapshot(channel))
                 .unwrap()
-                .contains(GUILD)
+                .contains("https://discord.com/channels/900000000000000101/900000000000000201/"),
+            "first request link must use the synthetic guild and channel"
         );
         assert!(
             events

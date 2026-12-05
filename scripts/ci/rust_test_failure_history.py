@@ -343,7 +343,7 @@ def evidence(gh, data, timing_runs, parallel):
     timed = set()
     for group in ("ci-main.yml", "landing", "pr"):
         candidates = [r for r in runs.values() if r["conclusion"] == "success" and timestamp(r["created_at"]) >= recent
-                      and len(selected[r["id"], r["attempt"]]) == 6
+                      and len(selected[r["id"], r["attempt"]]) in (6, 12)
                       and (r["workflow"] if r["workflow"] == "ci-main.yml" else "landing" if r["landing"] else "pr") == group]
         timed.update(r["id"] for r in candidates[:timing_runs])
     rerun_ids = {j["run_id"] for j in bad_jobs if j["attempt"] < runs[j["run_id"]]["attempt"]}
@@ -470,7 +470,8 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--max-requests", type=int, default=4000, help="uncached gh API calls")
     parser.add_argument("--parallel", type=int, default=8)
-    parser.add_argument("--timing-runs", type=int, default=3, help="recent successful six-worker runs per cohort")
+    parser.add_argument("--timing-runs", type=int, default=3,
+                        help="recent successful six- or twelve-worker runs per cohort")
     args = parser.parse_args(argv)
     if args.days < 1 or args.max_requests < 0 or not 1 <= args.parallel <= 12 or args.timing_runs < 0:
         parser.error("use positive days, zero or more requests and timing runs, and 1–12 concurrent calls")
