@@ -255,9 +255,8 @@ impl Deadline {
     }
 }
 
-/// Wait for the earlier queue settlement or hold check. Queue settlement wakes the drive;
-/// a successful hold check gets its wake through the finalizer's completion event.
-/// A failed queue tick retries after a delay so a pending deadline still takes effect.
+/// Wait for the earlier queue settlement or hold check. Settlement wakes the drive directly.
+/// A successful hold check wakes it via finalizer completion. Delayed retries of failed ticks honor deadlines.
 fn settle_at_deadline(
     lane: Arc<Lane>,
     drive: Arc<Drive>,
