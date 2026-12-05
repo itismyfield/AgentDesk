@@ -17,6 +17,7 @@ pub mod input_facts;
 pub mod input_notices;
 pub mod late_adopt;
 pub mod local_retry;
+pub mod nightly_replay;
 pub mod owed;
 pub mod pieces;
 pub mod progress;
