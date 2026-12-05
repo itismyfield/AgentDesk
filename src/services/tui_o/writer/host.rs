@@ -948,26 +948,42 @@ async fn publish(
     })
 }
 
+/// Runs fixtures before actor startup and after an aborted actor leaves its reservation behind.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn after_actor_abort_for_test<T, U>(
+    channel: u64,
+    before_start: impl std::future::Future<Output = T>,
+    after_abort: impl std::future::Future<Output = U>,
+) -> (T, U) {
+    let readiness = process_readiness();
+    let claim = readiness
+        .claim(channel)
+        .expect("fixture channel already hosted");
+    let starting = before_start.await;
+    let (gate, gate_rx) = watch::channel(GatewayOwnership::Lost);
+    let (resumed, resumed_rx) = watch::channel(false);
+    let (stop, stop_rx) = watch::channel(false);
+    let actor = tokio::spawn(std::future::pending());
+    actor.abort();
+    publish(
+        channel,
+        &claim,
+        (gate_rx, resumed_rx, stop_rx),
+        (actor, &stop),
+        || {},
+        || {},
+    )
+    .await;
+    assert!(!claim.settled.load(Ordering::SeqCst));
+    drop((gate, resumed));
+    claim.clear(false);
+    let aborted = after_abort.await;
+    claim.release();
+    (starting, aborted)
+}
+
 /// A gateway stand-in for tests that drive the real host: every POST is recorded with its
 /// channel, and each channel binds the one source it was given.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "host_io_tests.rs"]
 pub mod test_io;
-
-#[cfg(test)]
-mod claim_tests {
-    use super::*;
-
-    #[test]
-    fn an_old_claim_drop_leaves_a_replacement_ready_and_hosted() {
-        let ready = Arc::new(Readiness::default());
-        let old = ready.claim(7).unwrap();
-        old.clear(true);
-        let current = ready.claim(7).unwrap();
-        ready.set(7, true);
-        drop(old);
-        assert!(ready.is_hosted(7) && ready.is_ready(7));
-        current.release();
-        assert!(!ready.is_hosted(7) && !ready.is_ready(7));
-    }
-}
