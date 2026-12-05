@@ -273,13 +273,18 @@ async fn turn_delivered(pool: &PgPool, notice: &Notice) -> bool {
         return false;
     };
     // A sent headless row carries the terminal body and the nonce of its producer.
+    use crate::services::discord::outbound::notification_policy::{
+        HEADLESS_DELIVERY_REASON, SCHEDULED_ROUTINE_DELIVERY_REASON,
+    };
     match sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM message_outbox
          WHERE target = $1 AND producer_turn_nonce = $2 AND status = 'sent'
-           AND source = 'headless_turn' AND reason_code = 'headless.delivery')",
+           AND source = 'headless_turn' AND reason_code IN ($3, $4))",
     )
     .bind(&notice.target)
     .bind(nonce)
+    .bind(HEADLESS_DELIVERY_REASON)
+    .bind(SCHEDULED_ROUTINE_DELIVERY_REASON)
     .fetch_one(pool)
     .await
     {
