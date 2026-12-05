@@ -4,14 +4,12 @@ use std::cell::RefCell;
 
 use sqlx::PgPool;
 
-use super::{HerdrTurn, handoff::launch_error, launched, load, start_logged};
+use super::{HerdrTurn, load, start_logged};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedOwner, HostedRecord, HostedState,
 };
 use crate::domain::retry_wait::RetryCause as Cause;
 use crate::services::claude_tui::busy_inject::Screen;
-use crate::services::herdr_launch::{HerdrLaunchError, HerdrLaunchOutcome};
-use crate::services::session_host::EvidenceGap;
 
 /// One read of the cause a retry wait holds on.
 pub type CauseRead = Box<dyn FnMut() -> Screen + Send>;
@@ -28,27 +26,6 @@ pub(super) fn refused(
     detail: &str,
 ) -> String {
     armed(turn, session_id, cause.refusal(detail))
-}
-
-/// A pane recorded before its provider is observed is held for the owner's retry wait.
-pub(super) fn launch_outcome(
-    turn: &HerdrTurn<'_>,
-    session_id: &str,
-    outcome: Result<HerdrLaunchOutcome, HerdrLaunchError>,
-) -> Result<String, String> {
-    match outcome {
-        Ok(HerdrLaunchOutcome::Launched {
-            execution_nonce: nonce,
-            evidence: Err(EvidenceGap::NoneYet),
-            ..
-        }) => Err(refused(
-            turn,
-            session_id,
-            Cause::PendingUnproven { nonce },
-            "herdr launch recorded its pane but has no provider evidence yet",
-        )),
-        other => launched(other).map_err(|error| launch_error("admit_create_evidence", error)),
-    }
 }
 
 /// Leaves the read of the cause `error` names, if it names one, for the owner's wait.
