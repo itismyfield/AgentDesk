@@ -251,6 +251,24 @@ impl SourceCapture {
         Self::opened(source, file, &meta, start_offset)
     }
 
+    /// Opens the selected regular file at zero and checks that it still covers the snapshot end.
+    pub(crate) fn open_snapshot(source: SourceId, end: u64) -> io::Result<Self> {
+        let mut options = File::options();
+        options.read(true);
+        // A replacement FIFO must fail the regular-file check without waiting for a writer.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+        let file = options.open(&source.path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || file_match(&source, file_identity(&meta)) != FileMatch::Exact
+            || meta.len() < end
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Self::opened(source, file, &meta, 0)
+    }
+
     /// Reopens a stored source at its cursor. A renumbered dev is accepted like an exact one, as
     /// the bytes before `through` must hash to `prefix_hash` either way (`InvalidData` if not).
     pub fn reopen(source: SourceId, through: u64, prefix_hash: &str) -> io::Result<Self> {
