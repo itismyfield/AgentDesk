@@ -96,8 +96,13 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
     drop(channel);
     let ledger = harness.port.ledger.lock().unwrap().clone().unwrap();
     let mut output = BufWriter::new(std::fs::File::create(ledger).unwrap());
+    #[derive(serde::Serialize)]
+    struct Line {
+        at: chrono::DateTime<Utc>,
+        entry: LedgerEntry,
+    }
     for entry in entries {
-        serde_json::to_writer(&mut output, &serde_json::json!({"at": at, "entry": entry})).unwrap();
+        serde_json::to_writer(&mut output, &Line { at, entry }).unwrap();
         output.write_all(b"\n").unwrap();
     }
     output.flush().unwrap();
