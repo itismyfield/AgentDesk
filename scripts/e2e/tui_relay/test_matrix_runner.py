@@ -31,25 +31,34 @@ class MatrixConfig(unittest.TestCase):
                 paths.extend(["--receipt", str(path)])
             args = ["run_tui_relay.py", "cell-release", "--cell", "codex-tui", "--run-id", "leg-7",
                     "--parent-channel-id", "100", "--event-writer", "/fixture/ev.sh", *paths]
-            archive = ["agentdesk", "discord", "thread-archive", "301", "--expect-parent", "100", "--json"]
+            routine = Path(tmp) / "routine.json"
+            routine.write_text(json.dumps({"routine": {"id": "routine-7", "name": "leg-7--probe",
+                                                        "discord_thread_id": None}}))
+            runs = Path(tmp) / "runs.json"
+            runs.write_text(json.dumps({"runs": [{"routine_id": "routine-7", "id": "attempt-1",
+                                                  "finished_at": "2026-12-05T00:00:00Z",
+                                                  "run_spec": {"discord_thread_id": "303"}}]}))
+            args.extend(["--routine-receipt", str(routine), str(runs)])
+            archives = [["agentdesk", "discord", "thread-archive", thread, "--expect-parent", "100", "--json"]
+                        for thread in ("301", "302", "303")]
             emit = ["bash", "/fixture/ev.sh", "CELL_RELEASE codex-tui leg-7"]
 
             def run(command, **kwargs):
-                if command == archive:
+                if command in archives:
                     return subprocess.CompletedProcess(command, 0, stdout=json.dumps({
-                        "id": "301", "parent_channel_id": "100", "archived": True,
+                        "id": command[3], "parent_channel_id": "100", "archived": True,
                     }))
                 self.assertEqual(command, emit)
                 return subprocess.CompletedProcess(command, 0)
 
             with patch.object(sys, "argv", args), patch.object(subprocess, "run", side_effect=run) as calls:
                 self.assertEqual(driver.main(), 0)
-                self.assertEqual([call.args[0] for call in calls.call_args_list], [archive, emit])
+                self.assertEqual([call.args[0] for call in calls.call_args_list], [*archives, emit])
 
             with patch.object(sys, "argv", args), patch.object(subprocess, "run") as calls:
-                calls.side_effect = subprocess.CalledProcessError(1, archive)
+                calls.side_effect = subprocess.CalledProcessError(1, archives[0])
                 self.assertEqual(driver.main(), 1)
-                self.assertEqual([call.args[0] for call in calls.call_args_list], [archive])
+                self.assertEqual([call.args[0] for call in calls.call_args_list], archives[:1])
 
             foreign_args = ["another-leg" if item == "leg-7" else item for item in args]
             with patch.object(sys, "argv", foreign_args), patch.object(subprocess, "run") as calls:

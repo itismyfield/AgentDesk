@@ -324,6 +324,10 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
     let db = Db::start(Duration::ZERO, 8).await;
     db.warm(4).await;
     let mut config = crate::config::Config::default();
+    #[cfg(unix)]
+    {
+        config.runtime.relay_verdict_source = crate::config::RelayVerdictSource::Composite;
+    }
     config.agents = serde_json::from_value(json!([
         {"id": "cell", "name": "Cell", "channels": {
             "claude": {"id": CELL.to_string(), "e2e_cell": true}
@@ -345,7 +349,7 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
         .restart
         .reconcile_done
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    registry.register_worker("claude".to_owned(), shared).await;
+    registry.register_worker("claude".to_owned(), shared.clone()).await;
     let api = axum::Router::new().nest("/api", app(&db.pool, Some(registry), config));
     let addr = serve(api).await;
     let alarms = AlarmRouter::for_process(None, None);
@@ -437,6 +441,18 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
             json!([CELL]),
             "{detail}"
         );
+    }
+    #[cfg(unix)]
+    for (channel, ok) in [(CELL_THREAD, true), (OPERATIONAL, false)] {
+        shared.mailboxes.handle(ChannelId::new(channel));
+        let (_, public, _) = http_get(addr, "/api/health").await;
+        let (_, detail, _) = http_get(addr, "/api/health/detail").await;
+        assert_eq!(public["ok"], ok, "{public}");
+        let verdict = |reason: &String| reason.starts_with("relay_verdict_");
+        assert_eq!(reasons(&public).iter().any(verdict), !ok, "{public}");
+        assert_eq!(reasons(&detail).iter().any(verdict), !ok, "{detail}");
+        assert_eq!(public["e2e_cells"]["alarm_count"], 1, "{public}");
+        assert_eq!(detail["e2e_cells"]["alarms"][0]["channel_id"], CELL_THREAD);
     }
     db.finish().await;
 }
