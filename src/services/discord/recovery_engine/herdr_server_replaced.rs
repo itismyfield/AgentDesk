@@ -1,7 +1,7 @@
 //! A row whose granted herdr server is gone or replaced: start the server, observe its policy,
 //! retire the old execution through the existing proofs, then wake the held queue.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -138,13 +138,46 @@ impl Drop for Claim {
     }
 }
 
+/// Consecutive failed recoveries per bot and channel, in memory only; a restart forgets them.
+static FAILURES: LazyLock<Mutex<HashMap<(String, u64), u32>>> = LazyLock::new(Default::default);
+
+/// Failures in a row after which a channel stops asking until a success is observed.
+const FAILURE_CAP: u32 = 5;
+
+fn failures() -> std::sync::MutexGuard<'static, HashMap<(String, u64), u32>> {
+    FAILURES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A recovery or the granted server answering clears the channel's failures and its cap.
+pub(in crate::services::discord) fn observed_success(shared: &SharedData, channel: u64) {
+    failures().remove(&(shared.token_hash.clone(), channel));
+}
+
+/// Counts one failure; true only for the one that reaches the cap.
+fn failed(shared: &SharedData, channel: u64) -> bool {
+    let mut failures = failures();
+    let count = failures
+        .entry((shared.token_hash.clone(), channel))
+        .or_default();
+    *count = count.saturating_add(1);
+    *count == FAILURE_CAP
+}
+
 /// One recovery per channel; a request while one runs is the same request. Held leaves the row,
-/// queue and hold file as they are; the queue's backstop asks again.
+/// queue and hold file as they are; the queue's backstop asks again. A channel at the failure cap
+/// asks no more; its inputs stay behind the existing hold notice.
 pub(in crate::services::discord) fn request(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
 ) {
+    let key = (shared.token_hash.clone(), channel.get());
+    if failures()
+        .get(&key)
+        .is_some_and(|count| *count >= FAILURE_CAP)
+    {
+        return;
+    }
     let Some(claim) = Claim::take(channel.get()) else {
         return;
     };
@@ -153,6 +186,7 @@ pub(in crate::services::discord) fn request(
         let _claim = claim;
         match recover(&shared, &provider, channel).await {
             outcome @ Ok(()) => {
+                observed_success(&shared, channel.get());
                 tracing::info!(
                     provider = provider.as_str(),
                     channel_id = channel.get(),
@@ -166,12 +200,22 @@ pub(in crate::services::discord) fn request(
                     "herdr_server_replaced",
                 );
             }
-            Err(error) => tracing::warn!(
-                provider = provider.as_str(),
-                channel_id = channel.get(),
-                %error,
-                "herdr_server_replaced"
-            ),
+            Err(error) => {
+                tracing::warn!(
+                    provider = provider.as_str(),
+                    channel_id = channel.get(),
+                    %error,
+                    "herdr_server_replaced"
+                );
+                if failed(&shared, channel.get()) {
+                    tracing::warn!(
+                        provider = provider.as_str(),
+                        channel_id = channel.get(),
+                        failures = FAILURE_CAP,
+                        "herdr_server_replaced_capped"
+                    );
+                }
+            }
         }
     });
 }
