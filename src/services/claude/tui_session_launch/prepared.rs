@@ -5,7 +5,6 @@ pub(super) struct Prepare<'a> {
     pub tmux_session_name: &'a str,
     pub working_dir_path: &'a std::path::Path,
     pub resolved_session_id: &'a str,
-    pub transcript: Option<&'a std::path::Path>,
     pub system_prompt: Option<&'a str>,
     pub launch: crate::services::claude_tui::session::ClaudeTuiLaunchSettings<'a>,
     pub hook_endpoint: String,
@@ -27,7 +26,6 @@ pub(super) fn prepare(
         tmux_session_name,
         working_dir_path,
         resolved_session_id,
-        transcript,
         system_prompt,
         launch,
         hook_endpoint,
@@ -87,14 +85,7 @@ pub(super) fn prepare(
     // A resume under an effort restart leaves the first submit to that restart's continuation.
     let owner_first = resume && session::owner_first_submit(resolved_session_id);
     let prepare = session::prepare_claude_tui_launch_with_continuation_owner;
-    let transcript = transcript
-        .filter(|_| resume)
-        .map(|path| (resolved_session_id, path));
-    let launch = session::ClaudeTuiLaunchSettings {
-        code_mode: launch_code_mode(channel_id, transcript),
-        ..launch
-    };
-    let session_files = prepare(&launch_config, launch, owner_first)?;
+    let session_files = prepare(&launch_config, launch.fast_mode, launch.effort, owner_first)?;
     session_prompt::record(launch_config.system_prompt.as_deref(), resume);
     let launch_script_path = session_files.launch_script_path.clone();
     *prepared_session_files = Some(session_files);

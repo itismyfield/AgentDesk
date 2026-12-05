@@ -17,7 +17,7 @@ import run_tui_relay as driver
 
 
 class ResetServer:
-    def __init__(self, channel="1559670200419352696", *, herdr=False):
+    def __init__(self, channel="900000000008476233", *, herdr=False):
         self.channel, self.herdr = channel, herdr
         self.cancel_status, self.cancel = 200, {"ok": True, "queued_remaining": 0}
         self.depth, self.relay_depth, self.channels, self.calls = 0, 0, [channel] if herdr else [], []
@@ -82,6 +82,7 @@ class ChannelResetTests(unittest.TestCase):
     def test_reset_preserves_server_owned_metadata_bytes(self):
         for herdr in (False, True):
             with self.subTest(herdr=herdr), tempfile.TemporaryDirectory() as tmp, ResetServer(herdr=herdr) as api:
+                self.assertTrue(api.channel == "900000000008476233", "default channel is not the synthetic fixture id")
                 root = Path(tmp)
                 before = self.seed(root, api.channel)
                 result = driver.reset_channel_state(base_url=api.base_url, channel_id=api.channel,

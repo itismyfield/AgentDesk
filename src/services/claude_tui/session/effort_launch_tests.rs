@@ -66,12 +66,9 @@ printf '%s\n' "$continuation" >> "$S3_REQUESTS"
             "effort 변경 처리를 위해 세션을 다시 시작했으니 중단된 작업을 이어서 진행하라";
         for effort in [Some("high"), Some("ultra"), None] {
             fs::write(&requests, "").unwrap();
-            let launch = ClaudeTuiLaunchSettings {
-                effort,
-                ..Default::default()
-            };
             let files =
-                prepare_claude_tui_launch_with_continuation_owner(config, launch, true).unwrap();
+                prepare_claude_tui_launch_with_continuation_owner(config, None, effort, true)
+                    .unwrap();
             let mut child = Command::new("/bin/bash")
                 .arg(&files.launch_script_path)
                 .env("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "1")
@@ -184,11 +181,7 @@ fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Optio
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
         config.claude_bin = ClaudeBinary::from_tmux_wrapper_argv(provider.to_str().unwrap());
         let files = if owner_first_submit {
-            let launch = ClaudeTuiLaunchSettings {
-                effort,
-                ..Default::default()
-            };
-            prepare_claude_tui_launch_with_continuation_owner(config, launch, true)
+            prepare_claude_tui_launch_with_continuation_owner(config, None, effort, true)
         } else {
             prepare_claude_tui_launch_with_settings(config, None, effort)
         }

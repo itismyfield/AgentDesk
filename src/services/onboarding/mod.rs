@@ -1594,7 +1594,6 @@ fn write_agentdesk_channel_bindings(
                 avatar_emoji: None,
                 preferred_intake_node_labels: None,
                 memory_group: None,
-                claude: Default::default(),
             });
             config.agents.len() - 1
         };
