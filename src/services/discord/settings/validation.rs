@@ -225,8 +225,8 @@ mod voice_channel_guard_tests {
 
     use super::*;
 
-    // A normal text-channel binding for the owning (codex) agent.
-    const TEXT_CHANNEL_ID: u64 = 1479671301387059200;
+    // A synthetic text-channel binding for the owning (codex) agent.
+    const TEXT_CHANNEL_ID: u64 = 9_000_000_000_000_008_476;
     // An unrelated channel that is not in the allowlist.
     const UNRELATED_CHANNEL_ID: u64 = 1111111111111111111;
 
@@ -243,7 +243,8 @@ mod voice_channel_guard_tests {
         fs::create_dir_all(&settings_dir).unwrap();
         fs::write(
             settings_dir.join("agentdesk.yaml"),
-            r#"
+            format!(
+                r#"
 server:
   port: 8791
 agents:
@@ -252,9 +253,10 @@ agents:
     provider: codex
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "{TEXT_CHANNEL_ID}"
         name: "adk-cdx"
 "#,
+            ),
         )
         .unwrap();
         let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -264,6 +266,21 @@ agents:
         let _config =
             crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
         f(&root);
+    }
+
+    #[test]
+    fn voice_guard_fixture_binds_only_synthetic_channel() {
+        with_temp_root(|_root| {
+            let text_channel = ChannelId::new(TEXT_CHANNEL_ID);
+            assert!(
+                has_configured_channel_binding(text_channel, None),
+                "the synthetic text channel must be bound by the fixture",
+            );
+            assert!(!has_configured_channel_binding(
+                ChannelId::new(UNRELATED_CHANNEL_ID),
+                None,
+            ));
+        });
     }
 
     use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};

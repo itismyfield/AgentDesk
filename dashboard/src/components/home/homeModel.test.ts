@@ -327,4 +327,21 @@ describe("home routines and usage", () => {
     expect([usageDetail(full, { enabled: true, pct: 100 }, tr), usageDetail(high, { enabled: true, pct: 100 }, tr)]).toEqual(["자동 진행 멈춤 기준 이상", undefined]);
     expect(usageDetail(full, { enabled: false, pct: 100 }, tr)).toBeUndefined();
   });
+
+  it("keeps Antigravity usage visible without treating it as an automatic pause", () => {
+    const bucket = { name: "7d Gemini", limit: 100, used: 100, remaining: 0, reset: 0 };
+    const rows = buildUsageRows([
+      { provider: "antigravity", buckets: [bucket], stale: false },
+      { provider: "codex", buckets: [{ ...bucket, name: "7d" }], stale: false },
+      { provider: "antigravity", profile_id: "mac-mini", buckets: [], stale: false },
+    ], true);
+    const rule = { enabled: true, pct: 100 };
+    expect(rows.map((row) => [row.group, row.label, row.pct])).toEqual([
+      ["Antigravity", "7일 Gemini", 100], ["Codex", "7일", 100], [null, "Antigravity mac-mini", null],
+    ]);
+    expect(usageDetail(rows[0], rule, tr)).toBeUndefined();
+    expect(usageDetail(rows[2], rule, tr)).toBe("확인 불가");
+    expect(buildTriageAlerts({ usageRows: rows, rule, sessions: [], health: null, tr, isKo: true })
+      .map((alert) => alert.title)).toEqual(["Codex 7일 100%"]);
+  });
 });
