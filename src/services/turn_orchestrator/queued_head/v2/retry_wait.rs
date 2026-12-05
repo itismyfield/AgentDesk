@@ -26,6 +26,16 @@ impl Owner {
         })
     }
 
+    /// An autonomous recheck also waits for an idle-observer deadline.
+    #[cfg(unix)]
+    pub fn retry_waiting_for_recheck(&self, front: &Front) -> bool {
+        self.snapshot
+            .retry
+            .wait
+            .as_ref()
+            .is_some_and(|wait| wait.armed && holds(wait, front))
+    }
+
     /// Retry a missing observer even without an attachment wake. Under the staged policy the
     /// original's readiness deadline settles it after the automatic retries stop.
     #[cfg(unix)]

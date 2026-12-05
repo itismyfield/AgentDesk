@@ -77,6 +77,16 @@ pub struct Owner {
     /// Whether the open commit candidate settles a delivered input: its landing, here or in a
     /// later recovery, warms the session.
     warming: bool,
+    #[cfg(unix)]
+    drive_changes: tokio::sync::watch::Sender<()>,
+}
+
+#[cfg(unix)]
+pub struct DriveState {
+    pub source: (u64, u64),
+    pub blocked: Option<&'static str>,
+    pub due: Option<u64>,
+    pub changes: tokio::sync::watch::Receiver<()>,
 }
 
 /// The owner's unattempted front as the drive hands it on: its slot's ticket and the original.
@@ -251,6 +261,8 @@ impl Owner {
             starts: start_failure::Starts::default(),
             warm,
             warming: false,
+            #[cfg(unix)]
+            drive_changes: tokio::sync::watch::channel(()).0,
         };
         // A restored bootstrap is possibly sent; missing deadline never proves NotSent.
         let mut restored = owner.snapshot.clone();
@@ -442,14 +454,56 @@ impl Owner {
     /// The unattempted queue front, named by the ticket bound to its slot; a migrated or partly
     /// admitted front has none and still runs, without settling any ticket.
     pub fn front(&self) -> Option<Front> {
-        if self.snapshot.head_injection.is_some() || self.starts.closing.is_some() {
-            return None;
+        let original = self.snapshot.items.first()?;
+        self.front_block(original)
+            .is_none()
+            .then(|| (self.snapshot.front_ticket(), original.clone()))
+    }
+
+    fn front_block(&self, original: &PendingQueueItem) -> Option<&'static str> {
+        if self.snapshot.head_injection.is_some() {
+            Some("head_injection")
+        } else if self.starts.closing.is_some() {
+            Some("start_closing")
+        } else if self.effort_blocks(Some(original)) {
+            Some("effort_restart")
+        } else {
+            None
         }
-        let original = self.snapshot.items.first()?.clone();
-        if self.effort_blocks(Some(&original)) {
-            return None;
+    }
+
+    #[cfg(unix)]
+    pub fn drive_state(&self, notices: bool) -> Option<DriveState> {
+        let head = self
+            .snapshot
+            .head_injection
+            .as_ref()
+            .map(|head| &head.original);
+        let original = head.or_else(|| self.snapshot.items.first())?;
+        let blocked = self.front_block(original).or_else(|| {
+            if self.front_outstanding() {
+                Some("outstanding_claim")
+            } else {
+                self.front()
+                    .filter(|front| self.retry_waiting(front))
+                    .map(|_| "retry_wait")
+            }
+        });
+        Some(DriveState {
+            source: (original.message_id, original.queued_generation),
+            blocked,
+            due: self.drive_due(notices),
+            changes: self.drive_changes.subscribe(),
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn drive_due(&self, notices: bool) -> Option<u64> {
+        if notices {
+            self.settle_due()
+        } else {
+            self.deadline_due()
         }
-        Some((self.snapshot.front_ticket(), original))
     }
 
     /// The queued originals behind the front that join its one prompt, merged as the legacy queue
@@ -582,7 +636,7 @@ impl Owner {
         if !self.front().is_some_and(|now| is_front(&now, front)) {
             return Err("not the owner's unattempted front".into());
         }
-        self.front_grant = None;
+        self.revoke_front();
         self.held = Some(front.1.message_id);
         Ok(())
     }
