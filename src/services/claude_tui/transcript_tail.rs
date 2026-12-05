@@ -286,37 +286,52 @@ pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> 
         repl_mode: Option<bool>,
     }
 
-    const PROBE_BYTES: u64 = 2 * 1024 * 1024;
+    const BLOCK_BYTES: usize = 64 * 1024;
     let mut file = std::fs::File::open(path).ok()?;
-    let start = file.metadata().ok()?.len().saturating_sub(PROBE_BYTES);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut tail = Vec::new();
-    file.take(PROBE_BYTES).read_to_end(&mut tail).ok()?;
-    if !tail.ends_with(b"\n") {
-        return None;
-    }
-    let records = if start == 0 {
-        &tail[..]
-    } else {
-        // The first line of a bounded suffix may start in the middle of a record.
-        tail.splitn(2, |byte| *byte == b'\n').nth(1)?
-    };
+    let mut offset = file.metadata().ok()?.len();
+    let mut block = [0; BLOCK_BYTES];
+    let mut reversed_line = Vec::new();
     let mut interactive_turn = false;
-    for line in records.rsplit(|byte| *byte == b'\n') {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
+    let mut at_end = true;
+    while offset > 0 {
+        let len = offset.min(BLOCK_BYTES as u64) as usize;
+        offset -= len as u64;
+        let bytes = &mut block[..len];
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        file.read_exact(bytes).ok()?;
+        if at_end && !bytes.ends_with(b"\n") {
+            return None;
         }
-        let record: Record = serde_json::from_slice(line).ok()?;
-        let own_session = record.session_id.as_deref() == Some(session_id);
-        if record.kind == "repl-mode" {
-            return own_session.then_some(record.repl_mode).flatten();
+        at_end = false;
+
+        // Keep a split record across blocks and flush the first row at offset zero.
+        for byte in bytes
+            .iter()
+            .rev()
+            .copied()
+            .chain((offset == 0).then_some(b'\n'))
+        {
+            if byte != b'\n' {
+                reversed_line.push(byte);
+                continue;
+            }
+            if reversed_line.iter().all(u8::is_ascii_whitespace) {
+                reversed_line.clear();
+                continue;
+            }
+            reversed_line.reverse();
+            let record: Record = serde_json::from_slice(&reversed_line).ok()?;
+            reversed_line.clear();
+            if record.session_id.as_deref() == Some(session_id) {
+                if record.kind == "repl-mode" {
+                    return record.repl_mode;
+                }
+                interactive_turn |=
+                    record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
+            }
         }
-        interactive_turn |= own_session
-            && record.kind == "assistant"
-            && record.entrypoint.as_deref() == Some("cli");
     }
-    // A completed interactive turn can establish ordinary mode only if the whole log was read.
-    (start == 0 && interactive_turn).then_some(false)
+    interactive_turn.then_some(false)
 }
 
 /// True only when the transcript's recorded entrypoint is an SDK one.
