@@ -381,6 +381,21 @@ jobs:
           python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
             --json-out "$NEXTEST_DIR/compare.json"
 
+      - name: Bind reusable evidence to the checkout
+        id: sweep_proof
+        if: github.run_attempt == 1 && github.ref == 'refs/heads/main'
+        run: python3 scripts/ci/reuse_pr_sweep.py record
+      - name: Upload reusable sweep evidence
+        if: steps.sweep_proof.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextest-reuse-${{ steps.sweep_proof.outputs.tree }}
+          path: |
+            ${{ runner.temp }}/nextest/plan/plan.json
+            ${{ runner.temp }}/nextest-results
+          if-no-files-found: error
+          retention-days: 7
+
   lint:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}

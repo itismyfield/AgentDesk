@@ -12,10 +12,30 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from tests import test_comment_only_ci_gate as workflow_fixtures
 from tests import test_nextest_ci as fixtures
 from tests import test_nextest_timings as timing_fixtures
 
 from scripts.ci import reuse_pr_sweep
+
+
+class PrCacheGate(unittest.TestCase):
+    def test_reuse_preserves_current_pr_cap_and_main_only_sources_leave_pr_checks_required(self):
+        simulate = workflow_fixtures.WorkflowSimulation
+        paths = workflow_fixtures.HEAVY_RAW
+        full = simulate(paths, "false", sweep_cache="full")
+        self.assertEqual(full.results["rust_build"], "skipped")
+        self.assertEqual(full.gate(), "success")
+        rejected_cap = simulate(paths, "false", sweep_cache="full", cap_outcome="failure")
+        self.assertEqual(rejected_cap.results["scripts"], "success")
+        self.assertEqual(rejected_cap.results["rust_tests"], "success")
+        main_proof = simulate(paths, "false", sweep_cache="sweep")
+        self.assertEqual(main_proof.results["rust_tests"], "skipped")
+        self.assertEqual(main_proof.results["test_non_lib"], "skipped")
+        self.assertEqual(main_proof.results["base_compare"], "success")
+        self.assertEqual(main_proof.gate(), "success")
+        missing_base = simulate(paths, "false", sweep_cache="sweep", forced={"base_compare": "skipped"})
+        self.assertEqual(missing_base.gate(), "failure")
 
 
 class ReusePrSweep(fixtures.Fixture):
@@ -68,26 +88,29 @@ class ReusePrSweep(fixtures.Fixture):
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", source)
         return self.git("rev-parse", "HEAD")
 
-    def invoke(self, *, omitted=None, expired=False, tampered=False):
+    def invoke(self, *, omitted=None, expired=False, tampered=False, pr=False, endpoints_extra=None):
         blob = BytesIO()
         with ZipFile(blob, "w") as archive:
             archive.write(self.dir / "plan/plan.json", "nextest/plan/plan.json")
+            archive.writestr("nextest-results/sweep-context.json", json.dumps({"pr": 123}))
             for path in (self.dir / "results").glob("worker-*/*"):
                 if (path.parent.name, path.name) != omitted:
                     archive.write(path, f"nextest-results/{path.parent.name}/{path.name}")
         data = blob.getvalue()
+        proof = {"name": f"nextest-reuse-{self.tree if pr else self.merge}", "expired": expired, "id": 17,
+                 "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+                 "workflow_run": {"id": 7}}
         endpoints = {
             f"commits/{self.landed}/pulls?per_page=100": [self.pull],
             f"actions/workflows/ci-pr.yml/runs?event=pull_request&head_sha={self.head['sha']}&per_page=20":
                 {"workflow_runs": [self.run]},
-            "actions/runs/7/artifacts?per_page=100": {"artifacts": [{
-                "name": f"nextest-reuse-{self.merge}", "expired": expired, "id": 17,
-                "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
-            }]},
+            "actions/runs/7/artifacts?per_page=100": {"artifacts": [proof]},
+            f"actions/artifacts?name=nextest-reuse-{self.tree}&per_page=30": {"artifacts": [proof]},
             f"git/commits/{self.merge}": self.merge_commit,
             "actions/artifacts/17/zip": data + b"x" if tampered else data,
             "actions/runs/7/attempts/1/jobs?per_page=100": {"jobs": self.jobs},
             "actions/runs/7": self.run,
+            **(endpoints_extra or {}),
         }
 
         def api(repo, endpoint):
@@ -100,13 +123,13 @@ class ReusePrSweep(fixtures.Fixture):
                "GITHUB_OUTPUT": str(self.dir / "outputs")}
         with patch.object(reuse_pr_sweep, "api", side_effect=api), patch.dict(os.environ, env), chdir(self.checkout):
             with redirect_stdout(StringIO()) as output:
-                reuse_pr_sweep.main()
+                reuse_pr_sweep.main("pr" if pr else None)
         return output.getvalue()
 
     def test_matching_tree_reuses_full_sweep_and_changed_main_tree_falls_back(self):
         # A different commit ID models a squash merge. The first push carries the same tree.
         self.assertNotEqual(self.merge, self.landed)
-        self.assertIn("Reused CI PR #123", self.invoke())
+        self.assertIn("Reused full sweep for PR #123", self.invoke())
         bundle = self.dir / "nextest-reused"
         plan = reuse_pr_sweep.nextest.load_plan(bundle / "plan.json")
         self.assertEqual(plan["identity"]["sha"], self.landed)
@@ -142,6 +165,47 @@ class ReusePrSweep(fixtures.Fixture):
                 self.assertIn("will run the full sweep", self.invoke(**options))
                 self.assertFalse((self.dir / "nextest-reused").exists())
                 self.assertFalse((self.dir / "outputs").exists())
+
+    def test_stacked_pr_rebase_reuses_pr_checks_only_while_base_tree_matches(self):
+        old_base = self.merge_commit["parents"][0]["sha"]
+        base_tree = self.git("rev-parse", f"{old_base}^{{tree}}")
+        head = self.landed
+        git_identity = ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com")
+        squash = self.git(*git_identity, "commit-tree", base_tree, "-m", "lower PR squash")
+        rebased = self.git(*git_identity, "commit-tree", self.tree, "-p", squash, "-m", "rebased upper PR")
+        self.landed = self.git(*git_identity, "commit-tree", self.tree, "-p", squash, "-p", rebased, "-m", "merge ref")
+        self.git("branch", "origin/main", squash)
+        self.git("checkout", "-q", "--detach", self.landed)
+        self.event.write_text(json.dumps({"number": 123, "pull_request": {
+            "head": {**self.head, "sha": rebased}, "base": {**self.pull["base"], "sha": squash}
+        }}))
+        endpoints = {
+            f"git/commits/{old_base}": {"sha": old_base, "tree": {"sha": base_tree}},
+            f"git/commits/{self.head['sha']}": {"tree": {"sha": self.tree}},
+            f"compare/{old_base}...{self.head['sha']}?per_page=1": {"merge_base_commit": {"sha": old_base}},
+        }
+        self.assertIn("Reuse full from Actions run 7", self.invoke(pr=True, endpoints_extra=endpoints))
+        outputs = self.dir / "outputs"
+        self.assertEqual(outputs.read_text(), "mode=full\n")
+        outputs.unlink()
+
+        endpoints[f"git/commits/{old_base}"]["tree"]["sha"] = self.tree
+        self.assertIn("comparison base tree changed", self.invoke(pr=True, endpoints_extra=endpoints))
+        self.assertFalse(outputs.exists())
+
+        # The full main suite proves the sweep, leaving the PR-only gate to this PR.
+        self.run.update(path=".github/workflows/ci-main.yml", event="push", head_sha=self.merge, head_branch="main")
+        self.merge_commit["parents"] = [{"sha": old_base}]
+        evidence = next(job for job in self.jobs if job["name"] == "Rust tests evidence")
+        self.jobs = [evidence, *(job for job in self.jobs if job["name"].startswith("Rust tests (worker "))]
+        self.jobs.extend({"name": name, "status": "completed", "conclusion": "success"} for name in (
+            "Rust tests build and plan", "Main non-lib tests", "Main lint and non-lib tests",
+            "Main script checks", "Main script checks (guards)", "Main script checks (census)",
+            "Main script checks (contracts)", "Main script checks (contracts2)",
+        ))
+        endpoints[f"git/commits/{old_base}"]["tree"]["sha"] = base_tree
+        self.assertIn("Reuse sweep from Actions run 7", self.invoke(pr=True, endpoints_extra=endpoints))
+        self.assertEqual(outputs.read_text(), "mode=sweep\n")
 
 
 class ReusedArtifacts(unittest.TestCase):

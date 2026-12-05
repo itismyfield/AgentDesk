@@ -71,18 +71,23 @@ def context_verdict(name, needs):
     if changes.get("result") != "success":
         return False, [f"Changed paths result is {changes.get('result')!r}; failing closed"]
     outputs = changes.get("outputs") if isinstance(changes.get("outputs"), dict) else {}
+    cache = outputs.get("sweep_cache", "")
     ok, lines = True, []
     for jobs, terms in CONTEXTS[name]:
         expected = _gate(terms, outputs)
         for job in jobs:
             entry = needs.get(job)
             result = entry.get("result") if isinstance(entry, dict) else None
+            if expected is True and cache == "sweep" and job in ("rust_tests", "test_non_lib", "test_evidence"):
+                expected_job = False
+            else:
+                expected_job = expected
             if isinstance(expected, str):
                 ok, line = False, f"{job}: {expected}"
             elif entry is None:
                 ok, line = False, f"{job}: missing from needs"
-            elif result == "success" or (result == "skipped" and not expected):
-                line = f"{job}: {result} (expected to run: {str(expected).lower()})"
+            elif result == "success" or (result == "skipped" and not expected_job):
+                line = f"{job}: {result} (expected to run: {str(expected_job).lower()})"
             else:
                 ok, line = False, f"{job}: {result!r} but expected to run: {str(expected).lower()}"
             lines.append(line)
@@ -91,13 +96,24 @@ def context_verdict(name, needs):
 
 def gate_verdict(needs, pins_outcome):
     """(ok, [(context, ok, lines)]): every context passes, and no needs job escapes judgement."""
+    judged = {"changes", *(job for gates in CONTEXTS.values() for jobs, _ in gates for job in jobs)}
+    changes = needs.get("changes") if isinstance(needs, dict) else None
+    outputs = changes.get("outputs") if isinstance(changes, dict) else None
+    cache = outputs.get("sweep_cache", "") if isinstance(outputs, dict) else ""
+    if cache == "full":
+        ok = (pins_outcome == "success" and changes.get("result") == "success"
+              and set(needs) == judged
+              and all(isinstance(needs[job], dict) and needs[job].get("result") == "skipped"
+                      for job in judged - {"changes"}))
+        return ok, [(GATE, ok, ["verified prior PR result" if ok else "invalid PR cache hit"])]
     rows = []
     for name in CONTEXTS:
         ok, lines = context_verdict(name, needs)
         if name in PINNED_CONTEXTS and pins_outcome != "success":
             ok, lines = False, [*lines, f"pinned judge and CI structure: {pins_outcome!r}"]
         rows.append((name, ok, lines))
-    judged = {"changes", *(job for gates in CONTEXTS.values() for jobs, _ in gates for job in jobs)}
+    if cache not in ("", "sweep"):
+        rows.append((GATE, False, ["invalid sweep reuse"]))
     unjudged = sorted(set(needs) - judged) if isinstance(needs, dict) else []
     if unjudged:
         rows.append((GATE, False, [f"needs job {job} is judged by no context" for job in unjudged]))
@@ -110,6 +126,9 @@ def cmd_required_gate(ci, args):
         needs = json.loads(Path(raw[1:]).read_text() if raw and raw.startswith("@") else raw or "")
     except (OSError, ValueError) as exc:
         print(f"::error::needs JSON unreadable: {exc}")
+        return 1
+    if os.environ.get("RUN_CANCELLED") == "true":
+        print("::error::CI required: run cancelled")
         return 1
     ok, rows = gate_verdict(needs, os.environ.get("PINS_OUTCOME"))
     table = [f"## {GATE}: {'PASS' if ok else 'FAIL'}", "", "| check | result | evidence |", "|---|---|---|"]

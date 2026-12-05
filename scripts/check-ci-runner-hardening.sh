@@ -370,7 +370,7 @@ unless script_checks_job.is_a?(Hash)
   warn "#{path}: Script checks runner job (scripts) must be a YAML mapping"
   exit 1
 end
-unless script_checks_job["if"] == "${{ !github.event.pull_request.draft && !cancelled() }}"
+unless script_checks_job["if"] == PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}")
   warn "#{path}: Script checks runner job must use !cancelled() for producer-failure fallback"
   exit 1
 end
@@ -398,6 +398,15 @@ expected_closure_if = {
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate,
   "required_contexts" => "${{ always() }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 }
+%w[lint scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
+  expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
+end
+cache_steps = Array(jobs.dig("changes", "steps")).select { |step| %w[sweep_cache reused_cap].include?(step["id"]) }
+cache_wiring = [jobs.dig("changes", "outputs", "sweep_cache"), cache_steps]
+unless Digest::SHA256.hexdigest(JSON.generate(canonical_yaml(cache_wiring))) == PrNextestWiring::CACHE_LOOKUP_SHA
+  warn "#{path}: changed-paths cache verification must remain exact"
+  exit 1
+end
 closure = []
 frontier = ["required_contexts"]
 until frontier.empty?
@@ -448,8 +457,10 @@ expected_required_job = {
     {"uses" => "actions/checkout@v4"},
     {"name" => "Verify pinned judge and CI structure", "id" => "pins", "continue-on-error" => true,
      "env" => {"BASH_ENV" => "/dev/null"}, "shell" => "bash", "run" => pin_run},
-    {"name" => "Judge required checks",
-     "env" => {"BASH_ENV" => "/dev/null", "NEEDS_JSON" => "${{ toJSON(needs) }}", "PINS_OUTCOME" => "${{ steps.pins.outcome }}"},
+    {"name" => "Mark cancelled run", "id" => "cancellation", "if" => "${{ cancelled() }}",
+     "run" => 'echo "cancelled=true" >> "$GITHUB_OUTPUT"' + "\n"},
+    {"name" => "Judge required checks", "if" => "${{ always() }}",
+     "env" => {"BASH_ENV" => "/dev/null", "NEEDS_JSON" => "${{ toJSON(needs) }}", "PINS_OUTCOME" => "${{ steps.pins.outcome }}", "RUN_CANCELLED" => "${{ steps.cancellation.outputs.cancelled }}"},
      "run" => "python3 scripts/ci/nextest_ci.py required-gate"},
   ],
 }
@@ -460,7 +471,7 @@ end
 required_key_node = jobs_node.children.each_slice(2).find { |key_node, _| key_node.is_a?(Psych::Nodes::Scalar) && key_node.value == "required_contexts" }&.first
 required_source = required_key_node && raw_job_source(path, required_key_node).gsub(/\b[0-9a-f]{64}\b/, "<sha256>")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "b2f542fbe00609b7ecbe55df22342b08c00540da0e4b75598f2f7ecd0435cbe6"
+unless required_source_sha256 == "23057cb4862ed26f1999c3bf7f6e8aaa21915df7e1194227215a3c0e50410a71"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end
@@ -629,7 +640,7 @@ script_check_shard_jobs.each do |job_id, shard|
   expected_raw_shard_job = {
     "name" => "Script checks runner (#{shard})",
     "needs" => "changes",
-    "if" => "${{ !github.event.pull_request.draft && !cancelled() }}",
+    "if" => PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}"),
     "runs-on" => "ubuntu-latest",
     "timeout-minutes" => shard_timeout,
     "steps" => [
@@ -749,7 +760,7 @@ expected_uploads = {
   "scripts_contracts" => GeneratedArtifactSteps.uploads("pr"),
   "test_evidence" => [{"name" => "Upload PR scope observation", "if" => "${{ !cancelled() }}", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-pr-scope-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/scope-observation.json", "if-no-files-found" => "error", "retention-days" => 14}},
     {"name" => "Upload census execution evidence", "if" => "${{ steps.audit.outputs.census_evidence_dir != '' }}", "continue-on-error" => true, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "legacy-body-census-test-evidence-${{ github.run_attempt }}", "path" => "${{ steps.audit.outputs.census_evidence_dir }}", "if-no-files-found" => "warn", "retention-days" => 7}},
-    {"name" => "Upload reusable sweep evidence", "if" => "steps.audit.outcome == 'success' && github.run_attempt == 1 && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-reuse-${{ github.sha }}", "path" => "${{ runner.temp }}/nextest/plan/plan.json\n${{ runner.temp }}/nextest-results\n", "if-no-files-found" => "error", "retention-days" => 7}}],
+    {"name" => "Upload reusable sweep evidence", "if" => "steps.sweep_proof.outcome == 'success'", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-reuse-${{ steps.sweep_proof.outputs.tree }}", "path" => "${{ runner.temp }}/nextest/plan/plan.json\n${{ runner.temp }}/nextest-results\n", "if-no-files-found" => "error", "retention-days" => 7}}],
   "rust_build" => [{"name" => "Upload nextest plan", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-plan", "path" => "${{ runner.temp }}/nextest", "if-no-files-found" => "error", "retention-days" => 1}}],
   "rust_tests" => [{"name" => "Upload worker results", "if" => "always()", "timeout-minutes" => 10, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/nextest-result", "if-no-files-found" => "warn", "retention-days" => 7}}],
   "rust_scope" => [{"name" => "Upload worker results", "if" => "always()", "timeout-minutes" => 10, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/nextest-result", "if-no-files-found" => "warn", "retention-days" => 7}}],
@@ -769,9 +780,9 @@ targets = PrNextestWiring.targets(ARGV.fetch(2)).merge({
     "label" => "cross-OS job",
     "name" => 'Fast check + non-PG tests (${{ matrix.os }})',
     "needs" => "changes",
-    "if" => "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}",
+    "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "a684faf2f7569abde75876a770678c3c7208f9f6c3f6f06f4711eb98f469ba6d",
+    "job_sha256" => "1a9430c37b83ee55b411d841144670bdf1699ace19ac19a3d53500dbaf911e92",
     "cargo_steps" => {
       "cargo check" => {
         "commands" => ["cargo check --workspace --all-targets"],
@@ -783,9 +794,9 @@ targets = PrNextestWiring.targets(ARGV.fetch(2)).merge({
     "label" => "cross-OS exact targets job",
     "name" => 'Windows exact targets (${{ matrix.os }})',
     "needs" => "changes",
-    "if" => "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}",
+    "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "4d9ff695c9d13d016955896b145475ffb668a8f55568c54809eb2ee0f062bf1c",
+    "job_sha256" => "1f6dc098af3f9055d890d23476d97dd1e5baeaed295dda3efdbab845ee398caa",
     "cargo_steps" => {
       "Writer namespace exact Windows targets" => {
         "commands" => ["./scripts/ci/run-writer-namespace-windows-targets.sh"],
@@ -811,7 +822,7 @@ targets = PrNextestWiring.targets(ARGV.fetch(2)).merge({
     "if" => built_gate,
     "runs_on" => "ubuntu-latest",
     "job_timeout_minutes" => 50,
-    "job_sha256" => "0ba04180c0d6906cac539a3e559e37ca766784e2a5caf1e331038ab55ea74f90",
+    "job_sha256" => "3b1fe7cdcf6917d0026011c3921f546d00defd6ff5243083441253dc02be93f1",
     "cargo_steps" => {
       "Reuse archived lib test binary" => {
         "commands" => ['python3 scripts/ci/lib-test-artifact.py prepare-nextest --source "$RUNNER_TEMP/nextest" --directory "$RUNNER_TEMP/lib-test-artifact"'],
@@ -828,9 +839,9 @@ targets = PrNextestWiring.targets(ARGV.fetch(2)).merge({
     "label" => "relay-authority mutations job",
     "name" => "Relay authority mutations (${{ matrix.shard }})",
     "needs" => "changes",
-    "if" => "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}",
+    "if" => PrNextestWiring.cache_gate(relay_gate),
     "runs_on" => "ubuntu-latest",
-    "job_sha256" => "9fca840bff4131995e9c834a78280a86d36236e6780d80ca500eb59d36342085",
+    "job_sha256" => "10b25252f8c361baeca11b48c92b633766da3be9d8c98ff28acadcc815ae0cdf",
     "job_timeout_minutes" => 80,
     "cargo_steps" => {
       "Fetch Cargo dependencies" => {
@@ -993,8 +1004,8 @@ warm_workflow=".github/workflows/ci-windows-cache-warm.yml"
 nightly_workflow=".github/workflows/ci-nightly.yml"
 sccache_action=".github/actions/sccache-or-nothing/action.yml"
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 557fa0230c2be67279c87bdf8fb2e84d8cca122046949c4a8e55e14934cdb8bf || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0aa2efa09b1dd9a731f6674fb50d1eec20a164cd757fb8279bf420541c068125 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb d66fddda72079d906a69f00057d0b5676d4c324fa9174bf0f8231896cfc1e109 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb b0353eb2bcfb6ae17d88cbad4653a3bb25a322e33413feb503cf2eb6b3a1950c || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml eb2bed4b88d18e067175c1e4055471116da4b9fceb849a16e267dc5fe4686965 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 386d3beee4a400a3460e3d7ff5b6035c4dd946c6a7a8537125f7ca06ace83f0b || exit 1

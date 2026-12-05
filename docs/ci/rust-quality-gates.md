@@ -98,8 +98,8 @@ production-only, test-aware, or repo-wide before adding hard gates.
 `just test-non-pg` runs the classifier's non-PG lib tests locally using the same
 helper as nightly Windows. CI does not call the recipe. When a full sweep
 runs, `rust_build` archives the lib tests and plans every listed test. CI Main
-and PRs into main derive their 12-worker matrices from that plan. Other PRs
-can use up to 12 workers per phase, and Nightly uses six. Each worker has its
+and CI PR derive their 12-worker matrices from that plan. Nightly uses six.
+Each worker has its
 own PostgreSQL service. `test_evidence` audits
 that every planned test ran. Main also compares the compiled inventory with
 source and relay authority requirements in `test_evidence`. The

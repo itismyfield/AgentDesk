@@ -594,6 +594,9 @@ def evaluate(expr: str, lookup) -> object:
     whole = re.fullmatch(r"\$\{\{(.*)\}\}", expr, re.S)
     if whole:
         expr = whole.group(1).strip()
+    cache_guard = re.search(r" && (needs\.changes\.outputs\.sweep_cache (?:!= 'full'|== ''))", expr)
+    if cache_guard:
+        return truthy(evaluate(cache_guard[1], lookup)) and evaluate(expr.replace(cache_guard[0], "", 1), lookup)
     guarded_needs = re.search(r"\b[A-Za-z_][\w]*\s*\(", expr) and re.search(r"\bneeds\.", expr)
     if guarded_needs and expr not in PR_SCOPE_CONDITIONS:
         return cancelled_path_gate(expr, lookup)
@@ -700,14 +703,18 @@ class WorkflowSimulation:
         run_cancelled: bool = False,
         scope_workers: str = "[]",
         ci_metadata_only: str | None = None,
+        sweep_cache: str = "",
+        cap_outcome: str = "success",
     ):
         self.run_cancelled = run_cancelled
         self.scope_workers = scope_workers
         self.jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         gate_outputs = {"comment_only": comment_only, "rust_tests_skip": rust_tests_skip,
                         "rust_lint_skip": rust_lint_skip, "ci_metadata_only": ci_metadata_only}
-        steps = {"filter": filters, "comment_only": {k: v for k, v in gate_outputs.items() if v is not None}}
-        outcomes = {"filter": "success", "comment_only": gate_outcome}
+        steps = {"filter": filters, "comment_only": {k: v for k, v in gate_outputs.items() if v is not None},
+                 "sweep_cache": {"mode": sweep_cache}}
+        outcomes = {"filter": "success", "comment_only": gate_outcome,
+                    "sweep_cache": "success", "reused_cap": cap_outcome}
 
         def step_lookup(name: str) -> object:
             parts = name.split(".")

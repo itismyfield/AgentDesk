@@ -19,8 +19,8 @@ def phase_layout(ci, args, weights):
     reason = None
     if branch.startswith("land/batch-"):
         reason = "landing-batch"
-    elif os.environ.get("PR_BASE_REF") == "main":
-        reason = "main-sweep"
+    elif os.environ.get("PR_FULL_SWEEP") == "1":
+        reason = "required-full-sweep"
     else:
         try:
             _, base = nextest_required.comparison_base(
