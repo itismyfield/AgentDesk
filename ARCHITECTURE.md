@@ -92,6 +92,7 @@ src/
 │   ├── direct.rs
 │   ├── discord.rs
 │   ├── discord_channel_create.rs
+│   ├── discord_thread_archive.rs
 │   ├── discord_thread_create.rs
 │   ├── discord_thread_create_lock.rs
 │   ├── doctor.rs
@@ -1970,6 +1971,7 @@ src/
 │   │   │   ├── boot_hold.rs
 │   │   │   ├── channel_home_seed.rs
 │   │   │   ├── consumer_ports.rs
+│   │   │   ├── e2e_cells.rs
 │   │   │   ├── headless_turn.rs
 │   │   │   ├── liveness_authority.rs
 │   │   │   ├── mailbox.rs
