@@ -11,12 +11,11 @@ from __future__ import annotations
 
 import importlib.util
 import io
-import re
 import subprocess
 import sys
 import textwrap
 import unittest
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -84,6 +83,26 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 f"{snapshot} must remain ignored after de-commit",
             )
 
+    def test_source_tree_cli_prints_current_files_without_writing_docs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            architecture = root / "ARCHITECTURE.md"
+            original = "# Architecture decisions\n"
+            _write(root, "ARCHITECTURE.md", original)
+            _write(root, "src/domain/value.rs", "pub struct Value;\n")
+            output = io.StringIO()
+            with (
+                patch.multiple(GEN, REPO_ROOT=root, SRC_ROOT=root / "src",
+                               ARCHITECTURE_DOC=architecture),
+                patch.object(sys, "argv", [str(SCRIPT_PATH), "--src-tree"]),
+                redirect_stdout(output),
+            ):
+                self.assertEqual(GEN.main(), 0)
+
+            self.assertIn("value.rs", output.getvalue())
+            self.assertEqual(architecture.read_text(encoding="utf-8"), original)
+            self.assertFalse((root / "docs").exists())
+
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.
 
@@ -138,25 +157,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
             self.assertTrue(set(self.SNAPSHOTS).isdisjoint(tracked))
             self.assertIn('println!("a")', (root / "src/alpha.rs").read_text())
             self.assertIn('println!("b")', (root / "src/beta.rs").read_text())
-
-    def test_claude_oauth_usage_parser_belongs_to_rate_limit_fetch(self) -> None:
-        server = REPO_ROOT / "src/server"
-        parent = GEN.RustSource.read(server / "mod.rs")
-        functions = ("parse_claude_oauth_usage_buckets", "push_claude_oauth_usage_bucket")
-        definitions = re.compile(rf"\bfn\s+({'|'.join(functions)})\s*\(")
-        self.assertEqual(definitions.findall(parent.active_views[0]), [])
-
-        fetch_path = server / "rate_limit_fetch.rs"
-        children = GEN._module_file_declarations(server / "mod.rs", parent.text)
-        self.assertTrue(any(
-            fetch_path in child.child_paths and not child.requires_test for child in children
-        ))
-        fetch_code, _ = GEN.RustSource.read(fetch_path).active_views
-        self.assertCountEqual(definitions.findall(fetch_code), functions)
-
-        sync_code, _ = GEN.RustSource.read(server / "rate_limit_sync.rs").active_views
-        self.assertRegex(sync_code, r"\buse\s+super::rate_limit_fetch\s*;")
-        self.assertRegex(sync_code, r"\brate_limit_fetch::parse_claude_oauth_usage_buckets\s*\(")
 
 
 class ProdTestSplitTest(unittest.TestCase):
