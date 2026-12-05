@@ -99,3 +99,71 @@ async fn missing_placement_provider_keeps_reservation_and_never_uses_another_bot
     assert!(boot.unresolved_child(72).is_some());
     assert_eq!(calls(&[other]), [0]);
 }
+
+#[test]
+fn checked_thread_relation_is_independent_of_writer_selection() {
+    use crate::services::session_host::surface_policy::{Relation, relation};
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    use poise::serenity_prelude::{Channel, ChannelType};
+
+    let _boot = test_override::force_channels(&[(81, ClaudeTui)]);
+    let boot = boot_snapshot().unwrap();
+    boot.reserve_boot_children(&[(86, 81)]);
+    assert_eq!(relation(86), Relation::NotChild);
+    assert_eq!(parent_policy(86), PolicyHost::Tmux);
+
+    assert!(record_discord_channel_read(81, Err("Missing Access".into())).is_err());
+    assert_eq!(parent_policy(81), PolicyHost::Tmux);
+
+    let mut text = discord(85, 81);
+    text.kind = ChannelType::Text;
+    for (channel, read, expected, writer_policy) in [
+        (
+            82,
+            Ok(Channel::Guild(discord(82, 80))),
+            Relation::Child { parent: 80 },
+            false,
+        ),
+        (
+            83,
+            Ok(Channel::Guild(discord(83, 81))),
+            Relation::Child { parent: 81 },
+            true,
+        ),
+        (
+            84,
+            Err("Missing Access".to_owned()),
+            Relation::Unresolved,
+            false,
+        ),
+        (85, Ok(Channel::Guild(text)), Relation::NotChild, false),
+    ] {
+        assert_eq!(
+            record_discord_channel_read(channel, read.as_ref().map_err(Clone::clone)).is_err(),
+            read.is_err()
+        );
+        assert_eq!(relation(channel), expected, "channel {channel}");
+        assert_eq!(
+            boot.hosts_output(channel),
+            writer_policy,
+            "channel {channel}"
+        );
+        assert_eq!(
+            claude_thread::launch_policy(channel).is_some(),
+            writer_policy
+        );
+    }
+
+    for channel in [83, 85] {
+        let before = relation(channel);
+        assert!(record_discord_channel_read(channel, Err("Missing Access".into())).is_err());
+        assert_eq!(relation(channel), before);
+        assert_eq!(parent_policy(channel), PolicyHost::Tmux);
+    }
+    assert_eq!(
+        record_discord_channel_read(82, Ok(&Channel::Guild(discord(82, 81)))),
+        Ok(false)
+    );
+    assert_eq!(relation(82), Relation::Unresolved);
+    assert!(!boot.hosts_output(82));
+}
