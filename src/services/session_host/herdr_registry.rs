@@ -324,7 +324,10 @@ impl HerdrRegistry {
             .idle_cleanup_support()
     }
 
-    fn host_for_execution(&self, stored: &HostedExecution) -> Option<&dyn InteractiveSessionHost> {
+    pub(super) fn host_for_execution(
+        &self,
+        stored: &HostedExecution,
+    ) -> Option<&dyn InteractiveSessionHost> {
         let location = stored.location.as_ref()?;
         self.endpoints.iter().find_map(|entry| {
             let endpoint = &entry.endpoint;
