@@ -343,9 +343,17 @@ impl HerdrRegistry {
 
     /// The gated input target of a stored execution located on a registered endpoint.
     pub fn target(&self, stored: &HostedExecution) -> Option<HerdrTarget> {
+        self.target_with_evidence_result(stored, self.termination_evidence(stored))
+    }
+
+    fn termination_evidence(
+        &self,
+        stored: &HostedExecution,
+    ) -> Result<ExistingMutationEvidence, super::herdr::policy::Unverified> {
         #[cfg(unix)]
-        let evidence = if let Some(location) = &stored.location {
-            self.endpoints
+        if let Some(location) = &stored.location {
+            return self
+                .endpoints
                 .iter()
                 .find(|r| {
                     r.endpoint.config_key() == location.endpoint_config_key
@@ -359,13 +367,33 @@ impl HerdrRegistry {
                         launch.mutation_evidence(&r.endpoint, &stored.execution_nonce)
                     })
                 })
-                .unwrap_or_else(|| Ok(ExistingMutationEvidence::default()))
-        } else {
-            Ok(ExistingMutationEvidence::default())
-        };
+                .unwrap_or_else(|| Ok(ExistingMutationEvidence::default()));
+        }
         #[cfg(not(unix))]
-        let evidence = Ok(ExistingMutationEvidence::default());
-        self.target_with_evidence_result(stored, evidence)
+        let _ = stored;
+        Ok(ExistingMutationEvidence::default())
+    }
+
+    #[cfg(unix)]
+    pub fn placed_pending_target(
+        &self,
+        stored: &HostedExecution,
+    ) -> Option<super::herdr_gate::placed_pending::PlacedPendingTarget> {
+        use super::herdr_gate::placed_pending::PlacedPendingTarget;
+        let evidence = self.termination_evidence(stored);
+        let target = self.endpoints.iter().find_map(|entry| {
+            PlacedPendingTarget::new(
+                entry.endpoint.clone(),
+                Arc::new(entry.transport.clone()),
+                stored,
+                evidence.clone(),
+            )
+        })?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((restore, os)) = &self.reads {
+            return Some(target.with_reads(*restore, os.clone()));
+        }
+        Some(target)
     }
 
     #[cfg(any(test, feature = "test-support"))]
