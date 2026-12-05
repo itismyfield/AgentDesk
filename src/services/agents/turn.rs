@@ -4,13 +4,16 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
 use sqlx::Row;
+use sqlx::postgres::PgRow;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
+use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
+use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
 #[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
-use crate::services::agents::query::agent_exists_pg;
 use crate::services::agents::serialization::transcript_json;
 use crate::services::agents::turn_active_sessions::active_sessions_json;
 use crate::services::session_activity::SessionActivityResolver;
@@ -61,7 +64,7 @@ pub struct AgentHerdrStop {
 
 #[cfg(unix)]
 impl AgentHerdrStop {
-    fn from_row(row: &sqlx::postgres::PgRow, agent_id: &str) -> Result<Option<Self>, sqlx::Error> {
+    fn from_row(row: &PgRow, agent_id: &str) -> Result<Option<Self>, sqlx::Error> {
         let raw: Option<serde_json::Value> = row.try_get("hosted_execution")?;
         let HostedRecord::Known(execution) = HostedRecord::decode(raw.as_ref()) else {
             return Ok(None);
@@ -124,6 +127,61 @@ struct AgentTurnSessionRow {
     herdr_stop: Option<AgentHerdrStop>,
 }
 
+impl AgentTurnSessionRow {
+    fn from_pg(row: &PgRow, agent_id: &str) -> Result<Self, sqlx::Error> {
+        #[cfg(not(unix))]
+        let _ = agent_id;
+        Ok(Self {
+            session_key: row.try_get("session_key")?,
+            provider: row.try_get("provider")?,
+            raw_status: row.try_get("status")?,
+            active_dispatch_id: row.try_get("active_dispatch_id")?,
+            last_heartbeat: pg_timestamp_to_rfc3339(row.try_get("last_heartbeat")?),
+            created_at: pg_timestamp_to_rfc3339(row.try_get("created_at")?),
+            thread_channel_id: row.try_get("thread_channel_id")?,
+            runtime_channel_id: row.try_get("runtime_channel_id")?,
+            host_unsupported: None,
+            #[cfg(unix)]
+            herdr_stop: AgentHerdrStop::from_row(row, agent_id)?,
+        })
+    }
+
+    fn resolve(
+        self,
+        resolver: &mut SessionActivityResolver,
+        probe_local: bool,
+    ) -> AgentTurnSession {
+        let session_key =
+            (!self.session_key.trim().is_empty()).then_some(self.session_key.as_str());
+        let resolve = if probe_local && self.host_unsupported.is_none() {
+            SessionActivityResolver::resolve
+        } else {
+            SessionActivityResolver::resolve_db_only
+        };
+        let effective = resolve(
+            resolver,
+            session_key,
+            self.raw_status.as_deref(),
+            self.active_dispatch_id.as_deref(),
+            self.last_heartbeat.as_deref(),
+        );
+        AgentTurnSession {
+            session_key: self.session_key,
+            provider: self.provider,
+            last_heartbeat: self.last_heartbeat,
+            created_at: self.created_at,
+            thread_channel_id: self.thread_channel_id,
+            runtime_channel_id: self.runtime_channel_id,
+            effective_status: effective.status,
+            effective_active_dispatch_id: effective.active_dispatch_id,
+            is_working: effective.is_working,
+            host_unsupported: self.host_unsupported,
+            #[cfg(unix)]
+            herdr_stop: self.herdr_stop,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TurnToolEvent {
     pub kind: &'static str,
@@ -156,41 +214,9 @@ fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnS
 /// Every row's effective session state, in the rows' recency order.
 fn resolve_agent_turn_sessions(rows: Vec<AgentTurnSessionRow>) -> Vec<AgentTurnSession> {
     let mut resolver = SessionActivityResolver::new();
-    let mut sessions = Vec::with_capacity(rows.len());
-
-    for row in rows {
-        let session_key_ref =
-            (!row.session_key.trim().is_empty()).then_some(row.session_key.as_str());
-        // A session the host check refuses is read by its heartbeat, never a tmux probe.
-        let resolve = match row.host_unsupported {
-            Some(_) => SessionActivityResolver::resolve_db_only,
-            None => SessionActivityResolver::resolve,
-        };
-        let effective = resolve(
-            &mut resolver,
-            session_key_ref,
-            row.raw_status.as_deref(),
-            row.active_dispatch_id.as_deref(),
-            row.last_heartbeat.as_deref(),
-        );
-        let candidate = AgentTurnSession {
-            session_key: row.session_key,
-            provider: row.provider,
-            last_heartbeat: row.last_heartbeat,
-            created_at: row.created_at,
-            thread_channel_id: row.thread_channel_id,
-            runtime_channel_id: row.runtime_channel_id,
-            effective_status: effective.status,
-            effective_active_dispatch_id: effective.active_dispatch_id,
-            is_working: effective.is_working,
-            host_unsupported: row.host_unsupported,
-            #[cfg(unix)]
-            herdr_stop: row.herdr_stop,
-        };
-        sessions.push(candidate);
-    }
-
-    sessions
+    rows.into_iter()
+        .map(|row| row.resolve(&mut resolver, true))
+        .collect()
 }
 
 /// Why a stored session row may not be probed by its tmux name; the owner runtime supplies it.
@@ -207,19 +233,27 @@ pub async fn find_agent_turn_session_pg(
     agent_id: &str,
     row_refusal: RowRefusal,
 ) -> Result<Option<AgentTurnSession>, sqlx::Error> {
-    let sessions = find_agent_turn_sessions_pg(pool, agent_id, row_refusal).await?;
+    let raw_rows = load_agent_turn_rows_pg(pool, agent_id).await?;
+    let mut rows = raw_rows
+        .iter()
+        .map(|row| AgentTurnSessionRow::from_pg(row, agent_id))
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    for row in &mut rows {
+        // The stop path checks the current host again before choosing a mutation target.
+        row.host_unsupported = turn_host_refusal(pool, row, row_refusal).await;
+    }
+    let sessions = resolve_agent_turn_sessions(rows);
     Ok(select_agent_turn_session(&sessions))
 }
 
-async fn find_agent_turn_sessions_pg(
+async fn load_agent_turn_rows_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
-    row_refusal: RowRefusal,
-) -> Result<Vec<AgentTurnSession>, sqlx::Error> {
-    let rows = sqlx::query(
+) -> Result<Vec<PgRow>, sqlx::Error> {
+    sqlx::query(
         "SELECT COALESCE(s.session_key, '') AS session_key,
                 s.id, s.active_turn_nonce, s.hosted_execution,
-                s.provider,
+                s.provider, s.identity_kind, s.discord_token_hash, s.channel_id,
                 s.status,
                 s.active_dispatch_id,
                 s.last_heartbeat,
@@ -239,50 +273,107 @@ async fn find_agent_turn_sessions_pg(
     )
     .bind(agent_id)
     .fetch_all(pool)
-    .await?;
-
-    let mut rows = rows
-        .into_iter()
-        .map(|row| {
-            Ok(AgentTurnSessionRow {
-                session_key: row.try_get("session_key")?,
-                provider: row.try_get("provider")?,
-                raw_status: row.try_get("status")?,
-                active_dispatch_id: row.try_get("active_dispatch_id")?,
-                last_heartbeat: pg_timestamp_to_rfc3339(
-                    row.try_get::<Option<DateTime<Utc>>, _>("last_heartbeat")?,
-                ),
-                created_at: pg_timestamp_to_rfc3339(
-                    row.try_get::<Option<DateTime<Utc>>, _>("created_at")?,
-                ),
-                thread_channel_id: row.try_get("thread_channel_id")?,
-                runtime_channel_id: row.try_get("runtime_channel_id")?,
-                host_unsupported: None,
-                #[cfg(unix)]
-                herdr_stop: AgentHerdrStop::from_row(&row, agent_id)?,
-            })
-        })
-        .collect::<Result<Vec<_>, sqlx::Error>>()?;
-    for row in &mut rows {
-        row.host_unsupported = turn_host_refusal(pool, row, row_refusal).await;
-    }
-
-    Ok(resolve_agent_turn_sessions(rows))
+    .await
 }
+
+type SnapshotRefusal = fn(HostedLookup, Option<&str>, Option<&str>, &str, &str) -> Option<String>;
 
 pub async fn load_agent_turn_status_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
-    row_refusal: RowRefusal,
-) -> Result<serde_json::Value, AgentTurnLookupError> {
-    if !agent_exists_pg(pool, agent_id).await? {
-        return Err(AgentTurnLookupError::AgentNotFound);
+    refusal: SnapshotRefusal,
+) -> Result<(serde_json::Value, AgentChannelBindings), AgentTurnLookupError> {
+    let started = Instant::now();
+    let bindings = load_agent_channel_bindings_pg(pool, agent_id)
+        .await?
+        .ok_or(AgentTurnLookupError::AgentNotFound)?;
+    let agent_lookup = started.elapsed();
+    let query_started = Instant::now();
+    let rows = load_agent_turn_rows_pg(pool, agent_id).await?;
+    let session_query = query_started.elapsed();
+
+    let classify_started = Instant::now();
+    let mut host_check = Duration::ZERO;
+    let mut host_checks = 0;
+    let mut check = |raw: &PgRow, key: &str, provider: Option<&str>, channel: Option<&str>| {
+        let name = extract_tmux_name(key)?;
+        let started = Instant::now();
+        let reason = refusal(
+            HostedLookup::from_session_row(raw),
+            provider,
+            channel,
+            key,
+            &name,
+        );
+        host_check += started.elapsed();
+        host_checks += 1;
+        reason
+    };
+    let mut resolver = SessionActivityResolver::new();
+    let mut sessions = Vec::with_capacity(rows.len());
+    let mut first_needs_check = false;
+    let mut selected = None;
+    for (index, raw) in rows.iter().enumerate() {
+        let mut row = AgentTurnSessionRow::from_pg(raw, agent_id)?;
+        // Only local pane probes need a verdict during classification. Other rows use
+        // heartbeat evidence, and only the selected row can expose a refusal or capture output.
+        let probe_local = resolver.needs_local_probe(
+            &row.session_key,
+            row.raw_status.as_deref(),
+            row.active_dispatch_id.as_deref(),
+        );
+        if probe_local {
+            row.host_unsupported = check(
+                raw,
+                &row.session_key,
+                row.provider.as_deref(),
+                row.runtime_channel_id.as_deref(),
+            );
+        } else if index == 0 {
+            first_needs_check = true;
+        }
+        let mut session = row.resolve(&mut resolver, probe_local);
+        if selected.is_none() && session.is_working {
+            if !probe_local {
+                session.host_unsupported = check(
+                    raw,
+                    &session.session_key,
+                    session.provider.as_deref(),
+                    session.runtime_channel_id.as_deref(),
+                );
+            }
+            selected = Some(index);
+        }
+        sessions.push(session);
+    }
+    if selected.is_none() && first_needs_check {
+        let session = &mut sessions[0];
+        session.host_unsupported = check(
+            &rows[0],
+            &session.session_key,
+            session.provider.as_deref(),
+            session.runtime_channel_id.as_deref(),
+        );
     }
 
-    let sessions = find_agent_turn_sessions_pg(pool, agent_id, row_refusal).await?;
-    let mut status = build_agent_turn_status(agent_id, select_agent_turn_session(&sessions)).await;
+    let session_resolve = classify_started.elapsed().saturating_sub(host_check);
+    let response_started = Instant::now();
+    let session = sessions.get(selected.unwrap_or(0)).cloned();
+    let mut status = build_agent_turn_status(agent_id, session).await;
     status["active_sessions"] = active_sessions_json(&sessions);
-    Ok(status)
+    tracing::debug!(
+        agent_id,
+        session_rows = rows.len(),
+        host_checks,
+        agent_lookup_ms = agent_lookup.as_millis() as u64,
+        session_query_ms = session_query.as_millis() as u64,
+        host_check_ms = host_check.as_millis() as u64,
+        session_resolve_ms = session_resolve.as_millis() as u64,
+        response_ms = response_started.elapsed().as_millis() as u64,
+        total_ms = started.elapsed().as_millis() as u64,
+        "agent turn status lookup"
+    );
+    Ok((status, bindings))
 }
 
 async fn build_agent_turn_status(

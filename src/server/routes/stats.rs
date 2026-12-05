@@ -5,7 +5,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Row, postgres::PgRow};
 use std::collections::{HashMap, HashSet};
 
 use super::AppState;
@@ -97,11 +97,22 @@ async fn load_working_session_rows_pg(
         .collect())
 }
 
-async fn load_departments_pg(
-    pool: &PgPool,
+async fn load_department_rows_pg(pool: &PgPool) -> Result<Vec<PgRow>, String> {
+    sqlx::query(
+        "SELECT id, name, name_ko, icon, color
+           FROM departments
+          ORDER BY sort_order, id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("query postgres stats departments: {error}"))
+}
+
+fn assemble_departments(
+    rows: Vec<PgRow>,
     agent_rows: &[AgentStatsRow],
     working_session_agents: &HashSet<String>,
-) -> Result<Vec<serde_json::Value>, String> {
+) -> Vec<serde_json::Value> {
     let mut stats_by_dept: HashMap<String, (i64, i64)> = HashMap::new();
     for agent in agent_rows {
         let Some(dept_id) = agent.department_id.as_ref() else {
@@ -116,18 +127,7 @@ async fn load_departments_pg(
         }
     }
 
-    let sql = "
-        SELECT id, name, name_ko, icon, color
-          FROM departments
-         ORDER BY sort_order, id";
-
-    let rows = sqlx::query(sql)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| format!("query postgres stats departments: {error}"))?;
-
-    Ok(rows
-        .into_iter()
+    rows.into_iter()
         .map(|row| {
             let dept_id = row.try_get::<String, _>("id").unwrap_or_default();
             let stats = stats_by_dept.get(&dept_id).copied().unwrap_or((0, 0));
@@ -141,7 +141,7 @@ async fn load_departments_pg(
                 "working_agents": stats.1,
             })
         })
-        .collect())
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -267,14 +267,18 @@ async fn load_kanban_stats_pg(pool: &PgPool) -> Result<(serde_json::Value, i64),
 }
 
 async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
-    let agent_rows = load_agent_stats_pg(pool).await?;
-    let session_rows = load_working_session_rows_pg(pool).await?;
+    let (agent_rows, session_rows, department_rows, (kanban, github_closed_today)) = tokio::try_join!(
+        load_agent_stats_pg(pool),
+        load_working_session_rows_pg(pool),
+        load_department_rows_pg(pool),
+        load_kanban_stats_pg(pool),
+    )?;
 
     let mut resolver = SessionActivityResolver::new();
     let mut working_session_agents: HashSet<String> = HashSet::new();
     let mut dispatched_count = 0i64;
     for (session_key, agent_id, status, active_dispatch_id, last_heartbeat) in session_rows {
-        let effective = resolver.resolve(
+        let effective = resolver.resolve_db_only(
             session_key.as_deref(),
             status.as_deref(),
             active_dispatch_id.as_deref(),
@@ -305,8 +309,7 @@ async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
         }
     }
 
-    let departments = load_departments_pg(pool, &agent_rows, &working_session_agents).await?;
-    let (kanban, github_closed_today) = load_kanban_stats_pg(pool).await?;
+    let departments = assemble_departments(department_rows, &agent_rows, &working_session_agents);
 
     Ok(json!({
         "agents": {
