@@ -569,10 +569,10 @@ fn external_herdr_http_person_joins_busy_at_early_and_late_boundaries_pg() {
             let before = fx.rig.sends().len();
             let registry_guard = fx.rig.registry_on_this_thread();
             let admission_guard = open_admission();
-            let intake = Intake::new(&fx, &started);
+            let intake = Intake::with_parked_writer(&fx, &started);
             let heads = answer_input(&fx, &intake, &started);
             let fallback = FallbackCount::new();
-            intake.runtime.block_on(async {
+            let message = intake.runtime.block_on(async {
                 let app = app(&fx, &intake).await;
                 let barrier = if late {
                     Some(super::super::super::OwnerTurn::pause_late(CHANNEL))
@@ -601,28 +601,7 @@ fn external_herdr_http_person_joins_busy_at_early_and_late_boundaries_pg() {
                     release.send(()).unwrap();
                 }
                 tokio::time::timeout(LIMIT, async {
-                    while fx.rig.sends().len() != before + 2 {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .unwrap();
-                if late {
-                    idle_turn_unwound(
-                        &intake,
-                        response.1["turn_id"]
-                            .as_str()
-                            .unwrap()
-                            .rsplit(':')
-                            .next()
-                            .unwrap()
-                            .parse()
-                            .unwrap(),
-                    )
-                    .await;
-                }
-                tokio::time::timeout(LIMIT, async {
-                    while heads.lock().unwrap().len() != 2 {
+                    while fx.rig.sends().len() != before + 2 || heads.lock().unwrap().len() != 2 {
                         tokio::task::yield_now().await;
                     }
                 })
@@ -638,7 +617,24 @@ fn external_herdr_http_person_joins_busy_at_early_and_late_boundaries_pg() {
                 );
                 assert_eq!(heads[0]["original"]["channel_id"], CHANNEL);
                 fallback.assert_none();
+                late.then(|| {
+                    response.1["turn_id"]
+                        .as_str()
+                        .unwrap()
+                        .rsplit(':')
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap()
+                })
             });
+            if let Some(message) = message {
+                intake
+                    .writer_runtime
+                    .as_ref()
+                    .unwrap()
+                    .block_on(idle_turn_unwound(&intake, message));
+            }
             drop(intake);
             drop(admission_guard);
             drop(registry_guard);
@@ -829,7 +825,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
         ExpectedPin::Verified,
         Arc::default(),
         (terminal.is_none(), None),
-        None,
+        (None, None),
     );
     let (path, session) = (started.path.clone(), started.session.clone());
     let pasted = Mutex::new(String::new());
