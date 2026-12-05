@@ -8,12 +8,15 @@ import { useNow } from "../../lib/useNow";
 
 const reasons: Record<string, [string, string]> = {
   node_offline: ["노드 오프라인", "Node offline"],
+  node_stale: ["노드 응답 지연", "Node heartbeat stale"],
   execution_evidence_missing: ["실행 검사 대기", "Execution probe pending"],
   execution_evidence_stale: ["실행 검사 만료", "Execution probe expired"],
-  provider_not_probed: ["Provider 검사 없음", "Provider not probed"],
+  provider_not_probed: ["프로바이더 검사 없음", "Provider not probed"],
   provider_cli_unavailable: ["CLI 실행 불가", "CLI unavailable"],
   provider_credentials_missing: ["로컬 인증 설정 없음", "Local credentials missing"],
   intake_poller_stale: ["작업 수신 진행 확인 필요", "Intake progress stale"],
+  trusted_forward_origin_missing: ["신뢰 전달 주소 미설정", "Trusted forwarding origin missing"],
+  forward_origin_unreachable: ["전달 경로 연결 불가", "Forwarding origin unreachable"],
 };
 
 export default function ClusterNodesPanel({ isKo }: { isKo: boolean }) {
@@ -60,13 +63,21 @@ export default function ClusterNodesPanel({ isKo }: { isKo: boolean }) {
           return <article key={node.instance_id} className="min-w-0 space-y-2 border-b border-th-border-subtle pb-4 last:border-b-0 xl:border-b-0 xl:pb-0 xl:even:border-l xl:even:border-th-border-subtle xl:even:pl-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold [overflow-wrap:anywhere]">{node.hostname || node.instance_id}</h3>
-              <StatusBadge tone={!stale && node.status === "online" ? "healthy" : "warning"}>{stale ? "STALE" : node.status ?? "unknown"}</StatusBadge>
+              <StatusBadge tone={!stale && node.status === "online" ? "healthy" : "warning"}>
+                {stale
+                  ? tr("지연", "STALE")
+                  : node.status === "online"
+                    ? tr("온라인", "online")
+                    : node.status === "offline"
+                      ? tr("오프라인", "offline")
+                      : (node.status ?? tr("미확인", "unknown"))}
+              </StatusBadge>
             </div>
             {node.hostname && node.hostname !== node.instance_id && <p className="text-xs text-th-text-muted break-all">{node.instance_id}</p>}
             <p className="text-xs text-th-text-muted">{tr("현재 역할", "Current role")}: {nodeRoleLabel(node.effective_role, tr)} · {tr("기능 모드", "Feature mode")}: {runtimeModeLabel(probe?.runtime_profile, tr)}</p>
             <p className="text-xs text-th-text-muted">{probe ? `${nodePlatformLabel(probe.os, tr)} / ${probe.arch}` : tr("실행 정보 대기", "Awaiting execution evidence")}</p>
-            <p className="text-xs">{tr("지원 backend", "Available backends")}: {probe?.backends.join(", ") || "—"}</p>
-            {reports.length === 0 && <p className="text-xs text-[var(--th-badge-amber-text)]">{tr("Provider 준비 상태 미확인", "Provider readiness unknown")}</p>}
+            <p className="text-xs">{tr("지원 백엔드", "Available backends")}: {probe?.backends.join(", ") || "—"}</p>
+            {reports.length === 0 && <p className="text-xs text-[var(--th-badge-amber-text)]">{tr("프로바이더 준비 상태 미확인", "Provider readiness unknown")}</p>}
             {reports.map(([provider, report]) => <div key={provider} className="text-xs flex flex-wrap gap-2 items-center">
               <strong>{provider}</strong><StatusBadge tone={report.eligible && !expired && capacityAvailable ? "healthy" : "warning"}>{report.eligible && !expired ? capacityAvailable ? tr("신규 실행 가능", "Ready for new work") : tr("실행 용량 대기", "Waiting for capacity") : tr("실행 보류", "Not ready")}</StatusBadge>
               <span>{(expired ? ["execution_evidence_stale"] : report.reasons).map(reason => reasons[reason]?.[isKo ? 0 : 1] ?? reason).join(" · ")}</span>
@@ -74,7 +85,7 @@ export default function ClusterNodesPanel({ isKo }: { isKo: boolean }) {
             <p className="text-xs text-th-text-muted">{tr("계정의 원격 인증·quota는 미검증입니다.", "Remote account authentication and quota are unverified.")}</p>
             <p className="text-xs">{tr("중앙 제어", "Central control")}: {node.instance_id === nodes.data.cluster.local_instance_id ? tr("현재 노드", "Local node") : !controlReason ? tr("인증·노드 식별 확인", "Authentication and node identity verified") : node.forwarding_diagnostics?.configured ? tr("전달 연결 확인 필요", "Forwarding connection requires verification") : tr("전달 설정 필요", "Forwarding configuration required")}</p>
             {node.forwarding_diagnostics?.configured && controlReason === "unreachable" && <p className="text-xs text-[var(--th-badge-amber-text)]">{node.forwarding_diagnostics.reachability_status}</p>}
-            <p className="text-xs text-th-text-muted">{tr("전달 처리 중 dispatch", "Dispatch deliveries in progress")}: {node.active_dispatch_count ?? "—"}</p>
+            <p className="text-xs text-th-text-muted">{tr("전달 처리 중 디스패치", "Dispatch deliveries in progress")}: {node.active_dispatch_count ?? "—"}</p>
             <p className="text-xs">{tr("실행 중", "Executing")}: {node.execution_active ?? "—"} · {tr("예약 포함 점유 / 용량", "Occupied including reservations / capacity")}: {node.execution_occupied ?? "—"} / {node.capabilities.execution_capacity?.slots ?? "—"}</p>
             {sessions.isError && <p className="text-xs text-[var(--th-badge-amber-text)]">{tr("세션 소유권 갱신 실패", "Session ownership refresh failed")}</p>}
             {owned.slice(0, 20).map(session => <div key={session.id} className="border-t border-th-border pt-2 space-y-2">

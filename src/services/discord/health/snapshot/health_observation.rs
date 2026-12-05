@@ -150,6 +150,8 @@ pub(super) struct ChannelPass<'a> {
 /// The snapshot-wide values the channel pass adds to.
 pub(super) struct Sinks<'a> {
     #[cfg(unix)]
+    pub(super) e2e_cells: &'a mut super::super::e2e_cells::E2eCells,
+    #[cfg(unix)]
     pub(super) degraded_reasons: &'a mut Vec<String>,
     #[cfg(unix)]
     pub(super) expired_relay_ledgers: &'a mut Vec<String>,
@@ -177,6 +179,8 @@ pub(super) async fn channel_entries<'s>(
         deadline,
     } = pass;
     let Sinks {
+        #[cfg(unix)]
+        e2e_cells,
         #[cfg(unix)]
         degraded_reasons,
         #[cfg(unix)]
@@ -275,6 +279,7 @@ pub(super) async fn channel_entries<'s>(
                 executor_witness,
                 governs: composite_governs_polarity && !o_owned_channels.contains(&channel.get()),
             },
+            e2e_cells,
             degraded_reasons,
             expired_relay_ledgers,
             status,

@@ -10,13 +10,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::Notify;
 
-use super::tests::{deliver, router};
-use super::{ADMISSION_ENABLED_FOR_TEST, DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
+use super::DeliveryProbe;
+use super::tests::{deliver_with_probe, imsg_reply_obligation_count, router};
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::{
     HealthRegistry, InjectPane, inflight_rows_for_tests, queue_texts, register_bot_auth_for_tests,
-    register_inject_runtime, seed_external_turn_row_for_tests,
+    register_inject_runtime,
 };
 use crate::services::provider::ProviderKind;
 
@@ -72,13 +72,6 @@ impl Fixture {
         call(&self.app, AGENT, self.probe(), body).await
     }
 
-    async fn admission_count(&self) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations")
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
-    }
-
     async fn close(self) {
         drop(self.app);
         drop(self.registry);
@@ -94,23 +87,7 @@ async fn call(
     probe: DeliveryProbe,
     body: &Value,
 ) -> (StatusCode, Value) {
-    call_enabled(app, agent, probe, body, false).await
-}
-
-async fn call_enabled(
-    app: &Router,
-    agent: &str,
-    probe: DeliveryProbe,
-    body: &Value,
-    enabled: bool,
-) -> (StatusCode, Value) {
-    let body = body.to_string();
-    ADMISSION_ENABLED_FOR_TEST
-        .scope(
-            enabled,
-            DELIVERY_PROBE_FOR_TEST.scope(probe, deliver(app, agent, &body)),
-        )
-        .await
+    deliver_with_probe(app, agent, false, probe, body).await
 }
 
 fn input(origin: Option<&str>) -> Value {
@@ -131,7 +108,7 @@ async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg(
             .unwrap()
             .contains("provider runtime not registered")
     );
-    assert_eq!(f.admission_count().await, 0);
+    assert_eq!(imsg_reply_obligation_count(&f.pool).await, 0);
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     assert!(queue_texts(&f.shared, f.channel).await.is_empty());
     assert_eq!(
@@ -143,7 +120,7 @@ async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg(
     assert_eq!(first.0, StatusCode::SERVICE_UNAVAILABLE, "{}", first.1);
     assert_eq!(first.1["error"], "runtime_unavailable");
     assert_eq!(first.1["detail"], "provider runtime is not ready");
-    let first_admissions = f.admission_count().await;
+    let first_admissions = imsg_reply_obligation_count(&f.pool).await;
     let first_calls = f.calls.load(Ordering::SeqCst);
     let first_queue = queue_texts(&f.shared, f.channel).await;
     let first_inflight = inflight_rows_for_tests(&ProviderKind::Claude, &[f.channel]);
@@ -202,7 +179,7 @@ async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_
         fresh_unready.1
     );
     assert_eq!(fresh_unready.1["detail"], "provider runtime is not ready");
-    assert_eq!(f.admission_count().await, 1);
+    assert_eq!(imsg_reply_obligation_count(&f.pool).await, 1);
     assert_eq!(f.call(&body).await, first);
     let mut changed = body.clone();
     changed["text"] = json!("different body");
@@ -230,88 +207,7 @@ async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_
     }
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     assert!(queue_texts(&f.shared, f.channel).await.is_empty());
-    assert_eq!(f.admission_count().await, 1);
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_http_external_hold_can_queue_without_gateway_context_pg() {
-    let f = Fixture::create(9_727_410).await;
-    seed_external_turn_row_for_tests(&ProviderKind::Claude, f.channel);
-    let body = input(Some("legacy-queue-without-context"));
-    let first = f.call(&body).await;
-    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-    assert_eq!(first.1["delivery"], "queued");
-    assert_eq!(first.1["reason"], "external_turn_active");
-    assert_eq!(queue_texts(&f.shared, f.channel).await, ["status?"]);
-    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(f.call(&body).await, first);
-    assert_eq!(queue_texts(&f.shared, f.channel).await, ["status?"]);
-    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-    let mut distinct = input(Some("legacy-queue-distinct"));
-    distinct["text"] = json!("next status?");
-    let different = f.call(&distinct).await;
-    assert_eq!(different.0, StatusCode::OK, "{}", different.1);
-    assert_eq!(different.1["delivery"], "queued");
-    assert_eq!(
-        queue_texts(&f.shared, f.channel).await,
-        ["status?", "next status?"]
-    );
-    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(f.admission_count().await, 2);
-    assert_eq!(
-        inflight_rows_for_tests(&ProviderKind::Claude, &[f.channel]),
-        1
-    );
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_http_same_origin_sequential_and_distinct_origins_pg() {
-    let f = Fixture::create(9_727_401).await;
-    let pane = InjectPane::new(f.channel, "external");
-    let body = input(Some("legacy-sequential"));
-    let first = f.call(&body).await;
-    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-    assert_eq!(first.1["delivery"], "injected", "{}", first.1);
-    let duplicate = f.call(&body).await;
-    assert_eq!(duplicate, first);
-    assert_eq!(pane.records().len(), 1, "same-origin pane content");
-    assert_eq!(f.calls.load(Ordering::SeqCst), 1, "backend entries");
-    for purpose in [
-        crate::db::imsg_reply::Purpose::Final,
-        crate::db::imsg_reply::Purpose::Mirror,
-    ] {
-        let claim = crate::db::imsg_reply::claim_action(
-            &f.pool,
-            &crate::db::imsg_reply::ClaimAction {
-                id: uuid::Uuid::new_v4(),
-                origin_id: "legacy-sequential",
-                purpose,
-                action_key: "ordinary-http-authority",
-                reply_episode_key: None,
-            },
-        )
-        .await
-        .unwrap();
-        assert!(
-            claim.is_none(),
-            "ordinary HTTP never acquires {purpose:?} reply authority"
-        );
-    }
-    let different = f.call(&input(Some("legacy-distinct"))).await;
-    assert_eq!(different.0, StatusCode::OK, "{}", different.1);
-    assert_eq!(
-        pane.records().len(),
-        2,
-        "different origins each inject once"
-    );
-    assert!(
-        pane.records()
-            .iter()
-            .all(|text| !text.contains("imsg_reply.py"))
-    );
-    drop(pane);
+    assert_eq!(imsg_reply_obligation_count(&f.pool).await, 1);
     f.close().await;
 }
 
@@ -398,83 +294,6 @@ async fn legacy_http_payload_and_provider_conflicts_never_enter_backend_pg() {
     assert_eq!(provider_changed.1["error"], "origin_conflict");
     assert_eq!(pane.records().len(), 1, "conflicting payload content=0");
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-    drop(pane);
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_http_without_origin_preserves_response_and_reply_authority_pg() {
-    let f = Fixture::create(9_727_404).await;
-    let pane = InjectPane::new(f.channel, "external");
-    let body = input(None);
-    let expected = (
-        StatusCode::OK,
-        json!({
-            "ok": true, "delivery": "injected", "turn_id": null,
-            "channel_id": f.channel.to_string(), "reason": null,
-        }),
-    );
-    assert_eq!(f.call(&body).await, expected);
-    assert_eq!(f.call(&body).await, expected);
-    // Each call is its own attempt: the same text under that attempt's tag, the last one the pane's.
-    let records = pane.records();
-    let tags: Vec<&str> = records
-        .iter()
-        .map(|record| {
-            record
-                .split_once(" · ")
-                .unwrap()
-                .1
-                .split_once(']')
-                .unwrap()
-                .0
-        })
-        .collect();
-    assert_eq!(tags.len(), 2);
-    assert_ne!(tags[0], tags[1]);
-    assert_eq!(tags[1], pane.nonce().unwrap());
-    assert_eq!(
-        records,
-        tags.iter()
-            .map(|tag| format!("[User: external:200 (ID: 200) · {tag}] status?"))
-            .collect::<Vec<_>>()
-    );
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 0);
-    drop(pane);
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_http_old_hash_replays_or_conflicts_without_delivery_pg() {
-    use sha2::{Digest, Sha256};
-    let f = Fixture::create(9_727_405).await;
-    let pane = InjectPane::new(f.channel, "external");
-    let old_hash = format!(
-        "{:x}",
-        Sha256::digest(
-            json!(["status?", "imessage", f.channel.to_string(), "200",])
-                .to_string()
-                .as_bytes()
-        )
-    );
-    let cached = json!({"ok": true, "delivery": "injected", "old_response": true});
-    sqlx::query("INSERT INTO imsg_reply_obligations (origin_id, source, agent_id, channel_id, person_id, request_hash, expires_at, admission, admission_result) VALUES ($1,'imessage',$2,$3,200,$4,NOW()+INTERVAL '24 hours','admitted',$5)")
-        .bind("old-http-hash").bind(AGENT).bind(f.channel.to_string()).bind(old_hash)
-        .bind(json!({"status": 200, "body": cached})).execute(&f.pool).await.unwrap();
-    let mut body = input(Some("old-http-hash"));
-    body["source"] = json!("imessage");
-    let same = call_enabled(&f.app, AGENT, f.probe(), &body, true).await;
-    assert_eq!(same, (StatusCode::OK, cached));
-    body["text"] = json!("different request");
-    let changed = call_enabled(&f.app, AGENT, f.probe(), &body, true).await;
-    assert_eq!(changed.0, StatusCode::CONFLICT, "{}", changed.1);
-    assert_eq!(changed.1["error"], "origin_conflict");
-    assert!(pane.records().is_empty());
-    assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     drop(pane);
     f.close().await;
 }

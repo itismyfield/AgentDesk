@@ -94,10 +94,6 @@ mod tests {
             include_str!("../reconcile/boot_lease_tests.rs"),
         ),
         (
-            "server::routes::dispatches::crud",
-            include_str!("routes/dispatches/crud.rs"),
-        ),
-        (
             "server::routes::escalation",
             include_str!("routes/escalation.rs"),
         ),
@@ -105,7 +101,6 @@ mod tests {
             "server::routes::memory_api",
             include_str!("routes/memory_api.rs"),
         ),
-        ("server::routes::stats", include_str!("routes/stats.rs")),
         (
             "services::discord::mod_tests::idle_cleanup_selector_tests",
             include_str!("../services/discord/mod_tests/idle_cleanup_selector_tests.rs"),

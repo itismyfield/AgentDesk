@@ -18,6 +18,8 @@ pub struct PreparationHold {
     /// The readiness wait ended idle with nothing in flight: no look clears it, and its kind says
     /// whether the input is retained or refused for good.
     pub unproven: Option<crate::services::claude_tui::readiness::Unproven>,
+    /// The wait saw an active turn on the owner's verified execution.
+    pub confirmed_turn: bool,
 }
 
 impl PreparationHold {
@@ -49,6 +51,7 @@ impl PreparationHold {
             detail,
             modal: false,
             unproven: None,
+            confirmed_turn: false,
         }
     }
 
@@ -69,6 +72,7 @@ impl PreparationHold {
             detail,
             modal: false,
             unproven: None,
+            confirmed_turn: false,
         }
     }
 
@@ -87,6 +91,39 @@ impl PreparationHold {
     pub fn may_requeue(&self) -> bool {
         self.phase == EffectPhase::BeforePayload
     }
+}
+
+pub(super) fn warm_timeout(
+    session: &str,
+    path: Option<&std::path::Path>,
+    error: String,
+    stop: super::super::readiness::Stopped,
+) -> Result<(), String> {
+    use super::super::readiness;
+    const PANE_DIED: &str = "claude tui session died before prompt input was ready";
+    let hold = || PreparationHold::evidence_pending(session, error, stop.unproven);
+    #[cfg(unix)]
+    if let Some(turn) = stop.turn
+        && super::super::owner_input::epoch().is_some_and(|epoch| turn.matches_epoch(&epoch))
+    {
+        use crate::services::session_host::{
+            HostLiveness, HostSessionRef, InteractiveSessionHost, TmuxHost,
+        };
+        if TmuxHost.liveness(HostSessionRef::tmux(session)) != HostLiveness::Live {
+            return Err(PANE_DIED.into());
+        }
+        readiness::watch_confirmed_turn(session, path, turn);
+        return Err(SubmissionError::Held(PreparationHold {
+            confirmed_turn: true,
+            ..hold()
+        })
+        .into_legacy());
+    }
+    if !host_input::legacy_pane_alive(session) {
+        return Err(PANE_DIED.into());
+    }
+    readiness::watch_current(session, path);
+    Err(SubmissionError::Held(hold()).into_legacy())
 }
 
 pub(crate) fn readiness_failure(session: &str, error: String) -> SubmissionError {
@@ -125,46 +162,8 @@ pub(super) fn idle_stash_stopped(
             detail: "claude tui idle preparation held before payload".into(),
             modal,
             unproven: None,
+            confirmed_turn: false,
         }),
         other => other,
-    }
-}
-
-#[cfg(test)]
-#[cfg(unix)]
-mod idle_injection_tests {
-    use super::*;
-    use crate::services::claude_tui::host_input::{InputRefusal, InputRun, StopCause};
-    use crate::services::tui_input::submission::Refusal;
-
-    #[test]
-    fn idle_menu_requeues_without_locking_and_write_failures_do_not_lock() {
-        let session = format!("idle-preparation-{}", uuid::Uuid::new_v4());
-        for refusal in [Refusal::NotReady, Refusal::WriterContended] {
-            let held = idle_stash_stopped(
-                &session,
-                SubmissionError::Guarded(InputRun::Refused(InputRefusal::Composer(refusal))),
-                false,
-            );
-            assert!(matches!(held, SubmissionError::Held(ref hold) if hold.may_requeue()));
-            assert!(!crate::services::claude_tui::composer_lock::draft_guarded(
-                &session
-            ));
-        }
-        let failed = idle_stash_stopped(
-            &session,
-            SubmissionError::Guarded(InputRun::Indeterminate {
-                confirmed: 0,
-                cause: StopCause::Send("tmux write failed".into()),
-            }),
-            false,
-        );
-        assert!(matches!(
-            failed,
-            SubmissionError::Guarded(InputRun::Indeterminate { .. })
-        ));
-        assert!(!crate::services::claude_tui::composer_lock::draft_guarded(
-            &session
-        ));
     }
 }

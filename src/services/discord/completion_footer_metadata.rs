@@ -254,17 +254,6 @@ pub(in crate::services::discord) mod tests {
         assert!(!twice.contains("⏳ "));
     }
 
-    pub(in crate::services::discord) fn metadata_fixture_for_task_card_4806()
-    -> CompletionFooterMetadata {
-        completion_footer_metadata_at(
-            1_800_000_154,
-            1_800_000_000,
-            None,
-            Some("5h 80% · 7d 60%".to_string()),
-            Some("node-a".to_string()),
-        )
-    }
-
     #[tokio::test]
     async fn metadata_load_omits_quota_when_cache_is_unavailable_4822() {
         let shared = crate::services::discord::make_shared_data_for_tests();

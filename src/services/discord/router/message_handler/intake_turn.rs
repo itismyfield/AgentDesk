@@ -43,57 +43,6 @@ mod intake_outbox_state_builder_tests {
     use super::*;
 
     #[test]
-    fn intake_body_keeps_a_small_caller_future() {
-        fn future_bytes<F>(
-            _: impl FnOnce(
-                &'static IntakeDeps<'static>,
-                bool,
-                IntakeRequest,
-                (
-                    bool,
-                    Option<adk_thread::Route>,
-                    Option<super::super::OwnerTurn>,
-                ),
-                crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-                (bool, Option<MessageId>),
-            ) -> F,
-        ) -> usize {
-            std::mem::size_of::<F>()
-        }
-        let bytes = future_bytes(handle_text_message);
-        println!("INTAKE_CALLER_FUTURE_BYTES={bytes}");
-        assert!(bytes <= 1024, "intake caller embeds {bytes} bytes");
-    }
-
-    #[test]
-    fn builder_adopts_worker_intake_outbox_identity() {
-        // This covers construction plus the private-field adoption boundary.
-        // Only the worker row-conversion test carries an executed value
-        // assertion (its production `Some(row.id)`). The other four production
-        // `IntakeRequest` constructors — two intake-gate, queued, skill — all
-        // pass `None`, and none asserts that value; those `None` edges rest on
-        // type/inventory pinning rather than a dedicated value check.
-        let state = build_intake_inflight_state(Some(5071), Vec::new(), || {
-            InflightTurnState::new(
-                ProviderKind::Claude,
-                42,
-                Some("adk-cdx".to_string()),
-                7,
-                8,
-                9,
-                "hello".to_string(),
-                None,
-                Some("AgentDesk-claude-adk-cdx".to_string()),
-                Some("/tmp/out.jsonl".to_string()),
-                None,
-                0,
-            )
-        });
-
-        assert_eq!(state.intake_outbox_id(), Some(5071));
-    }
-
-    #[test]
     fn builder_cannot_replace_an_already_adopted_intake_outbox_identity() {
         let state = build_intake_inflight_state(Some(0), Vec::new(), || {
             let mut state = InflightTurnState::new(

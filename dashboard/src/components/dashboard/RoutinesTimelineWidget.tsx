@@ -190,6 +190,84 @@ export function buildRoutineRunWindowModel(
   };
 }
 
+function matchesCronDowField(dowField: string, jsDow: number): boolean {
+  const f = dowField.trim();
+  if (f === "*" || f === "?") return true;
+  for (const part of f.split(",")) {
+    const stepParts = part.split("/");
+    const step = stepParts[1] ? Number(stepParts[1]) : 1;
+    const rangeStr = stepParts[0];
+    if (rangeStr === "*") {
+      if (jsDow % step === 0) return true;
+      continue;
+    }
+    if (rangeStr.includes("-")) {
+      const [loRaw, hiRaw] = rangeStr.split("-").map(Number);
+      const lo = loRaw === 7 ? 0 : loRaw;
+      const hi = hiRaw === 7 ? 0 : hiRaw;
+      if (Number.isInteger(lo) && Number.isInteger(hi)) {
+        if (lo <= hi && jsDow >= lo && jsDow <= hi && (jsDow - lo) % step === 0) return true;
+      }
+      continue;
+    }
+    const val = Number(rangeStr);
+    if (Number.isInteger(val) && (val % 7) === jsDow) return true;
+  }
+  return false;
+}
+
+function expandRoutineWeekSlots(routine: RoutineRecord, baseMs: number, weekEndMs: number): Array<{ day: number; session: number }> {
+  const slots: Array<{ day: number; session: number }> = [];
+  const seen = new Set<string>();
+  const addSlot = (day: number, session: number) => {
+    const key = `${day}:${session}`;
+    if (!seen.has(key) && day >= 0 && day < 7) {
+      seen.add(key);
+      slots.push({ day, session });
+    }
+  };
+
+  const due = parseTime(routine.next_due_at);
+  if (due != null && due >= baseMs && due < weekEndMs) {
+    const day = Math.floor((due - baseMs) / 86_400_000);
+    addSlot(day, sessionBand(new Date(due).getHours()));
+  }
+
+  const parts = (routine.schedule ?? "").trim().split(/\s+/);
+  const cronStartMin = parseCronStartMinutes(routine.schedule);
+  if (parts.length >= 5 && cronStartMin !== null && (parts[2] === "*" || parts[2] === "?") && (parts[3] === "*" || parts[3] === "?")) {
+    const session = sessionBand(Math.floor(cronStartMin / 60));
+    for (let d = 0; d < 7; d += 1) {
+      const dateObj = new Date(baseMs + d * 86_400_000);
+      if (matchesCronDowField(parts[4], dateObj.getDay())) {
+        addSlot(d, session);
+      }
+    }
+  }
+  return slots;
+}
+
+/** Picks differing name tokens to distinguish routines that share the same purpose. */
+export function buildRoutineDistinguishers(names: readonly string[]): Map<string, string> {
+  const result = new Map<string, string>();
+  if (names.length < 2) return result;
+  const tokenized = names.map((name) => ({ name, tokens: name.split(/[-_\s]+/).filter(Boolean) }));
+  const docFreq = new Map<string, number>();
+  for (const { tokens } of tokenized) {
+    for (const lower of new Set(tokens.map((t) => t.toLowerCase()))) {
+      docFreq.set(lower, (docFreq.get(lower) ?? 0) + 1);
+    }
+  }
+  for (const { name, tokens } of tokenized) {
+    const unique = tokens.filter((t) => docFreq.get(t.toLowerCase()) === 1);
+    const differing = unique.length > 0
+      ? unique
+      : tokens.filter((t) => (docFreq.get(t.toLowerCase()) ?? 0) < tokenized.length);
+    if (differing.length > 0) result.set(name, differing.join("-"));
+  }
+  return result;
+}
+
 export function buildScheduledRunsModel(
   routines: RoutineRecord[],
   now: number,
@@ -205,28 +283,45 @@ export function buildScheduledRunsModel(
   const current = { day: 0, session: sessionBand(new Date(now).getHours()) };
   const rosterMap = workspaceAgents ? avatarRoster(workspaceAgents) : undefined;
   const agentMap = new Map<string, ScheduleAgent>();
+  const enabledList = sortRoutinesChronologically(routines).filter((r) => r.status === "enabled").slice(0, 18);
+  const purposeGroups = new Map<string, string[]>();
+  for (const r of enabledList) {
+    const p = describeRoutinePurpose(r, t);
+    const group = purposeGroups.get(p);
+    if (group) group.push(r.name);
+    else purposeGroups.set(p, [r.name]);
+  }
+  const distinguishersByPurpose = new Map<string, Map<string, string>>();
+  for (const [purpose, names] of purposeGroups) {
+    if (names.length > 1) distinguishersByPurpose.set(purpose, buildRoutineDistinguishers(names));
+  }
   const cellCounts = new Map<string, number>();
-  const tasks: ScheduledTask[] = sortRoutinesChronologically(routines).filter((r) => r.status === "enabled").slice(0, 18).map((routine) => {
-    const due = parseTime(routine.next_due_at);
-    let reserved: { day: number; session: number } | undefined;
-    if (due != null && due >= baseMs && due < weekEndMs) {
-      const day = Math.floor((due - baseMs) / 86_400_000), session = sessionBand(new Date(due).getHours());
-      const key = `${day}:${session}`, used = cellCounts.get(key) ?? 0;
-      if (used < 2 && (day > 0 || session >= current.session)) { cellCounts.set(key, used + 1); reserved = { day, session }; }
-    }
+  const tasks: ScheduledTask[] = enabledList.map((routine) => {
+    const rawSlots = expandRoutineWeekSlots(routine, baseMs, weekEndMs);
+    const reservedSlots = rawSlots.filter((slot) => {
+      const key = `${slot.day}:${slot.session}`;
+      const used = cellCounts.get(key) ?? 0;
+      if (used >= 5) return false;
+      cellCounts.set(key, used + 1);
+      return true;
+    });
     let meta: ScheduleAgent | undefined;
     if (routine.agent_id) {
       meta = agentMap.get(routine.agent_id) ?? resolveRoutineAgent(routine.agent_id, language, workspaceAgents, rosterMap);
       agentMap.set(routine.agent_id, meta);
     }
+    const basePurpose = describeRoutinePurpose(routine, t);
+    const tag = distinguishersByPurpose.get(basePurpose)?.get(routine.name) ?? null;
+    const title = tag ? `${tag} · ${basePurpose}` : basePurpose;
     return {
       id: routine.id,
-      title: describeRoutinePurpose(routine, t),
-      usage: Math.min(45, Math.max(12, Math.round((routine.timeout_secs ?? 300) / 20))),
+      title,
+      usage: 20,
       agent: meta?.name,
       mark: meta?.mark,
       description: `${routine.name} · ${describeRoutineSchedule(routine.schedule, language)}`,
-      reserved,
+      reserved: reservedSlots[0],
+      reservedSlots: reservedSlots.length > 0 ? reservedSlots : undefined,
     };
   });
   const seenNames = new Set<string>();
@@ -355,7 +450,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
     requiredPctLabel: (pct) => m(`필요량 ${pct}%`, `Requires ${pct}%`, `必要量 ${pct}%`, `需占 ${pct}%`),
     noUsageValue: m("사용량 값 없음", "No usage value", "使用量なし", "无用量值"),
     pastHint: m("지난 세션이라 옮길 수 없습니다. Enter로 상세를 봅니다.", "Past session; press Enter to view details.", "過去のセッションのため移動できません。Enterで詳細を表示します。", "已过时段无法移动，按 Enter 查看详情。"),
-    moveHint: m("Enter 상세, Space로 집어 방향키로 옮긴 뒤 Space로 놓기. 마우스로 끌어 옮길 수 있습니다.", "Press Enter for details, or Space to pick up, arrow keys to move, and Space to drop.", "Enterで詳細、Spaceで選択し矢印キーで移動してSpaceで配置。", "按 Enter 查看详情，按 Space 拿起并用方向键移动后再按 Space 放下。"),
+    moveHint: m("클릭하거나 Enter·Space를 눌러 루틴 일정 상세를 확인해요.", "Click or press Enter or Space to inspect routine schedule details.", "クリックまたはEnter・Spaceで詳細を表示します。", "点击或按 Enter / Space 查看例程详情。"),
     agentLabel: m("에이전트", "Agent", "エージェント", "代理"),
     sessionLabel: m("세션", "Session", "セッション", "时段"),
     waitingStatus: m("대기 중", "Unscheduled", "待機中", "待排程"),
@@ -535,6 +630,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
                 agent={runWindowModel.agent}
                 label={runWindowModel.purpose}
                 title={runWindowTitle}
+                pointInTime={!runWindowModel.isLiveRunning}
                 labels={{
                   title: runWindowTitle,
                   label: runWindowModel.purpose,
@@ -572,11 +668,11 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
 
           <section
             data-testid="routines-scheduled-runs"
-            className="min-w-0 overflow-x-auto [scrollbar-width:thin] [&_.aui-scheduled-runs]:max-w-none! [&_.aui-scheduled-runs-agent-mark_img]:size-4! [&_.aui-scheduled-runs-board]:min-w-[684px]! [&_.aui-scheduled-runs-board-scroll]:overflow-x-auto! [&_.aui-scheduled-runs-body]:gap-2.5! [&_.aui-scheduled-runs-body]:p-2! [&_.aui-scheduled-runs-card]:h-[60px]! [&_.aui-scheduled-runs-card]:cursor-default! [&_.aui-scheduled-runs-card-mark_img]:size-3.5! [&_.aui-scheduled-runs-cell]:h-auto! [&_.aui-scheduled-runs-cell]:min-h-[40px]! [&_.aui-scheduled-runs-cell]:pb-3.5! [&_.aui-scheduled-runs-detail-hint]:hidden! [&_.aui-scheduled-runs-head]:min-h-9! [&_.aui-scheduled-runs-head]:py-1! [&_.aui-scheduled-runs-modes]:hidden! [&_.aui-scheduled-runs-queue]:min-h-0! [&_.aui-scheduled-runs-queue-list]:max-h-[256px]! [&_.aui-scheduled-runs-row]:grid-cols-[68px_repeat(var(--aui-scheduled-runs-days),minmax(0,1fr))]! [&_.aui-scheduled-runs-slot]:h-[64px]! [&_.aui-scheduled-runs-tapmove]:hidden!"
+            className="min-w-0 overflow-x-auto [scrollbar-width:thin] [&_.aui-scheduled-runs]:max-w-none! [&_.aui-scheduled-runs-agent-mark_img]:size-4! [&_.aui-scheduled-runs-board]:min-w-[684px]! [&_.aui-scheduled-runs-board-scroll]:overflow-x-auto! [&_.aui-scheduled-runs-body]:gap-2.5! [&_.aui-scheduled-runs-body]:p-2! [&_.aui-scheduled-runs-card]:h-[52px]! [&_.aui-scheduled-runs-agent]:min-h-8! [&_.aui-scheduled-runs-agent]:min-w-8! [&_.aui-scheduled-runs-card]:cursor-default! [&_.aui-scheduled-runs-card-mark_img]:size-3.5! [&_.aui-scheduled-runs-cell]:h-auto! [&_.aui-scheduled-runs-cell]:min-h-[40px]! [&_.aui-scheduled-runs-cell]:pb-3.5! [&_.aui-scheduled-runs-detail-hint]:hidden! [&_.aui-scheduled-runs-head]:min-h-9! [&_.aui-scheduled-runs-head]:py-1! [&_.aui-scheduled-runs-modes]:hidden! [&_.aui-scheduled-runs-queue]:min-h-0! [&_.aui-scheduled-runs-queue-list]:max-h-[256px]! [&_.aui-scheduled-runs-row]:grid-cols-[68px_repeat(var(--aui-scheduled-runs-days),minmax(0,1fr))]! [&_.aui-scheduled-runs-slot]:h-[64px]! [&_.aui-scheduled-runs-tapmove]:hidden!"
             onPointerDownCapture={(e) => { if ((e.target as HTMLElement).closest(".aui-scheduled-runs-card")) e.stopPropagation(); }}
             onKeyDownCapture={(e) => { if ((e.key === " " || e.key === "Enter") && (e.target as HTMLElement).closest(".aui-scheduled-runs-card")) e.stopPropagation(); }}
           >
-            <ScheduledRuns title={m("7일 실행 배치표", "7-day routine board", "7日間ルーチン配置表", "7日例程排程表")} subtitle={m("읽기 전용 · 시간대별 활성 루틴 밀도와 다음 예정 슬롯을 보여 줘요", "Read-only · active routines mapped onto upcoming 7-day time bands", "読み取り専用 · 時間帯別の有効ルーチン密度と次回予定枠を表示します", "只读 · 按时段展示活跃例程密度与下次预定槽位")} labels={scheduleLabels} tasks={scheduleBoard.tasks} agents={scheduleBoard.agents} days={scheduleBoard.days} sessions={scheduleBoard.sessions} current={scheduleBoard.current} defaultMode="manual" autoStart={false} />
+            <ScheduledRuns title={m("7일 실행 배치표", "7-day routine board", "7日間ルーチン配置表", "7日例程排程表")} subtitle={m("읽기 전용 · 시간대별 활성 루틴 밀도와 다음 예정 슬롯을 보여 줘요", "Read-only · active routines mapped onto upcoming 7-day time bands", "読み取り専用 · 時間帯別の有効ルーチン密度と次回予定枠を表示します", "只读 · 按时段展示活跃例程密度与下次预定槽位")} labels={scheduleLabels} tasks={scheduleBoard.tasks} agents={scheduleBoard.agents} days={scheduleBoard.days} sessions={scheduleBoard.sessions} current={scheduleBoard.current} defaultMode="manual" autoStart={false} readOnly hideUsage />
           </section>
 
           <div className="@container/routines grid min-w-0 grid-cols-1 items-start gap-4 min-[900px]:grid-cols-[minmax(0,1fr)_clamp(320px,36%,430px)]">

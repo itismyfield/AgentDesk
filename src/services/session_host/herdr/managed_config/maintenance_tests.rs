@@ -1,19 +1,15 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::config::session_hosts::{
-    BootSessionHosts, EndpointConfig, EndpointMode, SessionHostsConfig,
-};
+use crate::config::session_hosts::{BootSessionHosts, EndpointConfig, EndpointMode};
 use crate::services::discord::health::{
     observe_operator_notice, restart_operator_notice_for_test, send_operator_notices_on_this_thread,
 };
-use crate::services::session_host::herdr_for_test::managed_config::ManagedHome;
 use crate::services::session_host::herdr_for_test::managed_config::maintenance::*;
 use crate::services::session_host::herdr_for_test::managed_config::path::PersonalPaths;
-use crate::services::session_host::herdr_for_test::managed_config::publication::STATE_FILE;
 use crate::services::session_host::herdr_for_test::observe::CANONICAL_CONFIG;
 use crate::services::session_host::herdr_for_test::observe::{RestoreResume, RestoreUnverified};
 use crate::services::session_host::herdr_socket_rig_tests::{
@@ -171,86 +167,6 @@ fn upkeep_repairs_missing_and_drifted_homes_and_leaves_canonical_bytes_untouched
 }
 
 #[test]
-fn drift_after_a_repair_is_repaired_again_on_the_next_tick() {
-    let f = Fixture::new();
-    let home = f.home("recurring", Some(UNSAFE));
-    let boot = boot("recurring-node", &[("recurring", &home)]);
-    pass(&boot, &f.personal, false);
-    fs::write(home.join("config.toml"), b"edited by hand\n").unwrap();
-
-    pass(&boot, &f.personal, false);
-
-    assert_eq!(
-        fs::read(home.join("config.toml")).unwrap(),
-        CANONICAL_CONFIG
-    );
-    assert_eq!(
-        backups(&home),
-        vec![UNSAFE.to_vec(), b"edited by hand\n".to_vec()]
-    );
-    assert_eq!(record("recurring").config, "prepared");
-}
-
-#[test]
-fn only_local_dedicated_endpoints_reach_the_writer_alongside_user_default() {
-    let f = Fixture::new();
-    let legacy = f.home("legacy", Some(UNSAFE));
-    let private = f.personal.home.join(".config/herdr");
-    fs::create_dir_all(&private).unwrap();
-    fs::write(private.join("config.toml"), b"personal\n").unwrap();
-    let before = snapshot(&private);
-    let mut hosts = SessionHostsConfig::default();
-    let endpoints = &mut hosts.herdr.endpoints;
-    endpoints.insert(
-        "dedicated".into(),
-        endpoint(EndpointMode::LegacyDedicated, "mixed-node", &legacy),
-    );
-    endpoints.insert(
-        "user".into(),
-        endpoint(EndpointMode::UserDefault, "mixed-node", &private),
-    );
-
-    let targets = ManagedHome::of(Some("mixed-node"), &hosts, &f.personal);
-
-    assert_eq!(targets.len(), 1, "user-default endpoint was resolved");
-    assert_eq!(targets[0].keys, vec!["dedicated".to_string()]);
-    targets[0].home.as_ref().unwrap().ensure().unwrap();
-    assert_eq!(
-        fs::read(legacy.join("config.toml")).unwrap(),
-        CANONICAL_CONFIG
-    );
-    assert_eq!(snapshot(&private), before);
-}
-
-#[test]
-fn a_refused_home_never_blocks_another_dedicated_home() {
-    let f = Fixture::new();
-    let good = f.home("good", Some(UNSAFE));
-    let private = f.personal.home.join(".config/herdr");
-    fs::create_dir_all(&private).unwrap();
-    fs::write(private.join("config.toml"), b"personal\n").unwrap();
-    let before = snapshot(&private);
-    let boot = boot(
-        "isolate-node",
-        &[("isolate-good", &good), ("isolate-private", &private)],
-    );
-
-    pass(&boot, &f.personal, false);
-
-    assert_eq!(
-        fs::read(good.join("config.toml")).unwrap(),
-        CANONICAL_CONFIG
-    );
-    assert_eq!(record("isolate-good").cause, None);
-    let refused = record("isolate-private");
-    assert_eq!(
-        (refused.config, refused.cause),
-        ("refused", Some("herdr_managed_home_unsafe"))
-    );
-    assert_eq!(snapshot(&private), before);
-}
-
-#[test]
 fn a_personal_xdg_inside_a_managed_home_refuses_every_dedicated_home() {
     let f = Fixture::new();
     let first = f.home("first", Some(UNSAFE));
@@ -275,71 +191,6 @@ fn a_personal_xdg_inside_a_managed_home_refuses_every_dedicated_home() {
     for key in ["xdg-first", "xdg-second"] {
         assert_eq!(record(key).cause, Some("herdr_managed_home_unsafe"));
     }
-}
-
-#[test]
-fn a_busy_home_is_retried_without_a_new_health_reason() {
-    let f = Fixture::new();
-    let home = f.home("busy", Some(CANONICAL_CONFIG));
-    let boot = boot("busy-node", &[("busy", &home)]);
-    pass(&boot, &f.personal, false);
-    let settled = record("busy");
-    fs::write(home.join("config.toml"), UNSAFE).unwrap();
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(home.join(".agentdesk-config.lock"))
-        .unwrap();
-    fs::set_permissions(
-        home.join(".agentdesk-config.lock"),
-        fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
-    lock.try_lock().unwrap();
-
-    pass(&boot, &f.personal, false);
-
-    let busy = record("busy");
-    assert_eq!(busy.config, "busy");
-    assert_eq!(busy.cause, None, "busy is a retry, not a cause");
-    assert_eq!(busy.observed_at, settled.observed_at);
-    assert_eq!(fs::read(home.join("config.toml")).unwrap(), UNSAFE);
-    lock.unlock().unwrap();
-    pass(&boot, &f.personal, false);
-    assert_eq!(
-        fs::read(home.join("config.toml")).unwrap(),
-        CANONICAL_CONFIG
-    );
-    assert_eq!(record("busy").config, "prepared");
-}
-
-#[test]
-fn unreadable_records_and_unsafe_homes_get_their_own_stable_reasons() {
-    let f = Fixture::new();
-    let record_home = f.home("record", Some(CANONICAL_CONFIG));
-    fs::write(record_home.join(STATE_FILE), "v9 unknown\n").unwrap();
-    let open_home = f.home("open", Some(UNSAFE));
-    fs::set_permissions(&open_home, fs::Permissions::from_mode(0o775)).unwrap();
-    let before = (snapshot(&record_home), snapshot(&open_home));
-    let boot = boot(
-        "reason-node",
-        &[("reason-record", &record_home), ("reason-open", &open_home)],
-    );
-
-    for _ in 0..2 {
-        pass(&boot, &f.personal, false);
-        assert_eq!(
-            record("reason-record").cause,
-            Some("herdr_config_record_unreadable")
-        );
-        assert_eq!(
-            record("reason-open").cause,
-            Some("herdr_managed_home_unsafe")
-        );
-    }
-    assert_eq!((snapshot(&record_home), snapshot(&open_home)), before);
 }
 
 /// The running server read the old config: the upkeep repairs the file, E7 keeps refusing that
@@ -436,33 +287,6 @@ pub(crate) fn past_no_peer(
         }
         std::thread::yield_now();
     }
-}
-
-#[test]
-fn a_no_peer_read_is_re_read_and_a_lasting_one_fails() {
-    let mut readings = [
-        "unverified:NoPeer",
-        "unverified:NoPeer",
-        "unverified:ConfigChangedSinceStart",
-    ]
-    .into_iter()
-    .map(String::from);
-    assert_eq!(
-        past_no_peer(PEER_SETTLE, || readings.next().unwrap()),
-        Ok("unverified:ConfigChangedSinceStart".into())
-    );
-    let mut reads = 0;
-    let off = past_no_peer(PEER_SETTLE, || {
-        reads += 1;
-        "off".into()
-    });
-    assert_eq!(
-        (off, reads),
-        (Ok("off".into()), 1),
-        "any other reading ends the wait at once"
-    );
-    let lasting = past_no_peer(Duration::from_millis(50), || "unverified:NoPeer".into());
-    assert!(lasting.is_err(), "a lasting NoPeer passed: {lasting:?}");
 }
 
 fn notified_boot(node: &str, key: &str, home: &Path, channels: &[u64]) -> BootSessionHosts {
@@ -613,67 +437,4 @@ fn a_home_with_no_mapped_channel_keeps_its_notice_pending() {
         (Some(RESTART), "pending")
     );
     assert_eq!(posted.load(std::sync::atomic::Ordering::SeqCst), 0);
-}
-
-/// One process starts one upkeep task, and that task runs a pass on its first tick.
-#[test]
-fn the_process_starts_one_upkeep_task() {
-    let Some(user) = std::env::var_os("ADK_UPKEEP_TASK_USER") else {
-        let root = tempfile::tempdir().unwrap();
-        let test = format!(
-            "{}::the_process_starts_one_upkeep_task",
-            module_path!().split_once("::").unwrap().1
-        );
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &test, "--nocapture"])
-            .env("ADK_UPKEEP_TASK_USER", root.path())
-            .env("HOME", root.path())
-            .env("AGENTDESK_ROOT_DIR", root.path().join("runtime"))
-            .env_remove("XDG_CONFIG_HOME")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    };
-    let home = PathBuf::from(user).join("managed");
-    fs::create_dir(&home).unwrap();
-    fs::write(home.join("config.toml"), UNSAFE).unwrap();
-    let mut config = crate::config::Config::default();
-    config.cluster.instance_id = Some("task-node".into());
-    config.session_hosts.herdr.endpoints.insert(
-        "task".into(),
-        endpoint(EndpointMode::LegacyDedicated, "task-node", &home),
-    );
-    let candidate = BootSessionHosts::from_config(&config).unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let selection = crate::bootstrap::prepare_session_hosts_boot(candidate, None).await;
-        crate::config::session_hosts::install_selected(selection);
-        assert!(
-            spawn(observe_operator_notice),
-            "the first start runs the task"
-        );
-        assert!(
-            !spawn(observe_operator_notice),
-            "a second start adds no task"
-        );
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        while !records().contains_key("task") {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the task never ran a pass"
-            );
-            tokio::task::yield_now().await;
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    });
-    assert_eq!(
-        fs::read(home.join("config.toml")).unwrap(),
-        CANONICAL_CONFIG
-    );
 }

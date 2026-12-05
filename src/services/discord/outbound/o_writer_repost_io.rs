@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 use reqwest::StatusCode;
-use serenity::http::{LightMethod, Ratelimit, RatelimitInfo, Request, Route};
+use serenity::http::{LightMethod, Multipart, Ratelimit, RatelimitInfo, Request, Route};
 use serenity::{ChannelId, MessageId, UserId};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 use crate::services::tui_o::repost::send::{
     AttemptGuard, BoundedTransport, CreatedMessage, RepostEnvelope, WireOutcome,
 };
+use crate::services::tui_o::writer::{PostOutcome, SeenMessage};
 use probe::ProbeRead;
 use probe::matcher::ObservedMessage;
 
@@ -39,6 +40,28 @@ pub struct RepostHttp {
 }
 
 impl RepostHttp {
+    /// Sends one multipart create-message request through the shared bucket, without retries.
+    pub async fn send_message(&self, channel: u64, multipart: Multipart) -> PostOutcome {
+        let route = Route::ChannelMessages {
+            channel_id: ChannelId::new(channel),
+        };
+        let request = Request::new(route, LightMethod::Post);
+        let response = match self.request_once(route, request, Some(multipart)).await {
+            Ok(response) => response,
+            Err(error) => return PostOutcome::Uncertain(error),
+        };
+        match settle(response).await {
+            WireOutcome::Created(message) => PostOutcome::Created(SeenMessage {
+                id: message.id,
+                author_id: message.author_id,
+                content: message.content,
+            }),
+            WireOutcome::Refused(status) => PostOutcome::Refused(status),
+            WireOutcome::Uncertain(reason) => PostOutcome::Uncertain(reason),
+            outcome => PostOutcome::Uncertain(format!("{outcome:?}")),
+        }
+    }
+
     pub fn with_owner_scope(
         mut self,
         scope: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
@@ -348,13 +371,27 @@ impl RepostHttp {
         route: Route<'_>,
         params: Vec<(&'static str, String)>,
     ) -> Result<Option<reqwest::Response>, String> {
+        let params = (!params.is_empty()).then_some(params);
+        let request = Request::new(route, LightMethod::Get).params(params);
+        let response = self.request_once(route, request, None).await?;
+        match response.status() {
+            StatusCode::NOT_FOUND => Ok(None),
+            status if status.is_success() => Ok(Some(response)),
+            status => Err(format!("HTTP {status}")),
+        }
+    }
+
+    async fn request_once(
+        &self,
+        route: Route<'_>,
+        request: Request<'_>,
+        multipart: Option<Multipart>,
+    ) -> Result<reqwest::Response, String> {
         let limiter = self
             .http
             .ratelimiter
             .as_ref()
             .ok_or("no shared rate limiter")?;
-        let params = (!params.is_empty()).then_some(params);
-        let request = Request::new(route, LightMethod::Get).params(params);
         let bucket = Arc::clone(
             limiter
                 .routes()
@@ -366,6 +403,7 @@ impl RepostHttp {
         bucket.lock().await.pre_hook(&request, &no_callback).await;
         let built = request
             .clone()
+            .multipart(multipart)
             .build(&self.client, self.http.token(), self.base.as_deref())
             .map_err(|error| error.to_string())?
             .build()
@@ -376,18 +414,14 @@ impl RepostHttp {
             .await
             .map_err(|error| error.to_string())?;
         let status = response.status();
-        // The hook would sleep out a 429; a read just fails instead.
+        // Only do bookkeeping. This path never takes the hook's 429 retry.
         if status != StatusCode::TOO_MANY_REQUESTS && hookable(&response) {
             let mut hook = bucket.lock().await;
             let _ = hook
                 .post_hook(&response, &request, &no_callback, false)
                 .await;
         }
-        match status {
-            StatusCode::NOT_FOUND => Ok(None),
-            status if status.is_success() => Ok(Some(response)),
-            status => Err(format!("HTTP {status}")),
-        }
+        Ok(response)
     }
 }
 

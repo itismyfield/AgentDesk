@@ -19,24 +19,24 @@ SessionReuseInit ==
 
 \* The row, pane and marker survive; only the process registry is lost.
 Restart ==
-    /\ UNCHANGED handoff
+    /\ UNCHANGED <<handoff, rowEndRead>>
     /\ phase = "beforeRestart" /\ Crash
     /\ registry' = 0 /\ phase' = "afterCrash"
     /\ UNCHANGED <<marker, sends, startupSeen, held, otherInstalled, restores, restoredPending>>
 RestartBoot ==
-    /\ UNCHANGED handoff
+    /\ UNCHANGED <<handoff, rowEndRead>>
     /\ phase = "afterCrash" /\ Boot /\ phase' = "waiting"
     /\ UNCHANGED <<registry, marker, sends, startupSeen, held, otherInstalled,
                     restores, restoredPending>>
 
 \* Exact unplaced resolution records the existing pane/evidence; no new provider is created.
 ResolveUnplaced ==
-    /\ UNCHANGED handoff
+    /\ UNCHANGED <<handoff, rowEndRead>>
     /\ phase = "waiting" /\ srv = "up" /\ rec = "pending"
     /\ rec' = "evidenced" /\ pane' = "agent"
     /\ UNCHANGED <<srv, fresh, stray, launch, input, landed, closing, crashes, lost, exits, extra>>
 ResolveEvidence ==
-    /\ UNCHANGED handoff
+    /\ UNCHANGED <<handoff, rowEndRead>>
     /\ phase = "waiting" /\ ProbeAgain /\ UNCHANGED extra
 
 \* A competing registration, marker replacement or row change precedes this input's check.
@@ -49,7 +49,7 @@ ReplaceMarker ==
     /\ UNCHANGED <<vars, registry, phase, sends, startupSeen, held, otherInstalled,
                     restores, restoredPending>>
 ReplaceRow ==
-    /\ UNCHANGED handoff
+    /\ UNCHANGED <<handoff, rowEndRead>>
     /\ phase = "waiting" /\ Scenario = "bound" /\ rec = "evidenced" /\ rec' = "bound"
     /\ UNCHANGED <<srv, pane, fresh, stray, launch, input, landed, closing,
                     crashes, lost, exits, extra>>
@@ -63,7 +63,7 @@ ValidPending == rec = "evidenced" /\ marker = 1 /\ registry \in {0, 1}
 
 \* The source authority makes check-and-fill one action; an existing different nonce is refused.
 PrepareInput ==
-    /\ UNCHANGED handoff
+    /\ UNCHANGED <<handoff, rowEndRead>>
     /\ ReadyToCheck
     /\ LET allowed == ~RestoreRegistration \/ ValidPending IN
        /\ phase' = IF allowed THEN "ready" ELSE "refused"
@@ -75,7 +75,7 @@ PrepareInput ==
     /\ UNCHANGED <<srv, rec, pane, fresh, stray, launch, landed, closing, crashes, lost, exits,
                     marker, sends, startupSeen, held, otherInstalled>>
 FirstInput ==
-    /\ UNCHANGED handoff
+    /\ UNCHANGED <<handoff, rowEndRead>>
     /\ phase = "ready" /\ Send /\ phase' = "awaitStartup"
     /\ sends' = sends + 1 /\ held' = TRUE
     /\ UNCHANGED <<registry, marker, startupSeen, otherInstalled, restores, restoredPending>>
@@ -86,14 +86,15 @@ Startup ==
     /\ startupSeen' = TRUE /\ phase' = IF registry = 1 THEN "recorded" ELSE "held"
     /\ UNCHANGED <<vars, registry, marker, sends, held, otherInstalled, restores, restoredPending>>
 Finish ==
-    /\ UNCHANGED handoff
+    /\ UNCHANGED <<handoff, rowEndRead>>
     /\ phase = "recorded" /\ Bind /\ phase' = "done" /\ held' = FALSE
     /\ UNCHANGED <<registry, marker, sends, startupSeen, otherInstalled, restores, restoredPending>>
 RetryHeld == phase = "held" /\ held /\ UNCHANGED reuseVars
 SessionReuseNext == Restart \/ RestartBoot \/ ResolveUnplaced \/ ResolveEvidence
              \/ InstallOther \/ ReplaceMarker \/ ReplaceRow \/ PrepareInput \/ FirstInput
              \/ Startup \/ Finish \/ RetryHeld
-ReuseInit == SessionReuseInit /\ HInit
+\* This model makes no ended Claude transcript read (recovery_engine/herdr_row_end.rs:495).
+ReuseInit == SessionReuseInit /\ HInit /\ RowEndReadInit
 ReuseNext == SessionReuseNext /\ UNCHANGED handoff
 ReuseSpec == ReuseInit /\ [][ReuseNext]_reuseVars
              /\ WF_reuseVars(Restart) /\ WF_reuseVars(RestartBoot)

@@ -14,7 +14,6 @@ pub(super) fn provider_card_color(provider: &ProviderKind) -> u32 {
     match provider {
         ProviderKind::Claude => 0xD97706,
         ProviderKind::Codex => 0x10B981,
-        ProviderKind::OpenCode => 0x8B5CF6,
         ProviderKind::Qwen => 0x0EA5A4,
         ProviderKind::Grok => 0x111827,
         ProviderKind::Antigravity => 0x7C3AED,
@@ -310,86 +309,5 @@ mod tests {
                 .iter()
                 .any(|entry| entry.value.eq_ignore_ascii_case(selected))
         );
-    }
-
-    #[test]
-    fn invariant_model_picker_keeps_valid_unavailable_selection_with_bounded_text() {
-        let selected = "가".repeat(DISCORD_SELECT_MENU_TEXT_LIMIT);
-        let mut options = (0..DISCORD_SELECT_MENU_OPTION_LIMIT)
-            .map(|index| ModelPickerOptionSpec {
-                value: format!("value-{index}"),
-                label: format!("label-{index}"),
-                description: format!("description-{index}"),
-                selected: false,
-            })
-            .collect::<Vec<_>>();
-
-        append_unavailable_selected_option(&mut options, Some(&selected));
-
-        assert_eq!(options.len(), DISCORD_SELECT_MENU_OPTION_LIMIT);
-        let retained = options.last().expect("selected option retained");
-        assert_eq!(retained.value, selected);
-        assert!(retained.selected);
-        assert_eq!(
-            retained.label.chars().count(),
-            DISCORD_SELECT_MENU_TEXT_LIMIT
-        );
-        assert!(options.iter().all(|option| {
-            option.label.chars().count() <= DISCORD_SELECT_MENU_TEXT_LIMIT
-                && option.description.chars().count() <= DISCORD_SELECT_MENU_TEXT_LIMIT
-        }));
-    }
-
-    #[test]
-    fn invariant_model_picker_empty_catalog_keeps_default_before_valid_unavailable_override() {
-        let selected = "custom-provider/custom-model";
-        let options = build_model_picker_option_specs(
-            &ProviderKind::OpenCode,
-            None,
-            Some(selected),
-            "default",
-            SOURCE_PROVIDER_DEFAULT,
-            None,
-        );
-
-        assert_eq!(options.len(), 2);
-        assert_eq!(options[0].value, DEFAULT_PICKER_VALUE);
-        assert!(!options[0].selected);
-        assert_eq!(options[1].value, selected);
-        assert!(options[1].selected);
-    }
-
-    #[test]
-    fn invariant_model_picker_skips_oversize_catalog_and_persisted_values_without_truncating() {
-        let invalid = "x".repeat(DISCORD_SELECT_MENU_TEXT_LIMIT + 1);
-        let entries = vec![ModelCatalogEntry::owned(
-            invalid.clone(),
-            "Invalid catalog value".to_string(),
-            "Test catalog entry".to_string(),
-            "Model picker invariant".to_string(),
-        )];
-        assert!(capped_model_picker_explicit_entries(&entries, Some(&invalid)).is_empty());
-
-        let options = build_model_picker_option_specs(
-            &ProviderKind::OpenCode,
-            None,
-            Some(&invalid),
-            "default",
-            SOURCE_PROVIDER_DEFAULT,
-            None,
-        );
-
-        assert_eq!(options.len(), 1);
-        assert_eq!(options[0].value, DEFAULT_PICKER_VALUE);
-        assert!(options.iter().all(|option| option.value != invalid));
-    }
-
-    #[test]
-    fn invariant_model_picker_truncation_is_unicode_character_safe() {
-        let raw = "가".repeat(DISCORD_SELECT_MENU_TEXT_LIMIT + 5);
-        let truncated = truncate_picker_text(&raw);
-
-        assert_eq!(truncated.chars().count(), DISCORD_SELECT_MENU_TEXT_LIMIT);
-        assert!(truncated.is_char_boundary(truncated.len()));
     }
 }

@@ -7,6 +7,7 @@ export type AppRouteId =
   | "routines"
   | "audit"
   | "stats"
+  | "release-notes"
   | "settings";
 
 export interface AppRouteEntry {
@@ -87,6 +88,16 @@ export const APP_ROUTES: AppRouteEntry[] = [
     descriptionKo: "토큰 사용량과 비용을 기간별로 봐요.",
     descriptionEn: "Review token usage and cost by period.",
     shortcutKey: "6",
+  },
+  {
+    id: "release-notes",
+    path: "/release-notes",
+    section: "workspace",
+    labelKo: "릴리스 노트",
+    labelEn: "Release notes",
+    descriptionKo: "AgentDesk에서 요즘 바뀐 것을 하루 한 번 정리해 봐요.",
+    descriptionEn: "Read a daily summary of what changed in AgentDesk.",
+    shortcutKey: "7",
   },
   {
     id: "settings",

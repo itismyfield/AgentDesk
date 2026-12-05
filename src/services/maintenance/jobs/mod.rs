@@ -1,8 +1,6 @@
 //! Storage maintenance job implementations (#1092/#1093). Registration lives in
-//! `crate::server::maintenance::storage_jobs`; driven by the leader-only
-//! `MaintenanceScheduler` worker (skipped entirely without a `PgPool`, so every
-//! job here is leader-only and postgres-gated). Cadence is set per wrapper's
-//! `schedule()`.
+//! `crate::server::maintenance::storage_jobs`; each wrapper sets its scope (leader
+//! or every node, both skipped without a `PgPool`) and cadence.
 //!
 //! Jobs: `storage.target_sweep` (monthly/50GB `target/`);
 //! `storage.worktree_orphan_sweep` (hourly; only sweeps the runtime naming

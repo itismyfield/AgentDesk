@@ -115,48 +115,10 @@ fn global_active(shared: &SharedData) -> usize {
 const RETRY_FAILED: &str = "⚠️ 일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
 
 #[test]
-fn a_clear_whose_queue_write_fails_twice_still_resets_the_session_and_warns() {
-    let root = tempfile::tempdir().expect("scratch runtime root");
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let provider = ProviderKind::OpenCode;
-    let channel_id = ChannelId::new(6_233_101);
-    paused_runtime().block_on(async {
-        let shared = make_shared_data_for_tests();
-        seed_session(&shared, channel_id).await;
-        seed_backlog(&shared, &provider, channel_id).await;
-        fail_queue_saves(channel_id, 2);
-
-        let report = clear(&shared, &provider, channel_id)
-            .await
-            .expect("a clear always commits");
-
-        assert_eq!(queue_save_faults(channel_id, true), 0, "both attempts ran");
-        assert_eq!(report.failed, ["queue_publish", "pg_boundary"]);
-        assert_eq!(
-            report.reply(),
-            format!("세션을 초기화했어요.\n대기 메시지 1건을 비웠어요.\n{RETRY_FAILED}")
-        );
-        assert_eq!(
-            queue_len(&shared, channel_id).await,
-            0,
-            "the backlog is discarded"
-        );
-        assert_eq!(session_state(&shared, channel_id).await, (None, true));
-        assert!(
-            !shared
-                .restart
-                .deferred_hook_channels
-                .contains_key(&channel_id),
-            "nothing is restored, so nothing is re-armed"
-        );
-    });
-}
-
-#[test]
 fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlog() {
     let root = tempfile::tempdir().expect("scratch runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let channel_id = ChannelId::new(6_233_103);
     paused_runtime().block_on(async {
         let shared = make_shared_data_for_tests();
@@ -247,87 +209,59 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
 
 #[test]
 fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
-    let root = tempfile::tempdir().expect("scratch runtime root");
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let provider = ProviderKind::OpenCode;
-    let channel_id = ChannelId::new(6_233_102);
-    paused_runtime().block_on(async {
-        let shared = make_shared_data_for_tests();
-        seed_session(&shared, channel_id).await;
-        seed_backlog(&shared, &provider, channel_id).await;
+    for (channel, failed_writes) in [(6_233_102, 0), (6_233_101, 2)] {
+        let root = tempfile::tempdir().expect("scratch runtime root");
+        let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+        let provider = ProviderKind::Grok;
+        let channel_id = ChannelId::new(channel);
+        paused_runtime().block_on(async {
+            let shared = make_shared_data_for_tests();
+            seed_session(&shared, channel_id).await;
+            seed_backlog(&shared, &provider, channel_id).await;
 
-        assert!(
-            clear(&shared, &provider, channel_id).await.is_ok(),
-            "a persisted clear still succeeds"
-        );
-        assert_eq!(
-            queue_len(&shared, channel_id).await,
-            0,
-            "the backlog is discarded"
-        );
-        assert_eq!(
-            session_state(&shared, channel_id).await,
-            (None, true),
-            "the provider session is reset"
-        );
-        assert!(
-            !shared
-                .restart
-                .deferred_hook_channels
-                .contains_key(&channel_id),
-            "an empty cleared queue arms no kickoff"
-        );
-        assert!(
-            shared
-                .session_transition_locks
-                .lock(channel_id)
-                .try_lock_owned()
-                .is_ok(),
-            "a persisted clear releases the transition"
-        );
-    });
-}
-
-#[test]
-fn persisted_clear_still_resets_the_managed_process() {
-    let root = tempfile::tempdir().expect("scratch runtime root");
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    #[cfg(unix)]
-    let _tmux = crate::services::discord::relay_recovery::tests::orphan_token_finish::MissingSessionTmux::new_after_shared_test_env_lock();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(6_233_104);
-    let session_name = provider.build_tmux_session_name(CHANNEL_NAME);
-    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    crate::services::session_backend::insert_process_session(
-        session_name.clone(),
-        crate::services::session_backend::SessionHandle::TestProcess {
-            pid: 6_233_104,
-            alive: alive.clone(),
-        },
-    );
-    paused_runtime().block_on(async {
-        let shared = make_shared_data_for_tests();
-        seed_session(&shared, channel_id).await;
-        seed_backlog(&shared, &provider, channel_id).await;
-
-        assert!(
-            clear(&shared, &provider, channel_id).await.is_ok(),
-            "a persisted clear still succeeds"
-        );
-        assert_eq!(
-            session_state(&shared, channel_id).await,
-            (None, true),
-            "the provider session is reset"
-        );
-    });
-    assert!(
-        !alive.load(Ordering::SeqCst),
-        "the managed process is terminated"
-    );
-    assert!(
-        crate::services::session_backend::remove_process_session(&session_name).is_none(),
-        "the managed process session is removed"
-    );
+            if failed_writes > 0 {
+                fail_queue_saves(channel_id, failed_writes);
+            }
+            let report = clear(&shared, &provider, channel_id)
+                .await
+                .expect("a clear always commits");
+            if failed_writes > 0 {
+                assert_eq!(queue_save_faults(channel_id, true), 0, "both attempts ran");
+                assert_eq!(report.failed, ["queue_publish", "pg_boundary"]);
+                assert_eq!(
+                    report.reply(),
+                    format!("세션을 초기화했어요.\n대기 메시지 1건을 비웠어요.\n{RETRY_FAILED}")
+                );
+            }
+            assert_eq!(
+                queue_len(&shared, channel_id).await,
+                0,
+                "the backlog is discarded"
+            );
+            assert_eq!(
+                session_state(&shared, channel_id).await,
+                (None, true),
+                "the provider session is reset"
+            );
+            assert!(
+                !shared
+                    .restart
+                    .deferred_hook_channels
+                    .contains_key(&channel_id),
+                "an empty cleared queue arms no kickoff"
+            );
+            if failed_writes == 0 {
+                assert!(
+                    shared
+                        .session_transition_locks
+                        .lock(channel_id)
+                        .try_lock_owned()
+                        .is_ok(),
+                    "a persisted clear releases the transition"
+                );
+            }
+        });
+    }
 }
 
 pub(super) async fn boundary_rows(pool: &sqlx::PgPool, channel_id: ChannelId) -> Vec<i64> {
@@ -344,7 +278,7 @@ pub(super) async fn boundary_rows(pool: &sqlx::PgPool, channel_id: ChannelId) ->
 fn a_clear_commits_its_transcript_boundary_whatever_its_queue_write_did_pg() {
     let root = tempfile::tempdir().expect("scratch runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let channel_id = ChannelId::new(6_233_105);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

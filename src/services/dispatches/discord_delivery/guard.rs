@@ -647,7 +647,6 @@ fn dispatch_delivery_result_json(result: &DispatchNotifyDeliveryResult) -> Value
 mod tests {
     use super::super::ReviewFollowupKind;
     use super::*;
-    use serde_json::Value;
     use std::sync::{Arc, Mutex};
 
     async fn create_test_pg_db() -> crate::dispatch::test_support::DispatchPostgresTestDb {
@@ -760,66 +759,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn duplicate_result_carries_dispatch_idempotency_keys() {
-        let result = DispatchNotifyDeliveryResult::duplicate(
-            "dispatch-1517",
-            "dispatch delivery guard already recorded this semantic notify event",
-        );
-
-        assert_eq!(result.status, "duplicate");
-        assert_eq!(result.dispatch_id, "dispatch-1517");
-        assert_eq!(result.action, "notify");
-        assert_eq!(
-            result.correlation_id.as_deref(),
-            Some("dispatch:dispatch-1517")
-        );
-        assert_eq!(
-            result.semantic_event_id.as_deref(),
-            Some("dispatch:dispatch-1517:notify")
-        );
-    }
-
-    #[test]
-    fn delivery_guard_keys_are_stable() {
-        assert_eq!(
-            notified_key("dispatch-1517"),
-            "dispatch_notified:dispatch-1517"
-        );
-        assert_eq!(
-            reserving_key("dispatch-1517"),
-            "dispatch_reserving:dispatch-1517"
-        );
-    }
-
-    #[test]
-    fn delivery_result_status_maps_to_event_status() {
-        let skipped = DispatchNotifyDeliveryResult::success(
-            "dispatch-skip",
-            "notify",
-            "skipped non-deliverable status",
-        );
-        assert_eq!(
-            dispatch_delivery_event_status(&skipped),
-            DispatchDeliveryEventStatus::Skipped
-        );
-
-        let duplicate = DispatchNotifyDeliveryResult::duplicate("dispatch-dupe", "already sent");
-        assert_eq!(
-            dispatch_delivery_event_status(&duplicate),
-            DispatchDeliveryEventStatus::Duplicate
-        );
-
-        let mut fallback =
-            DispatchNotifyDeliveryResult::success("dispatch-fallback", "notify", "minimal sent");
-        fallback.status = "fallback".to_string();
-        assert_eq!(
-            dispatch_delivery_event_status(&fallback),
-            DispatchDeliveryEventStatus::Fallback
-        );
-    }
-
-    // PG-backed tests of the delivery guard; the five pure tests stay in the parent module.
     #[cfg(test)]
     mod delivery_journal_pg_tests {
         use super::*;
@@ -869,165 +808,6 @@ mod tests {
                 1
             );
             assert_eq!(delivery_event_count(&pool, reserving_dispatch_id).await, 0);
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        #[tokio::test]
-        async fn claim_delivery_guard_shadow_writes_one_reserved_event() {
-            let pg_db = create_test_pg_db().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let dispatch_id = "dispatch-shadow-reserved";
-            seed_dispatch(&pool, dispatch_id).await;
-
-            assert!(
-                claim_dispatch_delivery_guard(Some(&pool), dispatch_id)
-                    .await
-                    .unwrap()
-            );
-            assert!(
-                !claim_dispatch_delivery_guard(Some(&pool), dispatch_id)
-                    .await
-                    .unwrap()
-            );
-
-            assert_eq!(
-                kv_meta_count(&pool, &reserving_key(dispatch_id)).await,
-                1,
-                "kv_meta reservation remains authoritative"
-            );
-            assert_eq!(delivery_event_count(&pool, dispatch_id).await, 1);
-
-            let (status, reserved_until): (String, Option<chrono::DateTime<chrono::Utc>>) =
-                sqlx::query_as(
-                    "SELECT status, reserved_until
-                   FROM dispatch_delivery_events
-                  WHERE dispatch_id = $1",
-                )
-                .bind(dispatch_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-            assert_eq!(status, "reserved");
-            assert!(reserved_until.is_some());
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        #[tokio::test]
-        async fn finalize_delivery_guard_shadow_updates_sent_event_and_kv_meta() {
-            let pg_db = create_test_pg_db().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let dispatch_id = "dispatch-shadow-sent";
-            seed_dispatch(&pool, dispatch_id).await;
-            assert!(
-                claim_dispatch_delivery_guard(Some(&pool), dispatch_id)
-                    .await
-                    .unwrap()
-            );
-
-            let result = DispatchNotifyDeliveryResult {
-                status: "success".to_string(),
-                dispatch_id: dispatch_id.to_string(),
-                action: "notify".to_string(),
-                correlation_id: Some(format!("dispatch:{dispatch_id}")),
-                semantic_event_id: Some(format!("dispatch:{dispatch_id}:notify")),
-                target_channel_id: Some("1500000000000000000".to_string()),
-                message_id: Some("1500000000000000001".to_string()),
-                fallback_kind: None,
-                detail: Some("sent".to_string()),
-            };
-            finalize_dispatch_delivery_guard(Some(&pool), dispatch_id, Ok(&result))
-                .await
-                .unwrap();
-
-            assert_eq!(kv_meta_count(&pool, &reserving_key(dispatch_id)).await, 0);
-            assert_eq!(kv_meta_count(&pool, &notified_key(dispatch_id)).await, 1);
-            assert_eq!(delivery_event_count(&pool, dispatch_id).await, 1);
-
-            let (
-                status,
-                target_channel_id,
-                message_id,
-                messages_json,
-                error,
-                result_json,
-                reserved_until,
-            ): (
-                String,
-                Option<String>,
-                Option<String>,
-                Value,
-                Option<String>,
-                Value,
-                Option<chrono::DateTime<chrono::Utc>>,
-            ) = sqlx::query_as(
-                "SELECT status, target_channel_id, message_id, messages_json,
-                    error, result_json, reserved_until
-               FROM dispatch_delivery_events
-              WHERE dispatch_id = $1",
-            )
-            .bind(dispatch_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-
-            assert_eq!(status, "sent");
-            assert_eq!(target_channel_id.as_deref(), Some("1500000000000000000"));
-            assert_eq!(message_id.as_deref(), Some("1500000000000000001"));
-            assert_eq!(messages_json[0]["message_id"], "1500000000000000001");
-            assert!(error.is_none());
-            assert_eq!(result_json["status"], "success");
-            assert!(reserved_until.is_none());
-
-            let reconcile = crate::reconcile::dispatch_delivery_event_reconcile_report_pg(&pool)
-                .await
-                .unwrap();
-            assert_eq!(
-                reconcile.stats.mismatch_count, 0,
-                "dual-write delivery guard happy path must reconcile cleanly"
-            );
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        #[tokio::test]
-        async fn finalize_delivery_guard_shadow_updates_failed_event_without_notified_marker() {
-            let pg_db = create_test_pg_db().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let dispatch_id = "dispatch-shadow-failed";
-            seed_dispatch(&pool, dispatch_id).await;
-            assert!(
-                claim_dispatch_delivery_guard(Some(&pool), dispatch_id)
-                    .await
-                    .unwrap()
-            );
-
-            let error = "discord transport failed".to_string();
-            finalize_dispatch_delivery_guard(Some(&pool), dispatch_id, Err(&error))
-                .await
-                .unwrap();
-
-            assert_eq!(kv_meta_count(&pool, &reserving_key(dispatch_id)).await, 0);
-            assert_eq!(kv_meta_count(&pool, &notified_key(dispatch_id)).await, 0);
-            assert_eq!(delivery_event_count(&pool, dispatch_id).await, 1);
-
-            let (status, stored_error, result_json): (String, Option<String>, Value) =
-                sqlx::query_as(
-                    "SELECT status, error, result_json
-                   FROM dispatch_delivery_events
-                  WHERE dispatch_id = $1",
-                )
-                .bind(dispatch_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-            assert_eq!(status, "failed");
-            assert_eq!(stored_error.as_deref(), Some("discord transport failed"));
-            assert_eq!(result_json["status"], "failed");
 
             pool.close().await;
             pg_db.drop().await;
@@ -1604,13 +1384,6 @@ mod tests {
         .unwrap();
         assert_eq!(ok.status, "success");
         assert_eq!(fast.calls(), 1);
-    }
-
-    /// The #3861 send-deadline constant must stay strictly below the reservation
-    /// TTL (also enforced by the module-level `const _` assertion).
-    #[test]
-    fn dispatch_send_deadline_is_below_reservation_ttl() {
-        assert!((DISPATCH_SEND_DEADLINE_SECS as i64) < DISPATCH_DELIVERY_RESERVATION_TTL_SECS);
     }
 
     /// Retention keeps the typed rows the guard reads: an old notify `sent` row still

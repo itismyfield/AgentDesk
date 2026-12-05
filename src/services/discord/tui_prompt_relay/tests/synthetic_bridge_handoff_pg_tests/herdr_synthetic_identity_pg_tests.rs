@@ -1428,13 +1428,8 @@ async fn old_pending_with_an_exact_original_source_still_claims_current_n1_pg() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn old_pending_without_original_source_holds_without_blocking_valid_n2_pg() {
-    old_pending_does_not_block_n2(false, 7_186_612).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn old_pending_with_ambiguous_original_source_holds_without_blocking_valid_n2_pg() {
-    old_pending_does_not_block_n2(true, 7_186_622).await;
+    old_pending_does_not_block_n2(7_186_622).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1505,7 +1500,7 @@ async fn stale_pending_cannot_replace_a_live_n2_lease_before_its_claim_is_refuse
     fixture.close().await;
 }
 
-async fn old_pending_does_not_block_n2(ambiguous: bool, id: u64) {
+async fn old_pending_does_not_block_n2(id: u64) {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let _binding =
@@ -1520,11 +1515,7 @@ async fn old_pending_does_not_block_n2(ambiguous: bool, id: u64) {
         .as_object_mut()
         .unwrap()
         .remove("hosted_source_checked");
-    if ambiguous {
-        fixture.append_source_event(&fixture.source, "ambiguous-original-execution", 2);
-    } else {
-        encoded["captured_source"] = serde_json::Value::Null;
-    }
+    fixture.append_source_event(&fixture.source, "ambiguous-original-execution", 2);
     let old: pending::TuiDirectPendingStart = serde_json::from_value(encoded).unwrap();
     pending::persist(&old).unwrap();
     assert!(
@@ -1546,7 +1537,7 @@ async fn old_pending_does_not_block_n2(ambiguous: bool, id: u64) {
     std::fs::write(&path, b"").unwrap();
     let source =
         crate::services::tui_o::shadow::binding_reader::source_id_for("native-n2", &path).unwrap();
-    fixture.publish_source(&source, N2, if ambiguous { 3 } else { 2 });
+    fixture.publish_source(&source, N2, 3);
     let current = fixture.pending(N2, &source, id + 2);
     fixture.publish_pending_lease(&current);
     assert!(

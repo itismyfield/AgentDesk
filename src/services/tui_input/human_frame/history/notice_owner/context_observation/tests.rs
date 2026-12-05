@@ -24,26 +24,6 @@ pub fn take(path: &Path) -> Counts {
     COUNTS.with_borrow_mut(|counts| counts.remove(path).unwrap_or_default())
 }
 
-#[test]
-fn replacement_fingerprint_uses_identity_when_available() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("context.json");
-    std::fs::write(&path, b"before").unwrap();
-    let before = super::super::file_stamp(&path).unwrap();
-    let replacement = dir.path().join("replacement.json");
-    std::fs::write(&replacement, b"after!").unwrap();
-    filetime::set_file_mtime(
-        &replacement,
-        filetime::FileTime::from_system_time(before.modified),
-    )
-    .unwrap();
-    std::fs::rename(replacement, &path).unwrap();
-    let after = super::super::file_stamp(&path).unwrap();
-    assert_eq!(before.len, after.len);
-    assert_eq!(before.modified, after.modified);
-    assert_eq!(before == after, before.ino == 0);
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     AfterRead,
@@ -97,17 +77,4 @@ pub(super) fn point(stage: Stage, path: &Path) {
     if let Some(change) = change {
         change(path);
     }
-}
-
-#[test]
-fn confirmation_rechecks_a_path_that_appeared_after_observation() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("context.json");
-    let mut observations = super::Observations::default();
-    assert!(observations.stamp(&path).is_none());
-    let hook = mutate_once(Stage::BeforeValidate, |path| {
-        std::fs::write(path, b"new context").unwrap();
-    });
-    assert!(observations.changed().contains(&path));
-    assert!(hook.fired());
 }

@@ -51,6 +51,11 @@ fn claude_tui_launch_carries_fast_beside_hooks_and_resume() {
             script.contains(&format!("'--resume' '{session}'")),
             "{script}"
         );
+        // "" is JS-falsy and " " is rejected by the API every turn.
+        assert!(
+            script.contains("export CLAUDE_CODE_RESUME_PROMPT=\"_\""),
+            "{script}"
+        );
         let _ = fs::remove_file(&files.hook_settings_path);
         let _ = fs::remove_file(&files.launch_script_path);
     }

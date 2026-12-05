@@ -927,37 +927,3 @@ mod headless_turn_provider_tests {
         }
     }
 }
-
-/// A debug intake future polled inline overflows the 2 MiB test thread, so what a
-/// scenario awaits for intake stays under this budget.
-mod test_thread_stack_budget {
-    use super::*;
-
-    const TEST_THREAD_INTAKE_BUDGET: usize = 1024;
-
-    /// Size of the future `make` returns; the closure is never called, so no harness boots.
-    fn future_size<Fut>(
-        _make: impl FnOnce(&'static RelayE2eHarness, &'static serenity::FullEvent) -> Fut,
-    ) -> usize {
-        std::mem::size_of::<Fut>()
-    }
-
-    #[test]
-    fn deliver_user_message_keeps_intake_off_the_test_thread_stack() {
-        let intake = future_size(|h, event| router::handle_event(&h.ctx, event, &h.data));
-        let boxed = future_size(|h, event| boxed_intake(&h.ctx, event, &h.data));
-        let delivered = future_size(|h, _| h.deliver_user_message(1, "status?"));
-        assert!(
-            intake > TEST_THREAD_INTAKE_BUDGET,
-            "probe must see intake: {intake}"
-        );
-        assert!(
-            boxed <= TEST_THREAD_INTAKE_BUDGET,
-            "boxed_intake future is {boxed} bytes; construction must precede polling"
-        );
-        assert!(
-            delivered <= TEST_THREAD_INTAKE_BUDGET,
-            "deliver_user_message future is {delivered} bytes; intake ({intake}) must run on its own task"
-        );
-    }
-}

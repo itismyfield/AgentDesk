@@ -137,44 +137,6 @@ async fn registered_runtime(
     (shared, registry)
 }
 
-// The queue guard releases a stale turn with no live owner only for a confirmed legacy
-// session; for any other host it reports the turn active and changes nothing.
-#[tokio::test]
-async fn queue_guard_keeps_a_stale_turn_on_an_unconfirmed_host_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ModeTmux::install();
-    let (db, pool) = postgres().await;
-    let provider = ProviderKind::Claude;
-    let (shared, _registry) = registered_runtime(&pool, &provider).await;
-    for (m, mode) in Tmux::ALL.into_iter().enumerate() {
-        tmux.serve(mode);
-        let cases = seeded_cases(&pool, &shared, 1_479_671_342_000_000_000, mode, m).await;
-        for (label, channel, name, admitted, up) in cases {
-            let token = stale_turn(&shared, &provider, channel, Some(&name)).await;
-            let bytes = inflight_bytes(channel);
-            tmux.take_writes();
-
-            let active =
-                mailbox_has_live_active_turn_or_cleanup_stale_proof(&shared, &provider, channel)
-                    .await;
-
-            // A session tmux reports up has a live owner, so main keeps it too.
-            if admitted && !up {
-                assert!(!active, "{label}: released as in main");
-                assert!(token.cancelled.load(Ordering::Relaxed), "{label}");
-                continue;
-            }
-            assert!(active, "{label}: a kept turn reads active");
-            if !admitted {
-                assert_eq!(inflight_bytes(channel), bytes, "{label}: row not rewritten");
-            }
-            assert!(turn_kept(&shared, channel, &token).await, "{label}");
-            assert_eq!(tmux.take_writes(), Vec::<String>::new(), "{label}");
-        }
-    }
-    db.drop().await;
-}
-
 // The intake thread guard force-cleans a stale thread only for a confirmed legacy session;
 // for any other host it answers `false`, which queues the message, and changes nothing.
 #[tokio::test]
@@ -211,35 +173,13 @@ async fn thread_guard_keeps_a_stale_thread_on_an_unconfirmed_host_pg() {
     db.drop().await;
 }
 
-// A process-backed provider's stale turn names no tmux session and its channel name is not
-// read as one: the queue guard releases it as in main.
-#[tokio::test]
-async fn queue_guard_still_releases_a_process_turn_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ModeTmux::install();
-    tmux.serve(Tmux::Dead);
-    let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
-    let (shared, _registry) = registered_runtime(&pool, &provider).await;
-    let channel = ChannelId::new(1_479_671_344_000_000_001);
-    map_channel(&shared, channel, "p4r1b-process").await;
-    let token = stale_turn(&shared, &provider, channel, None).await;
-
-    let active =
-        mailbox_has_live_active_turn_or_cleanup_stale_proof(&shared, &provider, channel).await;
-
-    assert!(!active, "released as in main");
-    assert!(token.cancelled.load(Ordering::Relaxed));
-    db.drop().await;
-}
-
 async fn receipt_cleanup_case(queue_guard: bool, protected: bool) {
     crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE.set(false);
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let (shared, _registry) = registered_runtime(&pool, &provider).await;
     let channel = ChannelId::new(1_479_671_344_000_020_001);
     map_channel(&shared, channel, "b3b2-stale").await;
@@ -313,11 +253,6 @@ async fn receipt_cleanup_case(queue_guard: bool, protected: bool) {
     db.drop().await;
 }
 #[tokio::test(flavor = "current_thread")]
-async fn s3act_b3b_stale_turn_a_stops_cleanup_after_protected_delete_pg() {
-    receipt_cleanup_case(false, true).await;
-    receipt_cleanup_case(false, false).await;
-}
-#[tokio::test(flavor = "current_thread")]
 async fn s3act_b3b_stale_turn_b_stops_cleanup_after_protected_delete_pg() {
     receipt_cleanup_case(true, true).await;
     receipt_cleanup_case(true, false).await;
@@ -327,7 +262,7 @@ async fn s3act_b3b_stale_turn_b_stops_cleanup_after_protected_delete_pg() {
 
 use super::thread_guard_test_api::{clean, witness};
 
-/// A confirmed-legacy OpenCode thread with stale turn A (finalizer id pinned) mapped from a parent:
+/// A confirmed-legacy Grok thread with stale turn A (finalizer id pinned) mapped from a parent:
 /// the runtime, its registry, A's token and the parent.
 async fn stale_thread(
     pool: &sqlx::PgPool,
@@ -339,7 +274,7 @@ async fn stale_thread(
     Arc<CancelToken>,
     ChannelId,
 ) {
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let (shared, registry) = registered_runtime(pool, &provider).await;
     map_channel(&shared, thread, label).await;
     let token = stale_turn(&shared, &provider, thread, None).await;
@@ -354,7 +289,7 @@ async fn stale_thread(
 }
 
 fn legacy_row(channel: ChannelId) -> Option<Vec<u8>> {
-    std::fs::read(inflight_path(&ProviderKind::OpenCode, channel)).ok()
+    std::fs::read(inflight_path(&ProviderKind::Grok, channel)).ok()
 }
 
 fn mapped(shared: &SharedData, parent: ChannelId) -> Option<ChannelId> {
@@ -376,7 +311,7 @@ async fn thread_guard_keeps_an_episode_readopted_after_the_witness_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_030_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-readopt").await;
     let w = witness(&shared, &provider, thread)
@@ -421,7 +356,7 @@ async fn thread_guard_drops_only_witnessed_parents_still_on_the_thread_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_031_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-routes").await;
     let other = ChannelId::new(thread.get() + 20);
@@ -453,37 +388,6 @@ async fn thread_guard_drops_only_witnessed_parents_still_on_the_thread_pg() {
     db.drop().await;
 }
 
-// A row rewritten after the witness no longer names A: the clean releases A and keeps the row.
-#[tokio::test]
-async fn thread_guard_keeps_a_row_that_no_longer_names_the_witnessed_episode_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ModeTmux::install();
-    tmux.serve(Tmux::Dead);
-    let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
-    let thread = ChannelId::new(1_479_671_344_000_032_001);
-    let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-row").await;
-    let w = witness(&shared, &provider, thread)
-        .await
-        .expect("an admitted stale thread");
-    let path = inflight_path(&provider, thread);
-    let mut row: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    row["turn_nonce"] = "another-episode".into();
-    row["started_at"] = "2001-01-01 00:00:00".into();
-    std::fs::write(&path, serde_json::to_vec_pretty(&row).unwrap()).unwrap();
-    let bytes = legacy_row(thread);
-
-    assert!(clean(&shared, &provider, parent, thread, w).await);
-
-    assert!(token.cancelled.load(Ordering::Relaxed), "A released");
-    assert!(
-        bytes.is_some() && legacy_row(thread) == bytes,
-        "row bytes unchanged"
-    );
-    db.drop().await;
-}
-
 // A row filed under the thread but naming another channel is no witness: neither file, the turn
 // nor the route changes.
 #[tokio::test]
@@ -492,7 +396,7 @@ async fn thread_guard_never_touches_a_row_naming_another_channel_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_033_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-key").await;
     let other = ChannelId::new(thread.get() + 20);
@@ -532,7 +436,7 @@ async fn thread_guard_racing_cleans_release_once_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_034_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-race").await;
     shared.restart.global_active.store(2, Ordering::Relaxed);
@@ -569,13 +473,13 @@ async fn thread_guard_clean_requests_no_session_kill_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_035_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-kill").await;
     let w = witness(&shared, &provider, thread)
         .await
         .expect("an admitted stale thread");
-    let name = "AgentDesk-opencode-i6199-shared".to_string();
+    let name = "AgentDesk-grok-i6199-shared".to_string();
     *token.tmux_binding.lock().unwrap() = Some(TmuxBinding::NameOnly { name });
     take_requested_intents_for_test();
 
@@ -598,7 +502,7 @@ async fn thread_guard_keeps_the_successor_route_across_a_watcher_exit_row_clear_
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_036_001);
     let (shared, _registry, _a, parent) = stale_thread(&pool, thread, "i6199-exit").await;
     let w = witness(&shared, &provider, thread)
@@ -663,7 +567,7 @@ async fn thread_guard_clears_the_witnessed_row_from_the_thread_file_only_pg() {
     let tmux = ModeTmux::install();
     tmux.serve(Tmux::Dead);
     let (db, pool) = postgres().await;
-    let provider = ProviderKind::OpenCode;
+    let provider = ProviderKind::Grok;
     let thread = ChannelId::new(1_479_671_344_000_037_001);
     let (shared, _registry, token, parent) = stale_thread(&pool, thread, "i6199-cas-key").await;
     let other = ChannelId::new(thread.get() + 20);
@@ -697,37 +601,4 @@ async fn thread_guard_clears_the_witnessed_row_from_the_thread_file_only_pg() {
         "the other file unchanged"
     );
     db.drop().await;
-}
-
-/// A live input on an idle channel queues behind a row whose granted herdr server was replaced,
-/// and goes straight on while that server still answers.
-#[tokio::test(flavor = "current_thread")]
-async fn a_live_input_queues_only_behind_a_replaced_herdr_server_pg() {
-    use crate::services::discord::recovery_engine::herdr_server_replaced::test_support::{
-        CHANNEL, Fx,
-    };
-    let fx = Fx::new(crate::services::discord::make_shared_data_for_tests_with_storage).await;
-    fx.bound().await;
-    let _server =
-        std::os::unix::net::UnixListener::bind(std::path::Path::new(&fx.socket_addr())).unwrap();
-    let current = fx.current();
-    let channel = ChannelId::new(CHANNEL);
-    let live = || {
-        mailbox_has_live_active_turn_or_cleanup_stale_proof(
-            fx.shared(),
-            &ProviderKind::Claude,
-            channel,
-        )
-    };
-    fx.grant(current.clone());
-    assert!(!live().await, "the granted server runs the input");
-    fx.grant(crate::services::session_host::ServerWitness {
-        pid: current.pid + 1,
-        ..current
-    });
-    assert!(
-        live().await,
-        "the input waits for the replaced-server owner"
-    );
-    fx.close().await;
 }

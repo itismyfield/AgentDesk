@@ -18,15 +18,26 @@ VARIABLES
     input,    \* "idle" | "pinned": the input gate judged the pane; the send follows
     landed,   \* "none" | "agent" | "shell": where the prompt of the step just taken landed
     closing,  \* operator closed the pane; the row is not retired yet
-    crashes, lost, exits
+    crashes, lost, exits,
+    rowEndRead  \* evidence and outcome of the last ended Claude transcript read
 
-sessionVars == <<srv, rec, pane, fresh, stray, launch, input, landed, closing, crashes, lost, exits>>
+sessionVars == <<srv, rec, pane, fresh, stray, launch, input, landed, closing, crashes, lost, exits,
+                 rowEndRead>>
 vars == <<sessionVars, handoff>>
+
+RowEndEvidence == [sameDevice: BOOLEAN, sameInode: BOOLEAN, prebootPin: BOOLEAN,
+                   ownFirstRecord: BOOLEAN, terminalRecord: BOOLEAN]
+
+RowEndReadInit ==
+    rowEndRead = [evidence |-> [sameDevice |-> FALSE, sameInode |-> FALSE,
+                               prebootPin |-> FALSE, ownFirstRecord |-> FALSE,
+                               terminalRecord |-> FALSE], outcome |-> "unread"]
 
 SessionInit ==
     /\ srv = "up" /\ rec = "legacy" /\ pane = "none" /\ fresh = FALSE /\ stray = 0
     /\ launch = "idle" /\ input = "idle" /\ landed = "none" /\ closing = FALSE
     /\ crashes = 0 /\ lost = 0 /\ exits = 0
+    /\ RowEndReadInit
 
 \* Durable Pending first, by CAS over a Legacy or Retired row only; a Pending, Bound or unreadable
 \* row refuses the launch as Occupied (herdr_launch.rs:379-426, hosted_execution.rs:455-475).
@@ -130,13 +141,21 @@ ProviderExits ==
     /\ landed' = "none"
     /\ UNCHANGED <<srv, rec, fresh, stray, launch, input, closing, crashes, lost>>
 
-\* The row ends once its execution is seen gone (recovery_engine/herdr_row_end.rs:1-3, 393-;
-\* herdr_terminate.rs:183-197 retire_confirmed).
+\* Prior-process Claude row after execution end. The saved source and commit time are read at
+\* recovery_engine/herdr_row_end.rs:438 and herdr_row_end.rs:579. Execution end is checked at
+\* herdr_terminate.rs:220. The descriptor is judged at herdr_row_end.rs:503, using the first record
+\* from claude_tui/source_verify.rs:178 and the boot check at source_verify/renumber.rs:12.
+\* Retirement and settlement are abstracted by this step (herdr_row_end.rs:225, herdr_row_end.rs:524).
 RowEnd ==
     /\ srv = "up" /\ launch = "idle" /\ input = "idle" /\ ~closing
     /\ rec \in {"placed", "evidenced", "bound"} /\ pane \in {"shell", "closed"}
     /\ rec' = "retired"
     /\ landed' = "none"
+    /\ \E e \in RowEndEvidence :
+         rowEndRead' = [evidence |-> e,
+                        outcome |-> IF e.sameInode /\ (e.sameDevice \/ (e.prebootPin /\ e.ownFirstRecord))
+                                    THEN IF e.terminalRecord THEN "terminal" ELSE "no-terminal"
+                                    ELSE "unknown"]
     /\ UNCHANGED <<srv, pane, fresh, stray, launch, input, closing, crashes, lost, exits>>
 
 \* Operator terminate: one fresh judgment and one close; then the row is retired
@@ -174,9 +193,11 @@ Boot ==
     /\ UNCHANGED <<rec, pane, fresh, stray, launch, input, closing, crashes, lost, exits>>
 
 SessionNext ==
-    \/ StartLaunch \/ CreateOk \/ CreateLost \/ CreateNotSent \/ RecordPane \/ RecordPaneFails
-    \/ RecordEvidence \/ EvidenceGap \/ ProbeAgain \/ Bind \/ Pin \/ Send \/ ProviderExits \/ RowEnd
-    \/ OperatorClose \/ OperatorRetire \/ Crash \/ Boot
+    \/ RowEnd
+    \/ /\ \/ StartLaunch \/ CreateOk \/ CreateLost \/ CreateNotSent \/ RecordPane \/ RecordPaneFails
+          \/ RecordEvidence \/ EvidenceGap \/ ProbeAgain \/ Bind \/ Pin \/ Send \/ ProviderExits
+          \/ OperatorClose \/ OperatorRetire \/ Crash \/ Boot
+       /\ UNCHANGED rowEndRead
 
 
 \* Rules the reader agreed to.
@@ -187,6 +208,12 @@ PromptOnlyToAgent == landed \in {"none", "agent"}
 NoOrphanPane == stray = 0
 \* The channel never has two agent panes.
 NoDuplicatePane == (IF pane = "agent" THEN 1 ELSE 0) + (IF fresh THEN 1 ELSE 0) + stray <= 1
+RowEndTerminalSource ==
+    LET e == rowEndRead.evidence IN
+        rowEndRead.outcome # "unread" =>
+            ((rowEndRead.outcome = "terminal") <=>
+                (e.terminalRecord /\ e.sameInode /\ (e.sameDevice \/ (e.prebootPin /\ e.ownFirstRecord))))
+
 \* Once no launch or terminate is running, the row never names a closed pane, and never sits
 \* Pending without a pane.
 RowMatchesPane ==
@@ -369,7 +396,8 @@ HSteps == HAdmission \/ HObserve \/ HLiteral \/ HArmEnter \/ HEnter \/ HReplace
        \/ HDraftChanges \/ HBusyAppears \/ HMarkerChanges \/ HCancel \/ HHalt \/ HLegacyEnds
        \/ HBusyClears \/ HReadyAgain \/ HConfirmEnded \/ HCleanHint \/ HWake \/ HNotice \/ HDeliver
 HandoffNext == (HSteps /\ UNCHANGED sessionVars)
-       \/ HCreate \/ HCreated \/ HPlaced \/ HEvidenced \/ HBound \/ HCrash \/ HBoot
+       \/ /\ (HCreate \/ HCreated \/ HPlaced \/ HEvidenced \/ HBound \/ HCrash \/ HBoot)
+          /\ UNCHANGED rowEndRead
 Init == SessionInit /\ HInit
 Next == IF HandoffPolicy = "off" THEN SessionNext /\ UNCHANGED handoff ELSE HandoffNext
 Spec == Init /\ [][Next]_vars

@@ -148,27 +148,19 @@ fn set_mtime(path: &str, at: std::time::SystemTime) {
 
 #[test]
 fn a_restart_binds_the_tui_transcript_when_the_launch_script_names_a_headless_one() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let _reset = Reset;
-    let pane = HeadlessPane::new(root.path(), 7_560);
+    for (channel, has_headless_binding) in [(7_560, false), (7_561, true)] {
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
+        let _reset = Reset;
+        let pane = HeadlessPane::new(root.path(), channel);
+        if has_headless_binding {
+            pane.bind_headless();
+        }
 
-    super::super::rehydrate_claude_tui_pane(&pane.shared, &pane.tmux);
+        super::super::rehydrate_claude_tui_pane(&pane.shared, &pane.tmux);
 
-    pane.expect_bound_to_tui();
-}
-
-#[test]
-fn the_rehydrate_pass_moves_a_live_headless_binding_back_to_the_tui_transcript() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    let _reset = Reset;
-    let pane = HeadlessPane::new(root.path(), 7_561);
-    pane.bind_headless();
-
-    super::super::rehydrate_claude_tui_pane(&pane.shared, &pane.tmux);
-
-    pane.expect_bound_to_tui();
+        pane.expect_bound_to_tui();
+    }
 }
 
 #[test]

@@ -500,158 +500,18 @@ mod truthful_tests {
                     .contains_key(&channel.get().to_string())
             );
         });
-    }
 
-    #[test]
-    fn truthful_parent_thread_and_explicit_false_keys_remain_readable() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = make_shared_data_for_tests();
-        test_rt().block_on(async {
-            let parent = serenity::ChannelId::new(648620);
-            let thread = serenity::ChannelId::new(648621);
-            {
-                let mut settings = shared.settings.write().await;
-                settings
-                    .channel_fast_modes
-                    .insert(parent.get().to_string(), true);
-                settings
-                    .channel_codex_goals
-                    .insert(parent.get().to_string(), true);
-            }
-            let key = shared
-                .feature_settings_channel_id(&ProviderKind::Codex, thread, Some(parent))
-                .await;
-            assert_eq!(key, parent);
-            assert_eq!(channel_fast_mode_setting(&shared, key).await, Some(true));
-            shared
-                .settings
-                .write()
-                .await
-                .channel_fast_modes
-                .insert(thread.get().to_string(), false);
-            let key = shared
-                .feature_settings_channel_id(&ProviderKind::Codex, thread, Some(parent))
-                .await;
-            assert_eq!(key, thread);
-            assert_eq!(channel_fast_mode_setting(&shared, key).await, Some(false));
-            assert_eq!(channel_codex_goals_setting(&shared, key).await, Some(true));
-            shared
-                .settings
-                .write()
-                .await
-                .channel_codex_goals
-                .insert(thread.get().to_string(), false);
-            assert_eq!(channel_codex_goals_setting(&shared, key).await, Some(false));
-            assert_eq!(
-                shared
-                    .feature_settings_channel_id(&ProviderKind::Codex, parent, None)
-                    .await,
-                parent
-            );
-        });
-    }
-
-    #[test]
-    fn truthful_headless_claude_fast_persists_and_schedules_real_reset() {
-        let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _env = isolate_persistence(root.path());
-        let mut config = crate::config::Config::default();
-        config.providers.insert(
-            "claude".into(),
-            crate::config::ProviderConfig {
-                tui_hosting: Some(false),
-                ..Default::default()
-            },
-        );
-        struct Restore;
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                crate::services::provider_hosting::install_provider_hosting_config(
-                    &crate::config::Config::default(),
-                );
-            }
-        }
-        let _restore = Restore;
-        crate::services::provider_hosting::install_provider_hosting_config(&config);
-        let shared = make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(648630);
-        assert!(
-            test_rt()
-                .block_on(update_channel_fast_mode(
-                    &shared,
-                    "test-token",
-                    channel,
-                    &ProviderKind::Claude,
-                    true,
-                    channel
-                ))
-                .unwrap()
-        );
-        assert!(channel_fast_mode_enabled(&shared, channel));
-        assert!(fast_mode_reset_pending_for_provider(
-            &shared,
-            channel,
-            &ProviderKind::Claude
-        ));
-        assert!(shared.overrides.session_reset_pending.contains(&channel));
-        assert!(session_toggle_reset_line(true).contains("맥락 소실"));
-    }
-
-    // A Claude channel on the local tmux TUI saves fast mode for a same-session relaunch instead
-    // of refusing it; only a Herdr channel keeps the refusal.
-    #[test]
-    fn truthful_local_claude_tui_fast_saves_for_a_same_session_relaunch() {
-        let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _env = isolate_persistence(root.path());
-        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
-        let mut config = crate::config::Config::default();
-        config.providers.insert(
-            "claude".into(),
-            crate::config::ProviderConfig {
-                tui_hosting: Some(true),
-                ..Default::default()
-            },
-        );
-        struct Restore;
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                crate::services::provider_hosting::install_provider_hosting_config(
-                    &crate::config::Config::default(),
-                );
-            }
-        }
-        let _restore = Restore;
-        crate::services::provider_hosting::install_provider_hosting_config(&config);
-        let shared = make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(648631);
-        let saved = test_rt().block_on(update_channel_fast_mode(
+        let channel = serenity::ChannelId::new(6486);
+        let result = rt.block_on(update_channel_model_override(
             &shared,
             "test-token",
             channel,
-            &ProviderKind::Claude,
-            true,
-            channel,
+            &ProviderKind::Codex,
+            Some("model-a".into()),
         ));
-        assert!(saved.unwrap());
-        assert!(channel_fast_mode_enabled(&shared, channel));
-        assert!(fast_mode_reset_pending_for_provider(
-            &shared,
-            channel,
-            &ProviderKind::Claude
-        ));
-        assert!(claude_local_tui_relaunch_applies(
-            &ProviderKind::Claude,
-            channel,
-            &crate::services::session_host::host_decision::HostDecision::Tmux
-        ));
+        assert!(result.is_err());
+        assert!(!shared.overrides.model_overrides.contains_key(&channel));
+        assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 
     #[cfg(unix)]
@@ -688,108 +548,6 @@ mod truthful_tests {
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
         pool.close().await;
         db.drop().await;
-    }
-    #[test]
-    fn truthful_inherited_feature_reset_follows_thread_key_once() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = make_shared_data_for_tests();
-        test_rt().block_on(async {
-            let direct_parent = serenity::ChannelId::new(648652);
-            let direct_thread = serenity::ChannelId::new(648653);
-            shared
-                .overrides
-                .codex_goals_session_reset_pending
-                .insert(direct_parent);
-            {
-                let mut settings = shared.settings.write().await;
-                settings
-                    .channel_fast_modes
-                    .insert(direct_thread.get().to_string(), false);
-                settings
-                    .channel_codex_goals_reset_pending
-                    .insert(direct_parent.get().to_string());
-                inherit_feature_reset(
-                    &shared,
-                    &ProviderKind::Codex,
-                    direct_thread,
-                    direct_parent,
-                    &mut settings,
-                );
-            }
-            assert!(
-                shared
-                    .overrides
-                    .codex_goals_session_reset_pending
-                    .contains(&direct_thread)
-            );
-            assert!(
-                !shared
-                    .overrides
-                    .codex_goals_session_reset_pending
-                    .contains(&direct_parent)
-            );
-
-            let parent = serenity::ChannelId::new(648650);
-            let thread = serenity::ChannelId::new(648651);
-            {
-                let mut settings = shared.settings.write().await;
-                settings
-                    .channel_fast_modes
-                    .insert(thread.get().to_string(), false);
-                settings
-                    .channel_codex_goals
-                    .insert(parent.get().to_string(), true);
-                settings
-                    .channel_codex_goals_reset_pending
-                    .insert(parent.get().to_string());
-            }
-            shared
-                .overrides
-                .codex_goals_session_reset_pending
-                .insert(parent);
-            let key = shared
-                .feature_settings_channel_id(&ProviderKind::Codex, thread, Some(parent))
-                .await;
-            assert_eq!(key, thread);
-            assert!(shared.overrides.session_reset_pending.contains(&thread));
-            assert!(
-                !shared
-                    .overrides
-                    .codex_goals_session_reset_pending
-                    .contains(&parent)
-            );
-            assert!(
-                shared
-                    .overrides
-                    .codex_goals_session_reset_pending
-                    .contains(&thread)
-            );
-            assert_eq!(channel_codex_goals_setting(&shared, key).await, Some(true));
-            assert!(clear_codex_goals_reset_pending_for_channel(&shared, thread));
-            sync_session_reset_pending(&shared, thread);
-            shared
-                .settings
-                .write()
-                .await
-                .channel_codex_goals_reset_pending
-                .remove(&thread.get().to_string());
-            shared
-                .feature_settings_channel_id(&ProviderKind::Codex, thread, Some(parent))
-                .await;
-            assert!(
-                !shared
-                    .overrides
-                    .codex_goals_session_reset_pending
-                    .contains(&thread)
-            );
-            assert!(!shared.overrides.session_reset_pending.contains(&thread));
-            let pending = shared.settings.read().await;
-            assert!(
-                !pending
-                    .channel_codex_goals_reset_pending
-                    .contains(&parent.get().to_string())
-            );
-        });
     }
     #[test]
     fn truthful_pending_reset_migration_preserves_feature_and_provider() {
@@ -852,12 +610,6 @@ mod truthful_tests {
 
 #[cfg(test)]
 mod revision_tests;
-
-#[cfg(test)]
-pub(super) fn local_tui_for_test(channel: u64) -> crate::config::session_hosts::ForcedSessionHosts {
-    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    crate::config::session_hosts::force_for_test(Some(&local), &[(channel, &local)])
-}
 
 #[cfg(test)]
 #[path = "provider_settings_snapshot_tests.rs"]

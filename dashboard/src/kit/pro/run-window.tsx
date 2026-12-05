@@ -46,6 +46,8 @@ export interface RunWindowProps {
   icon?: ReactNode;
   actionLabel?: string;
   onAction?: () => void;
+  /** Point-in-time trigger (e.g. cron): hides synthetic end time and span duration. */
+  pointInTime?: boolean;
   labels?: Partial<RunWindowLabels>;
   className?: string;
   style?: CSSProperties;
@@ -541,6 +543,7 @@ export function RunWindow({
   label: labelProp,
   title: titleProp,
   icon,
+  pointInTime = false,
   actionLabel: actionLabelProp,
   onAction,
   labels,
@@ -742,7 +745,11 @@ export function RunWindow({
             <span className="aui-run-window-edge-time" data-step-aside={leftPct < 18 ? "true" : undefined}>
               {formatClockMinutes(rangeStart)}
             </span>
-            {joinedShort ? (
+            {pointInTime ? (
+              <span className="aui-run-window-float-time" style={floatPosStyle(leftPct)}>
+                {startText}
+              </span>
+            ) : joinedShort ? (
               <span className="aui-run-window-float-time" style={floatPosStyle((leftPct + endPct) / 2)}>
                 {startText}–{endText}
               </span>
@@ -791,7 +798,7 @@ export function RunWindow({
                   <span className="aui-run-window-sweep" />
                 </span>
               )}
-              <span className="aui-run-window-grip-bar" data-quiet={!onChange ? "true" : undefined} aria-hidden="true" />
+              {onChange ? <span className="aui-run-window-grip-bar" aria-hidden="true" /> : null}
               {agent && (
                 <span className="aui-run-window-agent" title={agent.name}>
                   <span className="aui-run-window-pixels" aria-hidden="true">
@@ -808,7 +815,7 @@ export function RunWindow({
                   <span className="aui-run-window-agent-name">{agent.name}</span>
                 </span>
               )}
-              <span className="aui-run-window-grip-bar" data-quiet={!onChange ? "true" : undefined} aria-hidden="true" />
+              {onChange ? <span className="aui-run-window-grip-bar" aria-hidden="true" /> : null}
             </div>
 
             {nowPct !== undefined && (
@@ -873,7 +880,7 @@ export function RunWindow({
 
         <div className="aui-run-window-footer">
           <span className="aui-run-window-summary">
-            {label} · {formatMinutesSpan(durationMins)}
+            {pointInTime ? label : `${label} · ${formatMinutesSpan(durationMins)}`}
           </span>
           <span>{statusNote}</span>
         </div>

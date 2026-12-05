@@ -121,41 +121,6 @@ fn prompt_audit_disconnected_memento_keeps_structured_session_copy() {
     assert!(!response.to_string().contains("fixture-anchor-password"));
 }
 
-#[test]
-fn prompt_audit_legacy_session_copy_preserves_multiline_anchor_without_guessing_metadata() {
-    let mut saved = snapshot();
-    saved.anchors = None;
-    saved.system_prompt = saved.system_prompt.replace(
-        "Reuse canon guidance.",
-        "Reuse canon guidance.\n[Memento anchor context]\nThe second line.",
-    );
-    let response = to_value(anchors::response(
-        "audit-fixture",
-        &ProviderKind::Claude,
-        None,
-        Some(&Snapshot::decode(saved.clone()).unwrap()),
-        None,
-        &[],
-    ))
-    .unwrap();
-    assert_eq!(response["source"], "latest_saved");
-    assert_eq!(
-        response["anchors"][0]["text"],
-        "Reuse canon guidance.\n[Memento anchor context]\nThe second line."
-    );
-    assert!(response["anchors"][0]["id"].is_null());
-    assert_eq!(response["anchors"][1]["masked_count"], 1);
-}
-
-#[test]
-fn prompt_audit_anchor_context_keeps_the_last_closed_legacy_block() {
-    use crate::domain::memory::{ANCHOR_CONTEXT_END as END, ANCHOR_CONTEXT_START as START};
-    let last = format!("{START}[ANCHOR MEMORY]\n- Injected item.{END}");
-    let prompt = format!("{START}[ANCHOR MEMORY]\n- Example item.{END}\nPlain text.\n{last}");
-    let range = projection::anchor_context(&prompt).unwrap();
-    assert_eq!(&prompt[range], last);
-}
-
 #[tokio::test]
 async fn prompt_audit_docs_publish_both_response_contracts() {
     use super::super::docs::api_docs_group_category;

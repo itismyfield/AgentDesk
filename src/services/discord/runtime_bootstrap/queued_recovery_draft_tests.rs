@@ -399,7 +399,12 @@ mod startup_order {
     }
 
     async fn boot_catch_up(_: &Arc<serenity::Http>, _: &Arc<SharedData>, _: &ProviderKind) {}
-    async fn gc_stale_fixed_working_sessions(_: &Arc<SharedData>) {}
+    async fn gc_stale_fixed_working_sessions(shared: &Arc<SharedData>) {
+        assert!(
+            shared.restart.reconcile_done.load(Ordering::Acquire),
+            "fixed-session GC ran before startup recovery finished"
+        );
+    }
     async fn cleanup_orphan_tmux_sessions(_: &Arc<SharedData>) {}
     fn purge_legacy_durable_handoffs() {}
     async fn recover_orphan_pending_dispatches(_: &Arc<SharedData>) {}

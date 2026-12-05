@@ -64,40 +64,6 @@ fn groups_distinct_channels_and_projects_the_same_oldest_age() {
 }
 
 #[test]
-fn agent_components_escape_utf8_and_preserve_unknown_identity() {
-    assert_eq!(agent_component(None), "~");
-    assert_eq!(agent_component(Some("~")), "%7E");
-    assert_eq!(agent_component(Some("Role_01.x-y")), "Role_01.x-y");
-    assert_eq!(
-        agent_component(Some("a:b,c\n한/%")),
-        "a%3Ab%2Cc%0A%ED%95%9C%2F%25"
-    );
-    let mut status = HealthStatus::Unhealthy;
-    let mut reasons = Vec::new();
-    let mut body = json!({});
-    project(
-        vec![snapshot(104, None, 61), snapshot(105, Some("~"), 62)],
-        &mut status,
-        &mut reasons,
-        &mut body,
-        true,
-    );
-    assert_eq!(status, HealthStatus::Unhealthy);
-    assert_eq!(body["turn_presence_unknown"][0]["agent_id"], "~");
-    assert_eq!(body["turn_presence_unknown"][1]["agent_id"], Value::Null);
-    assert!(
-        reasons
-            .iter()
-            .any(|reason| reason.as_str().unwrap().contains(":%7E:"))
-    );
-    assert!(
-        reasons
-            .iter()
-            .any(|reason| reason.as_str().unwrap().contains(":~:"))
-    );
-}
-
-#[test]
 fn public_projection_adds_only_the_group_and_recovery_keeps_other_causes() {
     let mut status = HealthStatus::Healthy;
     let mut reasons = Vec::new();

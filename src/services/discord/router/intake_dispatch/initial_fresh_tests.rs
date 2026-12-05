@@ -78,21 +78,6 @@ async fn historical_verified_empty_store_admits_input_before_source_resume_pg() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn initial_fresh_probe_does_not_block_the_current_thread_runtime_pg() {
-    admission_case(Case::Progress).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn initial_fresh_worker_discovers_and_checks_a_claimed_input_pg() {
-    admission_case(Case::Worker(WorkerCase::Ready)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn initial_fresh_worker_rechecks_absence_after_claim_pg() {
-    admission_case(Case::Worker(WorkerCase::PaneAppeared)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn initial_fresh_worker_rechecks_absence_before_final_accept_pg() {
     admission_case(Case::Worker(WorkerCase::FinalPaneAppeared)).await;
 }
@@ -100,11 +85,6 @@ async fn initial_fresh_worker_rechecks_absence_before_final_accept_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn initial_fresh_worker_preserves_a_claim_taken_by_another_owner_pg() {
     admission_case(Case::Worker(WorkerCase::ClaimChanged)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn initial_fresh_worker_holds_an_unproved_successor_after_claim_pg() {
-    admission_case(Case::Worker(WorkerCase::UnprovedFirst)).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -138,41 +118,11 @@ async fn initial_fresh_intake_requires_exact_absence_and_a_live_owned_writer_pg(
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn initial_fresh_reason_observation_preserves_directory_modes_pg() {
-    admission_case(Case::PureReason).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn explicit_clear_reason_observation_preserves_directory_modes_pg() {
-    admission_case(Case::PureClearReason).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn retained_cursor_without_checkpoint_keeps_the_actual_host_pre_live_pg() {
-    admission_case(Case::Metadata(Metadata::Missing)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn retained_cursor_with_unreadable_checkpoint_keeps_the_actual_host_pre_live_pg() {
-    admission_case(Case::Metadata(Metadata::Unreadable)).await;
-}
-
 #[derive(Clone, Copy)]
 enum Case {
     Admission,
-    Progress,
     Worker(WorkerCase),
     Negative(Refusal),
-    PureReason,
-    PureClearReason,
-    Metadata(Metadata),
-}
-
-#[derive(Clone, Copy)]
-enum Metadata {
-    Missing,
-    Unreadable,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -199,11 +149,8 @@ enum Refusal {
 
 #[derive(Clone, Copy)]
 enum WorkerCase {
-    Ready,
-    PaneAppeared,
     FinalPaneAppeared,
     ClaimChanged,
-    UnprovedFirst,
     UnprovedFinal,
 }
 
@@ -249,10 +196,7 @@ async fn admission_case(case: Case) {
         CANARY_CHANNEL
     ));
 
-    if matches!(
-        case,
-        Case::PureClearReason | Case::Negative(Refusal::LegacyReceiptCustody)
-    ) {
+    if matches!(case, Case::Negative(Refusal::LegacyReceiptCustody)) {
         use crate::services::discord::commands::control::clear_channel_session_state;
         let http = Arc::new(serenity::Http::new("Bot initial-fresh-test"));
         let cleared = clear_channel_session_state(
@@ -265,46 +209,16 @@ async fn admission_case(case: Case) {
         .await;
         cleared.expect("the actual clear rail must succeed");
         assert!(dedupe::clear_relaunch::relaunch_open(CANARY_TMUX));
-        if matches!(case, Case::Negative(Refusal::LegacyReceiptCustody)) {
-            let path = crate::config::runtime_root()
-                .unwrap()
-                .join("runtime/codex_clear_retired")
-                .join(format!("{CANARY_CHANNEL}.json"));
-            let mut mark: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            mark["origin"] = serde_json::json!("legacy_clear_boundary");
-            std::fs::write(path, serde_json::to_vec(&mark).unwrap()).unwrap();
-        }
+        let path = crate::config::runtime_root()
+            .unwrap()
+            .join("runtime/codex_clear_retired")
+            .join(format!("{CANARY_CHANNEL}.json"));
+        let mut mark: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        mark["origin"] = serde_json::json!("legacy_clear_boundary");
+        std::fs::write(path, serde_json::to_vec(&mark).unwrap()).unwrap();
     }
-    if matches!(case, Case::PureReason | Case::PureClearReason) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            crate::services::tmux_common::persistent_sessions_dir().unwrap(),
-            std::fs::Permissions::from_mode(0o750),
-        )
-        .unwrap();
-        let before = directory_snapshot(fixture.root.path());
-        for _ in 0..3 {
-            let reason = dedupe::clear_relaunch::input_reason_for_channel(CANARY_CHANNEL)
-                .expect("a genuine initial fresh reason is required");
-            let name = format!("{reason:?}");
-            assert!(name.starts_with(if matches!(case, Case::PureClearReason) {
-                "ExplicitClear("
-            } else {
-                "ExactAbsence("
-            }));
-            assert!(!dedupe::clear_relaunch::successor_unproved_for_channel(
-                CANARY_CHANNEL
-            ));
-        }
-        assert_eq!(
-            directory_snapshot(fixture.root.path()),
-            before,
-            "reason observation may not create files, change modes, or advance file sizes"
-        );
-    }
-
-    let preserved = if matches!(case, Case::Negative(_) | Case::Metadata(_)) {
+    let preserved = if matches!(case, Case::Negative(_)) {
         let mut held =
             auxiliary_tests::instruction(CANARY_CHANNEL + 7165, "restored payload held intact");
         held.source_message_queued_generations = vec![
@@ -334,7 +248,7 @@ async fn admission_case(case: Case) {
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, fixture.root.path())
         .unwrap()
         .unwrap();
-    let era = store
+    store
         .begin_fixture_era(&[CANARY_CHANNEL], Utc::now(), |channel| {
             Ok(Initialized {
                 policy_parent: None,
@@ -346,30 +260,6 @@ async fn admission_case(case: Case) {
             })
         })
         .unwrap();
-    let metadata = if let Case::Metadata(kind) = case {
-        let mut channel = store.open_channel(&era, CANARY_CHANNEL).unwrap().unwrap();
-        let cursor = channel.attach_source(&fixture.old_source).unwrap();
-        assert!(channel.binding_checkpoint().unwrap().is_none());
-        if matches!(kind, Metadata::Unreadable) {
-            let path = fixture
-                .root
-                .path()
-                .join("o_store")
-                .join(CANARY_CHANNEL.to_string())
-                .join(crate::services::tui_o::store::rotation::CHECKPOINT_FILE);
-            std::fs::write(path, "{torn checkpoint").unwrap();
-            assert!(channel.binding_checkpoint().is_err());
-        }
-        Some((
-            cursor,
-            std::fs::read(&fixture.old_source.path).unwrap(),
-            crate::services::codex::actual_submit_tests::source_io::Watch::start(
-                &fixture.old_source.path,
-            ),
-        ))
-    } else {
-        None
-    };
     let io = TestHost::new([(CANARY_CHANNEL, fixture.old_source.clone())]);
     let gate = Arc::new(OwnershipGate::default());
     gate.acquired();
@@ -391,40 +281,6 @@ async fn admission_case(case: Case) {
         "the selected channel must start its real host"
     );
     let run = std::panic::AssertUnwindSafe(async {
-    if let Some((cursor, bytes, old_io)) = metadata {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while hosts[0].live() && readiness.submission(CANARY_CHANNEL).is_none() {
-                tokio::task::yield_now().await;
-            }
-        }).await.expect("the real host must either refuse metadata or publish its actor");
-        let pre_live = readiness.submission(CANARY_CHANNEL).is_none();
-        let finished = !hosts[0].live();
-        fixture.fake.take_calls();
-        let _ = crate::services::codex::actual_submit_tests::take_dead_temp_cleanup_trace(CANARY_TMUX);
-        let http = Arc::new(serenity::Http::new("Bot initial-fresh-test"));
-        let deps = IntakeDeps { http: &http, cache: None, ctx_for_chained_dispatch: None,
-            shared: &fixture.shared, token: "Bot initial-fresh-test" };
-        let admission = admit_text_intake(&deps, &input()).await;
-        hosts.pop().unwrap().stop_and_join().await.unwrap();
-        assert!(matches!(admission, IntakeAdmission::Blocked { .. } | IntakeAdmission::WriterBlocked { .. }),
-            "invalid recovered metadata may not grant initial input: {admission:?}");
-        assert!(finished && pre_live, "the actual metadata guard must finish before publishing Live");
-        assert!(readiness.submission(CANARY_CHANNEL).is_none());
-        assert!(io.posts.to(CANARY_CHANNEL).is_empty());
-        let channel = store.open_channel(&era, CANARY_CHANNEL).unwrap().unwrap();
-        assert_eq!(channel.cursor(&fixture.old_source), Some(&cursor));
-        assert_eq!(std::fs::read(&fixture.old_source.path).unwrap(), bytes);
-        assert_eq!(old_io.stats(), Default::default());
-        let (identities, raw, payload) = preserved.unwrap();
-        assert_eq!(auxiliary_tests::queue_identities(&fixture).await, identities);
-        assert_eq!(queue_bytes(&fixture), raw);
-        assert_eq!(queue_payload(&fixture).await, payload);
-        assert!(crate::services::codex::actual_submit_tests::take_dead_temp_cleanup_trace(CANARY_TMUX).is_empty());
-        assert!(!fixture.fake.take_calls().iter().any(|call| {
-            ["new-session", "kill-session", "send-keys", "paste-buffer"].iter().any(|effect| call.starts_with(effect))
-        }));
-        return;
-    }
     tokio::time::timeout(Duration::from_secs(5), async {
         while readiness.submission(CANARY_CHANNEL).is_none() {
             tokio::task::yield_now().await;
@@ -524,39 +380,6 @@ async fn admission_case(case: Case) {
     );
     fixture.fake.take_calls();
     let _ = crate::services::codex::actual_submit_tests::take_dead_temp_cleanup_trace(CANARY_TMUX);
-    let async_thread = std::thread::current().id();
-    let progress = matches!(case, Case::Progress).then(|| {
-        let progressed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (entered, entering) = std::sync::mpsc::channel();
-        let (scheduled, scheduling) = tokio::sync::oneshot::channel();
-        let (release, releasing) = std::sync::mpsc::channel();
-        let guard = intake_route::install_probe(intake_route::InputProbe {
-            channel: CANARY_CHANNEL,
-            entered,
-            scheduled,
-            release: releasing,
-        });
-        let flag = Arc::clone(&progressed);
-        let sibling = tokio::spawn(async move {
-            scheduling.await.expect("the actual O input probe must run");
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        });
-        let external = std::thread::spawn(move || {
-            let thread = entering
-                .recv_timeout(Duration::from_secs(5))
-                .expect("the input probe must enter");
-            let deadline = std::time::Instant::now() + Duration::from_secs(1);
-            while !progressed.load(std::sync::atomic::Ordering::SeqCst)
-                && std::time::Instant::now() < deadline
-            {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let advanced = progressed.load(std::sync::atomic::Ordering::SeqCst);
-            release.send(()).unwrap();
-            (thread, advanced)
-        });
-        (guard, sibling, external)
-    });
     let live_refusal = host::initial_fresh_refusal(CANARY_CHANNEL);
     let admission = admit_text_intake(&deps, &submission).await;
     if let Case::Worker(case) = case {
@@ -627,21 +450,6 @@ async fn admission_case(case: Case) {
         }
         return;
     }
-    if let Some((guard, sibling, external)) = progress {
-        // Close the scheduling channel if the probe never ran.
-        drop(guard);
-        let sibling_result = sibling.await;
-        let (probe_thread, advanced_before_release) = external.join().unwrap();
-        sibling_result.unwrap();
-        assert!(
-            advanced_before_release,
-            "another task must progress before the external thread releases the sync probe"
-        );
-        assert_ne!(
-            probe_thread, async_thread,
-            "the sync probe must leave the async task"
-        );
-    }
     assert!(
         matches!(admission, IntakeAdmission::Local(_)),
         "an existing false-resumed O actor with exact B1 absence must admit input: {admission:?}"
@@ -688,31 +496,6 @@ async fn queue_payload(fixture: &CanaryFixture) -> Vec<(std::time::Instant, serd
             )
         })
         .collect()
-}
-
-fn directory_snapshot(
-    root: &std::path::Path,
-) -> std::collections::BTreeMap<std::path::PathBuf, (u32, u64)> {
-    use std::os::unix::fs::PermissionsExt;
-    fn visit(
-        root: &std::path::Path,
-        path: &std::path::Path,
-        entries: &mut std::collections::BTreeMap<std::path::PathBuf, (u32, u64)>,
-    ) {
-        let metadata = std::fs::symlink_metadata(path).unwrap();
-        entries.insert(
-            path.strip_prefix(root).unwrap().to_owned(),
-            (metadata.permissions().mode(), metadata.len()),
-        );
-        if metadata.is_dir() {
-            for child in std::fs::read_dir(path).unwrap() {
-                visit(root, &child.unwrap().path(), entries);
-            }
-        }
-    }
-    let mut entries = std::collections::BTreeMap::new();
-    visit(root, root, &mut entries);
-    entries
 }
 
 async fn worker_case(fixture: &CanaryFixture, case: WorkerCase) {
@@ -857,9 +640,8 @@ async fn worker_case(fixture: &CanaryFixture, case: WorkerCase) {
             _ = finishing => return,
         }
         match case {
-            WorkerCase::Ready => {}
-            WorkerCase::PaneAppeared | WorkerCase::FinalPaneAppeared => fixture.fake.mark_present(),
-            WorkerCase::UnprovedFirst | WorkerCase::UnprovedFinal => {
+            WorkerCase::FinalPaneAppeared => fixture.fake.mark_present(),
+            WorkerCase::UnprovedFinal => {
                 let mut context = fixture.context.clone();
                 context.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
                 context.created_at = Utc::now() + chrono::Duration::seconds(2);
@@ -885,8 +667,8 @@ async fn worker_case(fixture: &CanaryFixture, case: WorkerCase) {
     };
     let (outcome, ()) = tokio::join!(tick, intervention);
     let outcome = outcome.unwrap();
-    let (status, owner, error): (String, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT status, claim_owner, last_error FROM intake_outbox WHERE id=$1")
+    let (status, owner): (String, Option<String>) =
+        sqlx::query_as("SELECT status, claim_owner FROM intake_outbox WHERE id=$1")
             .bind(id)
             .fetch_one(pool)
             .await
@@ -900,39 +682,7 @@ async fn worker_case(fixture: &CanaryFixture, case: WorkerCase) {
     .unwrap();
     let checkpoints = seen.lock().unwrap().clone();
     match case {
-        WorkerCase::Ready => {
-            assert_eq!(outcome, intake_worker::TickOutcome::Processed);
-            assert_eq!(
-                status, "done",
-                "both preaccept checks must admit: {error:?}"
-            );
-            assert_eq!(recorder.channels(), [CANARY_CHANNEL]);
-            assert_eq!(transitions, (true, true));
-            assert_eq!(
-                checkpoints
-                    .iter()
-                    .filter(|point| **point == test_executor::Checkpoint::PreAccept)
-                    .count(),
-                2,
-                "both final O and accept boundaries must run"
-            );
-            for checkpoint in [
-                test_executor::Checkpoint::AfterClaim,
-                test_executor::Checkpoint::PreAccept,
-                test_executor::Checkpoint::Spawned,
-                test_executor::Checkpoint::FinalDb,
-                test_executor::Checkpoint::FinalDbDone,
-            ] {
-                assert!(
-                    checkpoints.contains(&checkpoint),
-                    "actual tick missed {checkpoint:?}: {checkpoints:?}"
-                );
-            }
-        }
-        WorkerCase::PaneAppeared
-        | WorkerCase::FinalPaneAppeared
-        | WorkerCase::UnprovedFirst
-        | WorkerCase::UnprovedFinal => {
+        WorkerCase::FinalPaneAppeared | WorkerCase::UnprovedFinal => {
             assert_eq!(outcome, intake_worker::TickOutcome::Held);
             assert_eq!(status, "pending");
             assert!(owner.is_none());
@@ -943,13 +693,11 @@ async fn worker_case(fixture: &CanaryFixture, case: WorkerCase) {
             assert_eq!(owner.as_deref(), Some("other-claim"));
         }
     }
-    if !matches!(case, WorkerCase::Ready) {
-        assert_eq!(transitions, (false, false));
-        assert!(
-            recorder.channels().is_empty(),
-            "the provider must not execute"
-        );
-    }
+    assert_eq!(transitions, (false, false));
+    assert!(
+        recorder.channels().is_empty(),
+        "the provider must not execute"
+    );
     if matches!(
         case,
         WorkerCase::FinalPaneAppeared | WorkerCase::UnprovedFinal

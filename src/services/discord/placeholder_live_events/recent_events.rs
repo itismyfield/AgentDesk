@@ -1,10 +1,6 @@
 use serde_json::Value;
 
 use super::super::formatting::format_tool_input;
-#[cfg(any(test, feature = "test-support"))]
-use super::common::{
-    EVENT_BLOCK_MAX_CHARS, EVENT_LINE_MAX_CHARS, sanitize_for_code_fence, truncate_chars,
-};
 use super::common::{
     EVENT_RENDER_LIMIT, first_content_line, is_harness_task_tool_name, is_internal_tool_error,
     normalize_summary_multiline, tool_prefix, value_to_compact_string,
@@ -76,30 +72,6 @@ impl RecentPlaceholderEvent {
             prefix: prefix.into(),
             summary,
         })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn render_line(&self) -> String {
-        // #3477 item 1: the summary may span several lines. Put the prefix on the
-        // first line and indent the continuation lines so the entry stays visually
-        // grouped inside the fenced block. Each line is sanitized (fence-safe) and
-        // char-clamped individually so one long line cannot blow the budget.
-        let mut lines = self.summary.lines();
-        let first = lines.next().unwrap_or("");
-        let head = truncate_chars(
-            &sanitize_for_code_fence(format!("{} {first}", self.prefix).trim()),
-            EVENT_LINE_MAX_CHARS,
-        );
-        let mut out = head;
-        for cont in lines {
-            let cont = truncate_chars(&sanitize_for_code_fence(cont.trim()), EVENT_LINE_MAX_CHARS);
-            if cont.is_empty() {
-                continue;
-            }
-            out.push_str("\n  ");
-            out.push_str(&cont);
-        }
-        out
     }
 
     fn compact_bucket(&self) -> (&str, &'static str) {
@@ -249,37 +221,6 @@ fn tool_result_content(block: &Value) -> String {
         .filter_map(|item| item.get("text").and_then(Value::as_str))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn render_events<'a>(
-    events: impl DoubleEndedIterator<Item = &'a RecentPlaceholderEvent>,
-) -> Option<String> {
-    let mut lines = Vec::new();
-    let mut used = 0usize;
-    // Reserve room for the surrounding ```text``` fence so the total block
-    // (fence + content) stays under EVENT_BLOCK_MAX_CHARS. Inner backticks
-    // are already stripped by `sanitize_for_code_fence` so the fence is
-    // safe to apply.
-    let inner_limit = EVENT_BLOCK_MAX_CHARS.saturating_sub("```text\n\n```".len());
-    for line in events
-        .rev()
-        .take(EVENT_RENDER_LIMIT)
-        .map(RecentPlaceholderEvent::render_line)
-    {
-        let line_len = line.chars().count();
-        let extra_newline = usize::from(!lines.is_empty());
-        if used + extra_newline + line_len > inner_limit {
-            continue;
-        }
-        used += extra_newline + line_len;
-        lines.push(line);
-    }
-    if lines.is_empty() {
-        return None;
-    }
-    lines.reverse();
-    Some(format!("```text\n{}\n```", lines.join("\n")))
 }
 
 pub(super) fn render_compact_events<'a>(

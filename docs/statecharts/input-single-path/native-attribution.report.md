@@ -74,7 +74,7 @@ Unavailable은 restart 뒤 같은 source를 영원히 읽을 수 없는 비교 �
 
 1. CurrentQueue: 외부 enqueue/시작 → ADK 주입/enqueue → 외부 assistant end에서 NoForeignResponse.
    외부 strict closer → ADK dequeue/user → 자기 assistant end/strict closer를 지나서도 lease·row가 남는다.
-   진단 §1의 byte offset/UTC 관측과 일치한다. 코드에서는 `intake_turn.rs:2237`이 O에도 TB를 띄우고,
+   진단 §1의 byte offset/UTC 관측과 일치한다. 코드에서는 `intake_turn.rs`이 O에도 TB를 띄우고,
    `input_facts.rs:355`의 O events가 입력별 finalizer로 연결되지 않으며 `carried_turn_close.rs:163`은 현 세대를 제외한다.
    정확한 TB 내부 보류 predicate는 미확정이다. 모델의 Current는 이 **실패한 incident**의 관측을 추상화하며
    정상 TB 턴도 항상 멈춘다고 주장하지 않는다.

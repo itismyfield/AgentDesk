@@ -1,31 +1,12 @@
 //! Routine handlers refuse explicit execution modes before any row is written.
-use std::sync::Arc;
-
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::super::AppState;
 use super::{attach_routine, patch_routine};
 use crate::db::auto_queue::test_support::TestPostgresDb;
-
-fn test_state(pool: sqlx::PgPool) -> AppState {
-    let config = crate::config::Config::default();
-    let engine =
-        crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    AppState {
-        pg_pool: Some(pool),
-        engine,
-        config: Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    }
-}
+use crate::server::routes::api_transport_tests::pg_route_state;
 
 async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
     sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r ORDER BY id")
@@ -38,7 +19,7 @@ async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
 async fn explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
 
     let (status, Json(created)) = attach_routine(
         State(state.clone()),
@@ -100,7 +81,7 @@ async fn provider_choices_an_agent_cannot_run_are_refused_and_the_view_marks_inh
     let pool = db.connect_and_migrate().await;
     sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx) VALUES ('duo','Duo','claude','7101','7102'), ('solo','Solo','claude','7201',NULL)")
         .execute(&pool).await.unwrap();
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let attach = |body: Value| {
         attach_routine(
             State(state.clone()),
@@ -163,6 +144,146 @@ async fn provider_choices_an_agent_cannot_run_are_refused_and_the_view_marks_inh
         (&routine["provider_source"], &routine["model_source"]),
         (&json!("inherited"), &json!("inherited"))
     );
+    pool.close().await;
+    db.drop().await;
+}
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::ConnectInfo,
+    http::{HeaderMap, Request, header},
+};
+use std::{net::SocketAddr, path::Path as FsPath, sync::Arc};
+use tower::ServiceExt;
+
+use crate::services::routines::{RoutineScriptLoader, run_due_tick};
+use crate::test_support::wait::{WAIT_CAP, await_within};
+
+const CONDITIONAL_AUTH: &str = "conditional-routine-fixture";
+
+fn conditional_router(pool: sqlx::PgPool, dir: &FsPath) -> Router {
+    let mut state = pg_route_state(pool, Some(CONDITIONAL_AUTH));
+    let config = Arc::make_mut(&mut state.config);
+    config.routines.enabled = true;
+    config.routines.dir = dir.into();
+    config.routines.additional_dirs.clear();
+    config.routines.max_consecutive_failures = 0;
+    Router::new().nest(
+        "/api",
+        super::super::domains::ops::router(state.clone()).with_state(state),
+    )
+}
+
+async fn conditional_request(
+    app: &Router,
+    method: &str,
+    path: &str,
+    peer: &str,
+    body: &str,
+) -> (StatusCode, HeaderMap, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("Idempotency-Key", "delivery-A");
+    if !path.contains("/hook/") {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {CONDITIONAL_AUTH}"));
+    }
+    let request = request
+        .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = await_within(app.clone().oneshot(request), WAIT_CAP)
+        .await
+        .unwrap();
+    let (parts, body) = response.into_parts();
+    let body = to_bytes(body, 128 * 1024).await.unwrap();
+    (
+        parts.status,
+        parts.headers,
+        serde_json::from_slice(&body).unwrap_or(Value::Null),
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_pg() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let app = conditional_router(pool.clone(), root.path());
+    let loader = RoutineScriptLoader::new().unwrap();
+    let store = super::helpers::routine_store(&pg_route_state(pool.clone(), None)).unwrap();
+    for (mode, command, action) in [
+        ("change", "printf changed", "agent"),
+        ("quiet", "printf quiet; exit 2", "skip"),
+        (
+            "large",
+            "yes x | head -c 90000; yes e | head -c 90000 >&2",
+            "complete",
+        ),
+        ("slow", "exec sleep 60", "complete"),
+    ] {
+        let entry = format!("{mode}.sh");
+        let path = root.path().join(&entry);
+        std::fs::write(&path, format!("#!/bin/sh\n{command}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let script = root.path().join(format!("{mode}.js"));
+        std::fs::write(
+            &script,
+            format!(
+                r#"
+            agentdesk.routines.register({{
+                name: "condition", metadata: {{check: {{entrypoint: "{entry}"}}}},
+                tick(ctx) {{
+                    const t = ctx.trigger;
+                    if (!t || t.source !== "check") throw new Error("missing check");
+                    if (t.stdout === "changed" && t.exitCode === 0)
+                        return {{action: "agent", prompt: t.stdout}};
+                    if (t.stdout === "quiet" && t.exitCode === 2)
+                        return {{action: "skip", reason: t.stdout}};
+                    return {{action: "complete", result: t}};
+                }}
+            }});
+        "#
+            ),
+        )
+        .unwrap();
+        loader.load_script(root.path(), &script).unwrap();
+        let (status, _, _) = conditional_request(
+            &app,
+            "POST",
+            "/api/routines",
+            "127.0.0.1:1",
+            &json!({"script_ref":format!("{mode}.js"), "schedule":"@every 3600s", "next_due_at":"2000-01-01T00:00:00Z"})
+                .to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let start = std::time::Instant::now();
+        let roots = [root.path().into()];
+        let runs = await_within(
+            run_due_tick(&store, &loader, &roots, None, None, 1, false),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        assert_eq!(runs[0].action, action, "{mode}: {:?}", runs[0]);
+        if mode == "large" {
+            let result = runs[0].result_json.as_ref().unwrap();
+            assert_eq!(result["status"], "exited");
+            assert_eq!(result["stdout"].as_str().unwrap().len(), 4096);
+            assert_eq!(result["stderr"].as_str().unwrap().len(), 1024);
+            assert_eq!(result["stdoutTruncated"], true);
+        }
+        if mode == "slow" {
+            assert_eq!(runs[0].result_json.as_ref().unwrap()["status"], "timeout");
+            assert!(start.elapsed() < WAIT_CAP);
+        }
+    }
     pool.close().await;
     db.drop().await;
 }

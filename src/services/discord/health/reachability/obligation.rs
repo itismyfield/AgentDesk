@@ -121,16 +121,6 @@ pub(in crate::services::discord) struct ObligationScan {
 }
 
 impl ObligationScan {
-    /// The obligation-producing records, in file order.
-    #[cfg(test)]
-    pub(in crate::services::discord) fn obligations(
-        &self,
-    ) -> impl Iterator<Item = &CanonicalRecord> {
-        self.records
-            .iter()
-            .filter(|record| record.reason.is_obligation())
-    }
-
     /// Whether any record means this tick's view of the tail has a hole in it.
     pub(in crate::services::discord) fn observation_is_incomplete(&self) -> bool {
         self.records

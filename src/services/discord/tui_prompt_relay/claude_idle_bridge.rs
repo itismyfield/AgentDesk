@@ -137,40 +137,6 @@ pub(super) fn buffer_idle_prefix(
     (prefix, has_boundary, reader_rx)
 }
 
-/// #3256: the stream-through path commits the runtime-binding offset whenever
-/// the single bridge turn delivered successfully, including empty-response guidance.
-#[cfg(all(unix, test))]
-pub(super) fn tui_idle_tail_stream_should_commit_runtime_binding_offset(
-    discord_delivery_succeeded: bool,
-) -> bool {
-    discord_delivery_succeeded
-}
-
-#[cfg(all(unix, test))]
-pub(super) fn compose_tui_idle_response(
-    done_result: Option<String>,
-    error_result: Option<String>,
-    streamed: String,
-    sideband: Vec<String>,
-) -> String {
-    let body = done_result
-        .or(error_result)
-        .filter(|text| !text.trim().is_empty())
-        .unwrap_or(streamed);
-    let body = super::super::response_sanitizer::strip_leading_tui_response_chrome(&body);
-    let sideband = sideband
-        .into_iter()
-        .filter(|line| !line.trim().is_empty())
-        .collect::<Vec<_>>();
-    if sideband.is_empty() {
-        body
-    } else if body.trim().is_empty() {
-        sideband.join("\n")
-    } else {
-        format!("{}\n\n{}", sideband.join("\n"), body)
-    }
-}
-
 /// #3256: STREAM-THROUGH idle bridge relay for the Claude external-input path.
 ///
 /// EXACTLY ONE intake placeholder card and EXACTLY ONE `spawn_turn_bridge` per
@@ -563,9 +529,8 @@ pub(super) async fn finish_idle_bridge_completion(
 /// `Done` reaches the bridge exactly once.
 ///
 /// - Leading TUI chrome (`No response requested.` / `Continue from where you
-///   left off.`) is stripped from the FIRST non-empty `Text` frame, matching
-///   the old `compose_tui_idle_response` behavior so the streamed card never
-///   flashes that chrome.
+///   left off.`) is stripped from the FIRST non-empty `Text` frame so the
+///   streamed card never flashes that chrome.
 /// - The legacy forwarding helper retains its existing fallback Done. The
 ///   production Claude adapter supplies reader completion evidence and keeps
 ///   one Done pending until a real decoded terminal is confirmed. Failed reads

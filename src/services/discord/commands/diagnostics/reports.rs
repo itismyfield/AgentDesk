@@ -16,12 +16,11 @@ use serenity::ChannelId;
 use super::super::super::formatting::truncate_str;
 use super::super::super::inflight::{InflightTurnState, load_inflight_states};
 use super::super::super::runtime_store;
-use super::super::super::{
-    Intervention, PendingQueueItem, SharedData, mailbox_queue_snapshots, mailbox_snapshot,
-};
+use super::super::super::{Intervention, SharedData, mailbox_queue_snapshots, mailbox_snapshot};
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::tmux_diagnostics::{tmux_session_exists, tmux_session_has_live_pane};
+use crate::services::turn_orchestrator::queued_head::compat::{self, SnapshotRead};
 
 #[cfg(not(unix))]
 fn tmux_session_has_live_pane(_name: &str) -> bool {
@@ -622,7 +621,11 @@ fn build_queue_report_sync(
             };
             for path in &paths {
                 if let Ok(contents) = std::fs::read_to_string(path) {
-                    if let Ok(items) = serde_json::from_str::<Vec<PendingQueueItem>>(&contents) {
+                    if let Ok(snapshot) = compat::inspect(&contents) {
+                        let items = match snapshot {
+                            SnapshotRead::Legacy(items, _) => items,
+                            SnapshotRead::ReadOnlyV2(snapshot) => snapshot.items,
+                        };
                         if !items.is_empty() {
                             let ch_name = path
                                 .file_stem()
@@ -745,6 +748,63 @@ mod queue_report_tests {
         assert!(
             report.len() <= 2_000,
             "a maximum-size queue report must fit Discord's message limit"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn queue_report_shows_waiting_v2_items_in_memory_and_on_disk() {
+        use crate::services::turn_orchestrator::QueuePersistenceContext;
+        use serde_json::json;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel = ChannelId::new(7_273_091);
+        let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+        let handle = shared.mailbox(channel);
+        handle
+            .v2_ensure_channel(&persistence, channel)
+            .await
+            .unwrap();
+        fs::create_dir_all(
+            runtime_store::discord_pending_queue_root()
+                .unwrap()
+                .join(provider.as_str())
+                .join(&shared.token_hash),
+        )
+        .unwrap();
+
+        let empty = build_queue_report(&shared, &provider, channel, false).await;
+        assert!(empty.contains("In-memory: (empty)"), "{empty}");
+        assert!(empty.contains("Disk: (empty)"), "{empty}");
+
+        let item: crate::services::turn_orchestrator::PendingQueueItem =
+            serde_json::from_value(json!({
+                "author_id": 2, "message_id": 1234, "channel_id": channel.get(),
+                "queued_generation": 1, "text": "waiting V2 prompt"
+            }))
+            .unwrap();
+        assert!(
+            handle
+                .v2_request(move |owner| {
+                    Ok(owner.as_mut().unwrap().enqueue_fixture(&item).unwrap())
+                })
+                .await
+                .unwrap()
+        );
+        let snapshot = handle.snapshot().await;
+        assert_eq!(snapshot.queue_depth(), 1);
+        assert!(snapshot.intervention_queue.is_empty());
+
+        let report = build_queue_report(&shared, &provider, channel, false).await;
+        assert_eq!(
+            (
+                report.contains("In-memory: 1 item(s)") && report.contains("message_id `1234`"),
+                report.contains("Disk total: 1 item(s)")
+                    && report.contains("`<@2>`: waiting V2 prompt"),
+            ),
+            (true, true),
+            "{report}"
         );
     }
 }

@@ -31,9 +31,8 @@ use super::*;
 /// so the inflight the active-turn path used to create was pinned to a file that
 /// would never grow again and could never be finalized.
 ///
-/// Each class keeps its OWN note text. A `/clear` must still render as
-/// "⚙️ 머신 슬래시 명령 … 시스템 주입 (활성 턴 아님)" — the #5188 fix makes the code
-/// agree with that note rather than replacing it with a compact banner.
+/// The `/clear` note reports the detected context reset command and keeps
+/// the "시스템 주입 (활성 턴 아님)" marker.
 ///
 /// [`relay_observed_prompt`]: super::relay_observed_prompt
 pub(super) async fn post_suppressed_injection_note(

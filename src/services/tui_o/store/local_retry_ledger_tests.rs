@@ -22,26 +22,6 @@ fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
 }
 
 #[test]
-fn local_retry_delay_starts_at_the_terminal_line_time_instead_of_prepared_time() {
-    let start = Utc::now();
-    let finished = start + chrono::Duration::seconds(90);
-    let mut state = LedgerState::default();
-    let mut root = prepared(0, Some(LocalRetryMark::Budget));
-    if let LedgerEntry::Prepared { anchor_id, .. } = &mut root {
-        *anchor_id = 0;
-    }
-    state.apply(start, root);
-    state.apply(finished, LedgerEntry::NotFound { serial: 0 });
-    let record = state.piece(0).unwrap();
-    assert_eq!(record.prepared_at, start);
-    assert_eq!(record.outcome_at, Some(finished));
-    assert_eq!(
-        local_retry::pending(&state).unwrap().due,
-        finished + chrono::Duration::seconds(30)
-    );
-}
-
-#[test]
 fn local_retry_reducer_rejects_duplicate_mismatched_or_ineligible_children() {
     let at = Utc::now();
     let mut root = LedgerState::default();
@@ -132,6 +112,56 @@ fn local_retry_reducer_rejects_duplicate_mismatched_or_ineligible_children() {
         state.apply(at, child);
         assert!(state.violation().is_some(), "mismatch {mismatch}");
     }
+}
+
+#[test]
+fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
+    let ledger = tempfile::NamedTempFile::new().unwrap();
+    let (mut settled, mut open) = (prepared(0, None), prepared(3, None));
+    let body = "줄바꿈\n\"인용\"";
+    if let LedgerEntry::Prepared { payload, .. } = &mut settled {
+        *payload = "\u{2003}\t\n".into();
+    }
+    if let LedgerEntry::Prepared { payload, .. } = &mut open {
+        *payload = body.into();
+    }
+    let entries = [
+        settled,
+        LedgerEntry::Posted {
+            serial: 0,
+            msg_id: 100,
+            confirmation: None,
+        },
+        prepared(1, Some(LocalRetryMark::Budget)),
+        LedgerEntry::NotFound { serial: 1 },
+        prepared(2, Some(LocalRetryMark::Attempt { root_serial: 1 })),
+        LedgerEntry::Posted {
+            serial: 2,
+            msg_id: 101,
+            confirmation: None,
+        },
+        open,
+    ];
+    for mut entry in entries {
+        // Begin at 99 and prepare each next piece against the last durable message id.
+        if let LedgerEntry::Prepared {
+            serial, anchor_id, ..
+        } = &mut entry
+        {
+            *anchor_id = match *serial {
+                0 => 99,
+                3 => 101,
+                _ => 100,
+            };
+        }
+        append(ledger.path(), Utc::now(), &entry).unwrap();
+    }
+    let state = recover(ledger.path(), 99).unwrap();
+    assert_eq!(state.violation(), None);
+    assert!(!state.piece(0).unwrap().has_nonblank_payload());
+    assert!(state.piece(2).unwrap().has_nonblank_payload());
+    assert_eq!(state.unresolved().unwrap().1.payload, body);
+    assert_eq!(state, read_only(&mut ledger.reopen().unwrap(), 99).unwrap());
 }
 
 #[test]

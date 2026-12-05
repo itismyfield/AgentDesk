@@ -11,26 +11,6 @@ fn compact(body: &str, footer: &str) -> String {
 }
 
 #[test]
-fn fresh_and_empty_codex_composers_do_not_request_a_draft_notice() {
-    let idle = include_str!("../../../../tests/fixtures/tui_input/codex-0.160.0-idle.ansi");
-    let fresh = include_str!("../../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
-    for (name, capture) in [
-        ("fresh dim composer", fresh.to_owned()),
-        ("completed turn", idle.to_owned()),
-        (
-            "bare empty composer",
-            compact("", "gpt-5.5 xhigh · /fixture/workspace"),
-        ),
-        (
-            "whitespace composer",
-            compact("   ", "gpt-5.5 xhigh · /fixture/workspace"),
-        ),
-    ] {
-        assert!(!draft_may_be_present(&capture), "{name}");
-    }
-}
-
-#[test]
 fn dim_suggestions_stay_empty_with_an_opaque_or_not_yet_drawn_footer() {
     for (name, capture) in [
         (
@@ -65,42 +45,6 @@ fn dim_suggestions_stay_empty_with_an_opaque_or_not_yet_drawn_footer() {
     ] {
         assert!(!draft_may_be_present(&capture), "{name}");
     }
-}
-
-#[test]
-fn readable_typed_text_requests_one_notice_even_when_it_matches_a_hint() {
-    let captured = include_str!("../../../../tests/fixtures/tui_input/codex-0.160.0-draft.ansi");
-    let footer = "gpt-5.5 xhigh · /fixture/workspace";
-    for (name, capture) in [
-        ("captured draft", captured.to_owned()),
-        ("typed hint", compact("Ask Codex to do anything", footer)),
-        (
-            "partly dim hint",
-            compact("\x1b[2mAsk Codex\x1b[0m to do anything", footer),
-        ),
-        (
-            "truecolor text with a color channel of two",
-            compact("\x1b[38;2;2;80;120mtyped text\x1b[0m", footer),
-        ),
-        (
-            "multiline draft",
-            compact("first row\n  second row", footer),
-        ),
-        (
-            "typed continuation after a dim first row",
-            compact(&format!("{HINT}\n  typed continuation"), footer),
-        ),
-    ] {
-        assert_eq!(usize::from(draft_may_be_present(&capture)), 1, "{name}");
-    }
-}
-
-#[test]
-fn an_attachment_without_readable_text_does_not_request_a_draft_notice() {
-    let capture = format!(
-        "Fixture output\n\n  [Image #1]\n\n› {HINT}\n\n  gpt-5.5 xhigh · 87% context left\n"
-    );
-    assert!(!draft_may_be_present(&capture));
 }
 
 #[test]

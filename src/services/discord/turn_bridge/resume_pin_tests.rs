@@ -197,6 +197,14 @@ fn sa2_actual_postlude_to_executor_pg() {
 }
 
 #[test]
+fn sa2_actual_postlude_keeps_a_thread_result_in_its_conversation_pg() {
+    // A per-run result shown on its own thread is talk there; a silent per-run one is not.
+    for case in ["per_run_thread", "per_run_silent"] {
+        actual_postlude_runtime_proof(Some("오늘 브리핑입니다"), case);
+    }
+}
+
+#[test]
 fn sa2_actual_postlude_rejects_cancelled_pg() {
     for case in ["cancelled", "token_cancelled"] {
         actual_postlude_runtime_proof(Some("NO_REPLY"), case);
@@ -260,7 +268,12 @@ fn actual_postlude_runtime_proof(response: Option<&str>, case: &str) {
         shared.tmux_watchers.insert(owner, copy_handle(&h));
         let pin = capture(&shared, "/C1-source.jsonl").unwrap();
         let _mailbox = shared.mailbox(owner);
-        let durable = InflightTurnState::new(ProviderKind::Codex, owner.get(), None, 1, 2, 0, String::new(), None, None, None, None, 0);
+        let mut durable = InflightTurnState::new(ProviderKind::Codex, owner.get(), None, 1, 2, 0, String::new(), None, None, None, None, 0);
+        if case.starts_with("per_run_") {
+            use crate::services::discord::routine_presentation::ProcessThread;
+            durable.routine_presentation = durable.routine_presentation.clone().isolate_run();
+            durable.routine_presentation.process_thread = (case == "per_run_thread").then(|| ProcessThread { parent_channel_id: 1, channel_id: owner.get(), provider: "codex".into(), turn_nonce: "fixture".into() });
+        }
         let gateway: Arc<dyn TurnGateway> = Arc::new(crate::services::discord::gateway::HeadlessGateway);
         let mut bridge = TurnBridgeContext { provider: ProviderKind::Codex,
 gateway: gateway.clone(),
@@ -344,10 +357,11 @@ inflight_state: durable.clone(), };
             assert_eq!(_mailbox.snapshot().await.active_user_message_id, Some(MessageId::new(3)));
             let pool = pool.as_ref().unwrap();
             let pairs = crate::db::session_transcripts::fetch_recent_channel_pairs(pool, &channel, 10).await.unwrap();
-            assert_eq!(pairs.iter().map(|pair| &*pair.assistant_message).collect::<Vec<_>>(), if case == "own" { vec![response] } else { vec![] }, "case={case}");
+            assert_eq!(pairs.iter().map(|pair| &*pair.assistant_message).collect::<Vec<_>>(), if matches!(case, "own" | "per_run_thread") { vec![response] } else { vec![] }, "case={case}");
             let outcomes = build_routine_agent_executor(Arc::new(pool.clone()), None, 1800).poll_agent_runs(store.as_ref().unwrap(), 10, false).await.unwrap();
-            assert_eq!(outcomes.len(), usize::from(case == "own"), "case={case}");
-            if case == "own" { assert_eq!((&*outcomes[0].run_id, &*outcomes[0].status), (&*run_id, "succeeded")); }
+            let completes = case == "own" || case.starts_with("per_run_");
+            assert_eq!(outcomes.len(), usize::from(completes), "case={case}");
+            if completes { assert_eq!((&*outcomes[0].run_id, &*outcomes[0].status), (&*run_id, "succeeded")); }
             drop((shared, store));
             pool.close().await;
             db.unwrap().drop().await;

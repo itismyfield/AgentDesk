@@ -22,15 +22,6 @@ fn reply_from(
     reply
 }
 
-async fn queued_sources(shared: &discord::SharedData, channel_id: ChannelId) -> Vec<MessageId> {
-    discord::mailbox_snapshot(shared, channel_id)
-        .await
-        .intervention_queue
-        .iter()
-        .flat_map(|intervention| intervention.source_message_ids.clone())
-        .collect()
-}
-
 async fn authorize(shared: &discord::SharedData) {
     let mut settings = shared.settings.write().await;
     settings.owner_user_id = Some(OWNER_ID);

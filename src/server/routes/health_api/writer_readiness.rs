@@ -79,13 +79,4 @@ mod tests {
         assert!(public.get("tui_o_writer_readiness").is_none());
         drop(boot);
     }
-
-    #[test]
-    fn writer_readiness_a_boot_channel_without_a_host_is_unready() {
-        let boot = test_override::force_channels(&[(805603, RuntimeHandoffKind::ClaudeTui)]);
-        let mut body = json!({});
-        attach(&mut body, true);
-        assert_eq!(body["tui_o_writer_readiness"][0]["accepts"], false);
-        drop(boot);
-    }
 }

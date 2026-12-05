@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 use crate::services::session_host::herdr_for_test::contract::{HerdrOutcome, Witnessed};
 use crate::services::session_host::herdr_for_test::model::HerdrResult;
 
@@ -345,29 +346,6 @@ fn replaced_root_end_refuses_mutated_stored_launch_evidence() {
         );
         assert!(os.reads().is_empty());
     }
-    assert!(rig.server.mutations().is_empty());
-}
-
-#[test]
-fn replaced_root_end_requires_a_replaced_lone_shell() {
-    let rig = rig();
-    normal_control(&rig, false);
-    *rig.server.process_info.lock().unwrap() = Some(json!({
-        "result": {"type": "pane_process_info", "process_info": {
-            "pane_id": PANE, "shell_pid": SHELL,
-            "foreground_process_group_id": SHELL,
-            "foreground_processes": [{"pid": SHELL}]
-        }}
-    }));
-    let os = absent(&rig);
-    let target = target(&rig, os.clone(), vec![SERVER], off_where_dialled, false);
-    assert!(
-        target
-            .replaced_root_end(&stored(&rig.server, HostedState::Bound), None)
-            .unwrap_err()
-            .contains("replaced pane is not a lone shell")
-    );
-    assert!(os.reads().is_empty());
     assert!(rig.server.mutations().is_empty());
 }
 

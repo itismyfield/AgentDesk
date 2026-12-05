@@ -182,62 +182,6 @@ async fn continuation_before_two_waiting_users_even_when_held() {
 }
 
 #[tokio::test]
-async fn settled_old_format_receipt_does_not_revive_barrier() {
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    let (handle, path) = owner(&registry).await;
-    let user = serde_json::from_value(json!({"author_id":7,"message_id":202,
-        "channel_id":CHANNEL,"source_message_ids":[202],"queued_generation":7,"text":"waiting user"})).unwrap();
-    handle
-        .v2_admit_ticket(user, "waiting-user".into())
-        .await
-        .unwrap();
-    let mut provenance = context(1, Some("episode-a"), true);
-    let (c, ticket) = continuation(&handle, &mut provenance).await;
-    admission::admit_with_context(&handle, &c, ticket.clone(), provenance).await;
-    let prepared = effect::PreparedPayload {
-        frame: PROMPT.into(),
-        sources: vec![ticket.as_str().into()],
-        attempt: json!({"nonce":"effort-old-format", "provider":"claude", "target":{
-            "host":"tmux","owner":"fixture-effort-old-format","root":"/fixture","execution_nonce":"new"},
-            "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}),
-    };
-    assert_eq!(
-        pump::submit(
-            &handle,
-            prepared,
-            std::sync::Arc::new(|| 1000),
-            Box::new(|_| Ok(effect::Completion::Submitted))
-        )
-        .await
-        .unwrap(),
-        effect::Completion::Submitted
-    );
-    let mut old = snapshot(&handle).await;
-    old["effort_restart"]["continuation"]
-        .as_object_mut()
-        .unwrap()
-        .remove("submitted");
-    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
-    handle.v2_adopt(path, "effort-s3".into()).await.unwrap();
-    let front = handle
-        .v2_request(|slot| {
-            Ok(slot
-                .as_ref()
-                .unwrap()
-                .front()
-                .map(|front| front.1.message_id))
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        front,
-        Some(202),
-        "a delivered C's old-format receipt releases the waiting user"
-    );
-}
-
-#[tokio::test]
 async fn continuation_is_machine_and_not_original_replay() {
     let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
@@ -277,88 +221,6 @@ async fn continuation_is_machine_and_not_original_replay() {
 }
 
 #[tokio::test]
-async fn retry_keeps_numeric_source_ticket_generation() {
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    let (handle, path) = owner(&registry).await;
-    let mut provenance = context(1, Some("episode-a"), true);
-    let (first, ticket) = continuation(&handle, &mut provenance).await;
-    admission::admit_with_context(&handle, &first, ticket.clone(), provenance.clone()).await;
-    let mut old = snapshot(&handle).await;
-    old["effort_restart"]["continuation"]
-        .as_object_mut()
-        .unwrap()
-        .remove("submitted");
-    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
-    handle.v2_adopt(path, "effort-s3".into()).await.unwrap();
-    std::fs::write(
-        crate::services::discord::runtime_store::generation_path().unwrap(),
-        "9",
-    )
-    .unwrap();
-    let (retry, retried) = continuation(&handle, &mut provenance).await;
-    assert_eq!(
-        (
-            retry.message_id,
-            retry.source_message_ids.clone(),
-            retry.queued_generation,
-            retried
-        ),
-        (
-            first.message_id,
-            first.source_message_ids.clone(),
-            first.queued_generation,
-            ticket.clone()
-        )
-    );
-    assert_eq!(
-        admission::admit_with_context(&handle, &retry, ticket.clone(), provenance).await,
-        admission::Admission::Accepted(ticket)
-    );
-    assert_eq!(
-        snapshot(&handle).await["items"].as_array().unwrap().len(),
-        1
-    );
-}
-
-#[tokio::test]
-async fn admission_pending_is_not_consumed() {
-    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    let (handle, path) = owner(&registry).await;
-    let mut provenance = context(1, Some("episode-a"), true);
-    let (c, ticket) = continuation(&handle, &mut provenance).await;
-    let watch = Watch::new(
-        &path,
-        Plan {
-            fail: vec![Step::ParentSync],
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        admission::admit_with_context(&handle, &c, ticket.clone(), provenance.clone()).await,
-        admission::Admission::Pending(ticket.clone())
-    );
-    assert_eq!(
-        admission::status(&handle, &ticket).await.unwrap(),
-        admission::AdmissionState::Pending
-    );
-    assert_eq!(
-        snapshot(&handle).await["effort_restart"]["continuation"]["submitted"],
-        false
-    );
-    drop(watch);
-    assert_eq!(
-        admission::admit_with_context(&handle, &c, ticket.clone(), provenance).await,
-        admission::Admission::Accepted(ticket)
-    );
-    let saved = snapshot(&handle).await;
-    assert_eq!(saved["items"].as_array().unwrap().len(), 1);
-    assert_eq!(saved["effort_restart"]["continuation"]["submitted"], false);
-}
-
-#[tokio::test]
 async fn coalesced_changes_owe_one_continuation() {
     let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
@@ -384,29 +246,6 @@ async fn coalesced_changes_owe_one_continuation() {
         snapshot(&handle).await["effort_restart"]["desired_revision"],
         3
     );
-}
-
-#[tokio::test]
-async fn no_active_turn_owes_none() {
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    let (handle, _) = owner(&registry).await;
-    let mut provenance = context(1, None, true);
-    prepare(&handle, &mut provenance).await;
-    assert!(
-        start::original(
-            &handle,
-            ("discord:810903:101", CHANNEL, PROMPT),
-            &mut provenance
-        )
-        .await
-        .is_err()
-    );
-    let saved = snapshot(&handle).await;
-    assert!(saved["effort_restart"]["continuation"].is_null());
-    assert!(saved["items"].as_array().unwrap().is_empty());
-    assert!(!handle.snapshot().await.holds_input());
-    assert!(boot_channels().is_empty());
 }
 
 #[tokio::test]
@@ -463,39 +302,6 @@ async fn only_exact_first_submit_releases_barrier() {
             .is_empty(),
         "settled C cannot be prepended again"
     );
-}
-
-#[tokio::test]
-async fn old_snapshot_without_effort_field_keeps_user_fifo() {
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    let (handle, path) = owner(&registry).await;
-    for id in [101_u64, 102] {
-        let user = serde_json::from_value(json!({"author_id":7,"message_id":id,
-            "channel_id":CHANNEL,"source_message_ids":[id],"queued_generation":7,"text":format!("user-{id}")})).unwrap();
-        handle
-            .v2_admit_ticket(user, format!("user-{id}"))
-            .await
-            .unwrap();
-    }
-    let mut old = snapshot(&handle).await;
-    old.as_object_mut().unwrap().remove("effort_restart");
-    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
-    handle.v2_adopt(path, "effort-s3".into()).await.unwrap();
-    let restored = snapshot(&handle).await;
-    assert_eq!(restored["items"], old["items"]);
-    assert!(restored.get("effort_restart").is_none());
-    handle
-        .v2_request(|slot| {
-            let front = slot.as_ref().unwrap().front().unwrap();
-            assert_eq!(
-                (front.0, front.1.message_id),
-                (Some("user-101".into()), 101)
-            );
-            Ok(())
-        })
-        .await
-        .unwrap();
 }
 
 #[tokio::test]

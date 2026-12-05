@@ -120,6 +120,47 @@ print(json.dumps(dict(event='result', status='SUCCESS', conversation_id=conversa
     });
 }
 
+/// An Antigravity routine whose whole answer is the no-reply token posts no body; the same path
+/// still posts an ordinary answer.
+#[test]
+fn antigravity_routine_posts_no_body_for_a_repeated_no_reply_pg() {
+    if !child(concat!(
+        module_path!(),
+        "::antigravity_routine_posts_no_body_for_a_repeated_no_reply_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        let channel = ChannelId::new(8_219_121);
+        let host = Host::with_provider(&[channel], true, ProviderKind::Antigravity).await;
+        let cli = host._workspace.path().join("agy");
+        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+        let _cli = set("AGENTDESK_AGY_PATH", &cli);
+        for (index, (answer, posts)) in [("NO_REPLY\nNO_REPLY", false), ("점검 결과입니다.", true)].into_iter().enumerate() {
+            std::fs::write(&cli, format!(r#"#!/usr/bin/env python3
+import json, sys
+if sys.argv[1:] == ['--version']:
+    print('agy 1.0.0')
+    sys.exit(0)
+open({calls:?}, 'a').write('start\n')
+print(json.dumps(dict(event='init', conversation_id='82190000-0000-4000-8000-000000000009')))
+print(json.dumps(dict(event='result', status='SUCCESS', conversation_id='82190000-0000-4000-8000-000000000009', response={answer:?})))
+"#, calls = host.calls)).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let reservation = health::reserve_headless_agent_turn(channel);
+            let metadata = serde_json::json!({"routine_id": "quiet", "turn_id": reservation.turn_id(), "execution_strategy": "persistent"});
+            host.start(channel, "routine", Some(metadata), reservation).await.unwrap();
+            host.native_started(index + 1).await;
+            host.settled(channel).await;
+            let posted: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox WHERE source = 'headless_turn' ORDER BY id")
+                .fetch_all(&host.pool).await.unwrap();
+            assert!(!posted.iter().any(|body| body.contains("NO_REPLY")), "{posted:?}");
+            assert_eq!(posted.iter().any(|body| body.contains(answer)), posts, "{posted:?}");
+        }
+        host.close().await;
+    });
+}
+
 #[test]
 fn routine_model_reaches_native_cli_ahead_of_channel_model_and_unset_inherits_pg() {
     let name = concat!(
