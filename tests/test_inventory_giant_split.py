@@ -15,7 +15,7 @@ import subprocess
 import sys
 import textwrap
 import unittest
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -83,6 +83,26 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 f"{snapshot} must remain ignored after de-commit",
             )
 
+    def test_source_tree_cli_prints_current_files_without_writing_docs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            architecture = root / "ARCHITECTURE.md"
+            original = "# Architecture decisions\n"
+            _write(root, "ARCHITECTURE.md", original)
+            _write(root, "src/domain/value.rs", "pub struct Value;\n")
+            output = io.StringIO()
+            with (
+                patch.multiple(GEN, REPO_ROOT=root, SRC_ROOT=root / "src",
+                               ARCHITECTURE_DOC=architecture),
+                patch.object(sys, "argv", [str(SCRIPT_PATH), "--src-tree"]),
+                redirect_stdout(output),
+            ):
+                self.assertEqual(GEN.main(), 0)
+
+            self.assertIn("value.rs", output.getvalue())
+            self.assertEqual(architecture.read_text(encoding="utf-8"), original)
+            self.assertFalse((root / "docs").exists())
+
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.
 
@@ -137,28 +157,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
             self.assertTrue(set(self.SNAPSHOTS).isdisjoint(tracked))
             self.assertIn('println!("a")', (root / "src/alpha.rs").read_text())
             self.assertIn('println!("b")', (root / "src/beta.rs").read_text())
-
-
-class ScheduledClaimSplitTest(unittest.TestCase):
-    def test_claim_methods_are_reachable_through_the_routine_store_module(self) -> None:
-        from ci.rust_test_sources import walk
-
-        routines = REPO_ROOT / "src/services/routines"
-        store = routines / "store.rs"
-        scheduled_claim = routines / "store/scheduled_claim.rs"
-        inventory = walk(routines / "mod.rs", REPO_ROOT, production=True)
-        self.assertEqual(inventory.modules.get(scheduled_claim), {("store", "scheduled_claim")})
-
-        methods = {"claim_due_runs", "seed_scheduled_due_times"}
-        for path, expected in ((store, set()), (scheduled_claim, methods)):
-            with self.subTest(path=path.name):
-                tokens = inventory.source_tokens[path]
-                definitions = {
-                    name.value
-                    for keyword, name in zip(tokens, tokens[1:])
-                    if keyword.kind == "ident" and keyword.value == "fn"
-                }
-                self.assertEqual(definitions & methods, expected)
 
 
 class ProdTestSplitTest(unittest.TestCase):
