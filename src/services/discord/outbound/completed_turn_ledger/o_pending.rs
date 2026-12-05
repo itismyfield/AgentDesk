@@ -142,7 +142,7 @@ pub(in crate::services::discord) async fn mark_o_done(
     message: serenity::MessageId,
 ) {
     if o_answers_input(row) {
-        mark_done(shared, row, message).await;
+        mark_done(shared, row, message, "bridge_o_turn_done").await;
     }
 }
 
@@ -151,6 +151,7 @@ pub(in crate::services::discord) async fn mark_done(
     shared: &Arc<SharedData>,
     row: &InflightTurnState,
     message: serenity::MessageId,
+    source: &'static str,
 ) {
     if !can_mark_input_done(row) {
         return;
@@ -158,7 +159,7 @@ pub(in crate::services::discord) async fn mark_done(
     let done =
         crate::services::discord::turn_view_reconciler::note_intake_turn_completed_via_shared;
     let channel = serenity::ChannelId::new(row.channel_id);
-    done(shared, channel, message, row.born_generation, "o_turn_done").await;
+    done(shared, channel, message, row.born_generation, source).await;
 }
 
 pub async fn capture(provider: &ProviderKind, row: &InflightTurnState) {
