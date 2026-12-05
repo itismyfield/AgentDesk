@@ -1,6 +1,19 @@
 use std::ops::ControlFlow;
 
+use super::classification::CatchUpClassification;
+use super::settled_ledger_consult;
 use super::*;
+
+pub(super) fn warn_scan_failure(
+    channel_id: ChannelId,
+    action: &str,
+    error: &dyn std::fmt::Display,
+) {
+    let ts = chrono::Local::now().format("%H:%M:%S");
+    tracing::warn!(target: "agentdesk::services::discord::catch_up",
+        "  [{ts}] ⚠ catch-up: {action} for channel {channel_id}: {error}"
+    );
+}
 
 // Run the checkpoint phase before the unanswered-message phase shares its retry state.
 pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
@@ -120,6 +133,27 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
             ControlFlow::Continue(messages) => messages,
             ControlFlow::Break(()) => continue,
         };
+        let shared_completed_ids = match settled_ledger_consult::shared_completed_ids(
+            shared.pg_pool.as_ref(),
+            channel_id,
+            &messages,
+        )
+        .await
+        {
+            Ok(ids) => ids,
+            Err(error) => {
+                warn_scan_failure(
+                    channel_id,
+                    "phase1 shared turn completion unread; preserving checkpoint",
+                    &error,
+                );
+                incomplete_recent_channels.insert(channel_id);
+                if let Some(retry_state) = retry_state {
+                    rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
+                }
+                continue;
+            }
+        };
         // Phase 1's barrier and retry own every id it read, so phase 2 must not retry them.
         if let Some(newest) = messages.last() {
             phase1_read_through.insert(channel_id, newest.id.get());
@@ -169,6 +203,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
                 known_arms: &known_arms,
                 existing_ids: &existing_ids,
                 settled_ids: &settled_ids,
+                shared_completed_ids: &shared_completed_ids,
                 consumed: &consumed,
                 allowed_bot_ids: &allowed_bot_ids,
                 announce_resolution,
@@ -317,10 +352,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     let mut messages = match api.fetch_messages(channel_id, request).await {
         Ok(msgs) => msgs,
         Err(e) => {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!(target: "agentdesk::services::discord::catch_up",
-                "  [{ts}] ⚠ catch-up: failed to fetch messages for channel {channel_id}: {e}"
-            );
+            warn_scan_failure(channel_id, "failed to fetch messages", &e);
             // A failed first page leaves the Recent or held range unproven.
             // Phase 2 must not replace that gap with a newer last-20 frontier.
             if matches!(fetch_mode, CatchUpFetchMode::Recent)
@@ -450,6 +482,7 @@ struct MessageEvidence<'a> {
     known_arms: &'a HashMap<u64, RecoveryKnownIdArm>,
     existing_ids: &'a HashSet<u64>,
     settled_ids: &'a HashSet<u64>,
+    shared_completed_ids: &'a HashSet<u64>,
     consumed: &'a consumed_commands::ConsumedCommands,
     allowed_bot_ids: &'a [u64],
     announce_resolution: health::UtilityBotUserIdResolution,
@@ -504,12 +537,18 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let noticed = super::classification::noticed_messages(messages, current_bot_user_id);
 
     for msg in messages {
+        let mid = msg.id.get();
+        if evidence.shared_completed_ids.contains(&mid) {
+            frontier.settle(mid);
+            stats.record(CatchUpClassification::Settled);
+            continue;
+        }
         if router::should_skip_human_slash_message(
             msg.author.bot,
             &msg.content,
             shared.known_slash_commands.get(),
         ) {
-            frontier.record_skipped(msg.id.get(), CatchUpClassification::NotAllowed, None);
+            frontier.record_skipped(mid, CatchUpClassification::NotAllowed, None);
             stats.record(CatchUpClassification::NotAllowed);
             continue;
         }
@@ -523,7 +562,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         );
         let age_secs = age_reference.signed_duration_since(*msg_ts).num_seconds();
         let view = CatchUpMessageView {
-            message_id: msg.id.get(),
+            message_id: mid,
             author_id: msg.author.id.get(),
             author_is_bot: msg.author.bot,
             is_processable_kind: router::should_process_turn_message(msg.kind),
@@ -554,7 +593,6 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         ) {
             CatchUpClassificationDecision::Determinate(outcome) => outcome,
             CatchUpClassificationDecision::UtilityIdentityUnavailable => {
-                let mid = msg.id.get();
                 frontier.seal(mid);
                 let retry_after = rearm_catch_up_retry_after_defer(
                     shared,
@@ -574,7 +612,6 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
         };
-        let mid = msg.id.get();
         // A replied command was consumed live; replaying it would prompt the provider.
         let command =
             evidence
