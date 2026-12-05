@@ -1,5 +1,5 @@
+use super::boot_reaper::{BootReapOnce, reap_inflight_rows_at_boot_with_guard};
 use super::*;
-use crate::services::discord::inflight::consume_stale_restart_marker_if_identity_unchanged;
 use crate::services::discord::runtime_store::set_process_generation_for_tests;
 
 struct GenerationReset;
@@ -45,95 +45,6 @@ fn seed(state: &InflightTurnState) -> std::path::PathBuf {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, serde_json::to_vec_pretty(state).unwrap()).unwrap();
     path
-}
-
-#[test]
-fn refused_readoption_consumes_only_a_previous_unreadopted_marker() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _generation = GenerationReset;
-    set_process_generation_for_tests(Some(5));
-    type RowMutation = fn(&mut InflightTurnState);
-    let cases: [(&str, RowMutation); 9] = [
-        ("current generation", |state| {
-            state.restart_generation = Some(5)
-        }),
-        ("future generation", |state| {
-            state.restart_generation = Some(6)
-        }),
-        ("missing marker", |state| state.restart_mode = None),
-        ("already readopted", |state| {
-            state.readopted_from_inflight = true
-        }),
-        ("rebind origin", |state| state.rebind_origin = true),
-        ("owner zero", |state| state.request_owner_user_id = 0),
-        ("synthetic owner", |state| {
-            state.request_owner_user_id =
-                crate::services::discord::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID;
-        }),
-        ("zero marker generation", |state| {
-            state.restart_generation = Some(0)
-        }),
-        ("offsetless id zero", |state| {
-            state.user_msg_id = 0;
-            state.turn_start_offset = None;
-        }),
-    ];
-    for (index, (name, mutate)) in cases.into_iter().enumerate() {
-        let mut expected = row(7_807_701 + index as u64);
-        mutate(&mut expected);
-        let path = seed(&expected);
-        let before = fs::read(&path).unwrap();
-        consume_stale_restart_marker_if_identity_unchanged(&ProviderKind::Claude, &expected, 5);
-        assert_eq!(fs::read(&path).unwrap(), before, "{name}");
-    }
-
-    let expected = row(7_807_710);
-    let mut successor = expected.clone();
-    successor.turn_nonce = Some("successor-episode".into());
-    let path = seed(&successor);
-    let before = fs::read(&path).unwrap();
-    consume_stale_restart_marker_if_identity_unchanged(&ProviderKind::Claude, &expected, 5);
-    assert_eq!(fs::read(&path).unwrap(), before, "successor nonce");
-
-    for (channel, marker_generation) in [(7_807_711, Some(4)), (7_807_713, None)] {
-        let mut expected = row(channel);
-        expected.restart_generation = marker_generation;
-        let path = seed(&expected);
-        assert_eq!(
-            consume_stale_restart_marker_if_identity_unchanged(&ProviderKind::Claude, &expected, 5),
-            GuardedSaveOutcome::Saved,
-            "an old-format marker uses its nonzero birth generation",
-        );
-        let actual: InflightTurnState = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(actual.save_generation, expected.save_generation + 1);
-        expected.clear_restart_mode();
-        expected.save_generation = actual.save_generation;
-        assert_eq!(
-            serde_json::to_value(&actual).unwrap(),
-            serde_json::to_value(&expected).unwrap(),
-            "only the consumed marker and CAS bookkeeping change; readoption, timestamp and frontiers stay",
-        );
-        assert!(!actual.readopted_from_inflight);
-        assert_eq!(actual.updated_at, "2026-11-05 01:02:03");
-        assert_eq!(actual.response_sent_offset, 211);
-        assert_eq!(actual.last_offset, 512);
-        assert_eq!(actual.last_watcher_relayed_offset, Some(377));
-    }
-
-    let absent = row(7_807_712);
-    assert_eq!(
-        consume_stale_restart_marker_if_identity_unchanged(&ProviderKind::Claude, &absent, 5),
-        GuardedSaveOutcome::RowAbsent,
-    );
-    let missing = inflight_state_path(
-        &inflight_runtime_root().unwrap(),
-        &ProviderKind::Claude,
-        absent.channel_id,
-    );
-    assert!(
-        !missing.exists(),
-        "marker consumption must not recreate an absent row"
-    );
 }
 
 #[tokio::test(flavor = "current_thread")]

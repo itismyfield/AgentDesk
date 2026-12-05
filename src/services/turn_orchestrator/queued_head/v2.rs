@@ -70,6 +70,12 @@ pub struct Owner {
     incarnation: uuid::Uuid,
     last_success_sequence: u64,
     starts: start_failure::Starts,
+    /// Warm for a first adoption, or once a restart's adoption settles a delivered input; until
+    /// then its hold notice waits out the cold grace. Never persisted.
+    warm: bool,
+    /// Whether the open commit candidate settles a delivered input: its landing, here or in a
+    /// later recovery, warms the session.
+    warming: bool,
 }
 
 /// The owner's unattempted front as the drive hands it on: its slot's ticket and the original.
@@ -193,6 +199,8 @@ impl Owner {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.to_string()),
         };
+        // Only state an earlier incarnation committed makes this adoption a restart.
+        let warm = bytes.is_none();
         let snapshot = match bytes.as_deref() {
             Some(raw) => sources::restore(raw, &namespace)?,
             None => SnapshotV2 {
@@ -240,6 +248,8 @@ impl Owner {
             incarnation: uuid::Uuid::new_v4(),
             last_success_sequence: 0,
             starts: start_failure::Starts::default(),
+            warm,
+            warming: false,
         };
         // A restored bootstrap is possibly sent; missing deadline never proves NotSent.
         let mut restored = owner.snapshot.clone();

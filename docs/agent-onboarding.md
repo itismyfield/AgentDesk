@@ -58,7 +58,7 @@ validation/body builders in `setupWizardHelpers.ts`. The step IDs are stable
 | Field        | Required | Notes                                                                          |
 |--------------|----------|--------------------------------------------------------------------------------|
 | `channel_id` | yes      | Existing Discord channel snowflake (10–32 digits). The wizard does **not** create channels — see §7. |
-| `provider`   | yes      | `claude` / `codex` / `gemini` / `qwen` / `opencode` / `copilot` / `antigravity` / `api`. |
+| `provider`   | yes      | `claude` / `codex` / `gemini` / `qwen` / `copilot` / `antigravity` / `api`. |
 | Suffix hint  | auto     | `setupWizardHelpers.detectProviderSuffix` auto-fills the provider when `channel_id`'s human name ends with `-cc` / `-cdx` / `-gem` / etc. |
 
 The provider determines which DB column the channel lands in
