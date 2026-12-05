@@ -277,6 +277,7 @@ struct AppliedTarget {
 #[derive(Clone, Copy)]
 struct RecentlyFinalizedTarget {
     generation: u64,
+    state: TurnViewState,
     recorded_at: time::Instant,
 }
 
@@ -286,14 +287,17 @@ struct RecentlyFinalizedTargets {
 }
 
 impl RecentlyFinalizedTargets {
-    fn blocks_queued(&mut self, target: TurnViewTarget, generation: u64) -> bool {
-        self.prune(time::Instant::now());
+    fn state(&self, target: TurnViewTarget, generation: u64) -> Option<TurnViewState> {
         self.targets
             .get(&target)
-            .is_some_and(|entry| generation <= entry.generation)
+            .filter(|entry| {
+                generation <= entry.generation
+                    && entry.recorded_at.elapsed() <= RECENTLY_FINALIZED_TARGET_TTL
+            })
+            .map(|entry| entry.state)
     }
 
-    fn remember(&mut self, target: TurnViewTarget, generation: u64) {
+    fn remember(&mut self, target: TurnViewTarget, generation: u64, state: TurnViewState) {
         let now = time::Instant::now();
         self.prune(now);
         self.targets
@@ -301,11 +305,13 @@ impl RecentlyFinalizedTargets {
             .and_modify(|entry| {
                 if generation >= entry.generation {
                     entry.generation = generation;
+                    entry.state = state;
                     entry.recorded_at = now;
                 }
             })
             .or_insert(RecentlyFinalizedTarget {
                 generation,
+                state,
                 recorded_at: now,
             });
         while self.targets.len() > RECENTLY_FINALIZED_TARGET_MAX {
@@ -351,8 +357,8 @@ pub struct TurnViewReconciler {
     targets: DashMap<TurnViewTarget, AppliedTarget>,
     target_locks: std::sync::Mutex<HashMap<TurnViewTarget, Arc<tokio::sync::Mutex<()>>>>,
     next_start_attempt: AtomicU64,
-    // Bounded in-memory only. A restart loses this guard, and durable queue
-    // replay remains the source of truth for messages still queued on disk.
+    // Bounded history for late notifications. Cold cleanup preserves successful
+    // intake reactions when the original view can no longer be loaded.
     recently_finalized: std::sync::Mutex<RecentlyFinalizedTargets>,
     #[cfg(any(test, feature = "test-support"))]
     test_http_reactions: std::sync::atomic::AtomicBool,
@@ -615,7 +621,7 @@ impl TurnViewReconciler {
                 "turn view start rollback ignored because current state is not the matching pending start attempt"
             );
             if current.applied.terminal() {
-                self.finalize_target_locked(target, current.owner.generation, source, &target_lock);
+                self.finalize_target_locked(target, &current, source, &target_lock);
             } else {
                 self.targets.insert(target, current);
             }
@@ -718,25 +724,6 @@ impl TurnViewReconciler {
             )
             .await;
         delivery.delivered()
-    }
-
-    #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
-    pub(in crate::services::discord) fn evict_finalized(
-        &self,
-        target: TurnViewTarget,
-        owner: &TurnViewOwner,
-    ) {
-        let remove = self
-            .targets
-            .get(&target)
-            .map(|entry| entry.owner == *owner)
-            .unwrap_or(false);
-        if remove {
-            self.remember_recently_finalized(target, owner.generation);
-            self.targets.remove(&target);
-            self.delete_persisted_target(target, "evict_finalized");
-            self.prune_target_lock_if_idle(target);
-        }
     }
 
     async fn note_queue_marker_removed_delivery(
@@ -861,7 +848,7 @@ impl TurnViewReconciler {
                 "turn view queued reaction clear ignored because target has a different queue marker"
             );
             if current.applied.terminal() {
-                self.finalize_target_locked(target, current.owner.generation, source, &target_lock);
+                self.finalize_target_locked(target, &current, source, &target_lock);
             } else {
                 self.targets.insert(target, current);
             }

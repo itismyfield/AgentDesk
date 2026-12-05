@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::{LINEAGE_SCAN_CAP_BYTES, Seen, record_keys};
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match};
@@ -24,13 +27,20 @@ pub(super) struct RowIds {
 impl RowIds {
     /// `None` when the line is not a JSON record.
     pub(super) fn of(provider: ShadowProvider, line: &[u8]) -> Option<Self> {
-        let units = record_keys(provider, line);
-        if units.as_ref().is_some_and(Vec::is_empty) && line.iter().all(u8::is_ascii_whitespace) {
-            return Some(Self { row: None, units });
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return Some(Self {
+                row: None,
+                units: Some(Vec::new()),
+            });
         }
-        let value: serde_json::Value = serde_json::from_slice(line).ok()?;
-        let row = row_key(&value);
-        Some(Self { row, units })
+        let value: Value = serde_json::from_slice(line).ok()?;
+        Some(Self::from_value(provider, &value))
+    }
+
+    fn from_value(provider: ShadowProvider, value: &Value) -> Self {
+        let units = record_keys(provider, value);
+        let row = row_key(value);
+        Self { row, units }
     }
 
     /// Carries no identity at all, so it neither extends nor ends an inherited prefix.
@@ -58,8 +68,7 @@ pub(super) enum Class {
 /// Identities of the complete lines in the parent's bytes `0..through`.
 pub(super) struct Lineage {
     through: u64,
-    ids: HashMap<Id, u64>,
-    native: HashMap<Id, serde_json::Value>,
+    ids: HashMap<Id, (u64, [u8; 32])>,
     /// Bytes after the last newline before `through`, joined to the next read.
     tail: Vec<u8>,
 }
@@ -67,14 +76,21 @@ pub(super) struct Lineage {
 impl Lineage {
     /// Automatic boundaries require all identities and native content, including excluded bodies.
     pub(super) fn native_class(&self, provider: ShadowProvider, line: &[u8], from: u64) -> Class {
-        let Some(row) = RowIds::of(provider, line).filter(|r| !r.is_empty() && r.units.is_some())
-        else {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
             return Class::Unidentified;
         };
+        let row = RowIds::from_value(provider, &value);
+        if row.is_empty() || row.units.is_none() {
+            return Class::Unidentified;
+        }
         match self.class_from(&row, from) {
             Class::Inherited => {
-                let native = native_content(line);
-                if row.all().all(|id| self.native.get(&id) == native.as_ref()) {
+                let digest = native_digest(&value);
+                if row.all().all(|id| {
+                    self.ids
+                        .get(&id)
+                        .is_some_and(|(_, held)| Some(*held) == digest)
+                }) {
                     Class::Inherited
                 } else {
                     Class::Unidentified
@@ -90,7 +106,7 @@ impl Lineage {
     }
 
     pub(super) fn class_from(&self, row: &RowIds, from: u64) -> Class {
-        let in_range = |id: &Id| self.ids.get(id).is_some_and(|start| *start >= from);
+        let in_range = |id: &Id| self.ids.get(id).is_some_and(|(start, _)| *start >= from);
         let held = |id: &Id| match id {
             Id::Unit(key, kind, Seen::Announced) => {
                 in_range(id) || in_range(&Id::Unit(key.clone(), *kind, Seen::Sealed))
@@ -118,28 +134,28 @@ impl Lineage {
         }
     }
 
-    fn add(&mut self, provider: ShadowProvider, bytes: &[u8]) {
-        let mut start = self.through - self.tail.len() as u64;
-        self.tail.extend_from_slice(bytes);
-        let Some(last) = self.tail.iter().rposition(|byte| *byte == b'\n') else {
-            return;
-        };
-        let rest = self.tail.split_off(last + 1);
-        for line in self.tail.split_inclusive(|byte| *byte == b'\n') {
-            if let Some(row) = RowIds::of(provider, line) {
-                for id in row.all() {
-                    if let Some(native) = native_content(line) {
-                        self.native.insert(id.clone(), native);
+    fn read_to(&mut self, provider: ShadowProvider, mut reader: impl BufRead) -> Option<()> {
+        loop {
+            let start = self.through - self.tail.len() as u64;
+            let read = reader.read_until(b'\n', &mut self.tail).ok()?;
+            self.through += read as u64;
+            if read == 0 || self.tail.last() != Some(&b'\n') {
+                self.tail.shrink_to_fit();
+                return Some(());
+            }
+            if let Ok(value) = serde_json::from_slice::<Value>(&self.tail) {
+                let row = RowIds::from_value(provider, &value);
+                let mut ids = row.all().peekable();
+                if ids.peek().is_some()
+                    && let Some(digest) = native_digest(&value)
+                {
+                    for id in ids {
+                        self.ids.insert(id, (start, digest));
                     }
-                    self.ids
-                        .entry(id)
-                        .and_modify(|offset| *offset = (*offset).max(start))
-                        .or_insert(start);
                 }
             }
-            start += line.len() as u64;
+            self.tail.clear();
         }
-        self.tail = rest;
     }
 }
 
@@ -166,46 +182,54 @@ pub(super) fn sync(
         _ => Lineage {
             through: 0,
             ids: HashMap::new(),
-            native: HashMap::new(),
             tail: Vec::new(),
         },
     };
     let want = through - lineage.through;
     if want > 0 {
         file.seek(SeekFrom::Start(lineage.through)).ok()?;
-        let mut bytes = Vec::new();
-        file.take(want).read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 != want {
+        lineage.read_to(provider, BufReader::new(file.take(want)))?;
+        if lineage.through != through {
             return None;
         }
-        lineage.add(provider, &bytes);
-        lineage.through = through;
     }
     Some(lineage)
 }
 
 /// Compare interpretation and raw native content; transport/session metadata is not body identity.
-fn native_content(line: &[u8]) -> Option<serde_json::Value> {
-    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
-    if value["type"] == "system" && value["subtype"] == "away_summary" {
-        return Some(serde_json::json!([
+fn native_digest(value: &Value) -> Option<[u8; 32]> {
+    let mut native = if value["type"] == "system" && value["subtype"] == "away_summary" {
+        serde_json::json!([value["type"], value["subtype"], value["content"]])
+    } else {
+        let message = &value["message"];
+        serde_json::json!([
             value["type"],
             value["subtype"],
-            value["content"]
-        ]));
+            value["isMeta"],
+            value["isApiErrorMessage"],
+            value["apiBlockIndex"],
+            message["role"],
+            message["content"],
+            message["model"].as_str() == Some("<synthetic>")
+        ])
+    };
+    native.sort_all_objects();
+    // JSON value equality treats the two signed float zeros as equal.
+    normalize_zero(&mut native, &serde_json::Number::from_f64(0.0)?);
+    let mut hasher = Sha256::new();
+    serde_json::to_writer(&mut hasher, &native).ok()?;
+    Some(hasher.finalize().into())
+}
+
+fn normalize_zero(value: &mut Value, zero: &serde_json::Number) {
+    match value {
+        Value::Number(number) if number == zero => *number = zero.clone(),
+        Value::Array(items) => items.iter_mut().for_each(|item| normalize_zero(item, zero)),
+        Value::Object(items) => items
+            .values_mut()
+            .for_each(|item| normalize_zero(item, zero)),
+        _ => {}
     }
-    let message = &value["message"];
-    let native = serde_json::json!([
-        value["type"],
-        value["subtype"],
-        value["isMeta"],
-        value["isApiErrorMessage"],
-        value["apiBlockIndex"],
-        message["role"],
-        message["content"],
-        message["model"].as_str() == Some("<synthetic>")
-    ]);
-    Some(native)
 }
 
 #[cfg(all(test, unix))]

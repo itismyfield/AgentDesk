@@ -29,6 +29,7 @@ impl AgentHandoffPort for HealthRegistry {
                 None,
                 Some("js:turn.start".to_string()),
                 None,
+                None,
             )
             .await
             .map(|response| response.to_value())

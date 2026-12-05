@@ -114,9 +114,7 @@ use store::second_handle_try_lock;
 pub use store::try_lock_inflight_state_path;
 
 // #3715 / #3835: the rebind-origin dead-watcher helpers, staleness predicates,
-// and stale data-row cleanup live in this capped sibling. Canonical lock sidecars
-// are never reaped; keeping their path-to-inode identity stable is part of the
-// advisory-lock contract.
+// and stale data-row cleanup live in this capped sibling.
 pub mod rebind_reap;
 // Facade re-exports: keep every reap/staleness symbol still referenced by
 // discord-module / inflight-core lib code at its original `pub(super)` visibility
