@@ -2378,42 +2378,6 @@ impl RoutineStore {
         Ok(result.rows_affected() == 1)
     }
 
-    /// Records the concrete tmux session a fresh-strategy run owns (#3022).
-    ///
-    /// Called once the headless agent turn has been started and its backing
-    /// session is up, so the run row carries positive, run-specific ownership
-    /// proof. Boot recovery uses this to reap the exact orphaned fresh session
-    /// after a dcserver restart, instead of guessing the "latest session in the
-    /// routine log thread" — which after a restart can no longer be attributed
-    /// to the run, or could match an unrelated session sharing the thread.
-    ///
-    /// Guarded on `status = 'running'` so a run that already finished (and was
-    /// torn down) is not re-stamped; the in-line completion path tears the
-    /// session down itself, so a late ownership stamp would only be a harmless
-    /// dangling name. Returns `true` when the running run row was updated.
-    pub async fn set_run_owned_tmux_session(
-        &self,
-        run_id: &str,
-        owned_tmux_session: &str,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET owned_tmux_session = $2,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status = 'running'
-            "#,
-        )
-        .bind(run_id)
-        .bind(owned_tmux_session)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("record routine run owned session {run_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
     pub async fn complete_agent_run(
         &self,
         run_id: &str,
