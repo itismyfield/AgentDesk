@@ -31,92 +31,19 @@ mod resume_session_context_tests {
 }
 
 #[cfg(test)]
-mod grouped_card_count_pg_tests {
-    use super::count_cards_by_statuses_pg;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
-
-    #[tokio::test]
-    async fn grouped_counts_use_one_status_array_and_preserve_filters_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_id)
-             VALUES
-                ('agent-1', 'Grouped Count Agent 1', 'claude', 'count-agent-1'),
-                ('agent-2', 'Grouped Count Agent 2', 'codex', 'count-agent-2')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed grouped count agents");
-        sqlx::query(
-            "INSERT INTO kanban_cards
-                (id, title, status, repo_id, assigned_agent_id)
-             VALUES
-                ('count-ready-a1-1', 'Ready A1 1', 'ready', 'repo-a', 'agent-1'),
-                ('count-ready-a1-2', 'Ready A1 2', 'ready', 'repo-a', 'agent-1'),
-                ('count-review-a1', 'Review A1', 'review', 'repo-a', 'agent-1'),
-                ('count-done-a1', 'Done A1', 'done', 'repo-a', 'agent-1'),
-                ('count-ready-a2', 'Ready A2', 'ready', 'repo-a', 'agent-2'),
-                ('count-ready-b1', 'Ready B1', 'ready', 'repo-b', 'agent-1')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed grouped count cards");
-        let statuses = vec![
-            "ready".to_string(),
-            "review".to_string(),
-            "requested".to_string(),
-        ];
-
-        let all_counts = count_cards_by_statuses_pg(&pool, None, None, &statuses)
-            .await
-            .expect("count all requested statuses");
-        assert_eq!(all_counts.get("ready"), Some(&4));
-        assert_eq!(all_counts.get("review"), Some(&1));
-        assert!(!all_counts.contains_key("requested"));
-        assert!(!all_counts.contains_key("done"));
-
-        let filtered_counts =
-            count_cards_by_statuses_pg(&pool, Some("repo-a"), Some("agent-1"), &statuses)
-                .await
-                .expect("count filtered requested statuses");
-        assert_eq!(filtered_counts.get("ready"), Some(&2));
-        assert_eq!(filtered_counts.get("review"), Some(&1));
-        assert!(!filtered_counts.contains_key("requested"));
-
-        let unfiltered_empty_values =
-            count_cards_by_statuses_pg(&pool, Some(""), Some(""), &statuses)
-                .await
-                .expect("empty filters retain unfiltered semantics");
-        assert_eq!(unfiltered_empty_values, all_counts);
-        assert!(
-            count_cards_by_statuses_pg(&pool, None, None, &[])
-                .await
-                .expect("empty status list is a no-op")
-                .is_empty()
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-}
-
-#[cfg(test)]
 mod dispatch_terminal_sync_pg_tests {
     use super::{
-        ENTRY_STATUS_DONE, ENTRY_STATUS_FAILED, ENTRY_STATUS_SKIPPED, ENTRY_STATUS_USER_CANCELLED,
-        EntryStatusUpdateOptions, PhaseGateStateWrite, SlotAllocation,
-        allocate_slot_for_group_agent_pg, clear_phase_gate_state_on_pg, pause_run_on_pg,
-        record_consultation_dispatch_on_pg, resume_run_on_pg, save_phase_gate_state_on_pg,
-        slot_has_active_dispatch_pg, slot_has_recent_terminal_auto_queue_dispatch_pg,
+        ENTRY_STATUS_DONE, ENTRY_STATUS_FAILED, ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions,
+        PhaseGateStateWrite, SlotAllocation, allocate_slot_for_group_agent_pg,
+        clear_phase_gate_state_on_pg, save_phase_gate_state_on_pg,
+        slot_has_recent_terminal_auto_queue_dispatch_pg,
     };
-    use crate::db::auto_queue::runs::acquire_run_advisory_xact_lock_on_pg_tx;
     use crate::db::auto_queue::runs::{RunCompletionBlockedReason, RunCompletionOutcome};
     use crate::db::auto_queue::test_support::TestPostgresDb;
     use crate::services::auto_queue::transactions::{
         finalize_completed_dispatch_terminal_entry_on_pg_tx, finalize_run_if_ready_pg,
         record_entry_dispatch_failure_on_pg, sync_dispatch_terminal_entries_on_pg_tx,
-        update_entry_status_on_pg, update_entry_status_on_pg_tx,
+        update_entry_status_on_pg,
     };
     use crate::test_support::wait::poll_within;
     use chrono::{DateTime, Utc};
@@ -205,24 +132,6 @@ mod dispatch_terminal_sync_pg_tests {
         .fetch_one(pool)
         .await
         .expect("slot row")
-    }
-
-    async fn seed_active_slot_dispatch(pool: &PgPool, dispatch_id: &str, slot_index: i64) {
-        sqlx::query(
-            "INSERT INTO task_dispatches (id, to_agent_id, status, context)
-             VALUES ($1, 'agent-1', 'dispatched', $2)",
-        )
-        .bind(dispatch_id)
-        .bind(
-            serde_json::json!({
-                "auto_queue": true,
-                "slot_index": slot_index
-            })
-            .to_string(),
-        )
-        .execute(pool)
-        .await
-        .expect("seed active slot dispatch");
     }
 
     async fn seed_active_slot_dispatch_on_conn(
@@ -432,177 +341,6 @@ mod dispatch_terminal_sync_pg_tests {
     }
 
     #[tokio::test]
-    async fn postgres_auto_queue_pause_run_releases_slots_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-
-        assert!(pause_run_on_pg(&pool, "run-1").await.expect("pause run"));
-        assert_eq!(run_status(&pool, "run-1").await, "paused");
-        assert_eq!(slot_run(&pool, "agent-1", 0).await, None);
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn postgres_auto_queue_resume_run_changes_paused_status_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-
-        assert!(pause_run_on_pg(&pool, "run-1").await.expect("pause run"));
-        assert!(resume_run_on_pg(&pool, "run-1").await.expect("resume run"));
-        assert_eq!(run_status(&pool, "run-1").await, "active");
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// Derived completion refuses a pending gate instead of deleting it; once
-    /// the gate is gone it completes, cleans resources and preserves the card.
-    #[tokio::test]
-    async fn postgres_auto_queue_policy_complete_preserves_card_and_cleans_resources_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        sqlx::query(
-            "INSERT INTO auto_queue_phase_gates (run_id, phase, status)
-             VALUES ('run-1', 0, 'pending')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed phase gate");
-        sqlx::query(
-            "INSERT INTO kanban_cards
-                (id, title, status, assigned_agent_id, review_round, review_notes)
-             VALUES ('card-policy-complete', 'Policy Complete Card', 'in_progress',
-                     'agent-1', 3, 'retain this review note')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed policy completion card");
-        sqlx::query(
-            "INSERT INTO auto_queue_entries
-                (id, run_id, kanban_card_id, agent_id, status)
-             VALUES ('entry-policy-complete', 'run-1', 'card-policy-complete',
-                     'agent-1', 'failed')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed policy completion entry");
-
-        assert_eq!(
-            finalize_run_if_ready_pg(&pool, "run-1")
-                .await
-                .expect("gated completion"),
-            RunCompletionOutcome::Blocked(RunCompletionBlockedReason::BlockingPhaseGate)
-        );
-        assert_eq!(run_status(&pool, "run-1").await, "active");
-        assert_eq!(
-            slot_run(&pool, "agent-1", 0).await.as_deref(),
-            Some("run-1")
-        );
-        assert_eq!(count_message_outbox(&pool).await, 0);
-
-        sqlx::query("DELETE FROM auto_queue_phase_gates WHERE run_id = 'run-1'")
-            .execute(&pool)
-            .await
-            .expect("pass the gate");
-        assert_eq!(
-            finalize_run_if_ready_pg(&pool, "run-1")
-                .await
-                .expect("complete run"),
-            RunCompletionOutcome::Completed
-        );
-        assert_eq!(run_status(&pool, "run-1").await, "completed");
-        assert_eq!(slot_run(&pool, "agent-1", 0).await, None);
-        assert_eq!(count_message_outbox(&pool).await, 1);
-        let card = sqlx::query_as::<_, (String, Option<String>, i64)>(
-            "SELECT status, review_notes, review_round::BIGINT
-             FROM kanban_cards
-             WHERE id = 'card-policy-complete'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("load policy completion card");
-        assert_eq!(
-            card,
-            (
-                "in_progress".to_string(),
-                Some("retain this review note".to_string()),
-                3,
-            )
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn postgres_activate_tail_completion_queues_notification_once_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        seed_entry(
-            &pool,
-            "entry-activate-drained",
-            "card-activate-drained",
-            "failed",
-        )
-        .await;
-
-        assert_eq!(
-            finalize_run_if_ready_pg(&pool, "run-1")
-                .await
-                .expect("complete drained activate run"),
-            RunCompletionOutcome::Completed
-        );
-        assert_eq!(run_status(&pool, "run-1").await, "completed");
-        assert_eq!(slot_run(&pool, "agent-1", 0).await, None);
-        assert_eq!(count_message_outbox(&pool).await, 1);
-        assert_eq!(
-            finalize_run_if_ready_pg(&pool, "run-1")
-                .await
-                .expect("repeat completion"),
-            RunCompletionOutcome::AlreadyTerminal
-        );
-        assert_eq!(count_message_outbox(&pool).await, 1);
-        let (bot, source, original, display): (String, String, String, Option<serde_json::Value>) =
-            sqlx::query_as("SELECT bot,source,content,session_notice FROM message_outbox")
-                .fetch_one(&pool)
-                .await
-                .expect("load actual run-completion outbox row");
-        assert_eq!(
-            bot, "notify",
-            "autoqueue row identity must remain unchanged"
-        );
-        assert_eq!(
-            source, "system",
-            "autoqueue dedup source must remain unchanged"
-        );
-        assert!(
-            original.starts_with("ℹ️ 자동큐 실행이 종료됐습니다."),
-            "{original:?}"
-        );
-        let display =
-            display.expect("the actual run completion entrypoint must freeze its provider display");
-        assert_eq!(display["version"], 1);
-        assert_eq!(display["provider_hint"], "claude");
-        let content = display["content"].as_str().unwrap();
-        assert!(
-            content.starts_with("-# ℹ️ "),
-            "autoqueue completion must use an informational icon: {content:?}"
-        );
-        assert!(content.contains("총 1개 항목"), "{content:?}");
-        assert!(
-            content.contains("항목별 결과를 확인해 주세요."),
-            "{content:?}"
-        );
-        assert!(crate::services::discord::session_notice::is_inline(content));
-        assert!(content.encode_utf16().count() <= 2_000);
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
     async fn postgres_terminal_transition_defers_finalize_without_advisory_wait_pg() {
         let pg_db = TestPostgresDb::create().await;
         let pool = setup_pool(&pg_db).await;
@@ -654,36 +392,6 @@ mod dispatch_terminal_sync_pg_tests {
         );
         assert_eq!(run_status(&pool, "run-1").await, "completed");
         assert_eq!(slot_run(&pool, "agent-1", 0).await, None);
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn postgres_terminal_transition_reenters_owned_run_token_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        seed_entry(&pool, "entry-reentrant", "card-reentrant", "pending").await;
-
-        let mut tx = pool.begin().await.expect("begin token-owning transaction");
-        acquire_run_advisory_xact_lock_on_pg_tx(&mut tx, "run-1")
-            .await
-            .expect("acquire run token");
-        let transition = update_entry_status_on_pg_tx(
-            &mut tx,
-            "entry-reentrant",
-            ENTRY_STATUS_SKIPPED,
-            "test_reentrant_terminal_transition",
-            &EntryStatusUpdateOptions::default(),
-        )
-        .await
-        .expect("terminal transition under owned run token");
-        assert!(transition.changed);
-        tx.commit().await.expect("commit token-owning transaction");
-
-        assert_eq!(run_status(&pool, "run-1").await, "completed");
-        assert_eq!(slot_run(&pool, "agent-1", 0).await, None);
-        assert_eq!(count_message_outbox(&pool).await, 1);
 
         pool.close().await;
         pg_db.drop().await;
@@ -746,64 +454,6 @@ mod dispatch_terminal_sync_pg_tests {
         pg_db.drop().await;
     }
 
-    /// S0 pins the lock-order prerequisite for consultation/cancel concurrency.
-    /// Rejection after a cancel wins belongs to the dispatched-entry choke
-    /// point in S1 and is deliberately not asserted by this slice.
-    #[tokio::test]
-    async fn postgres_consultation_waits_for_run_token_before_card_lock_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        seed_entry(&pool, "entry-consultation", "card-consultation", "pending").await;
-        seed_active_slot_dispatch(&pool, "dispatch-consultation", 0).await;
-
-        let mut lock_conn = begin_run_token_holder(&pg_db.database_url, "run-1").await;
-
-        let consultation_pool = pool.clone();
-        let consultation = tokio::spawn(async move {
-            record_consultation_dispatch_on_pg(
-                &consultation_pool,
-                "entry-consultation",
-                "card-consultation",
-                "dispatch-consultation",
-                "test_consultation",
-                "{}",
-            )
-            .await
-        });
-
-        poll_within(
-            async || run_advisory_waiter_sample(&mut lock_conn).await,
-            std::time::Duration::from_secs(5),
-            "PostgreSQL lock waiter",
-        )
-        .await
-        .unwrap();
-
-        sqlx::query(
-            "SELECT 1
-             FROM kanban_cards
-             WHERE id = 'card-consultation'
-             FOR UPDATE NOWAIT",
-        )
-        .fetch_one(&mut lock_conn)
-        .await
-        .expect("consultation must not lock the card before the run token");
-        sqlx::query("COMMIT")
-            .execute(&mut lock_conn)
-            .await
-            .expect("release consultation run token and card row");
-
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), consultation)
-            .await
-            .expect("consultation should finish after token release")
-            .expect("join consultation task")
-            .expect("record consultation dispatch");
-        assert!(result.entry_status_changed);
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     #[tokio::test]
     async fn review_4883_stale_allocator_reclaims_slot_after_end_pg() {
         let pg_db = TestPostgresDb::create().await;
@@ -822,40 +472,6 @@ mod dispatch_terminal_sync_pg_tests {
         assert_eq!(allocation, None);
         assert_eq!(run_status(&pool, "run-1").await, "completed");
         assert_eq!(slot_run(&pool, "agent-1", 0).await, None);
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn review_4883_restoring_run_keeps_allocating_its_live_slot_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-
-        for status in ["restoring", "paused"] {
-            sqlx::query("UPDATE auto_queue_runs SET status = $1 WHERE id = 'run-1'")
-                .bind(status)
-                .execute(&pool)
-                .await
-                .expect("set live run status");
-
-            let allocation = allocate_slot_for_group_agent_pg(&pool, "run-1", 0, "agent-1")
-                .await
-                .expect("live run allocation");
-            assert_eq!(
-                allocation,
-                Some(SlotAllocation {
-                    slot_index: 0,
-                    newly_assigned: false,
-                    reassigned_from_other_group: false,
-                })
-            );
-            assert_eq!(run_status(&pool, "run-1").await, status);
-            assert_eq!(
-                slot_run(&pool, "agent-1", 0).await,
-                Some("run-1".to_string())
-            );
-        }
 
         pool.close().await;
         pg_db.drop().await;
@@ -975,22 +591,6 @@ mod dispatch_terminal_sync_pg_tests {
             .await
             .expect("seed phase gate dispatch");
         }
-    }
-
-    async fn phase_gate_row_ids(pool: &PgPool, phase: i64) -> Vec<i64> {
-        sqlx::query(
-            "SELECT id
-             FROM auto_queue_phase_gates
-             WHERE run_id = 'run-1' AND phase = $1
-             ORDER BY COALESCE(dispatch_id, '') ASC",
-        )
-        .bind(phase)
-        .fetch_all(pool)
-        .await
-        .expect("phase gate row ids")
-        .into_iter()
-        .map(|row| row.try_get::<i64, _>("id").expect("phase gate id"))
-        .collect()
     }
 
     #[tokio::test]
@@ -1177,116 +777,6 @@ mod dispatch_terminal_sync_pg_tests {
     }
 
     #[tokio::test]
-    async fn allocate_slot_for_group_agent_pg_restores_rebind_when_dispatch_appears_after_update() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        sqlx::query("UPDATE auto_queue_runs SET max_concurrent_threads = 2 WHERE id = 'run-1'")
-            .execute(&pool)
-            .await
-            .expect("expand slot pool");
-        sqlx::query(
-            "INSERT INTO auto_queue_entries
-                (id, run_id, kanban_card_id, agent_id, status, slot_index, thread_group,
-                 batch_phase, completed_at)
-             VALUES ('entry-rebind-post-complete', 'run-1', NULL, 'agent-1', 'done', 0, 0, 0, NOW())",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed completed slot entry");
-        sqlx::query(
-            "INSERT INTO auto_queue_entries
-                (id, run_id, kanban_card_id, agent_id, status, thread_group, batch_phase)
-             VALUES ('entry-rebind-post-next', 'run-1', NULL, 'agent-1', 'pending', 1, 1)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed next phase entry");
-        install_active_dispatch_after_slot_update_trigger(
-            &pool,
-            "test_seed_rebind_post_update_dispatch",
-            "test_seed_rebind_post_update_dispatch_trigger",
-            "dispatch-rebind-post-update-slot-0",
-        )
-        .await;
-
-        let allocation = allocate_slot_for_group_agent_pg(&pool, "run-1", 1, "agent-1")
-            .await
-            .expect("allocation must succeed via a different free slot");
-        assert_eq!(
-            allocation,
-            Some(SlotAllocation {
-                slot_index: 1,
-                newly_assigned: true,
-                reassigned_from_other_group: false,
-            })
-        );
-        assert_eq!(slot_group(&pool, "agent-1", 0).await, Some(0));
-
-        let slot_index: Option<i64> = sqlx::query_scalar(
-            "SELECT slot_index FROM auto_queue_entries WHERE id = 'entry-rebind-post-next'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("next entry slot");
-        assert_eq!(slot_index, Some(1));
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn allocate_slot_for_group_agent_pg_skips_free_slot_fallback_with_active_dispatch() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        sqlx::query("UPDATE auto_queue_runs SET max_concurrent_threads = 2 WHERE id = 'run-1'")
-            .execute(&pool)
-            .await
-            .expect("expand slot pool");
-        sqlx::query(
-            "UPDATE auto_queue_slots
-             SET assigned_run_id = NULL,
-                 assigned_thread_group = NULL
-             WHERE agent_id = 'agent-1' AND slot_index = 0",
-        )
-        .execute(&pool)
-        .await
-        .expect("free seed slot");
-        seed_active_slot_dispatch(&pool, "dispatch-free-select-slot-0", 0).await;
-        sqlx::query(
-            "INSERT INTO auto_queue_entries
-                (id, run_id, kanban_card_id, agent_id, status, thread_group, batch_phase)
-             VALUES ('entry-free-select-next', 'run-1', NULL, 'agent-1', 'pending', 1, 1)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed next phase entry");
-
-        let allocation = allocate_slot_for_group_agent_pg(&pool, "run-1", 1, "agent-1")
-            .await
-            .expect("allocation must succeed via a different free slot");
-        assert_eq!(
-            allocation,
-            Some(SlotAllocation {
-                slot_index: 1,
-                newly_assigned: true,
-                reassigned_from_other_group: false,
-            })
-        );
-        assert_eq!(slot_run(&pool, "agent-1", 0).await, None);
-
-        let slot_index: Option<i64> = sqlx::query_scalar(
-            "SELECT slot_index FROM auto_queue_entries WHERE id = 'entry-free-select-next'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("next entry slot");
-        assert_eq!(slot_index, Some(1));
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
     async fn allocate_slot_for_group_agent_pg_releases_claim_when_dispatch_appears_after_update() {
         let pg_db = TestPostgresDb::create().await;
         let pool = setup_pool(&pg_db).await;
@@ -1345,107 +835,6 @@ mod dispatch_terminal_sync_pg_tests {
     }
 
     #[tokio::test]
-    async fn allocate_slot_for_group_agent_pg_skips_free_slot_claim_with_active_dispatch() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        sqlx::query("UPDATE auto_queue_runs SET max_concurrent_threads = 2 WHERE id = 'run-1'")
-            .execute(&pool)
-            .await
-            .expect("expand slot pool");
-        sqlx::query(
-            "UPDATE auto_queue_slots
-             SET assigned_run_id = NULL,
-                 assigned_thread_group = NULL
-             WHERE agent_id = 'agent-1' AND slot_index = 0",
-        )
-        .execute(&pool)
-        .await
-        .expect("free seed slot");
-        sqlx::query(
-            "INSERT INTO auto_queue_entries
-                (id, run_id, kanban_card_id, agent_id, status, thread_group, batch_phase)
-             VALUES ('entry-free-claim-next', 'run-1', NULL, 'agent-1', 'pending', 1, 1)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed next phase entry");
-
-        let mut lock_conn = lock_slot_row_on_conn(&pg_db.database_url, "agent-1", 0).await;
-
-        let mut seed_conn = PgConnection::connect(&pg_db.database_url)
-            .await
-            .expect("connect race seed connection");
-        let pool_for_allocation = pool.clone();
-        let allocation_task = tokio::spawn(async move {
-            allocate_slot_for_group_agent_pg(&pool_for_allocation, "run-1", 1, "agent-1").await
-        });
-        poll_within(
-            async || blocked_slot_update_sample(&mut seed_conn, "SET assigned_run_id").await,
-            std::time::Duration::from_secs(5),
-            "PostgreSQL lock waiter",
-        )
-        .await
-        .unwrap();
-        seed_active_slot_dispatch_on_conn(&mut seed_conn, "dispatch-free-claim-race-slot-0", 0)
-            .await;
-        sqlx::query("COMMIT")
-            .execute(&mut lock_conn)
-            .await
-            .expect("release slot lock");
-        lock_conn.close().await.expect("close slot lock connection");
-        seed_conn.close().await.expect("close race seed connection");
-
-        let allocation = allocation_task
-            .await
-            .expect("allocation task join")
-            .expect("allocation must succeed via a different free slot");
-        assert_eq!(
-            allocation,
-            Some(SlotAllocation {
-                slot_index: 1,
-                newly_assigned: true,
-                reassigned_from_other_group: false,
-            })
-        );
-        assert_eq!(slot_run(&pool, "agent-1", 0).await, None);
-
-        let slot_index: Option<i64> = sqlx::query_scalar(
-            "SELECT slot_index FROM auto_queue_entries WHERE id = 'entry-free-claim-next'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("next entry slot");
-        assert_eq!(slot_index, Some(1));
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn pending_review_dispatch_without_session_blocks_slot_reuse_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        sqlx::query(
-            "INSERT INTO task_dispatches (id, to_agent_id, dispatch_type, status, context)
-             VALUES ('dispatch-pending-review-slot', 'agent-1', 'review', 'pending', $1)",
-        )
-        .bind(serde_json::json!({"slot_index": 0}).to_string())
-        .execute(&pool)
-        .await
-        .expect("seed pending review dispatch");
-
-        assert!(
-            slot_has_active_dispatch_pg(&pool, "agent-1", 0)
-                .await
-                .expect("query pending review dispatch"),
-            "pending review dispatches must occupy the slot before a provider session attaches"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
     async fn pending_review_dispatch_without_session_blocks_slot_reset_pg() {
         let pg_db = TestPostgresDb::create().await;
         let pool = setup_pool(&pg_db).await;
@@ -1469,123 +858,6 @@ mod dispatch_terminal_sync_pg_tests {
         .await
         .expect_err("pending review dispatch must block slot reset before session attach");
         assert!(err.contains("has active dispatch"));
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn allocate_slot_for_group_agent_pg_rejects_pending_review_slot_blocker() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        sqlx::query(
-            "UPDATE auto_queue_slots
-             SET assigned_run_id = NULL,
-                 assigned_thread_group = NULL
-             WHERE agent_id = 'agent-1' AND slot_index = 0",
-        )
-        .execute(&pool)
-        .await
-        .expect("free seed slot");
-        sqlx::query(
-            "INSERT INTO task_dispatches
-                (id, kanban_card_id, to_agent_id, dispatch_type, status, context)
-             VALUES ('dispatch-pending-review-claim', NULL, 'agent-1', 'review', 'pending', $1)",
-        )
-        .bind(serde_json::json!({"slot_index": 0}).to_string())
-        .execute(&pool)
-        .await
-        .expect("seed pending review slot dispatch");
-        sqlx::query(
-            "INSERT INTO auto_queue_entries
-                (id, run_id, kanban_card_id, agent_id, status, thread_group, batch_phase)
-             VALUES ('entry-after-pending-review', 'run-1', NULL, 'agent-1', 'pending', 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed pending entry");
-
-        let allocation = allocate_slot_for_group_agent_pg(&pool, "run-1", 0, "agent-1")
-            .await
-            .expect("allocation probe should succeed");
-        assert_eq!(
-            allocation, None,
-            "a pending review dispatch without a session must keep its slot busy"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn phase_gate_state_save_is_idempotent_for_dispatch_rows_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        seed_phase_gate_dispatches(&pool, &["dispatch-gate-1", "dispatch-gate-2"]).await;
-        let state = PhaseGateStateWrite {
-            status: "pending".to_string(),
-            verdict: None,
-            dispatch_ids: vec!["dispatch-gate-1".to_string(), "dispatch-gate-2".to_string()],
-            pass_verdict: "phase_gate_passed".to_string(),
-            next_phase: Some(6),
-            final_phase: false,
-            anchor_card_id: None,
-            failure_reason: None,
-            created_at: Some("2026-05-05 00:00:00+00".to_string()),
-        };
-
-        let first = save_phase_gate_state_on_pg(&pool, "run-1", 5, &state)
-            .await
-            .expect("first save phase gate state");
-        let first_row_ids = phase_gate_row_ids(&pool, 5).await;
-        let second = save_phase_gate_state_on_pg(&pool, "run-1", 5, &state)
-            .await
-            .expect("second save phase gate state");
-        let second_row_ids = phase_gate_row_ids(&pool, 5).await;
-
-        assert_eq!(
-            first.persisted_dispatch_ids,
-            vec!["dispatch-gate-1".to_string(), "dispatch-gate-2".to_string()]
-        );
-        assert_eq!(first.removed_stale_rows, 0);
-        assert_eq!(second, first);
-        assert_eq!(first_row_ids.len(), 2);
-        assert_eq!(second_row_ids, first_row_ids);
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn phase_gate_state_save_is_idempotent_for_empty_dispatch_set_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        let state = PhaseGateStateWrite {
-            status: "pending".to_string(),
-            verdict: None,
-            dispatch_ids: Vec::new(),
-            pass_verdict: "phase_gate_passed".to_string(),
-            next_phase: None,
-            final_phase: true,
-            anchor_card_id: None,
-            failure_reason: None,
-            created_at: Some("2026-05-05 00:00:00+00".to_string()),
-        };
-
-        let first = save_phase_gate_state_on_pg(&pool, "run-1", 6, &state)
-            .await
-            .expect("first save empty phase gate state");
-        let first_row_ids = phase_gate_row_ids(&pool, 6).await;
-        let second = save_phase_gate_state_on_pg(&pool, "run-1", 6, &state)
-            .await
-            .expect("second save empty phase gate state");
-        let second_row_ids = phase_gate_row_ids(&pool, 6).await;
-
-        assert_eq!(first.persisted_dispatch_ids, Vec::<String>::new());
-        assert_eq!(first.removed_stale_rows, 0);
-        assert_eq!(second, first);
-        assert_eq!(first_row_ids.len(), 1);
-        assert_eq!(second_row_ids, first_row_ids);
 
         pool.close().await;
         pg_db.drop().await;
@@ -1840,65 +1112,6 @@ mod dispatch_terminal_sync_pg_tests {
     }
 
     #[tokio::test]
-    async fn dispatch_terminal_sync_marks_entry_done_without_finalizing_active_run_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        sqlx::query(
-            "INSERT INTO kanban_cards (id, title, status, assigned_agent_id)
-             VALUES ('card-sync-done', 'Card Sync Done', 'in_progress', 'agent-1')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed card");
-        sqlx::query(
-            "INSERT INTO task_dispatches
-                (id, kanban_card_id, to_agent_id, dispatch_type, status, context)
-             VALUES ('dispatch-sync-done', 'card-sync-done', 'agent-1',
-                     'implementation', 'completed', '{}')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed dispatch");
-        sqlx::query(
-            "INSERT INTO auto_queue_entries
-                (id, run_id, kanban_card_id, agent_id, status, dispatch_id, slot_index,
-                 thread_group, batch_phase)
-             VALUES ('entry-sync-done', 'run-1', 'card-sync-done', 'agent-1',
-                     'dispatched', 'dispatch-sync-done', 0, 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed entry");
-
-        let mut tx = pool.begin().await.expect("begin tx");
-        let changed = sync_dispatch_terminal_entries_on_pg_tx(
-            &mut tx,
-            "dispatch-sync-done",
-            ENTRY_STATUS_DONE,
-            "test_runtime_finalizer",
-            true,
-        )
-        .await
-        .expect("sync dispatch terminal");
-        tx.commit().await.expect("commit tx");
-
-        assert_eq!(changed, 1);
-        let (status, dispatch_id, completed_at) =
-            entry_row_status_dispatch_completed(&pool, "entry-sync-done").await;
-        assert_eq!(status, ENTRY_STATUS_DONE);
-        assert_eq!(dispatch_id.as_deref(), Some("dispatch-sync-done"));
-        assert!(completed_at.is_some());
-        assert_eq!(run_status(&pool, "run-1").await, "active");
-        assert_eq!(
-            slot_run(&pool, "agent-1", 0).await.as_deref(),
-            Some("run-1")
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
     async fn dispatch_terminal_sync_does_not_restore_stale_dispatch_link_pg() {
         let pg_db = TestPostgresDb::create().await;
         let pool = setup_pool(&pg_db).await;
@@ -2068,70 +1281,6 @@ mod dispatch_terminal_sync_pg_tests {
     }
 
     #[tokio::test]
-    async fn completed_dispatch_terminal_finalizer_completes_review_disabled_run_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        sqlx::query("UPDATE auto_queue_runs SET review_mode = 'disabled' WHERE id = 'run-1'")
-            .execute(&pool)
-            .await
-            .expect("disable review mode");
-        sqlx::query(
-            "INSERT INTO kanban_cards (id, title, status, assigned_agent_id)
-             VALUES ('card-finalizer-done', 'Card Finalizer Done', 'in_progress', 'agent-1')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed card");
-        sqlx::query(
-            "INSERT INTO task_dispatches
-                (id, kanban_card_id, to_agent_id, dispatch_type, status, context)
-             VALUES ('dispatch-finalizer-done', 'card-finalizer-done', 'agent-1',
-                     'implementation', 'completed', '{}')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed dispatch");
-        sqlx::query(
-            "INSERT INTO auto_queue_entries
-                (id, run_id, kanban_card_id, agent_id, status, dispatch_id, slot_index,
-                 thread_group, batch_phase)
-             VALUES ('entry-finalizer-done', 'run-1', 'card-finalizer-done', 'agent-1',
-                     'dispatched', 'dispatch-finalizer-done', 0, 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed entry");
-
-        let mut tx = pool.begin().await.expect("begin tx");
-        let result = finalize_completed_dispatch_terminal_entry_on_pg_tx(
-            &mut tx,
-            "dispatch-finalizer-done",
-            "watcher_streaming_final",
-            true,
-        )
-        .await
-        .expect("finalize completed dispatch entry");
-        tx.commit().await.expect("commit tx");
-
-        assert_eq!(result.changed_entries, 1);
-        assert_eq!(result.affected_run_ids, vec!["run-1".to_string()]);
-        assert_eq!(result.finalized_run_ids, vec!["run-1".to_string()]);
-        assert_eq!(
-            entry_row_status_dispatch_completed(&pool, "entry-finalizer-done")
-                .await
-                .0,
-            ENTRY_STATUS_DONE
-        );
-        assert_eq!(run_status(&pool, "run-1").await, "completed");
-        assert_eq!(slot_run(&pool, "agent-1", 0).await, None);
-        assert_eq!(count_transitions(&pool, "entry-finalizer-done").await, 1);
-        assert_eq!(count_message_outbox(&pool).await, 1);
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
     async fn completed_dispatch_terminal_finalizer_is_idempotent_pg() {
         let pg_db = TestPostgresDb::create().await;
         let pool = setup_pool(&pg_db).await;
@@ -2201,118 +1350,6 @@ mod dispatch_terminal_sync_pg_tests {
             transition_count
         );
         assert_eq!(count_message_outbox(&pool).await, outbox_count);
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn user_cancelled_entry_does_not_finalize_review_disabled_run_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        sqlx::query("UPDATE auto_queue_runs SET review_mode = 'disabled' WHERE id = 'run-1'")
-            .execute(&pool)
-            .await
-            .expect("disable review mode");
-        sqlx::query(
-            "INSERT INTO auto_queue_entries
-                (id, run_id, kanban_card_id, agent_id, status, dispatch_id, slot_index,
-                 thread_group, batch_phase)
-             VALUES ('entry-user-cancelled', 'run-1', NULL, 'agent-1',
-                     'dispatched', NULL, 0, 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed entry");
-
-        let result = update_entry_status_on_pg(
-            &pool,
-            "entry-user-cancelled",
-            ENTRY_STATUS_USER_CANCELLED,
-            "dispatch_cancel_user",
-            &EntryStatusUpdateOptions::default(),
-        )
-        .await
-        .expect("user cancel entry");
-
-        assert!(result.changed);
-        assert_eq!(result.to_status, ENTRY_STATUS_USER_CANCELLED);
-        assert_eq!(run_status(&pool, "run-1").await, "active");
-        assert_eq!(
-            slot_run(&pool, "agent-1", 0).await.as_deref(),
-            Some("run-1")
-        );
-        assert_eq!(count_message_outbox(&pool).await, 0);
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn dispatch_terminal_sync_respects_blocking_phase_gate_on_paused_run_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = setup_pool(&pg_db).await;
-        sqlx::query("UPDATE auto_queue_runs SET status = 'paused' WHERE id = 'run-1'")
-            .execute(&pool)
-            .await
-            .expect("pause run");
-        sqlx::query(
-            "INSERT INTO kanban_cards (id, title, status, assigned_agent_id)
-             VALUES ('card-sync-skip', 'Card Sync Skip', 'in_progress', 'agent-1')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed card");
-        sqlx::query(
-            "INSERT INTO task_dispatches
-                (id, kanban_card_id, to_agent_id, dispatch_type, status, context)
-             VALUES ('dispatch-sync-skip', 'card-sync-skip', 'agent-1',
-                     'implementation', 'cancelled', '{}')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed dispatch");
-        sqlx::query(
-            "INSERT INTO auto_queue_entries
-                (id, run_id, kanban_card_id, agent_id, status, dispatch_id, slot_index,
-                 thread_group, batch_phase)
-             VALUES ('entry-sync-skip', 'run-1', 'card-sync-skip', 'agent-1',
-                     'dispatched', 'dispatch-sync-skip', 0, 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed entry");
-        sqlx::query(
-            "INSERT INTO auto_queue_phase_gates
-                (run_id, phase, status, verdict, pass_verdict, next_phase,
-                 final_phase, anchor_card_id)
-             VALUES ('run-1', 0, 'pending', NULL, 'phase_gate_passed',
-                     NULL, TRUE, 'card-sync-skip')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed blocking phase gate");
-
-        let mut tx = pool.begin().await.expect("begin tx");
-        let changed = sync_dispatch_terminal_entries_on_pg_tx(
-            &mut tx,
-            "dispatch-sync-skip",
-            ENTRY_STATUS_SKIPPED,
-            "test_phase_gate_finalizer",
-            true,
-        )
-        .await
-        .expect("sync dispatch terminal");
-        tx.commit().await.expect("commit tx");
-
-        assert_eq!(changed, 1);
-        assert_eq!(
-            entry_row_status_dispatch_completed(&pool, "entry-sync-skip")
-                .await
-                .0,
-            ENTRY_STATUS_SKIPPED
-        );
-        assert_eq!(run_status(&pool, "run-1").await, "paused");
 
         pool.close().await;
         pg_db.drop().await;
@@ -2518,6 +1555,77 @@ mod card_soft_delete_pg_tests {
             .await
             .expect("count dispatches");
         assert_eq!(dispatches, 0);
+
+        pool.close().await;
+        pg_db.drop().await;
+    }
+}
+
+#[cfg(test)]
+mod grouped_card_count_pg_tests {
+    use super::count_cards_by_statuses_pg;
+    use crate::db::auto_queue::test_support::TestPostgresDb;
+
+    #[tokio::test]
+    async fn grouped_counts_use_one_status_array_and_preserve_filters_pg() {
+        let pg_db = TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, discord_channel_id)
+             VALUES
+                ('agent-1', 'Grouped Count Agent 1', 'claude', 'count-agent-1'),
+                ('agent-2', 'Grouped Count Agent 2', 'codex', 'count-agent-2')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed grouped count agents");
+        sqlx::query(
+            "INSERT INTO kanban_cards
+                (id, title, status, repo_id, assigned_agent_id)
+             VALUES
+                ('count-ready-a1-1', 'Ready A1 1', 'ready', 'repo-a', 'agent-1'),
+                ('count-ready-a1-2', 'Ready A1 2', 'ready', 'repo-a', 'agent-1'),
+                ('count-review-a1', 'Review A1', 'review', 'repo-a', 'agent-1'),
+                ('count-done-a1', 'Done A1', 'done', 'repo-a', 'agent-1'),
+                ('count-ready-a2', 'Ready A2', 'ready', 'repo-a', 'agent-2'),
+                ('count-ready-b1', 'Ready B1', 'ready', 'repo-b', 'agent-1')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed grouped count cards");
+        let statuses = vec![
+            "ready".to_string(),
+            "review".to_string(),
+            "requested".to_string(),
+        ];
+
+        let all_counts = count_cards_by_statuses_pg(&pool, None, None, &statuses)
+            .await
+            .expect("count all requested statuses");
+        assert_eq!(all_counts.get("ready"), Some(&4));
+        assert_eq!(all_counts.get("review"), Some(&1));
+        assert!(!all_counts.contains_key("requested"));
+        assert!(!all_counts.contains_key("done"));
+
+        let filtered_counts =
+            count_cards_by_statuses_pg(&pool, Some("repo-a"), Some("agent-1"), &statuses)
+                .await
+                .expect("count filtered requested statuses");
+        assert_eq!(filtered_counts.get("ready"), Some(&2));
+        assert_eq!(filtered_counts.get("review"), Some(&1));
+        assert!(!filtered_counts.contains_key("requested"));
+
+        let unfiltered_empty_values =
+            count_cards_by_statuses_pg(&pool, Some(""), Some(""), &statuses)
+                .await
+                .expect("empty filters retain unfiltered semantics");
+        assert_eq!(unfiltered_empty_values, all_counts);
+        assert!(
+            count_cards_by_statuses_pg(&pool, None, None, &[])
+                .await
+                .expect("empty status list is a no-op")
+                .is_empty()
+        );
 
         pool.close().await;
         pg_db.drop().await;

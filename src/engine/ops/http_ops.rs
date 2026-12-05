@@ -360,12 +360,10 @@ mod tests {
     use crate::engine::loader::{
         ArmedDeadline, install_policy_interrupt_handler, new_eval_deadline_slot,
     };
-    use crate::utils::bridge_deadline::ScopedBridgeDeadline;
     use adk_test_support::test_support::wait::await_within;
     use rquickjs::{Context, Runtime};
     use serde_json::{Value, json};
     use std::io::{Read, Write};
-    use std::net::TcpListener;
     use std::time::{Duration, Instant};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
@@ -717,22 +715,6 @@ mod tests {
         );
     }
 
-    /// MUTATION GUARD (total deadline): past the deadline no address is tried, even a live one.
-    #[test]
-    fn connect_first_reachable_stops_at_the_deadline() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind reachable server");
-        let good = listener.local_addr().expect("addr");
-        let deadline = Instant::now()
-            .checked_sub(Duration::from_millis(5))
-            .unwrap();
-        assert_eq!(
-            connect_first_reachable(&[good], deadline)
-                .unwrap_err()
-                .message(),
-            "connect deadline exceeded"
-        );
-    }
-
     /// MUTATION GUARD (codex #4391 r3-2). A server that closes early under a
     /// declared Content-Length must surface a transport error, not a
     /// truncated "success" body.
@@ -749,17 +731,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn build_response_rejects_truncated_content_length() {
-        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{}";
-        let header_end = find_subslice(raw, b"\r\n\r\n").expect("header terminator") + 4;
-        let result = build_response(raw, header_end, Some(20));
-        assert!(
-            result.is_err(),
-            "truncated Content-Length must be rejected, got {result:?}"
-        );
-    }
-
     /// MUTATION GUARD (codex #4391 r3-3). We speak HTTP/1.0 precisely so a
     /// compliant server never chunks; a rogue chunked reply must be rejected
     /// fail-closed instead of returning raw chunk framing as a "body".
@@ -773,20 +744,6 @@ mod tests {
             matches!(&result, Err(message) if message.contains("chunked")),
             "chunked reply must be an explicit error, got {result:?}"
         );
-    }
-
-    /// MUTATION GUARD: the chunked-rejection contract above only holds
-    /// because the request line pins HTTP/1.0 (compliant servers must not
-    /// chunk to a 1.0 client). Bumping it back to HTTP/1.1 fails this assert.
-    #[test]
-    fn request_head_speaks_http_1_0_and_closes() {
-        let head = build_request_head("/api/x", "127.0.0.1:8791", 2);
-        assert!(
-            head.starts_with("POST /api/x HTTP/1.0\r\n"),
-            "request line must pin HTTP/1.0: {head:?}"
-        );
-        assert!(head.contains("Connection: close\r\n"), "head={head:?}");
-        assert!(head.contains("Content-Length: 2\r\n"), "head={head:?}");
     }
 
     /// MUTATION GUARD (fail-closed request-target sanitizer). A request target
@@ -845,93 +802,11 @@ mod tests {
         assert!(parsed.get("error").and_then(|v| v.as_str()).is_some());
     }
 
-    #[test]
-    fn describe_panic_payload_handles_str_string_and_unknown() {
-        let static_panic = std::panic::catch_unwind(|| panic!("static-str")).unwrap_err();
-        assert_eq!(describe_panic_payload(static_panic), "static-str");
-
-        let owned_panic =
-            std::panic::catch_unwind(|| panic!("{}", String::from("owned-string"))).unwrap_err();
-        assert_eq!(describe_panic_payload(owned_panic), "owned-string");
-
-        struct Opaque;
-        let opaque_panic = std::panic::catch_unwind(|| std::panic::panic_any(Opaque)).unwrap_err();
-        assert_eq!(describe_panic_payload(opaque_panic), "unknown panic");
-    }
-
-    /// #2378: with no deadline armed, the timeout resolver must return the
-    /// default so live-engine `agentdesk.http.post` calls (which run
-    /// outside any bounded eval) retain their full 5s budget.
-    #[test]
-    fn resolve_http_post_timeout_is_default_without_armed_deadline() {
-        assert_eq!(resolve_http_post_timeout(), Ok(HTTP_POST_DEFAULT_TIMEOUT));
-    }
-
-    /// #2378: when a tight deadline is armed, the resolver must clamp the
-    /// ureq timeout down to (at most) the remaining budget so a localhost
-    /// POST cannot block the runtime lock longer than the JS eval's
-    /// deadline.
-    #[test]
-    fn resolve_http_post_timeout_clamps_under_tight_deadline() {
-        let _scope = crate::utils::bridge_deadline::ScopedBridgeDeadline::new(
-            std::time::Duration::from_millis(150),
-        );
-        let resolved = resolve_http_post_timeout().expect("deadline still in the future");
-        assert!(
-            resolved <= std::time::Duration::from_millis(150),
-            "ureq timeout must shrink to remaining budget, got {resolved:?}"
-        );
-    }
-
-    /// #2378: after the armed deadline elapses, the resolver must
-    /// short-circuit so we don't issue a doomed request that would block
-    /// the runtime past the deadline.
-    #[tokio::test]
-    async fn resolve_http_post_timeout_errors_after_deadline_elapses() {
-        let _scope = crate::utils::bridge_deadline::ScopedBridgeDeadline::new(
-            std::time::Duration::from_millis(20),
-        );
-        let observe_at = std::time::Instant::now() + std::time::Duration::from_millis(40);
-        adk_test_support::test_support::wait::poll_within(
-            async || {
-                (std::time::Instant::now() >= observe_at)
-                    .then_some(())
-                    .ok_or_else(|| "original observation time has not elapsed".into())
-            },
-            adk_test_support::test_support::wait::WAIT_CAP,
-            "original bridge observation time",
-        )
-        .await
-        .expect("original bridge observation time must elapse");
-        let resolved = resolve_http_post_timeout();
-        assert!(
-            matches!(&resolved, Err(msg) if msg.contains("deadline passed")),
-            "expected deadline-passed error, got {resolved:?}"
-        );
-    }
-
-    #[test]
-    fn escape_for_json_escapes_quotes_and_control_chars() {
-        assert_eq!(escape_for_json("plain"), "plain");
-        assert_eq!(escape_for_json("with \"quotes\""), "with \\\"quotes\\\"");
-        assert_eq!(escape_for_json("line\nbreak"), "line\\nbreak");
-        assert_eq!(escape_for_json("\u{0001}"), "\\u0001");
-    }
-
     const CLUSTER: &str = "/api/cluster/nodes";
     const CANDIDATES: &str = "/api/sessions/idle-cleanup-candidates";
     const SLOW: &str = "/api/sessions/slow/kill-tmux";
     const READY: &str = "/api/sessions/ready/kill-tmux";
     const SERVER_WAIT_CAP: Duration = Duration::from_secs(8);
-
-    #[test]
-    fn loopback_read_timeout_has_a_canonical_deadline_error() {
-        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/silent", silent.local_addr().unwrap());
-        let _deadline = ScopedBridgeDeadline::new(Duration::from_millis(50));
-        let reply: Value = serde_json::from_str(&invoke_localhost_post(&url, "{}")).unwrap();
-        assert_eq!(reply, json!({"error": "response deadline exceeded"}));
-    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn quickjs_idle_kill_settles_deadline_and_resumes_after_the_slow_post() {

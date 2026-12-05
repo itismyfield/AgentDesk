@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SkillRankingResponse, SkillTrendPoint } from "../api/analytics";
+import type { SkillRankingResponse } from "../api/analytics";
 import type { SkillCatalogEntry } from "../types";
 
 const clientMocks = vi.hoisted(() => ({
@@ -13,7 +13,7 @@ const clientMocks = vi.hoisted(() => ({
 
 vi.mock("../api/client", () => clientMocks);
 
-import SkillCatalogView, { buildSkillToolActivity } from "./SkillCatalogView";
+import SkillCatalogView from "./SkillCatalogView";
 
 const koTr = (ko: string, _en: string) => ko;
 const enTr = (_ko: string, en: string) => en;
@@ -23,7 +23,7 @@ const flush = () =>
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
   });
 
-describe("SkillCatalogView & buildSkillToolActivity", () => {
+describe("SkillCatalogView", () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -64,31 +64,7 @@ describe("SkillCatalogView & buildSkillToolActivity", () => {
     container.remove();
   });
 
-  it("allocates daily totals across top skills with exact largest-remainder integer rounding", () => {
-    const trend: SkillTrendPoint[] = Array.from({ length: 14 }, (_, idx) => ({
-      day: `2026-11-${String(idx + 15).padStart(2, "0")}`,
-      count: idx === 13 ? 7 : idx % 2 === 0 ? 5 : 0,
-    }));
-    const model = buildSkillToolActivity(
-      [
-        { skill_name: "alpha", skill_desc_ko: "", calls: 1, last_used_at: 0 },
-        { skill_name: "beta", skill_desc_ko: "", calls: 1, last_used_at: 0 },
-        { skill_name: "gamma", skill_desc_ko: "", calls: 1, last_used_at: 0 },
-      ],
-      trend,
-      true,
-    );
-    expect(model).not.toBeNull();
-    expect(model!.tools.map((t) => t.id)).toEqual(["alpha", "beta", "gamma"]);
-    expect(model!.days).toHaveLength(14);
-    for (let i = 0; i < 14; i += 1) {
-      const sum = Object.values(model!.days[i].counts).reduce((a, b) => a + b, 0);
-      expect(sum).toBe(trend[i].count);
-    }
-    expect(model!.days[13].counts).toEqual({ alpha: 3, beta: 2, gamma: 2 });
-  });
-
-  it("omits synthetic outer-product ToolActivity matrix and renders clean 30d KPI & ranking in ko/en", async () => {
+  it("renders clean 30d KPI & ranking in ko/en", async () => {
     const todayKey = new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10);
     clientMocks.getSkillTrend = vi.fn().mockResolvedValue([{ day: todayKey, count: 9 }]);
 
@@ -97,7 +73,6 @@ describe("SkillCatalogView & buildSkillToolActivity", () => {
     });
     await flush();
 
-    expect(container.querySelector('[data-testid="skills-tool-activity"]')).toBeNull();
     expect(container.querySelector('[data-testid="skills-trend"]')?.textContent).toContain("9회");
     expect(container.querySelector('[data-testid="skills-top"]')?.textContent).toContain("상위 2개 합계");
 
@@ -106,7 +81,6 @@ describe("SkillCatalogView & buildSkillToolActivity", () => {
     });
     await flush();
 
-    expect(container.querySelector('[data-testid="skills-tool-activity"]')).toBeNull();
     expect(container.querySelector('[data-testid="skills-top"]')?.textContent).toContain("Top 2 sum");
   });
 
@@ -120,7 +94,6 @@ describe("SkillCatalogView & buildSkillToolActivity", () => {
     const trend = container.querySelector('[data-testid="skills-trend"]')!;
     expect(trend.textContent).toContain("Could not load the calls");
     expect(trend.textContent).not.toContain("No calls in this range");
-    expect(container.querySelector('[data-testid="skills-tool-activity"]')).toBeNull();
     expect(container.querySelector('[data-testid="skills-list"]')).not.toBeNull();
   });
 });

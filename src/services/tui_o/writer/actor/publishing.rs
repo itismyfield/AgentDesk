@@ -95,6 +95,7 @@ where
     let mut restart_notices = writer::restart_notice::Delivery::default();
     let mut next = None;
     while !actor.writer.is_stopped() && !*stop.borrow() {
+        actor.writer.retry_cycle = None;
         let wake = match next.take() {
             Some(delay) => match tick
                 .wait(&mut actor, &owing.demand, &mut commands, &mut stop, delay)
@@ -109,8 +110,15 @@ where
             break;
         }
         next = Some(POLL_INTERVAL);
+        // Producers' wakes (new output, clear, cancel, restart witness) and bindings reach re-post
+        // here; a timer wake with unchanged inputs keeps its quiet turn off PostgreSQL.
+        if matches!(wake, idle::Wake::Signal) {
+            actor.writer.wake_repost();
+        }
+        actor.writer.retry_cycle = Some(writer::local_retry::RetryCycle::default());
         match actor.rescope() {
             fresh_resume::Rescope::Changed => {
+                actor.writer.wake_repost();
                 quiescent = false;
                 sources_resumed = false;
                 resumed.send_replace(false);
@@ -118,6 +126,7 @@ where
             fresh_resume::Rescope::Busy => {
                 quiescent = false;
                 next = None;
+                actor.writer.retry_cycle = None;
                 // Later source reads can take the same lock, so defer the whole poll.
                 tokio::select! {
                     () = tokio::time::sleep(POLL_INTERVAL) => {},
@@ -273,6 +282,26 @@ where
         actor.poll_transition(sources_resumed, &unsettled).await;
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();
+        // A held input notice can survive without replay once its evidence is durable.
+        if sources_resumed
+            && restart_ready
+            && !position.unsealed
+            && !actor.replay_deferred
+            && !actor.writer.is_stopped()
+            && !actor.writer.has_local_retry()
+            && actor.writer.store().ledger().unresolved().is_none()
+            && actor.writer.store().ledger().violation().is_none()
+            && actor
+                .verified
+                .as_ref()
+                .is_none_or(|log| log.work.is_empty())
+            && actor.notice_raw_independent()
+            && let Err(alarm) = actor
+                .sources
+                .record_settled_parked(&mut actor.writer, &actor.deriver)
+        {
+            actor.writer.stop(alarm);
+        }
         progress.publish(position);
         #[cfg(any(test, feature = "test-support"))]
         fresh_resume::note_work(actor.owed.len(), actor.deriver.has_unsealed());

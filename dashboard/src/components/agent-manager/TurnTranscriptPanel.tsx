@@ -42,7 +42,7 @@ import {
   eventTitle,
   eventTone,
   formatAxisOffset,
-  formatTranscriptEventStatus,
+  formatEventStatus,
   orderTicks,
   shouldRefreshAgent,
   shouldRefreshCard,
@@ -783,7 +783,7 @@ export default function TurnTranscriptPanel({
                     <PropList items={[
                       [tr("순서", "Order"), `${activeEventIndex! + 1} / ${events.length}`],
                       [tr("도구", "Tool"), selectedEvent.tool_name],
-                      [tr("상태", "Status"), formatTranscriptEventStatus(selectedEvent.status, tr)],
+                      [tr("상태", "Status"), formatEventStatus(selectedEvent.status, tr)],
                       [tr("요약", "Summary"), selectedEvent.summary && selectedEvent.summary !== body ? selectedEvent.summary : null],
                     ]} />
                     {body

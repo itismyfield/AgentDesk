@@ -259,7 +259,7 @@ export function buildHomeActiveWorkModel({
       transit = {
         title: def?.title ?? activeNode.id,
         from: {
-          code: activeNode.id.replace(/^i(\d+)$/, "#$1"),
+          code: campaignTaskNumber({ id: activeNode.id }) ?? activeNode.id,
           label: doc.definition.title,
         },
         to: {
@@ -341,7 +341,7 @@ function buildIssueStackLabels(tr: Tr): Partial<AgentIssueStackLabels> {
   };
 }
 
-function buildRunTransitLabels(tr: Tr): Partial<RunTransitLabels> {
+function buildRunTransitLabels(tr: Tr, isCampaign = false): Partial<RunTransitLabels> {
   return {
     title: tr("활성 디스패치 진행", "Active dispatch transit"),
     actionLabel: tr("열기", "Open"),
@@ -352,7 +352,7 @@ function buildRunTransitLabels(tr: Tr): Partial<RunTransitLabels> {
     failed: tr("실패", "Failed"),
     running: tr("이동 중", "In transit"),
     empty: tr("실행 중인 디스패치가 없어요.", "No active dispatch in transit."),
-    defaultAgent: tr("캠페인 작업", "Campaign task"),
+    defaultAgent: isCampaign ? tr("캠페인 작업", "Campaign task") : tr("에이전트", "Agent"),
     progressAria: (agent, from, to, pct, statusText) =>
       tr(
         `${agent}: ${from}에서 ${to}로 진행 ${pct}% (${statusText})`,
@@ -381,7 +381,8 @@ export function HomeActiveWorkCard({
     [agents, campaigns, cards, isKo, tr],
   );
   const issueLabels = useMemo(() => buildIssueStackLabels(tr), [tr]);
-  const transitLabels = useMemo(() => buildRunTransitLabels(tr), [tr]);
+  const isCampaignTransit = activeWork.transit?.href === "/campaigns";
+  const transitLabels = useMemo(() => buildRunTransitLabels(tr, isCampaignTransit), [isCampaignTransit, tr]);
 
   const hasIssues = activeWork.issues.length > 0;
   const hasTransit = activeWork.transit !== null;
@@ -622,6 +623,10 @@ export function HomeUsageCard({
     return tr(`${latestClock} 측정`, `measured ${latestClock}`);
   })();
   const rule = autoPauseRule(runtime.data);
+  const meters = [
+    { title: tr("공급자별 한도", "Limits by provider"), rows: rows.filter((row) => !row.displayOnly), rule, scale: pauseMeterScale(rule) },
+    { title: tr("표시 전용 한도", "Display-only limits"), rows: rows.filter((row) => row.displayOnly), rule: null, scale: {} },
+  ];
   const hasRows = Boolean(usage.data && rows.length > 0);
   const ruleText = rule
     ? rule.enabled && rule.pct !== null
@@ -664,14 +669,17 @@ export function HomeUsageCard({
         </>
       ) : (
         <InspSection className="gap-3 [&_.aui-usage-meter]:max-w-none!" style={USAGE_METER_STYLE}>
-          <UsageMeter
-            layout="limits"
-            title={tr("공급자별 한도", "Limits by provider")}
-            locale={isKo ? "ko-KR" : "en-US"}
-            limits={rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", detail: usageDetail(row, rule, tr) }))}
-            {...pauseMeterScale(rule)}
-            labels={usageLabels(tr, rule)}
-          />
+          {meters.filter((meter) => meter.rows.length > 0).map((meter) => (
+            <UsageMeter
+              key={meter.title}
+              layout="limits"
+              title={meter.title}
+              locale={isKo ? "ko-KR" : "en-US"}
+              limits={meter.rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", detail: usageDetail(row, meter.rule, tr) }))}
+              {...meter.scale}
+              labels={usageLabels(tr, meter.rule)}
+            />
+          ))}
           {pauseFooter}
         </InspSection>
       )}

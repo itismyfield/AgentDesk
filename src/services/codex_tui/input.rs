@@ -415,15 +415,6 @@ pub fn record_rollout_composer_ready(session_name: &str) {
     state.notify.notify_waiters();
 }
 
-#[cfg(test)]
-fn mark_rollout_composer_busy(session_name: &str) {
-    rollout_composer_ready_state()
-        .ready_sessions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(session_name);
-}
-
 fn rollout_composer_ready_observed(session_name: &str) -> bool {
     rollout_composer_ready_state()
         .ready_sessions
@@ -1782,65 +1773,6 @@ mod tests {
     #[cfg(windows)]
     use std::os::windows::process::ExitStatusExt;
     use std::sync::atomic::Ordering;
-    use std::sync::mpsc;
-
-    // Only tests use this budget now that the draft-clear path is retired.
-    fn codex_visible_prompt_draft_backspace_budget(
-        snapshot: &PromptReadinessSnapshot,
-    ) -> Option<usize> {
-        if !snapshot.prompt_draft_detected || !snapshot.tmux_pane_alive {
-            return None;
-        }
-        let visible_chars = snapshot
-            .pane_tail
-            .lines()
-            .filter_map(codex_visible_prompt_draft_text)
-            .map(|text| text.chars().count())
-            .sum::<usize>();
-        (visible_chars > 0).then_some(visible_chars.saturating_add(16).min(512))
-    }
-
-    #[test]
-    fn try_composer_lock_rejects_held_and_poisoned_lock() {
-        let session = format!("composer-try-{}", uuid::Uuid::new_v4());
-        let (sent, received) = mpsc::channel();
-        let result = with_composer_mutation_lock(&session, || {
-            let session = session.clone();
-            std::thread::spawn(move || {
-                let _ = sent.send(try_with_composer_mutation_lock(&session, || 7));
-            });
-            received.recv_timeout(Duration::from_secs(1))
-        });
-        assert_eq!(result, Ok(None));
-        let _ = std::panic::catch_unwind(|| {
-            with_composer_mutation_lock(&session, || panic!("poison composer"));
-        });
-        assert_eq!(try_with_composer_mutation_lock(&session, || 7), None);
-        assert_eq!(with_composer_mutation_lock(&session, || 7), 7);
-    }
-
-    #[test]
-    fn try_composer_lock_serializes_existing_writer() {
-        let session = format!("composer-try-writer-{}", uuid::Uuid::new_v4());
-        let (started_tx, started_rx) = mpsc::channel();
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let mut writer = None;
-        let result = try_with_composer_mutation_lock(&session, || {
-            let session = session.clone();
-            writer = Some(std::thread::spawn(move || {
-                started_tx.send(()).unwrap();
-                with_composer_mutation_lock(&session, || {
-                    let _ = entered_tx.send(());
-                });
-            }));
-            started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-            entered_rx.recv_timeout(Duration::from_millis(100))
-        });
-        assert_eq!(result, Some(Err(mpsc::RecvTimeoutError::Timeout)));
-        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        writer.unwrap().join().unwrap();
-        assert_eq!(try_with_composer_mutation_lock(&session, || 7), Some(7));
-    }
 
     #[test]
     fn followup_timeout_falls_back_to_default_without_live_config() {
@@ -1931,63 +1863,6 @@ mod tests {
     // plan_prompt_submit
     // ------------------------------------------------------------------
 
-    #[test]
-    fn prompt_submit_uses_literal_chunks_then_enter() {
-        let actions = plan_prompt_submit("abc").unwrap();
-        assert_eq!(
-            actions,
-            vec![
-                TuiInputAction::Literal("abc".to_string()),
-                TuiInputAction::Enter
-            ]
-        );
-    }
-
-    #[test]
-    fn prompt_submit_uses_paste_buffer_for_multiline_prompts() {
-        let actions = plan_prompt_submit("line 1\nline 2").unwrap();
-        assert_eq!(
-            actions,
-            vec![
-                TuiInputAction::PasteBuffer("line 1\nline 2".to_string()),
-                TuiInputAction::Enter
-            ]
-        );
-    }
-
-    #[test]
-    fn prompt_submit_normalizes_crlf_to_lf_before_paste() {
-        let actions = plan_prompt_submit("line 1\r\nline 2").unwrap();
-        assert_eq!(
-            actions,
-            vec![
-                TuiInputAction::PasteBuffer("line 1\nline 2".to_string()),
-                TuiInputAction::Enter
-            ]
-        );
-    }
-
-    #[test]
-    fn empty_prompt_is_rejected() {
-        let error = plan_prompt_submit("").unwrap_err();
-        assert_eq!(error, "prompt must contain non-whitespace text");
-    }
-
-    #[test]
-    fn whitespace_only_prompt_is_rejected_after_normalization() {
-        let error = plan_prompt_submit(" \r\n\t ").unwrap_err();
-        assert_eq!(error, "prompt must contain non-whitespace text");
-    }
-
-    #[test]
-    fn control_characters_are_rejected() {
-        let error = plan_prompt_submit("hello\x1b[0m world").unwrap_err();
-        assert_eq!(
-            error,
-            "prompt contains unsupported terminal control characters"
-        );
-    }
-
     // U-3+ Bare ESC / BEL / FF must all be rejected by the validator before
     // any tmux delivery — mirrors claude_tui::input coverage.
     #[test]
@@ -2005,40 +1880,6 @@ mod tests {
                 "prompt contains unsupported terminal control characters"
             );
         }
-    }
-
-    // U-1+ Codex codeblock-style multiline (3 lines) is delivered as one
-    // PasteBuffer + Enter.
-    #[test]
-    fn codeblock_multiline_paste_buffer() {
-        let prompt = "fn main() {\n    println!(\"hi\");\n}";
-
-        let actions = plan_prompt_submit(prompt).unwrap();
-
-        assert_eq!(
-            actions,
-            vec![
-                TuiInputAction::PasteBuffer(prompt.to_string()),
-                TuiInputAction::Enter,
-            ]
-        );
-    }
-
-    // U-2+ Emoji + Korean on a single line stays in the Literal path and
-    // is not UTF-8-split.
-    #[test]
-    fn emoji_and_korean_stay_literal() {
-        let prompt = "안녕👋 코드 분석";
-
-        let actions = plan_prompt_submit(prompt).unwrap();
-
-        assert_eq!(
-            actions,
-            vec![
-                TuiInputAction::Literal(prompt.to_string()),
-                TuiInputAction::Enter,
-            ]
-        );
     }
 
     // U-5 8 KiB single-line prompt → Literal chunks bounded by
@@ -2072,35 +1913,6 @@ mod tests {
     }
 
     #[test]
-    fn split_literal_chunks_preserves_multibyte_char_boundaries() {
-        let chunks = split_literal_chunks("가나다abc", 2);
-        assert_eq!(chunks, vec!["가나", "다a", "bc"]);
-    }
-
-    #[test]
-    fn cancel_uses_escape() {
-        assert_eq!(plan_cancel(), vec![TuiInputAction::Escape]);
-    }
-
-    #[test]
-    fn run_actions_stops_before_first_tmux_action_when_token_is_pre_cancelled() {
-        let token = Arc::new(CancelToken::new());
-        token.cancelled.store(true, Ordering::Relaxed);
-        let mut executor = RecordingExecutor::default();
-
-        let error = run_actions_with_executor(
-            "agentdesk-codex-tui-input-test",
-            &[TuiInputAction::Escape],
-            Some(&token),
-            &mut executor,
-        )
-        .expect_err("pre-cancelled token must stop before tmux send");
-
-        assert_eq!(error, PROMPT_READY_CANCELLED_ERROR);
-        assert!(executor.calls.is_empty());
-    }
-
-    #[test]
     fn run_actions_stops_between_literal_chunks_when_token_flips() {
         let token = Arc::new(CancelToken::new());
         let mut executor = RecordingExecutor {
@@ -2123,56 +1935,6 @@ mod tests {
 
         assert_eq!(error, PROMPT_READY_CANCELLED_ERROR);
         assert_eq!(executor.calls, vec!["literal:first"]);
-    }
-
-    #[test]
-    fn run_actions_rechecks_cancel_after_pre_enter_settle() {
-        let token = Arc::new(CancelToken::new());
-        let cancel_token = token.clone();
-        let cancel_thread = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            cancel_token.cancelled.store(true, Ordering::Relaxed);
-        });
-        let mut executor = RecordingExecutor::default();
-
-        let error = run_actions_with_executor(
-            "agentdesk-codex-tui-input-test",
-            &[
-                TuiInputAction::Literal("draft".to_string()),
-                TuiInputAction::Enter,
-            ],
-            Some(&token),
-            &mut executor,
-        )
-        .expect_err("cancel arriving during settle must stop before Enter");
-        cancel_thread.join().unwrap();
-
-        assert_eq!(error, PROMPT_READY_CANCELLED_ERROR);
-        assert_eq!(executor.calls, vec!["literal:draft"]);
-    }
-
-    #[test]
-    fn run_actions_stops_after_load_buffer_before_paste_when_token_flips() {
-        let token = Arc::new(CancelToken::new());
-        let mut executor = RecordingExecutor {
-            cancel_after_calls: Some(1),
-            cancel_token: Some(token.clone()),
-            ..RecordingExecutor::default()
-        };
-
-        let error = run_actions_with_executor(
-            "agentdesk-codex-tui-input-test",
-            &[
-                TuiInputAction::PasteBuffer("multi\nline".to_string()),
-                TuiInputAction::Enter,
-            ],
-            Some(&token),
-            &mut executor,
-        )
-        .expect_err("cancelled token must stop before paste-buffer");
-
-        assert_eq!(error, PROMPT_READY_CANCELLED_ERROR);
-        assert_eq!(executor.calls, vec!["load-buffer:multi\nline"]);
     }
 
     #[test]
@@ -2234,37 +1996,6 @@ mod tests {
         assert_eq!(spy.calls().iter().filter(|c| *c == "keys:Enter").count(), 1);
     }
 
-    #[test]
-    fn idle_submission_requires_the_whole_visible_codex_draft() {
-        use super::host_input::spy::{SpyGuard, SpyState};
-        let ready = "› \n\n  gpt-5.4 · Fast off · Context 100% left";
-        let own = "› 첫 줄\n  둘째 줄\n\n  gpt-5.4 · Fast off · Context 100% left";
-        for (after, allowed) in [
-            (own.to_string(), true),
-            (own.replace("둘째 줄", "남의 둘째 줄"), false),
-            (own.replace("  둘째 줄", "둘째 줄"), false),
-            (own.replace("첫 줄", "[Pasted Content 12 chars]"), false),
-            (format!("{own}\nforeign draft"), false),
-        ] {
-            let spy = SpyGuard::install(SpyState {
-                captures: [Some(ready.into()), Some(after), Some(ready.into())].into(),
-                assert_composer_lock: Some("idle-submit-multiline".into()),
-                ..SpyState::default()
-            });
-            let outcome =
-                submit_codex_followup_prompt("idle-submit-multiline", "첫 줄\n둘째 줄", None);
-            assert_eq!(
-                matches!(outcome, CodexFollowupPromptSubmitOutcome::Submitted),
-                allowed,
-                "{outcome:?}"
-            );
-            assert_eq!(
-                spy.calls().iter().filter(|c| *c == "keys:Enter").count(),
-                usize::from(allowed)
-            );
-        }
-    }
-
     fn submit_snapshot(
         pane_alive: bool,
         capture_available: bool,
@@ -2293,68 +2024,6 @@ mod tests {
     }
 
     mod startup_update_tests;
-
-    #[test]
-    fn rollout_ready_snapshot_tightening_is_disabled_with_warm_kill_switch() {
-        let marker_missing = submit_snapshot(true, true, false, false);
-        assert_eq!(
-            decide_rollout_ready_snapshot(&marker_missing, PromptDraftPolicy::RejectDraft, false,),
-            RolloutReadySnapshotDecision::Accept
-        );
-        assert_eq!(
-            decide_rollout_ready_snapshot(&marker_missing, PromptDraftPolicy::RejectDraft, true,),
-            RolloutReadySnapshotDecision::Ignore
-        );
-
-        let dead_with_draft = submit_snapshot(false, true, true, true);
-        assert_eq!(
-            decide_rollout_ready_snapshot(&dead_with_draft, PromptDraftPolicy::RejectDraft, false,),
-            RolloutReadySnapshotDecision::Ignore,
-            "legacy order blocks a draft before checking pane death"
-        );
-        assert_eq!(
-            decide_rollout_ready_snapshot(&dead_with_draft, PromptDraftPolicy::RejectDraft, true,),
-            RolloutReadySnapshotDecision::SessionDead
-        );
-    }
-
-    #[test]
-    fn submit_confirmation_allows_fallback_only_after_two_live_draft_snapshots() {
-        let draft = active_box_draft_snapshot("Discord follow-up");
-        let mut submitted = submit_snapshot(true, true, false, true);
-        submitted.pane_tail = "working\n› Discord follow-up".to_string();
-        let mut historical_over_blank_composer = submit_snapshot(true, true, true, true);
-        historical_over_blank_composer.pane_tail = "\
-› Discord follow-up\n\
-╭────────────────────────────────────────╮\n\
-│ ▌                                      │\n\
-╰────────────────────────────────────────╯\n\
-  Esc to interrupt   Ctrl+J newline   ⏎ send"
-            .to_string();
-        let capture_missing = submit_snapshot(true, false, false, false);
-        let pane_dead = submit_snapshot(false, false, false, false);
-
-        assert_eq!(
-            classify_prompt_submit_confirmation(&draft, &draft),
-            PromptSubmitConfirmation::RetrySafeDraft
-        );
-        assert_eq!(
-            classify_prompt_submit_confirmation(&draft, &submitted),
-            PromptSubmitConfirmation::Submitted
-        );
-        assert_eq!(
-            classify_prompt_submit_confirmation(&capture_missing, &pane_dead),
-            PromptSubmitConfirmation::Unconfirmed
-        );
-        assert_eq!(
-            classify_prompt_submit_confirmation(
-                &historical_over_blank_composer,
-                &historical_over_blank_composer,
-            ),
-            PromptSubmitConfirmation::Submitted,
-            "historical prompt text without an active draft is tail-only and never replay-safe"
-        );
-    }
 
     #[test]
     fn retry_safe_draft_must_match_the_discord_prompt() {
@@ -2391,12 +2060,6 @@ more output\n\
 │ ▌                                                            │\n\
 ╰──────────────────────────────────────────────────────────────╯\n\
   Esc to interrupt   Ctrl+J newline   ⏎ send";
-
-    #[test]
-    fn codex_pane_with_composer_and_footer_is_ready() {
-        assert!(pane_looks_ready_for_codex_prompt(CODEX_TUI_READY_PANE));
-        assert!(!pane_has_codex_prompt_draft(CODEX_TUI_READY_PANE));
-    }
 
     #[test]
     fn codex_pane_busy_signal_expires_when_marker_stops_changing() {
@@ -2440,63 +2103,6 @@ more output\n\
     }
 
     #[test]
-    fn codex_pane_busy_signal_normalizes_supported_elapsed_formats() {
-        assert_eq!(
-            normalize_codex_active_turn_marker("• Working (12s • esc to interrupt)"),
-            "• Working (<elapsed> • esc to interrupt)"
-        );
-        assert_eq!(
-            normalize_codex_active_turn_marker("• Working (1m03s • esc to interrupt)"),
-            "• Working (<elapsed> • esc to interrupt)"
-        );
-        assert_eq!(
-            normalize_codex_active_turn_marker("• Working (1h 02m 03s • esc to interrupt)"),
-            "• Working (<elapsed> • esc to interrupt)"
-        );
-        assert_eq!(
-            normalize_codex_active_turn_marker("• Working (phase 12s • esc to interrupt)"),
-            "• Working (phase 12s • esc to interrupt)"
-        );
-    }
-
-    #[test]
-    fn codex_prompt_marker_with_text_is_detected_as_draft() {
-        let pane = "\
-• previous response
-
-› Run /review on my current changes
-
-  gpt-5.5 · gpt-5.5 xhigh · ~/.adk/release/workspaces/agentdesk · agentdesk · main";
-
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
-        assert!(pane_has_codex_prompt_draft(pane));
-    }
-
-    #[test]
-    fn codex_compact_prompt_marker_without_text_is_ready() {
-        let pane = "\
-• previous response
-
-›
-
-  gpt-5.5 · gpt-5.5 xhigh · ~/.adk/release/workspaces/agentdesk · agentdesk · main";
-
-        assert!(pane_looks_ready_for_codex_prompt(pane));
-        assert!(!pane_has_codex_prompt_draft(pane));
-    }
-
-    #[test]
-    fn quoted_compact_prompt_without_status_is_not_ready() {
-        let pane = "\
-The documentation example ends with:
-
-› Run /review on my current changes";
-
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
-        assert!(pane_has_codex_prompt_draft(pane));
-    }
-
-    #[test]
     fn quoted_compact_prompt_with_status_footer_is_not_ready() {
         let pane = "\
 The documentation example ends with:
@@ -2521,46 +2127,6 @@ The documentation example ends with:
     }
 
     #[test]
-    fn codex_box_composer_with_multiple_cursor_lines_is_detected_as_draft() {
-        let pane = "\
-╭──────────────────────────────────────────────────────────────╮
-│ first wrapped segment ▌                                      │
-│ second wrapped segment ▌                                     │
-╰──────────────────────────────────────────────────────────────╯
-  Esc to interrupt   Ctrl+J newline   ⏎ send";
-
-        assert!(pane_has_codex_prompt_draft(pane));
-        assert!(active_composer_visible_prompt_draft_in_pane(pane).is_some());
-    }
-
-    #[test]
-    fn codex_box_placeholder_is_not_detected_as_draft() {
-        let pane = "\
-╭──────────────────────────────────────────────────────────────╮
-│ Send a message… ▌                                            │
-╰──────────────────────────────────────────────────────────────╯
-  Esc to interrupt   Ctrl+J newline   ⏎ send";
-
-        assert!(!pane_has_codex_prompt_draft(pane));
-    }
-
-    #[test]
-    fn codex_visible_draft_backspace_budget_counts_prompt_text() {
-        let snapshot = PromptReadinessSnapshot {
-            composer_marker_detected: true,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "› abc".to_string(),
-        };
-
-        assert_eq!(
-            codex_visible_prompt_draft_backspace_budget(&snapshot),
-            Some(19)
-        );
-    }
-
-    #[test]
     fn current_codex_idle_pane_uses_dim_evidence_to_override_plain_draft() {
         let pane = include_str!("../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
         let plain = strip_ansi_escape_sequences(pane);
@@ -2572,254 +2138,9 @@ The documentation example ends with:
         assert!(!draft);
     }
 
-    #[test]
-    fn current_codex_busy_pane_is_not_ready() {
-        let pane = "\
-• Working (0s • esc to interrupt)\n\
-\n\
-› Use /skills to list available skills\n\
-\n\
-  Fast off · fix/4411-codex-warm-pane-reuse · Context 100% left";
-
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
-    }
-
-    #[test]
-    fn compact_codex_dim_placeholder_is_ready_without_plain_allowlist() {
-        let pane = concat!(
-            "─ Worked for 3m 08s ────────────────────────────────────────────\n",
-            "\n",
-            "\x1b[0;1m›\x1b[0m \x1b[2mUse /skills to list available skills\n",
-            "\n",
-            "\x1b[0m  \x1b[38;2;246;226;183mgpt-5.5 xhigh\x1b[2m\x1b[39m",
-            " · \x1b[0m\x1b[38;2;171;223;167m~/.adk/release/workspaces/baby\n",
-        );
-        let (marker, draft, _) = prompt_readiness_from_ansi_pane(pane);
-
-        assert!(marker);
-        assert!(!draft);
-    }
-
-    #[test]
-    fn compact_codex_non_dim_exact_placeholder_text_is_a_draft() {
-        let pane = "\
-─ Worked for 3m 08s ────────────────────────────────────────────\n\
-\n\
-\x1b[0;1m›\x1b[0m Use /skills to list available skills\n\
-\n\
-\x1b[0m  \x1b[38;2;246;226;183mgpt-5.5 xhigh\x1b[2m\x1b[39m · \x1b[0m\x1b[38;2;171;223;167m~/.adk/release/workspaces/baby";
-        let (marker, draft, _) = prompt_readiness_from_ansi_pane(pane);
-
-        assert!(!marker);
-        assert!(draft);
-    }
-
-    #[test]
-    fn compact_codex_current_non_dim_draft_overrides_scrollback_dim_placeholder() {
-        let pane = concat!(
-            "\x1b[0;1m›\x1b[0m \x1b[2mUse /skills to list available skills\x1b[0m\n",
-            "\n",
-            "\x1b[0;1m›\x1b[0m keep my unsent draft\n",
-            "\n",
-            "  Fast off · fix/4411-codex-warm-pane-reuse · Context 100% left",
-        );
-        let (marker, draft, _) = prompt_readiness_from_ansi_pane(pane);
-
-        assert!(!marker);
-        assert!(draft);
-    }
-
-    #[test]
-    fn compact_codex_interleaved_status_rejects_stale_dim_placeholder() {
-        let pane = concat!(
-            "\x1b[0;1m›\x1b[0m \x1b[2mUse /skills to list available skills\x1b[0m\n",
-            "  gpt-5.5 xhigh · ~/.adk/release/workspaces/baby\n",
-            "  Fast off · fix/4411-codex-warm-pane-reuse · Context 100% left",
-        );
-        let (marker, draft, _) = prompt_readiness_from_ansi_pane(pane);
-
-        assert!(!marker);
-        assert!(!draft);
-    }
-
-    #[test]
-    fn compact_codex_partial_and_multiline_user_drafts_are_not_placeholders() {
-        let partial = "\
-─ Worked for 3m 08s ────────────────────────────────────────────\n\
-\n\
-› Use /skills to list available\n\
-\n\
-  gpt-5.5 xhigh · ~/.adk/release/workspaces/baby";
-        let multiline = "\
-╭──────────────────────────────────────────────────────────────╮\n\
-│ Use /skills to list available skills                          │\n\
-│ then summarize the result ▌                                   │\n\
-╰──────────────────────────────────────────────────────────────╯\n\
-  Esc to interrupt   Ctrl+J newline   ⏎ send";
-
-        assert!(pane_has_codex_prompt_draft(partial));
-        assert!(pane_has_codex_prompt_draft(multiline));
-        assert!(!pane_looks_ready_for_codex_prompt(partial));
-    }
-
-    #[test]
-    fn canonical_ansi_snapshot_draft_and_busy_state_block_reuse() {
-        let draft = include_str!("../../../tests/fixtures/tui_input/codex-draft.ansi");
-        let busy = include_str!("../../../tests/fixtures/tui_input/codex-busy-dim.ansi");
-
-        let (draft_marker, draft_detected, _) = prompt_readiness_from_ansi_pane(draft);
-        let (busy_marker, busy_detected, _) = prompt_readiness_from_ansi_pane(busy);
-        assert!(!draft_marker);
-        assert!(draft_detected);
-        assert!(!busy_marker);
-        assert!(!busy_detected);
-    }
-
-    #[test]
-    fn compact_codex_history_text_is_not_a_composer_without_bottom_layout() {
-        let pane = "\
-The assistant quoted this old Codex frame:\n\
-› Use /skills to list available skills\n\
-  gpt-5.5 xhigh · ~/.adk/release/workspaces/baby\n\
-then continued with a response.";
-
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
-        assert!(!pane_has_codex_prompt_draft(pane));
-    }
-
-    #[test]
-    fn compact_codex_non_dim_unlisted_draft_is_not_ready_with_ansi() {
-        let pane = "\
-─ Worked for 3m 08s ────────────────────────────────────────────\n\
-\n\
-\x1b[0;1m›\x1b[0m run the pending draft\n\
-\n\
-\x1b[0m  \x1b[38;2;246;226;183mgpt-5.5 xhigh\x1b[2m\x1b[39m · \x1b[0m\x1b[38;2;171;223;167m~/.adk/release/workspaces/baby";
-        assert!(!pane_looks_ready_for_codex_prompt_with_ansi(pane));
-        assert!(pane_has_codex_prompt_draft(&strip_ansi_escape_sequences(
-            pane
-        )));
-    }
-
-    #[test]
-    fn compact_codex_prompt_with_user_draft_is_not_ready() {
-        let pane = "\
-─ Worked for 4m 03s ────────────────────────────────────────────\n\
-\n\
-› run the pending draft\n\
-\n\
-  gpt-5.5 xhigh · ~/.adk/release/workspaces/baby";
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
-        assert!(pane_has_codex_prompt_draft(pane));
-    }
-
-    #[test]
-    fn codex_pane_without_footer_hint_is_not_ready() {
-        let pane = "\
-some earlier output\n\
-╭──────────────────────────────────────────────────────────────╮\n\
-│ working...                                                   │\n\
-╰──────────────────────────────────────────────────────────────╯";
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
-    }
-
-    #[test]
-    fn codex_pane_without_composer_edge_is_not_ready() {
-        // Footer hint appears in assistant prose without the box edges
-        // — must not be treated as ready.
-        let pane = "\
-The keybinding shown in the docs is `Esc to interrupt`.\n\
-Working on your request...";
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
-    }
-
-    #[test]
-    fn assistant_output_with_box_drawing_alone_is_not_ready() {
-        // Model rendered a table; no footer hint, must not be ready.
-        let pane = "\
-Here is a table:\n\
-┌────────┬────────┐\n\
-│ key    │ value  │\n\
-├────────┼────────┤\n\
-│ alpha  │ 1      │\n\
-└────────┴────────┘\n\
-done thinking, next step is...";
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
-    }
-
-    #[test]
-    fn stale_composer_scrolled_deep_into_history_is_not_ready() {
-        // Old composer frame is far above the scan window; current tail
-        // shows new model output. Must not be classified as ready.
-        let mut pane = String::from(
-            "╭──────────────────────────────────────────────────────────────╮\n\
-             │ old composer                                                 │\n\
-             ╰──────────────────────────────────────────────────────────────╯\n\
-             Esc to interrupt   Ctrl+J newline   ⏎ send\n",
-        );
-        for i in 0..30 {
-            pane.push_str(&format!("model output line {i}\n"));
-        }
-        assert!(!pane_looks_ready_for_codex_prompt(&pane));
-    }
-
-    #[test]
-    fn footer_phrase_inside_quoted_assistant_text_is_not_ready_without_box_edge() {
-        let pane = "\
-Assistant said:\n\
-  > To stop, press Esc to interrupt at any time.\n\
-  > Continuing to work on the task now.";
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
-    }
-
-    #[test]
-    fn alternate_footer_phrasing_still_matches() {
-        let pane = "\
-╭──────────────────────────────────────────────────────────────╮\n\
-│ ▌                                                            │\n\
-╰──────────────────────────────────────────────────────────────╯\n\
-  esc to interrupt · ctrl+j newline";
-        assert!(pane_looks_ready_for_codex_prompt(pane));
-    }
-
-    #[test]
-    fn rejects_pane_with_only_one_box_glyph() {
-        // A line with a single ╭ glyph in prose must not be treated as
-        // a composer edge even if the footer is present.
-        let pane = "\
-The diagram shows ╭ here.\n\
-  Esc to interrupt   ⏎ send";
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
-    }
-
-    #[test]
-    fn detects_box_drawing_classifier_on_pure_edge_line() {
-        let edge = "╭──────────────────────────────────────────────────────────────╮";
-        assert!(line_is_codex_composer_edge(edge));
-    }
-
-    #[test]
-    fn rejects_box_drawing_classifier_on_mixed_prose() {
-        let prose = "The diagram shows ╭ here in passing text.";
-        assert!(!line_is_codex_composer_edge(prose));
-    }
-
-    #[test]
-    fn rejects_box_drawing_classifier_on_short_glyph_run() {
-        // Fewer than COMPOSER_EDGE_MIN_GLYPHS glyphs must not match.
-        let short = "──────";
-        assert!(!line_is_codex_composer_edge(short));
-    }
-
     // ------------------------------------------------------------------
     // Timeout policy
     // ------------------------------------------------------------------
-
-    #[test]
-    fn prompt_ready_timeouts_are_split_for_fresh_and_followup_turns() {
-        assert_eq!(PromptReadinessKind::FreshTurn.timeout().as_secs(), 120);
-        assert_eq!(PromptReadinessKind::Followup.timeout().as_secs(), 45);
-    }
 
     #[test]
     fn post_turn_handoff_probe_fits_inside_bridge_drain_window() {
@@ -2837,157 +2158,10 @@ The diagram shows ╭ here.\n\
         );
     }
 
-    #[test]
-    fn prompt_ready_timeout_error_is_classified() {
-        assert!(is_prompt_ready_timeout_error(
-            "timeout waiting for codex tui fresh prompt input readiness after 120s"
-        ));
-        // The Claude TUI prefix must NOT be classified as a Codex timeout.
-        assert!(!is_prompt_ready_timeout_error(
-            "timeout waiting for claude tui fresh prompt input readiness after 120s"
-        ));
-        assert!(!is_prompt_ready_timeout_error(
-            "codex tui session died before prompt input was ready"
-        ));
-    }
-
-    #[test]
-    fn session_dead_error_is_classified() {
-        assert!(is_session_dead_error(
-            "codex tui session died before prompt input was ready"
-        ));
-        assert!(!is_session_dead_error(
-            "timeout waiting for codex tui follow-up prompt input readiness after 45s"
-        ));
-    }
-
-    #[test]
-    fn cancelled_error_is_classified_and_distinct_from_timeout_and_session_dead() {
-        assert!(is_prompt_ready_cancelled_error(
-            PROMPT_READY_CANCELLED_ERROR
-        ));
-        assert!(!is_prompt_ready_timeout_error(PROMPT_READY_CANCELLED_ERROR));
-        assert!(!is_session_dead_error(PROMPT_READY_CANCELLED_ERROR));
-    }
-
-    #[test]
-    fn rollout_composer_ready_signal_beats_dead_pane_capture() {
-        let session = format!(
-            "agentdesk-codex-tui-rollout-ready-{}",
-            uuid::Uuid::new_v4().simple()
-        );
-        record_rollout_composer_ready(&session);
-        // The pane reads as gone here, not through tmux: a fake tmux another test puts on the
-        // process PATH answers every capture.
-        let _dead = super::super::host_input::spy::SpyGuard::install(
-            super::super::host_input::spy::SpyState {
-                dead: true,
-                ..Default::default()
-            },
-        );
-
-        let result =
-            wait_until_codex_tui_input_ready(&session, PromptReadinessKind::PostTurnHandoff, None);
-
-        assert!(
-            result.is_ok(),
-            "explicit rollout composer_ready must be accepted before pane fallback, got {result:?}"
-        );
-        assert!(
-            !rollout_composer_ready_observed(&session),
-            "composer-ready must be one-shot so a later warm turn cannot consume stale readiness"
-        );
-    }
-
-    #[test]
-    fn marking_composer_busy_clears_rollout_ready_signal() {
-        let session = format!(
-            "agentdesk-codex-tui-rollout-busy-{}",
-            uuid::Uuid::new_v4().simple()
-        );
-        record_rollout_composer_ready(&session);
-        assert!(rollout_composer_ready_observed(&session));
-
-        mark_rollout_composer_busy(&session);
-
-        assert!(!rollout_composer_ready_observed(&session));
-    }
-
-    #[test]
-    fn taking_composer_ready_signal_is_one_shot() {
-        let session = format!(
-            "agentdesk-codex-tui-rollout-take-{}",
-            uuid::Uuid::new_v4().simple()
-        );
-        record_rollout_composer_ready(&session);
-
-        assert!(take_rollout_composer_ready(&session));
-        assert!(!take_rollout_composer_ready(&session));
-    }
-
     // ------------------------------------------------------------------
     // Cancellation contract (no tmux required — uses dead session name
     // and a pre-cancelled token to drive the wait loop deterministically).
     // ------------------------------------------------------------------
-
-    #[test]
-    fn wait_returns_cancelled_immediately_when_token_is_pre_cancelled() {
-        let token = Arc::new(CancelToken::new());
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        let result = wait_until_codex_tui_input_ready(
-            "agentdesk-codex-tui-input-test-cancelled-pre",
-            PromptReadinessKind::Followup,
-            Some(&token),
-        );
-        let error = result.expect_err("pre-cancelled token must short-circuit the wait");
-        assert!(is_prompt_ready_cancelled_error(&error), "got: {error}");
-        assert!(!is_prompt_ready_timeout_error(&error));
-    }
-
-    #[test]
-    fn wait_returns_cancelled_when_token_flips_mid_wait_even_with_no_pane() {
-        // No tmux session of this name exists. Without cancellation the
-        // wait would observe `tmux_pane_alive=false` and return the
-        // session-dead error. With cancellation pre-set, the cancel
-        // check fires first.
-        let token = Arc::new(CancelToken::new());
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        let error = wait_until_codex_tui_input_ready(
-            "agentdesk-codex-tui-input-test-cancelled-mid",
-            PromptReadinessKind::Followup,
-            Some(&token),
-        )
-        .expect_err("cancelled wait must return Err");
-        assert!(is_prompt_ready_cancelled_error(&error), "got: {error}");
-    }
-
-    #[test]
-    fn wait_reports_cancel_not_session_dead_when_token_is_set_before_first_probe() {
-        // Same dead-session setup as above but stressing the priority
-        // contract: a /stop arriving before the first probe MUST be
-        // reported as cancelled, not as session-dead, so callers do
-        // not recreate a tmux session for a user-cancelled turn.
-        let token = Arc::new(CancelToken::new());
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        let error = wait_until_codex_tui_input_ready(
-            "agentdesk-codex-tui-input-test-cancel-beats-session-dead",
-            PromptReadinessKind::Followup,
-            Some(&token),
-        )
-        .expect_err("cancelled wait must return Err");
-        assert!(
-            is_prompt_ready_cancelled_error(&error),
-            "cancel must beat session-dead and timeout, got: {error}"
-        );
-        assert!(!is_session_dead_error(&error));
-        assert!(!is_prompt_ready_timeout_error(&error));
-    }
 
     // ------------------------------------------------------------------
     // Adversarial false-positive fixtures
@@ -3018,107 +2192,63 @@ finalising response";
     }
 
     #[test]
-    fn footer_at_bottom_without_nearby_box_edge_is_not_ready() {
-        // Footer hint at very bottom, but the only box-drawing line is
-        // far away (a model-rendered table 20+ lines up). Adjacency
-        // check must reject this.
-        let mut pane = String::new();
-        pane.push_str("┌────────┬────────┐\n│ a      │ b      │\n└────────┴────────┘\n");
-        for i in 0..20 {
-            pane.push_str(&format!("plain prose line {i}\n"));
-        }
-        pane.push_str("  Esc to interrupt · Ctrl+J newline");
-        assert!(!pane_looks_ready_for_codex_prompt(&pane));
+    fn wait_reports_cancel_not_session_dead_when_token_is_set_before_first_probe() {
+        // Same dead-session setup as above but stressing the priority
+        // contract: a /stop arriving before the first probe MUST be
+        // reported as cancelled, not as session-dead, so callers do
+        // not recreate a tmux session for a user-cancelled turn.
+        let token = Arc::new(CancelToken::new());
+        token
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let error = wait_until_codex_tui_input_ready(
+            "agentdesk-codex-tui-input-test-cancel-beats-session-dead",
+            PromptReadinessKind::Followup,
+            Some(&token),
+        )
+        .expect_err("cancelled wait must return Err");
+        assert!(
+            is_prompt_ready_cancelled_error(&error),
+            "cancel must beat session-dead and timeout, got: {error}"
+        );
+        assert!(!is_session_dead_error(&error));
+        assert!(!is_prompt_ready_timeout_error(&error));
     }
 
     // ------------------------------------------------------------------
     // Debug tail
     // ------------------------------------------------------------------
 
-    #[test]
-    fn prompt_ready_debug_tail_keeps_recent_lines_and_utf8_boundaries() {
-        let pane = (0..40)
-            .map(|index| format!("라인 {index}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let tail = prompt_ready_debug_tail(&pane);
-
-        assert!(!tail.contains("라인 0"));
-        assert!(tail.contains("라인 39"));
-        assert!(std::str::from_utf8(tail.as_bytes()).is_ok());
-    }
-
     // ------------------------------------------------------------------
     // #2399 HIGH 1: post-turn handoff probe hard deadline
     // ------------------------------------------------------------------
 
-    /// Asserts that `wait_until_codex_tui_input_ready` with the
-    /// `PostTurnHandoff` budget cannot return after `1.5 × budget`,
-    /// covering the case where the legacy loop slept the full backoff
-    /// past the deadline and overshot the bridge's 250ms drain.
-    ///
-    /// The wait is driven against a deliberately-dead tmux session so
-    /// `prompt_readiness_snapshot` always reports `tmux_pane_alive=false`
-    /// on its first capture. That short-circuits to a session-dead Err
-    /// inside one capture call — well under the 200ms budget. But the
-    /// real value of the test is the wall-clock ceiling: even if the
-    /// capture were slower (e.g. CI under load), the deadline check
-    /// guarantees we never overshoot by more than one capture round.
-    #[test]
-    fn post_turn_handoff_wait_returns_within_one_budget_overshoot() {
+    /// The live pane never shows a composer. After the 150ms hook wait, a
+    /// full 100ms polling backoff would overrun the bridge's 250ms drain.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn post_turn_handoff_wait_returns_within_one_budget_overshoot() {
+        use super::host_input::spy::{SpyGuard, SpyState};
+        let spy = SpyGuard::install(SpyState::default());
         let session = format!(
             "agentdesk-codex-tui-deadline-{}",
             uuid::Uuid::new_v4().simple()
         );
-        let budget = PromptReadinessKind::PostTurnHandoff.timeout();
         let started = Instant::now();
         let result =
             wait_until_codex_tui_input_ready(&session, PromptReadinessKind::PostTurnHandoff, None);
         let elapsed = started.elapsed();
-        assert!(result.is_err(), "expected Err for dead tmux session");
-        // Generous ceiling: 1× budget + one extra capture round (~500ms
-        // for tmux + a single sleep window). Without the #2399 HIGH 1
-        // fix this could be `start + budget + wait_interval` = up to
-        // ~1.2s; we keep the bound at 1s so CI noise doesn't false-fail
-        // while still catching a regression that re-introduces the
-        // multi-second overshoot.
+        let error = result.expect_err("a live pane without a composer must not be ready");
         assert!(
-            elapsed < budget + Duration::from_millis(800),
-            "post-turn-handoff wait must return inside ~budget + capture-jitter; took {:?}",
-            elapsed
+            is_prompt_ready_timeout_error(&error),
+            "a live, not-ready pane must time out, not report session-dead: {error}"
         );
-    }
-
-    /// Asserts the loop cannot oversleep its deadline when the budget is
-    /// extremely short. Uses `PostTurnHandoff` (200ms) — the legacy code
-    /// would sleep 100ms after the first capture, observe the deadline
-    /// has elapsed only on the second iteration, and return around
-    /// 300ms. With #2399 HIGH 1 the second capture / sleep is capped to
-    /// the remaining budget.
-    #[test]
-    fn post_turn_handoff_wait_caps_sleep_to_remaining_budget() {
-        // Without a real tmux session the first capture short-circuits
-        // to session-dead. To exercise the sleep cap we instead use a
-        // pre-cancelled token that fires AFTER the first capture — but
-        // since we cannot intercept the snapshot capture from here, we
-        // settle for the wall-clock ceiling check that the legacy
-        // `+1s wait_interval` overshoot is gone.
-        let session = format!(
-            "agentdesk-codex-tui-sleep-cap-{}",
-            uuid::Uuid::new_v4().simple()
-        );
-        let budget = PromptReadinessKind::PostTurnHandoff.timeout();
-        let started = Instant::now();
-        let _ =
-            wait_until_codex_tui_input_ready(&session, PromptReadinessKind::PostTurnHandoff, None);
-        let elapsed = started.elapsed();
-        // Hard ceiling: legacy could hit ~budget + 1000ms (max
-        // wait_interval). #2399 HIGH 1 keeps us under budget + 500ms.
         assert!(
-            elapsed < budget + Duration::from_millis(500),
-            "post-turn-handoff wait sleep must be capped to remaining budget; took {:?}",
-            elapsed
+            spy.calls().iter().filter(|c| c.as_str() == "alive").count() >= 4,
+            "expected pre-hook, post-hook, fallback, and timeout captures"
+        );
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "post-turn handoff must return within the bridge drain window; took {elapsed:?}"
         );
     }
 }

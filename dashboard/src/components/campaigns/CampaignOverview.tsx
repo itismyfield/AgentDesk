@@ -153,7 +153,7 @@ export default function CampaignOverview({ tasks, limit, showPr, hasTracker = fa
         totalCount={tasks.length}
         doneCount={settledCount}
         doneSub={counts.skipped > 0
-          ? tr(`완료 ${counts.done} · 건너뜀 ${counts.skipped} 포함`, `${counts.done} completed · ${counts.skipped} skipped incl.`)
+          ? tr(`완료 ${counts.done} · 건너뜀 ${counts.skipped} 포함`, `${counts.done} completed · incl. ${counts.skipped} skipped`)
           : tr(`${counts.done} / ${tasks.length}`, `${counts.done} of ${tasks.length}`)}
         openCount={openCount}
         runningCount={counts.running}

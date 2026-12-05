@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 
+mod card_transcripts;
 mod stage_validation;
-mod transcripts;
 use stage_validation::{validate_pipeline_stages, validate_supported_stage_changes};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
+
+use crate::utils::api::clamp_api_limit;
 
 /// Accepted `on_failure` values for a `pipeline_stages` row.
 pub const STAGE_ON_FAILURE_VALUES: &[&str] =
@@ -305,7 +307,8 @@ impl<'a> PipelineRouteService<'a> {
         limit: usize,
     ) -> Result<Vec<Value>, PipelineRouteError> {
         self.ensure_card_exists(card_id).await?;
-        transcripts::list_card_transcripts_pg(self.pool, card_id, limit)
+        let limit = clamp_api_limit(Some(limit));
+        card_transcripts::list_card_transcripts_pg(self.pool, card_id, limit)
             .await
             .map_err(|error| PipelineRouteError::Database(format!("transcripts: {error}")))
     }

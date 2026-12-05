@@ -153,15 +153,6 @@ export function buildCampaignLoopModel(
     return count;
   };
 
-  const hasOpenBefore = (stage: CanonicalStage): boolean => {
-    const orderIdx = MAINLINE_STAGES.indexOf(stage);
-    for (let i = 0; i < orderIdx; i += 1) {
-      if (openByStage[MAINLINE_STAGES[i]].length > 0) return true;
-    }
-    if (stage === "merge" && openByStage.repair.length > 0) return true;
-    return false;
-  };
-
   const steps: LoopStep[] = STAGE_ORDER.map((stage) => {
     const here = openByStage[stage];
     const isHeldTask = (t: OverviewTask) =>

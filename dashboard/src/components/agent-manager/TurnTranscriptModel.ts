@@ -37,19 +37,43 @@ export function toneLabel(tone: TranscriptTone, tr: TranscriptTranslator): strin
   }
 }
 
-export function formatTranscriptEventStatus(
+const EVENT_STATUS_LABELS: Record<string, [string, string]> = {
+  ok: ["성공", "Success"],
+  success: ["성공", "Success"],
+  done: ["완료", "Completed"],
+  completed: ["완료", "Completed"],
+  complete: ["완료", "Completed"],
+  running: ["진행 중", "Running"],
+  in_progress: ["진행 중", "Running"],
+  working: ["진행 중", "Working"],
+  active: ["연결됨", "Active"],
+  connected: ["연결됨", "Connected"],
+  disconnected: ["연결 종료", "Disconnected"],
+  closed: ["연결 종료", "Closed"],
+  idle: ["유휴", "Idle"],
+  backlog: ["백로그", "Backlog"],
+  todo: ["대기", "Todo"],
+  ready: ["대기", "Ready"],
+  pending: ["대기 중", "Pending"],
+  waiting: ["대기 중", "Waiting"],
+  queued: ["대기 중", "Queued"],
+  requested: ["대기 중", "Requested"],
+  review: ["리뷰", "Review"],
+  blocked: ["막힘", "Blocked"],
+  error: ["실패", "Failed"],
+  failed: ["실패", "Failed"],
+  fail: ["실패", "Failed"],
+};
+
+/** Maps raw timeline/transcript status keys to localized display labels. */
+export function formatEventStatus(
   status: string | null | undefined,
   tr: TranscriptTranslator,
 ): string | null {
   const trimmed = status?.trim();
   if (!trimmed) return null;
-  const key = trimmed.toLowerCase();
-  if (key === "success" || key === "ok") return tr("성공", "Success");
-  if (key === "done" || key === "completed" || key === "complete") return tr("완료", "Completed");
-  if (key === "running" || key === "in_progress" || key === "active") return tr("실행 중", "Running");
-  if (key === "pending" || key === "waiting" || key === "queued") return tr("대기", "Waiting");
-  if (key === "error" || key === "failed" || key === "fail") return tr("실패", "Failed");
-  return trimmed;
+  const entry = EVENT_STATUS_LABELS[trimmed.toLowerCase()];
+  return entry ? tr(entry[0], entry[1]) : trimmed;
 }
 
 export function eventTone(event: api.SessionTranscriptEvent): TranscriptTone {

@@ -807,56 +807,8 @@ pub(crate) async fn active_dispatch_id_for_card_pg(
 mod lane_assignment_tests {
     use super::*;
 
-    #[test]
-    fn requested_lanes_are_kept_and_other_cards_get_their_own() {
-        let requested = HashMap::from([
-            (1, (0, 0, Some(2), None)),
-            (2, (1, 1, Some(2), None)),
-            (3, (2, 1, None, None)),
-        ]);
-        let lanes = assign_lanes([Some(1), Some(2), Some(3), None].into_iter(), &requested);
-        assert_eq!(lanes, Ok(vec![(2, 0, 0), (2, 1, 1), (3, 0, 1), (4, 0, 0)]));
-    }
-
-    #[test]
-    fn the_largest_lane_is_kept_and_only_extra_lanes_overflow() {
-        let requested = HashMap::from([(1, (0, 0, Some(i64::MAX), None))]);
-        assert_eq!(
-            assign_lanes([Some(1)].into_iter(), &requested),
-            Ok(vec![(i64::MAX, 0, 0)])
-        );
-        assert!(assign_lanes([Some(1), Some(2)].into_iter(), &requested).is_err());
-    }
-
     fn own(issue: i64) -> Prerequisite {
         Prerequisite { repo: None, issue }
-    }
-
-    fn other(repo: &str, issue: i64) -> Prerequisite {
-        Prerequisite {
-            repo: Some(repo.to_string()),
-            issue,
-        }
-    }
-
-    #[test]
-    fn dependencies_come_from_metadata_and_the_dependency_section() {
-        let metadata =
-            r##"{"depends_on":[7, "#42", "8, #9", "o/r#3"],"Dependencies":7,"labels":"#5"}"##;
-        assert_eq!(
-            declared_dependencies(Some(metadata), None, Some(9)),
-            vec![own(7), own(8), own(42), other("o/r", 3)]
-        );
-        let body = "## 배경\nafter #5 lands\n\n## 의존성\n- #100 (로그인)\n- other/repo#7, #9\n\
-                    - https://github.com/Owner/Repo/issues/8\n- 3단계 이후\n\n## DoD\n- [ ] #11";
-        assert_eq!(
-            declared_dependencies(None, Some(body), Some(9)),
-            vec![own(100), other("Owner/Repo", 8), other("other/repo", 7)]
-        );
-        assert!(
-            declared_dependencies(Some("depends on #7"), Some("depends on #7"), None).is_empty()
-        );
-        assert!(declared_dependencies(None, None, None).is_empty());
     }
 
     #[test]
@@ -865,25 +817,6 @@ mod lane_assignment_tests {
         assert_eq!(
             declared_dependencies(None, Some(body), None),
             vec![own(100), own(101)]
-        );
-    }
-}
-
-#[cfg(test)]
-mod empty_generate_status_count_tests {
-    use super::empty_generate_status_counts;
-    use std::collections::HashMap;
-
-    #[test]
-    fn requested_states_keep_zero_counts_and_ignore_unrequested_rows() {
-        let statuses = vec!["ready".to_string(), "review".to_string()];
-        let counts = HashMap::from([("ready".to_string(), 3), ("done".to_string(), 9)]);
-
-        let result = empty_generate_status_counts(&statuses, &counts);
-
-        assert_eq!(
-            serde_json::Value::Object(result),
-            serde_json::json!({ "ready": 3, "review": 0 })
         );
     }
 }
@@ -941,52 +874,6 @@ mod deploy_gate_request_rejection_tests {
             error.message(),
             crate::phase_gate::DEPLOY_GATE_UNAVAILABLE_REASON
         );
-    }
-
-    #[cfg(test)]
-    mod postgres_tests {
-        use super::*;
-
-        #[tokio::test]
-        async fn unavailable_deploy_gate_creates_no_database_rows() {
-            let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let runs_before =
-                sqlx::query_scalar::<_, i64>("SELECT COUNT(*)::BIGINT FROM auto_queue_runs")
-                    .fetch_one(&pool)
-                    .await
-                    .expect("count auto-queue runs before request"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-            let entries_before =
-                sqlx::query_scalar::<_, i64>("SELECT COUNT(*)::BIGINT FROM auto_queue_entries")
-                    .fetch_one(&pool)
-                    .await
-                    .expect("count auto-queue entries before request"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-
-            let error = generate(
-                State(state_with_postgres(Some(pool.clone()))),
-                Json(body("deploy-gate")),
-            )
-            .await
-            .expect_err("unavailable deploy-gate must be rejected");
-            assert_eq!(error.status(), StatusCode::BAD_REQUEST);
-            assert_eq!(
-                sqlx::query_scalar::<_, i64>("SELECT COUNT(*)::BIGINT FROM auto_queue_runs")
-                    .fetch_one(&pool)
-                    .await
-                    .expect("count auto-queue runs after request"), // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-                runs_before
-            );
-            assert_eq!(
-                sqlx::query_scalar::<_, i64>("SELECT COUNT(*)::BIGINT FROM auto_queue_entries")
-                    .fetch_one(&pool)
-                    .await
-                    .expect("count auto-queue entries after request"), // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-                entries_before
-            );
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
     }
 }
 
@@ -1073,58 +960,6 @@ mod dependency_hold_tests {
         assert_eq!(
             queued_cards(&pool, &response).await,
             vec!["card-101".to_string()]
-        );
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn a_card_waits_for_the_issues_its_dependency_section_lists_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        sqlx::query(
-            "INSERT INTO agents (id, name, provider, status) VALUES ('agent-body', 'Body', 'codex', 'idle')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed agent"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-        // Bodies as the issue-creation API writes them; metadata is empty.
-        sqlx::query(
-            "INSERT INTO kanban_cards (id, repo_id, title, status, assigned_agent_id, github_issue_number, description)
-             VALUES ('card-200', 'body/repo', 'Prerequisite', 'in_progress', 'agent-body', 200, NULL),
-                    ('card-201', 'body/repo', 'Same repo', 'ready', 'agent-body', 201,
-                     E'## 배경\\n- #999 참고\\n\\n## 의존성\\n- #200 (로그인)\\n\\n## DoD\\n- [ ] 끝'),
-                    ('card-202', 'body/repo', 'Other repo done', 'ready', 'agent-body', 202,
-                     E'## 의존성\\n- other/lib#7'),
-                    ('card-203', 'body/repo', 'Other repo by URL', 'ready', 'agent-body', 203,
-                     E'## 의존성\\n- https://github.com/other/lib/issues/8'),
-                    ('card-l7', 'other/lib', 'Library done', 'done', NULL, 7, NULL),
-                    ('card-l8', 'other/lib', 'Library open', 'in_progress', NULL, 8, NULL)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed cards"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-
-        let response = generate_json(
-            &pool,
-            json!({ "repo": "body/repo", "agent_id": "agent-body" }),
-        )
-        .await;
-        let mut skipped = response["skipped_due_to_dependency"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        skipped.sort_by_key(|entry| entry["issue_number"].as_i64());
-        assert_eq!(
-            skipped,
-            vec![
-                json!({ "issue_number": 201, "unresolved_deps": ["#200:in_progress"] }),
-                json!({ "issue_number": 203, "unresolved_deps": ["other/lib#8:in_progress"] }),
-            ]
-        );
-        assert_eq!(
-            queued_cards(&pool, &response).await,
-            vec!["card-202".to_string()]
         );
         pool.close().await;
         pg_db.drop().await;

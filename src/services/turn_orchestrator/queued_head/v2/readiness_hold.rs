@@ -1,13 +1,14 @@
 //! A readiness hold gives the owner's unattempted front one fixed deadline; there the owner refuses
 //! it without an attempt unless a reserve won first. Both are actor turns, so exactly one wins.
-//! Under the staged pre-key hold policy the hold only times its original's wait; nothing ends it.
+//! Under the staged pre-key hold policy the hold times its original's abnormal wait; at its
+//! 10-minute cap the owner retains the original unsent with one notice instead.
 use super::*;
 use crate::db::turns::TerminalOutcome;
 
 /// How long a held front waits for a ready read before the owner refuses it unsent.
 const READINESS_HOLD_MS: u64 = 10_000;
 
-/// The leaf deadline an uncapped hold records; no owner path takes its original out there.
+/// How long an uncapped hold waits before the owner retains its original unsent.
 const HOLD_DEADLINE_MS: u64 = 600_000;
 
 /// Why a first reserve records its original's hold: the wait is counted from that grant.
@@ -17,13 +18,17 @@ pub(super) const FIRST_ATTEMPT: &str = "first_attempt";
 #[cfg(unix)]
 const START_UNPROVEN: &str = "start_unproven";
 
-/// Whether the staged pre-key hold policy governs `original`'s channel: its hold is never a due.
+/// Whether the staged pre-key hold policy governs `original`'s channel: its due retains, not refuses.
 pub(super) fn uncapped(original: &PendingQueueItem) -> bool {
     use crate::services::claude_tui::owner_input::pre_key_hold_enabled;
     original.channel_id.is_some_and(pre_key_hold_enabled)
 }
 
 impl ReadinessHold {
+    fn cap_at(&self) -> u64 {
+        self.started_at_ms.saturating_add(HOLD_DEADLINE_MS)
+    }
+
     /// Matches only the surviving prefix of the first held unit, excluding its front.
     pub(super) fn matching_followers<'a>(
         &'a self,
@@ -48,11 +53,9 @@ impl Owner {
         if !self.front().is_some_and(|f| is_front(&f, front)) {
             return Err("not the owner's unattempted front".into());
         }
-        if let Some(hold) = self
-            .snapshot
-            .hold_for_member(&refused::refused_member(&front.1))
-        {
-            return Ok(hold.clone());
+        if let Some(hold) = self.snapshot.readiness_hold(&front.1).cloned() {
+            self.finish_boot_read(&front.1);
+            return Ok(hold);
         }
         let mut next = self.snapshot.clone();
         let followers = self.followers();
@@ -127,12 +130,16 @@ impl Owner {
     }
 
     /// Starts the wait clock of the uncapped front a drive granted: its stored hold's start, else
-    /// `now`. Kept in memory only; the first reserve or start wait records it.
+    /// the start an earlier grant of the same original opened, else `now`. Kept in memory only;
+    /// the first reserve or start wait records it, and only an ended episode clears it.
     #[cfg(unix)]
     pub fn open_episode(&mut self, front: &Front, now: u64) {
         let member = refused::refused_member(&front.1);
         let held = self.snapshot.hold_for_member(&member);
-        let started = held.map_or(now, |hold| hold.started_at_ms);
+        let open = (self.granted.as_ref()).filter(|(granted, _)| *granted == member);
+        let started = (held.map(|hold| hold.started_at_ms))
+            .or_else(|| open.map(|(_, started)| *started))
+            .unwrap_or(now);
         self.granted = Some((member, started));
     }
 
@@ -164,6 +171,17 @@ impl Owner {
             .map(drop)
     }
 
+    /// A pre-reserve refusal keeps the clock opened by its grant, if the episode is still active.
+    #[cfg(unix)]
+    pub fn keep_pre_reserve_episode(&mut self, front: &Front) -> Result<(), String> {
+        if let Some(started) = self.granted_start(&front.1)
+            && (self.claimed(front.1.message_id, front) || self.grant_number_of(front).is_some())
+        {
+            self.hold_readiness(front, FIRST_ATTEMPT, started)?;
+        }
+        Ok(())
+    }
+
     /// Ends the front's episode behind a live turn: its hold and granted start go, so a later
     /// unproven wait starts a new clock.
     #[cfg(unix)]
@@ -172,14 +190,15 @@ impl Owner {
             return Err("not the owner's unattempted front".into());
         }
         let member = refused::refused_member(&front.1);
+        let mut next = self.snapshot.clone();
+        if next.end_episode(&member) {
+            self.commit(next)?;
+            self.finish_boot_read(&front.1);
+        }
         if (self.granted.as_ref()).is_some_and(|(granted, _)| *granted == member) {
             self.granted = None;
         }
-        let mut next = self.snapshot.clone();
-        match next.end_episode(&member) {
-            true => self.commit(next),
-            false => Ok(()),
-        }
+        Ok(())
     }
 
     /// The timed hold of an unattempted front, an identity hold included.
@@ -188,6 +207,53 @@ impl Owner {
             return None;
         }
         self.snapshot.readiness_hold(self.snapshot.items.first()?)
+    }
+
+    /// Remembers only episodes already overdue at boot. Repeat recovery preserves judgements
+    /// already made by this owner.
+    pub(super) fn remember_boot_holds(&mut self, now: u64) {
+        self.unread_boot_holds.get_or_insert_with(|| {
+            let staged = self.snapshot.uncapped();
+            self.snapshot
+                .readiness_holds
+                .iter()
+                .filter(|hold| staged && now >= hold.cap_at())
+                .map(|hold| {
+                    let member = RefusedMember {
+                        identity: hold.identity.clone(),
+                        fingerprint: hold.fingerprint.clone(),
+                    };
+                    (member, hold.started_at_ms)
+                })
+                .collect()
+        });
+    }
+
+    fn awaits_boot_read(&self, hold: &ReadinessHold) -> bool {
+        self.unread_boot_holds.as_ref().is_some_and(|holds| {
+            holds.iter().any(|(member, started)| {
+                *started == hold.started_at_ms
+                    && member.identity == hold.identity
+                    && member.fingerprint == hold.fingerprint
+            })
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn front_awaits_boot_read(&self) -> bool {
+        self.front_hold()
+            .is_some_and(|hold| self.awaits_boot_read(hold))
+    }
+
+    pub(super) fn finish_boot_read(&mut self, original: &PendingQueueItem) {
+        if let Some(holds) = self
+            .unread_boot_holds
+            .as_mut()
+            .filter(|holds| !holds.is_empty())
+        {
+            let member = refused::refused_member(original);
+            holds.retain(|(unread, _)| *unread != member);
+        }
     }
 
     /// Refuses the expired front `expected` holds in one commit: its unit leaves, origins fail,
@@ -205,6 +271,7 @@ impl Owner {
             .cloned()
             .collect();
         let mut next = self.snapshot.clone();
+        let scheduled_receipts = next.scheduled_refusal_receipts(unit.iter(), None);
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
         for item in &unit {
             next.items.remove(0);
@@ -218,6 +285,7 @@ impl Owner {
                 identity: expected.identity.clone(),
             },
             members: unit.iter().map(refused::refused_member).collect(),
+            scheduled_receipts,
             reason: format!("readiness_deadline: {}", expected.cause),
             notice: NoticeIntent {
                 kind: refused::READINESS_UNPROVEN.into(),
@@ -232,16 +300,91 @@ impl Owner {
         Ok(true)
     }
 
-    /// Refuses the current front if its hold expired; `tick` and the boot recovery call it before
-    /// any drive looks at the front.
-    pub(super) fn refuse_expired_front(&mut self, now: u64) -> Result<(), String> {
+    /// The due of the front's hold under the current policy: an uncapped hold is capped from its
+    /// start, so a hold recorded before the policy turned on keeps its start, not its due.
+    pub(super) fn front_due(&self) -> Option<u64> {
+        let hold = self.front_hold()?;
         if self.snapshot.items.first().is_some_and(uncapped) {
+            return (!self.awaits_boot_read(hold)).then(|| hold.cap_at());
+        }
+        Some(hold.due_at_ms)
+    }
+
+    /// Ends the current front if its hold expired: refused, or retained at an uncapped hold's cap.
+    /// `tick` and the boot recovery call it first; one policy read never mixes OFF's due into ON.
+    pub(super) fn refuse_expired_front(&mut self, now: u64, boot: bool) -> Result<(), String> {
+        let Some(hold) = self.front_hold().cloned() else {
             return Ok(());
+        };
+        match self.snapshot.items.first().is_some_and(uncapped) {
+            // A clock gone back is a wait, not a cap: only `now` past start + cap ends it.
+            true if boot || now < hold.cap_at() || self.awaits_boot_read(&hold) => Ok(()),
+            true => self.retain_capped_front(&hold, now),
+            false => self.refuse_readiness_front(&hold, now).map(drop),
         }
-        match self.front_hold().filter(|hold| hold.expired(now)).cloned() {
-            Some(hold) => self.refuse_readiness_front(&hold, now).map(drop),
-            None => Ok(()),
+    }
+
+    /// At the cap, retains the uncapped front's unit unsent and owes one resend notice in one commit.
+    /// Withdrawing its grant or claim prevents a late writer from reserving and sending a key.
+    pub(super) fn retain_capped_front(
+        &mut self,
+        expected: &ReadinessHold,
+        now: u64,
+    ) -> Result<(), String> {
+        let unit: Vec<PendingQueueItem> = std::iter::once(&self.snapshot.items[0])
+            .chain(expected.matching_followers(self.snapshot.items.iter().skip(1)))
+            .cloned()
+            .collect();
+        let mut next = self.snapshot.clone();
+        next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
+        for original in &unit {
+            next.retained_inputs.push(RetainedInput {
+                input: InputAttempt {
+                    identity: sources::identity(original),
+                    original: original.clone(),
+                    phase: HeadPhase::Reserved,
+                    attempt: None,
+                    payload: None,
+                    confirmation_deadline_ms: None,
+                    resolved_source: None,
+                    payload_window: None,
+                    routine_delivery: None,
+                    resolved_target: None,
+                    preparation_hold: None,
+                    legacy_attempt: None,
+                },
+                reason: RetainedReason::Rejected {
+                    reason: format!("readiness_cap: {}", expected.cause),
+                    start_failure: None,
+                },
+                disposition: Some(RetainedDisposition::KnownNotSent),
+                notice: NoticeIntent {
+                    kind: "retained_retry_required".into(),
+                    enqueued: false,
+                },
+            });
         }
+        for bind in &mut next.admission_binds {
+            if let BindAt::Queued { index, .. } = &mut bind.at {
+                if *index < unit.len() {
+                    bind.at = BindAt::Opaque;
+                } else {
+                    *index -= unit.len();
+                }
+            }
+        }
+        next.items.drain(..unit.len());
+        let dropped = super::effort_continue::Dropped::Only(&unit);
+        super::effort_continue::close_dropped(&mut next, dropped);
+        for item in &unit {
+            next.handoff_input_left(&sources::identity(item));
+        }
+        next.readiness_holds.retain(|hold| hold != expected);
+        self.commit(next)?;
+        self.revoke_front();
+        self.granted = None;
+        self.held = None;
+        Ok(())
     }
 
     /// Whether the attempted head's original reached its readiness due; its first key then never
@@ -341,7 +484,20 @@ impl SnapshotV2 {
                 || hold.identity != member.identity
                 || hold.fingerprint != member.fingerprint
         });
-        self.readiness_holds.len() != before
+        // Its notice keeps its message, but a later episode times its stages from its own start;
+        // a request still open keeps the pin until it settles.
+        let mut unpinned = false;
+        for notice in (self.hold_notices.iter_mut()).filter(|notice| notice.names(member)) {
+            if notice.started_at_ms.is_none() || notice.episode_ended {
+                continue;
+            }
+            unpinned = true;
+            match notice.pending {
+                Some(_) => notice.episode_ended = true,
+                None => notice.started_at_ms = None,
+            }
+        }
+        self.readiness_holds.len() != before || unpinned
     }
 
     /// A retry keeps the first deadline and the first unit it covers.

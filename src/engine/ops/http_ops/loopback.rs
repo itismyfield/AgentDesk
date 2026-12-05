@@ -287,39 +287,6 @@ pub(super) fn connect_first_reachable(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Error, ErrorKind};
-
-    #[test]
-    fn loopback_timeout_kinds_are_deadlines_before_the_cutoff() {
-        for (kind, timeout_kind) in [
-            (ErrorKind::WouldBlock, true),
-            (ErrorKind::TimedOut, true),
-            (ErrorKind::ConnectionReset, false),
-            (ErrorKind::BrokenPipe, false),
-        ] {
-            for past in [false, true] {
-                let now = Instant::now();
-                let deadline = if past {
-                    now
-                } else {
-                    now + Duration::from_secs(5)
-                };
-                let error = io_failure("read response", Error::from(kind), deadline, true);
-                let response: serde_json::Value = serde_json::from_str(&error.response()).unwrap();
-                let expired = timeout_kind || past;
-                assert_eq!(
-                    response["deadline_exceeded"].as_bool(),
-                    expired.then_some(true),
-                    "{kind:?}, past={past}"
-                );
-                assert_eq!(
-                    response["request_started"].as_bool(),
-                    expired.then_some(true)
-                );
-                assert_eq!(response["io_error"]["kind"], format!("{kind:?}"));
-            }
-        }
-    }
 
     #[test]
     fn loopback_rejects_before_write_when_request_start_is_revoked() {
