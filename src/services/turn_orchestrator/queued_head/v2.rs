@@ -28,6 +28,7 @@ pub use retained::permanent_no_key;
 pub(crate) mod retry_wait;
 pub mod rotation;
 pub(crate) mod routine_settlement;
+mod scheduled_settlement;
 pub mod source_admission;
 pub mod sources;
 pub(crate) mod start_failure;

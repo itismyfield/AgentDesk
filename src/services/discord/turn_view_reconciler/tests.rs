@@ -1275,7 +1275,6 @@ async fn cold_terminal_uses_persisted_pending_adder_identity_after_identity_chan
         snapshot_reactions(&cold, target),
         vec![expected('✅', "adder-bot")]
     );
-    cold.evict_finalized(target, &owner);
 }
 
 #[tokio::test]
