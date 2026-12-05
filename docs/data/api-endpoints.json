@@ -9345,7 +9345,21 @@
   },
   {
     "category": "ops",
-    "description": "Cached rate limits per provider and auth profile. Missing profile_id is read as default.",
+    "description": "Quota observations from the serving node, available in Full and Runner profiles under the configured API authentication. Returns hostname, instance_id and provider entries for claude, codex, antigravity_claude and antigravity_gemini. Provider status is ok, stale (last Claude snapshot after a failed refresh) or unavailable (accounts empty). Accounts expose only slot_id, masked label, active, paused, measured_at and windows. Claude windows are 5h, 7d and fable_7d. Codex windows are 5h, 7d and credits. Both Antigravity entries expose an unmeasured usage window. Missing measurements have used: null. Reported credits use native units and may include a balance. Valid reset times use resets_at_kst with +09:00. Account state and measurement timestamps may be null.",
+    "method": "GET",
+    "path": "/api/quotas/local",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Quota observations for the serving node and registered peers. Requires an admin API runtime profile and uses the configured API authentication. Returns registry_status (ok or unavailable) and a nodes array. Each node has instance_id, hostname, lookup_status (reached, lookup_failed or unsupported), nullable lookup_error, and providers in the same format as /api/quotas/local. A timed-out peer has lookup_error timeout. A peer returning 404 is unsupported. Failed and unsupported nodes have providers: null. Reached nodes preserve provider status, measured zeroes, null measurements, and +09:00 reset times. The response is available when individual peers or the registry fail.",
+    "method": "GET",
+    "path": "/api/quotas/overview",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Cached rate limits per provider and auth profile. Missing profile_id is read as default. Unmeasured Codex buckets return used and remaining as null after refresh. A missing Codex reset is null.",
     "example": {
       "request": {},
       "response": {
@@ -12289,7 +12303,7 @@
   },
   {
     "category": "agents",
-    "description": "Store a Decision request an agent asks its operator: a question with two to five options. The request is stored once per idempotency key within the agent and its logical channel; the same key, body and capability answers the same request (created=false), another body or capability gets 409 idempotency_conflict. Only the SHA-256 of the requester capability is stored. Nothing is posted to Discord yet: the answer is 202 with publication=pending, and no button or notice exists. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
+    "description": "Store a Decision request an agent asks its operator: a question with two to five options. The request is stored once per idempotency key within the agent and its logical channel; the same key, body and capability answers the same request (created=false), another body or capability gets 409 idempotency_conflict. Only the SHA-256 of the requester capability is stored. The answer is 202 with the stored publication state. A new request starts pending (no journal). A replay can report posting (in progress or outcome unknown), disabled (starter confirmed), or post_failed (definite rejection). When present, forum_id, forum_thread_id and forum_message_id are string IDs and publication_error is the rejection reason. This route currently stores the request without dispatching a Discord post. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
     "error_example": {
       "request": {
         "body": {
@@ -12338,7 +12352,7 @@
         "request_id": "00000000-0000-4000-8000-000000000002"
       },
       "scenario": "happy",
-      "status": 200
+      "status": 202
     },
     "method": "POST",
     "params": {
@@ -12401,7 +12415,7 @@
   },
   {
     "category": "agents",
-    "description": "Read a stored Decision request as its requester: its agent, channels, ref, title, context and options, with publication=pending while nothing is posted. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Read a stored Decision request as its requester: its agent, channels, ref, title, context and options. The publication fields are the same as in POST /api/decisions: pending before the journal, posting during the attempt or while its outcome is unknown, disabled for a confirmed starter, or post_failed on definite rejection. Optional fields are forum_id, forum_thread_id, forum_message_id and publication_error. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "path": {
