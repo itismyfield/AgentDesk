@@ -407,18 +407,23 @@ check_runtime_guide_deploy() (
     cargo() { printf '%s\n' "$*" >>"$GUIDE_BUILD_CALLS"; return 97; }
     launchctl() { printf '%s\n' "$*" >>"$GUIDE_RESTART_CALLS"; return 97; }
     curl() { return 7; }
-    export -f ssh gh cargo launchctl curl
+    tmux() {
+        [ "$1" = new-session ] || return 97
+        env -u AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY bash "${*: -1}" || true
+    }
+    export -f ssh gh cargo launchctl curl tmux
 
-    for label in guide-only mixed workflow-mixed peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry; do
+    for label in guide-only mixed workflow-mixed force-full peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry; do
         target="$guide_sha"
         peer_source="$source_sha"
         allow_dirty=0
         guide_only=0
-        export GUIDE_PEER_DROP_REPLY=0
+        export GUIDE_PEER_DROP_REPLY=0 AGENTDESK_DEPLOY_FORCE_FULL=0
         case "$label" in
             guide-only) guide_only=1; peer_source="$SHA_C" ;;
             mixed) target="$mixed_sha" ;;
             workflow-mixed) guide_only=1; target="$mixed_sha" ;;
+            force-full) AGENTDESK_DEPLOY_FORCE_FULL=1 ;;
             peer-mixed) peer_source="$SHA_B" ;;
             unknown-source) peer_source=0000000000000000000000000000000000000000 ;;
             deleted) target="$deleted_sha" ;;
@@ -449,8 +454,20 @@ check_runtime_guide_deploy() (
             printf 'mismatched binary\n' >"$peer_root/bin/agentdesk"
         fi
         rc=0
-        out="$(AGENTDESK_DEPLOY_TARGET_SHA="$target" AGENTDESK_DEPLOY_ALLOW_DIRTY="$allow_dirty" \
-            AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY="$guide_only" "$DEPLOY_SH" 2>&1)" || rc=$?
+        if [ "$label" = workflow-mixed ]; then
+            TMUX=stub AGENTDESK_REPORT_CHANNEL_ID=test AGENTDESK_REPORT_PROVIDER=test \
+                AGENTDESK_DEPLOY_DELAY_SECS=0 AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=1 \
+                AGENTDESK_DEPLOY_TARGET_SHA="$target" "$DEPLOY_SH" >"$TMP_ROOT/detach-out" 2>&1
+            out="$(cat "$leader_root/runtime/self_hosted_deploy/"*.log)"
+            grep -qF 'Guide-only target is incompatible' <<<"$out" \
+                || fail_test "$label: the detached child lost guide-only mode: $out"
+            grep -qF 'DEPLOY FAILED' <<<"$out" \
+                || fail_test "$label: expected a failed detached child: $out"
+            rc=1
+        else
+            out="$(AGENTDESK_DEPLOY_TARGET_SHA="$target" AGENTDESK_DEPLOY_ALLOW_DIRTY="$allow_dirty" \
+                AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY="$guide_only" "$DEPLOY_SH" 2>&1)" || rc=$?
+        fi
         case "$label" in
             guide-only|same-sha-retry)
                 [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \

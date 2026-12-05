@@ -110,10 +110,13 @@ AGENTDESK_REPO_DIR=\"\$PWD\" AGENTDESK_DEPLOY_NO_DETACH=1 AGENTDESK_DEPLOY_RUNTI
     sed -nE 's/^RUNTIME_GUIDE_SHA256 ([a-f0-9]{64})$/\1/p' <<<"$output"
 }
 
-_try_deploy_runtime_guide() {
+_try_sync_release_guides() {
     local target blob peer peer_hash local_hash status=0
     [ "$DEPLOY_TEST_MODE" != 1 ] && [ "$DEPLOY_PEER_INVOCATION" != 1 ] &&
         [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 3
+    [ "${AGENTDESK_DEPLOY_FORCE_FULL:-0}" != 1 ] &&
+        [ "${AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS:-0}" != 1 ] &&
+        [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" != 1 ] || return 3
     [ "$DEPLOY_ALL_NODES" = 1 ] || [ "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}" = 1 ] || return 3
     target="$(_runtime_guide_git rev-parse --verify 'HEAD^{commit}')" || return 3
     [ -z "$DEPLOY_TARGET_SHA" ] || [ "$target" = "$DEPLOY_TARGET_SHA" ] || return 3
@@ -155,16 +158,16 @@ _try_deploy_runtime_guide() {
     echo "✓ Runtime guide updated from $target on both release nodes (SHA-256 $local_hash) without restarting"
 }
 
-_install_release_runtime_guide() {
-    local target
+_prepare_release_runtime_guide() {
     # A verified build identity takes precedence over the checkout when available.
-    target="${STAGED_SOURCE_ID%% *}"
-    if [ -z "$target" ]; then
-        target="${DEPLOY_TARGET_SHA:-HEAD}"
-    fi
-    if ! _install_runtime_guide "$REPO" "$ADK_REL" "$target"; then
-        echo "✗ [local] Could not install the release runtime guide from $target" >&2
-        return 1
+    RELEASE_GUIDE_TARGET="${STAGED_SOURCE_ID%% *}"
+    RELEASE_GUIDE_TARGET="${RELEASE_GUIDE_TARGET:-${DEPLOY_TARGET_SHA:-HEAD}}"
+    RELEASE_GUIDE_BLOB="$(_runtime_guide_blob "$RELEASE_GUIDE_TARGET")"
+}
+
+_publish_release_runtime_guide() {
+    if ! _install_runtime_guide_blob "$RELEASE_GUIDE_BLOB" >/dev/null; then
+        echo "⚠ [local] Could not install the release runtime guide from $RELEASE_GUIDE_TARGET" >&2
     fi
 }
 
@@ -174,7 +177,8 @@ _dispatch_runtime_guide_deploy() {
         _update_runtime_guide_on_peer "$AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET" || exit "$?"
         exit 0
     fi
-    _try_deploy_runtime_guide || status=$?
+    # 3 means no guide update was attempted. A failed update never falls back.
+    _try_sync_release_guides || status=$?
     case "$status" in
         0) echo "═══ Deploy Complete ═══"; exit 0 ;;
         3) [ "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}" = 1 ] || return 0
