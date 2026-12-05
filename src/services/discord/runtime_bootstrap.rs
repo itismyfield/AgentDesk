@@ -364,9 +364,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     )
     .await;
     if !gateway_outcome.starts_provider_runtime() {
-        // Lease ownership is unknown. No intake worker or restart poller has
-        // been spawned, so this health-blind SharedData cannot outlive run_bot.
-        shutdown_remaining.fetch_sub(1, Ordering::AcqRel);
+        gateway_outcome.release_boot_slot(&shared);
         return;
     }
 
@@ -394,6 +392,10 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         }
         GatewayLeaseOutcome::Failed => {
             unreachable!("failed lease outcomes return before provider runtime startup")
+        }
+        #[cfg(unix)]
+        GatewayLeaseOutcome::Stopped => {
+            unreachable!("stopped lease outcomes return before provider runtime startup")
         }
     };
 
