@@ -174,6 +174,18 @@ pub struct Rotation {
     /// Devices linked by a prefix-verified rekey, indexed by the installed source key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) devices: BTreeMap<String, Vec<u64>>,
+    /// Presence records the warning; a settled prefix also permits skipping replay.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) missing_parked: BTreeMap<String, Option<SettledParkedPrefix>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SettledParkedPrefix {
+    pub(crate) through: u64,
+    pub(crate) prefix_hash: String,
+    pub(crate) bind_seq: u64,
+    pub(crate) owed_from: u64,
+    pub(crate) captured_any: bool,
 }
 
 impl Rotation {

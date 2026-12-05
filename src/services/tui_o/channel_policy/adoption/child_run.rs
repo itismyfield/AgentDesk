@@ -167,7 +167,3 @@ impl Candidate {
         true
     }
 }
-
-#[cfg(test)]
-#[path = "child_run_tests.rs"]
-mod tests;

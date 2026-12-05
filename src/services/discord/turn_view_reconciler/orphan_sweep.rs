@@ -102,14 +102,7 @@ pub async fn sweep_orphan_tui_anchor_reactions(
         "orphan_tui_anchor_sweep",
     )
     .await;
-    cleared
-        + intake::sweep(
-            &shared.turn_view_reconciler,
-            shared,
-            now,
-            &holds_before_removal,
-        )
-        .await
+    cleared + intake::sweep(&shared.turn_view_reconciler, shared, now).await
 }
 
 /// A persisted `tui_direct_bot_anchor` target currently in the `⏳` (Pending)
@@ -746,6 +739,67 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn intake_sweep_clears_only_unowned_messages_beside_a_v2_queue() {
+        use crate::services::turn_orchestrator::v2_queue;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let mut paths = Vec::new();
+        for (channel, live_owner) in [(61, true), (62, false)] {
+            let channel = ChannelId::new(channel);
+            let [orphan, primary, merged] = [101, 102, 103].map(|offset| channel.get() + offset);
+            let persistence = crate::services::discord::queue_dispatch::persistence_context(
+                &shared,
+                &shared.provider,
+                channel,
+            );
+            let (queue, namespace) = v2_queue(&persistence, channel).unwrap();
+            fs::create_dir_all(queue.parent().unwrap()).unwrap();
+            fs::write(
+                &queue,
+                serde_json::json!({
+                    "version": 2, "namespace": namespace,
+                    "items": [{"author_id": 7, "message_id": primary, "text": "queued input",
+                               "queued_generation": 7, "source_message_ids": [primary, merged]}],
+                    "head_injection": null, "retained_inputs": [], "terminal_identities": [],
+                })
+                .to_string(),
+            )
+            .unwrap();
+            if live_owner {
+                shared
+                    .mailbox(channel)
+                    .v2_ensure(queue, namespace)
+                    .await
+                    .unwrap();
+            }
+            for message in [orphan, primary, merged] {
+                let target = TurnViewTarget::intake_user_message(channel, MessageId::new(message));
+                let path = write_pending_target(&shared, target);
+                crate::services::discord::test_fixtures::age_file(&path, 8 * 24 * 60 * 60);
+                paths.push((path, target, message != orphan));
+            }
+        }
+
+        let cleared = sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await;
+        let remaining: Vec<_> = paths.iter().map(|(path, _, _)| path.exists()).collect();
+        assert_eq!(remaining, [false, true, true, false, true, true]);
+        assert_eq!(cleared, 2);
+        for (_, target, owned) in paths {
+            assert_eq!(
+                shared
+                    .turn_view_reconciler
+                    .ops()
+                    .iter()
+                    .any(|op| { op.target == target && !op.add && op.emoji == '⏳' }),
+                !owned,
+                "{target:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn intake_sweep_cleans_other_views_when_a_native_transcript_is_missing() {
         use crate::services::tui_input::human_frame::history::v2::{
             Registry,
@@ -861,6 +915,70 @@ mod tests {
             assert!(!path.exists());
             assert!(hourglass_removed(reconciler, *message));
         }
+    }
+
+    /// A not-sent copy of a first input settled in the same generation never
+    /// finishes cleanup, so it must not hold the settled residue forever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn intake_sweep_clears_settled_residue_beside_a_not_sent_copy() {
+        use crate::services::tui_input::human_frame::history::v2::{
+            native::Disposition, native_support::Fixture,
+        };
+        use serde_json::json;
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let history_path = root.path().join("runtime").join("injected_frames.json");
+        let ns = "native-fixture";
+        let channel = 1_200_000_000_200_000_000;
+        let settled = Fixture::at(history_path.clone(), channel, true);
+        let executed = Fixture::outcome(Disposition::Executed);
+        settled
+            .history
+            .record_native_outcome(ns, &settled.ticket, &executed)
+            .unwrap();
+        settled
+            .history
+            .ack_native_cleanup(ns, &settled.ticket, &executed)
+            .unwrap();
+        settled.history.project(&json!({
+            "namespace": ns, "terminal_identities": [{"identity": settled.ticket.key["identity"]}],
+        })).unwrap();
+        let copy = Fixture::at_execution(history_path, channel, true, "incarnation-2");
+        copy.history
+            .native_not_sent_blocking(ns, &copy.ticket)
+            .unwrap();
+
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 2;
+        let (channel, message) = (ChannelId::new(channel), MessageId::new(channel + 1));
+        let target = TurnViewTarget::intake_user_message(channel, message);
+        assert!(
+            shared
+                .turn_view_reconciler
+                .note_turn_started(
+                    &shared,
+                    target,
+                    TurnViewOwner::for_message(channel, message, 1),
+                    TurnViewIdentity::IntakeShared,
+                    "test_intake_sweep",
+                )
+                .await
+        );
+        let path = TurnViewReconciler::persisted_target_path(target).unwrap();
+
+        assert_eq!(
+            sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await,
+            1
+        );
+        assert!(!path.exists());
+        assert!(hourglass_removed(
+            &shared.turn_view_reconciler,
+            message.get()
+        ));
     }
 
     #[tokio::test]

@@ -401,16 +401,16 @@ async fn write_prompt_at_path_if_changed(
 pub(super) async fn list_agents(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        let agents = list_agents_pg(pool).await.unwrap_or_default();
-        return Ok((StatusCode::OK, Json(json!({ "agents": agents }))));
-    }
-
-    Err(AppError::new(
-        StatusCode::OK,
-        ErrorCode::Database,
-        "postgres pool unavailable",
-    ))
+    let pool = state.pg_pool_ref().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Database,
+            "postgres pool unavailable",
+        )
+    })?;
+    let agents = list_agents_pg(pool).await;
+    let agents = agents.map_err(|e| AppError::internal(e).with_code(ErrorCode::Database))?;
+    Ok((StatusCode::OK, Json(json!({ "agents": agents }))))
 }
 
 pub(super) async fn get_agent(

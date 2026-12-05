@@ -318,54 +318,6 @@ fn registry_purge_decision(purge_requested: bool, repair_status: &str) -> Regist
     }
 }
 
-/// Build the `opencode` warm-pool diagnostics block: counts only, plus the redacted
-/// per-server array when `detailed`. `None` (field omitted) when no resident server exists.
-fn opencode_warm_pool_json(detailed: bool) -> Option<serde_json::Value> {
-    let snapshots = crate::services::opencode::warm_server_snapshots();
-    if snapshots.is_empty() {
-        return None;
-    }
-    let count = snapshots.len() as u64;
-    let active_sessions: u64 = snapshots.iter().map(|s| s.active_sessions as u64).sum();
-    let suspicious_count = snapshots
-        .iter()
-        .filter(|s| s.suspicious_active_leak)
-        .count() as u64;
-    let mut block = serde_json::json!({
-        "warm_server_count": count,
-        "warm_server_active_sessions": active_sessions,
-        "warm_server_suspicious_count": suspicious_count,
-    });
-    if detailed {
-        block["warm_servers"] =
-            serde_json::to_value(&snapshots).unwrap_or_else(|_| serde_json::json!([]));
-    }
-    Some(block)
-}
-
-/// `degraded_reasons` for the resident warm pool, distinct from the fresh-serve / MCP
-/// doctor checks.
-fn opencode_warm_pool_degraded_reasons() -> Vec<serde_json::Value> {
-    let snapshots = crate::services::opencode::warm_server_snapshots();
-    let mut reasons = Vec::new();
-    let suspicious = snapshots
-        .iter()
-        .filter(|s| s.suspicious_active_leak)
-        .count();
-    if suspicious > 0 {
-        reasons.push(serde_json::json!(format!(
-            "opencode_warm_server:suspicious_active_leak:{suspicious}"
-        )));
-    }
-    let stopped = snapshots.iter().filter(|s| !s.running).count();
-    if stopped > 0 {
-        reasons.push(serde_json::json!(format!(
-            "opencode_warm_server:stopped_resident:{stopped}"
-        )));
-    }
-    reasons
-}
-
 /// Fold worker recovery reasons into health for both `health_response` branches. Flapping
 /// stays out (reported as `worker_restart_flapping`) so it cannot trip the deploy gate.
 fn apply_worker_recovery_reasons(

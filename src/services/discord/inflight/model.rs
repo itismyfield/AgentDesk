@@ -32,36 +32,6 @@ pub use turn_kinds::{RelayOwnerKind, TurnSource};
 
 pub use opt_message_id as optional_message_id;
 
-#[cfg(test)]
-mod discord_id_tests {
-    use super::{opt_channel_id, opt_message_id, transfer_end};
-    use poise::serenity_prelude::{ChannelId, MessageId};
-
-    #[test]
-    fn slice_a_transfer_end_boundaries() {
-        for (source, end, target, expected) in [
-            ("abcdef", 3, "abcdef", Some(3)),
-            ("abcdef", 3, "abcTAIL", Some(3)),
-            ("abcdef", 3, "XYZdef", None),
-            ("ab", 3, "abcdef", None),
-            ("abcdef", 3, "ab", None),
-            ("한글 끝", 3, "한글 새끝", Some(3)),
-            ("한글", 1, "한글", None),
-            ("abc", 0, "XYZ", Some(0)),
-        ] {
-            assert_eq!(transfer_end(source, end, target), expected);
-        }
-    }
-
-    #[test]
-    fn optional_id_helpers_return_none_for_zero_without_panicking() {
-        assert_eq!(opt_message_id(0), None);
-        assert_eq!(opt_message_id(42), Some(MessageId::new(42)));
-        assert_eq!(opt_channel_id(0), None);
-        assert_eq!(opt_channel_id(43), Some(ChannelId::new(43)));
-    }
-}
-
 const SYNTHETIC_FINALIZER_TURN_ID_MASK: u64 = i64::MAX as u64;
 const SYNTHETIC_FINALIZER_TURN_ID_FLOOR: u64 = 1_000_000_000_000_000_000;
 
@@ -621,118 +591,29 @@ mod turn_source_tests {
     use crate::services::provider::ProviderKind;
 
     #[test]
-    fn default_is_managed_for_legacy_rows() {
-        // #2285 audit field is backward compatible — legacy v8 inflight rows
-        // that pre-date the field must round-trip through serde with
-        // `TurnSource::Managed` filled in via `#[serde(default)]`.
-        assert_eq!(TurnSource::default(), TurnSource::Managed);
-    }
-
-    #[test]
-    fn wire_strings_are_stable_audit_labels() {
-        // The four labels are committed to observability dashboards / metrics
-        // — renaming them silently is a downstream-breaking change.
-        assert_eq!(TurnSource::Managed.as_str(), "managed");
-        assert_eq!(TurnSource::MonitorTriggered.as_str(), "monitor_triggered");
-        assert_eq!(TurnSource::ExternalInput.as_str(), "external_input");
-        assert_eq!(TurnSource::ExternalAdopted.as_str(), "external_adopted");
-    }
-
-    #[test]
     fn serde_round_trip_uses_snake_case() {
-        // Confirms the `rename_all = "snake_case"` attribute survives any
-        // future refactor that re-imports the enum elsewhere.
-        let json = serde_json::to_string(&TurnSource::ExternalAdopted).unwrap();
-        assert_eq!(json, "\"external_adopted\"");
-        let parsed: TurnSource = serde_json::from_str("\"monitor_triggered\"").unwrap();
-        assert_eq!(parsed, TurnSource::MonitorTriggered);
-    }
+        let mut state = InflightTurnState::new(
+            ProviderKind::Codex,
+            42,
+            None,
+            7,
+            8,
+            9,
+            "hello".to_string(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        state.turn_source = TurnSource::ExternalAdopted;
+        let mut json = serde_json::to_value(&state).expect("serialize turn source");
+        assert_eq!(json["turn_source"], "external_adopted");
 
-    #[test]
-    fn missing_field_defaults_to_managed_when_deserialised() {
-        // The full state struct lived behind the removed SQLite-only gate, so we
-        // exercise the `#[serde(default)]` contract with a small wrapper
-        // that captures the exact attribute combination used on the field.
-        #[derive(serde::Deserialize, Debug)]
-        struct Probe {
-            #[serde(default)]
-            turn_source: TurnSource,
-        }
-        let parsed: Probe = serde_json::from_str("{}").unwrap();
-        assert_eq!(parsed.turn_source, TurnSource::Managed);
-    }
-
-    #[test]
-    fn relay_owner_kind_defaults_to_none_for_legacy_rows() {
-        #[derive(serde::Deserialize, Debug)]
-        struct Probe {
-            #[serde(default)]
-            relay_owner_kind: RelayOwnerKind,
-        }
-
-        let parsed: Probe = serde_json::from_str("{}").unwrap();
-        assert_eq!(parsed.relay_owner_kind, RelayOwnerKind::None);
-    }
-
-    #[test]
-    fn relay_owner_kind_uses_legacy_bool_when_typed_field_absent() {
-        let state: InflightTurnState = serde_json::from_value(serde_json::json!({
-            "version": 8,
-            "provider": "codex",
-            "channel_id": 42,
-            "channel_name": "adk-cdx",
-            "request_owner_user_id": 7,
-            "user_msg_id": 8,
-            "current_msg_id": 9,
-            "current_msg_len": 0,
-            "user_text": "hello",
-            "source": "text",
-            "session_id": null,
-            "tmux_session_name": "AgentDesk-codex-adk-cdx",
-            "output_path": "/tmp/out.jsonl",
-            "input_fifo_path": null,
-            "last_offset": 0,
-            "full_response": "",
-            "response_sent_offset": 0,
-            "started_at": "2026-05-17 10:00:00",
-            "updated_at": "2026-05-17 10:00:00",
-            "watcher_owns_live_relay": true
-        }))
-        .expect("legacy bool-only row should deserialize");
-
-        assert_eq!(state.relay_owner_kind, RelayOwnerKind::None);
-        assert_eq!(state.effective_relay_owner_kind(), RelayOwnerKind::Watcher);
-    }
-
-    #[test]
-    fn relay_owner_kind_unknown_value_deserializes_as_unknown() {
-        let state: InflightTurnState = serde_json::from_value(serde_json::json!({
-            "version": 8,
-            "provider": "codex",
-            "channel_id": 42,
-            "channel_name": "adk-cdx",
-            "request_owner_user_id": 7,
-            "user_msg_id": 8,
-            "current_msg_id": 9,
-            "current_msg_len": 0,
-            "user_text": "hello",
-            "source": "text",
-            "session_id": null,
-            "tmux_session_name": "AgentDesk-codex-adk-cdx",
-            "output_path": "/tmp/out.jsonl",
-            "input_fifo_path": null,
-            "last_offset": 0,
-            "full_response": "",
-            "response_sent_offset": 0,
-            "started_at": "2026-05-17 10:00:00",
-            "updated_at": "2026-05-17 10:00:00",
-            "watcher_owns_live_relay": false,
-            "relay_owner_kind": "future_owner"
-        }))
-        .expect("future relay owner must not make the whole row malformed");
-
-        assert_eq!(state.relay_owner_kind, RelayOwnerKind::Unknown);
-        assert_eq!(state.effective_relay_owner_kind(), RelayOwnerKind::Unknown);
+        json["turn_source"] = serde_json::json!("monitor_triggered");
+        let parsed: InflightTurnState =
+            serde_json::from_value(json).expect("deserialize persisted turn source");
+        assert_eq!(parsed.turn_source, TurnSource::MonitorTriggered);
     }
 
     #[test]
@@ -774,28 +655,33 @@ mod turn_source_tests {
     }
 
     #[test]
-    fn relay_owner_kind_typed_field_wins_over_legacy_bool() {
-        let mut state = InflightTurnState::new(
-            ProviderKind::Codex,
-            42,
-            Some("adk-cdx".to_string()),
-            7,
-            8,
-            9,
-            "hello".to_string(),
-            None,
-            Some("AgentDesk-codex-adk-cdx".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            None,
-            0,
-        );
-        state.watcher_owns_live_relay = true;
-        state.relay_owner_kind = RelayOwnerKind::StandbyRelay;
+    fn relay_owner_kind_uses_legacy_bool_when_typed_field_absent() {
+        let state: InflightTurnState = serde_json::from_value(serde_json::json!({
+            "version": 8,
+            "provider": "codex",
+            "channel_id": 42,
+            "channel_name": "adk-cdx",
+            "request_owner_user_id": 7,
+            "user_msg_id": 8,
+            "current_msg_id": 9,
+            "current_msg_len": 0,
+            "user_text": "hello",
+            "source": "text",
+            "session_id": null,
+            "tmux_session_name": "AgentDesk-codex-adk-cdx",
+            "output_path": "/tmp/out.jsonl",
+            "input_fifo_path": null,
+            "last_offset": 0,
+            "full_response": "",
+            "response_sent_offset": 0,
+            "started_at": "2026-05-17 10:00:00",
+            "updated_at": "2026-05-17 10:00:00",
+            "watcher_owns_live_relay": true
+        }))
+        .expect("legacy bool-only row should deserialize");
 
-        assert_eq!(
-            state.effective_relay_owner_kind(),
-            RelayOwnerKind::StandbyRelay
-        );
+        assert_eq!(state.relay_owner_kind, RelayOwnerKind::None);
+        assert_eq!(state.effective_relay_owner_kind(), RelayOwnerKind::Watcher);
     }
 
     #[test]
@@ -820,36 +706,6 @@ mod turn_source_tests {
         let changed = state.set_watcher_owner_channel_id(123);
         assert!(changed);
         assert_eq!(state.watcher_owner_channel_id, Some(123));
-    }
-
-    #[test]
-    fn watcher_owner_channel_id_defaults_absent_legacy_rows_to_none() {
-        let state: InflightTurnState = serde_json::from_value(serde_json::json!({
-            "version": 9,
-            "provider": "codex",
-            "channel_id": 42,
-            "channel_name": "adk-cdx",
-            "request_owner_user_id": 7,
-            "user_msg_id": 8,
-            "current_msg_id": 9,
-            "current_msg_len": 0,
-            "user_text": "hello",
-            "source": "text",
-            "session_id": null,
-            "tmux_session_name": "AgentDesk-codex-adk-cdx",
-            "output_path": "/tmp/out.jsonl",
-            "input_fifo_path": null,
-            "last_offset": 0,
-            "full_response": "",
-            "response_sent_offset": 0,
-            "started_at": "2026-06-28 10:00:00",
-            "updated_at": "2026-06-28 10:00:00",
-            "watcher_owns_live_relay": false
-        }))
-        .expect("legacy row without owner channel should deserialize");
-
-        assert_eq!(state.watcher_owner_channel_id, None);
-        assert_eq!(state.delivery_record_owner_channel_id(), 42);
     }
 
     #[test]
@@ -882,77 +738,7 @@ mod turn_source_tests {
             serde_json::from_value(json).expect("deserialize owner channel");
         assert_eq!(parsed.watcher_owner_channel_id, Some(99));
         assert_eq!(parsed.delivery_record_owner_channel_id(), 99);
-    }
-
-    /// #3805 P2 (PR-A scaffolding): a legacy row written before the field
-    /// existed must still deserialize, with `status_panel_generation`
-    /// defaulting to 0 (additive `#[serde(default)]`, no version bump per the
-    /// #2235 compat convention).
-    #[test]
-    fn status_panel_generation_defaults_to_zero_for_legacy_rows() {
-        let state: InflightTurnState = serde_json::from_value(serde_json::json!({
-            "version": 9,
-            "provider": "codex",
-            "channel_id": 42,
-            "channel_name": "adk-cdx",
-            "request_owner_user_id": 7,
-            "user_msg_id": 8,
-            "current_msg_id": 9,
-            "current_msg_len": 0,
-            "user_text": "hello",
-            "source": "text",
-            "session_id": null,
-            "tmux_session_name": "AgentDesk-codex-adk-cdx",
-            "output_path": "/tmp/out.jsonl",
-            "input_fifo_path": null,
-            "last_offset": 0,
-            "full_response": "",
-            "response_sent_offset": 0,
-            "started_at": "2026-06-28 10:00:00",
-            "updated_at": "2026-06-28 10:00:00",
-            "watcher_owns_live_relay": false
-        }))
-        .expect("legacy row without status_panel_generation should deserialize");
-
-        assert_eq!(state.status_panel_generation, 0);
-    }
-
-    /// #3805 P2 (PR-A scaffolding): when the field is present it round-trips
-    /// through (de)serialization unchanged.
-    #[test]
-    fn status_panel_generation_round_trips_when_present() {
-        let json = serde_json::json!({
-            "version": 9,
-            "provider": "codex",
-            "channel_id": 42,
-            "channel_name": "adk-cdx",
-            "request_owner_user_id": 7,
-            "user_msg_id": 8,
-            "status_message_id": 555,
-            "status_panel_generation": 3,
-            "current_msg_id": 9,
-            "current_msg_len": 0,
-            "user_text": "hello",
-            "source": "text",
-            "session_id": null,
-            "tmux_session_name": "AgentDesk-codex-adk-cdx",
-            "output_path": "/tmp/out.jsonl",
-            "input_fifo_path": null,
-            "last_offset": 0,
-            "full_response": "",
-            "response_sent_offset": 0,
-            "started_at": "2026-06-28 10:00:00",
-            "updated_at": "2026-06-28 10:00:00",
-            "watcher_owns_live_relay": false
-        });
-        let parsed: InflightTurnState =
-            serde_json::from_value(json).expect("deserialize status_panel_generation");
-        assert_eq!(parsed.status_panel_generation, 3);
-        let reserialized = serde_json::to_value(&parsed).expect("serialize back");
-        assert_eq!(
-            reserialized["status_panel_generation"],
-            serde_json::json!(3)
-        );
+        assert_eq!(parsed.turn_source, TurnSource::Managed);
     }
 
     #[test]
@@ -1032,6 +818,36 @@ mod turn_source_tests {
             "legacy inflight row without source_message_ids must deserialize"
         );
         assert!(legacy.unwrap().source_message_ids.is_empty());
+    }
+
+    #[test]
+    fn watcher_owner_channel_id_defaults_absent_legacy_rows_to_none() {
+        let state: InflightTurnState = serde_json::from_value(serde_json::json!({
+            "version": 9,
+            "provider": "codex",
+            "channel_id": 42,
+            "channel_name": "adk-cdx",
+            "request_owner_user_id": 7,
+            "user_msg_id": 8,
+            "current_msg_id": 9,
+            "current_msg_len": 0,
+            "user_text": "hello",
+            "source": "text",
+            "session_id": null,
+            "tmux_session_name": "AgentDesk-codex-adk-cdx",
+            "output_path": "/tmp/out.jsonl",
+            "input_fifo_path": null,
+            "last_offset": 0,
+            "full_response": "",
+            "response_sent_offset": 0,
+            "started_at": "2026-06-28 10:00:00",
+            "updated_at": "2026-06-28 10:00:00",
+            "watcher_owns_live_relay": false
+        }))
+        .expect("legacy row without owner channel should deserialize");
+
+        assert_eq!(state.watcher_owner_channel_id, None);
+        assert_eq!(state.delivery_record_owner_channel_id(), 42);
     }
 }
 

@@ -123,6 +123,140 @@ fn s3d_regression_admission_receipt_survives_later_owner_commits() {
     assert_eq!(custody.advance(&mut owner), Ok(Admitted::Duplicate));
 }
 
+fn seed_oversized_receipt_cache(owner: &mut Owner) -> Vec<String> {
+    // Recreate a file and its loaded snapshot from a writer without the save-time cap.
+    let first = owner.snapshot.admission_sequence + 1;
+    owner.snapshot.admission_receipts.extend(
+        (first..first + 260).map(|seq| format!("{seq}:{}", uuid::Uuid::from_u128(seq.into()))),
+    );
+    owner.snapshot.admission_sequence += 260;
+    let bytes = serde_json::to_string_pretty(&owner.snapshot).unwrap();
+    std::fs::write(&owner.path, &bytes).unwrap();
+    owner.bytes = Some(bytes);
+    owner.snapshot.admission_receipts.clone()
+}
+
+fn assert_saved_receipt_cap(path: &std::path::Path, receipts: &[String]) {
+    let saved: SnapshotV2 = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved.admission_receipts.len(), 256);
+    assert_eq!(saved.admission_receipts, receipts[receipts.len() - 256..]);
+}
+
+#[test]
+fn receipt_cap_on_admission_keeps_the_pending_ticket() {
+    let _root = TestRuntimeRootGuard::new();
+    let mut owner = owner();
+    let mut receipts = seed_oversized_receipt_cache(&mut owner);
+    let input = original(8_000_000_000_000_001_320, "admission after overflow");
+    let ticket = Ticket::new("pending-after-overflow").unwrap();
+    receipts.push(ticket.receipt(&input));
+    let watch = Watch::new(
+        &owner.path,
+        Plan {
+            fail: vec![Step::ParentSync],
+            ..Default::default()
+        },
+    );
+    let mut custody = Custody::with_ticket(&input, ticket);
+    assert_eq!(custody.advance(&mut owner), Err(AdmitError::Pending));
+    assert_saved_receipt_cap(&owner.path, &receipts);
+    drop(watch);
+    assert_eq!(custody.advance(&mut owner), Ok(Admitted::Queued));
+    assert_eq!(custody.advance(&mut owner), Ok(Admitted::Duplicate));
+}
+
+#[test]
+fn receipt_cap_on_resave_compacts_a_loaded_queue() {
+    let _root = TestRuntimeRootGuard::new();
+    let mut owner = owner();
+    let receipts = seed_oversized_receipt_cache(&mut owner);
+    let logs = tempfile::tempdir().unwrap();
+    let audit = logs.path().join("receipt-cap.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(std::fs::File::create(&audit).unwrap())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+
+    tracing::subscriber::with_default(subscriber, || {
+        owner.tick(1).unwrap();
+        owner.tick(2).unwrap();
+    });
+
+    assert_saved_receipt_cap(&owner.path, &receipts);
+    let log = std::fs::read_to_string(audit).unwrap();
+    let removed = &receipts[..receipts.len() - 256];
+    assert_eq!(log.matches(&format!("receipts={removed:?}")).count(), 1);
+}
+
+#[test]
+fn receipt_cap_on_restore_keeps_an_older_queued_ticket() {
+    let _root = TestRuntimeRootGuard::new();
+    let mut owner = owner();
+    let item = original(8_000_000_000_000_001_321, "restored original");
+    let ticket = Ticket::new("restored-ticket").unwrap();
+    assert_eq!(
+        Custody::with_ticket(&item, ticket.clone()).advance(&mut owner),
+        Ok(Admitted::Queued)
+    );
+    let receipts = seed_oversized_receipt_cache(&mut owner);
+    let path = owner.path.clone();
+    drop(owner);
+
+    let mut restored = Owner::adopt(path, "s3b".into()).unwrap();
+
+    assert_saved_receipt_cap(&restored.path, &receipts);
+    assert_eq!(restored.exact_turn(&ticket, &item), Ok(TurnBind::NotArmed));
+    assert_eq!(
+        Custody::with_ticket(&item, ticket).advance(&mut restored),
+        Ok(Admitted::Duplicate)
+    );
+}
+
+#[test]
+fn receipt_cap_on_merging_a_retained_copy_keeps_its_ticket() {
+    let _root = TestRuntimeRootGuard::new();
+    let mut owner = owner();
+    let item = original(
+        8_000_000_000_000_001_322,
+        "retained original and queued copy",
+    );
+    let ticket = Ticket::new("retained-ticket").unwrap();
+    assert_eq!(
+        Custody::with_ticket(&item, ticket.clone()).advance(&mut owner),
+        Ok(Admitted::Queued)
+    );
+    let attempt = serde_json::from_value(json!({"nonce":"retained","provider":"claude",
+        "target":{"host":"tmux","owner":"pane","root":"/test","execution_nonce":"e"},
+        "source":{"kind":"pre_source"}}))
+    .unwrap();
+    owner
+        .reserve_unit(attempt, |item| Some(("user".into(), item.text.clone())))
+        .unwrap();
+    let input = owner.snapshot.head_injection.take().unwrap();
+    owner.snapshot.retained_inputs.push(RetainedInput {
+        input,
+        reason: RetainedReason::Rejected {
+            reason: "known_not_sent: vetoed: NotBusy".into(),
+            start_failure: None,
+        },
+        disposition: Some(RetainedDisposition::KnownNotSent),
+        notice: NoticeIntent {
+            kind: "retained_retry_required".into(),
+            enqueued: false,
+        },
+    });
+    owner.snapshot.admission_receipts.clear();
+    let receipts = seed_oversized_receipt_cache(&mut owner);
+
+    assert_eq!(owner.recover_retained_inputs(false).unwrap().len(), 1);
+
+    assert_saved_receipt_cap(&owner.path, &receipts);
+    assert_eq!(owner.snapshot.items.len(), 1);
+    assert_eq!(owner.exact_turn(&ticket, &item), Ok(TurnBind::NotArmed));
+}
+
 type Handle = crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 /// An actor that adopted `channel`'s fixture file; the registry keeps it alive.
@@ -134,6 +268,47 @@ async fn ticket_owner(channel: u64, namespace: &str) -> (ChannelMailboxRegistry,
         .await
         .unwrap();
     (registry, handle)
+}
+
+#[tokio::test]
+async fn receipt_cap_on_withdrawal_keeps_the_seal() {
+    let _root = TestRuntimeRootGuard::new();
+    let channel = 727_382;
+    let (_registry, handle) = ticket_owner(channel, "withdrawal").await;
+    let mut receipts = handle
+        .v2_request(|slot| Ok(seed_oversized_receipt_cache(slot.as_mut().unwrap())))
+        .await
+        .unwrap();
+    let input = original(8_000_000_000_000_001_323, "withdrawn routine");
+    let ticket = "withdrawn-ticket";
+    let context = json!({"origin":"headless"});
+    receipts.push(Ticket::new(ticket).unwrap().receipt(&input));
+
+    handle
+        .settle_routine_input(
+            ("withdrawal".into(), ticket.into()),
+            input.clone(),
+            context.clone(),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_saved_receipt_cap(&fixture_path(channel), &receipts);
+
+    handle
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            seed_oversized_receipt_cache(owner);
+            owner.tick(1)
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .v2_admit_ticket_with_context(input, ticket.into(), context)
+            .await,
+        Err(AdmitError::Conflict(_))
+    ));
 }
 
 /// The owner's queued texts and admission receipts.

@@ -149,7 +149,7 @@ export default function HomePageView({
           );
         }
       }
-      void getDispatchedSessions(true, { suppressErrorToast: true, maxRetries: 0, shareInflight: false }).then(setSessions).catch(() => {});
+      void getDispatchedSessions("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false }).then(setSessions).catch(() => {});
     } catch (error) {
       onNotify?.(
         error instanceof Error ? error.message : tr("세션 정리에 실패했어요.", "Failed to reconcile session."),
