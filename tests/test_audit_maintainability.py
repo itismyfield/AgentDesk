@@ -266,6 +266,16 @@ class GiantFileRatchetCheck(unittest.TestCase):
             hits = list(giant_file_ratchet.CHECK.runner(set()))
         self.assertEqual(hits, [])
 
+    def test_routine_store_fits_reduced_run_history_cap(self) -> None:
+        path = "src/services/routines/store.rs"
+        with _FakeSrcTree({
+            path: (REPO_ROOT / path).read_text(encoding="utf-8"),
+            self._BASELINE: f'[giant_file_ratchet]\n"{path}" = 3320\n',
+            **self._HISTORY,
+        }):
+            hits = list(giant_file_ratchet.CHECK.runner(set()))
+        self.assertEqual([hit.message for hit in hits], [])
+
     def _growth_hits(self, loc: int) -> list:
         path = "src/services/discord/tmux_watcher.rs"
         with _FakeSrcTree({
