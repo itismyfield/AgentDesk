@@ -152,10 +152,10 @@ async fn i8069_foreign_legacy_fallback_keeps_canonical_runtime_too() {
         &rig.owner.logical_key,
         tc::TMUX_RUNTIME_KIND_TEMP_EXT,
     ));
-    std::fs::write(&legacy, "process_backend").unwrap();
+    std::fs::write(&legacy, "legacy_tmux_wrapper").unwrap();
     assert!(clear_retired(&rig.retired()).await.is_err());
     assert_eq!(rig.runtime(), "codex_tui");
-    assert_eq!(std::fs::read_to_string(legacy).unwrap(), "process_backend");
+    assert_eq!(std::fs::read_to_string(legacy).unwrap(), "legacy_tmux_wrapper");
 }
 
 fn tmux(args: &[&str]) {
