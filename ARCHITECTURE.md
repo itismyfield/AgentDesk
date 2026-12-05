@@ -354,6 +354,7 @@ src/
 │   │   ├── read.rs
 │   │   ├── recovery_tests.rs
 │   │   ├── stage_store_tests.rs
+│   │   ├── storage_test_support.rs
 │   │   ├── storage_tests.rs
 │   │   ├── verification_store_tests.rs
 │   │   └── write.rs
@@ -699,6 +700,8 @@ src/
 │   │   │   └── tests/
 │   │   │       └── patch_tests.rs
 │   │   ├── dispatches/
+│   │   │   ├── crud/
+│   │   │   │   └── status_patch.rs
 │   │   │   ├── crud.rs
 │   │   │   ├── discord_delivery.rs
 │   │   │   ├── mod.rs
@@ -762,6 +765,8 @@ src/
 │   │   │   └── writer_readiness.rs
 │   │   ├── kanban/
 │   │   │   └── card_delete.rs
+│   │   ├── local_quotas/
+│   │   │   └── ocx.rs
 │   │   ├── prompt_audit/
 │   │   │   ├── anchors.rs
 │   │   │   ├── projection.rs
@@ -778,6 +783,7 @@ src/
 │   │   │   ├── execution_mode_http_tests.rs
 │   │   │   ├── handlers.rs
 │   │   │   ├── helpers.rs
+│   │   │   ├── hook.rs
 │   │   │   ├── responses.rs
 │   │   │   └── session_patch_tests.rs
 │   │   ├── scheduled_messages/
@@ -854,6 +860,7 @@ src/
 │   │   ├── kanban_list_view_tests.rs
 │   │   ├── kanban_repos.rs
 │   │   ├── kanban_snapshot_tests.rs
+│   │   ├── local_quotas.rs
 │   │   ├── maintenance.rs
 │   │   ├── memory_api.rs
 │   │   ├── message_outbox.rs
@@ -957,6 +964,7 @@ src/
 │   │   ├── input_result.rs
 │   │   ├── input_result_tests.rs
 │   │   ├── mod.rs
+│   │   ├── origin_metadata.rs
 │   │   ├── query.rs
 │   │   ├── serialization.rs
 │   │   ├── turn.rs
@@ -2650,6 +2658,7 @@ src/
 │   │   │   │   │   ├── final_guards.rs
 │   │   │   │   │   ├── owner_ingress_tests.rs
 │   │   │   │   │   └── replay_hold.rs
+│   │   │   │   ├── admission.rs
 │   │   │   │   ├── attachment.rs
 │   │   │   │   ├── boot_custody.rs
 │   │   │   │   ├── home_order_tests.rs
@@ -4380,7 +4389,8 @@ src/
 │   │   └── document.rs
 │   ├── pipeline_routes/
 │   │   ├── stage_validation.rs
-│   │   └── stage_validation_tests.rs
+│   │   ├── stage_validation_tests.rs
+│   │   └── transcripts.rs
 │   ├── platform/
 │   │   ├── binary_resolver/
 │   │   │   ├── grok.rs
@@ -4424,6 +4434,7 @@ src/
 │   │   │   │   └── tests.rs
 │   │   │   ├── stream_queue.rs
 │   │   │   └── test_fixture.rs
+│   │   ├── output.rs
 │   │   ├── reaping.rs
 │   │   └── stream_child.rs
 │   ├── provider/
@@ -4555,6 +4566,7 @@ src/
 │   │   │   ├── agent_start.rs
 │   │   │   ├── execution_modes.rs
 │   │   │   ├── failure_escalation.rs
+│   │   │   ├── hook.rs
 │   │   │   ├── recovery.rs
 │   │   │   ├── session_interrupt.rs
 │   │   │   └── thread_choices.rs
@@ -4579,7 +4591,8 @@ src/
 │   │   ├── script_refs.rs
 │   │   ├── search.rs
 │   │   ├── session_control.rs
-│   │   └── store.rs
+│   │   ├── store.rs
+│   │   └── trigger.rs
 │   ├── running_binary/
 │   │   └── windows_image.rs
 │   ├── scheduled_messages/
@@ -4959,6 +4972,7 @@ src/
 │   │   │   │   ├── input_notices/
 │   │   │   │   │   ├── settlement.rs
 │   │   │   │   │   └── tests.rs
+│   │   │   │   ├── exclusion_reason.rs
 │   │   │   │   ├── input_notices.rs
 │   │   │   │   ├── piece.rs
 │   │   │   │   ├── replay.rs
@@ -5570,10 +5584,8 @@ src/
 │   ├── kanban_cards.rs
 │   ├── kanban_cards_snapshot_tests.rs
 │   ├── krx_claude_tests.rs
-│   ├── krx_config_tests.rs
 │   ├── krx_db_b_tests.rs
 │   ├── krx_db_tests.rs
-│   ├── krx_db_unix_tests.rs
 │   ├── manual_steer.rs
 │   ├── mcp_config.rs
 │   ├── mcp_config_atomic_write_tests.rs
@@ -5638,6 +5650,7 @@ src/
 │   ├── tmux_turn_liveness.rs
 │   ├── tmux_wrapper.rs
 │   ├── tool_output_guard.rs
+│   ├── tui_jsonl_tail.rs
 │   ├── tui_prompt_control.rs
 │   ├── tui_prompt_dedupe.rs
 │   ├── tui_turn_state.rs
