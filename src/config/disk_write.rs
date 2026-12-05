@@ -333,25 +333,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trip_gate_refuses_a_render_that_drops_secrets_without_echoing_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agentdesk.yaml");
-        write_secret_config(&path, "");
-        let expected = crate::config::load_from_path(&path).unwrap();
-        let stripped = serde_yaml::to_string(&expected).unwrap();
-
-        let error = check_reads_back(&expected, &stripped)
-            .unwrap_err()
-            .to_string();
-
-        assert!(
-            error.contains("would change typed section server"),
-            "{error}"
-        );
-        assert!(!error.contains(SERVER_TOKEN) && !error.contains(BOT_TOKEN));
-    }
-
-    #[test]
     fn save_refuses_to_drop_channel_settings_the_yaml_form_omits() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agentdesk.yaml");

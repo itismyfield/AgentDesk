@@ -709,6 +709,9 @@ input-single-path/HerdrIdleMetaTool.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaToolResult.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaTorn.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaUnknown.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaWideBefore.cfg	HerdrIdleMeta	-	CompletedTailEventuallyObserved
+input-single-path/HerdrIdleMetaWideFixed.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaWideLimit.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrInputHoldBefore.cfg	HerdrInputHold	-	HoldEventuallyReleased,HoldReleasedOrNoticed,LaterInputStarts,ReadableOursCleaned
 input-single-path/HerdrInputHoldBeforeEnds.cfg	HerdrInputHold	-	LaterInputStarts
 input-single-path/HerdrInputHoldEnqueueFail.cfg	HerdrInputHold	-	HoldEventuallyReleased,LaterInputStarts
@@ -2522,6 +2525,7 @@ tui-o-writer/WriterThreadRetireNoMark.cfg	WriterThreadRetire	RetiredNeedsMark	-
 tui-o-writer/WriterThreadRetireNoRehydrate.cfg	WriterThreadRetire	MarkHonored	-
 tui-o-writer/WriterThreadRetireNoStop.cfg	WriterThreadRetire	ExactlyOnce,NoStalePost	-
 tui-o-writer/WriterThreadRetireNoSupersede.cfg	WriterThreadRetire	-	InputAnswered
+tui-o-writer/WriterToolCardProjection.cfg	WriterToolCardProjection	-	-
 tui-o-writer/WriterWakeActiveLoss.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeI8055Current.cfg	WriterWake	BootCheckpointOnlyAccepted,BootNoSilentLoss	-
 tui-o-writer/WriterWakeI8055Design.cfg	WriterWake	-	-
