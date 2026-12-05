@@ -12,7 +12,7 @@ pub(crate) async fn admit_text_intake(
     if let Some(remote) = intake_route::remote_writer(submission.provider.as_str(), channel) {
         return leave_unread(channel, remote);
     }
-    super::admit_after_remote_check(deps, submission).await
+    super::admission::admit_after_remote_check(deps, submission).await
 }
 
 pub(super) async fn admit(
@@ -23,7 +23,13 @@ pub(super) async fn admit(
     let provider = submission.provider.as_str();
     let channel = submission.request.channel_id.get();
     super::confirm_awaited_codex_turn(&submission.provider, channel).await;
-    match intake_route::observe_input_placement(provider, channel).await {
+    let observed = intake_route::observe_input_placement(provider, channel).await;
+    if let Ok(route) = &observed
+        && let Some(reason) = intake_route::transient_placement(provider, channel, route)
+    {
+        return Some(IntakeAdmission::Transient(reason));
+    }
+    match observed {
         Err(remote) => Some(leave_unread(channel, remote)),
         Ok(IntakeRoute::Hold(detail)) => {
             if cutover::codex_turn_awaited(channel).is_some() {
