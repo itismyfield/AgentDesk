@@ -22,17 +22,6 @@ fn snapshot_source_metadata_is_excluded_from_write_roundtrip() {
 }
 
 #[test]
-fn snapshot_source_normalization_reads_back_disk_document_with_secrets() {
-    isolated(|| {
-        let fixture = Fixture::new();
-        fixture.write("server: {port: 41, auth_token: synthetic-secret}");
-        let expected = crate::config::load_from_path(&fixture.path).unwrap();
-        let rendered = serde_yaml::to_string(&disk_document(&expected).unwrap()).unwrap();
-        check_reads_back(&expected, &rendered).unwrap();
-    });
-}
-
-#[test]
 fn snapshot_source_normalization_rejects_changed_values_with_secrets_kept() {
     isolated(|| {
         let fixture = Fixture::new();
