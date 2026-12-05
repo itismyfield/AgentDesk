@@ -281,11 +281,35 @@ mod retired_selector {
                 &record.execution_nonce,
             );
 
-            let reply = seeded.clear().await.reply();
+            let actor = poise::serenity_prelude::UserId::new(42);
+            let data = crate::services::discord::Data {
+                shared: seeded.shared.clone(),
+                token: "clear-audit-test".into(),
+                provider: ProviderKind::Claude,
+            };
+            let http = Arc::new(poise::serenity_prelude::Http::new(""));
+            let command = super::super::super::clear_audit::ClearCommand::Text;
+            let reply = command.run(&http, &data, seeded.channel, actor).await.unwrap().reply();
 
             assert_eq!(
                 reply,
                 "대화는 초기화했어요.\n대기 메시지 0건을 비웠어요.\n이전 Herdr 실행은 정리하지 못했어요. Herdr execution is admitted"
+            );
+            let rows: Vec<(String, String, String, serde_json::Value)> = sqlx::query_as(
+                "SELECT entity_type, entity_id, actor, detail
+                 FROM audit_logs WHERE action = 'reset'",
+            )
+            .fetch_all(&seeded.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                [(
+                    "session".into(),
+                    seeded.key.clone(),
+                    actor.get().to_string(),
+                    serde_json::json!({"command": "!clear", "outcome": "partial"}),
+                )],
             );
             assert!(seeded.take_clear_flag().await, "a held clear resets provider memory");
             assert_eq!(seeded.selected().await, None);
