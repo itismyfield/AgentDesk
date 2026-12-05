@@ -232,7 +232,7 @@ impl<B: BindingEvents> Sources<B> {
                         let mut units = HashMap::<_, Vec<_>>::new();
                         for work in derived {
                             let key = match &work {
-                                Derived::Piece(p) => p.unit_key.clone(),
+                                Derived::Piece(p) | Derived::Image(p, _) => p.unit_key.clone(),
                                 Derived::Excluded { unit_key, .. } => unit_key.clone(),
                                 Derived::Blocked { .. } => {
                                     invalid = true;

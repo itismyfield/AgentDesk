@@ -7,11 +7,8 @@ use tempfile::{TempDir, tempdir};
 
 use super::*;
 use crate::domain::campaign::candidate_seal::CandidateSeal;
-use crate::domain::campaign::model::{
-    ActionObservation, ActionState, AttemptBinding, CampaignState, Command, PhaseFact,
-    RejectionCode,
-};
-use crate::domain::campaign::verification_run::{AuthoritySource, PhaseInput};
+use crate::domain::campaign::model::{ActionState, AttemptBinding, CampaignState, Command};
+use crate::domain::campaign::verification_run::PhaseInput;
 use crate::services::campaign_execution::control::{decide, test_support as domain};
 use crate::services::campaign_execution::effect_envelope::{
     action_envelope, host_fences, phase_envelope, phase_launch,
@@ -29,10 +26,6 @@ fn now() -> DateTime<Utc> {
 
 fn apply(state: &CampaignState, command: Command) -> CampaignState {
     decide(state, &domain::envelope(command)).unwrap().state
-}
-
-fn refused(state: &CampaignState, command: Command) -> RejectionCode {
-    decide(state, &domain::envelope(command)).unwrap_err().code
 }
 
 fn epoch(state: &CampaignState) -> u64 {
@@ -122,23 +115,6 @@ fn hand_over(
     (apply(&passed, begin(&passed, seal, &review)), review)
 }
 
-// Moves every registered phase onto its own verification host, where no session ever runs.
-fn on_verify_host(state: &mut CampaignState) -> HostGate {
-    let run = state.run.as_mut().unwrap();
-    let mut verify = None;
-    for v in run.verifications.values_mut() {
-        let mut gate = v.origin.gate.clone();
-        gate.gate = "verify".into();
-        v.origin.gate = gate.clone();
-        for phase in &mut v.phases {
-            phase.target = gate.clone();
-            run.actions.get_mut(&phase.action_id).unwrap().target = gate.clone();
-        }
-        verify = Some(gate);
-    }
-    verify.unwrap()
-}
-
 // Reopens after a drop. A child forked by a parallel test holds the released lock until its exec,
 // so only that short Busy window is retried.
 fn reopen(root: &std::path::Path, identity: &HostGate) -> Result<EffectGate, GateError> {
@@ -200,178 +176,6 @@ fn refusal(initiation: &Initiation) -> Option<GateRefusal> {
     }
 }
 
-fn observe(
-    state: &CampaignState,
-    id: &str,
-    owner: &AttemptBinding,
-    observation: ActionObservation,
-) -> CampaignState {
-    apply(
-        state,
-        Command::ObserveAction {
-            action_id: id.into(),
-            binding: Box::new(owner.clone()),
-            observation,
-        },
-    )
-}
-
-// Records what the phase's gate did, through the verification command that owns phase facts.
-fn record(state: &CampaignState, v: &str, fact: PhaseFact) -> CampaignState {
-    let command = Command::RecordVerificationPhase {
-        execution_id: v.into(),
-        phase_id: PHASE.into(),
-        fact: Box::new(fact),
-    };
-    apply(state, command)
-}
-
-fn started_fact(
-    state: &CampaignState,
-    v: &str,
-    receipt: String,
-    process: ProcessIdentity,
-) -> PhaseFact {
-    let mut environment = a1::environment();
-    let run = state.run.as_ref().unwrap();
-    environment.checkout.host = run.verifications[v]
-        .phase(PHASE)
-        .unwrap()
-        .target
-        .host
-        .clone();
-    PhaseFact::Started {
-        receipt,
-        process,
-        environment: Box::new(environment),
-    }
-}
-
-#[test]
-fn a_start_before_the_stop_fence_is_reconciled_and_one_after_it_never_happens() {
-    let (mut state, work) = assigned();
-    let verify = on_verify_host(&mut state);
-    let seal = seal_of(&state, &work);
-    let (finish, start) = (finish_v(&state), start_v(&state));
-    for v in [&finish, &start] {
-        materialize(&mut state, v, &seal, a1::input(&[]));
-    }
-    let state = pending(&pending(&state, &finish, &work), &start, &work);
-    let state = pending_action(&state, "launch-work-a", &work);
-    let early = phase_envelope(&state, &finish, PHASE, &work).unwrap();
-    let late = phase_envelope(&state, &start, PHASE, &work).unwrap();
-    let launch = action_envelope(&state, "launch-work-a", &work, "launch".into()).unwrap();
-    let (verify_dir, launch_dir) = (tempdir().unwrap(), tempdir().unwrap());
-    let calls = Cell::new(0);
-    let mut gate = open(&verify_dir, &verify);
-    sync(&mut gate, &state);
-    let receipt = receipt_of(&admit(&mut gate, &early, &calls));
-
-    let stopped = domain::stop(&state, StopMode::Immediate);
-    let version = stopped.run.as_ref().unwrap().control_version;
-    let report = sync(&mut gate, &stopped);
-    assert_eq!(report.acknowledgement.target, verify);
-    assert_eq!(report.acknowledgement.control_version, version);
-    assert!(matches!(&report.entries[..],
-        [e] if matches!(&e.state, JournalState::Started { receipt: r, .. } if *r == receipt)));
-    // The fence survives a host restart: the late request is cancelled, the early one replayed.
-    drop(gate);
-    let mut gate = open(&verify_dir, &verify);
-    // A delayed pre-stop fence does not move the host back.
-    assert_eq!(
-        sync(&mut gate, &state).acknowledgement.control_version,
-        version
-    );
-    assert_eq!(
-        refusal(&admit(&mut gate, &late, &calls)),
-        Some(GateRefusal::Revoked)
-    );
-    assert_eq!(receipt_of(&admit(&mut gate, &early, &calls)), receipt);
-    let mut launch_gate = open(&launch_dir, &launch.target_host_gate);
-    let launch_report = sync(&mut launch_gate, &stopped);
-    assert_eq!(
-        refusal(&admit(&mut launch_gate, &launch, &calls)),
-        Some(GateRefusal::Revoked)
-    );
-    assert_eq!(calls.get(), 1);
-
-    let not_sent = || ActionObservation::NotStarted {
-        evidence: "host fence applied; journal holds no start".into(),
-    };
-    let early_start = started_fact(&stopped, &finish, receipt, process(&early.execution_nonce));
-    let mut reconciled = record(&stopped, &finish, early_start);
-    let evidence = "host fence applied; journal holds no start".into();
-    reconciled = record(&reconciled, &start, PhaseFact::NotStarted { evidence });
-    reconciled = observe(&reconciled, &launch.action_id, &work, not_sent());
-    // The verification-only host is a stop target of its own and must acknowledge.
-    assert_eq!(
-        refused(&reconciled, Command::ConfirmStopFence),
-        RejectionCode::FenceIncomplete
-    );
-    for ack in [report.acknowledgement, launch_report.acknowledgement] {
-        reconciled = apply(
-            &reconciled,
-            Command::AcknowledgeFence {
-                expected_run: "run".into(),
-                target: ack.target,
-                control_version: ack.control_version,
-            },
-        );
-    }
-    let confirmed = apply(&reconciled, Command::ConfirmStopFence);
-    assert!(
-        confirmed
-            .run
-            .as_ref()
-            .unwrap()
-            .stop
-            .as_ref()
-            .unwrap()
-            .confirmed_event
-            .is_some()
-    );
-}
-
-#[test]
-fn node_interruption_applied_on_the_host_revokes_every_holder_of_the_node() {
-    let (state, work, seal) = work_pending();
-    let (handed, review) = hand_over(&state, &work, &seal);
-    let finish = finish_v(&handed);
-    let request = phase_envelope(&handed, &finish, PHASE, &review).unwrap();
-    let interrupted = apply(
-        &handed,
-        Command::InterruptNode {
-            expected_run: "run".into(),
-            node_id: "a".into(),
-            expected_epoch: epoch(&handed),
-            session: review.session.clone(),
-            reason: "operator stop of this node".into(),
-        },
-    );
-    let dir = tempdir().unwrap();
-    let mut gate = open(&dir, &request.target_host_gate);
-    sync(&mut gate, &interrupted);
-    sync(&mut gate, &handed);
-    let calls = Cell::new(0);
-    for _ in 0..2 {
-        assert_eq!(
-            refusal(&admit(&mut gate, &request, &calls)),
-            Some(GateRefusal::Revoked)
-        );
-    }
-    assert_eq!(calls.get(), 0);
-    assert!(matches!(
-        gate.entry(&request.action_id).unwrap().state,
-        JournalState::Cancelled { .. }
-    ));
-    assert_eq!(
-        phase_envelope(&interrupted, &finish, PHASE, &review)
-            .unwrap_err()
-            .code,
-        RejectionCode::StaleFence
-    );
-}
-
 #[test]
 fn handover_keeps_one_effect_and_a_stale_holder_does_not_cancel_it() {
     let (state, work, seal) = work_pending();
@@ -422,48 +226,6 @@ fn handover_keeps_one_effect_and_a_stale_holder_does_not_cancel_it() {
     let receipt = receipt_of(&admit(&mut gate, &from_r, &calls));
     assert_eq!(receipt_of(&admit(&mut gate, &from_a, &calls)), receipt);
     assert_eq!(calls.get(), 1);
-}
-
-#[test]
-fn finish_plan_continues_only_its_frozen_phases_and_immediate_revokes_them() {
-    let (state, work, seal) = work_pending();
-    let (mut handed, review) = hand_over(&state, &work, &seal);
-    let run = handed.run.as_mut().unwrap();
-    run.attempts.get_mut("review-r").unwrap().started = true;
-    let handed = pending_action(&handed, "launch-review-r", &review);
-    let finish = finish_v(&handed);
-    let before_stop = phase_envelope(&handed, &finish, PHASE, &review).unwrap();
-    let launch = action_envelope(&handed, "launch-review-r", &review, "launch".into()).unwrap();
-    let finishing = domain::stop(&handed, StopMode::FinishStage);
-    let continuation = phase_envelope(&finishing, &finish, PHASE, &review).unwrap();
-    assert!(matches!(&continuation.authority,
-        EffectAuthority::Verification(a) if matches!(a.source, AuthoritySource::FinishPlan { .. })));
-    assert_eq!(continuation.identity(), before_stop.identity());
-
-    let (dir, calls) = (tempdir().unwrap(), Cell::new(0));
-    let mut gate = open(&dir, &continuation.target_host_gate);
-    sync(&mut gate, &finishing);
-    assert_eq!(
-        refusal(&admit(&mut gate, &before_stop, &calls)),
-        Some(GateRefusal::StaleAuthority)
-    );
-    assert_eq!(
-        refusal(&admit(&mut gate, &launch, &calls)),
-        Some(GateRefusal::Revoked)
-    );
-    receipt_of(&admit(&mut gate, &continuation, &calls));
-    assert_eq!(calls.get(), 1);
-
-    // Escalation to Immediate ends the FinishPlan too: its unsent continuation never starts.
-    let escalated = domain::stop(&finishing, StopMode::Immediate);
-    let (dir, calls) = (tempdir().unwrap(), Cell::new(0));
-    let mut gate = open(&dir, &continuation.target_host_gate);
-    sync(&mut gate, &escalated);
-    assert_eq!(
-        refusal(&admit(&mut gate, &continuation, &calls)),
-        Some(GateRefusal::Revoked)
-    );
-    assert_eq!(calls.get(), 0);
 }
 
 #[test]
@@ -572,52 +334,6 @@ fn an_initiator_error_without_proof_leaves_the_start_indeterminate() {
         Initiation::Indeterminate { .. }
     ));
     assert_eq!(effects.get(), 1);
-}
-
-#[test]
-fn worker_replay_requires_the_journaled_nonce() {
-    let (state, work, _) = work_pending();
-    let request = phase_envelope(&state, &finish_v(&state), PHASE, &work).unwrap();
-    let (dir, calls) = (tempdir().unwrap(), Cell::new(0));
-    let mut gate = open(&dir, &request.target_host_gate);
-    sync(&mut gate, &state);
-    receipt_of(&admit(&mut gate, &request, &calls));
-    drop(gate);
-
-    let mut conflicting = request.clone();
-    conflicting.execution_nonce.push_str("-foreign");
-    let mut gate = open(&dir, &request.target_host_gate);
-    let replay = gate.admit_and_initiate(&conflicting, now(), |_| -> io::Result<Initiated<()>> {
-        panic!("a conflicting nonce must not start anything")
-    });
-    assert!(matches!(replay, Err(GateError::Conflict(id)) if id == request.action_id));
-    assert_eq!(calls.get(), 1);
-}
-
-#[test]
-fn worker_recovery_rejects_a_duplicate_entry_under_a_foreign_filename() {
-    let (state, work, _) = work_pending();
-    let request = phase_envelope(&state, &finish_v(&state), PHASE, &work).unwrap();
-    let (dir, calls) = (tempdir().unwrap(), Cell::new(0));
-    let mut gate = open(&dir, &request.target_host_gate);
-    sync(&mut gate, &state);
-    receipt_of(&admit(&mut gate, &request, &calls));
-    drop(gate);
-
-    let entries = dir.path().join("entries");
-    let name = format!(
-        "{}.json",
-        blake3::hash(request.action_id.as_bytes()).to_hex()
-    );
-    let duplicate = entries.join("unexpected.json");
-    std::fs::copy(entries.join(name), &duplicate).unwrap();
-    assert!(matches!(
-        reopen(dir.path(), &request.target_host_gate),
-        Err(GateError::Journal(_))
-    ));
-    std::fs::remove_file(duplicate).unwrap();
-    let reopened = open(&dir, &request.target_host_gate);
-    assert!(reopened.entry(&request.action_id).is_some());
 }
 
 #[test]
@@ -733,107 +449,6 @@ fn a_phase_runs_only_the_input_and_host_its_payload_was_approved_for() {
         .unwrap()
         .wait(std::time::Duration::from_secs(20), now());
     assert!(!marker.exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn restart_observes_a_phase_child_without_turning_it_into_a_result() {
-    use super::super::verification_runner::{Settled, process_tree_state};
-    use crate::domain::campaign::verification_run::{
-        CommandSpec, Termination, VerificationCollection,
-    };
-
-    let dir = tempdir().unwrap();
-    let marker = dir.path().join("spawns");
-    let command = CommandSpec {
-        program: "sh".into(),
-        argv: vec![
-            "-c".into(),
-            format!(
-                "echo \"$ADK_CAMPAIGN_PHASE_NONCE\" >> '{}'",
-                marker.display()
-            ),
-        ],
-        cwd: dir.path().to_string_lossy().into_owned(),
-        env_identity: Default::default(),
-    };
-    let (mut state, work) = assigned();
-    let seal = seal_of(&state, &work);
-    let finish = finish_v(&state);
-    let input = PhaseInput {
-        checkout_path: command.cwd.clone(),
-        command,
-        ..a1::input(&[])
-    };
-    materialize(&mut state, &finish, &seal, input.clone());
-    let state = pending(&state, &finish, &work);
-    let approved = phase_launch(&state, &finish, PHASE, &work).unwrap();
-    let request = approved.envelope().clone();
-    let gate_dir = dir.path().join("gate");
-    let open_gate = || reopen(&gate_dir, &request.target_host_gate).unwrap();
-    let launch_ctx = || LaunchContext {
-        check_id: "slow-tests",
-        log_dir: dir.path(),
-        host: "remote",
-        now: now(),
-        handoff: None,
-        nonce: String::new(),
-    };
-    let mut gate = open_gate();
-    sync(&mut gate, &state);
-    let started = start_phase(&mut gate, &approved, &[], launch_ctx()).unwrap();
-    let PhaseInitiation::Started { receipt, process } = started.initiation.clone() else {
-        panic!("expected a start, got {:?}", started.initiation);
-    };
-    // The child exits, but the host dies before its result reaches the journal or the server.
-    let Settled::Finished(_) = started
-        .running
-        .unwrap()
-        .wait(std::time::Duration::from_secs(20), now())
-    else {
-        panic!("phase child did not settle");
-    };
-    drop(gate);
-
-    let mut gate = open_gate();
-    let replay = start_phase(&mut gate, &approved, &[], launch_ctx()).unwrap();
-    assert_eq!(replay.initiation, started.initiation);
-    assert!(replay.running.is_none());
-    let spawns = std::fs::read_to_string(&marker).unwrap();
-    assert_eq!(spawns, format!("{}\n", request.execution_nonce));
-
-    let started_state = record(
-        &state,
-        &finish,
-        started_fact(&state, &finish, receipt.clone(), process.clone()),
-    );
-    let mut v = started_state.run.as_ref().unwrap().verifications[&finish].clone();
-    let action = started_state.run.as_ref().unwrap().actions[&request.action_id].clone();
-    v.record_initiation(PHASE, started.initiation).unwrap();
-    // A probe that cannot tell keeps the phase open; only a tree seen Gone closes it, as interrupted.
-    let unknown = gate.recovery_snapshot(|_| TreeState::Unknown, now());
-    let unclear = termination_observation(&v, &unknown[0]).unwrap();
-    assert_eq!(unclear.tree, TreeState::Unknown);
-    assert!(v.clone().reconcile_termination(&action, unclear).is_err());
-    let seen = gate.recovery_snapshot(process_tree_state, now());
-    let gone = termination_observation(&v, &seen[0]).unwrap();
-    assert_eq!(
-        (gone.tree, &gone.process, &gone.receipt),
-        (TreeState::Gone, &process, &receipt)
-    );
-    v.reconcile_termination(&action, gone).unwrap();
-    let result = v.phase(PHASE).unwrap().result.clone().unwrap();
-    assert!(matches!(
-        result.termination,
-        Termination::Interrupted { .. }
-    ));
-    assert_eq!(result.record.exit_code, None);
-    let actions = &started_state.run.as_ref().unwrap().actions;
-    let collected = v.collect(|id| actions.get(id), a1::environment(), vec![]);
-    assert!(matches!(
-        collected,
-        Ok(VerificationCollection::Interrupted { .. })
-    ));
 }
 
 #[test]

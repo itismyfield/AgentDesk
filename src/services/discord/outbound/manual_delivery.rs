@@ -50,49 +50,6 @@ fn manual_delivery_log_emoji(bot: &str) -> &'static str {
     }
 }
 
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn send_resolved_manual_message_with_client<C: ManualOutboundClient>(
-    client: &C,
-    dedup: &OutboundDeduper,
-    channel_id_raw: u64,
-    target: &str,
-    content: &str,
-    source: &str,
-    bot: &str,
-    summary: Option<&str>,
-    delivery_id: Option<ManualOutboundDeliveryId<'_>>,
-    pg_pool: Option<&PgPool>,
-    record_transcript: bool,
-    transcript_source_label: Option<&str>,
-    headless_nonce_authorized: bool,
-) -> (&'static str, String) {
-    send_resolved_manual_message(
-        client,
-        dedup,
-        ResolvedManualMessage {
-            channel_id_raw,
-            target,
-            pg_pool,
-            record_transcript,
-            transcript_source_label,
-            notification: ManualNotification {
-                channel_id: &channel_id_raw.to_string(),
-                content,
-                bot,
-                source,
-                summary,
-                delivery_id,
-                headless_nonce_enabled: headless_nonce::headless_discord_nonce_enabled(
-                    headless_nonce_authorized,
-                ),
-                attachment: None,
-            },
-        },
-    )
-    .await
-}
-
 fn synthetic_routine_pair<'a>(
     channel_id_raw: u64,
     message_id: &'a str,

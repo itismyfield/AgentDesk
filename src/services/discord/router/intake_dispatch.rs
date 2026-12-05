@@ -34,6 +34,7 @@ mod local_turn;
 mod notice;
 mod policy_channel;
 mod queued;
+mod writer_hold;
 #[cfg(test)]
 pub(super) use queued::transition_busy_tests::after_upload_take;
 pub(crate) mod replay_admission;
@@ -44,6 +45,7 @@ mod skill;
 mod tests;
 
 pub(in crate::services::discord::router) use attachment::prepare_admitted_live_attachments;
+pub(in crate::services::discord) use attachment::prepare_catch_up_uploads;
 pub(crate) use attachment::resolve_attachment_admission;
 pub(in crate::services::discord) use boot_custody::{WRITER_HELD, writer_boot_held};
 use notice::notify_blocked_intake;
@@ -229,7 +231,9 @@ pub(in crate::services::discord::router) async fn turn_mode_uploads(
         .map_err(|reason| format!("{reason:?}"))
 }
 
-pub(crate) async fn admit_text_intake(
+pub(crate) use writer_hold::admit_text_intake;
+
+async fn admit_after_remote_check(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
 ) -> IntakeAdmission {
@@ -292,24 +296,8 @@ pub(crate) async fn admit_text_intake(
             }
         }
     }
-    // Before any routing or Postgres-less local fallback: an O channel runs only on its gateway.
-    let (provider, destination) = (submission.provider.as_str(), submission.request.channel_id);
-    confirm_awaited_codex_turn(&submission.provider, destination.get()).await;
-    if let IntakeRoute::Hold(detail) =
-        intake_route::for_input_placement(provider, destination.get()).await
-    {
-        if crate::services::tui_o::cutover::codex_turn_awaited(destination.get()).is_some() {
-            return IntakeAdmission::DeferredTurnMode(
-                turn_mode_uploads(deps, submission, &channel_id).await,
-            );
-        }
-        if boot_custody::can_hold(provider, destination.get()) {
-            return IntakeAdmission::DeferredWriterBoot(
-                turn_mode_uploads(deps, submission, &channel_id).await,
-            );
-        }
-        let reason = IntakeBlockedReason::RoutingDependencyFailed { detail };
-        return IntakeAdmission::WriterBlocked { reason };
+    if let Some(hold) = writer_hold::admit(deps, submission, &channel_id).await {
+        return hold;
     }
     let effective_config =
         crate::services::cluster::intake_router_hook::effective_intake_routing_config();

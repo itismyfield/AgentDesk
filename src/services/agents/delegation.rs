@@ -1,14 +1,17 @@
-//! A delegation: a handoff whose origin names the requesting channel, which gets one result card
-//! per ended execution and `[상태]`/`[중단]` controls backed by input-result and turn/stop.
+//! A delegation: a handoff whose origin names the requesting channel, with `[상태]`/`[중단]` controls
+//! and one result card per ended run its records back; `/message` reports are not checked.
 
+use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
 use sqlx::PgPool;
 
 use super::input_result::{
     final_answer, start_metadata_with_delegation, start_metadata_with_origin,
 };
+use crate::config::{AgentChannel, Config};
 use crate::db::turns::OriginReceipt;
 use crate::domain::outbound::outbox::OutboxMessage;
+use crate::services::channel_roles::config_projection::find_channel_binding;
 use crate::services::provider::ProviderKind;
 
 pub(super) const ORIGIN_PREFIX: &str = "dlg:";
@@ -23,6 +26,13 @@ const RESULT_DEDUPE_PREFIX: &str = "delegation-result:";
 /// sent and later pruned is never posted again.
 const PUBLISH_WINDOW_HOURS: i32 = 24;
 const PUBLISH_BATCH: i64 = 32;
+/// The durable record of the channel a delegation's execution starts in, committed before it
+/// starts, so a result is checked against what ran it rather than against agent settings.
+const TARGET_AUDIT_TYPE: &str = "delegation_target";
+const TARGET_PREFIX: &str = "channel=";
+/// Where a result whose origin does not match the delegation records is kept instead of posted.
+const WITHHELD_AUDIT_TYPE: &str = "delegation_result";
+const WITHHELD_AUDIT_ACTOR: &str = "delegation-result-publisher";
 const ANSWER_PREVIEW_CHARS: usize = 1500;
 
 /// `dlg:<requester channel>:<nonce>:<worker agent>`, minted only by a delegation handoff.
@@ -122,6 +132,30 @@ pub async fn handoff_origin(
     Ok((metadata, Some(delegation)))
 }
 
+/// Records the channel a start carrying a delegation origin will run in, before it starts; any
+/// other start records nothing.
+pub async fn record_target(
+    pool: &PgPool,
+    metadata: Option<&Value>,
+    channel: u64,
+) -> Result<(), String> {
+    let origin = super::input_result::metadata_origin_id(metadata);
+    let Some(origin) = origin.filter(|origin| DelegationOrigin::parse(origin).is_some()) else {
+        return Ok(());
+    };
+    sqlx::query(
+        "INSERT INTO audit_logs (entity_type, entity_id, action, actor) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(TARGET_AUDIT_TYPE)
+    .bind(&origin)
+    .bind(format!("{TARGET_PREFIX}{channel}"))
+    .bind("agent-handoff")
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(|error| format!("record delegation target failed: {error}"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Click {
     Status,
@@ -154,20 +188,44 @@ pub fn parse_click(custom_id: &str) -> Option<(Click, DelegationOrigin)> {
 
 /// Who pressed a card control and where.
 pub struct Actor {
-    pub owner: Option<u64>,
-    pub user: u64,
-    pub channel: u64,
+    owner: Option<u64>,
+    user: u64,
+    channel: u64,
 }
 
-/// The existing APIs a card control calls: input-result to read, turn/stop to stop.
+impl Actor {
+    /// Resolves the owner from the exact channel where the interaction occurred.
+    pub fn for_card_click(
+        config: Option<&Config>,
+        bot_owner: Option<u64>,
+        user: u64,
+        channel: ChannelId,
+    ) -> Self {
+        let owner = config
+            .and_then(|config| find_channel_binding(config, channel, None))
+            .and_then(|(_, _, binding)| match binding {
+                AgentChannel::Detailed(binding) => binding.owner_id,
+                AgentChannel::Legacy(_) => None,
+            })
+            .or(bot_owner);
+        Self {
+            owner,
+            user,
+            channel: channel.get(),
+        }
+    }
+}
+
+/// The existing APIs a card control calls: input-result to read, the channel turn cancel to stop.
 #[async_trait::async_trait]
 pub trait DelegationControl {
     async fn input_result(&self, agent_id: &str, origin_id: &str) -> Result<Value, String>;
-    async fn stop(&self, agent_id: &str) -> Result<Value, String>;
+    /// A non-forced cancel of the turn on `channel_id`; each host stops its own way, queue kept.
+    async fn stop(&self, channel_id: &str) -> Result<Value, String>;
 }
 
 /// Only the owner pressing in the requesting channel may read or stop; a stop goes out only while
-/// input-result names a running execution, so a later press never reaches another turn.
+/// input-result names a running execution, and only to the channel that execution runs on.
 pub async fn click_reply(
     control: &(dyn DelegationControl + Sync),
     click: Click,
@@ -189,13 +247,22 @@ pub async fn click_reply(
     };
     let line = status_line(&state);
     let running = state["consumption"] == "consumed" && state["terminal"].is_null();
-    match click {
-        Click::Status => line,
-        Click::Stop if running => match control.stop(&origin.worker_agent).await {
+    let channel = state["channel_id"]
+        .as_str()
+        .filter(|id| running && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    match (click, channel) {
+        (Click::Status, _) => line,
+        (Click::Stop, Some(channel)) => match control.stop(channel).await {
+            // A Herdr holder that refused its `/stop` answers 200 with the turn still running.
+            Ok(answer) if answer["turn_status"] == "refused" => {
+                let reason = answer["reason"].as_str().or(answer["intent"].as_str());
+                let reason = reason.unwrap_or("refused");
+                format!("중단 요청이 받아들여지지 않았습니다: {reason}\n{line}")
+            }
             Ok(_) => format!("⏹ 중단을 요청했습니다.\n{line}"),
             Err(error) => format!("중단 요청이 받아들여지지 않았습니다: {error}\n{line}"),
         },
-        Click::Stop => format!("중단할 실행이 없습니다.\n{line}"),
+        (Click::Stop, None) => format!("중단할 실행이 없습니다.\n{line}"),
     }
 }
 
@@ -249,11 +316,16 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
     let due: Vec<(
         String,
         String,
+        Option<String>,
         String,
         chrono::DateTime<chrono::Utc>,
         String,
+        Option<String>,
     )> = sqlx::query_as(
-        "SELECT t.turn_id, t.channel_id, t.terminal_outcome, t.terminal_confirmed_at, o.origin
+        "SELECT t.turn_id, t.channel_id, t.agent_id, t.terminal_outcome, t.terminal_confirmed_at,
+                o.origin, (SELECT a.action FROM audit_logs a
+                            WHERE a.entity_type = $8 AND a.entity_id = o.origin
+                            ORDER BY a.id LIMIT 1)
                FROM turns t CROSS JOIN LATERAL unnest(t.consumed_origin_ids) AS o(origin)
               WHERE t.finished_at >= NOW() - make_interval(hours => $1)
                 AND t.terminal_outcome IS NOT NULL AND t.terminal_confirmed_at IS NOT NULL
@@ -261,6 +333,10 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
                 AND lpad(split_part(o.origin, ':', 2), 20, '0') COLLATE \"C\" <= $5
                 AND octet_length(o.origin) <= $6
                 AND NOT EXISTS (SELECT 1 FROM message_outbox m WHERE m.dedupe_key = $2 || o.origin)
+                AND NOT EXISTS (SELECT 1 FROM audit_logs a
+                                 WHERE a.entity_type = $7 AND a.entity_id = o.origin
+                                   AND right(a.action, length(t.turn_id) + 7)
+                                       = '(turn ' || t.turn_id || ')')
               ORDER BY t.finished_at, t.turn_id LIMIT $3",
     )
     .bind(PUBLISH_WINDOW_HOURS)
@@ -269,14 +345,31 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
     .bind(RESULT_ORIGIN_PATTERN)
     .bind(u64::MAX.to_string())
     .bind(MAX_ORIGIN_LEN)
+    .bind(WITHHELD_AUDIT_TYPE)
+    .bind(TARGET_AUDIT_TYPE)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("read ended delegations failed: {error}"))?;
     let mut staged = 0;
-    for (turn_id, channel_id, terminal_outcome, terminal_confirmed_at, origin_id) in due {
+    for (
+        turn_id,
+        channel_id,
+        agent_id,
+        terminal_outcome,
+        terminal_confirmed_at,
+        origin_id,
+        target,
+    ) in due
+    {
         let Some(origin) = DelegationOrigin::parse(&origin_id) else {
             continue;
         };
+        let agent = agent_id.as_deref().map(str::trim).filter(|a| !a.is_empty());
+        let target = target.as_deref().and_then(recorded_target);
+        if let Some(reason) = origin_mismatch(&origin, agent, &channel_id, target) {
+            withhold_result(pool, &origin_id, &turn_id, reason).await?;
+            continue;
+        }
         let receipt = OriginReceipt {
             turn_id,
             channel_id,
@@ -303,6 +396,48 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         staged += 1;
     }
     Ok(staged)
+}
+
+fn recorded_target(action: &str) -> Option<u64> {
+    action.strip_prefix(TARGET_PREFIX)?.parse().ok()
+}
+
+/// Why a receipt may not report for `origin`: a named agent must be the worker, an agentless one
+/// must be from the recorded start channel (an unrecorded origin predates records: none to match).
+fn origin_mismatch(
+    origin: &DelegationOrigin,
+    turn_agent: Option<&str>,
+    turn_channel: &str,
+    target: Option<u64>,
+) -> Option<&'static str> {
+    let worker_ran = match (turn_agent, target) {
+        (Some(agent), _) => agent == origin.worker_agent,
+        (None, Some(target)) => turn_channel.trim().parse::<u64>().ok() == Some(target),
+        (None, None) => true,
+    };
+    (!worker_ran).then_some("worker_did_not_run_it")
+}
+
+/// Keeps an unverified report as a record only: no card, so no channel sees or wakes on it. The
+/// record skips only this execution, so the worker's own receipt for the origin still reports.
+async fn withhold_result(
+    pool: &PgPool,
+    origin_id: &str,
+    turn_id: &str,
+    reason: &str,
+) -> Result<(), String> {
+    tracing::warn!(origin_id, turn_id, reason, "delegation result withheld");
+    sqlx::query(
+        "INSERT INTO audit_logs (entity_type, entity_id, action, actor) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(WITHHELD_AUDIT_TYPE)
+    .bind(origin_id)
+    .bind(format!("result_withheld: {reason} (turn {turn_id})"))
+    .bind(WITHHELD_AUDIT_ACTOR)
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(|error| format!("record withheld delegation result failed: {error}"))
 }
 
 /// Leader loop: stages due result cards, at once on boot and then every few seconds.

@@ -611,7 +611,7 @@ mod notice_target_tests {
     fn sample_inflight_state() -> InflightTurnState {
         InflightTurnState::new(
             ProviderKind::Codex,
-            1_479_671_301_387_059_200,
+            42_601,
             Some("adk-cdx".to_string()),
             1,
             10,
@@ -628,6 +628,10 @@ mod notice_target_tests {
     #[test]
     fn restart_handoff_notice_targets_existing_message() {
         let state = sample_inflight_state();
+        assert!(
+            state.channel_id == 42_601,
+            "expected a synthetic channel ID"
+        );
 
         let target = restart_handoff_notice_target(&state);
 

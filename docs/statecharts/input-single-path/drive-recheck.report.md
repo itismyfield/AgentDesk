@@ -50,3 +50,68 @@ python3 scripts/ci/statecharts_tlc.py --base c7ad3ff2e1f550c4a050067d4c0131257bf
 [InputDriveLifecycle](InputDriveLifecycle.tla)은 조각 B에서 검증할 행동을 별도 명세에 둔다. 수락과 복원은 owner의 실행 요청을 만들고, 단일 runner가 timer를 재무장한다. clear와 retire는 그 timer를 취소한다. 새 owner의 요청은 옛 runner의 종료와 늦은 결과에도 유지된다.
 
 [현재 cfg](InputDriveLifecycleDormant.cfg)는 `Enabled = FALSE`로 시작 상태만 확인한다. 기존 여덟 cfg는 기존 투영을 확인한다. 시작·복원·빈 큐 종료·후속 owner 인계는 조각 B에서 활성 전이, liveness 및 해당 연결 제거 뮤턴트로 검증한다.
+
+## #8323 외부 Claude 턴
+
+검증한 실행의 전사에서 `Streaming` 또는 `UserSubmitted`가 확인되면 준비 기한을 닫고 미전송 원본을 선두에 둔다. 해당 전사에서 유휴 증거가 읽히면 drive를 한 번 깨운다. 감시 결과는 재판정 힌트다. 제출 직전에는 현재 grant, 전사 예약, 실행과 첫 키 권한을 확인한다.
+
+~~~mermaid
+stateDiagram-v2
+  [*] --> 선두
+  선두 --> 외부턴대기: 전사에서 진행 중인 턴 확인
+  외부턴대기 --> 기한뒤대기: 준비 기한 도달
+  외부턴대기 --> 유휴: 같은 실행의 유휴 기록
+  기한뒤대기 --> 유휴: 같은 실행의 유휴 기록
+  유휴 --> 재판정: 감시 또는 턴 종료 신호
+  재판정 --> 권한: 현재 선두의 grant와 claim
+  권한 --> 제출: 현재 전사와 첫 키 권한 확인
+  외부턴대기 --> 폐기: 실행 교체 또는 clear
+  기한뒤대기 --> 폐기: 실행 교체 또는 clear
+  유휴 --> 폐기: 실행 교체 또는 clear
+  재판정 --> 폐기: 실행 교체 또는 clear
+  권한 --> 폐기: 실행 교체 또는 clear
+~~~
+
+여기서 `폐기`는 이전 관측의 권한을 없앤다. 교체 뒤 새 실행을 다시 읽는 경로는 표 위의 공통 진입점에 있다. 그림은 동일 상태에 머무르는 중첩 wake를 생략한다.
+
+| 전이 | 코드 좌표 |
+| --- | --- |
+| `ConfirmExternalTurn` | `src/services/claude_tui/readiness/source.rs:39`의 현재 source, `src/services/claude_tui/readiness/watched.rs:142`의 시작 및 파일 검사와 상태 판정, `src/services/claude_tui/readiness/wait.rs:29`와 `src/services/claude_tui/input/preparation_hold.rs:96`의 전달 |
+| `PreparationDue` | `src/services/discord/queue_io/input_owner/effect.rs:119`의 확인된 턴 분류 및 기한 우회, `src/services/turn_orchestrator/queued_head/v2/retained.rs:175`의 기한 제거와 원본 정산, `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:237`의 기한 처리 |
+| `ObserveIdle` | `src/services/claude_tui/readiness/mod.rs:135`의 유휴 증거, `src/services/claude_tui/readiness/mod.rs:817`의 같은 실행 및 composer 관측, `src/services/claude_tui/readiness/watched.rs:71`의 유휴 증거 재확인 |
+| `IdleWatchWake` | `src/services/discord/queue_io/input_owner/effect.rs:167`의 감시 등록, `src/services/discord/queue_io/input_owner/held_watch.rs:98`의 현재 감시 세대 및 선두 확인 |
+| `TerminalWake` | `src/services/discord/turn_completion_events.rs:111`의 종료 발행, `src/services/discord/queue_dispatch/kickoff.rs:116`의 재판정 경계 |
+| `GrantAfterIdle` | `src/services/discord/queue_io/input_owner/drive.rs:108`의 단일 실행과 `src/services/discord/queue_io/input_owner/drive.rs:232`의 grant, `src/services/discord/queue_io/input_owner/pump.rs:76`의 claim 예약 |
+| `MoveSource` | `src/services/claude_tui/readiness/mod.rs:588`의 새 SessionStart와 clear 반영, `src/services/claude_tui/readiness/watched.rs:62`의 source·시작 세대·전사 파일 확인, `src/services/claude_tui/input/submission.rs:189`의 직전 예약 재확인 |
+| `SubmitExternalFront` | `src/services/claude_tui/input/submission.rs:181`의 현재 전사 예약과 첫 키, `src/services/claude_tui/owner_input.rs:108`의 owner 승인·실행 확인, `src/services/turn_orchestrator/queued_head/v2/retained.rs:113`의 제출 정산 |
+
+| 진입점 | 경로와 이 조각의 판정 |
+| --- | --- |
+| Discord 사람 | `src/services/discord/router/message_handler/intake_turn.rs:113` → `src/services/discord/queue_io/input_owner/ingress.rs:420`의 원본 수락 → 현재 실행에 맞는 leaf. 해당 warm leaf가 확인한 턴을 보존한다. |
+| Discord 봇 | 같은 Discord 수락 경계에서 라우팅이 허용한 원본은 같은 owner와 leaf를 쓴다. 사람과 같은 원본 정산을 적용한다. `src/services/discord/queue_io/input_owner/origin.rs:40`, `src/services/discord/queue_io/input_owner/ingress.rs:420` |
+| TUI 직접 턴 | 직접 입력의 기록 뒤 같은 전사의 터미널 증거가 감시를 깨운다. 직접 턴의 Discord 원본 ID를 요구하지 않는다. `src/services/discord/tui_direct_pending_start.rs:595`, `src/services/claude_tui/readiness/mod.rs:135` |
+| Monitor·백그라운드 턴 | 같은 전사의 사용자 제출·스트리밍에서 유휴로 바뀌면 감시가 동작한다. 기존 Monitor 쪽 종료 wake도 동일 drive에서 합쳐진다. `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:549`, `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:596` |
+| HTTP | 합성 입력을 수락하고 현재 실행이 Busy면 자체 턴을 기다린다. `src/services/discord/queue_io/input_owner/start.rs:56`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:264` |
+| 예약 | 예약 원본의 수락과 owner wake를 사용한다. 예약 만료와 첫 키 시한은 해당 입력의 기존 권한으로 판단한다. `src/services/scheduled_messages/owner_input.rs:206`, `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:273` |
+| 루틴 | 루틴 원본의 수락·wake 및 종료 확인을 통과한다. 닫힌 루틴은 정산에서 종료 처리한다. `src/services/routines/agent_executor/owner_input.rs:183`, `src/services/turn_orchestrator/queued_head/v2/retained.rs:202` |
+| Decision | 승인된 Decision은 자기 턴을 기다리고 기존 owner 정산을 따른다. `src/services/discord/queue_io/input_owner/origin.rs:34`, `src/services/discord/queue_io/decision_drain.rs:95`, `src/services/discord/queue_io/input_owner/target.rs:73` |
+| 부팅 | V2 원본을 복원하고 새 drive가 현재 실행을 다시 판단한다. `src/services/discord/runtime_bootstrap/queued_recovery.rs:31`, `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:190` |
+| 소유권·실행 전환 | 현재 owner wake를 사용한다. 전환 이전 감시는 source 또는 grant 검증에서 제약된다. `src/services/discord/router/transition_wake.rs:30`, `src/services/discord/queue_io/input_owner/held_watch.rs:125` |
+
+| 호스트 | 생존 확인과 턴 관측 |
+| --- | --- |
+| tmux | `TmuxHost::liveness`로 기존 대상을 확인한다. 검증된 전사의 유휴 근거를 기존 held watch에 연결한다. `src/services/session_host/tmux_host.rs:230`, `src/services/claude_tui/input/preparation_hold.rs:96` |
+| Herdr | `HerdrHost::liveness`와 기존 Bound 감시가 해당 호스트의 재판정을 맡는다. Claude 전사 판독의 기존 Herdr 보류 결과를 유지한다. `src/services/session_host/herdr_host.rs:255`, `src/services/discord/turn_presence/supervisor.rs:549`, `src/services/claude/herdr_turn/composer.rs:238` |
+
+### 검증
+
+| TLC 1.7.4 | 결과 |
+| --- | --- |
+| [Before](InputDriveRecheckExternalBefore.cfg) | RED `NoDisposalDuringTurn`. 최단 경로는 큐 선두 → 외부 턴 대기 → 준비 기한 종료다. 반례 뒤 해당 규칙을 뺀 탐색은 26개 상태에서 나머지 규칙을 통과했다. |
+| [After](InputDriveRecheckExternalAfter.cfg) | GREEN 47개 상태. 진행 중 보관·거절 0, 원본 제출 최대 1회, 교체·clear 뒤 이전 권한으로 제출 0, 같은 실행의 유휴 증거가 유지되면 결국 제출을 확인했다. |
+
+두 설정은 원본 한 개, 한 번의 실행 교체, 최대 두 번의 종료 힌트를 사용한다. 유휴 증거가 오거나 프로세스가 살아나는 시점은 가정하지 않는다. 호스트 자체의 재기동과 #8526의 대기 상한·안내 정산은 이 투영의 범위 밖이다.
+
+범주 ① `confirmed_external_claude_turn_keeps_the_front_until_one_submission`. GCP RED `2b5e8f6ce8`에서 준비 기한 뒤 `refused_fronts`에 `readiness_deadline: idle_evidence_pending`이 기록됐고 원본 티켓 유지 단언이 실패했다. GCP GREEN `f55bd28bfe`에서 원본 티켓 유지, 유휴 기록 후 단일 제출, 빈 선두를 확인했다. 같은 HEAD의 워크스페이스 검사도 통과했다.
+
+범주 ⑥ 기존 E-68. 대상은 전용 tmux Claude 스레드다. 기준 빌드에서 `KNOWN_GAP #8323`은 MARK 응답 미도착을 뜻한다. 수정 빌드는 `UNEXPECTED_PASS`와 함께 동일 실행의 INPUT 전사 입력 1건 및 MARK Discord 답변 1건을 확인해야 한다. `scripts/e2e/tui_relay/source_compare.py --api-base "$E2E_BASE_URL" --channel-id "$E2E_THREAD_CHANNEL_ID" --after-id "$E2E_BEFORE_ID" --marker-regex "\\[E2E:E68:(${E2E_RUN_ID}:INPUT|MARK:${E2E_RUN_ID})\\]"` 결과의 INPUT `native_user_count`와 MARK `relay_body_count`를 각각 사용한다. 독립 마커의 통합 verdict는 이 검사의 판정에 쓰지 않는다. 레그에서는 기존 E-68 판정 계약의 테스트를 실행했다. 두 빌드를 대조할 격리 실기 대상의 실행 결과와 건수는 미측정이다.
