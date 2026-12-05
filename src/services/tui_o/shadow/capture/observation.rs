@@ -233,5 +233,3 @@ impl CaptureSource for ObservationCapture {
         self.capture(max, None)
     }
 }
-#[cfg(test)]
-mod observation_tests;

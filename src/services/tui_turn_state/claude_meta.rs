@@ -1,5 +1,5 @@
-//! Claude's standard transcript walk, read past `Unknown` session markers only to a running tool;
-//! a busy writer's walk also reaches a prompt or tool result still owed a reply.
+//! Claude's standard transcript walk can reach a completed reply or running tool beneath session
+//! markers. A busy writer's walk also reaches a prompt or tool result still owed a reply.
 use super::*;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -22,7 +22,13 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
     if matches!(
         state,
         TuiTurnState::Unknown | TuiTurnState::Streaming | TuiTurnState::UserSubmitted
-    ) && completed_tail(&window)
+    ) && !open
+        && completed_tail(&window).unwrap_or_else(|| {
+            tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |wider| {
+                completed_tail(&wider)
+            })
+            .unwrap_or(false)
+        })
     {
         return TuiTurnState::Idle;
     }
@@ -118,21 +124,27 @@ fn decides_running(window: &JsonlTailWindow) -> bool {
     state != TuiTurnState::Unknown
 }
 
-fn completed_tail(window: &JsonlTailWindow) -> bool {
+/// `None` asks for more bytes when the cut tail contains only metadata.
+fn completed_tail(window: &JsonlTailWindow) -> Option<bool> {
     let mut metadata = false;
-    for line in window.lines.iter().rev() {
+    for line in window
+        .lines
+        .iter()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+    {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
-            return false;
+            return Some(false);
         };
         if completed_reply(&record) {
-            return metadata;
+            return Some(metadata);
         }
         if !idle_metadata(&record) {
-            return false;
+            return Some(false);
         }
         metadata = true;
     }
-    false
+    window.window_covers_file.then_some(false)
 }
 
 #[derive(Default)]

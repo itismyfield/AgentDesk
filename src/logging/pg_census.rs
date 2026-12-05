@@ -285,6 +285,35 @@ where
     }
 }
 
+/// Census reads for tests in crates that reach this module through `test-support`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_access {
+    use super::Census;
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    /// Pool acquires by census path, for futures run under the returned dispatch.
+    pub fn acquire_census() -> (tracing::Dispatch, impl Fn(&str) -> u64) {
+        let census = Census::new(4_096);
+        crate::logging::test_capture::pin_callsite_interest();
+        let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(census.layer()));
+        let acquires = move |path: &str| {
+            let counts = census.snapshot();
+            counts.paths.get(path).map_or(0, |row| row.acquires)
+        };
+        (dispatch, acquires)
+    }
+
+    /// A pool whose acquires reach the census, as the service pool's do.
+    pub async fn census_pool(url: &str, max_connections: u32) -> sqlx::PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(max_connections)
+            .acquire_time_level(log::LevelFilter::Debug)
+            .connect(url)
+            .await
+            .expect("connect census pool")
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
