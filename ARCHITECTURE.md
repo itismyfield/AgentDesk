@@ -224,6 +224,7 @@ src/
 │   │   ├── postgres_tests.rs
 │   │   └── read.rs
 │   ├── campaigns/
+│   │   ├── digest.rs
 │   │   ├── issue_sync.rs
 │   │   └── tests.rs
 │   ├── channel_home_preferences/
@@ -2406,6 +2407,7 @@ src/
 │   │   │   │   ├── effort_continue.rs
 │   │   │   │   ├── effort_continue_tests.rs
 │   │   │   │   ├── held_watch.rs
+│   │   │   │   ├── hold_once.rs
 │   │   │   │   ├── ingress.rs
 │   │   │   │   ├── ingress_hook_test_support.rs
 │   │   │   │   ├── ingress_tests.rs
@@ -2761,6 +2763,7 @@ src/
 │   │   │   │   │   │   │   └── tests.rs
 │   │   │   │   │   │   ├── busy_source.rs
 │   │   │   │   │   │   ├── busy_turn.rs
+│   │   │   │   │   │   ├── held_effects.rs
 │   │   │   │   │   │   ├── native_input.rs
 │   │   │   │   │   │   ├── pending_attached.rs
 │   │   │   │   │   │   └── preclaim_wait.rs
@@ -4700,9 +4703,11 @@ src/
 │   │   │   ├── legacy_return_tests.rs
 │   │   │   ├── missing_marker_rig_tests.rs
 │   │   │   ├── notice_fence_tests.rs
+│   │   │   ├── placed_pending.rs
 │   │   │   ├── policy_tests.rs
 │   │   │   ├── root_replaced.rs
-│   │   │   └── root_replaced_tests.rs
+│   │   │   ├── root_replaced_tests.rs
+│   │   │   └── target.rs
 │   │   ├── tmux_host/
 │   │   │   ├── fifo.rs
 │   │   │   └── input.rs
@@ -4954,6 +4959,7 @@ src/
 │   │   │   │   │   └── tests.rs
 │   │   │   │   ├── input_notices.rs
 │   │   │   │   ├── piece.rs
+│   │   │   │   ├── replay.rs
 │   │   │   │   ├── reply_to.rs
 │   │   │   │   ├── test_access.rs
 │   │   │   │   ├── tool_images.rs
