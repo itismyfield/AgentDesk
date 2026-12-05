@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, UnitKey, UnitKind};
 use crate::services::tui_prompt_dedupe::{
-    extract_claude_writer_input_with_entry_id, is_claude_absorbed_remove,
+    ClaudeWriterInput, extract_claude_writer_input_with_entry_id, is_claude_absorbed_remove,
     may_be_claude_queued_command,
 };
 pub(super) mod settlement;
@@ -29,6 +29,18 @@ pub struct NoticeEvidence {
     pub record: SourceRange,
     pub raw_record: Vec<u8>,
     pub prompt: Option<String>,
+    pub prompt_sha256: Option<String>,
+    pub unit_key: Option<UnitKey>,
+    pub payload: Option<String>,
+    pub origin: Option<Box<NoticeOrigin>>,
+}
+
+/// Validated materialized evidence in the ledger projection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetainedNoticeEvidence {
+    pub record: SourceRange,
+    raw_record: Vec<u8>,
+    has_prompt: bool,
     pub prompt_sha256: Option<String>,
     pub unit_key: Option<UnitKey>,
     pub payload: Option<String>,
@@ -112,7 +124,7 @@ pub struct NoticeState {
 
     pub migration: Option<MigrationSnapshot>,
     pub frozen_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub evidence: HashMap<RecordId, NoticeEvidence>,
+    pub evidence: HashMap<RecordId, RetainedNoticeEvidence>,
     pub unresolved: HashMap<RecordId, MigrationDebt>,
     pub imported: BTreeMap<UnitKey, u64>,
     pub reserved_ids: BTreeSet<u64>,
@@ -138,21 +150,11 @@ fn merge<T: PartialEq>(kept: &mut Option<T>, next: Option<T>) -> Result<(), Stri
 
 impl NoticeEvidence {
     pub(crate) fn is_absorbed_remove(&self) -> bool {
-        let token = b"\"absorbed_mid_turn\"";
-        self.raw_record
-            .windows(token.len())
-            .any(|window| window == token)
-            && serde_json::from_slice(&self.raw_record)
-                .is_ok_and(|raw: serde_json::Value| is_claude_absorbed_remove(&raw))
+        is_absorbed_remove(&self.raw_record)
     }
 
-    /// Receipts address the attachment row even when the notice uses the original input UUID.
     pub(crate) fn command_row_uuid(&self) -> Option<String> {
-        if !may_be_claude_queued_command(&self.raw_record) {
-            return None;
-        }
-        let raw = serde_json::from_slice(&self.raw_record).ok()?;
-        extract_claude_writer_input_with_entry_id(&raw)?.command_row_uuid
+        command_row_uuid(&self.raw_record)
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -179,10 +181,7 @@ impl NoticeEvidence {
             return Err("input notice has an invalid native key".into());
         }
         if self.prompt.is_some() || self.unit_key.is_some() {
-            let raw = serde_json::from_slice(&self.raw_record)
-                .map_err(|_| "input notice classification record is invalid")?;
-            let input = extract_claude_writer_input_with_entry_id(&raw)
-                .ok_or("input notice classification evidence is not a native input")?;
+            let input = classified_input(&self.raw_record)?;
             if self
                 .prompt
                 .as_ref()
@@ -205,20 +204,107 @@ impl NoticeEvidence {
         }
         Ok(())
     }
+}
+
+fn classified_input(raw_record: &[u8]) -> Result<ClaudeWriterInput, String> {
+    let raw = serde_json::from_slice(raw_record)
+        .map_err(|_| "input notice classification record is invalid")?;
+    extract_claude_writer_input_with_entry_id(&raw)
+        .ok_or_else(|| "input notice classification evidence is not a native input".into())
+}
+
+fn is_absorbed_remove(raw_record: &[u8]) -> bool {
+    let token = b"\"absorbed_mid_turn\"";
+    raw_record
+        .windows(token.len())
+        .any(|window| window == token)
+        && serde_json::from_slice(raw_record)
+            .is_ok_and(|raw: serde_json::Value| is_claude_absorbed_remove(&raw))
+}
+
+/// Receipts address the attachment row even when the notice uses the original input UUID.
+fn command_row_uuid(raw_record: &[u8]) -> Option<String> {
+    if !may_be_claude_queued_command(raw_record) {
+        return None;
+    }
+    classified_input(raw_record).ok()?.command_row_uuid
+}
+
+impl RetainedNoticeEvidence {
+    fn validated(evidence: NoticeEvidence) -> Result<Self, String> {
+        evidence.validate()?;
+        Ok(Self {
+            record: evidence.record,
+            raw_record: evidence.raw_record,
+            has_prompt: evidence.prompt.is_some(),
+            prompt_sha256: evidence.prompt_sha256,
+            unit_key: evidence.unit_key,
+            payload: evidence.payload,
+            origin: evidence.origin,
+        })
+    }
+
+    fn merged(&self, mut next: Self) -> Result<Self, String> {
+        if self.raw_record != next.raw_record {
+            return Err("input notice source record changed".into());
+        }
+        // Validation pins each present prompt to the same source bytes.
+        next.has_prompt |= self.has_prompt;
+        merge(&mut next.prompt_sha256, self.prompt_sha256.clone())?;
+        merge(&mut next.unit_key, self.unit_key.clone())?;
+        // Rendering may change between builds; the first stored payload stays canonical.
+        next.payload = self.payload.clone().or(next.payload);
+        merge(&mut next.origin, self.origin.clone())?;
+        Ok(next)
+    }
+
+    pub(crate) fn has_prompt(&self) -> bool {
+        self.has_prompt
+    }
+
+    pub(crate) fn raw_record(&self) -> &[u8] {
+        &self.raw_record
+    }
+
+    pub(crate) fn prompt(&self) -> Result<Option<String>, String> {
+        self.has_prompt
+            .then(|| classified_input(&self.raw_record).map(|input| input.prompt))
+            .transpose()
+    }
+
+    pub(crate) fn is_absorbed_remove(&self) -> bool {
+        is_absorbed_remove(&self.raw_record)
+    }
+
+    pub(crate) fn command_row_uuid(&self) -> Option<String> {
+        command_row_uuid(&self.raw_record)
+    }
+
+    pub(crate) fn into_materialized(self) -> Result<NoticeEvidence, String> {
+        let prompt = self.prompt()?;
+        Ok(NoticeEvidence {
+            record: self.record,
+            raw_record: self.raw_record,
+            prompt,
+            prompt_sha256: self.prompt_sha256,
+            unit_key: self.unit_key,
+            payload: self.payload,
+            origin: self.origin,
+        })
+    }
 
     fn canonical_digest(&self) -> Result<Option<&str>, String> {
-        self.validate()?;
         if self.unit_key.is_none() {
             return Ok(None);
         }
-        match (&self.prompt, self.prompt_sha256.as_deref()) {
-            (Some(_), Some(digest)) => Ok(Some(digest)),
+        match (self.has_prompt, self.prompt_sha256.as_deref()) {
+            (true, Some(digest)) => Ok(Some(digest)),
             _ => Err("input notice native key has no canonical prompt digest".into()),
         }
     }
 
     fn complete(&self) -> bool {
-        self.prompt.is_some()
+        self.has_prompt
             && self.prompt_sha256.is_some()
             && self.unit_key.is_some()
             && self.payload.is_some()
@@ -226,14 +312,15 @@ impl NoticeEvidence {
     }
 }
 
-#[cfg(test)]
-impl NoticeEvidence {
-    pub(crate) fn prompt(&self) -> Option<String> {
-        self.prompt.clone()
+#[cfg(any(test, feature = "test-support"))]
+impl RetainedNoticeEvidence {
+    pub fn materialized_for_test(&self) -> NoticeEvidence {
+        self.clone().into_materialized().unwrap()
     }
 
+    #[cfg(test)]
     pub(crate) fn retained_prompt_bytes_for_test(&self) -> usize {
-        self.prompt.as_ref().map_or(0, String::capacity)
+        0
     }
 }
 
@@ -281,21 +368,10 @@ impl NoticeState {
                 self.migration.get_or_insert(snapshot);
             }
             NoticeEntry::Materialized { evidence } => {
-                evidence.validate()?;
                 let id = record_id(&evidence.record);
-                let mut next = *evidence;
+                let mut next = RetainedNoticeEvidence::validated(*evidence)?;
                 if let Some(kept) = self.evidence.get(&id) {
-                    if kept.raw_record != next.raw_record {
-                        return Err("input notice source record changed".into());
-                    }
-                    let mut merged = kept.clone();
-                    merge(&mut merged.prompt, next.prompt)?;
-                    merge(&mut merged.prompt_sha256, next.prompt_sha256)?;
-                    merge(&mut merged.unit_key, next.unit_key)?;
-                    // Rendering may change between builds; the first stored payload stays canonical.
-                    merged.payload = merged.payload.or(next.payload);
-                    merge(&mut merged.origin, next.origin)?;
-                    next = merged;
+                    next = kept.merged(next)?;
                 }
                 let digest = next.canonical_digest()?;
                 for kept in self

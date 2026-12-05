@@ -338,7 +338,7 @@ fn notice_replay_does_not_retain_duplicate_prompt() {
             kept.payload.as_ref().map_or(0, String::len),
         );
         (
-            kept.prompt(),
+            kept.prompt().unwrap(),
             kept.payload.clone(),
             serial,
             receipt.outcome.clone(),
@@ -355,5 +355,5 @@ fn notice_replay_does_not_retain_duplicate_prompt() {
         (0, Some(PieceOutcome::Posted(200)))
     );
     assert_eq!(std::fs::read(&path).unwrap(), written);
-    assert_eq!(reopened.4, 0, " separately allocated prompt bytes");
+    assert_eq!(reopened.4, 0, "separately allocated prompt bytes");
 }
