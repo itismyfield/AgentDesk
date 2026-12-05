@@ -21,6 +21,10 @@ use super::send::{
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 
+const MARKER_CANNOT_TRAVEL: &str = "the marker cannot travel";
+const TOO_LITTLE_TIME: &str = "too little time left before the deadline";
+const WRITER_NOT_LIVE: &str = "withdrawn before the Prepared";
+
 /// What the channel's writer lends a re-post turn. The original path, Auto and an operator
 /// resume all go through the same writer, so one channel has one open Prepared at a time.
 pub trait RepostWriter {
@@ -113,11 +117,6 @@ impl DispatchPermit {
         self.grant.slot()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn payload_for_test(&self) -> &str {
-        self.payload()
-    }
-
     pub(crate) fn payload(&self) -> &str {
         &self.payload
     }
@@ -177,10 +176,10 @@ pub async fn start<W: RepostWriter>(
     transport: &impl BoundedTransport,
 ) -> Started {
     let Some(ids) = RepostIds::for_piece(&marker(permit.key())) else {
-        return withdrawn(permit, "the marker cannot travel");
+        return withdrawn(permit, MARKER_CANNOT_TRAVEL);
     };
     if permit.deadline.saturating_duration_since(Instant::now()) < POST_TIMEOUT {
-        return withdrawn(permit, "too little time left before the deadline");
+        return withdrawn(permit, TOO_LITTLE_TIME);
     }
     let channel = permit.key().unit().channel_id;
     let mut envelope = RepostEnvelope::additional(channel, permit.payload.clone(), ids);
@@ -208,7 +207,7 @@ pub async fn start<W: RepostWriter>(
     let first = poll_fn(|cx| {
         Poll::Ready(gate.admit(|epoch| {
             if !still_live() {
-                return Err("withdrawn before the Prepared".to_owned());
+                return Err(WRITER_NOT_LIVE.to_owned());
             }
             writer.prepare(epoch, &permit)?;
             admitted.store(epoch, Ordering::SeqCst);
@@ -291,24 +290,55 @@ impl Started {
             };
             o_piece_delivery::record_receipt(pool, &receipt).await?;
         }
+        let key = self.grant.key();
+        let channel = key.unit().channel_id;
+        let slot = self.grant.slot();
         if let DispatchEnd::Sent(report) = &end {
-            let (outcome, message_id) = match &report.outcome {
-                WireOutcome::Created(created) => ("created", Some(created.id)),
-                WireOutcome::Refused(_) => ("refused", None),
-                WireOutcome::Throttled => ("throttled", None),
-                WireOutcome::Uncertain(_) => ("uncertain", None),
-                WireOutcome::Withheld(_) => ("withheld", None),
-                WireOutcome::Unsent(_) => ("unsent", None),
-                WireOutcome::TimedOut => ("timed_out", None),
+            let (outcome, message_id, warn) = match &report.outcome {
+                WireOutcome::Created(created) => ("created", Some(created.id), false),
+                WireOutcome::Refused(_) => ("refused", None, true),
+                WireOutcome::Throttled => ("throttled", None, true),
+                WireOutcome::Uncertain(_) => ("uncertain", None, false),
+                WireOutcome::Withheld(_) => ("withheld", None, false),
+                WireOutcome::Unsent(_) => ("unsent", None, false),
+                WireOutcome::TimedOut => ("timed_out", None, true),
             };
-            tracing::info!(
-                channel = self.grant.key().unit().channel_id,
-                key = ?self.grant.key(),
-                slot = self.grant.slot(),
-                wire = report.wire,
-                counted = report.counted,
-                outcome,
-                message_id,
+            let (wire, counted) = (report.wire, report.counted);
+            if warn {
+                tracing::warn!(
+                    channel,
+                    ?key,
+                    slot,
+                    wire,
+                    counted,
+                    outcome,
+                    "[tui_o] re-post dispatch settled"
+                );
+            } else {
+                tracing::info!(
+                    channel,
+                    ?key,
+                    slot,
+                    wire,
+                    counted,
+                    outcome,
+                    message_id,
+                    "[tui_o] re-post dispatch settled"
+                );
+            }
+        } else if let DispatchEnd::Withdrawn(detail) = &end {
+            let reason = match detail.as_str() {
+                MARKER_CANNOT_TRAVEL => "marker_cannot_travel",
+                TOO_LITTLE_TIME => "deadline_too_close",
+                WRITER_NOT_LIVE => "writer_not_live",
+                _ => "prepare_failed",
+            };
+            tracing::warn!(
+                channel,
+                ?key,
+                slot,
+                outcome = "withdrawn",
+                reason,
                 "[tui_o] re-post dispatch settled"
             );
         }

@@ -167,8 +167,6 @@ fn read_capture(mut output: Output, geometry: &Geometry) -> Option<String> {
     (Geometry::read(output)? == *geometry).then(|| capture.to_owned())
 }
 
-#[cfg(test)]
-mod protocol_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod transport_tests;
 

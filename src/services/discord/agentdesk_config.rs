@@ -182,6 +182,16 @@ pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&s
         .unwrap_or(true)
 }
 
+pub fn channel_a2ui_enabled(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
+    let Some(config) = load_agentdesk_config() else {
+        return false;
+    };
+    match find_channel_binding(&config, channel_id, channel_name) {
+        Some((_, _, AgentChannel::Detailed(channel))) => channel.a2ui_enabled,
+        _ => false,
+    }
+}
+
 fn effective_channel_provider(provider_key: &str, channel: &AgentChannel) -> Option<ProviderKind> {
     let raw = channel
         .provider()
@@ -826,13 +836,13 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "100000000000000051"
         name: "adk-cdx"
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(1479671301387059200),
+                ChannelId::new(100000000000000051),
                 Some("adk-cdx"),
             )
             .expect("policy");
@@ -858,14 +868,14 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "100000000000000051"
         name: "adk-cdx"
         isolate_override: false
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(1479671301387059200),
+                ChannelId::new(100000000000000051),
                 Some("adk-cdx"),
             )
             .expect("policy");

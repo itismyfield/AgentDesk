@@ -185,7 +185,7 @@ Enter 뒤 확인을 rollout 영수증(`busy_inject/rollout.rs:419` `submitted`)�
 
 ### 1.7 기존 tmux pane을 끝내는 모든 길 (사유 × 호출자)
 
-교체 전 판정 확인을 어디에 거는지는 이 표 하나로 정한다. 1.6·2절·3절은 이 표를 가리킨다. `git grep`으로 확인한 범위: `Replacement::begin`의 생산 호출자는 둘(`codex/absence_launch.rs:274`, `codex_tui/warm_followup/submit.rs:68`), `CodexWarmFallbackReason`은 여섯(`warm_followup.rs:25`~`:32`), `cleanup_existing_codex_tui_session`의 호출자는 하나(`absence_launch.rs:280`), `kill_legacy_pane`의 생산 호출자는 하나(`submit.rs:72`), `try_codex_tui_warm_followup`의 생산 호출자는 하나(`absence_launch.rs:235`. `codex.rs:2984`는 시험), `settle_submit`의 생산 호출자는 하나(`warm_followup.rs:605`)다. `verified_warm`(`warm_followup.rs:1218`)은 교체하지 않고 오류로 끝난다.
+교체 전 판정 확인을 어디에 거는지는 이 표 하나로 정한다. 1.6·2절·3절은 이 표를 가리킨다. `git grep`으로 확인한 범위: `Replacement::begin`의 생산 호출자는 둘(`codex/absence_launch.rs:274`, `codex_tui/warm_followup/submit.rs:68`), `CodexWarmFallbackReason`은 여섯(`warm_followup.rs:25`~`:32`), `cleanup_existing_codex_tui_session`의 호출자는 하나(`absence_launch.rs:280`), `kill_legacy_pane`의 생산 호출자는 하나(`submit.rs:72`), `try_codex_tui_warm_followup`의 생산 호출자는 하나(`absence_launch.rs:235`. `codex.rs:2795`는 시험), `settle_submit`의 생산 호출자는 하나(`warm_followup.rs:605`)다. `codex_tui/warm_followup.rs`의 `verified_warm`은 검증에 실패하면 기존 pane을 보존한다.
 
 | 사유 | 생기는 곳 | pane을 끝내는 곳 | 지금 | d3의 교체 전 확인 |
 |---|---|---|---|---|
@@ -319,7 +319,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 | 대상 | 판정 호출자 (옮긴 뒤 0) | 남는 호출자 | 처리 |
 |---|---|---|---|
 | `pane_looks_ready_for_codex_prompt` `input.rs:1246`, `_with_ansi` `:1290`, `recent_has_codex_compact_prompt` `:1465`, `recent_has_codex_active_turn` `:1450` | `herdr_turn.rs:319`, `herdr_row_end.rs:591`, `provider.rs:644`, `input.rs:432` | 없음 | 삭제. `:432`의 marker는 "초안 판독기가 활성 composer를 찾았는가"로 바꾼다. marker 소비자는 아래 표 |
-| `CodexPaneBusySignal`·`Tracker` `input.rs:1309`~`:1379`, `normalize_codex_active_turn_marker` `:1396`, `codex_elapsed_time_component` `:1417` | `rollout_tail/handoff.rs:9` | 없음 | 삭제. 시험 `input.rs:2306`·`:2347` 삭제 |
+| `codex_tui/input.rs`의 `CodexPaneBusySignal`, `CodexPaneBusySignalTracker`, `normalize_codex_active_turn_marker`, `codex_elapsed_time_component` | `rollout_tail/handoff.rs:9` | 없음 | 삭제 |
 | `PromptDraftPolicy::accepts`의 marker 요구 `input.rs:235`, `decide_rollout_ready_snapshot` `:254`, 폴링 루프의 `draft_policy.accepts` `:593`·`:683`·`:741` | 대기 함수 자신 | 초안 차단(`should_block_rollout_ready` `:240`)만 | 준비 인정 분기 삭제, 초안 차단 유지 |
 | `composer_ready` `herdr_turn.rs:316` | `herdr_turn.rs:340` | 없음 | 삭제(source 대기로 대체) |
 | `herdr_turn_in_progress`의 활성 표시 요구 `herdr_cancel.rs:14` | `codex_stop_delivery.rs:773` | veto 함수로 축소 | `recent_codex_active_turn_marker` import 삭제 |

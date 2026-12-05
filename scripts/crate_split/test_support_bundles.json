@@ -194,7 +194,6 @@
   ]},
   {"name": "seal", "class": "A", "why": "step-e errors: src/services/cluster/stream_relay/source_read_proof.rs:97 E0609; src/services/cluster/stream_relay/source_read_proof.rs:124 E0560", "items": [
    {"file": "src/services/cluster/stream_relay/source_read_proof.rs", "item": "impl SourceCertificate > fn confirmed", "cfg": "all(test, unix)"},
-   {"file": "src/services/cluster/stream_relay/source_read_proof.rs", "item": "impl SourceCertificate > fn prefix_is_current", "cfg": "all(test, unix)"},
    {"file": "src/services/cluster/stream_relay/source_read_proof.rs", "item": "struct SourceCertificate > field seal", "cfg": "all(test, unix)"}
   ]},
   {"name": "is_current", "class": "A", "why": "step-e errors: src/services/cluster/stream_relay/source_read_proof.rs:118 E0599; src/services/cluster/stream_relay/source_read_proof.rs:220 E0599", "items": [

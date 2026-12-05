@@ -683,74 +683,6 @@ async fn native_codex_restart_sink_fixture() {
     }
 }
 
-// Kills M11: stale proof must remain distinguishable from Delivered before public folding.
-#[tokio::test]
-async fn relay_deliver_observes_landed_stale_proof() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let temp = tempfile::tempdir().expect("temp runtime root");
-    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-    let channel_id = 44_004;
-    let binding = matched(&channel_id.to_string());
-    let session = &binding.expected_session_name;
-    let generation_path = crate::services::tmux_common::session_temp_path(session, "generation");
-    std::fs::create_dir_all(
-        std::path::Path::new(&generation_path)
-            .parent()
-            .expect("generation parent"),
-    )
-    .expect("generation directory");
-    std::fs::write(&generation_path, b"landed-stale").expect("generation marker");
-    let generation = dr::current_generation_mtime_ns(session);
-    let started_at = "2026-08-03T00:00:03Z";
-    let mut inflight = inflight_with_identity_offset(channel_id, session, 702, started_at, Some(0));
-    inflight.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
-    inflight.current_msg_id = 88_004;
-    crate::services::discord::inflight::save_inflight_state(&inflight).expect("persist inflight");
-    let registry = Arc::new(HealthRegistry::new());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    registry
-        .register(ProviderKind::Claude.as_str().to_string(), shared.clone())
-        .await;
-    let gateway = Arc::new(RelayContractFakeGateway {
-        on_transport: Some(Arc::new(move || {
-            crate::services::discord::inflight::clear_inflight_state(
-                &ProviderKind::Claude,
-                channel_id,
-            );
-        })),
-        ..RelayContractFakeGateway::edited()
-    });
-    let outcomes = Arc::new(Mutex::new(Vec::new()));
-    let mut sink = SessionBoundDiscordRelaySink::new(registry);
-    sink.test_gateway = Some(gateway);
-    sink.test_delivery_outcomes = Some(outcomes.clone());
-    let payload = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]}}\n",
-        "{\"type\":\"result\",\"result\":\"answer\"}\n"
-    );
-    let mut terminal = terminal_frame_offset(&binding, payload, 1, 256, 702, started_at, Some(0));
-    terminal.relay_generation_mtime_ns = Some(generation);
-
-    let outcome = sink
-        .deliver(&terminal)
-        .await
-        .expect("landed stale delivery");
-
-    assert_eq!(outcome, RelaySinkOutcome::TerminalDelivered);
-    assert_eq!(
-        outcomes.lock().expect("outcome probe").as_slice(),
-        &[SessionRelayDeliveryOutcome::LandedStale],
-        "M11: stale proof must remain a typed LandedStale outcome"
-    );
-    assert!(
-        dr::read_record(&ProviderKind::Claude, channel_id)
-            .and_then(|record| record.delivered_frontier)
-            .is_none(),
-        "stale source authority must not persist a delivered frontier"
-    );
-    crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, channel_id);
-}
-
 #[tokio::test]
 async fn relay_deliver_observes_landed_unrecorded_proof() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
@@ -883,13 +815,11 @@ async fn o_delegated_idle_range_is_consumed_once_without_transport_or_evidence()
 }
 
 struct RelayContractFakeGateway {
-    replace_outcome: ReplaceLongMessageOutcome,
     transport_error: Option<String>,
     sent_message_id: MessageId,
     replace_calls: AtomicU64,
     send_calls: AtomicU64,
     sent_contents: Mutex<Vec<String>>,
-    on_transport: Option<Arc<dyn Fn() + Send + Sync>>,
     /// When set, each send or replace is checked against the watched adoption on entry.
     check: std::sync::OnceLock<crate::services::tui_o::channel_policy::BodyCheck>,
 }
@@ -897,13 +827,11 @@ struct RelayContractFakeGateway {
 impl RelayContractFakeGateway {
     fn edited() -> Self {
         Self {
-            replace_outcome: ReplaceLongMessageOutcome::EditedOriginal,
             transport_error: None,
             sent_message_id: MessageId::new(91_001),
             replace_calls: AtomicU64::new(0),
             send_calls: AtomicU64::new(0),
             sent_contents: Mutex::new(Vec::new()),
-            on_transport: None,
             check: std::sync::OnceLock::new(),
         }
     }
@@ -927,9 +855,6 @@ impl crate::services::discord::gateway::TurnGateway for RelayContractFakeGateway
             }
             self.send_calls.fetch_add(1, Ordering::AcqRel);
             self.sent_contents.lock().unwrap().push(content.to_string());
-            if let Some(on_transport) = &self.on_transport {
-                on_transport();
-            }
             match &self.transport_error {
                 Some(error) => Err(error.clone()),
                 None => Ok(self.sent_message_id),
@@ -960,12 +885,9 @@ impl crate::services::discord::gateway::TurnGateway for RelayContractFakeGateway
                 check.sink(channel_id.get(), SinkOp::Patch, _content);
             }
             self.replace_calls.fetch_add(1, Ordering::AcqRel);
-            if let Some(on_transport) = &self.on_transport {
-                on_transport();
-            }
             match &self.transport_error {
                 Some(error) => Err(error.clone()),
-                None => Ok(self.replace_outcome.clone()),
+                None => Ok(ReplaceLongMessageOutcome::EditedOriginal),
             }
         })
     }

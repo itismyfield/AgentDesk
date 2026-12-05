@@ -273,6 +273,75 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
 }
 
 #[tokio::test]
+async fn native_completion_settles_the_input_hourglass_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::turn_view_reconciler::TurnViewTarget;
+    use crate::services::tui_o::cutover::test_override::force_channels;
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::MessageId;
+    use std::collections::BTreeSet;
+
+    let fixture = CompletionFixture::new().await;
+    let f = fixture.input(1_430_000_000_000_008_487);
+    let shared = fixture.shared(2);
+    let mut row = b2b_row(&f);
+    row.runtime_kind = Some(ClaudeTui);
+    inflight::save_inflight_state(&row).unwrap();
+    let _owned = force_channels(&[(row.channel_id, ClaudeTui)]);
+    let target = TurnViewTarget::intake_user_message(
+        ChannelId::new(row.channel_id),
+        MessageId::new(row.user_msg_id),
+    );
+    let view = fixture.root.join(format!(
+        "discord_turn_view_reconciler/intake_user_message/{}-{}.json",
+        row.channel_id, row.user_msg_id
+    ));
+    // This saved queue view represents both waiting reactions on the original message.
+    crate::services::discord::runtime_store::atomic_write(
+        &view,
+        &json!({
+            "version": 2, "provider": "claude", "kind": "intake_user_message",
+            "channel_id": row.channel_id, "message_id": row.user_msg_id,
+            "owner_generation": row.born_generation, "owner_turn_id": turn(&row),
+            "applied": "queued", "identity_label": "intake", "token_hash": shared.token_hash,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    durable(
+        &f,
+        &proof(&f, Some("restored answer"), Disposition::Executed),
+    );
+
+    await_within(fixture.restore(&shared), WAIT_CAP).await;
+
+    let cleared = on_disk(row.channel_id).is_none() && cleanup_complete(&f);
+    let mut visible = BTreeSet::from(['⏳', '📬']);
+    for op in shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.target == target)
+    {
+        if op.add {
+            visible.insert(op.emoji);
+        } else {
+            visible.remove(&op.emoji);
+        }
+    }
+    fixture.close().await;
+    assert!(
+        cleared,
+        "the restored turn completed and released its inflight row"
+    );
+    assert_eq!(
+        visible,
+        BTreeSet::from(['✅']),
+        "the first input still has stale reactions"
+    );
+}
+
+#[tokio::test]
 async fn native_8148_completion_empty_boot_ignores_watcher_mirror_and_retries_once_pg() {
     let fixture = CompletionFixture::new().await;
     let f = fixture.input(81480520);

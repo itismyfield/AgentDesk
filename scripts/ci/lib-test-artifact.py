@@ -165,16 +165,20 @@ def prepare_nextest(directory, source, root=ROOT):
     }
     if {key: identity.get(key) for key in expected} != expected:
         raise ValueError("nextest checkout/build/run contract mismatch")
-    archive = source / "lib-tests.tar.zst"
-    if _checksum(archive) != identity["archive_sha256"]:
-        raise ValueError("nextest archive checksum mismatch")
     extract = source / "extract"
-    extract.mkdir(parents=True, exist_ok=True)
-    listing = json.loads(_capture([
-        "cargo", "nextest", "list", "--archive-file", str(archive),
-        "--workspace-remap", str(root), "--extract-to", str(extract),
-        "--extract-overwrite", "--ignore-default-filter", "--message-format", "json",
-    ], root))
+    listing = None
+    # Root and upper test packages are archived by separate Cargo calls.
+    for entry in nextest_ci.nextest_archives.plan_archives(identity):
+        archive = source / entry["file"]
+        if _checksum(archive) != entry["sha256"]:
+            raise ValueError("nextest archive checksum mismatch")
+        target = extract / entry["file"].removesuffix(".tar.zst")
+        target.mkdir(parents=True, exist_ok=True)
+        listing = nextest_ci.nextest_archives.merge_list(nextest_ci, listing, json.loads(_capture([
+            "cargo", "nextest", "list", "--archive-file", str(archive),
+            "--workspace-remap", str(root), "--extract-to", str(target),
+            "--extract-overwrite", "--ignore-default-filter", "--message-format", "json",
+        ], root)))
     runnable = {tuple(test) for worker in plan["workers"] for test in worker["tests"]}
     ignored = {tuple(test) for test in plan["ignored"]}
     if nextest_ci.universe_from_list(listing) != (runnable, ignored):

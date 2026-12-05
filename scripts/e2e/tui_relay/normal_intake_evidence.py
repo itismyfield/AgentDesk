@@ -191,8 +191,8 @@ def drained(state):
     """Rowless idle reads null unread_bytes as no-unread, never as UNMEASURED.
 
     The product can only count a tail against an inflight row's relay frontier, so with no
-    row it reports null by design (measured 2026-09-08: idle claude-tui channel
-    1484912492202168431 -> unread_bytes null, inflight_state_present false). Folding null to
+    row it reports null by design. On 2026-09-08, an idle Claude TUI channel reported
+    `unread_bytes=null` and `inflight_state_present=false`. Folding null to
     0 while a row exists would read an unknown tail as a drained one, so that stays an error.
     """
     unread = state.get("unread_bytes")

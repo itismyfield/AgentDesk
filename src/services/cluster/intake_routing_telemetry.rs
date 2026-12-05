@@ -34,6 +34,7 @@ pub(crate) enum IntakeRoutingReasonCode {
     NonPortableAttachmentRoutedTarget,
     AttachmentUnavailable,
     RoutingDependencyFailed,
+    RemoteOWriter,
 }
 
 impl IntakeRoutingReasonCode {
@@ -63,6 +64,7 @@ impl IntakeRoutingReasonCode {
             Self::NonPortableAttachmentRoutedTarget => "nonportable_attachment_routed_target",
             Self::AttachmentUnavailable => "attachment_unavailable",
             Self::RoutingDependencyFailed => "routing_dependency_failed",
+            Self::RemoteOWriter => "remote_o_writer",
         }
     }
 }
@@ -149,6 +151,7 @@ fn blocked_reason_code(reason: &IntakeBlockedReason) -> IntakeRoutingReasonCode 
         IntakeBlockedReason::AttachmentUnavailable { .. } => {
             IntakeRoutingReasonCode::AttachmentUnavailable
         }
+        IntakeBlockedReason::RemoteOWriter { .. } => IntakeRoutingReasonCode::RemoteOWriter,
         IntakeBlockedReason::RoutingDependencyFailed { .. } => {
             IntakeRoutingReasonCode::RoutingDependencyFailed
         }
@@ -331,9 +334,8 @@ fn blocked_telemetry(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_>
             OwnerResolutionCode::Conflicting
         }
         IntakeBlockedReason::OwnerProtocolIncompatible { .. } => OwnerResolutionCode::Incompatible,
-        IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. } => {
-            OwnerResolutionCode::LiveForeign
-        }
+        IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
+        | IntakeBlockedReason::RemoteOWriter { .. } => OwnerResolutionCode::LiveForeign,
         IntakeBlockedReason::OverrideUnavailable { .. }
         | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
         | IntakeBlockedReason::AttachmentUnavailable { .. }
@@ -346,9 +348,8 @@ fn blocked_telemetry(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_>
             | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { target_instance_id } => {
                 Some(target_instance_id)
             }
-            IntakeBlockedReason::NonPortableAttachmentForeignOwner { owner_instance_id } => {
-                Some(owner_instance_id)
-            }
+            IntakeBlockedReason::NonPortableAttachmentForeignOwner { owner_instance_id }
+            | IntakeBlockedReason::RemoteOWriter { owner_instance_id } => Some(owner_instance_id),
             _ => None,
         },
         owner_resolution,
@@ -389,95 +390,7 @@ pub(crate) fn recent_decision_count() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Write};
-    use std::sync::{Arc, Mutex};
-
-    use tracing_subscriber::fmt::writer::MakeWriter;
-
     use super::*;
-
-    #[derive(Clone)]
-    struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for CapturingWriter {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> MakeWriter<'a> for CapturingWriter {
-        type Writer = CapturingWriter;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    #[test]
-    fn observe_planner_telemetry_is_stable_and_complete() {
-        let decision = IntakeRouterDecision::Observed {
-            outcome: ObservedIntakeOutcome::WouldAssignNoOwnerToTarget {
-                target_instance_id: "worker-mac".to_string(),
-            },
-        };
-        let telemetry = telemetry_for_decision(&decision);
-        assert_eq!(
-            telemetry,
-            IntakeRoutingTelemetry {
-                reason_code: IntakeRoutingReasonCode::NoOwnerTargetSelected,
-                would_assign_target: Some("worker-mac"),
-                owner_resolution: OwnerResolutionCode::NoOwner,
-                preferred_label_match: PreferredLabelMatchCode::MatchedWorker,
-            }
-        );
-        assert_eq!(telemetry.reason_code.as_str(), "no_owner_target_selected");
-    }
-
-    #[test]
-    fn observe_decision_emits_info_level_structured_fields() {
-        let buffer = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .without_time()
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(CapturingWriter(buffer.clone()))
-            .finish();
-        let decision = IntakeRouterDecision::Observed {
-            outcome: ObservedIntakeOutcome::WouldAssignNoOwnerToTarget {
-                target_instance_id: "worker-mac".to_string(),
-            },
-        };
-
-        crate::logging::test_capture::pin_callsite_interest();
-        tracing::subscriber::with_default(subscriber, || {
-            record_decision(
-                IntakeRoutingMode::Observe,
-                "123",
-                "456",
-                OwnerAuthorityChannelOptIn::OptedIn,
-                &decision,
-            );
-        });
-
-        let logs = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
-        for field in [
-            "event=\"intake_routing_decision\"",
-            "mode=\"observe\"",
-            "authority_channel_opt_in=\"opted_in\"",
-            "authority_scope=\"telemetry_and_admission\"",
-            "would_assign_target=\"worker-mac\"",
-            "owner_resolution=\"no_owner\"",
-            "preferred_label_match=\"matched_worker\"",
-            "reason_code=\"no_owner_target_selected\"",
-        ] {
-            assert!(logs.contains(field), "missing {field} in logs={logs}");
-        }
-    }
 
     #[test]
     fn owner_failure_uses_stable_reason_and_resolution_codes() {

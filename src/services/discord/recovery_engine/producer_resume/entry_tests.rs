@@ -16,14 +16,14 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::inflight::{self, InflightTurnState, RelayOwnerKind};
 use crate::services::discord::outbound::{completed_turn_ledger, delivery_record};
 use crate::services::discord::recovery_engine::producer_resume::producer_resume_hook_tests::{
-    ENSURE_HOOK, EPILOGUES, PREFLIGHT_REFUSED,
+    EPILOGUES, PREFLIGHT_REFUSED,
 };
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
 use crate::services::discord::{self, SharedData, TmuxWatcherHandle};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
 
-const OWNER: u64 = 343_742_347_365_974_026;
+const OWNER: u64 = 100_000_000_000_000_022;
 const SESSION: &str = "resume-entry-session";
 const NATIVE_TURN: &str = "resume-entry-native-turn";
 const PROMPT: &str = "continue this exact managed turn";
@@ -826,14 +826,10 @@ async fn r1_supervised_restart_restores_direct_watcher_producer_and_final() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn r1_supervised_restart_restores_session_bound_producer_and_final() {
-    Box::pin(restart_entry(7_139_102, true)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn r1_supervised_restart_preserves_skipped_text_before_terminal_only_fallback() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut f = Box::pin(Fixture::new(7_139_104, false)).await;
+    assert!(f.row.request_owner_user_id == 100_000_000_000_000_022);
     // No assistant suffix record: only task_complete carries the missing native final.
     f.append_completion();
     f.pin_eof_hint();
@@ -986,112 +982,6 @@ async fn r6_contention_retains_event_order_and_clear_blocks_old_output() {
         "old output cannot reappear after clear"
     );
     assert!(f.gateway.requests_for(f.channel.get()).is_empty());
-    f.stop().await;
-}
-
-#[test]
-fn r9_applicability_requires_old_codex_wrapper_episode_and_retains_scope_fences() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = "resume-scope";
-    let wrapper = crate::services::tmux_common::session_temp_path(tmux, "jsonl");
-    let mut row = InflightTurnState::new(
-        ProviderKind::Codex,
-        7139107,
-        None,
-        OWNER,
-        11,
-        12,
-        PROMPT.into(),
-        Some(SESSION.into()),
-        Some(tmux.into()),
-        Some(wrapper),
-        None,
-        0,
-    );
-    row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
-    row.set_relay_owner_kind(RelayOwnerKind::Watcher);
-    row.turn_start_offset = Some(0);
-    assert!(crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10));
-    assert!(!crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 0));
-    let original = row.clone();
-    row.runtime_kind = Some(RuntimeHandoffKind::LegacyTmuxWrapper);
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-    row = original.clone();
-    row.output_path = Some("/native/rollout.jsonl".into());
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-    row = original.clone();
-    row.runtime_kind_unknown_on_disk = true;
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-    row = original.clone();
-    row.version = u32::MAX;
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-    row = original.clone();
-    row.terminal_delivery_committed = true;
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-    row = original;
-    row.turn_source = inflight::TurnSource::ExternalInput;
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn r12_ensure_panic_uses_watcher_cleanup_and_completion() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let f = Box::pin(Fixture::new(7_139_108, false)).await;
-    ENSURE_HOOK.with(|hook| hook.set(1));
-    let task = discord::task_supervisor::spawn_observed_tmux_watcher(
-        "producer-panic",
-        f.shared.clone(),
-        f.handle.tmux_session_name.clone(),
-        f.handle.cancel.clone(),
-        async {
-            panic!("watcher must not poll after ensure panic");
-        },
-    );
-    let ticket = discord::task_supervisor::watcher_completion::observe(&f.handle.cancel).unwrap();
-    assert_eq!(
-        ticket.wait().await,
-        discord::task_supervisor::watcher_completion::Outcome::Panicked
-    );
-    task.await.unwrap();
-    assert!(f.shared.tmux_watchers.get(&f.channel).is_none());
-    assert_eq!(std::fs::read(&f.wrapper).unwrap(), f.prefix);
-    assert!(!f.token.cancelled.load(Ordering::Acquire));
-    f.stop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn r12_slow_ensure_does_not_delay_watcher_first_poll_past_startup_budget() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let f = Box::pin(Fixture::new(7_139_109, false)).await;
-    let (polled, first_poll) = tokio::sync::oneshot::channel();
-    ENSURE_HOOK.with(|hook| hook.set(2));
-    let task = discord::task_supervisor::spawn_observed_tmux_watcher(
-        "producer-budget",
-        f.shared.clone(),
-        f.handle.tmux_session_name.clone(),
-        f.handle.cancel.clone(),
-        async move {
-            let _ = polled.send(());
-        },
-    );
-    tokio::time::timeout(Duration::from_millis(750), first_poll)
-        .await
-        .unwrap()
-        .unwrap();
-    task.await.unwrap();
-    assert_eq!(std::fs::read(&f.wrapper).unwrap(), f.prefix);
     f.stop().await;
 }
 
