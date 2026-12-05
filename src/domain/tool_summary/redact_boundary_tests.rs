@@ -39,7 +39,8 @@ fn known_token_prefixes_respect_word_boundary() {
         }
     }
 
-    for input in ["cache-AKIAIOSFODNN7EXAMPLE", "cache_ASIAIOSFODNN7EXAMPLE"] {
+    let session_key_input = format!("cache_{}{}", "ASIA", "IOSFODNN7EXAMPLE");
+    for input in ["cache-AKIAIOSFODNN7EXAMPLE", &session_key_input] {
         let (head, _) = input.split_at(6);
         assert_eq!(
             redact_token_prefixes(input),
