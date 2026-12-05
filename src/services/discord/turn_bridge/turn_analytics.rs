@@ -46,10 +46,7 @@ pub(super) async fn record_terminal_receipt(
         provider: provider.as_str(),
         session_key,
         started_at: Some(inflight_state.started_at.as_str()),
-        consumed_origin_ids: &crate::services::discord::receipt_settle::receipt_origins(
-            inflight_state,
-            outcome,
-        ),
+        consumed_origin_ids: &inflight_state.input_origin_ids,
         outcome,
         confirmed_at: chrono::Utc::now(),
     };
