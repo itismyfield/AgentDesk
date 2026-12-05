@@ -542,29 +542,6 @@ fn find_jsonl(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn scan_gemini_chats(home: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let root = home.join(".gemini").join("tmp");
-    let Ok(entries) = fs::read_dir(&root) else {
-        return out;
-    };
-
-    for entry in entries.flatten() {
-        let chats_dir = entry.path().join("chats");
-        let Ok(chat_entries) = fs::read_dir(&chats_dir) else {
-            continue;
-        };
-        for chat in chat_entries.flatten() {
-            let path = chat.path();
-            if path.extension().is_some_and(|ext| ext == "json") {
-                out.push(path);
-            }
-        }
-    }
-
-    out
-}
-
 /// Drops files last written before `start`. Usage logs are appended to or
 /// rewritten whole, so such a file holds no record at or after `start`.
 fn written_since(files: Vec<PathBuf>, start: DateTime<Utc>) -> Vec<PathBuf> {
@@ -837,101 +814,6 @@ fn parse_codex(
     (records, msgs, sid)
 }
 
-fn parse_gemini(
-    path: &Path,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-) -> (Vec<UsageRecord>, u64, Option<String>) {
-    let Ok(contents) = fs::read_to_string(path) else {
-        return (Vec::new(), 0, None);
-    };
-    let Ok(root) = serde_json::from_str::<Value>(&contents) else {
-        return (Vec::new(), 0, None);
-    };
-
-    let session_id = root
-        .get("sessionId")
-        .and_then(|value| value.as_str())
-        .map(String::from);
-    let start_time = root
-        .get("startTime")
-        .and_then(|value| value.as_str())
-        .and_then(parse_ts);
-
-    let Some(messages) = root.get("messages").and_then(|value| value.as_array()) else {
-        return (Vec::new(), 0, session_id);
-    };
-
-    let mut records = Vec::new();
-    for message in messages {
-        if message.get("type").and_then(|value| value.as_str()) != Some("gemini") {
-            continue;
-        }
-        let Some(tokens) = message.get("tokens") else {
-            continue;
-        };
-        let timestamp = message
-            .get("timestamp")
-            .and_then(|value| value.as_str())
-            .and_then(parse_ts)
-            .or(start_time);
-        let Some(timestamp) = timestamp else {
-            continue;
-        };
-        if timestamp < start || timestamp > end {
-            continue;
-        }
-
-        let input_tokens = tokens
-            .get("input")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0)
-            + tokens
-                .get("tool")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0);
-        let output_tokens = tokens
-            .get("output")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0);
-        let cache_read_tokens = tokens
-            .get("cached")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0);
-        let cache_creation_tokens = tokens
-            .get("thoughts")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0);
-
-        if input_tokens == 0
-            && output_tokens == 0
-            && cache_read_tokens == 0
-            && cache_creation_tokens == 0
-        {
-            continue;
-        }
-
-        records.push(UsageRecord {
-            timestamp,
-            model: message
-                .get("model")
-                .and_then(|value| value.as_str())
-                .unwrap_or("gemini")
-                .to_string(),
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_creation_tokens,
-            provider: "Gemini".into(),
-            agent: "gemini".into(),
-            session_id: session_id.clone(),
-        });
-    }
-
-    let msgs = records.len() as u64;
-    (records, msgs, session_id)
-}
-
 fn decode_qwen_project_path(encoded: &str) -> Option<String> {
     if encoded.is_empty() {
         return None;
@@ -1120,7 +1002,6 @@ fn scan_usage_records(start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageReco
     let home = dirs::home_dir().unwrap_or_default();
     let claude_files = written_since(find_jsonl(&home.join(".claude").join("projects")), start);
     let codex_files = written_since(find_jsonl(&home.join(".codex").join("sessions")), start);
-    let gemini_files = written_since(scan_gemini_chats(&home), start);
     let qwen_files = written_since(find_jsonl(&home.join(".qwen").join("projects")), start);
     let ws_map = build_workspace_map();
 
@@ -1132,10 +1013,6 @@ fn scan_usage_records(start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageReco
     }
     for f in &codex_files {
         let (recs, _, _) = parse_codex(f, start, end, &ws_map);
-        all.extend(recs);
-    }
-    for f in &gemini_files {
-        let (recs, _, _) = parse_gemini(f, start, end);
         all.extend(recs);
     }
     for f in &qwen_files {
