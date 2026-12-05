@@ -392,8 +392,8 @@ fn many_unchanged_held_jobs_are_tried_once_per_state() {
 
 #[tokio::test(start_paused = true)]
 async fn a_busy_registry_does_not_strand_cleanup_at_an_unchanged_stamp() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("history.json");
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let path = runtime.path().join("runtime/busy-history.json");
     let channel = 83850032;
     let fixture = Fixture::at(path.clone(), channel, true);
     let history = &fixture.history;
