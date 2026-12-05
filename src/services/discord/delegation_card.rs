@@ -49,24 +49,30 @@ pub(super) async fn component(
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> Result<bool, Error> {
-    let Some((click, origin)) = parse_click(&component.data.custom_id) else {
+    let delegation = parse_click(&component.data.custom_id);
+    let connect = component.data.custom_id == super::subagent_card::CONNECT;
+    if delegation.is_none() && !connect {
         return Ok(false);
-    };
+    }
     let defer = serenity::CreateInteractionResponseMessage::new().ephemeral(true);
     component
         .create_response(ctx, serenity::CreateInteractionResponse::Defer(defer))
         .await?;
-    let bot_owner = data.shared.settings.read().await.owner_user_id;
-    let config = crate::config::snapshot();
-    let actor = Actor::for_card_click(
-        config.as_deref(),
-        bot_owner,
-        component.user.id.get(),
-        component.channel_id,
-    );
-    let reply = match origin.resolve(data.shared.pg_pool.as_ref()).await {
-        Ok(origin) => click_reply(&Loopback, click, &origin, &actor).await,
-        Err(error) => ["위임 카드를 읽지 못했습니다: ", &error].concat(),
+    let reply = if let Some((click, origin)) = delegation {
+        let bot_owner = data.shared.settings.read().await.owner_user_id;
+        let config = crate::config::snapshot();
+        let actor = Actor::for_card_click(
+            config.as_deref(),
+            bot_owner,
+            component.user.id.get(),
+            component.channel_id,
+        );
+        match origin.resolve(data.shared.pg_pool.as_ref()).await {
+            Ok(origin) => click_reply(&Loopback, click, &origin, &actor).await,
+            Err(error) => ["위임 카드를 읽지 못했습니다: ", &error].concat(),
+        }
+    } else {
+        super::subagent_card::connect(ctx, component).await
     };
     component
         .edit_response(ctx, serenity::EditInteractionResponse::new().content(reply))

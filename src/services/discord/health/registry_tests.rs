@@ -293,3 +293,114 @@ async fn accept_card_uses_the_requesting_channels_bot() {
         );
     }
 }
+
+#[tokio::test]
+async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
+    use serde_json::json;
+    use serenity::MessageId;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::services::discord::subagent_card::{Tail, connect_card, read_events};
+    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    const MAIN: u64 = 871_401;
+    const SOURCE: u64 = 871_402;
+    const FIRST: u64 = 871_411;
+    const AT: &str = "2026-12-05T14:08:00Z";
+    let posts = AtomicU64::new(FIRST);
+    let mock = await_within(
+        MockDiscord::start_with(Arc::new(move |method, path| {
+            let channel = |id, kind, parent: Option<u64>| {
+                (200, json!({"id":id, "type":kind, "parent_id":parent, "guild_id":"42", "name":"test"}))
+            };
+            match (method.as_str(), path) {
+                ("GET", "/api/v10/channels/871401") => Some(channel(MAIN, 0, None)),
+                ("GET", "/api/v10/channels/871402") => Some(channel(SOURCE, 11, Some(MAIN))),
+                ("GET", "/api/v10/channels/871411") =>
+                    Some((404, json!({"code":10003, "message":"Unknown Channel"}))),
+                ("POST", "/api/v10/channels/871401/messages") =>
+                    Some((200, message_json(posts.fetch_add(1, Ordering::Relaxed), MAIN, 44, "", AT))),
+                ("POST", "/api/v10/channels/871401/messages/871411/threads") =>
+                    Some(channel(FIRST, 11, Some(MAIN))),
+                _ => None,
+            }
+        })),
+        WAIT_CAP,
+    ).await;
+    let mut transcript = tempfile::NamedTempFile::new().unwrap();
+    let ack = |tool: &str, result: serde_json::Value| {
+        json!({
+            "timestamp": AT, "type":"user", "message":{"content":[{"type":"tool_result","tool_use_id":tool}]},
+            "toolUseResult":result,
+        })
+    };
+    let completion = |id: &str, status: &str| {
+        json!({
+            "timestamp":AT,"type":"user","uuid":id,"isMeta":true,
+            "message":{"content":format!("<task-notification><task-id>child</task-id><tool-use-id>launch</tool-use-id><status>{status}</status><usage><tool_uses>3</tool_uses><duration_ms>4000</duration_ms></usage></task-notification>")}
+        })
+    };
+    let launch = ack(
+        "launch",
+        json!({"status":"async_launched","agentId":"child","description":"Scout"}),
+    );
+    let done = completion("first-completion", "completed");
+    writeln!(transcript, "{launch}\n{launch}\n{done}").unwrap();
+    let since = AT.parse().unwrap();
+    let (events, offset) = read_events(transcript.path(), None, since).unwrap();
+    let mut tail = Tail::default();
+    for event in events {
+        await_within(
+            tail.apply(&mock.http, ChannelId::new(SOURCE), event),
+            WAIT_CAP,
+        )
+        .await;
+    }
+    let main = ChannelId::new(MAIN);
+    let first = MessageId::new(FIRST);
+    let (left, right) = await_within(
+        async {
+            tokio::join!(
+                connect_card(&mock.http, main, first),
+                connect_card(&mock.http, main, first)
+            )
+        },
+        WAIT_CAP,
+    )
+    .await;
+    assert_eq!(left.unwrap().get(), FIRST);
+    assert_eq!(right.unwrap().get(), FIRST);
+
+    let queued = ack("message", json!({"success":true,"queuedForAgent":true}));
+    let resume = ack("resume", json!({"success":true,"resumedAgentId":"child"}));
+    let failed = completion("second-completion", "failed");
+    writeln!(transcript, "{queued}\n{resume}\n{done}\n{failed}").unwrap();
+    let (events, _) = read_events(transcript.path(), Some(offset), since).unwrap();
+    for event in events {
+        await_within(
+            tail.apply(&mock.http, ChannelId::new(SOURCE), event),
+            WAIT_CAP,
+        )
+        .await;
+    }
+    let reused = await_within(
+        connect_card(&mock.http, main, MessageId::new(FIRST + 1)),
+        WAIT_CAP,
+    )
+    .await;
+    assert_eq!(reused.unwrap().get(), FIRST);
+
+    let calls = mock.successful_requests_for(MAIN);
+    assert_eq!(calls.len(), 5, "{calls:?}");
+    assert!(calls[0].starts_with("POST /api/v10/channels/871401/messages "));
+    assert!(calls[0].contains("진행 중") && calls[0].contains("스레드 연결"));
+    assert!(calls[1].starts_with("PATCH /api/v10/channels/871401/messages/871411 "));
+    assert!(calls[1].contains("완료") && calls[1].contains("Done (3 tools · 4s)"));
+    assert!(calls[2].starts_with("POST /api/v10/channels/871401/messages/871411/threads "));
+    assert!(calls[3].starts_with("POST /api/v10/channels/871401/messages "));
+    assert!(calls[4].starts_with("PATCH /api/v10/channels/871401/messages/871412 "));
+    assert!(calls[4].contains("실패"));
+    assert!(mock.successful_requests_for(SOURCE).is_empty());
+}

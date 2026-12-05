@@ -165,6 +165,9 @@ pub(in crate::services::discord) async fn handle_event(
             }
         }
         serenity::FullEvent::Message { new_message } => {
+            if super::super::subagent_card::is_output_thread(new_message.channel_id) {
+                return Ok(());
+            }
             // ── Universal message-ID dedup ─────────────────────────────
             // Guards against the same Discord message being processed twice,
             // which can happen when thread messages are delivered as both a

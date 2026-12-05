@@ -147,6 +147,7 @@ pub(in crate::services::discord) use status_events::{
 
 pub(in crate::services::discord) use recent_events::events_from_json;
 pub(in crate::services::discord) use status_events::status_events_from_json;
+pub(super) use subagent_summary::render_subagent_done_summary;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskCompletionDisplayPolicy {

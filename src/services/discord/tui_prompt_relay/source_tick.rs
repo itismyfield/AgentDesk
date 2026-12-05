@@ -66,6 +66,19 @@ pub(super) async fn claude_source_phase(
             &tmux_session_name,
             RelayEmissionKind::Poll,
         ) else {
+            // A verified Herdr source can exist before its watcher is attached.
+            if let Some(channel) =
+                crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(
+                    &tmux_session_name,
+                )
+                .filter(|channel| crate::services::session_host::thread_host::runs_herdr(*channel))
+            {
+                super::super::subagent_card::observe(
+                    shared,
+                    ChannelId::new(channel),
+                    Path::new(&binding.output_path),
+                );
+            }
             // #3018/#3306/#3656: registry miss ⇒ drop; chokepoint repairs.
             continue;
         };
@@ -77,7 +90,7 @@ pub(super) async fn claude_source_phase(
             &tmux_session_name,
             channel_id,
             &binding,
-            !session_bound_discord_delivery_enabled(),
+            false,
             |path| {
                 let eof = claude_tui_rehydrate_start_offset(path);
                 if transcript_turns {
@@ -103,7 +116,18 @@ pub(super) async fn claude_source_phase(
                 }
             },
         );
+        if let Some(path) = transcript_path.as_deref() {
+            super::super::subagent_card::observe(shared, channel_id, path);
+        }
         if !transcript_turns {
+            let transcript_path = transcript_path.filter(|path| {
+                session_bound_discord_delivery_enabled()
+                    || !super::claude_source::watcher_covers_claude_transcript(
+                        shared,
+                        &tmux_session_name,
+                        path,
+                    )
+            });
             candidates.push(ClaudeLegacyBodyCandidate {
                 tmux_session_name,
                 channel_id,

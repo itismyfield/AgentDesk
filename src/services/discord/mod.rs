@@ -23,6 +23,7 @@ pub(crate) use commands::stop::run_herdr_agent_stop;
 pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
+mod subagent_card;
 use adk_discord::services::discord::delete_ownership;
 use adk_discord::services::discord::delivery_lease_cell;
 mod delivery_lease_key;
