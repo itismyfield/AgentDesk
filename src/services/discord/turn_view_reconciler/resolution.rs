@@ -83,8 +83,9 @@ impl TurnViewReconciler {
             return (TurnViewDelivery::Delivered, None);
         }
 
+        let finalized = self.recently_finalized_state(target, owner.generation);
         if desired.is_queue_marker()
-            && self.recently_finalized_blocks_queued(target, owner.generation)
+            && finalized.is_some()
             && !queue_repair::allows(shared, target, None, source).await
         {
             tracing::debug!(
@@ -103,6 +104,23 @@ impl TurnViewReconciler {
             .get(&target)
             .map(|entry| entry.clone())
             .or_else(|| self.load_persisted_target(target, shared, source));
+        // A successful human input has one final view. Completion reports and delayed
+        // cleanup can arrive after the original live view was evicted.
+        if target.kind == TurnViewTargetKind::IntakeUserMessage {
+            if let Some(current) = current.as_ref()
+                && current.applied == TurnViewState::Completed
+                && owner.generation <= current.owner.generation
+            {
+                self.finalize_target_locked(target, current, source, &target_lock);
+                return (TurnViewDelivery::Delivered, None);
+            }
+            if current.is_none() && finalized == Some(TurnViewState::Completed) {
+                drop(_target_guard);
+                drop(target_lock);
+                self.prune_target_lock_if_idle(target);
+                return (TurnViewDelivery::Delivered, None);
+            }
+        }
         if let Some(current) = current.as_ref() {
             if desired == TurnViewState::None
                 && clear_start_attempt.is_none()
@@ -159,12 +177,7 @@ impl TurnViewReconciler {
                     "turn view queued notification ignored after target already started"
                 );
                 if current.applied.terminal() {
-                    self.finalize_target_locked(
-                        target,
-                        current.owner.generation,
-                        source,
-                        &target_lock,
-                    );
+                    self.finalize_target_locked(target, current, source, &target_lock);
                 } else {
                     self.targets.insert(target, current.clone());
                 }
@@ -205,12 +218,7 @@ impl TurnViewReconciler {
                         "turn view reaction notification ignored for stale owner"
                     );
                     if current.applied.terminal() {
-                        self.finalize_target_locked(
-                            target,
-                            current.owner.generation,
-                            source,
-                            &target_lock,
-                        );
+                        self.finalize_target_locked(target, current, source, &target_lock);
                     }
                     return (TurnViewDelivery::Delivered, None);
                 }
@@ -229,12 +237,7 @@ impl TurnViewReconciler {
                 }
                 self.targets.insert(target, current.clone());
                 if desired.terminal() {
-                    self.finalize_target_locked(
-                        target,
-                        current.owner.generation,
-                        source,
-                        &target_lock,
-                    );
+                    self.finalize_target_locked(target, current, source, &target_lock);
                 }
                 return (TurnViewDelivery::Delivered, None);
             }
@@ -293,10 +296,9 @@ impl TurnViewReconciler {
         if desired == TurnViewState::None {
             self.discard_target_locked(target, source, &target_lock);
         } else if desired.terminal() {
-            let finalized_generation = owner.generation;
             let applied_target = Self::applied_target(owner, desired, resolved_identity, None);
-            self.targets.insert(target, applied_target);
-            self.finalize_target_locked(target, finalized_generation, source, &target_lock);
+            self.targets.insert(target, applied_target.clone());
+            self.finalize_target_locked(target, &applied_target, source, &target_lock);
         } else {
             let applied_target =
                 Self::applied_target(owner, desired, resolved_identity, start_attempt);
