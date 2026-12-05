@@ -836,6 +836,10 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(provider.as_str().to_owned(), release_sender);
+    let keepalive_interval = DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL;
+    #[cfg(test)]
+    let keepalive_interval =
+        super::gateway_handback_integration_tests::mock::keepalive_interval(keepalive_interval);
     tokio::spawn(async move {
         // Every end of this task — yield, self-fence, or abort on backend exit — drops the lease.
         let _holder = ClearHolderOnEnd(shared_for_lease.clone());
@@ -844,7 +848,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
         // reload that changed the preferred node mid-flight would race the yield
         // against the acquire.
         let preference = gateway_preference().await;
-        let mut interval = tokio::time::interval(DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL);
+        let mut interval = tokio::time::interval(keepalive_interval);
         interval.tick().await;
         loop {
             let mut operator_release = tokio::select! {

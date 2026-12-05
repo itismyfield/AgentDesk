@@ -1,8 +1,10 @@
 pub(super) use super::fixture_test_support::flush_dlq_tasks;
 use super::fixture_test_support::{EvidenceFrame, plan};
 use super::*;
+use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard, test_env_lock};
+use crate::dispatch::test_support::DispatchPostgresTestDb;
 use crate::services::discord::inflight::{
-    InflightTurnIdentity, load_inflight_state, save_inflight_state,
+    InflightTurnIdentity, load_inflight_state, save_inflight_state, save_inflight_state_create_new,
 };
 use crate::services::discord::outbound::o_delivery_evidence::tests::{
     Fixture, bounded, force_seam_stall,
@@ -351,24 +353,30 @@ async fn i7441d_replayed_leftover_turn_proves_from_turn_start_pg() {
 }
 
 async fn residual_frame(replayed: bool, delivered: bool, large: bool) {
-    residual_frame_with_duration(replayed, delivered, large, false).await;
+    let _root = TestRuntimeRootGuard::new();
+    with_residual_frame_pool(async |pool| {
+        residual_frame_with_duration(pool, replayed, delivered, large, false).await;
+    })
+    .await;
+}
+
+async fn with_residual_frame_pool(run: impl AsyncFnOnce(&sqlx::PgPool)) {
+    let db =
+        DispatchPostgresTestDb::create("i7441r_large_frame", "long terminal evidence frame").await;
+    let pool = db.connect_and_migrate().await;
+    run(&pool).await;
+    pool.close().await;
+    db.drop().await;
 }
 
 async fn residual_frame_with_duration(
+    pool: &sqlx::PgPool,
     replayed: bool,
     delivered: bool,
     large: bool,
     duration: bool,
 ) {
     use std::io::Write;
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-        "i7441r_large_frame",
-        "long terminal evidence frame",
-    )
-    .await;
-    let pool = db.connect_and_migrate().await;
     let mut f = Fixture::continued_frame(
         744500
             + u64::from(replayed)
@@ -426,7 +434,7 @@ async fn residual_frame_with_duration(
     };
     let mut before = f.row.clone();
     before.turn_start_offset = Some(turn_start);
-    save_inflight_state(&before).unwrap();
+    save_inflight_state_create_new(&before).unwrap();
     let authority = watcher_soft_terminal_has_turn_authority(
         Some(&before),
         f.row.tmux_session_name.as_deref().unwrap(),
@@ -484,7 +492,7 @@ async fn residual_frame_with_duration(
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT content, reason FROM relay_dead_letter WHERE channel_id=$1")
             .bind(f.row.channel_id.to_string())
-            .fetch_all(&pool)
+            .fetch_all(pool)
             .await
             .unwrap();
     eprintln!(
@@ -505,8 +513,6 @@ async fn residual_frame_with_duration(
         assert_eq!(rows[0].0, f.body);
         assert!(rows[0].1.contains("denial=turn_start_outside_frame"));
     }
-    pool.close().await;
-    db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -521,11 +527,21 @@ async fn i7441r_live_midturn_soft_hint_keeps_late_posted_body_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn i7441r1_duration_missing_late_body_remains_recorded_pg() {
-    for large in [false, true] {
-        for replayed in [false, true] {
-            residual_frame_with_duration(replayed, false, large, true).await;
+    // Take the environment lock before the database lifecycle lock, including between cases.
+    let _environment = test_env_lock::acquire_shared_test_env_lock();
+    with_residual_frame_pool(async |pool| {
+        for large in [false, true] {
+            for replayed in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let _root = TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                    "AGENTDESK_ROOT_DIR",
+                    root.path(),
+                );
+                residual_frame_with_duration(pool, replayed, false, large, true).await;
+            }
         }
-    }
+    })
+    .await;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

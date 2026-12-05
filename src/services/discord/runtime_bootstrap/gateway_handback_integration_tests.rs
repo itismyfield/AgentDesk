@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 #[path = "gateway_handback_mock.rs"]
-mod mock;
+pub(super) mod mock;
 
 const TOKEN: &str = "discord_7465737467617465";
 const LABEL: &str = "gateway handback integration";
@@ -314,7 +314,7 @@ async fn observed_acquisition_settles_each_pending_handback_pg() {
 
 #[tokio::test]
 async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self_fences_pg() {
-    let fixture = Fixture::new().await;
+    let (fixture, _keepalive_tick) = mock::fast_keepalive_fixture().await;
     let grace_secs = fixture.config.cluster.gateway_yield_grace_secs;
     let mut running = fixture.backup().await;
     fixture.advertise(true).await;
@@ -345,7 +345,7 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     .await;
     assert!(matches!(standby, GatewayLeaseOutcome::Standby));
     let before = running.events.messages.load(Ordering::SeqCst);
-    fixture.ticks(2).await;
+    mock::observe_serving(&fixture, &running, before).await;
     assert!(!running.backend.is_finished());
     assert!(running.events.messages.load(Ordering::SeqCst) > before);
     let pid = fixture.holder().await.unwrap();
