@@ -12,8 +12,8 @@
    {"file": "src/config/test_instance/environment.rs", "item": "static METADATA_TEST_PROGRAM", "cfg": "test"}
   ]},
   {"name": "PinnedRuntimeHost", "class": "A", "why": "step-e errors: src/config.rs:2964 E0425; src/config.rs:2977 E0422", "items": [
-   {"file": "src/config.rs", "item": "fn pin_runtime_host_for_test", "cfg": "test"},
-   {"file": "src/config.rs", "item": "struct PinnedRuntimeHost", "cfg": "test"}
+   {"file": "src/config/test_env.rs", "item": "fn pin_runtime_host_for_test", "cfg": "test"},
+   {"file": "src/config/test_env.rs", "item": "struct PinnedRuntimeHost", "cfg": "test"}
   ]},
   {"name": "POSTED", "class": "A", "why": "step-e errors: src/services/claude/fresh_notice.rs:103 E0425", "items": [
    {"file": "src/services/claude/fresh_notice.rs", "item": "fn claim > stmt (POSTED.lock().unwrap_or_else(PoisonError::into_inner)).push(requested.to_string());", "cfg": "test"},
