@@ -153,7 +153,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 }
 
 /// Startup and incarnation rebuilds retain the same durable projection dispositions.
-pub(super) fn configured_deriver(
+pub(in crate::services::tui_o::writer) fn configured_deriver(
     channel: u64,
     provider: ShadowProvider,
     ledger: &crate::services::tui_o::store::ledger::LedgerState,
@@ -177,4 +177,5 @@ pub(super) fn configured_deriver(
         ))
         .with_tool_cards(inputs)
         .with_turn_summary(summary)
+        .with_tool_images(ledger.tool_result_keys())
 }

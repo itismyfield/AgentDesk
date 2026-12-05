@@ -71,7 +71,7 @@ pub(super) async fn component(
     Ok(true)
 }
 
-/// The server's own input-result and turn/stop routes, called over loopback.
+/// The server's own input-result and channel turn cancel routes, called over loopback.
 struct Loopback;
 
 #[async_trait::async_trait]
@@ -80,7 +80,7 @@ impl DelegationControl for Loopback {
         super::internal_api::get_input_result(agent_id, origin_id).await
     }
 
-    async fn stop(&self, agent_id: &str) -> Result<Value, String> {
-        super::internal_api::stop_agent_turn(agent_id).await
+    async fn stop(&self, channel_id: &str) -> Result<Value, String> {
+        super::internal_api::cancel_channel_turn(channel_id).await
     }
 }

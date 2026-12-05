@@ -1212,22 +1212,13 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
     rig.runtime.block_on(admitted);
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
-    let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Settled)>();
-    let fronts = std::sync::Mutex::new(fronts);
-    let idle: Handoff = Arc::new(move |front| {
-        let (settled, answer) = tokio::sync::oneshot::channel();
-        let sent = fronts.lock().unwrap().send((front, settled));
-        Box::pin(async move {
-            sent.map_err(|e| e.to_string())?;
-            answer.await.map_err(|e| e.to_string())?
-        })
-    });
-    let drive = owner_drive(
+    let (idle, inbox) = handoff_inbox();
+    let (drive, passes) = metadata_hold::observe_pass(owner_drive(
         (rig.mailbox.clone(), None),
         (ProviderKind::Claude, rig.channel),
         idle,
         None,
-    );
+    ));
     // The person's turn ends; the supervisor's boundary wake is the one event.
     let mut file = fs::OpenOptions::new()
         .append(true)
@@ -1268,10 +1259,7 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
         (1, 1),
         "{said:?}"
     );
-    assert!(
-        inbox.recv_timeout(Duration::from_secs(3)).is_err(),
-        "nothing more is handed on"
-    );
+    metadata_hold::assert_finished_pass(&passes, &inbox);
     let snapshot = rig.snapshot();
     assert!(
         snapshot["items"].as_array().unwrap().is_empty(),
@@ -1867,16 +1855,7 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
     crate::services::tmux_common::write_tmux_session_auth_profile(&rig.name, "account-a").unwrap();
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
-    let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Settled)>();
-    let fronts = std::sync::Mutex::new(fronts);
-    let idle: Handoff = Arc::new(move |front| {
-        let (settled, answer) = tokio::sync::oneshot::channel();
-        let sent = fronts.lock().unwrap().send((front, settled));
-        Box::pin(async move {
-            sent.map_err(|e| e.to_string())?;
-            answer.await.map_err(|e| e.to_string())?
-        })
-    });
+    let (idle, inbox) = handoff_inbox();
     let drive = owner_drive(
         (rig.mailbox.clone(), None),
         (ProviderKind::Claude, rig.channel),

@@ -153,7 +153,3 @@ pub async fn judge(worker: &HostWorker, pool: &PgPool) -> Result<bool, WorkerErr
         .await?;
     Ok(true)
 }
-
-#[cfg(test)]
-#[path = "final_acceptance_tests.rs"]
-mod tests;

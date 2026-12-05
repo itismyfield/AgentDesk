@@ -15,7 +15,7 @@ async fn rejected_error_rewind_reloads_the_owner_and_next_tick_loses_authority()
         provider.clone(),
         channel.get(),
         Some("rewind-owner-error".into()),
-        343_742_347_365_974_026,
+        42_001,
         77_010,
         18,
         "prompt".into(),
@@ -261,6 +261,10 @@ async fn rejected_error_rewind_reloads_the_owner_and_next_tick_loses_authority()
         "the strict fence reloaded the durable body"
     );
     let durable_after_tick = load_inflight_state(&provider, channel.get()).expect("winner remains");
+    assert!(
+        durable_after_tick.request_owner_user_id == 42_001,
+        "the durable row retained the fixture requester"
+    );
     assert_eq!(
         StreamRelayAuthority::from_state(&durable_after_tick),
         winner_authority
@@ -287,7 +291,7 @@ fn rejected_error_rewind_keeps_a_successor_episode_out_of_the_local_7219() {
         provider.clone(),
         channel.get(),
         Some("rewind-owner-7219".into()),
-        343_742_347_365_974_026,
+        42_001,
         77_219,
         18,
         "prompt".into(),
@@ -363,7 +367,7 @@ fn an_o_channel_body_emptied_by_a_stream_arm_saves_no_consumed_offset() {
             provider.clone(),
             channel.get(),
             Some("o-cleared-body".into()),
-            1_000_000_000_005_951_001,
+            42_001,
             77_491,
             18,
             "prompt".into(),
