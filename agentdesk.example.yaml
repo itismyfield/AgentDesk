@@ -160,6 +160,7 @@ agents:
   # the `ADK E2E` Discord category. Channel IDs below are placeholders —
   # `scripts/setup-multi-provider-e2e.sh` provisions the real category +
   # channels through the announce bot and emits the ids to paste in.
+  # e2e_cell separates TUI output alarms from operational health once a real channel ID is set.
   # The orchestrator drives fan-out by `send-to-agent` to each worker.
   - id: adk-claude-pipe-e2e
     peer_directory: false
@@ -169,6 +170,7 @@ agents:
     channels:
       claude:
         id: "PLACEHOLDER_ADK_CLAUDE_PIPE_E2E"
+        e2e_cell: true
         name: "adk-claude-pipe-e2e"
         workspace: "~/.adk/release/workspaces/adk-claude-pipe-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-claude-pipe-e2e.prompt.md"
@@ -184,6 +186,7 @@ agents:
     channels:
       claude:
         id: "PLACEHOLDER_ADK_CLAUDE_TUI_E2E"
+        e2e_cell: true
         name: "adk-claude-tui-e2e"
         workspace: "~/.adk/release/workspaces/adk-claude-tui-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-claude-tui-e2e.prompt.md"
@@ -201,6 +204,7 @@ agents:
     channels:
       claude:
         id: "PLACEHOLDER_ADK_CLAUDE_TUI_2_E2E"
+        e2e_cell: true
         name: "adk-claude-tui-2-e2e"
         workspace: "~/.adk/release/workspaces/adk-claude-tui-2-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-claude-tui-2-e2e.prompt.md"
@@ -216,6 +220,7 @@ agents:
     channels:
       codex:
         id: "PLACEHOLDER_ADK_CODEX_PIPE_E2E"
+        e2e_cell: true
         name: "adk-codex-pipe-e2e"
         workspace: "~/.adk/release/workspaces/adk-codex-pipe-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-codex-pipe-e2e.prompt.md"
@@ -231,6 +236,7 @@ agents:
     channels:
       codex:
         id: "PLACEHOLDER_ADK_CODEX_TUI_E2E"
+        e2e_cell: true
         name: "adk-codex-tui-e2e"
         workspace: "~/.adk/release/workspaces/adk-codex-tui-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-codex-tui-e2e.prompt.md"
