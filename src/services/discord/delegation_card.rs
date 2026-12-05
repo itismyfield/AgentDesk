@@ -22,7 +22,7 @@ pub(crate) async fn post_accept_card(
     let http =
         super::session_notice::provider_http(registry, &delegation.requester_provider, channel)
             .await?;
-    let (worker, id) = (&origin.worker_agent, origin.id());
+    let (worker, id) = (&origin.worker_agent, origin.card_id_text());
     let content = format!("📨 **위임 접수** · `{worker}` → <#{worker_channel}>\n-# origin `{id}`");
     let buttons = vec![
         serenity::CreateButton::new(Click::Status.custom_id(origin))
@@ -64,7 +64,10 @@ pub(super) async fn component(
         component.user.id.get(),
         component.channel_id,
     );
-    let reply = click_reply(&Loopback, click, &origin, &actor).await;
+    let reply = match origin.resolve(data.shared.pg_pool.as_ref()).await {
+        Ok(origin) => click_reply(&Loopback, click, &origin, &actor).await,
+        Err(error) => ["위임 카드를 읽지 못했습니다: ", &error].concat(),
+    };
     component
         .edit_response(ctx, serenity::EditInteractionResponse::new().content(reply))
         .await?;

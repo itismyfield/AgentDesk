@@ -4,20 +4,20 @@ use super::super::compat::{SnapshotRead, inspect};
 use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
 use super::Owner;
 use crate::db::turns::TerminalOutcome;
+use crate::services::agents::origin_metadata::metadata_receipt_origins;
 
 /// Wall-clock milliseconds, the instant a removal owes its receipt at.
 pub(super) fn now_ms() -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
-/// The origin an HTTP start or delivery was admitted under, read from its kept provenance.
-fn origin_of(bind: &AdmissionBind) -> Option<String> {
-    let execution = bind.context.as_ref()?.execution.as_ref()?;
-    let origin = execution
-        .pointer("/metadata/human_input/origin_id")?
-        .as_str()?;
-    let origin = origin.trim();
-    (!origin.is_empty()).then(|| origin.to_string())
+fn origins_of(bind: &AdmissionBind) -> impl Iterator<Item = String> {
+    let metadata = bind
+        .context
+        .as_ref()
+        .and_then(|context| context.execution.as_ref())
+        .and_then(|execution| execution.get("metadata"));
+    metadata_receipt_origins(metadata)
 }
 
 impl SnapshotV2 {
@@ -35,7 +35,7 @@ impl SnapshotV2 {
             };
             let origins = (self.admission_binds.iter())
                 .filter(|b| matches!(b.at, BindAt::Queued { index: at, .. } if at == index))
-                .filter_map(origin_of)
+                .flat_map(origins_of)
                 .collect();
             self.owe(message_id, origins, outcome, at_ms);
         }
@@ -53,7 +53,7 @@ impl SnapshotV2 {
         };
         let origins = (self.admission_binds.iter())
             .filter(|b| matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt))
-            .filter_map(origin_of)
+            .flat_map(origins_of)
             .collect();
         self.owe(input.original.message_id, origins, outcome, at_ms);
     }
@@ -139,7 +139,7 @@ pub fn waiting_origin(
                 BindAt::Settled { .. } => false,
                 BindAt::Opaque | BindAt::Attempt { .. } => true,
             };
-            live && origin_of(b).as_deref() == Some(origin)
+            live && origins_of(b).any(|id| id == origin)
         });
         if waits {
             return Ok(Some(Waiting::Accepted));

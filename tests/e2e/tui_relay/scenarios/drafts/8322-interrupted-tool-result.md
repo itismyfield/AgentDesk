@@ -12,7 +12,7 @@ Claude Code가 같은 `tool_use_id`에 `tool_result`를 두 번 쓴다.
 2. 세션 재개 뒤 같은 호출의 실제 결과(예: `Exit code 137 …`)
 
 첫 결과는 ledger에 excluded(`tool_result_internal`)로만 남고 게시되지 않는다. 운영 관측(11-22 09:54 KST,
-1479671298497183835)에서는 두 번째 결과가 `SealOutcome::Conflict` → `WriterAlarm::SchemaBlocked`로 이어져
+900000000000008322)에서는 두 번째 결과가 `SealOutcome::Conflict` → `WriterAlarm::SchemaBlocked`로 이어져
 writer가 약 20초 간격으로 다시 멈췄다.
 
 ## 절차(제안)
