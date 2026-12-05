@@ -107,7 +107,7 @@ pub fn runtime_seed(provider: ProviderKind, channel_id: u64) -> InflightTurnStat
         provider,
         channel_id,
         Some("adk-4259-r2".to_string()),
-        900_000_000_008_476_100,
+        42_001,
         77_010,
         18,
         "runtime handoff".to_string(),
