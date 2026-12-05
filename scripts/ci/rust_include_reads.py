@@ -20,6 +20,9 @@ INCLUDE_MACROS = frozenset({"include", "include_str", "include_bytes"})
 TOKEN = re.compile(r"\$?[A-Za-z_][A-Za-z0-9_]*|\S")
 CLOSERS = {"(": ")", "[": "]", "{": "}"}
 MANIFEST_DIR = object()  # env!("CARGO_MANIFEST_DIR") inside concat!
+ADK_REPO_ROOT = object()  # env!("ADK_REPO_ROOT") set by adk-runtime/build.rs
+ADK_RUNTIME_BUILD = "100644 blob 55ca7941e53c544bcf6f296defcd4b691cccf845\tcrates/adk-runtime/build.rs"
+ADK_RUNTIME_SPLICE = "src/services/session_host/herdr/policy/writer_compat_tests.rs"
 
 
 @dataclass(frozen=True)
@@ -106,7 +109,8 @@ def split_args(toks: list[tuple[str, str, int]]) -> list[list[tuple[str, str, in
     return [arg for arg in args if arg]
 
 
-def pieces(arg: list[tuple[str, str, int]], path: str, crate: str | None) -> list[object]:
+def pieces(arg: list[tuple[str, str, int]], path: str, crate: str | None,
+           *, repo_root_known: bool = False) -> list[object]:
     """The argument as literal strings, MANIFEST_DIR, and None for unknown parts."""
     if len(arg) == 1 and arg[0][0] == LITERAL:
         return [decode(arg[0][1])]
@@ -117,9 +121,13 @@ def pieces(arg: list[tuple[str, str, int]], path: str, crate: str | None) -> lis
         return [None]
     name, inner = arg[0][1], split_args(arg[3:-1])
     if name == "concat":
-        return [piece for item in inner for piece in pieces(item, path, crate)]
-    if name == "env" and len(inner) == 1 and pieces(inner[0], path, crate) == ["CARGO_MANIFEST_DIR"]:
-        return [MANIFEST_DIR if crate is not None else None]
+        return [piece for item in inner for piece in pieces(item, path, crate, repo_root_known=repo_root_known)]
+    if name == "env" and len(inner) == 1:
+        value = pieces(inner[0], path, crate)
+        if value == ["CARGO_MANIFEST_DIR"]:
+            return [MANIFEST_DIR if crate is not None else None]
+        if value == ["ADK_REPO_ROOT"] and repo_root_known:
+            return [ADK_REPO_ROOT]
     if name == "file" and not inner:
         return [path if crate == "" else None]
     return [None]
@@ -131,13 +139,14 @@ def resolve(parts: list[object], path: str, crate: str | None, symlinks: set[str
     The target is "" when the path leaves the repository, where no tracked file lives.
     """
     unknown = [index for index, part in enumerate(parts) if not isinstance(part, str)]
-    rooted = unknown == [0] and parts[0] is MANIFEST_DIR
+    rooted = unknown == [0] and parts[0] in (MANIFEST_DIR, ADK_REPO_ROOT)
     if unknown and not rooted:
         return None, "".join(part for part in parts[unknown[-1] + 1:] if isinstance(part, str))
     text = "".join(part for part in parts if isinstance(part, str))
     if "\\" in text or text.startswith("/") != rooted:
         return None, text
-    stack = [part for part in (crate if rooted else posixpath.dirname(path)).split("/") if part]
+    directory = (crate if parts[0] is MANIFEST_DIR else "") if rooted else posixpath.dirname(path)
+    stack = [part for part in directory.split("/") if part]
     for part in text.split("/"):
         if part in ("", "."):
             continue
@@ -164,7 +173,8 @@ def crate_dir(path: str, cargo_dirs: set[str]) -> str | None:
         parts.pop()
 
 
-def scan(path: str, text: str, cargo_dirs: set[str], symlinks: set[str]) -> list[Site]:
+def scan(path: str, text: str, cargo_dirs: set[str], symlinks: set[str],
+         *, repo_root_known: bool = False) -> list[Site]:
     """Include calls and imports; an imported macro may be aliased in another file."""
     toks = tokens(text)
     crate = crate_dir(path, cargo_dirs)
@@ -173,11 +183,11 @@ def scan(path: str, text: str, cargo_dirs: set[str], symlinks: set[str]) -> list
     for index, (kind, value, line) in enumerate(toks):
         if kind != CODE:
             continue
-        if value in ("use", ";"):
+        after = toks[index + 1][1] if index + 1 < len(toks) else ""
+        if value == ";" or (value == "use" and after != "<"):
             importing = value == "use"
         if value not in INCLUDE_MACROS:
             continue
-        after = toks[index + 1][1] if index + 1 < len(toks) else ""
         # Only an import's leaf names the macro; path prefixes and alias names do not.
         if importing and after != ":" and (index == 0 or toks[index - 1][1] != "as"):
             sites.append(Site(path, line, value, None, ""))
@@ -188,7 +198,7 @@ def scan(path: str, text: str, cargo_dirs: set[str], symlinks: set[str]) -> list
             if index + 2 >= len(toks) or toks[index + 2][1] not in CLOSERS:
                 raise ValueError("missing macro delimiter")
             args = split_args(toks[index + 3:group_end(toks, index + 2)])
-            parts = pieces(args[0], path, crate) if len(args) == 1 else [None]
+            parts = pieces(args[0], path, crate, repo_root_known=repo_root_known) if len(args) == 1 else [None]
             target, tail = resolve(parts, path, crate, symlinks)
         except ValueError:
             target, tail = None, ""
@@ -219,11 +229,13 @@ def read_blobs(root: str, rev: str, paths: list[str]) -> dict[str, str]:
     return texts
 
 
-def tree_sites(root: str, rev: str) -> set[Site]:
+def tree_sites(root: str, rev: str, *, repo_root_known: bool = False) -> set[Site]:
     """Include calls in every tracked ``.rs`` file of ``rev`` and in non-``.rs`` files ``include!`` splices."""
     cargo_dirs: set[str] = set()
     symlinks: set[str] = set()
-    for entry in git_bytes(root, "ls-tree", "-r", "-z", "--full-tree", rev).decode().split("\0"):
+    entries = git_bytes(root, "ls-tree", "-r", "-z", "--full-tree", rev).decode().split("\0")
+    repo_root_known = repo_root_known and ADK_RUNTIME_BUILD in entries
+    for entry in entries:
         if not entry:
             continue
         meta, path = entry.split("\t", 1)
@@ -239,7 +251,8 @@ def tree_sites(root: str, rev: str) -> set[Site]:
     while pending:
         scanned.update(pending)
         for path, text in read_blobs(root, rev, pending).items():
-            sites.update(scan(path, text, cargo_dirs, symlinks))
+            sites.update(scan(path, text, cargo_dirs, symlinks,
+                              repo_root_known=repo_root_known and path == ADK_RUNTIME_SPLICE))
         spliced = {site.target for site in sites if site.macro == "include" and site.target}
         pending = sorted(path for path in spliced - scanned if not path.endswith(".rs"))
     return sites

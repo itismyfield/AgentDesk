@@ -280,7 +280,7 @@ class GateProcessTests(unittest.TestCase):
             "scripts/ci/comment_only_gate.py",
             "scripts/ci/rust_test_workflow_gate.py",
             "scripts/ci/rust_include_reads.py",
-            "scripts/ci/rust_runtime_reads.py",
+            "scripts/ci/rust_runtime_reads.py", "scripts/ci/runtime_guide_gate.py",
         ):
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO_ROOT / rel, self.root / rel)
@@ -356,6 +356,28 @@ class GateProcessTests(unittest.TestCase):
         self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n", result.stdout)
         self.assertIn("docs/deleted.md", result.stdout)
         self.assertIn("docs/moved.md", result.stdout)
+
+    def test_runtime_guide_only_uses_docs_gate(self) -> None:
+        guide = "prompts/agentdesk-runtime-guide.md"
+        self.write(guide, "# Before\n")
+        self.write("src/services/discord/prompt_builder/runtime_guide.rs", f'''const GUIDE_PATH: &str = "{guide}";
+fn load(root: &Path, profile: &str) {{ read_profile_prompt(&root.join(GUIDE_PATH), profile,
+    |path| std::fs::read_to_string(path).unwrap()); manifest("agentdesk_runtime_guide",
+        GUIDE_PATH,); }}''')
+        self.base = self.commit("runtime guide and loader")
+        self.write(guide, "# After\n")
+        for code_changed in (False, True):
+            with self.subTest(code_changed=code_changed):
+                rust = ["src/lib.rs"] if code_changed else []
+                if code_changed:
+                    self.write("src/lib.rs", "pub fn one() -> u32 { 2 }\n")
+                raw = outputs(rust_or_policy=rust, rust_compile=rust, script_check_files=[guide, *rust])
+                result, output = self.run_gate(self.commit("guide edit"), filters=json.dumps(raw))
+                run = WorkflowSimulation(raw, **dict(line.split("=", 1) for line in output.splitlines()))
+                self.assertEqual(run.changes["rust_tests_skip"], "false" if code_changed else "true", result.stdout)
+                self.assertEqual(run.results["rust_tests"], "success" if code_changed else "skipped")
+                self.assertEqual(run.results["relay_authority_mutations"], "success" if code_changed else "skipped")
+                self.assertEqual((result.returncode, run.results["scripts"], run.gate()), (0, "success", "success"))
 
     def test_docs_and_36_yaml_comments_without_rust_skip(self) -> None:
         paths = [f"tests/e2e/tui_relay/scenarios/E-{i}.yaml" for i in range(1, 37)]
