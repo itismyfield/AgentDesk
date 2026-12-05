@@ -175,22 +175,38 @@ pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running
     pid
 }
 
-// Only the current-thread live-waiter test jumps the clock. Keep the PG observations on real time.
+// The current-thread tests can jump the lease clock. Keep the PG observations on real time.
 async fn advance_keepalive_clock() {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(15)).await;
     tokio::time::resume();
 }
 
-pub(super) async fn observe_two_keepalives(fixture: &Fixture) -> (i32, Instant) {
+pub(super) async fn observe_keepalives(fixture: &Fixture, count: usize) -> (i32, Instant) {
     let started = Instant::now();
     let pid = fixture.holder().await.expect("backup holds the lease");
-    for _ in 0..2 {
+    for _ in 0..count {
         let after = postgres_now(fixture).await;
         advance_keepalive_clock().await;
         wait_for_keepalive(fixture, pid, after).await;
     }
     (pid, started)
+}
+
+pub(super) async fn advance_lease_ticks(fixture: &Fixture, running: &Running, count: usize) {
+    let messages = running.events.messages.load(Ordering::SeqCst);
+    observe_keepalives(fixture, count).await;
+    crate::test_support::wait::poll_within(
+        async || {
+            (running.events.messages.load(Ordering::SeqCst) > messages)
+                .then_some(())
+                .ok_or_else(|| "gateway did not dispatch a message".to_owned())
+        },
+        WAIT_CAP,
+        "gateway dispatch during keepalive",
+    )
+    .await
+    .unwrap();
 }
 
 pub(super) async fn advance_to_handback(fixture: &Fixture, (pid, started): (i32, Instant)) {
