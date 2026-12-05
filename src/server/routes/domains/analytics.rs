@@ -11,6 +11,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
     }
     protected_api_domain(
         local
+            .route("/quotas/overview", get(local_quotas::overview::get))
             .route("/analytics", get(analytics::analytics))
             .route("/analytics/invariants", get(analytics::invariants))
             .route("/analytics/observability", get(analytics::observability))
