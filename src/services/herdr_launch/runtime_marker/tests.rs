@@ -133,7 +133,7 @@ async fn i8069_foreign_host_runtime_and_unreadable_marker_are_preserved() {
         assert_eq!(rig.runtime(), "codex_tui");
     }
     rig.write("host_kind", "herdr");
-    for runtime in ["claude_tui", "process_backend", "unknown-runtime"] {
+    for runtime in ["claude_tui", "legacy_tmux_wrapper", "unknown-runtime"] {
         rig.write(tc::TMUX_RUNTIME_KIND_TEMP_EXT, runtime);
         assert!(clear_retired(&rig.retired()).await.is_err());
         assert_eq!(rig.runtime(), runtime);
