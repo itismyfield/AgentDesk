@@ -42,7 +42,7 @@ pub use disk_write::render_config_for_path;
 pub use disk_write::save_to_path;
 pub use peer_filter::PeerFilterMode;
 pub use server_surface::BrowserGuardMode;
-pub use tool_activity_display::ToolActivityDisplay;
+pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
 
 /// The last validated daemon config; absent until boot installs it.
 /// This read never loads a file or installs fallback defaults.
@@ -1023,30 +1023,6 @@ pub struct ReviewConfig {
 impl ReviewConfig {
     pub fn is_empty(&self) -> bool {
         self.enabled.is_none() && self.max_rounds.is_none()
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct PlaceholderConfig {
-    pub tool_activity_display: ToolActivityDisplay,
-    /// Restart-required rollout gate for the two-message panel model (default OFF).
-    #[serde(default)]
-    pub two_message_panel_enabled: bool,
-}
-
-impl Default for PlaceholderConfig {
-    fn default() -> Self {
-        Self {
-            tool_activity_display: ToolActivityDisplay::default(),
-            two_message_panel_enabled: false,
-        }
-    }
-}
-
-impl PlaceholderConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
     }
 }
 
