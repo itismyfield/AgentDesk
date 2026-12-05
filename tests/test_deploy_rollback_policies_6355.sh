@@ -16,6 +16,18 @@ CODE="$TMP_ROOT/code"
 ADK_REL="$TMP_ROOT/release"
 FIXTURE_HOME="$TMP_ROOT/home"
 mkdir -p "$CODE" "$FIXTURE_HOME"
+FIXTURE_REPO="$TMP_ROOT/src"
+guide=prompts/agentdesk-runtime-guide.md
+git init --quiet "$FIXTURE_REPO"
+mkdir -p "$FIXTURE_REPO/prompts"
+printf 'guide from staged source\n' >"$FIXTURE_REPO/$guide"
+git -C "$FIXTURE_REPO" add -- "$guide"
+git -C "$FIXTURE_REPO" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=test \
+    -c user.email=test@example.invalid commit --quiet -m guide
+GUIDE_SOURCE="$(git -C "$FIXTURE_REPO" rev-parse HEAD)"
+git -C "$FIXTURE_REPO" rm --quiet -- "$guide"
+git -C "$FIXTURE_REPO" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=test \
+    -c user.email=test@example.invalid commit --quiet -m deleted
 
 FAILURES=0
 CHECKS=0
@@ -141,6 +153,9 @@ if [ -f "$POLICY_HELPER" ]; then
     printf '. %q\n' "$POLICY_HELPER" >>"$CODE/lib.sh"
 fi
 printf '. %q\n' "$REPO_ROOT/scripts/lib/deploy_allow_degraded.sh" >>"$CODE/lib.sh"
+printf '. %q\n' "$(dirname "$DEPLOY_SH")/lib/deploy_runtime_guide.sh" >>"$CODE/lib.sh"
+mkdir -p "$TMP_ROOT/scripts"
+ln -s "$REPO_ROOT/scripts/release_source.py" "$TMP_ROOT/scripts/release_source.py"
 # Promotion through the plist regeneration; the dashboard and skills swaps are not modelled.
 # shellcheck disable=SC2016  # Literal source lines, matched verbatim.
 PROMOTE_SEG="$(extract_segment 'REL_BINARY="$ADK_REL/bin/agentdesk"' \
@@ -173,6 +188,9 @@ printf 'bin-%s\n' "$1" >"$STAGED_BINARY"
 mkdir -p "$POLICIES_STAGED"
 printf '%s\n' "$1" >"$POLICIES_STAGED/generation"
 trap _cleanup_on_exit EXIT
+STAGED_SOURCE_ID="${FIXTURE_GUIDE_SOURCE:-}"
+DEPLOY_TARGET_SHA="${FIXTURE_GUIDE_TARGET:-}"
+_prepare_release_runtime_guide
 . "$FIXTURE_CODE/promote.sh"
 . "$FIXTURE_CODE/late.sh"
 . "$FIXTURE_CODE/health.sh"
@@ -223,12 +241,43 @@ assert_absent "policy backup dropped after the redeploy" "$ADK_REL/policies.prev
 
 echo "successful deploy keeps the new generation and drops both backups"
 setup_release 1 1
-deploy_gen 2 none
+mkdir -p "$ADK_REL/config"
+printf 'local override\n' >"$ADK_REL/config/${guide##*/}"
+deploy_gen 2 none FIXTURE_GUIDE_SOURCE="$GUIDE_SOURCE test-target" \
+    FIXTURE_GUIDE_TARGET="$(git -C "$FIXTURE_REPO" rev-parse HEAD)"
 assert_eq "the healthy deploy exits zero" 0 "$DEPLOY_RC"
 assert_generation "deployed" 2 2
 assert_absent "binary backup dropped" "$ADK_REL/bin/agentdesk.prev"
 assert_absent "policy backup dropped" "$ADK_REL/policies.prev"
 assert_absent "no transient policy dir left" "$ADK_REL/policies.old"
+assert_eq "default guide comes from the staged source" 'guide from staged source' \
+    "$(cat "$ADK_REL/$guide" 2>/dev/null || true)"
+deploy_gen 3 none FIXTURE_GUIDE_TARGET="$(git -C "$FIXTURE_REPO" rev-parse HEAD)"
+assert_eq "deploy with the deleted guide exits zero" 0 "$DEPLOY_RC"
+assert_absent "the deleted default guide is removed" "$ADK_REL/$guide"
+assert_eq "configuration override survives install and deletion" 'local override' \
+    "$(cat "$ADK_REL/config/${guide##*/}")"
+rmdir "$ADK_REL/prompts"
+ln -s "$ADK_REL/config" "$ADK_REL/prompts"
+deploy_gen 4 none FIXTURE_GUIDE_TARGET="$GUIDE_SOURCE"
+assert_eq "a guide install error preserves the healthy deployment" 0 "$DEPLOY_RC"
+assert_out "the guide install error is reported" "Could not install the release runtime guide"
+assert_absent "binary backup still drops after a guide install error" "$ADK_REL/bin/agentdesk.prev"
+assert_absent "policy backup still drops after a guide install error" "$ADK_REL/policies.prev"
+assert_eq "the symlink did not redirect writes into configuration" 'local override' \
+    "$(cat "$ADK_REL/config/${guide##*/}")"
+
+echo "pinned deploy preserves the newer main guide"
+setup_release 1 1
+mkdir -p "$FIXTURE_REPO/prompts"
+printf 'newer main guide\n' >"$FIXTURE_REPO/$guide"
+git -C "$FIXTURE_REPO" add -- "$guide"
+git -C "$FIXTURE_REPO" commit --quiet -m 'newer main guide'
+git -C "$FIXTURE_REPO" update-ref refs/remotes/origin/main HEAD
+deploy_gen 2 none FIXTURE_GUIDE_SOURCE="$GUIDE_SOURCE test-target"
+assert_eq "the pinned deploy exits zero" 0 "$DEPLOY_RC"
+assert_eq "the pinned deploy installs the newer main guide" 'newer main guide' "$(cat "$ADK_REL/$guide")"
+git -C "$FIXTURE_REPO" update-ref -d refs/remotes/origin/main
 
 echo "migration fail-forward keeps the new binary and the new policies"
 setup_release 1 1
