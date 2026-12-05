@@ -22,7 +22,7 @@ pub(super) async fn settle(
         return;
     };
     let episode = hold_once::Episode::of(mailbox, channel, original, error);
-    if hold_once::effects_settled(channel, &episode) {
+    if hold_once::repeats(channel, &episode) {
         return;
     }
     let id = ChannelId::new(channel);
@@ -41,7 +41,6 @@ pub(super) async fn settle(
         let note = super::super::super::busy_retry::note_unsent_front;
         note(shared, provider, id, &originals, result).await;
     }
-    hold_once::record_effects(channel, episode);
 }
 
 /// Counts, per channel, the hold-notice candidates and handback markers a refusal reached.

@@ -64,28 +64,14 @@ impl Episode {
     }
 }
 
-#[derive(Default)]
-struct RecentHold {
-    observed: Option<Episode>,
-    settled: Option<Episode>,
-}
-
-fn recent() -> std::sync::MutexGuard<'static, HashMap<u64, RecentHold>> {
-    static RECENT: LazyLock<Mutex<HashMap<u64, RecentHold>>> = LazyLock::new(Mutex::default);
+fn recent() -> std::sync::MutexGuard<'static, HashMap<u64, Episode>> {
+    static RECENT: LazyLock<Mutex<HashMap<u64, Episode>>> = LazyLock::new(Mutex::default);
     RECENT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether this hold already reached notice and marker settlement.
-pub fn effects_settled(channel: u64, episode: &Episode) -> bool {
-    recent()
-        .get(&channel)
-        .and_then(|hold| hold.settled.as_ref())
-        == Some(episode)
-}
-
-/// Record settlement after its notice/marker path returned.
-pub fn record_effects(channel: u64, episode: Episode) {
-    recent().entry(channel).or_default().settled = Some(episode);
+/// Whether `episode` is the hold the channel's last pass already ended in; its effects are done.
+pub fn repeats(channel: u64, episode: &Episode) -> bool {
+    recent().get(&channel) == Some(episode)
 }
 
 /// Records how the channel's pass ended: a hold, or `None` for anything else, which ends it.
@@ -95,9 +81,10 @@ pub fn record(channel: u64, episode: Option<Episode>) -> Change {
         recent.remove(&channel);
         return Change::First;
     };
-    let hold = recent.entry(channel).or_default();
-    if hold.settled.as_ref() != Some(&episode) {
-        hold.settled = None;
+    let mut last = recent.remove(&channel);
+    let change = observation::record(&mut last, episode);
+    if let Some(last) = last {
+        recent.insert(channel, last);
     }
-    observation::record(&mut hold.observed, episode)
+    change
 }
