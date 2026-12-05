@@ -2193,10 +2193,6 @@ pub fn cmd_config_sync_mcp() -> Result<(), String> {
             "antigravity",
             crate::services::mcp_config::sync_antigravity_mcp_servers(&config),
         ),
-        (
-            "retired-gemini",
-            crate::services::mcp_config::retired_gemini_sync(&config),
-        ),
     ] {
         match result {
             Ok(()) => providers.push(serde_json::json!({
