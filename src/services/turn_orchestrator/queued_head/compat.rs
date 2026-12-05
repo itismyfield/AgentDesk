@@ -23,6 +23,40 @@ impl SnapshotRead {
 }
 
 impl SnapshotV2 {
+    /// Whether this snapshot still owns input or an unsettled obligation for `message`.
+    pub(crate) fn holds_source(&self, message: u64) -> bool {
+        use super::v2_types::BindAt;
+
+        let item = |item: &PendingQueueItem| {
+            item.message_id == message || item.source_message_ids.contains(&message)
+        };
+        let names = |identity: &QueueIdentity| {
+            identity.primary == message || identity.sources.iter().any(|s| s.message_id == message)
+        };
+        self.items.iter().any(item)
+            || self.head_injection.iter().flat_map(|head| head.members()).any(item)
+            || self.retained_inputs.iter().any(|entry| {
+                entry.owed_to_owner() && entry.input.members().any(item)
+            })
+            || self.effort_restart.as_ref()
+                .and_then(|intent| intent.pending())
+                .is_some_and(|pending| item(&pending.original))
+            || self.owed_drop_receipts.iter().any(|receipt| receipt.message_id == message)
+            || self.refused_inputs.iter().any(|entry| !entry.notice.enqueued && entry.names(message))
+            || self.refused_fronts.iter().any(|entry| !entry.notice.enqueued && entry.names(message))
+            || self.admission_binds.iter().any(|bind| {
+                matches!(&bind.at, BindAt::Attempt { identity, attempt }
+                    if names(identity) && !self.retained_inputs.iter().any(|entry| entry.closes_bind(identity, attempt)))
+            })
+            || self.unfinished_handoff.as_ref().is_some_and(|handoff| {
+                names(&handoff.original) || handoff.spender.as_ref().is_some_and(names)
+            })
+            || self.source_bindings.iter().any(|binding| {
+                serde_json::from_value::<QueueIdentity>(binding.ticket.key["identity"].clone())
+                    .map_or(true, |identity| names(&identity))
+            })
+    }
+
     /// Whether the queue holds input, including a continuation awaiting ready/admission.
     /// Settled binds and terminal identities are delivered history.
     pub(crate) fn holds_input(&self) -> bool {
