@@ -705,11 +705,21 @@ leg's output directory. Use a distinct suffix for each thread.
 
 ```bash
 agentdesk discord thread-create --parent-channel-id "$CELL_CHANNEL" \
-    --name "$RUN_ID--probe" --json > "$LEG_OUT/probe-thread.json"
+    --name "$RUN_ID--probe" --json > "$LEG_OUT/probe-thread.json.tmp" &&
+    mv "$LEG_OUT/probe-thread.json.tmp" "$LEG_OUT/probe-thread.json"
 ```
 
+For a routine, attach a fresh definition named `$RUN_ID--<suffix>` without a
+`discord_thread_id` and save the `POST /api/routines` response. After
+the routine stops scheduling and its runs finish, save the authenticated
+`GET /api/routines/<id>/runs` response with a limit covering all the leg's runs.
+Pass both files as `--routine-receipt ATTACH_RESPONSE RUNS_RESPONSE`. The
+runner reads the thread IDs pinned in `run_spec`, including failed runs with a
+saved thread. Routine thread titles do not need to contain the leg ID.
+
 At the end of the leg, record `CELL_RELEASE` through the runner. Pass one
-`--receipt` per thread, or `--no-threads` if the leg created none.
+`--receipt` per directly created thread and one `--routine-receipt` per
+attached routine. Use `--no-threads` only for a leg with neither source.
 
 ```bash
 python3 scripts/e2e/run_tui_relay.py cell-release \
@@ -717,10 +727,11 @@ python3 scripts/e2e/run_tui_relay.py cell-release \
     --receipt "$LEG_OUT/probe-thread.json" --event-writer "$COORD_TOOLS/ev.sh"
 ```
 
-The runner validates all receipts against the leg and parent before archiving
-threads marked `created: true`. If Discord fails to confirm any archive, keep
-the receipts and retry the same command. The release event is written after
-all archives are confirmed, including threads already archived on a retry.
+The runner validates all receipts against the leg and verifies each thread's
+parent through Discord. A repeated `thread-create` can return `created: false`
+for the same leg's name and thread. If Discord fails to confirm any archive,
+keep the receipts and retry the same command. The release event is written
+after all archives are confirmed, including threads already archived on a retry.
 
 ## Provisioning (cold start)
 
@@ -783,6 +794,13 @@ Substitute the cell's worker agent id (`adk-<cell>-e2e`, except
 orchestrator entry follows the same shape with id `adk-e2e-orchestrator`.
 
 ## Health check after restart
+
+After deploying the health separation, the release coordinator must set
+`e2e_cell: true` on each dedicated cell channel's provider binding in the
+release `agentdesk.yaml`, using the actual Discord channel ID. This field
+applies through live configuration reload without a restart. Verify the
+public `e2e_cells` summary and `/api/health/detail` during a cell run before
+closing the deployment check.
 
 During the first E2E run after a restart, record the Discord thread IDs created
 by that run. While the run is active, check `/api/health` on the restarted node

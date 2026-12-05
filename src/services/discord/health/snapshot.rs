@@ -763,6 +763,7 @@ struct ChannelRelayVerdict {
 impl ChannelRelayVerdict {
     fn compose(
         input: ChannelVerdictInput<'_>,
+        e2e_cells: &mut super::e2e_cells::E2eCells,
         degraded_reasons: &mut Vec<String>,
         expired_relay_ledgers: &mut Vec<String>,
         status: &mut HealthStatus,
@@ -811,6 +812,12 @@ impl ChannelRelayVerdict {
             now_epoch_ms: operands.now_epoch_ms,
             process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
         });
+        let cell = e2e_cells.contains(channel);
+        if governs && cell && !verdict.permits_health() && !verdict.abstains_from_health_polarity()
+        {
+            e2e_cells.record_relay_alarm(channel, verdict.label());
+        }
+        let governs = governs && !cell;
         apply_relay_verdict_polarity(
             governs,
             &verdict,
@@ -919,6 +926,8 @@ pub(super) async fn build_health_snapshot_with_options(
             observed_mailboxes,
             &mut tmux,
             health_observation::Sinks {
+                #[cfg(unix)]
+                e2e_cells: &mut e2e_cells,
                 #[cfg(unix)]
                 degraded_reasons: &mut degraded_reasons,
                 #[cfg(unix)]

@@ -54,21 +54,29 @@ impl E2eCells {
         self.alarms.is_empty() && self.gateway_only_channels.is_empty()
     }
 
-    fn contains(&self, channel: NonZeroU64) -> bool {
+    pub(super) fn contains(&self, channel: ChannelId) -> bool {
         if self.marked_channels.is_empty() {
             return false;
         }
         // Both Discord parent checks populate this cache after confirming the thread kind.
-        let id = known_thread_parent(ChannelId::new(channel.get())).unwrap_or(channel.get());
+        let id = known_thread_parent(channel).unwrap_or(channel.get());
         self.marked_channels.contains(&id)
     }
 
     pub(super) fn record_gateway_only(&mut self, id: u64) -> bool {
-        if NonZeroU64::new(id).is_some_and(|channel| self.contains(channel)) {
+        if id != 0 && self.contains(ChannelId::new(id)) {
             self.gateway_only_channels.insert(id);
             return true;
         }
         false
+    }
+
+    #[cfg(unix)]
+    pub(super) fn record_relay_alarm(&mut self, channel: ChannelId, verdict: &str) {
+        self.alarms.push(CellAlarm {
+            kind: format!("relay_verdict_{verdict}"),
+            channel_id: channel.get(),
+        });
     }
 
     pub(super) fn collect_alarms(&mut self, status: &mut HealthStatus, reasons: &mut Vec<String>) {
@@ -84,7 +92,7 @@ impl E2eCells {
 
     fn cell_alarm(&self, reason: &str) -> Option<CellAlarm> {
         let (kind, channel) = reason.strip_prefix("tui_o:")?.split_once(':')?;
-        let channel = channel.parse().ok()?;
+        let channel = ChannelId::new(channel.parse::<NonZeroU64>().ok()?.get());
         self.contains(channel).then(|| CellAlarm {
             kind: kind.to_owned(),
             channel_id: channel.get(),

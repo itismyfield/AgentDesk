@@ -349,7 +349,9 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
         .restart
         .reconcile_done
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    registry.register_worker("claude".to_owned(), shared.clone()).await;
+    registry
+        .register_worker("claude".to_owned(), shared.clone())
+        .await;
     let api = axum::Router::new().nest("/api", app(&db.pool, Some(registry), config));
     let addr = serve(api).await;
     let alarms = AlarmRouter::for_process(None, None);

@@ -65,6 +65,13 @@ class MatrixConfig(unittest.TestCase):
                 self.assertEqual(driver.main(), 1)
                 calls.assert_not_called()
 
+            foreign_runs = json.loads(runs.read_text())
+            foreign_runs["runs"][0]["routine_id"] = "another-routine"
+            runs.write_text(json.dumps(foreign_runs))
+            with patch.object(sys, "argv", args), patch.object(subprocess, "run") as calls:
+                self.assertEqual(driver.main(), 1)
+                calls.assert_not_called()
+
     def test_feature_accounting_keeps_partial_coverage_out_of_pass(self):
         for totals, expected in (({"pass": 1, "skipped_assertions": 2}, "partial"),
                                  ({"dormant": 3}, "partial"),
