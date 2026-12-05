@@ -2159,13 +2159,8 @@ pub fn cmd_config_audit(dry_run: bool) -> Result<(), String> {
     }
 
     let loaded = crate::services::discord_config_audit::load_runtime_config(&root)?;
-    let outcome = crate::services::discord_config_audit::audit_and_reconcile_config_only(
-        &root,
-        loaded.config,
-        loaded.path,
-        loaded.existed,
-        dry_run,
-    )?;
+    let outcome =
+        crate::services::discord_config_audit::audit_runtime_config(&root, loaded, dry_run)?;
     print_json(&serde_json::to_value(outcome.report).map_err(|err| err.to_string())?);
     Ok(())
 }
