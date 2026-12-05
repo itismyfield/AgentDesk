@@ -51,10 +51,10 @@ EXPECTED_SWAP_JOBS = {
 LIB_BUILD_MARKERS = (
     re.compile(r"cargo test\b[^\n]*--lib\b"),
     re.compile(r"\bcargo nextest archive\b"),
+    re.compile(r"\bnextest_ci\.py archive\b"),
     re.compile(r"\bjust test-postgres"),
     re.compile(r"--observe-selection"),
     re.compile(r"run_relay_authority_mutations\.sh"),
-    re.compile(r"check_relay_authority_contract\.py"),
     re.compile(r"\bjust cargo-check\b|\bcargo check\b[^\n]*--all-targets\b"),
 )
 CLIPPY_MARKER = re.compile(r"\bjust lint\b|\bcargo clippy\b")
