@@ -854,7 +854,7 @@ fn drain_hook_relay_failure_markers_at(
             Ok(marker)
                 if marker.provider == expected_provider && marker.session_id == session_id =>
             {
-                failure_sweep::forget_logged(&path, Some(&marker), "session drain");
+                failure_sweep::remove_drained_marker(&path, &marker);
                 markers.push(marker);
             }
             Ok(_) => {}
@@ -1625,15 +1625,15 @@ mod tests {
         let marker_dir = marker_dir_under_root(root.path(), "claude");
         let now = Utc::now();
         std::fs::create_dir_all(&marker_dir).unwrap();
-        let [older, old, recent] = [12, 11, 0].map(|minutes| {
-            let path = marker_dir.join(format!("{minutes}.json"));
+        let [older, old, recent] = [24, 23, 22].map(|hours| {
+            let path = marker_dir.join(format!("{hours}.json"));
             let marker = HookRelayFailureMarker {
                 provider: "claude".to_string(),
                 event: "Stop".to_string(),
                 session_id: "unmatched-session".to_string(),
                 endpoint: "http://127.0.0.1:49152".to_string(),
                 error: "connection refused".to_string(),
-                recorded_at: now - chrono::TimeDelta::minutes(minutes),
+                recorded_at: now - chrono::TimeDelta::hours(hours),
             };
             std::fs::write(&path, serde_json::to_vec(&marker).unwrap()).unwrap();
             path
@@ -1644,20 +1644,20 @@ mod tests {
             assert!(drain_hook_relay_failure_markers_at("claude", "other-session", now).is_empty());
             assert!(older.is_file() && old.is_file() && recent.is_file());
         }
-
+        let first_sweep_at = now + chrono::TimeDelta::hours(2);
         let sweep = |time| failure_sweep::sweep_due(root.path().to_owned(), "claude", time);
         assert_eq!(
-            sweep(now).unwrap().await.unwrap(),
+            sweep(first_sweep_at).unwrap().await.unwrap(),
             2,
             "legacy drain left all three unmatched markers; the first sweep should report two"
         );
         assert!(!older.exists() && !old.exists() && recent.is_file());
 
-        let half_hour = now + chrono::TimeDelta::minutes(30);
+        let half_hour = first_sweep_at + chrono::TimeDelta::minutes(30);
         assert!(sweep(half_hour).is_none());
         assert!(recent.is_file());
 
-        let next_hour = now + chrono::TimeDelta::minutes(61);
+        let next_hour = first_sweep_at + chrono::TimeDelta::minutes(61);
         assert_eq!(sweep(next_hour).unwrap().await.unwrap(), 1);
         assert!(!recent.exists());
     }

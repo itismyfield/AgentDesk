@@ -8,6 +8,9 @@ publish = false
 [lib]
 path = "../../src/adk_discord_lib.rs"
 
+[lints]
+workspace = true
+
 [features]
 test-support = [
     "adk-base/test-support",
@@ -45,6 +48,7 @@ hex = "0.4"
 libc = "0.2"
 notify = "7"
 poise = { version = "0.7", default-features = false, features = ["cache", "chrono", "handle_panics"] }
+pulldown-cmark = "0.9.6"
 rand = "0.8"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query"] }
@@ -78,16 +82,3 @@ tower = { version = "0.5", features = ["util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 zstd = { version = "=0.13.4", default-features = false }
-
-[lints.clippy]
-dbg_macro = "deny"
-todo = "deny"
-unimplemented = "deny"
-correctness = { level = "deny", priority = -1 }
-await_holding_lock = "deny"
-drop_non_drop = "deny"
-mistyped_literal_suffixes = "deny"
-large_enum_variant = "deny"
-result_large_err = "deny"
-too_many_arguments = "deny"
-type_complexity = "deny"

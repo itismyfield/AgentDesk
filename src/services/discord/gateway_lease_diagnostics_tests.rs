@@ -231,7 +231,7 @@ async fn snapshot_transition_pending_identity_and_new_streak_pg() {
         Some(LeaseResult::Held),
         "raw true must not clear the failure streak before adoption"
     );
-    diagnostics.adopted();
+    diagnostics.adopted(None);
     allow_next_snapshot(&diagnostics);
     observe(&diagnostics, &pool, key, LeaseResult::Held, false).await;
     assert_eq!(
@@ -444,5 +444,26 @@ async fn delayed_completion_cannot_bunch_two_reads_into_one_minute() {
         diagnostics
             .reserve(Instant::now(), LeaseResult::Held)
             .is_some()
+    );
+}
+
+#[test]
+fn lease_loss_clears_the_adopted_holder() {
+    let diagnostics = Diagnostics::default();
+    let session = crate::db::postgres::LeaseSession {
+        pid: 42,
+        client_addr: Some("10.0.0.2/32".into()),
+        backend_start: Some(chrono::Utc::now()),
+    };
+    diagnostics.adopted(Some(&session));
+    let view = diagnostics.projection();
+    assert_eq!(view.holder.and_then(|holder| holder.pid), Some(42));
+    assert_eq!(view.snapshot_status, SnapshotStatus::Held);
+    // Until the re-acquire settles, the dropped session must not stay on the health view.
+    diagnostics.lease_lost();
+    let view = diagnostics.projection();
+    assert_eq!(
+        (view.holder, view.snapshot_status),
+        (None, SnapshotStatus::Unknown)
     );
 }

@@ -58,6 +58,7 @@ pub mod provider_cli_api;
 mod queue_api;
 mod queued_inputs_api;
 pub mod receipt;
+mod release_notes;
 pub mod resume;
 pub mod review_verdict;
 pub mod reviews;
@@ -74,8 +75,8 @@ mod skill_usage_analytics;
 pub mod skills_api;
 pub(crate) mod skills_manifest_audit;
 pub mod stats;
-pub mod termination_events;
 mod telemetry_latency;
+pub mod termination_events;
 mod transcript_rotation;
 mod turn_lease;
 // Herdr hosting exists only on unix; elsewhere the route is absent.

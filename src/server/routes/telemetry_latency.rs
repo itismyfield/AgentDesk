@@ -1,11 +1,5 @@
-//! #8555 S1: `GET /api/telemetry/latency-range` — bucketed p50/p95/max latency
+//! `GET /api/telemetry/latency-range` returns bucketed p50/p95/max latency
 //! for the `pro/latency-range` dashboard kit.
-//!
-//! Sources: `turn` reads `turns.duration_ms` by `finished_at` range
-//! (`idx_turns_finished_at`); `discord_relay` reads the
-//! `bridge_latency_spans` rows of `observability_events` by `created_at`
-//! range (`idx_observability_events_created_at`). Responses reuse the
-//! analytics 60s in-process cache and ETag revalidation.
 
 use std::collections::HashMap;
 
@@ -95,6 +89,8 @@ macro_rules! latency_bucket_sql {
 /// turn bridge: watcher-owned relays record no turn-start-relative span.
 macro_rules! bridge_relay_rows_sql {
     () => {
+        // `idx_observability_events_created_at` bounds the span scan to events
+        // created within the window.
         "FROM observability_events e
          WHERE e.created_at >= $1 AND e.created_at <= $2
            AND e.event_type = 'bridge_latency_spans'
@@ -106,6 +102,11 @@ macro_rules! bridge_relay_rows_sql {
 /// or turns of several agents could have emitted it (see `bucket_sql`).
 macro_rules! legacy_relay_agent_sql {
     () => {
+        // The bridge emits at loop exit, before `finished_at` is persisted.
+        // Allow 60 seconds for a span flushed after the turn has finished.
+
+        // A candidate starts by emission and finishes by 10 minutes after it,
+        // bounding the lookup on `idx_turns_finished_at`.
         "(SELECT CASE
               WHEN COUNT(*) = COUNT(t.agent_id) AND COUNT(DISTINCT t.agent_id) = 1
               THEN MIN(t.agent_id)
@@ -166,19 +167,12 @@ impl LatencyScope {
         }
     }
 
-    /// Bucket query over this scope's samples. `$1` window start, `$2` window
-    /// end (`now`), `$3` optional agent id. Relay samples are attributed to an
-    /// agent through the turn that emitted them (`observability_events.turn_id`).
-    /// Rows recorded before the turn id was stamped are attributed only when
-    /// every turn that could have emitted them in that channel/thread belongs to
-    /// one agent. The bridge emits at loop exit, before `finished_at` is
-    /// persisted, so a candidate started before the row and finished within 60s
-    /// before (event flush lag) to 10 min after it (the bound also keeps the
-    /// lookup an `idx_turns_finished_at` range scan). Rows with no candidate or
-    /// candidates from several agents stay unattributed and count only
-    /// unfiltered.
+    /// Sample query bindings are `$1` (window start), `$2` (window end, `now`),
+    /// and `$3` (optional agent ID).
     fn bucket_sql(self) -> &'static str {
         match self {
+            // `idx_turns_finished_at` bounds the scan of `turns.duration_ms`
+            // to turns finished within the window.
             Self::Turn => latency_bucket_sql!(
                 "SELECT finished_at AS at, duration_ms::double precision AS ms
                  FROM turns
@@ -186,6 +180,11 @@ impl LatencyScope {
                    AND duration_ms IS NOT NULL AND duration_ms >= 0
                    AND ($3::text IS NULL OR agent_id = $3)"
             ),
+
+            // Stamped spans belong to the agent on their `turn_id`.
+
+            // An unstamped span counts only unfiltered when there are no
+            // candidate turns or the candidates belong to several agents.
             Self::DiscordRelay => latency_bucket_sql!(concat!(
                 "SELECT e.created_at AS at,
                         (e.payload_json->>'turn_start_to_first_relay_ms')::double precision AS ms ",
@@ -325,6 +324,7 @@ where
 }
 
 /// GET /api/telemetry/latency-range?window=24h|7d&agent_id=&scope=turn|discord_relay
+/// Reuses the analytics 60s in-process cache and ETag revalidation.
 pub async fn latency_range(
     State(state): State<AppState>,
     Query(params): Query<LatencyRangeQuery>,
