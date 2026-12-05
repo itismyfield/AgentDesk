@@ -2124,6 +2124,34 @@ mod tests {
         self.assertEqual(len(problems), 1)
         self.assertIn("unresolved-external-test-module: src/lib.rs:3", problems[0])
 
+    def test_inline_path_overrides_resolve_nested_pg_tests(self):
+        self.tree({
+            "src/lib.rs": """mod services {
+    #[cfg(test)]
+    #[path = "."]
+    mod moved {
+        #[path = "fixtures"]
+        mod nested {
+            #[path = "../db_cases.rs"]
+            mod cases;
+            mod direct;
+        }
+    }
+}
+""",
+            "src/services/db_cases.rs": "#[test]\nfn pg_case() { TestPostgresDb::new(); }\n",
+            "src/services/fixtures/direct.rs": (
+                "#[test]\nfn pg_direct() { TestPostgresDb::new(); }\n"
+                "#[test]\nfn pure() {}\n"
+            ),
+        })
+        pg, problems = pgc.classify(self.root, exempt={})
+        self.assertEqual(problems, [])
+        self.assertEqual(pg, {
+            "services::moved::nested::cases::pg_case": "src/services/db_cases.rs",
+            "services::moved::nested::direct::pg_direct": "src/services/fixtures/direct.rs",
+        })
+
     def test_every_supported_test_attribute_is_classified(self):
         attrs = ("test", "tokio::test", "async_std::test", "actix_rt::test")
         body = "".join(f"    #[{a}]\n    async fn pg_{i}() {{ TestPostgresDb::new(); }}\n" for i, a in enumerate(attrs))

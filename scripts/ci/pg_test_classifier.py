@@ -186,6 +186,7 @@ class ModuleRange:
     end: int
     name: str
     is_test: bool
+    directory: str
 
 
 _ATTR_MOD = re.compile(
@@ -443,22 +444,34 @@ def _transitive_closure(
 def _module_ranges(
     source: str, clean: str, counter: list[int] | None = None
 ) -> list[ModuleRange]:
-    attrs = {match.start("name"): match.group("attrs") for match in _ATTR_MOD.finditer(clean)}
+    attrs = {match.start("name"): match for match in _ATTR_MOD.finditer(clean)}
     ranges: list[ModuleRange] = []
     for match in _MOD.finditer(clean):
         if match.group("term") != "{":
             continue
         opening = match.end() - 1
+        attributed = attrs.get(match.start("name"))
+        name = match.group("name")
         ranges.append(ModuleRange(
-            opening, _matching_brace(clean, opening, counter), match.group("name"),
-            bool(_CFG_TEST.search(attrs.get(match.start("name"), ""))),
+            opening, _matching_brace(clean, opening, counter), name,
+            bool(attributed and _CFG_TEST.search(attributed.group("attrs"))),
+            _module_path_attr(source, attributed) or name,
         ))
     return ranges
 
 
+def _module_path_attr(source: str, attributed: re.Match[str] | None) -> str | None:
+    if attributed is None:
+        return None
+    path_attr = re.search(r"#\s*\[\s*path\s*=", attributed.group("attrs"))
+    if path_attr is None:
+        return None
+    redirect = _PATH_ATTR.match(source, attributed.start("attrs") + path_attr.start(), attributed.end("attrs"))
+    return redirect.group("path") if redirect else None
+
+
 def _scope_at(offset: int, ranges: Iterable[ModuleRange]) -> tuple[str, ...]:
-    containing = [item for item in ranges if item.start < offset < item.end]
-    return tuple(item.name for item in sorted(containing, key=lambda item: item.start))
+    return tuple(item.name for item in ranges if item.start < offset < item.end)
 
 
 def _inside_test_region(offset: int, ranges: Iterable[ModuleRange], external: bool) -> bool:
@@ -484,15 +497,14 @@ def _external_test_files(repo_root: Path, inventory: rust_test_sources.Inventory
             attributed = attributes.get(match.start("name"))
             attrs = attributed.group("attrs") if attributed else ""
             is_test = bool(_CFG_TEST.search(attrs)) or _inside_test_region(match.start(), ranges, False)
-            path_attr = re.search(r"#\s*\[\s*path\s*=", attrs)
-            redirect = _PATH_ATTR.match(source, attributed.start("attrs") + path_attr.start(), attributed.end("attrs")) if path_attr else None
-            parents = _scope_at(match.start(), ranges)
+            redirect = _module_path_attr(source, attributed)
+            parents = tuple(item.directory for item in ranges if item.start < match.start() < item.end)
             location = attributed.start() if attributed else match.start()
             line = source.count("\n", 0, location) + 1
             for directory in sorted(directories):
                 base = directory.joinpath(*parents)
                 if redirect:
-                    candidates = ((base if parents else path.parent) / redirect.group("path"),)
+                    candidates = ((base if parents else path.parent) / redirect,)
                 else:
                     name = match.group("name")
                     candidates = (base / f"{name}.rs", base / name / "mod.rs")
