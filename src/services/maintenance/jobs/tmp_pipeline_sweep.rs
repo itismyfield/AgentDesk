@@ -539,6 +539,17 @@ mod tests {
             .unwrap();
         lock.lock().unwrap();
         set_mtime(&locked, old);
+        let scans = ["31", "32", "33"].map(|channel| {
+            let path = root.join(format!("last_message/claude/{channel}.sweep.json"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "{}").unwrap();
+            if channel != "32" {
+                set_mtime(&path, old);
+            }
+            path
+        });
+        let scan_lock = fs::File::create(scans[2].with_extension("json.lock")).unwrap();
+        scan_lock.lock().unwrap();
         let current = root.join(format!("doctor/startup/{boot}.json"));
         fs::write(&current, "{}").unwrap();
         set_mtime(&current, old);
@@ -561,7 +572,8 @@ mod tests {
         assert_eq!((current.exists(), current_lock.exists()), (true, true));
         assert!(paths[5].exists() && locked.exists());
         assert!(paths[..5].iter().all(|path| !path.exists()));
-        drop((producer_lock, lock, guard));
+        assert_eq!(scans.map(|path| path.exists()), [false, true, true]);
+        drop((scan_lock, producer_lock, lock, guard));
     }
 
     #[tokio::test]
