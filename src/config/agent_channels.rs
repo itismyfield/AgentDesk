@@ -11,10 +11,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
-#[allow(clippy::large_enum_variant)]
 pub enum AgentChannel {
     Legacy(String),
-    Detailed(AgentChannelConfig),
+    Detailed(Box<AgentChannelConfig>),
 }
 
 impl From<String> for AgentChannel {
