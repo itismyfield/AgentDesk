@@ -73,6 +73,8 @@ impl SharedReads {
                     if let Some(task) = read.task.take() {
                         task.abort();
                     }
+                    #[cfg(any(test, feature = "test-support"))]
+                    tests::notify_orphan_pg_checked(&result);
                     return result;
                 }
                 Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {

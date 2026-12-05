@@ -723,16 +723,30 @@ async fn recovery_unprojected_lookup_failure_retains_bytes_until_authority_retur
 
 #[tokio::test]
 async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "i7441b_restore",
+        "O marker recovery",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let mut first_database = None;
     for mode in 0..3 {
         for variant in 0..5 {
             let root = tempfile::tempdir().unwrap();
-            let _root = crate::config::set_agentdesk_root_for_test(root.path());
-            let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-                "i7441b_restore",
-                "O marker recovery",
-            )
-            .await;
-            let pool = db.connect_and_migrate().await;
+            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                root.path(),
+            );
+            let database: String = sqlx::query_scalar("SELECT current_database()::text")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            let first = first_database.get_or_insert_with(|| database.clone());
+            assert_eq!(
+                database, *first,
+                "all recovery cases share the same test DB"
+            );
             let covered = variant == 0;
             let f = Fixture::new(
                 744140 + mode * 10 + variant,
@@ -754,6 +768,8 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
             )]);
             let mut row = f.row.clone();
+            // The snowflake timestamp can be identical across cases using the shared pool.
+            row.user_msg_id |= mode * 5 + variant;
             row.last_offset = 0;
             if mode == 2 {
                 row.full_response.clear();
@@ -835,8 +851,8 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 );
                 crate::services::discord::catch_up::classification_order_tests::i7441_tests::assert_aged_o_unsettled(root.path(),&shared,ChannelId::new(row.channel_id),MessageId::new(row.user_msg_id)).await;
             }
-            pool.close().await;
-            db.drop().await;
         }
     }
+    pool.close().await;
+    db.drop().await;
 }

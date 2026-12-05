@@ -326,15 +326,17 @@ mod settle_over_http {
     use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
     use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
     use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
-    use crate::services::tui_o::writer::confirm::LAST_LOOK;
+    use crate::services::tui_o::writer::confirm::{LAST_LOOK, READ_TIMEOUT};
     use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
     use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
-    use crate::services::tui_o::writer::{AlarmSink, DeliveryLease, WriterAlarm};
+    use crate::services::tui_o::writer::{
+        AlarmSink, DeliveryLease, DiscordPort, PostOutcome, SeenMessage, WriterAlarm,
+    };
+    use tokio::sync::Notify;
 
     pub(super) const BOT: u64 = 42;
     pub(super) const OTHER: u64 = 77;
     pub(super) const PAYLOAD: &str = "transcript unit";
-    const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
     pub(super) struct Lease;
 
@@ -409,10 +411,80 @@ mod settle_over_http {
         elapsed: Duration,
     }
 
+    /// Keep Tokio from jumping to a read deadline while loopback HTTP is making progress.
+    struct RunningClock(bool);
+
+    impl RunningClock {
+        fn resume() -> Self {
+            tokio::time::resume();
+            Self(true)
+        }
+
+        fn pause(&mut self) {
+            if std::mem::take(&mut self.0) {
+                tokio::time::pause();
+            }
+        }
+    }
+
+    impl Drop for RunningClock {
+        fn drop(&mut self) {
+            self.pause();
+        }
+    }
+
+    struct SettlementPort {
+        gateway: GatewayPort,
+        stalled: Arc<Notify>,
+    }
+
+    impl DiscordPort for SettlementPort {
+        fn bot_id(&self) -> u64 {
+            self.gateway.bot_id()
+        }
+
+        fn post(
+            &self,
+            channel: u64,
+            content: String,
+        ) -> impl Future<Output = PostOutcome> + Send + 'static {
+            let request = self.gateway.post(channel, content);
+            async move {
+                let _clock = RunningClock::resume();
+                request.await
+            }
+        }
+
+        async fn history_after(
+            &self,
+            channel: u64,
+            after: u64,
+        ) -> Result<Vec<SeenMessage>, String> {
+            let mut clock = RunningClock::resume();
+            let request = self.gateway.history_after(channel, after);
+            tokio::pin!(request);
+            tokio::select! {
+                reply = &mut request => reply,
+                () = self.stalled.notified() => {
+                    // The server has consumed the request and will never answer it.
+                    clock.pause();
+                    request.await
+                }
+            }
+        }
+
+        async fn message(&self, channel: u64, id: u64) -> Result<Option<SeenMessage>, String> {
+            let _clock = RunningClock::resume();
+            self.gateway.message(channel, id).await
+        }
+    }
+
     /// Delivers one piece whose POST connection drops, on a channel whose replayed ledger already
     /// holds `posted`.
     async fn settle_lost_post(channel: u64, posted: &[u64], replies: Vec<Reply>) -> Settled {
-        let mock = Mock::start(std::iter::once(Reply::Drop).chain(replies).collect()).await;
+        let stalled = Arc::new(Notify::new());
+        let replies = std::iter::once(Reply::Drop).chain(replies).collect();
+        let mock = Mock::start_with_stall_notice(replies, Some(stalled.clone())).await;
         let runtime = tempfile::tempdir().unwrap();
         let config = StoreConfig { enabled: true };
         let store = OStore::open_if_enabled(&config, runtime.path())
@@ -464,7 +536,10 @@ mod settle_over_http {
             .proxy(mock.base.clone())
             .ratelimiter_disabled(true)
             .build();
-        let port = Arc::new(GatewayPort::new(Arc::new(http), BOT));
+        let port = Arc::new(SettlementPort {
+            gateway: GatewayPort::new(Arc::new(http), BOT),
+            stalled,
+        });
         let alarms = Alarms::default();
         let replayed = store.open_channel(&era, channel).unwrap().unwrap();
         let mut writer = ChannelWriter::new(replayed, gate, port, Lease, alarms.clone());
@@ -479,7 +554,9 @@ mod settle_over_http {
             reply: None,
         });
         let started = Instant::now();
+        tokio::time::pause();
         assert_eq!(writer.deliver(&piece).await, Step::Done);
+        tokio::time::resume();
         let elapsed = started.elapsed();
         let ledger = writer.store().ledger();
         let outcome = ledger
@@ -618,23 +695,18 @@ mod settle_over_http {
                 },
             ]
         };
-        let count = rows(base).len() as u64;
-        let runs = (0..count).map(|index| async move {
+        let mut wrong = Vec::new();
+        for index in 0..rows(base).len() as u64 {
             let channel = base + index;
             let mut row = rows(channel).swap_remove(index as usize);
             let replies = std::mem::take(&mut row.replies);
             let settled = settle_lost_post(channel, &row.posted, replies).await;
-            (row, channel, settled)
-        });
-        let settled = futures::future::join_all(runs).await;
-        let wrong: Vec<String> = (settled.iter())
-            .flat_map(|(row, channel, settled)| {
-                let found = mismatches(row, *channel, settled);
-                found
+            wrong.extend(
+                mismatches(&row, channel, &settled)
                     .into_iter()
-                    .map(|wrong| format!("{}: {wrong}", row.name))
-            })
-            .collect();
+                    .map(|wrong| format!("{}: {wrong}", row.name)),
+            );
+        }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
