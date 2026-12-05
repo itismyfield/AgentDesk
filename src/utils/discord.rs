@@ -56,8 +56,15 @@ mod tests {
 
     #[test]
     fn discord_snowflake_requires_long_numeric_id() {
-        assert!(is_discord_snowflake("1490141479707086938"));
-        assert!(is_discord_snowflake(" 1490141479707086938 "));
+        let expected = Some("1900000000000847681");
+        assert!(
+            normalize_discord_snowflake(Some("1900000000000847681")) == expected,
+            "plain snowflake should normalize to the fixture"
+        );
+        assert!(
+            normalize_discord_snowflake(Some(" 1900000000000847681 ")) == expected,
+            "space-padded snowflake should normalize to the fixture"
+        );
         assert!(!is_discord_snowflake("123"));
         assert!(!is_discord_snowflake("guild-123"));
         assert!(!is_discord_snowflake(""));
@@ -73,19 +80,19 @@ mod tests {
     fn recipient_ids_are_trimmed_ordered_and_unique() {
         assert_eq!(
             normalize_discord_recipient_ids(&[
-                " 1469509284508340276 ".to_string(),
+                " 900000000000084765 ".to_string(),
                 "1469509284508340277".to_string(),
             ])
             .unwrap(),
             vec![
-                "1469509284508340276".to_string(),
+                "900000000000084765".to_string(),
                 "1469509284508340277".to_string(),
             ]
         );
         assert_eq!(
             normalize_discord_recipient_ids(&[
-                "1469509284508340276".to_string(),
-                "1469509284508340276".to_string(),
+                "900000000000084765".to_string(),
+                "900000000000084765".to_string(),
             ]),
             Err(DiscordRecipientIdListError::InvalidOrDuplicate)
         );

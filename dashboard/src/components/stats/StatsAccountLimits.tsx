@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from "react";
-import { ArrowRightLeft, Eye, EyeOff, RefreshCw } from "lucide-react";
+import { ArrowRightLeft, RefreshCw } from "lucide-react";
 import { ApiRequestError, request } from "../../api/httpClient";
 import { Button } from "../../kit/free/button-clean";
 import { UsageMeter, type UsageLimit, type UsageMeterLabels } from "../../kit/pro/usage-meter";
@@ -12,9 +12,12 @@ import { loadRuntimeConfig, usePolled } from "../home/useHomeData";
 import { msg } from "./statsModel";
 
 export interface ClaudeWindow { pct?: number | null; resetsAt?: string | null }
+const BASE_WINDOWS = ["fiveHour", "sevenDay"] as const;
+const MODEL_WINDOWS = ["7d Fable", "7d Opus", "7d Sonnet"] as const;
+type ClaudeWindowKey = (typeof BASE_WINDOWS)[number] | (typeof MODEL_WINDOWS)[number];
 export interface ClaudeAccount {
-  number?: number | null; email?: string | null; active?: boolean; usageStatus?: string | null;
-  usage?: ({ fiveHour?: ClaudeWindow | null; sevenDay?: ClaudeWindow | null } & Record<string, unknown>) | null;
+  number?: number | null; label: string; active?: boolean; usageStatus?: string | null;
+  usage?: Partial<Record<ClaudeWindowKey, ClaudeWindow | null>> | null;
 }
 export interface ClaudeAccountsResponse {
   hostname?: string; fetchedAt?: string; usageDataStale?: boolean; staleReason?: string | null;
@@ -25,14 +28,6 @@ interface Load { status: "loading" | "ready" | "notInstalled" | "failed"; data: 
 const TIMEOUT_MS = 15_000, SWITCH_TIMEOUT_MS = 30_000, STALE_MS = 2 * 60_000;
 const ICON_BTN_STYLE = { "--aui-button-clean-h": "44px" } as CSSProperties;
 const METER_STYLE = { "--aui-usage-meter-meter-fill": "var(--accent)" } as CSSProperties;
-
-/** Masks `operator.long@example.com` as `oper***@example.com` while preserving domain context. */
-export function maskAccountEmail(email: string): string {
-  const s = email.trim(), at = s.indexOf("@");
-  if (at <= 0) return s ? `${s.slice(0, Math.min(3, s.length))}***` : "";
-  const local = s.slice(0, at);
-  return `${local.slice(0, Math.min(4, Math.max(1, local.length - 1)))}***@${s.slice(at + 1)}`;
-}
 
 export function claudeWindowLabel(rawKey: string, t: TFunction): string {
   const n = rawKey.trim().toLowerCase().replace(/[\s_-]+/g, "");
@@ -46,7 +41,7 @@ export function claudeWindowLabel(rawKey: string, t: TFunction): string {
 
 export function unmeasuredWindowReason(account: ClaudeAccount, t: TFunction): string {
   const st = (account.usageStatus ?? "").toLowerCase();
-  if (st.includes("expir") || st.includes("auth") || st.includes("unauth")) return t(msg("인증 만료 · 재로그인 필요", "Sign-in expired · re-authenticate"));
+  if (st === "token_expired" || st === "auth_expired" || st === "relogin_required") return t(msg("인증 만료 · 재로그인 필요", "Sign-in expired · re-authenticate"));
   if (st.includes("err") || st.includes("fail") || st.includes("unavail") || st.includes("rate")) return t(msg("사용량 조회 실패 · 새로고침으로 재확인", "Usage check failed · refresh to retry"));
   if (!account.active && !account.usage) return t(msg("비활성 슬롯 · 전환하거나 새로고침하면 측정돼요", "Inactive slot · measured on switch or refresh"));
   return t(msg("최근 호출 없음 · 첫 요청 후 집계돼요", "No recent window activity · measured after first call"));
@@ -59,17 +54,14 @@ function span(minutes: number, t: TFunction): string {
   return t(msg(`${minutes}분`, `${minutes}m`, `${minutes}分`, `${minutes}分`));
 }
 
-const isWin = (v: unknown): v is ClaudeWindow => Boolean(v && typeof v === "object" && ("pct" in v || "resetsAt" in v));
-
-export function accountLimits(data: ClaudeAccountsResponse | null, t: TFunction, now: number, options?: { maskEmail?: boolean }): UsageLimit[] {
-  const mask = Boolean(options?.maskEmail);
+export function accountLimits(data: ClaudeAccountsResponse | null, t: TFunction, now: number): UsageLimit[] {
   return (data?.accounts ?? []).flatMap((account) => {
-    const shownEmail = account.email ? (mask ? maskAccountEmail(account.email) : account.email) : null;
-    const name = shownEmail ? `${shownEmail}${account.number != null ? ` · #${account.number}` : ""}` : t(msg(`계정 ${account.number ?? "-"}`, `Account ${account.number ?? "-"}`));
+    const name = account.label ?? t(msg(`계정 ${account.number ?? "-"}`, `Account ${account.number ?? "-"}`));
     const group = account.active ? `${name} · ${t(msg("사용 중", "In use", "使用中", "使用中"))}` : name;
-    const extra = Object.entries(account.usage ?? {}).filter(([k, v]) => k !== "fiveHour" && k !== "sevenDay" && isWin(v)).map(([k, v]) => [claudeWindowLabel(k, t), v as ClaudeWindow] as const);
-    const windows: ReadonlyArray<readonly [string, ClaudeWindow | null | undefined]> = [[claudeWindowLabel("fiveHour", t), account.usage?.fiveHour], [claudeWindowLabel("sevenDay", t), account.usage?.sevenDay], ...extra];
-    return windows.map(([label, window]): UsageLimit => {
+    const windows = [...BASE_WINDOWS, ...MODEL_WINDOWS.filter((key) => account.usage?.[key] != null)];
+    return windows.map((key): UsageLimit => {
+      const window = account.usage?.[key];
+      const label = claudeWindowLabel(key, t);
       const hasPct = typeof window?.pct === "number" && Number.isFinite(window.pct);
       const left = window?.resetsAt ? new Date(window.resetsAt).getTime() - now : Number.NaN;
       const detail = Number.isFinite(left)
@@ -93,11 +85,10 @@ function limitLabels(t: TFunction, pausePct: number | null): Partial<UsageMeterL
   };
 }
 
-export function StatsAccountLimits({ t, locale, allowSwitch = false, defaultMasked = false, className }: { t: TFunction; locale: string; allowSwitch?: boolean; defaultMasked?: boolean; className?: string }) {
+export function StatsAccountLimits({ t, locale, allowSwitch = false, className }: { t: TFunction; locale: string; allowSwitch?: boolean; className?: string }) {
   const [load, setLoad] = useState<Load>({ status: "loading", data: null, error: null, hint: null });
   const [busy, setBusy] = useState(true);
   const [nonce, setNonce] = useState(0);
-  const [masked, setMasked] = useState(defaultMasked);
   const [confirmAccount, setConfirmAccount] = useState<ClaudeAccount | null>(null);
   const [switching, setSwitching] = useState(false);
   const [switchFeedback, setSwitchFeedback] = useState<{ tone: "ok" | "err"; message: string } | null>(null);
@@ -128,7 +119,7 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, defaultMask
 
   const { status, data, error, hint } = load;
   const now = Date.now(), accounts = data?.accounts ?? [];
-  const limits = accountLimits(data, t, now, { maskEmail: masked });
+  const limits = accountLimits(data, t, now);
   const spareScore = (a: ClaudeAccount) => Math.max(a.usage?.fiveHour?.pct ?? Infinity, a.usage?.sevenDay?.pct ?? Infinity);
   const spareAccounts = allowSwitch
     ? accounts.filter((a): a is ClaudeAccount & { number: number } => !a.active && typeof a.number === "number")
@@ -137,7 +128,7 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, defaultMask
   const fetchedAt = data?.fetchedAt ? new Date(data.fetchedAt).getTime() : Number.NaN;
   const stale = Boolean(data?.usageDataStale) || (Number.isFinite(fetchedAt) && now - fetchedAt > STALE_MS);
 
-  const labelFor = (a: ClaudeAccount) => a.email ? `#${a.number} (${masked ? maskAccountEmail(a.email) : a.email})` : `#${a.number}`;
+  const labelFor = (a: ClaudeAccount) => a.label ?? `#${a.number}`;
 
   const runSwitch = async (target: ClaudeAccount) => {
     if (target.number == null || switching) return;
@@ -157,11 +148,6 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, defaultMask
     <SectionCard title={t(msg("Claude 계정 한도", "Claude account limits", "Claude アカウントの上限", "Claude 账号上限"))} testId="stats-claude-accounts" className={className} aside={
       <span className="ml-auto flex min-w-0 items-center gap-1">
         {data?.hostname || Number.isFinite(fetchedAt) ? <Cap className="min-w-0 truncate font-display tabular-nums" title={data?.hostname}>{[data?.hostname, Number.isFinite(fetchedAt) ? formatClock(fetchedAt) : null].filter(Boolean).join(" · ")}</Cap> : null}
-        {defaultMasked && accounts.some((a) => a.email) ? (
-          <span className="-my-3 inline-flex">
-            <Button variant="ghost" data-testid="stats-claude-mask-toggle" icon={masked ? <Eye /> : <EyeOff />} aria-pressed={!masked} aria-label={masked ? t(msg("계정 이메일 원문 보기", "Reveal account emails")) : t(msg("계정 이메일 마스킹", "Mask account emails"))} style={ICON_BTN_STYLE} onClick={() => setMasked((p) => !p)} />
-          </span>
-        ) : null}
         <span className="-my-3 -mr-1.5 inline-flex">
           <Button variant="ghost" icon={<RefreshCw className={busy ? "animate-spin motion-reduce:animate-none" : undefined} />} aria-label={t(msg("Claude 계정 사용량 새로고침", "Refresh Claude accounts", "Claude アカウント使用量を更新", "刷新 Claude 账号用量"))} disabled={busy} style={ICON_BTN_STYLE} onClick={() => setNonce((v) => v + 1)} />
         </span>

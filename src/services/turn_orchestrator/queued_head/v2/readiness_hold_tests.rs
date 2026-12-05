@@ -231,3 +231,189 @@ fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
         assert_eq!(left, (0, 0, 0), "{id}");
     }
 }
+
+/// Every grant of a held front with no stored hold restarted the episode clock, so the
+/// in-flight 30 s post's answer was refused and each retry posted a new message.
+#[test]
+fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_301;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    let mut owner = owner(&dir, &[]);
+    let mut original = item(61, 7);
+    original.channel_id = Some(channel);
+    owner.enqueue_fixture(&original).unwrap();
+    let front = owner.front().unwrap();
+    let regrant = |owner: &mut Owner, now: u64| {
+        owner.grant_front(&front).unwrap();
+        owner.open_episode(&front, now);
+    };
+    regrant(&mut owner, 0);
+    let mut requests = vec![];
+    for now in (30_000..=300_000).step_by(10_000) {
+        // Each pass regrants before its claim, the first post included, and again in flight.
+        regrant(&mut owner, now - 1_000);
+        let Some(request) = owner.claim_hold_notice(now).unwrap() else {
+            continue;
+        };
+        regrant(&mut owner, now + 1);
+        let posted = request.edit.is_none().then_some(9_001);
+        assert!(owner.finish_hold_notice(&request, posted).unwrap(), "{now}");
+        requests.push((now, request.stage, request.edit, request.semantic_id()));
+    }
+    let expected = vec![
+        (30_000, 1, None, "0:1".to_string()),
+        (120_000, 2, Some(9_001), "0:2".to_string()),
+    ];
+    assert_eq!(requests, expected, "one post, then edits of it");
+}
+
+/// Delivers the owner's front unit at `now` through its exact attempt.
+fn deliver(owner: &mut Owner, now: u64) {
+    deliver_through(owner, now, Fault::None);
+}
+
+/// Delivers as `deliver`; under `fault` the settle's commit stays unconfirmed until a recovery.
+fn deliver_through(owner: &mut Owner, now: u64, fault: Fault) {
+    let claimed = claim(owner);
+    owner.open_episode(&claimed.0, now);
+    let key = reserve(owner, &claimed).unwrap();
+    drop(owner.arm_bootstrap(&key, now).unwrap());
+    owner.payload_started(&key, now).unwrap();
+    owner.approve_first_key(&key, &|| now).unwrap();
+    owner.fault = fault;
+    let settled = owner.settle(&key, true, now);
+    owner.fault = Fault::None;
+    if fault == Fault::None {
+        settled.unwrap();
+    } else {
+        assert!(settled.is_err(), "unconfirmed settle");
+        owner.recover().unwrap();
+    }
+}
+
+/// A held original's 30 s post, answered before its episode ended (40 s) or after (32 s), keeps
+/// one message: the wait that starts again edits it at 2 min of its own start, never re-posts.
+#[test]
+fn a_later_episode_times_its_notice_from_its_own_start() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_303;
+    let _switch = force_pre_key_hold_for_test(channel);
+    // (answered before the end, ended at, restarted at, the claims after the restart)
+    let rows: [(bool, u64, u64, &[(u64, u8, Option<u64>)]); 2] = [
+        (true, 40_000, 150_000, &[(270_000, 2, Some(9_003))]),
+        (false, 32_000, 36_000, &[(156_000, 2, Some(9_003))]),
+    ];
+    for (row, (answered, ended, restarted, expected)) in rows.into_iter().enumerate() {
+        let dir = queue_dir();
+        let mut owner = owner(&dir, &[]);
+        let mut original = item(81, 7);
+        original.channel_id = Some(channel);
+        owner.enqueue_fixture(&original).unwrap();
+        let front = owner.front().unwrap();
+        owner
+            .hold_readiness(&front, "idle_evidence_pending", 0)
+            .unwrap();
+        let posted = owner.claim_hold_notice(30_000).unwrap().expect("30 s post");
+        if answered {
+            assert!(owner.finish_hold_notice(&posted, Some(9_003)).unwrap());
+        }
+        owner.end_episode_for_turn(&front).unwrap();
+        assert!(ended < restarted);
+        owner.grant_front(&front).unwrap();
+        owner.open_episode(&front, restarted);
+        owner.keep_episode(&front, restarted).unwrap();
+        if !answered {
+            let late = owner.finish_hold_notice(&posted, Some(9_003)).unwrap();
+            assert!(late, "row {row}: the late answer keeps its message");
+        }
+        let mut claimed = vec![];
+        for now in (restarted..=restarted + 130_000).step_by(1_000) {
+            if let Some(request) = owner.claim_hold_notice(now).unwrap() {
+                claimed.push((now, request.stage, request.edit));
+            }
+        }
+        assert_eq!(claimed, expected, "row {row}");
+    }
+}
+
+/// A restart's first delivery whose settle only a later recovery confirmed still warms the
+/// session: the next input is told at 30 s.
+#[test]
+fn a_recovered_first_delivery_warms_the_session() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_304;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    drop(owner(&dir, &[]));
+    let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+    let input = |id| PendingQueueItem {
+        channel_id: Some(channel),
+        ..item(id, 7)
+    };
+    owner.enqueue_fixture(&input(90)).unwrap();
+    deliver_through(&mut owner, 0, Fault::Sync);
+    owner.enqueue_fixture(&input(91)).unwrap();
+    let front = owner.front().unwrap();
+    owner.grant_front(&front).unwrap();
+    owner.open_episode(&front, 0);
+    let told = owner.claim_hold_notice(30_000).unwrap().map(|r| r.stage);
+    assert_eq!(told, Some(1));
+}
+
+/// A restart's cold first input posts no readiness notice for 60 s (ready within it tells nothing);
+/// a session that delivered here, or a first-time adoption, keeps 30 s.
+#[test]
+fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_302;
+    let _switch = force_pre_key_hold_for_test(channel);
+    // (restarted, warm, ready at, claim times, the (time, stage) of each notice claimed)
+    let rows: [(bool, bool, Option<u64>, &[u64], &[(u64, u8)]); 4] = [
+        (
+            true,
+            false,
+            Some(59_000),
+            &[30_000, 59_999, 60_000, 130_000],
+            &[],
+        ),
+        (true, false, None, &[30_000, 59_999, 60_000], &[(60_000, 1)]),
+        (true, true, None, &[30_000], &[(30_000, 1)]),
+        (false, false, None, &[30_000], &[(30_000, 1)]),
+    ];
+    for (row, (restarted, warm, ready, claims, stages)) in rows.into_iter().enumerate() {
+        let dir = queue_dir();
+        let mut owner = owner(&dir, &[]);
+        if restarted {
+            drop(owner);
+            owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+        }
+        let mut original = item(71, 7);
+        original.channel_id = Some(channel);
+        if warm {
+            let mut earlier = item(70, 7);
+            earlier.channel_id = Some(channel);
+            owner.enqueue_fixture(&earlier).unwrap();
+            deliver(&mut owner, 0);
+        }
+        owner.enqueue_fixture(&original).unwrap();
+        let front = owner.front().unwrap();
+        owner.grant_front(&front).unwrap();
+        owner.open_episode(&front, 0);
+        let mut claimed = vec![];
+        for now in claims {
+            if ready.is_some_and(|at| at <= *now) && owner.front().is_some() {
+                deliver(&mut owner, ready.unwrap());
+            }
+            if let Some(request) = owner.claim_hold_notice(*now).unwrap() {
+                claimed.push((*now, request.stage));
+            }
+        }
+        assert_eq!(claimed, stages, "row {row}");
+    }
+}
