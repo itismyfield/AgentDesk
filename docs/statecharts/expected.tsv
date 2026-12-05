@@ -2219,6 +2219,7 @@ session-rotation/SeedRejectedAfterOwnPublish.cfg	SessionRotation	NoUnseededSelec
 session-rotation/StartupSeedFixed.cfg	SessionRotation	-	-
 session-rotation/UnavailableSafety.cfg	SessionRotation	-	-
 session-rotation/Witness.cfg	SessionRotation	W_ClearCleanup,W_Combined,W_EmptyWake,W_ExitDeclined,W_FinalTail,W_KeRejected,W_LatchABA,W_MarkerCleared,W_OldReselected,W_OutputRebound,W_OutputReplay,W_OwnCasRecovered,W_OwnerOnly,W_PgOnly,W_SeedRollback,W_UnavailableCAS,W_UnavailableExit	-
+session-webhook-dispatch/SessionWebhookDispatch.cfg	SessionWebhookDispatch	-	-
 thread-host/ThreadHostS1aAfterAll.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBoot.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBusy.cfg	ThreadHostS1a	-	-

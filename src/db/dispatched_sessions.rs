@@ -1802,6 +1802,7 @@ pub struct HookSessionUpsert<'a> {
     /// "really zero" and silently zeroed out real values.
     pub tokens: Option<i64>,
     pub cwd: Option<&'a str>,
+    /// Dispatch ID reported by the hook, including on disconnect or abort.
     pub active_dispatch_id: Option<&'a str>,
     pub thread_channel_id: Option<&'a str>,
     /// #3207 (part 2) P0: the unique Discord channel the turn runs in (thread id
