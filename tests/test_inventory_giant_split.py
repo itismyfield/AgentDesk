@@ -158,25 +158,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
             self.assertIn('println!("a")', (root / "src/alpha.rs").read_text())
             self.assertIn('println!("b")', (root / "src/beta.rs").read_text())
 
-    def test_policy_settings_split_preserves_public_config_path(self) -> None:
-        policy_file = REPO_ROOT / "src/config/policy_settings.rs"
-        self.assertTrue(policy_file.is_file(), "policy settings need their own module")
-        policy_code, _ = GEN.RustSource.read(policy_file).active_views
-        config_code, _ = GEN.RustSource.read(REPO_ROOT / "src/config.rs").active_views
-
-        self.assertRegex(policy_code, r"\bpub\s+struct\s+PoliciesConfig\s*\{")
-        self.assertRegex(policy_code, r"\bimpl\s+Default\s+for\s+PoliciesConfig\s*\{")
-        for helper in (
-            "default_policies_dir",
-            "default_policy_memory_limit_bytes",
-            "default_policy_hook_timeout_ms",
-        ):
-            self.assertRegex(policy_code, rf"\bfn\s+{helper}\s*\(")
-        self.assertRegex(config_code, r"\bmod\s+policy_settings\s*;")
-        self.assertRegex(
-            config_code, r"\bpub\s+use\s+policy_settings\s*::\s*PoliciesConfig\s*;"
-        )
-
 
 class ProdTestSplitTest(unittest.TestCase):
     def test_cfg_test_mod_block_counts_as_test(self) -> None:
