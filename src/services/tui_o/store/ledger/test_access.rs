@@ -6,7 +6,6 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 
 use super::{LedgerEntry, LedgerLine, LedgerState, StoreError};
-use crate::services::tui_o::shadow::UnitKey;
 
 impl LedgerState {
     pub fn starting_at_for_test(initial_anchor: u64) -> Self {
@@ -17,8 +16,8 @@ impl LedgerState {
         self.apply(at, entry);
     }
 
-    pub fn excluded_for_test(&self) -> &BTreeMap<UnitKey, String> {
-        &self.excluded
+    pub fn excluded_count_for_test(&self) -> usize {
+        self.excluded.len()
     }
 }
 
