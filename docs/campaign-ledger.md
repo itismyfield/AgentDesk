@@ -64,12 +64,32 @@ a POST or PUT that omits it keeps the stored value, so older writers cannot turn
 it off by accident. Status is `planned`, `active`, `paused`,
 `completed`, or `cancelled`. Round is a positive integer; revision starts at 1.
 
-Node fields: `id`, `title`, `status`, `stage`, `group`, `round`, `assignee`, `session_id`,
+Node fields: `id`, `title`, `status`, `stage`, `phase`, `group`, `round`, `assignee`, `session_id`,
 `provider`, `dependencies`, `issue_url`, `pr_url`, `head_sha`, `evidence`,
 `next_action`, `blocker`, `summary`, `benefit`, `post_merge_hold`, `details`, `acceptance`, `findings`,
-`evidence_records`, `updated_at`, and the server-owned `auto_closed_from` and `issue_drift`. Status is `pending`, `running`, `blocked`, `completed`, `failed`, or
+`evidence_records`, `updated_at`, and the server-owned `attempts`, `auto_closed_from` and `issue_drift`. Status is `pending`, `running`, `blocked`, `completed`, `failed`, or
 `skipped`. Stage is a separate free-text workflow label. Optional scalar fields
 may be null; arrays default to empty. `details` defaults to an empty string.
+`phase` is the structured workflow step, one of the values below or null;
+any other value is refused (400 on PATCH, 422 on POST/PUT). Documents written
+before it existed read it as null. It is independent of the free-text `stage`.
+
+| `phase` | 단계 |
+| --- | --- |
+| `design` | 설계 |
+| `implement` | 구현 |
+| `review` | 리뷰 |
+| `repair` | 수리 |
+| `landing_prep` | 착지 준비 |
+| `ci` | CI |
+| `deploy_check` | 배포 확인 |
+
+`attempts` counts repair legs: every PUT or PATCH that moves `phase` into
+`repair` from any other value (including null or a new node) adds one; writing
+`repair` again while it is already `repair` does not. A writer marks the start of a repair leg
+by setting `phase: "repair"`; to count a second leg, the node must leave `repair`
+first (for example to `review`). Clients cannot set it: PUT ignores a supplied
+value and PATCH rejects the field. Older documents read it as 0.
 `group` is an optional, caller-supplied organizational label independent of
 stage and status. Surrounding whitespace is trimmed; blank, null or omitted
 values become null (unclassified). Existing documents without this field stay
@@ -114,7 +134,7 @@ Send `expected_revision` and the node fields to change to
 campaign before merging, so a revision read from a summary list is sufficient:
 omitted fields retain their stored values, including details and evidence.
 Other nodes and campaign fields remain unchanged. Node `id`, timestamps,
-`auto_closed_from` and `issue_drift` are read-only; unknown fields return 400.
+`attempts`, `auto_closed_from` and `issue_drift` are read-only; unknown fields return 400.
 The `nodes_partial` marker belongs to whole-document PUT, not the node PATCH body.
 
 `expected_revision` must equal the revision of this initial full read;
@@ -207,7 +227,7 @@ The first screen leads with running, then blocked, tasks as cards (running follo
 the "Running now" rule below): gist (`summary`,
 else the title), a seven-step bar (investigate → design → implement → review → fix →
 merge → deploy check) inferred from the free-text `stage` by the stage keyword
-written first (unmatched stages show their short text), `benefit`, and `blocker`
+written first (unmatched stages show their short text) (`phase` is not read by the dashboard yet), `benefit`, and `blocker`
 when present. Other statuses appear as counts that expand into a list. Commits,
 evidence and findings stay in the task details.
 
