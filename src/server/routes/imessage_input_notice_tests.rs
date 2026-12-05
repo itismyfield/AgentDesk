@@ -280,6 +280,12 @@ async fn announce_audit_records_verified_actor_once_pg() {
     .into_iter()
     .enumerate()
     {
+        if index == 1 {
+            sqlx::query("ALTER TABLE audit_logs ADD CONSTRAINT reject_inject CHECK (action <> 'inject') NOT VALID")
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
         let request = Request::builder()
             .method("POST")
             .uri(path)
@@ -297,13 +303,24 @@ async fn announce_audit_records_verified_actor_once_pg() {
         let response: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(status, StatusCode::OK, "{path} {response}");
         assert_eq!(f.discord_posts.load(Ordering::SeqCst), index + 1);
+        if index == 1 {
+            sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_inject")
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
         let rows: Vec<(String, String, Option<String>, Value)> = sqlx::query_as(
             "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id",
         )
         .fetch_all(&f.pool)
         .await
         .unwrap();
-        assert_eq!(rows.len(), index + 1, "one audit row per new announce post");
+        assert_eq!(
+            rows.len(),
+            index + 1,
+            "one audit row per new announce post after storage recovers"
+        );
+        assert_eq!(f.discord_posts.load(Ordering::SeqCst), index + 1);
         let detail = json!({
             "channel_id": CHANNEL.to_string(),
             "message_id": response["message_id"],

@@ -496,6 +496,56 @@ async fn discord_clear_audits_verified_actor_once_pg() {
     .await;
 }
 
+#[tokio::test]
+async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
+    let rig = Rig::start().await;
+    let (channel, _) = rig.channel(41, Fault::Clean).await;
+    let session_key = rig.key(channel).await;
+    sqlx::query(
+        "ALTER TABLE audit_logs ADD CONSTRAINT reject_reset CHECK (action <> 'reset') NOT VALID",
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+
+    let replies = rig.clear(Entry::Slash, channel).await;
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+    assert_eq!(rig.stored_selector(channel).await, None);
+    let fresh = input(MessageId::new(channel.get() + 5), 7);
+    assert!(
+        rig.shared()
+            .mailbox(channel)
+            .enqueue(fresh, rig.persistence())
+            .await
+            .enqueued
+    );
+
+    sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_reset")
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    let restarted =
+        crate::db::postgres::connect_test_pool(&rig.db.database_url, "clear audit recovery")
+            .await
+            .unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT entity_type, entity_id, actor FROM audit_logs WHERE action = 'reset'",
+    )
+    .fetch_all(&restarted)
+    .await
+    .unwrap();
+    restarted.close().await;
+    let mailbox = ChannelMailboxRegistry::default().handle(channel);
+    mailbox
+        .hydrate_pending_queue_from_disk(rig.persistence())
+        .await;
+    assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
+    rig.finish().await;
+
+    assert_eq!(rows, [("session".into(), session_key, OWNER.to_string())]);
+}
+
 fn v2_snapshot(channel: ChannelId) -> Value {
     let item = |offset: u64| {
         let id = channel.get() + offset;
