@@ -10,7 +10,7 @@
 
 | Gate | ci-main.yml job | ci-pr.yml job | ci-nightly.yml 대응 | 실행 조건 |
 | --- | --- | --- | --- | --- |
-| **Full tests** | `rust_build` → `rust_tests` 6 worker → `test_evidence` (+ 병렬 `lint` fmt/clippy/policy 및 `test_non_lib` non-lib tests/doctests) | `rust_build` → 선택적 `rust_scope` → `rust_tests` → `test_evidence`, 단계당 최대 12 worker. `base_compare`는 계획 생성 후 병렬 실행. 판정은 `required_contexts`(`CI required`) (+ `lint` compile/fmt/clippy/policy) | Main과 같은 6 worker + `full_macos` + `full_windows` | Linux의 모든 lib 시험을 nextest로 실행한다(N). 착지 PR은 12 worker로 한 번에 실행하며, 샤드 분배에는 CI Main의 6개 worker에서 수집한 JUnit 시간을 사용한다. hardening은 PR과 Main의 job을 각각 고정하고, nightly에는 Main과 동일한 시험 매트릭스와 별도 러너 설정 및 재시도 정책을 요구한다. PR은 `rust_tests`가 true일 때 N을 실행한다. 각 worker는 자기 PostgreSQL 서비스를 시작한다. Windows는 `scripts/ci/nextest-native.sh`의 worker 하나에서 `pg_test_classifier.py`가 고른 non-PG lib 시험을 계획·실행·감사한다. macOS와 Windows 모두 non-PG 비-lib 대상을 실행하며, macOS lib 시험은 호스팅 러너의 메모리 부족으로 잠정 중단했다(#6082). |
+| **Full tests** | `rust_build` → 계획이 지정한 `rust_tests` 12 worker → `test_evidence` (+ 병렬 `lint` fmt/clippy/policy 및 `test_non_lib` non-lib tests/doctests) | `rust_build` → 선택적 `rust_scope` → `rust_tests` → `test_evidence`, 단계당 최대 12 worker. `base_compare`는 계획 생성 후 병렬 실행. 판정은 `required_contexts`(`CI required`) (+ `lint` compile/fmt/clippy/policy) | Linux 6 worker + `full_macos` + `full_windows` | Linux의 모든 lib 시험을 nextest로 실행한다(N). 착지 PR은 12 worker로 한 번에 실행한다. 샤드 분배에는 CI Main의 계획에 있는 모든 worker가 남긴 JUnit 시간을 사용한다. PR은 `rust_tests`가 true일 때 N을 실행한다. 각 worker는 자기 PostgreSQL 서비스를 시작한다. Windows는 `scripts/ci/nextest-native.sh`의 worker 하나에서 `pg_test_classifier.py`가 고른 non-PG lib 시험을 계획·실행·감사한다. macOS와 Windows 모두 non-PG 비-lib 대상을 실행하며, macOS lib 시험은 호스팅 러너의 메모리 부족으로 잠정 중단했다(#6082). |
 | **PostgreSQL tests** | 같은 N의 PG 시험 | 같은 N의 PG 시험 | 같은 N + `postgres_full`(e2e) | N에 PG 시험이 들어 있다. nightly `postgres_full`은 PostgreSQL이 필요한 e2e smoke만 경계 진단과 함께 돈다. PR은 이에 더해 `pg15_owner_proof`가 PostgreSQL 15를 따로 확인한다. |
 | **High-risk recovery** | 같은 N (조건 없음) | N (선택자는 `scripts/ci/targeted-test-selectors.txt`) | 같은 N | main/nightly는 무조건 실행 — #5232 R3 에서 `ci-main.yml`의 path filter를 제거했다. PR은 `rust_tests`와 `high_risk_recovery` 중 하나라도 켜지면 N을 요구한다. |
 
@@ -164,7 +164,9 @@ write 사이에 끼어드는 것이라 바이트를 **추가**할 수 있을 뿐
 invocation 하한은 이 게이트가 보장하지 않는다.
 
 lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대조
-(`scripts/ci/rust_test_sources.py compare`), 그리고 `test_evidence` 감사가 맡는다. 시험 삭제나
+(`scripts/ci/rust_test_sources.py compare`), 그리고 `test_evidence` 감사가 맡는다. Main의
+12개 worker의 실행 의존성은 `rust_build` 하나다. 소스 배선은 병렬 `scripts_contracts`에서
+검사하고, 컴파일된 시험 목록과 소스 및 relay authority 계약의 대조는 `test_evidence`에서 실행한다. 시험 삭제나
 `#[ignore]` 전환은 `scripts/ci/test-removal-justifications.txt`의 정확한 ID·종류 행이 있어야 통과한다.
 
 ### Gate ↔ 실제 커맨드
