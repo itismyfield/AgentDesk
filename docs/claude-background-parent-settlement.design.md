@@ -6,7 +6,7 @@
 
 `src/services/discord/tmux_output_stream.rs:611`의 Stop 요약 후보는 레거시 watcher 판정이다. native 입력은 `src/services/discord/turn_finalizer/reconcile.rs:35`에서 일반 backstop의 정산 대상에서 제외된다. `src/services/tui_o/writer/rotation/owe.rs:690`에서 부모 소스의 native 증거를 제안하고 `src/services/discord/turn_finalizer/native_supply.rs:482`에서 해당 입력의 정산을 승인해야 inflight와 mailbox를 해제한다. 그전에는 `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:49`에서 `Busy` 소스에만 주입을 허용하므로 이미 `Idle`인 화면에서 B가 대기한다.
 
-재현은 해당 순서에 비동기 시작 확인용 `tool_result`와 함께 전달되는 텍스트 블록을 넣는다. 이 혼합 행을 native 입력 판독이 새 사람 프롬프트로 분류하는 경로는 `src/services/tui_o/writer/input_facts/native.rs:41`과 `src/services/tui_o/writer/input_facts/native/projection/fold.rs:113`에 있다. 그러면 부모 입력에 foreign-prompt barrier가 생기고 뒤에 닫힘 행이 있어도 `Executed` 증거를 만들 수 없다. 제보에는 시작 확인 문구와 시각만 있어 혼합 블록 여부는 별도로 확인해야 한다.
+재현은 해당 순서에 비동기 시작 확인용 `tool_result`와 함께 전달되는 텍스트 블록을 넣는다. 수정 전 `src/services/tui_o/writer/input_facts/native.rs:41`이 이 혼합 행을 사람 프롬프트로 분류했고, `src/services/tui_o/writer/input_facts/native/projection/fold.rs:113`이 부모 입력에 foreign-prompt barrier를 세웠다. GCP 재현에서 닫힘 행을 읽은 뒤에도 정산 원장에 `Executed`가 없었다. 제보에는 시작 확인 문구와 시각만 있어 운영 transcript의 혼합 블록 여부는 아직 확인되지 않았다.
 
 ## 정산 신호
 
