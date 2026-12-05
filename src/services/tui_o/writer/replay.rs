@@ -10,6 +10,8 @@ pub struct ReplaySummary {
     pub excluded: usize,
     pub kept: usize,
     pub deferred: bool,
+    #[cfg(test)]
+    pub order_links_checked: usize,
 }
 
 pub(super) fn filter(
