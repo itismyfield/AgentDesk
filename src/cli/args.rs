@@ -438,6 +438,14 @@ pub(crate) enum DiscordAction {
         #[arg(long, default_value_t = 1440)]
         auto_archive_minutes: u16,
     },
+    /// Archive a thread after verifying its parent channel.
+    ThreadArchive {
+        /// Thread channel id
+        thread: String,
+        /// Expected parent channel id
+        #[arg(long)]
+        expect_parent: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1205,6 +1213,19 @@ mod tests {
         let query = Cli::try_parse_from(["agentdesk", "query", "queue", "--json"])
             .expect("query queue --json parses");
         assert!(query.json);
+    }
+
+    #[test]
+    fn e2e_cell_release_requires_an_expected_thread_parent() {
+        let args = ["agentdesk", "discord", "thread-archive", "300"];
+        let cli = Cli::try_parse_from(args.into_iter().chain(["--expect-parent", "100", "--json"]))
+            .expect("thread-archive parses with an expected parent");
+        assert!(cli.json);
+        let error = Cli::try_parse_from(args).err().expect("missing parent");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
     }
 
     #[test]

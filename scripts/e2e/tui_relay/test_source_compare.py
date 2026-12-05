@@ -257,6 +257,47 @@ class SourceCompareTests(unittest.TestCase):
              patch.object(sc, "fetch_messages", return_value=self.messages), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(sc.main(["--agent-id", "worker", "--run-id", "fixture"]), 1)
 
+    def test_interrupted_tool_result_witness(self):
+        start = self.user("[E2E:E8322:f16d05ec6b29-fixture:START] private prompt", uuid="start")
+        call = {"type": "assistant", "uuid": "call", "parentUuid": "start", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "id": "tool-1", "input": {"command": "private command"}}]}}
+
+        def result(body, *, tool_id="tool-1"):
+            return self.user([{"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
+                               "content": body}], parentUuid="call")
+
+        placeholder = result("[Tool call interrupted: the session ended before this call's result was recorded]")
+        actual = result("Exit code 137\nprivate output")
+        old = self.user("[E2E:E8322:old:START]", uuid="start")
+        cases = {
+            "ordered same call after resume": ([start, call, placeholder, self.user("Resume"), actual], 0),
+            "different id": ([start, call, placeholder, result("Exit code 137", tool_id="tool-2")], 1),
+            "old run": ([old, call, placeholder, actual, {**start, "uuid": "current"}], 1),
+            "placeholder only": ([start, call, placeholder], 1),
+            "reversed": ([start, call, actual, placeholder], 1),
+            "different session": ([start, call, placeholder, {**actual, "sessionId": "other"}], 1),
+            "after another run starts": ([start, call, placeholder, {**old, "uuid": "other"}, actual], 1),
+            "unlinked call": ([start, {**call, "parentUuid": "old"}, placeholder, actual], 1),
+            "duplicate start": ([start, call, placeholder, actual, {**start, "uuid": "retry"}], 1),
+        }
+        binding = {"provider": "claude", "session_id": "session", "transcript_path": str(self.path)}
+        argv = ["--channel-id", "123", "--run-id", "fixture", "--interrupted-tool-result-witness"]
+        for label, (rows, code) in cases.items():
+            with self.subTest(label=label), patch.object(sc, "resolve_binding", return_value=binding), \
+                 patch.object(sc, "fetch_messages") as fetch, contextlib.redirect_stdout(io.StringIO()) as out, \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                self.write([{"sessionId": "session", **row} for row in rows])
+                self.path.write_text("\n" + self.path.read_text())
+                self.assertEqual(sc.main(argv), code)
+                fetch.assert_not_called()
+                verdict = json.loads(out.getvalue())
+                if code == 0:
+                    self.assertEqual(verdict, {"verdict": "WITNESSED",
+                        "rows": {"start": [2], "tool_use": [3], "tool_result": [4, 6]}})
+                self.assertEqual(verdict["verdict"], "UNEVALUABLE" if code else "WITNESSED")
+                self.assertNotIn("private", out.getvalue())
+                self.assertEqual(err.getvalue(), "")
+
     def main_rc(self, messages, *extra):
         binding = {"channel_id": "123", "transcript_path": str(self.path)}
         with patch.object(sc, "resolve_binding", return_value=binding), \

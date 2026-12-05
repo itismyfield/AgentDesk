@@ -1007,6 +1007,11 @@
       "version": 208
     },
     {
+      "path": "migrations/postgres/0209_decision_publications.sql",
+      "sha256": "bbc0410998806309b3067662b81049ec4d93b47c33b8af6d564a959caa332f71",
+      "version": 209
+    },
+    {
       "path": "migrations/postgres/0210_intake_outbox_dispatched_clock_validate.sql",
       "sha256": "8ba5c172c0950aa0af1918a579e359867f9812359b4f15928d2cc4f323d4bc5b",
       "version": 210
