@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Query, State},
+    extract::{Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
     response::Response,
 };
@@ -43,13 +43,17 @@ struct LatencyRange {
 /// GET /api/telemetry/latency-range uses the latest full Seoul hours, ending at the current hour.
 pub(in crate::server::routes) async fn get(
     State(state): State<AppState>,
-    Query(LatencyRangeQuery {
+    query: Result<Query<LatencyRangeQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    let LatencyRangeQuery {
         scope,
         window,
         agent_id,
-    }): Query<LatencyRangeQuery>,
-    headers: HeaderMap,
-) -> Response {
+    } = match query {
+        Ok(Query(params)) => params,
+        Err(error) => return analytics_error(error.status(), error.body_text()),
+    };
     if scope != "turn" {
         return analytics_error(
             StatusCode::BAD_REQUEST,
@@ -66,6 +70,12 @@ pub(in crate::server::routes) async fn get(
             );
         }
     };
+    if agent_id.as_deref().is_some_and(|id| id.trim().is_empty()) {
+        return analytics_error(
+            StatusCode::BAD_REQUEST,
+            "agent_id cannot be blank".to_owned(),
+        );
+    }
     let Some(pool) = state.pg_pool_ref() else {
         return analytics_error(
             StatusCode::SERVICE_UNAVAILABLE,

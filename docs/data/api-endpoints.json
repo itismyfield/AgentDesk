@@ -9690,6 +9690,60 @@
   },
   {
     "category": "ops",
+    "description": "Hourly p50, p95, and maximum turn duration for the 24 or 168 completed Asia/Seoul hours before the current hour. Each bucket uses an inclusive start and exclusive end. Samples are turns with a stored completion timestamp and nonnegative duration, including legacy rows and ended runs with failed or cancelled outcomes when they have a valid duration. Empty buckets have count 0 and null latency values.",
+    "example": {
+      "request": {
+        "query": {
+          "scope": "turn",
+          "window": "24h"
+        }
+      },
+      "response": {
+        "agent_id": null,
+        "as_of": "2026-12-03T01:30:00Z",
+        "buckets": [
+          {
+            "bucket_start": "2026-12-02T10:00:00+09:00",
+            "count": 12,
+            "max_ms": 95000,
+            "p50_ms": 41000.0,
+            "p95_ms": 88000.0
+          }
+        ],
+        "metric": "turn",
+        "target_ms": null,
+        "timezone": "Asia/Seoul",
+        "window": "24h"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "agent_id": {
+        "description": "Optional nonblank filter matching the stored agent ID",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "scope": {
+        "description": "turn",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      },
+      "window": {
+        "description": "24h or 7d",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/telemetry/latency-range",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
     "description": "Agent-friendly API inventory with categories, params, and examples",
     "example": {
       "request": {},

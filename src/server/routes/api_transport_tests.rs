@@ -738,7 +738,13 @@ async fn turn_latency_range_uses_completed_duration_buckets_pg() {
                     day_etag = Some(tag);
                 }
             }
-            for (query, field) in [("scope=discord_relay&window=24h", "scope"), ("scope=turn&window=1h", "window")] {
+            for (query, field) in [
+                ("scope=discord_relay&window=24h", "scope"),
+                ("scope=turn&window=1h", "window"),
+                ("window=24h", "scope"),
+                ("scope=turn", "window"),
+                ("scope=turn&window=24h&agent_id=", "agent_id"),
+            ] {
                 let path = format!("/api/telemetry/latency-range?{query}");
                 let (status, _, bytes) = get(&app, &path, "identity", day_etag.as_deref()).await;
                 assert_eq!(status, StatusCode::BAD_REQUEST);
