@@ -23,7 +23,7 @@ pub use adk_runtime::services::discord::outbound::notification_policy;
 #[cfg(unix)]
 pub mod o_delivery_evidence;
 #[cfg(unix)]
-mod o_delivery_manifest;
+pub(in crate::services::discord) mod o_delivery_manifest;
 pub mod o_writer_io;
 pub mod o_writer_legacy;
 #[cfg(test)]

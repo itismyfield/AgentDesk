@@ -177,6 +177,7 @@ pub mod services {
         pub mod turn_mode;
         pub mod writer;
     }
+    pub mod transcript_view;
     pub mod tui_prompt_control;
     #[allow(dead_code)]
     pub mod tui_prompt_dedupe;
