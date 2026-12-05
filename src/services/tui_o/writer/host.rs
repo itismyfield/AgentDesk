@@ -244,7 +244,9 @@ impl Readiness {
                 self.0.take().unwrap().release();
             }
         }
-        Release(Some(self.claim(channel).expect("channel has no writer claim")))
+        Release(Some(
+            self.claim(channel).expect("channel has no writer claim"),
+        ))
     }
 
     pub fn is_hosted(&self, channel: u64) -> bool {

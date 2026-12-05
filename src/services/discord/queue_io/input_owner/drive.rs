@@ -371,7 +371,8 @@ async fn run_pass(drive: &Arc<Drive>, pass: Pass) -> Option<Held> {
             message,
             crate::logging::intake_timing::Stage::Front,
         );
-        let result = tracing::Instrument::instrument((drive.handoff)(front), timing).await;
+        let handoff = tracing::Instrument::instrument((drive.handoff)(front), timing);
+        let (result, judged_episode) = hold_once::judge(handoff).await;
         let mut is_held = result.is_err() && held(drive, message).await;
         if !is_held
             && let Err(error) = &result
@@ -405,12 +406,9 @@ async fn run_pass(drive: &Arc<Drive>, pass: Pass) -> Option<Held> {
                     (message, judged.1.queued_generation),
                     hold_once::Reason::of(error),
                 ));
-                Some(hold_once::Episode::of(
-                    &drive.mailbox,
-                    drive.channel,
-                    &judged,
-                    error,
-                ))
+                Some(judged_episode.unwrap_or_else(|| {
+                    hold_once::Episode::of(&drive.mailbox, drive.channel, &judged, error)
+                }))
             }
             _ => None,
         };

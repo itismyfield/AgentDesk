@@ -22,7 +22,7 @@ pub(super) async fn settle(
         return;
     };
     let episode = hold_once::Episode::of(mailbox, channel, original, error);
-    if hold_once::repeats(channel, &episode) {
+    if hold_once::effects_repeated(channel, episode) {
         return;
     }
     let id = ChannelId::new(channel);
@@ -72,7 +72,8 @@ pub(in crate::services::discord) mod spy {
 
     pub(in super::super) fn after_settle(channel: u64) {
         AFTER_EFFECTS.with(|slot| {
-            if let Some((_, callback)) = slot.borrow_mut().as_mut().filter(|(id, _)| *id == channel) {
+            if let Some((_, callback)) = slot.borrow_mut().as_mut().filter(|(id, _)| *id == channel)
+            {
                 callback();
             }
         });
