@@ -1,8 +1,12 @@
 use super::*;
 use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
+use crate::services::tui_o::store::delivery_evidence;
 use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark};
+use crate::services::tui_o::store::rotation::{Boundary, Rotation, SourceLink, Successor};
+use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::writer::boot;
 use crate::services::tui_o::writer::pieces::PieceWork;
+use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
 
@@ -92,8 +96,13 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
     drop(channel);
     let ledger = harness.port.ledger.lock().unwrap().clone().unwrap();
     let mut output = BufWriter::new(std::fs::File::create(ledger).unwrap());
+    #[derive(serde::Serialize)]
+    struct Line {
+        at: chrono::DateTime<Utc>,
+        entry: LedgerEntry,
+    }
     for entry in entries {
-        serde_json::to_writer(&mut output, &serde_json::json!({"at": at, "entry": entry})).unwrap();
+        serde_json::to_writer(&mut output, &Line { at, entry }).unwrap();
         output.write_all(b"\n").unwrap();
     }
     output.flush().unwrap();
@@ -206,6 +215,153 @@ async fn restart_replay_host_settled_20000_posts_once_and_reports_first_post_ms(
         eprintln!(
             "restart_replay_host first_post_ms={} exceeds_2s_slo=true",
             elapsed.as_millis()
+        );
+    }
+}
+
+fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
+    let harness = Harness::new();
+    let mut store = harness.channel();
+    let mut rotation = Rotation::default();
+    let mut log = Vec::new();
+    let chain_len = source_count / 2;
+    let per_source = bodies.len() / source_count;
+    let mut old = None;
+    for index in 0..source_count {
+        let (chain, depth) = (index / chain_len, index % chain_len);
+        let first = (depth * 2 + chain) * per_source;
+        let raw: Vec<_> = bodies[first..first + per_source]
+            .iter()
+            .flat_map(|body| row(body, body))
+            .collect();
+        let session = format!("replay-{index}");
+        let path = harness._runtime.path().join(format!("{session}.jsonl"));
+        std::fs::write(&path, raw).unwrap();
+        let source = source_id_for(&session, &path).unwrap();
+        let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+        let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+            panic!("fixture must spool every record");
+        };
+        store.attach_source(&source).unwrap();
+        store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+
+        let mut event: p5::BindingEvent = serde_json::from_slice(&startup(source.clone())).unwrap();
+        event.seq = index as u64 + 1;
+        event.tmux_session = format!("replay-chain-{chain}");
+        if depth > 0 {
+            let (old_source, through) = old.take().unwrap();
+            rotation.successors.insert(
+                source_key(&old_source),
+                Successor {
+                    source: source.clone(),
+                    seq: Some(event.seq),
+                    tmux_session: Some(event.tmux_session.clone()),
+                    drain_to: Some(through),
+                    proof: None,
+                },
+            );
+            event.old = Some(old_source);
+            event.cause = p5::BindingCause::Clear;
+        }
+        old = Some((source.clone(), batch.captured_through));
+        rotation.links.insert(
+            source_key(&source),
+            SourceLink {
+                source,
+                seq: event.seq,
+                parent: None,
+                committed_at: event.committed_at,
+                boundary: Boundary::Owed { from: 0 },
+                hot_candidate: None,
+            },
+        );
+        serde_json::to_writer(&mut log, &event).unwrap();
+        log.push(b'\n');
+    }
+    store.write_rotation(&rotation).unwrap();
+    store.set_binding_checkpoint(source_count as u64).unwrap();
+    p5_log(harness._runtime.path(), CHANNEL, &log);
+    *harness.port.ledger.lock().unwrap() = None;
+    harness
+}
+
+#[tokio::test]
+async fn restart_replay_host_orders_many_sources_without_repeated_link_scans() {
+    let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+    let bodies: Vec<_> = (0..128)
+        .map(|index| format!("replay body {index:03}"))
+        .collect();
+    let requested: Vec<_> = bodies
+        .iter()
+        .map(|body| (unit(&format!("{body}:0")), 0))
+        .collect();
+    let mut checks = Vec::new();
+    for source_count in [16, 64, 128] {
+        let harness = linked_spools(source_count, &bodies);
+        harness.gate.acquired();
+        let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
+        boot::capture();
+        let mut handles = managed(&harness, &io, &ready);
+        assert_eq!(handles.len(), 1);
+        let posted = poll_within(
+            async || {
+                (harness.port.posts().len() >= bodies.len())
+                    .then_some(())
+                    .ok_or_else(|| format!("host has not posted replay: {:?}", io.alarms.halted()))
+            },
+            WAIT_CAP,
+            "restart replay delivery",
+        )
+        .await;
+        await_within(handles.pop().unwrap().stop_and_join(), WAIT_CAP)
+            .await
+            .unwrap();
+        p5::set_test_root(None);
+        posted.unwrap();
+
+        let resume = boot::events()
+            .into_iter()
+            .find(|event| {
+                event.channel == CHANNEL && event.stage == "resume_replay" && event.status == "ok"
+            })
+            .expect("actual host must replay its retained spool");
+        let inspected = resume.details.replay.order_links_checked;
+        eprintln!(
+            "restart_replay_host sources={source_count} records={} order_links_checked={inspected} resume_replay_ms={}",
+            resume.details.records, resume.elapsed_ms
+        );
+        assert_eq!(resume.details.records, bodies.len() as u64);
+        assert_eq!(
+            harness.port.posts(),
+            bodies,
+            "replay order, bodies and no duplicate POSTs"
+        );
+        let store = harness.channel();
+        assert_eq!(store.ledger().violation(), None);
+        assert_eq!(store.ledger().next_serial(), bodies.len() as u64);
+        let evidence = delivery_evidence::local(
+            harness._runtime.path(),
+            CHANNEL,
+            &requested,
+            tokio::time::Instant::now() + WAIT_CAP,
+        )
+        .unwrap();
+        for ((key, piece_index), message) in requested
+            .iter()
+            .zip(harness.port.history.lock().unwrap().iter())
+        {
+            assert_eq!(
+                evidence.confirmed_post(key, *piece_index, BOT),
+                Some(message.id)
+            );
+        }
+        checks.push((source_count, inspected));
+    }
+    for (source_count, inspected) in checks {
+        assert!(
+            (1..=2 * source_count).contains(&inspected),
+            "{source_count} sources: inspected {inspected} links, expected at most {}",
+            2 * source_count
         );
     }
 }
