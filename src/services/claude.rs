@@ -1501,6 +1501,7 @@ pub(crate) fn fresh_claude_tui_session_resolution(
 fn recover_claude_tui_session_resolution_from_runtime_binding(
     tmux_session_name: &str,
     requested_session_id: Option<&str>,
+    project: Option<(&std::path::Path, Option<&std::path::Path>)>,
 ) -> Option<ClaudeTuiSessionResolution> {
     let binding =
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name)?;
@@ -1520,12 +1521,26 @@ fn recover_claude_tui_session_resolution_from_runtime_binding(
     {
         return None;
     }
-    let transcript_path = std::path::PathBuf::from(binding.output_path);
+    let mut transcript_path = std::path::PathBuf::from(binding.output_path);
+    // A restored cursor can pair the pane's session with another native session's file.
+    let mismatched = transcript_path
+        .extension()
+        .is_some_and(|ext| ext == "jsonl")
+        && transcript_path
+            .file_stem()
+            .is_some_and(|stem| stem != session_id);
+    if mismatched {
+        let (working_dir, claude_home) = project?;
+        use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+        transcript_path = claude_transcript_path(working_dir, session_id, claude_home).ok()?;
+    }
+    let expected_name = format!("{session_id}.jsonl");
+    let may_create = (mismatched || requested_session_id == Some(session_id))
+        && transcript_path
+            .file_name()
+            .is_some_and(|name| name == expected_name.as_str());
     if !transcript_path.is_file()
-        && !(requested_session_id == Some(session_id)
-            && transcript_path.file_name().and_then(|name| name.to_str())
-                == Some(format!("{session_id}.jsonl").as_str())
-            && matches!(transcript_path.try_exists(), Ok(false)))
+        && !(may_create && matches!(transcript_path.try_exists(), Ok(false)))
     {
         return None;
     }
@@ -1570,6 +1585,7 @@ pub(crate) fn resolve_live_claude_tui_session(
         .is_some_and(|id| id != resolution.session_id);
     if session_exists
         && live
+        && (!resolution.resume || superseded)
         && let Some(recovered) = recover_claude_tui_session_resolution_from_runtime_binding(
             tmux_session_name,
             if superseded {
@@ -1577,6 +1593,7 @@ pub(crate) fn resolve_live_claude_tui_session(
             } else {
                 session_id
             },
+            Some((working_dir, claude_home)),
         )
         .or_else(|| {
             // The restored selector can name an older session whose transcript is gone.
@@ -1585,6 +1602,7 @@ pub(crate) fn resolve_live_claude_tui_session(
                     recover_claude_tui_session_resolution_from_runtime_binding(
                         tmux_session_name,
                         None,
+                        Some((working_dir, claude_home)),
                     )
                 })
                 .flatten()
@@ -2957,6 +2975,7 @@ mod local_tmux_lifecycle_tests {
         let recovered = recover_claude_tui_session_resolution_from_runtime_binding(
             &tmux_session_name,
             Some(&session_id),
+            None,
         )
         .expect("recover binding");
 
@@ -2990,6 +3009,7 @@ mod local_tmux_lifecycle_tests {
         let recovered = recover_claude_tui_session_resolution_from_runtime_binding(
             &tmux_session_name,
             Some(&requested_session_id),
+            None,
         );
 
         assert!(recovered.is_none());
@@ -3115,7 +3135,7 @@ mod local_tmux_lifecycle_tests {
 
         // A live routine pane resumes its OWN conversation, never the user's.
         let routine =
-            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None, None)
                 .expect("routine binding recovers");
         assert_eq!(routine.session_id, routine_session_id);
         assert_ne!(
@@ -3130,14 +3150,14 @@ mod local_tmux_lifecycle_tests {
         assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&routine_tmux));
 
         assert!(
-            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None, None)
                 .is_none(),
             "with its own binding cleared the routine must start fresh, not adopt the user's"
         );
 
         // The canonical DM binding is untouched: the user's next turn still resumes.
         let canonical =
-            recover_claude_tui_session_resolution_from_runtime_binding(&canonical_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&canonical_tmux, None, None)
                 .expect("canonical binding survives the routine clear");
         assert_eq!(canonical.session_id, canonical_session_id);
         assert_eq!(canonical.transcript_path, canonical_transcript.path());
