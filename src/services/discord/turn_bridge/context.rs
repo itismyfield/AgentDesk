@@ -56,7 +56,9 @@ pub struct TurnBridgeContext {
     pub tmux_last_offset: Option<u64>,
     pub new_session_id: Option<String>,
     pub defer_watcher_resume: bool,
-    /// Reuse the persisted V2 status panel when resuming its in-flight turn.
+    /// Reuse the persisted V2 status panel only when resuming the same
+    /// in-flight turn. Fresh turns must allocate a new panel near the new
+    /// response instead of editing an old panel buried in scrollback.
     pub reuse_status_panel_message: bool,
     pub completion_tx: Option<tokio::sync::oneshot::Sender<BridgeCompletionSignal>>,
     /// `true` ONLY at the two TUI external-input idle callers. Default `false`

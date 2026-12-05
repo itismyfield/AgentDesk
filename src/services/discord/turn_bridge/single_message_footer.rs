@@ -70,6 +70,102 @@ pub(super) fn status_panel_edit_defer_for_first_answer(
     !first_answer_relayed && first_answer_text_pending
 }
 
+// Separate-panel creation is retired; the legacy panel path removal drops this gate.
+pub(super) fn bridge_should_create_separate_status_panel(
+    _single_message_panel_footer_mode: bool,
+    _status_panel_msg_id: Option<MessageId>,
+    _current_msg_id: MessageId,
+) -> bool {
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn maybe_create_bridge_separate_status_panel_response<G: TurnGateway + ?Sized>(
+    two_message_panel_enabled: bool,
+    single_message_panel_footer_mode: bool,
+    gateway: &G,
+    channel_id: ChannelId,
+    initial_indicator: &str,
+    current_msg_id: &mut MessageId,
+    status_panel_msg_id: &mut Option<MessageId>,
+    bridge_created_response_placeholder_msg_id: &mut Option<MessageId>,
+    last_edit_text: &mut String,
+    inflight_state: &mut InflightTurnState,
+    status_panel_generation: &mut u64,
+    response_sent_offset: usize,
+    full_response: &str,
+    status_panel_dirty: &mut bool,
+    shared: &Arc<SharedData>,
+    provider: &crate::services::provider::ProviderKind,
+) {
+    // #3805 P2 (PR-B): flag ON → create the status panel as a NEW message BELOW
+    // the answer (answer-first layout). The ON path is fully mutually exclusive
+    // with the OFF panel-above swap below: it either creates the two-message
+    // panel or does nothing, so the default-OFF path stays byte-identical.
+    if two_message_panel_enabled {
+        if super::two_message_panel::bridge_should_create_two_message_status_panel(
+            two_message_panel_enabled,
+            single_message_panel_footer_mode,
+            *status_panel_msg_id,
+            *current_msg_id,
+        ) {
+            super::two_message_panel::create_bridge_two_message_status_panel_below_answer(
+                gateway,
+                shared.as_ref(),
+                provider,
+                channel_id,
+                initial_indicator,
+                *current_msg_id,
+                status_panel_msg_id,
+                inflight_state,
+                status_panel_generation,
+                status_panel_dirty,
+            )
+            .await;
+        }
+        return;
+    }
+
+    if !bridge_should_create_separate_status_panel(
+        single_message_panel_footer_mode,
+        *status_panel_msg_id,
+        *current_msg_id,
+    ) {
+        return;
+    }
+
+    let response_placeholder = super::formatting::build_processing_status_block(initial_indicator);
+    match gateway
+        .send_message(channel_id, &response_placeholder)
+        .await
+    {
+        Ok(response_msg_id) => {
+            if is_synthetic_headless_message_id(*current_msg_id) {
+                *status_panel_msg_id = None;
+                inflight_state.status_message_id = None;
+            } else {
+                *status_panel_msg_id = Some(*current_msg_id);
+                inflight_state.status_message_id = Some(current_msg_id.get());
+            }
+            *current_msg_id = response_msg_id;
+            *bridge_created_response_placeholder_msg_id = Some(response_msg_id);
+            *last_edit_text = response_placeholder.to_string();
+            inflight_state.current_msg_id = current_msg_id.get();
+            inflight_state.current_msg_len = last_edit_text.len();
+            inflight_state.response_sent_offset = response_sent_offset;
+            inflight_state.full_response = full_response.to_string();
+        }
+        Err(error) => {
+            tracing::warn!(
+                "[turn_bridge] failed to create status-panel-v2 response message in channel {}: {}",
+                channel_id,
+                error
+            );
+            *status_panel_dirty = false;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_bridge_single_message_panel_status_block(
     shared: &SharedData,

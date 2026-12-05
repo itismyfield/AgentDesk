@@ -477,7 +477,7 @@ pub(super) async fn run_bridge_stream_tick(
         && anchor_ready
         && !body_held
     {
-        if let std::ops::ControlFlow::Break(()) = output::run_rollover_loop(
+        let rolled_over_this_interval = match output::run_rollover_loop(
             &tick_context!(),
             &mut tick_runtime!(),
             &mut state_dirty,
@@ -485,12 +485,14 @@ pub(super) async fn run_bridge_stream_tick(
         )
         .await
         {
-            return_authority_lost!();
-        }
+            std::ops::ControlFlow::Continue(rolled_over) => rolled_over,
+            std::ops::ControlFlow::Break(()) => return_authority_lost!(),
+        };
         if let std::ops::ControlFlow::Break(()) = output::refresh_streaming_response(
             &tick_context!(),
             &mut tick_runtime!(),
             &mut state_dirty,
+            rolled_over_this_interval,
             indicator,
             body_claim,
         )
