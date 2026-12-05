@@ -1534,13 +1534,10 @@ fn recover_claude_tui_session_resolution_from_runtime_binding(
         use crate::services::claude_tui::transcript_tail::claude_transcript_path;
         transcript_path = claude_transcript_path(working_dir, session_id, claude_home).ok()?;
     }
-    let expected_name = format!("{session_id}.jsonl");
-    let may_create = (mismatched || requested_session_id == Some(session_id))
-        && transcript_path
-            .file_name()
-            .is_some_and(|name| name == expected_name.as_str());
+    // An absent path from the binding alone still needs observation. A repaired path
+    // comes from the current project's transcript layout and can be created by the pane.
     if !transcript_path.is_file()
-        && !(may_create && matches!(transcript_path.try_exists(), Ok(false)))
+        && !(mismatched && matches!(transcript_path.try_exists(), Ok(false)))
     {
         return None;
     }
