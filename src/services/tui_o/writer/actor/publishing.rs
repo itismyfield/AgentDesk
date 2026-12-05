@@ -110,9 +110,15 @@ where
             break;
         }
         next = Some(POLL_INTERVAL);
+        // Producers' wakes (new output, clear, cancel, restart witness) and bindings reach re-post
+        // here; a timer wake with unchanged inputs keeps its quiet turn off PostgreSQL.
+        if matches!(wake, idle::Wake::Signal) {
+            actor.writer.wake_repost();
+        }
         actor.writer.retry_cycle = Some(writer::local_retry::RetryCycle::default());
         match actor.rescope() {
             fresh_resume::Rescope::Changed => {
+                actor.writer.wake_repost();
                 quiescent = false;
                 sources_resumed = false;
                 resumed.send_replace(false);
@@ -276,13 +282,20 @@ where
         actor.poll_transition(sources_resumed, &unsettled).await;
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();
+        // A held input notice can survive without replay once its evidence is durable.
         if sources_resumed
             && restart_ready
-            && position.debt == 0
             && !position.unsealed
             && !actor.replay_deferred
             && !actor.writer.is_stopped()
+            && !actor.writer.has_local_retry()
+            && actor.writer.store().ledger().unresolved().is_none()
             && actor.writer.store().ledger().violation().is_none()
+            && actor
+                .verified
+                .as_ref()
+                .is_none_or(|log| log.work.is_empty())
+            && actor.notice_raw_independent()
             && let Err(alarm) = actor
                 .sources
                 .record_settled_parked(&mut actor.writer, &actor.deriver)

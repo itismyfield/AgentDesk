@@ -233,6 +233,42 @@ fn canonical_source(
     (canonical(&start.source)? == canonical(&source.path)?).then_some(source)
 }
 
+/// Reads a token's own terminal for mailbox recovery, without admitting a bridge frame.
+#[cfg(unix)]
+pub(in crate::services::discord) fn observed_own_terminal(
+    channel: u64,
+    logical: &str,
+    provider: &ProviderKind,
+    state: &crate::services::provider::cancel_token_claude_interrupt::HerdrInterruptState,
+    actor: &std::sync::Arc<CancelToken>,
+) -> Option<()> {
+    let start = state.turn_start.get()?;
+    crate::services::tmux_common::with_tmux_source_authority(logical, |_| {
+        if !crate::services::discord::turn_bridge::herdr_marked(logical) {
+            return None;
+        }
+        let source = canonical_source(channel, logical, provider, start)?;
+        let mut file = std::fs::File::open(&source.path).ok()?;
+        let meta = file.metadata().ok()?;
+        let opened = opened_identity(&meta);
+        if opened != Some((source.dev, source.ino))
+            || start.file.is_some_and(|file| Some(file) != opened)
+            || meta.len() <= start.offset
+        {
+            return None;
+        }
+        if *provider == ProviderKind::Codex
+            && let Some(seen) = state.seen_turn_id()
+            && start.codex_own_turn().ok()?.turn_id != seen
+        {
+            return None;
+        }
+        let terminal = replay(provider, &mut file, start, meta.len(), actor)?;
+        let named = std::fs::metadata(&source.path).ok()?;
+        (terminal.start >= start.offset && opened_identity(&named) == opened).then_some(())
+    })
+}
+
 fn opened_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {

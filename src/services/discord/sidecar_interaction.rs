@@ -16,6 +16,8 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::Command;
 
 use super::{Data, Error, check_auth};
 
@@ -94,15 +96,15 @@ fn sidecar_launcher(
     mac: &str,
     local_args: &[&str],
     remote_command: &str,
-) -> Option<(tokio::process::Command, &'static str)> {
+) -> Option<(Command, &'static str)> {
     if mac == sidecar_local_mac() {
         let bin = format!("{}/bin/SidecarLauncher", home_dir());
-        let mut c = tokio::process::Command::new(bin);
+        let mut c = sidecar_command(bin);
         c.args(local_args);
         return Some((c, "local"));
     }
     let host = SIDECAR_MACS.into_iter().find(|known| *known == mac)?;
-    let mut c = tokio::process::Command::new("/usr/bin/ssh");
+    let mut c = sidecar_command("/usr/bin/ssh");
     c.args([
         "-o",
         "BatchMode=yes",
@@ -122,9 +124,8 @@ async fn observe_sidecar_output<F>(
     action: &str,
     target_node: &str,
     transport: &str,
-    budget: Duration,
     execute: impl FnOnce() -> F,
-) -> Result<io::Result<Output>, tokio::time::error::Elapsed>
+) -> io::Result<Output>
 where
     F: Future<Output = io::Result<Output>>,
 {
@@ -132,10 +133,10 @@ where
     tracing::info!(%run_id, action, target_node, transport, "Sidecar execution starting");
 
     let started = tokio::time::Instant::now();
-    let result = tokio::time::timeout(budget, execute()).await;
+    let result = execute().await;
     let elapsed_ms = started.elapsed().as_millis();
     match &result {
-        Ok(Ok(output)) => {
+        Ok(output) => {
             let execution_result = if output.status.success() {
                 "success"
             } else {
@@ -147,16 +148,58 @@ where
                 "Sidecar execution completed"
             );
         }
-        Ok(Err(_)) => tracing::info!(
-            %run_id, action, target_node, transport, elapsed_ms, execution_result = "io_error",
-            "Sidecar execution error"
-        ),
-        Err(_) => tracing::warn!(
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => tracing::warn!(
             %run_id, action, target_node, transport, elapsed_ms, execution_result = "unconfirmed",
             "Sidecar wait timed out"
         ),
+        Err(_) => tracing::info!(
+            %run_id, action, target_node, transport, elapsed_ms, execution_result = "io_error",
+            "Sidecar execution error"
+        ),
     }
     result
+}
+
+fn sidecar_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.kill_on_drop(true);
+    command
+}
+
+async fn read_sidecar_pipe(pipe: Option<impl AsyncRead + Unpin>) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut bytes).await?;
+    }
+    Ok(bytes)
+}
+
+async fn sidecar_output(mut command: Command, timeout: Duration) -> io::Result<Output> {
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let output = tokio::time::timeout(timeout, async {
+        let (stdout, stderr) =
+            tokio::try_join!(read_sidecar_pipe(stdout), read_sidecar_pipe(stderr))?;
+        let status = child.wait().await?;
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    })
+    .await;
+    match output {
+        Ok(output) => output,
+        Err(_) => {
+            // Tokio's kill waits for the local child to be reaped.
+            child.kill().await?;
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Sidecar command timed out",
+            ))
+        }
+    }
 }
 
 /// List Sidecar-connectable devices as seen by the given host Mac.
@@ -170,15 +213,14 @@ pub(in crate::services::discord) async fn list_sidecar_devices_on(mac: &str) -> 
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let output =
-        match observe_sidecar_output("list", mac, transport, SIDECAR_DEVICES_TIMEOUT, || {
-            cmd.output()
-        })
-        .await
-        {
-            Ok(Ok(out)) => out,
-            _ => return Vec::new(),
-        };
+    let output = match observe_sidecar_output("list", mac, transport, || {
+        sidecar_output(cmd, SIDECAR_DEVICES_TIMEOUT)
+    })
+    .await
+    {
+        Ok(out) => out,
+        Err(_) => return Vec::new(),
+    };
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .map(str::trim)
@@ -299,31 +341,44 @@ fn sidecar_remote_command(action: &str, device: &str) -> String {
     )
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SidecarActionStatus {
+    Succeeded,
+    Failed,
+    Unconfirmed,
+}
+
 /// Run `SidecarLauncher <action> "<device>"` on the chosen Mac.
-/// Returns `(success, detail)` where detail is trimmed stdout/stderr.
-async fn run_sidecar_action(mac: &str, action: &str, device: &str) -> (bool, String) {
+async fn run_sidecar_action(
+    mac: &str,
+    action: &str,
+    device: &str,
+) -> (SidecarActionStatus, String) {
     let remote = sidecar_remote_command(action, device);
     let Some((mut cmd, transport)) = sidecar_launcher(mac, &[action, device], &remote) else {
-        return (false, format!("알 수 없는 호스트: {mac}"));
+        return (
+            SidecarActionStatus::Failed,
+            format!("알 수 없는 호스트: {mac}"),
+        );
     };
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    wait_for_sidecar_action(mac, action, transport, || cmd.output()).await
+    wait_for_sidecar_action(mac, action, transport, || {
+        sidecar_output(cmd, SIDECAR_ACTION_TIMEOUT)
+    })
+    .await
 }
 
-async fn wait_for_sidecar_action<F>(
+async fn wait_for_sidecar_action<F: Future<Output = io::Result<Output>>>(
     mac: &str,
     action: &str,
     transport: &str,
     execute: impl FnOnce() -> F,
-) -> (bool, String)
-where
-    F: Future<Output = io::Result<Output>>,
-{
-    match observe_sidecar_output(action, mac, transport, SIDECAR_ACTION_TIMEOUT, execute).await {
-        Ok(Ok(output)) => {
+) -> (SidecarActionStatus, String) {
+    match observe_sidecar_output(action, mac, transport, execute).await {
+        Ok(output) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
             let mut detail = String::new();
@@ -336,10 +391,22 @@ where
                 }
                 detail.push_str(stderr.trim());
             }
-            (output.status.success(), detail)
+            let status = if output.status.success() {
+                SidecarActionStatus::Succeeded
+            } else {
+                SidecarActionStatus::Failed
+            };
+            (status, detail)
         }
-        Ok(Err(e)) => (false, format!("실행 실패: {e}")),
-        Err(_) => (false, "시간 초과(20s)".to_string()),
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            let status = if transport == "local" {
+                SidecarActionStatus::Failed
+            } else {
+                SidecarActionStatus::Unconfirmed
+            };
+            (status, "시간 초과(20s)".to_string())
+        }
+        Err(e) => (SidecarActionStatus::Failed, format!("실행 실패: {e}")),
     }
 }
 
@@ -452,17 +519,26 @@ pub(super) async fn handle_sidecar_interaction(
                 .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
                 .await?;
 
-            let (ok, detail) = run_sidecar_action(&mac, action, &device).await;
+            let (status, detail) = run_sidecar_action(&mac, action, &device).await;
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
-                "  [{ts}] ◀ [{user_name}] /sidecar {action} mac={mac} device={device} ok={ok}"
+                "  [{ts}] ◀ [{user_name}] /sidecar {action} mac={mac} device={device} status={status:?}"
             );
 
-            let head = match (ok, action) {
-                (true, "connect") => format!("✅ **{mac}** 에 `{device}` Sidecar 연결됨"),
-                (true, _) => format!("✅ **{mac}** 에서 `{device}` Sidecar 해제됨"),
-                (false, "connect") => format!("⛔ **{mac}** `{device}` 연결 실패"),
-                (false, _) => format!("⛔ **{mac}** `{device}` 해제 실패"),
+            let head = match (status, action) {
+                (SidecarActionStatus::Succeeded, "connect") => {
+                    format!("✅ **{mac}** 에 `{device}` Sidecar 연결됨")
+                }
+                (SidecarActionStatus::Succeeded, _) => {
+                    format!("✅ **{mac}** 에서 `{device}` Sidecar 해제됨")
+                }
+                (SidecarActionStatus::Failed, "connect") => {
+                    format!("⛔ **{mac}** `{device}` 연결 실패")
+                }
+                (SidecarActionStatus::Failed, _) => format!("⛔ **{mac}** `{device}` 해제 실패"),
+                (SidecarActionStatus::Unconfirmed, _) => {
+                    format!("⚠️ **{mac}** `{device}` 원격 결과 미확인")
+                }
             };
             let body = if detail.is_empty() {
                 head
@@ -489,6 +565,87 @@ pub(super) async fn handle_sidecar_interaction(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sidecar_launcher_is_reaped_on_timeout_and_cancellation() {
+        use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = dir.path().join("launcher.py");
+        std::fs::write(
+            &launcher,
+            r#"import os, pathlib, sys, time
+if len(sys.argv) == 1:
+    print('iPad')
+    print('done', file=sys.stderr)
+else:
+    pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
+    time.sleep(8)
+    pathlib.Path(sys.argv[2]).touch()
+"#,
+        )
+        .unwrap();
+
+        for timeout in [true, false] {
+            let pid_file = dir.path().join(format!("pid-{timeout}"));
+            let sentinel = dir.path().join(format!("sentinel-{timeout}"));
+            let mut command = sidecar_command("python3");
+            command
+                .args([&launcher, &pid_file, &sentinel])
+                .stdout(Stdio::piped());
+            if timeout {
+                // Exercise explicit timeout cleanup independently of cancellation cleanup.
+                command.kill_on_drop(false);
+            }
+            let budget = if timeout {
+                Duration::from_secs(2)
+            } else {
+                WAIT_CAP
+            };
+            let mut running = Box::pin(sidecar_output(command, budget));
+            let pid: libc::pid_t = tokio::select! {
+                started = poll_within(async || {
+                    let pid = std::fs::read_to_string(&pid_file).map_err(|e| e.to_string())?;
+                    pid.parse::<libc::pid_t>().map_err(|e| e.to_string())
+                }, WAIT_CAP, "Sidecar launcher pid") => started.unwrap(),
+                result = &mut running => panic!("launcher exited before writing its pid: {result:?}"),
+            };
+            let reaped = || {
+                // Signal 0 observes the process without changing it.
+                let result = unsafe { libc::kill(pid, 0) };
+                result == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            };
+
+            if timeout {
+                let error = await_within(running, WAIT_CAP).await.unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                assert!(reaped(), "launcher {pid} still present at timeout return");
+            } else {
+                drop(running);
+                poll_within(
+                    async || reaped().then_some(()).ok_or_else(|| pid.to_string()),
+                    Duration::from_secs(2),
+                    "canceled Sidecar launcher reaped",
+                )
+                .await
+                .unwrap();
+            }
+            assert!(!sentinel.exists());
+        }
+
+        let mut command = sidecar_command("python3");
+        command
+            .arg(&launcher)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = await_within(sidecar_output(command, WAIT_CAP), WAIT_CAP)
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"iPad\n");
+        assert_eq!(output.stderr, b"done\n");
+    }
+
     #[test]
     fn sidecar_wait_observability_records_timeout_once() {
         use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -500,10 +657,18 @@ mod tests {
             .unwrap();
         let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
             let result = runtime.block_on(await_within(
-                wait_for_sidecar_action("mac-mini", "connect", "ssh", std::future::pending),
+                wait_for_sidecar_action("mac-mini", "connect", "ssh", || async {
+                    Err(io::Error::from(io::ErrorKind::TimedOut))
+                }),
                 WAIT_CAP,
             ));
-            assert_eq!(result, (false, "시간 초과(20s)".to_string()));
+            assert_eq!(
+                result,
+                (
+                    SidecarActionStatus::Unconfirmed,
+                    "시간 초과(20s)".to_string()
+                )
+            );
         });
         let warnings: Vec<_> = logs
             .lines()

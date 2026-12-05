@@ -51,9 +51,30 @@ pub fn source_for_turn(
     unspooled_version: Option<u32>,
     deadline: Instant,
 ) -> Option<(spool::Cursor, u32)> {
+    let (dir, _publication, cursor) = source_snapshot(root, channel, path, file)?;
+    let version = spool::turn_version(&dir, &cursor, range, unspooled_version, deadline)?;
+    Some((cursor, version))
+}
+
+/// Checks whether a bound source can still be captured when its turn has no readable layout.
+pub fn source_cursor(
+    root: &Path,
+    channel: u64,
+    path: &Path,
+    file: (u64, u64),
+) -> Option<spool::Cursor> {
+    source_snapshot(root, channel, path, file).map(|(_, _, cursor)| cursor)
+}
+
+fn source_snapshot(
+    root: &Path,
+    channel: u64,
+    path: &Path,
+    file: (u64, u64),
+) -> Option<(PathBuf, super::durable::LockedFile, spool::Cursor)> {
     let store = OStore::existing(root)?;
     let dir = store.channel_dir(channel);
-    let _publication = super::source_refresh::snapshot(&dir).ok()??;
+    let publication = super::source_refresh::snapshot(&dir).ok()??;
     let init = store.read_init(channel).ok()??;
     let mut sources: Vec<SourceId> = init.sources.into_iter().map(|s| s.source_id).collect();
     let boundary = dir.join(rotation::BOUNDARY_FILE);
@@ -75,11 +96,7 @@ pub fn source_for_turn(
             .join(format!("{}.json", spool::source_key(&source))),
         64 * 1024,
     )?;
-    if cursor.source != source {
-        return None;
-    }
-    let version = spool::turn_version(&dir, &cursor, range, unspooled_version, deadline)?;
-    Some((cursor, version))
+    (cursor.source == source).then_some((dir, publication, cursor))
 }
 
 pub fn stamp(root: &Path, channel: u64) -> Option<std::time::SystemTime> {

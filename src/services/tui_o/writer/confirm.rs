@@ -80,18 +80,8 @@ async fn scan<P: DiscordPort>(
     channel: u64,
     anchor: u64,
     payload: &str,
-    notices: Option<&NoticeState>,
+    excluded: &impl Fn(&SeenMessage) -> bool,
 ) -> Result<Seen, String> {
-    let allowed = |id| {
-        notices.is_none_or(|state| {
-            !state.reserved_ids.contains(&id)
-                && !state.imported.values().any(|reserved| *reserved == id)
-                && !matches!(
-                    state.migration.as_ref().map(|snapshot| &snapshot.history),
-                    Some(MigrationHistory::Fixed { lower, upper }) if *lower < id && id <= *upper
-                )
-        })
-    };
     let (mut after, mut seen) = (anchor, Seen::default());
     for _ in 0..MAX_PAGES {
         let mut page = bounded(port.history_after(channel, after))
@@ -101,7 +91,7 @@ async fn scan<P: DiscordPort>(
         seen.listed |= !page.is_empty();
         for message in page
             .iter()
-            .filter(|m| m.author_id == port.bot_id() && allowed(m.id))
+            .filter(|m| m.author_id == port.bot_id() && !m.content.is_empty() && !excluded(m))
         {
             if message.content == payload {
                 seen.exact.push(message.id);
@@ -154,29 +144,30 @@ pub async fn settle<P: DiscordPort>(
         payload,
         earlier_same_payload,
         proof_ids,
-        None,
+        |_| false,
     )
     .await
 }
 
-async fn settle_filtered<P: DiscordPort>(
+/// `excluded` identifies same-bot messages already attributed to another delivery.
+pub(crate) async fn settle_filtered<P: DiscordPort>(
     port: &P,
     channel: u64,
     anchor: u64,
     payload: &str,
     earlier_same_payload: bool,
     proof_ids: &[u64],
-    notices: Option<&NoticeState>,
+    excluded: impl Fn(&SeenMessage) -> bool,
 ) -> Verdict {
     let looks = async {
         tokio::time::sleep(FIRST_LOOK).await;
-        if let Ok(seen) = scan(port, channel, anchor, payload, notices).await
+        if let Ok(seen) = scan(port, channel, anchor, payload, &excluded).await
             && let Some(verdict) = judge(&seen.exact, earlier_same_payload)
         {
             return verdict;
         }
         tokio::time::sleep(LAST_LOOK - FIRST_LOOK).await;
-        match scan(port, channel, anchor, payload, notices).await {
+        match scan(port, channel, anchor, payload, &excluded).await {
             Err(reason) => Verdict::Unresolved(reason),
             Ok(seen) => match judge(&seen.exact, earlier_same_payload) {
                 Some(verdict) => verdict,
@@ -212,7 +203,15 @@ pub(super) async fn settle_notice<P: DiscordPort>(
         payload,
         earlier_same_payload,
         proof_ids,
-        Some(notices),
+        |message| {
+            let id = message.id;
+            notices.reserved_ids.contains(&id)
+                || notices.imported.values().any(|reserved| *reserved == id)
+                || matches!(
+                    notices.migration.as_ref().map(|snapshot| &snapshot.history),
+                    Some(MigrationHistory::Fixed { lower, upper }) if *lower < id && id <= *upper
+                )
+        },
     )
     .await
 }
