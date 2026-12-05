@@ -347,7 +347,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
         &pool,
         OutboxMessage {
             target: TARGET,
-            content: "⚠️ 스톨 의심: 요청자 <@343742347365974026>",
+            content: "⚠️ 스톨 의심: 요청자 <@100000000000000021>",
             bot: "notify",
             source: "stall_watchdog",
             reason_code: Some("stall_watchdog_suspected_stall"),
@@ -367,7 +367,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     let content = posts[1].1["content"].as_str().unwrap();
     assert_inline(content);
     assert!(
-        content.contains("<@343742347365974026>"),
+        content.contains("<@100000000000000021>"),
         "stall provider POST must preserve the requester user mention"
     );
     assert!(
