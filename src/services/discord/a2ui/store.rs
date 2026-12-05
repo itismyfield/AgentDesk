@@ -1,3 +1,4 @@
+use adk_runtime::services::tui_o::shadow::{PieceDigest, UnitKey};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{PgPool, types::Json};
@@ -6,8 +7,6 @@ use super::{
     DetectedReply,
     projection::{HiddenProjection, Projection, record_projection},
 };
-
-use crate::services::tui_o::shadow::{PieceDigest, UnitKey};
 
 pub struct CardKey<'a> {
     pub unit: &'a UnitKey,

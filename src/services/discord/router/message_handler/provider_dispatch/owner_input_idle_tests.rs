@@ -11,7 +11,7 @@ use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::router::message_handler::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, ClaudeLegacyProbe,
 };
-use crate::test_support::wait::{WAIT_CAP, join_within};
+use crate::test_support::wait::{WAIT_CAP, join_within, poll_within};
 
 const ASSISTANT: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"answer {n}"}]}}"#;
 
@@ -145,7 +145,11 @@ fn enters(renderer: &Path) -> usize {
 /// answer ahead of it leaves the transcript ending Busy, so the turn's read never ends.
 fn user_row_landed(renderer: &Path, transcript: &Path) -> bool {
     let body = fs::read_to_string(renderer.join("body")).unwrap();
-    let rows = fs::read_to_string(transcript).unwrap();
+    let rows = match fs::read_to_string(transcript) {
+        Ok(rows) => rows,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(error) => panic!("read transcript: {error}"),
+    };
     rows.lines().any(|line| {
         serde_json::from_str::<serde_json::Value>(line)
             .is_ok_and(|row| row["type"] == "user" && row["message"]["content"] == body)
@@ -1197,6 +1201,77 @@ fn idle_turn(
     (result, receiver.try_iter().collect())
 }
 
+#[test]
+fn idle_observer_delivers_the_first_input_before_its_transcript_exists() {
+    for stale_exists in [false, true] {
+        idle_observer_with_mismatched_restored_binding(stale_exists);
+    }
+}
+
+fn idle_observer_with_mismatched_restored_binding(stale_exists: bool) {
+    use crate::test_support::wait::recv_within;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let home = _root.path().join("claude-home");
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "CLAUDE_CONFIG_DIR",
+        &home,
+    );
+    let rig = rig(
+        "oi-idle-no-file",
+        7_272_593,
+        "normal",
+        view("", false),
+        IDLE,
+    );
+    let session = uuid::Uuid::new_v4().to_string();
+    let restored_dir = tempfile::tempdir().unwrap();
+    let live_path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+        restored_dir.path(),
+        &session,
+        Some(&home),
+    )
+    .unwrap();
+    fs::create_dir_all(live_path.parent().unwrap()).unwrap();
+    let stale_path = rig.renderer.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    if stale_exists {
+        fs::write(&stale_path, IDLE).unwrap();
+    }
+    fs::remove_file(rig.transcript()).unwrap();
+    std::os::unix::fs::symlink(&live_path, rig.transcript()).unwrap();
+    rehydrate(&rig, &session);
+    let mut binding =
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&rig.name).unwrap();
+    binding.output_path = stale_path.display().to_string();
+    register_tmux_runtime_binding(&rig.name, binding);
+    crate::services::claude_tui::readiness::test_support::pre_source(&rig.name, &stale_path);
+    assert!(!live_path.exists());
+
+    let mut answering = answers(&rig);
+    let (drive, inbox) = rig.drive();
+    rig.wake(&drive);
+    let front = recv_within(&inbox, WAIT_CAP);
+    let cached = if stale_exists {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        session
+    };
+    let at = (cached.as_str(), restored_dir.path());
+    let (result, sent) = idle_turn(&rig, at, answering.token(), front, |_| None);
+    answering.finish();
+    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(enters(&rig.renderer), 1);
+    assert!(live_path.is_file());
+    assert_eq!(
+        fs::read_to_string(&stale_path).ok().as_deref(),
+        stale_exists.then_some(IDLE)
+    );
+    assert!(sent.iter().any(|message| matches!(message,
+        StreamMessage::Text { content } if content.contains("answer 1"))));
+    assert!(matches!(rig.bind(), TurnBind::Settled(_)));
+}
+
 /// After a person's turn ends, one wake hands two queued inputs to an idle pane whose transcript only
 /// its binding names: in order, each pasted, entered and answered once, then nothing more.
 #[test]
@@ -1212,22 +1287,13 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
     rig.runtime.block_on(admitted);
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
-    let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Settled)>();
-    let fronts = std::sync::Mutex::new(fronts);
-    let idle: Handoff = Arc::new(move |front| {
-        let (settled, answer) = tokio::sync::oneshot::channel();
-        let sent = fronts.lock().unwrap().send((front, settled));
-        Box::pin(async move {
-            sent.map_err(|e| e.to_string())?;
-            answer.await.map_err(|e| e.to_string())?
-        })
-    });
-    let drive = owner_drive(
+    let (idle, inbox) = handoff_inbox();
+    let (drive, passes) = metadata_hold::observe_pass(owner_drive(
         (rig.mailbox.clone(), None),
         (ProviderKind::Claude, rig.channel),
         idle,
         None,
-    );
+    ));
     // The person's turn ends; the supervisor's boundary wake is the one event.
     let mut file = fs::OpenOptions::new()
         .append(true)
@@ -1268,10 +1334,7 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
         (1, 1),
         "{said:?}"
     );
-    assert!(
-        inbox.recv_timeout(Duration::from_secs(3)).is_err(),
-        "nothing more is handed on"
-    );
+    metadata_hold::assert_finished_pass(&passes, &inbox);
     let snapshot = rig.snapshot();
     assert!(
         snapshot["items"].as_array().unwrap().is_empty(),
@@ -1783,19 +1846,19 @@ async fn a_boot_recovery_hands_the_kept_front_to_the_owner_drive() {
         handle.v2_adopt(queue.0, queue.1).await.unwrap();
         let _ = admit(&handle, &kept, AdmissionTicket::new()).await;
     }
+    let wakes = crate::services::discord::queue_io::cancel_backstop_test_support::owner_wakes;
+    let before = wakes(channel);
     recover(&shared, channel).await;
+    assert!(wakes(channel) > before, "recovery did not wake the drive");
     let mailbox = shared.mailbox(channel);
-    let granted =
-        || mailbox.v2_request(|slot| Ok(slot.as_ref().is_some_and(|o| o.front_outstanding())));
-    let mut handed = false;
-    for _ in 0..100 {
-        handed = granted().await.unwrap();
-        if handed {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(handed, "the recovered owner's drive granted its kept front");
+    let granted = || mailbox.v2_request(|s| Ok(s.as_ref().is_some_and(|o| o.front_outstanding())));
+    let sample = async || {
+        let handed = granted().await.unwrap();
+        handed.then_some(()).ok_or_else(|| "front pending".into())
+    };
+    poll_within(sample, Duration::from_secs(5), "kept front grant")
+        .await
+        .unwrap();
 }
 
 /// Stands in for the live path's driver after it replaced the stale pane: the pane runs again under
@@ -1835,6 +1898,8 @@ fn relaunch(
             .then_some(())
             .ok_or("respawn failed")?;
         wait("relaunched", || ready.exists());
+        let replies = format!("{ASSISTANT}\n{IDLE}");
+        fs::write(ready.with_file_name("answer-turns"), replies).map_err(|e| e.to_string())?;
         let hook = scope::launch_hook().ok_or("no owner hook")?;
         let target = scope::created_tmux_target("claude", &name)?;
         let source = json!({"kind":"pre_source","expected_session_id":null,
@@ -1867,16 +1932,7 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
     crate::services::tmux_common::write_tmux_session_auth_profile(&rig.name, "account-a").unwrap();
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
-    let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Settled)>();
-    let fronts = std::sync::Mutex::new(fronts);
-    let idle: Handoff = Arc::new(move |front| {
-        let (settled, answer) = tokio::sync::oneshot::channel();
-        let sent = fronts.lock().unwrap().send((front, settled));
-        Box::pin(async move {
-            sent.map_err(|e| e.to_string())?;
-            answer.await.map_err(|e| e.to_string())?
-        })
-    });
+    let (idle, inbox) = handoff_inbox();
     let drive = owner_drive(
         (rig.mailbox.clone(), None),
         (ProviderKind::Claude, rig.channel),
@@ -1888,7 +1944,6 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
         .open(rig.transcript())
         .unwrap();
     writeln!(file, "{}", IDLE.trim_end()).unwrap();
-    let mut answering = answers(&rig);
     {
         let _entered = rig.runtime.enter();
         crate::services::discord::queue_io::input_owner::drive::wake(drive);
@@ -1898,12 +1953,10 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
         handed.push(front.1.text.clone());
         rehydrate(&rig, &session);
         let at = (session.as_str(), elsewhere.path());
-        let (first, observed) = (handed.len() == 1, answering.token());
-        let driver =
-            |sender: &Sender<StreamMessage>| first.then(|| relaunch(&rig, at, sender, observed));
-        let cancel = answering.token();
-        let (result, sent) = idle_turn(&rig, at, cancel, (front, settled), driver);
-        answering.check();
+        let driver = |sender: &Sender<StreamMessage>| {
+            (handed.len() == 1).then(|| relaunch(&rig, at, sender, fresh()))
+        };
+        let (result, sent) = idle_turn(&rig, at, fresh(), (front, settled), driver);
         assert_eq!(result, Ok(()), "{handed:?}");
         assert!(
             CLAUDE_LEGACY_PROBE.lock().unwrap().is_none(),
@@ -1917,11 +1970,11 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
             break;
         }
     }
-    answering.finish();
     assert_eq!(handed, [PROMPT, "second question"], "in order, each once");
-    let events = rig.events();
+    let events = events(&rig.renderer);
     let count = |key: &str| events.iter().filter(|e| *e == key).count();
     assert_eq!((count("paste"), count("Enter")), (2, 2), "{events:?}");
+    assert_eq!(count("answer-and-end"), 2, "{events:?}");
     let answered = |n: &str| said.iter().filter(|text| text.contains(n)).count();
     assert_eq!(
         (answered("answer 1"), answered("answer 2")),

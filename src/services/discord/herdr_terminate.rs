@@ -42,7 +42,6 @@ pub struct ExplicitTerminate {
     request: OperatorTerminate,
     after: Option<Postlude>,
     by_pane: bool,
-    clear_placed: bool,
 }
 impl From<OperatorTerminate> for ExplicitTerminate {
     fn from(request: OperatorTerminate) -> Self {
@@ -50,7 +49,6 @@ impl From<OperatorTerminate> for ExplicitTerminate {
             request,
             after: None,
             by_pane: false,
-            clear_placed: false,
         }
     }
 }
@@ -73,15 +71,7 @@ impl OperatorTerminate {
             request: self,
             after: Some(Box::new(move |held| after(held).boxed())),
             by_pane: false,
-            clear_placed: false,
         }
-    }
-}
-impl ExplicitTerminate {
-    /// A clear may close a placed Claude Pending only through the never-started proof.
-    pub fn for_clear(mut self) -> Self {
-        self.clear_placed = true;
-        self
     }
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -370,20 +360,9 @@ pub async fn terminate_explicit_herdr(
         request,
         after,
         by_pane,
-        clear_placed,
     } = request.into();
     let resume_retired = after.is_some();
-    match terminate_scoped(
-        request,
-        shared,
-        pool,
-        None,
-        resume_retired,
-        (by_pane, clear_placed),
-        None,
-    )
-    .await
-    {
+    match terminate_scoped(request, shared, pool, None, resume_retired, by_pane, None).await {
         Ok((exclusion, wake)) => {
             let result = match after {
                 Some(after) => after(exclusion).await,
@@ -418,7 +397,7 @@ async fn terminate_scoped(
     pool: &PgPool,
     expected: Option<http_force::Expected>,
     resume_retired: bool,
-    (by_pane, clear_placed): (bool, bool),
+    by_pane: bool,
     never_started: Option<&NeverStartedTerminate>,
 ) -> Result<(RetiredExclusion, retired_wake::RetiredWake), TerminationResult> {
     use TerminationResult::{Indeterminate, Refused};
@@ -460,12 +439,7 @@ async fn terminate_scoped(
         .await
         .map_err(Refused)?;
     // An automatic end settles no turn: any turn holding the channel refuses it before a fence.
-    let retired = record.state == HostedState::Retired;
-    let placed = record.state == HostedState::Pending
-        && record.owner.provider == "claude"
-        && record.expected.is_none()
-        && (clear_placed || never_started.is_some());
-    if (never_started.is_some() || placed) && turn.is_some() {
+    if never_started.is_some() && turn.is_some() {
         return Err(Refused("turn active".into()));
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -494,7 +468,8 @@ async fn terminate_scoped(
     {
         return Err(Refused("captured turn runs another dispatch".into()));
     }
-    let target = if retired || placed {
+    let retired = record.state == HostedState::Retired;
+    let target = if retired {
         None
     } else {
         let target = herdr_endpoints()
@@ -506,18 +481,7 @@ async fn terminate_scoped(
             target
         })
     };
-    let mut placed_end = None;
-    let fence = if placed {
-        if let Some(asked) = never_started {
-            asked.qualify(&shared, channel, true).await?;
-        }
-        let target = herdr_endpoints()
-            .placed_pending_target(record)
-            .ok_or_else(|| Refused("missing placed Pending endpoint".into()))?;
-        let (fence, created) = never_started::placed_fence(channel, record, &target)?;
-        placed_end = Some((target, created));
-        Arc::new(fence)
-    } else if let Some(target) = &target {
+    let fence = if let Some(target) = &target {
         let shut = match never_started {
             Some(asked) => asked.fence(&shared, channel, record, target).await,
             None => target
@@ -598,18 +562,6 @@ async fn terminate_scoped(
         if record.state != HostedState::Retired {
             retire_confirmed(pool, &row, record).await?;
         }
-    } else if let Some((target, created)) = placed_end {
-        let current = async {
-            if let Some(asked) = never_started {
-                asked.qualify(&shared, channel, true).await?;
-            }
-            if load(pool, &request.session_key).await.as_ref() != Ok(&row) {
-                return Err(Refused("placed Pending changed before close".into()));
-            }
-            Ok(())
-        };
-        never_started::end_placed(target, created, &fence, unsent, current).await?;
-        retire_confirmed(pool, &row, record).await?;
     }
     let token = turn.as_ref().map(|turn| turn.token.clone());
     let nonce = record.execution_nonce.clone();
@@ -644,13 +596,6 @@ async fn close_fenced(
     })
     .await
     .map_err(|e| TerminationResult::Indeterminate(e.to_string()))?;
-    sent_close(result, fence)
-}
-
-fn sent_close(
-    result: HerdrTerminateResult,
-    fence: &TerminationFence,
-) -> Result<(), TerminationResult> {
     if !matches!(
         result,
         HerdrTerminateResult::Acknowledged | HerdrTerminateResult::Indeterminate(_)

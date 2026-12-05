@@ -1,7 +1,7 @@
 use serde_json::Value;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use super::tui_jsonl_tail::{JsonlTailWindow, read_recent_jsonl_window};
 use crate::services::agent_protocol::{RuntimeHandoffKind, codex_payload_turn_id};
 use crate::services::provider::ProviderKind;
 
@@ -12,6 +12,8 @@ mod claude_meta;
 pub(crate) use claude_meta::{
     CompactionStep, IdleCompaction, closed_compactions as claude_closed_compactions,
     completed_reply as claude_completed_reply, idle_metadata as claude_idle_metadata,
+    measured_turn_duration as claude_measured_turn_duration,
+    quiet_stop_summary as claude_quiet_stop_summary,
 };
 #[path = "tui_turn_state/completion_scan.rs"]
 mod completion_scan;
@@ -459,6 +461,54 @@ fn observe_jsonl_window_turn_state(
     } else {
         TuiTurnState::Unknown
     }
+}
+
+/// Result of a bounded tail read: the parsed lines plus whether the window
+/// reached the start of the file. `window_covers_file` is `false` when bytes
+/// precede the window — i.e. there may be an older terminator we did not read.
+struct JsonlTailWindow {
+    lines: Vec<String>,
+    window_covers_file: bool,
+}
+
+fn read_recent_jsonl_window(
+    path: &Path,
+    window_bytes: u64,
+) -> Result<JsonlTailWindow, std::io::Error> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(JsonlTailWindow {
+                lines: Vec::new(),
+                window_covers_file: true,
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(window_bytes);
+    if start > 0 {
+        file.seek(SeekFrom::Start(start))?;
+    }
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    // Discard the partial first line before decoding: seek may split UTF-8.
+    // Retained lines must still be valid UTF-8; never repair them lossily.
+    let retained = if start > 0 && !buf.starts_with(b"\n") {
+        &buf[buf
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(buf.len(), |i| i + 1)..]
+    } else {
+        &buf[..]
+    };
+    let text = std::str::from_utf8(retained)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let lines = text.lines().map(ToString::to_string).collect();
+    Ok(JsonlTailWindow {
+        lines,
+        window_covers_file: start == 0,
+    })
 }
 
 /// #3221: the exact set of trailing `[Request interrupted by user…]` markers

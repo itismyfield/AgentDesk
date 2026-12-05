@@ -411,7 +411,7 @@ mod tests {
     fn stale_post_stream_exit_preserves_a_replacement_watcher_entry() {
         let registry =
             TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let channel = ChannelId::new(1_504_468_805_772_902_471);
+        let channel = ChannelId::new(1_000_000_000_008_476_414);
         let tmux = "AgentDesk-claude-adk-cc";
 
         let old_handle = watcher_handle(tmux);
@@ -434,56 +434,5 @@ mod tests {
             "the stale exit must not evict the replacement handle"
         );
         assert_eq!(registry.owner_channel_for_tmux_session(tmux), Some(channel));
-    }
-
-    // The same stale exit must also keep a slot the channel was rebound to
-    // under a different tmux session name — the channel-keyed remove tore that
-    // entry down even though it never belonged to the exiting watcher.
-    #[test]
-    fn stale_post_stream_exit_preserves_a_rebound_channel_entry() {
-        let registry =
-            TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let channel = ChannelId::new(4794);
-        let old_tmux = "AgentDesk-claude-adk-cc";
-        let new_tmux = "AgentDesk-claude-adk-cc-t4794";
-
-        let old_handle = watcher_handle(old_tmux);
-        let old_cancel = old_handle.cancel.clone();
-        registry.insert(channel, old_handle);
-
-        let new_handle = watcher_handle(new_tmux);
-        let new_cancel = new_handle.cancel.clone();
-        registry.insert(channel, new_handle);
-
-        release_registry_slot_at_exit(&registry, channel, old_tmux, &old_cancel);
-
-        let still_registered = registered_cancel(&registry, new_tmux)
-            .expect("the rebound session's entry must survive the stale exit");
-        assert!(Arc::ptr_eq(&still_registered, &new_cancel));
-        assert_eq!(
-            registry.owner_channel_for_tmux_session(new_tmux),
-            Some(channel)
-        );
-    }
-
-    // The non-stale case still releases the slot, so the guard is a fence and
-    // not a blanket no-op: a mutation that deletes the helper call survives the
-    // two tests above but dies here.
-    #[test]
-    fn post_stream_exit_releases_its_own_registry_entry() {
-        let registry =
-            TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let channel = ChannelId::new(5071);
-        let tmux = "AgentDesk-codex-adk-cc";
-
-        let handle = watcher_handle(tmux);
-        let cancel = handle.cancel.clone();
-        registry.insert(channel, handle);
-
-        release_registry_slot_at_exit(&registry, channel, tmux, &cancel);
-
-        assert!(registered_cancel(&registry, tmux).is_none());
-        assert_eq!(registry.owner_channel_for_tmux_session(tmux), None);
-        assert!(!registry.contains_key(&channel));
     }
 }

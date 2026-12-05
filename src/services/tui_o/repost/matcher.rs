@@ -130,11 +130,6 @@ pub struct Attribution {
 }
 
 impl Attribution {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn is_clear_for_test(&self) -> bool {
-        self.is_clear()
-    }
-
     /// Nothing seen could be this piece.
     pub(crate) fn is_clear(&self) -> bool {
         self.found.is_empty()
@@ -142,11 +137,6 @@ impl Attribution {
             && self.unattributed.is_empty()
             && self.damaged.is_empty()
             && self.unreadable.is_empty()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn distinct_ids_for_test(&self) -> usize {
-        self.distinct_ids()
     }
 
     /// Distinct ids known to be this piece's messages.

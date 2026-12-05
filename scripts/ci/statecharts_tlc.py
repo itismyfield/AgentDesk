@@ -39,10 +39,6 @@ CONFIG_TIMEOUTS = {
     "campaign-execution/CampaignVerificationClaimKept.cfg": (
         600.0, "Full claim state space: nine invariants and five liveness properties require "
         "eight TLC runs plus fairness validation; keep every rule and state."),
-    "decision-request/Fixed.cfg": (
-        840.0, "354,332 distinct states; nineteen invariants and three liveness properties need "
-        "four TLC runs plus fairness validation. Measured GH 168-295 s, GCP 319-520 s (#8608); "
-        "1.5x the slowest, rounded up to a minute; keep every rule and state."),
 }
 
 # tlc2.output.EC message codes and tlc2.TLC exit codes (tla2tools 1.7.4).

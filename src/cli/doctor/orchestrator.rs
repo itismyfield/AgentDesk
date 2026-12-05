@@ -6,6 +6,7 @@ use fd_usage::{fd_usage_near_limit, fd_usage_percent};
 
 mod health_snapshot;
 use health_snapshot::fetch_health_snapshot;
+mod provider_bindings;
 mod provider_credentials;
 use provider_credentials::{check_claude_cswap_global_conflict, check_credential_permissions};
 
@@ -20,12 +21,13 @@ use crate::domain::fix_safety::FixSafety;
 
 mod api_exposure;
 mod config_dir_checks;
+mod db_checks;
 mod disk_usage;
 use disk_usage::check_disk_usage;
 mod configuration_audit;
+mod optional_connector_checks;
 use crate::cli::dcserver;
 use crate::config;
-use crate::services::operator_connectors as connectors;
 use crate::services::provider::{ProviderKind, ProviderRuntimeProbe};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -851,7 +853,6 @@ use herdr_policy::build_core_checks;
 
 fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let configured = configured_provider_names(cfg, snapshot);
-    let opencode_configured = configured.contains("opencode");
     let qwen_configured = configured.contains("qwen");
     vec![
         check_runtime_path(),
@@ -861,92 +862,14 @@ fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec
             snapshot,
         ),
         check_provider_cli(ProviderKind::Codex, configured.contains("codex"), snapshot),
-        check_provider_cli(ProviderKind::OpenCode, opencode_configured, snapshot),
-        check_opencode_mcp_config(opencode_configured),
-        check_opencode_serve_health_probe(opencode_configured),
         check_provider_cli(ProviderKind::Qwen, qwen_configured, snapshot),
         check_qwen_settings_files(qwen_configured),
         check_qwen_auth_hints(qwen_configured),
         check_qwen_runtime_artifacts(qwen_configured),
-        check_provider_bindings(cfg, snapshot),
+        provider_bindings::check_provider_bindings(cfg, snapshot),
         check_claude_cswap_global_conflict(),
         check_credential_permissions(cfg),
     ]
-}
-
-fn check_opencode_mcp_config(configured: bool) -> Check {
-    let available = crate::services::mcp_config::provider_has_memento_mcp(&ProviderKind::OpenCode);
-    if available {
-        Check::ok(
-            "provider_opencode_mcp",
-            CheckGroup::ProviderRuntime,
-            "OpenCode MCP config",
-            "memento MCP is visible through runtime config or ~/.config/opencode/opencode.json",
-        )
-        .with_expected_actual("memento MCP configured", "memento MCP configured")
-    } else if configured {
-        Check::warn(
-            "provider_opencode_mcp",
-            CheckGroup::ProviderRuntime,
-            "OpenCode MCP config",
-            "memento MCP not visible for OpenCode",
-            "configure the memento server in runtime mcp_servers or the top-level mcp in ~/.config/opencode/opencode.json.",
-        )
-        .with_expected_actual("memento MCP configured", "memento MCP missing")
-        .with_next_steps(vec![
-            "agentdesk doctor --json".to_string(),
-            "jq '.mcp' ~/.config/opencode/opencode.json".to_string(),
-        ])
-    } else {
-        Check::ok(
-            "provider_opencode_mcp",
-            CheckGroup::ProviderRuntime,
-            "OpenCode MCP config",
-            "OpenCode is not configured",
-        )
-        .with_expected_actual("OpenCode configured if needed", "OpenCode not configured")
-    }
-}
-
-fn check_opencode_serve_health_probe(configured: bool) -> Check {
-    if !configured {
-        return Check::ok(
-            "provider_opencode_serve",
-            CheckGroup::ProviderRuntime,
-            "OpenCode serve health",
-            "OpenCode is not configured",
-        )
-        .with_expected_actual(
-            "OpenCode serve probe required when configured",
-            "not configured",
-        );
-    }
-
-    let working_dir = std::env::current_dir()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| ".".to_string());
-    match crate::services::opencode::probe_serve_health(&working_dir) {
-        Ok(detail) => Check::ok(
-            "provider_opencode_serve",
-            CheckGroup::ProviderRuntime,
-            "OpenCode serve health",
-            detail,
-        )
-        .with_expected_actual("opencode serve /global/health returns 200", "healthy"),
-        Err(error) => Check::fail(
-            "provider_opencode_serve",
-            CheckGroup::ProviderRuntime,
-            "OpenCode serve health",
-            error,
-            "Check CLI installation, configuration files, and provider/model authentication status to ensure opencode serve starts normally.",
-        )
-        .with_expected_actual("opencode serve /global/health returns 200", "probe failed")
-        .with_next_steps(vec![
-            "opencode --version".to_string(),
-            "opencode serve --hostname 127.0.0.1 --port 0".to_string(),
-            format!("tail -n 200 {}", dcserver_log_hint()),
-        ]),
-    }
 }
 
 fn check_health_db_dashboard(snapshot: &HealthSnapshot) -> Check {
@@ -1105,150 +1028,6 @@ fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
     }
 }
 
-fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSnapshot) -> Check {
-    let mut health_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut disconnected = Vec::new();
-    if let Some(providers) = health_providers(snapshot) {
-        for entry in providers {
-            if let Some(name) = entry.get("name").and_then(Value::as_str) {
-                *health_counts.entry(name.to_string()).or_default() += 1;
-                if entry.get("connected").and_then(Value::as_bool) == Some(false) {
-                    disconnected.push(name.to_string());
-                }
-            }
-        }
-    }
-
-    let duplicate_providers: Vec<String> = health_counts
-        .iter()
-        .filter(|(_, count)| **count > 1)
-        .map(|(name, count)| format!("{name}x{count}"))
-        .collect();
-
-    let mut bot_bound_agents = BTreeSet::new();
-    let mut bot_bound_providers = BTreeSet::new();
-    for bot in cfg.discord.bots.values() {
-        if let Some(agent) = bot
-            .agent
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            bot_bound_agents.insert(agent.to_string());
-        }
-        if let Some(provider) = bot
-            .provider
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            bot_bound_providers.insert(provider.to_string());
-        }
-    }
-
-    let mut bindings = Vec::new();
-    let mut missing_channels = Vec::new();
-    let mut missing_runtime_providers = Vec::new();
-    let mut missing_auth_hints = Vec::new();
-    for agent in &cfg.agents {
-        let mut agent_has_channel = false;
-        for (slot_provider, channel) in agent.channels.iter() {
-            let Some(target) = channel.target() else {
-                continue;
-            };
-            agent_has_channel = true;
-            let provider = channel
-                .provider()
-                .unwrap_or_else(|| slot_provider.to_string());
-            let target_kind = if channel.channel_id().is_some() {
-                "id"
-            } else if channel.channel_name().is_some() {
-                "name"
-            } else {
-                "alias"
-            };
-            if !health_counts.contains_key(&provider) {
-                missing_runtime_providers.push(format!("{}:{provider}", agent.id));
-            }
-            let has_auth_hint =
-                bot_bound_agents.contains(&agent.id) || bot_bound_providers.contains(&provider);
-            if !has_auth_hint {
-                missing_auth_hints.push(format!("{}:{provider}", agent.id));
-            }
-            bindings.push(json!({
-                "agent_id": agent.id,
-                "agent_provider": agent.provider,
-                "channel_provider": provider,
-                "target_kind": target_kind,
-                "target": target,
-                "has_bot_binding": has_auth_hint
-            }));
-        }
-        if !agent_has_channel {
-            missing_channels.push(format!("{}:{}", agent.id, agent.provider));
-        }
-    }
-
-    missing_runtime_providers.sort();
-    missing_runtime_providers.dedup();
-    missing_auth_hints.sort();
-    missing_auth_hints.dedup();
-    disconnected.sort();
-    disconnected.dedup();
-
-    let has_binding_issues = !disconnected.is_empty()
-        || !missing_channels.is_empty()
-        || !missing_runtime_providers.is_empty()
-        || !missing_auth_hints.is_empty()
-        || !duplicate_providers.is_empty();
-    let detail = format!(
-        "bindings={} duplicate_providers={} disconnected={} missing_channels={} missing_runtime_providers={} missing_auth_hints={}",
-        bindings.len(),
-        duplicate_providers.len(),
-        disconnected.len(),
-        missing_channels.len(),
-        missing_runtime_providers.len(),
-        missing_auth_hints.len()
-    );
-    let evidence = json!({
-        "bindings": bindings,
-        "duplicate_providers": duplicate_providers,
-        "disconnected_providers": disconnected,
-        "missing_channels": missing_channels,
-        "missing_runtime_providers": missing_runtime_providers,
-        "missing_auth_hints": missing_auth_hints,
-    });
-
-    if !has_binding_issues {
-        Check::ok(
-            "provider_bindings",
-            CheckGroup::ProviderRuntime,
-            "Provider Bindings",
-            detail.clone(),
-        )
-        .with_subsystem("provider_binding")
-        .with_expected_actual("provider/agent/channel bindings consistent", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
-    } else {
-        Check::warn(
-            "provider_bindings",
-            CheckGroup::ProviderRuntime,
-            "Provider Bindings",
-            detail.clone(),
-            "Check agent/provider/channel binding and Discord bot auth hints separately.",
-        )
-        .with_subsystem("provider_binding")
-        .with_expected_actual("provider/agent/channel bindings consistent", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
-        .with_next_steps(vec![
-            "agentdesk doctor --json".to_string(),
-            format!("tail -n 200 {}", dcserver_log_hint()),
-        ])
-    }
-}
-
 #[derive(Debug)]
 struct PermissionFinding {
     label: &'static str,
@@ -1310,66 +1089,8 @@ fn permission_finding(label: &'static str, path: &Path, _sensitive: bool) -> Per
 fn build_all_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let mut checks = build_core_checks(cfg, snapshot);
     checks.extend(build_provider_checks(cfg, snapshot));
-    checks.extend(build_optional_connector_checks());
+    checks.extend(optional_connector_checks::build_optional_connector_checks());
     checks
-}
-
-fn build_optional_connector_checks() -> Vec<Check> {
-    connectors::optional_connector_statuses()
-        .into_iter()
-        .map(optional_connector_check)
-        .collect()
-}
-
-fn optional_connector_check(status: connectors::OptionalConnectorStatus) -> Check {
-    let (id, name) = optional_connector_check_identity(status.id);
-    let evidence = json!({
-        "connector": status.id,
-        "state": status.state.as_str(),
-        "source": status.source.as_deref(),
-        "reason": status.reason,
-        "optional": status.optional,
-        "env_var": status.env_var,
-        "capabilities": &status.capabilities,
-        "setup_actions": &status.setup_actions,
-    });
-    let check = match status.state {
-        connectors::OptionalConnectorState::Ready
-        | connectors::OptionalConnectorState::Skipped
-        | connectors::OptionalConnectorState::MissingConfig => {
-            Check::ok(id, CheckGroup::OptionalConnectors, name, status.detail.clone())
-        }
-        connectors::OptionalConnectorState::MissingPath
-        | connectors::OptionalConnectorState::MissingProvider
-        | connectors::OptionalConnectorState::InvalidConfig => Check::warn(
-            id,
-            CheckGroup::OptionalConnectors,
-            name,
-            status.detail.clone(),
-            format!(
-                "{} is not ready (state={}). Core runtime can continue, but connector-backed routines stay disabled until setup is fixed.",
-                status.env_var,
-                status.state.as_str()
-            ),
-        )
-        .with_expected_actual("optional connector ready or not configured", status.state.as_str())
-        .with_next_steps(status.setup_actions.clone()),
-    };
-
-    let check = if let Some(source) = &status.source {
-        check.with_path(source.clone())
-    } else {
-        check
-    };
-    check.with_evidence(evidence)
-}
-
-fn optional_connector_check_identity(id: &str) -> (&'static str, &'static str) {
-    match id {
-        "obsidian_agent_prompts" => ("optional_obsidian_agents", "Obsidian agent prompts"),
-        "obsidian_skill_root" => ("optional_obsidian_skill_root", "Obsidian skill root"),
-        _ => ("optional_connector", "Optional connector"),
-    }
 }
 
 fn summarize_checks(checks: &[Check]) -> DoctorSummary {
@@ -3069,318 +2790,6 @@ fn check_service_manager() -> Check {
     )
 }
 
-fn check_db_integrity(cfg: &config::Config) -> Check {
-    let db_path = cfg.data.dir.join(&cfg.data.db_name);
-    if crate::db::postgres::database_enabled(cfg) {
-        return Check::ok(
-            "db_integrity",
-            CheckGroup::Core,
-            "Legacy SQLite DB",
-            format!("demoted while Postgres is enabled: {}", db_path.display()),
-        )
-        .with_subsystem("sqlite_cache")
-        .with_fix_safety(FixSafety::ReadOnly)
-        .with_security_exposure(SecurityExposure::LocalPath)
-        .with_path(db_path.display().to_string())
-        .with_expected_actual(
-            "Postgres source-of-truth active; SQLite local artifact is non-authoritative",
-            "legacy SQLite integrity check demoted",
-        );
-    }
-    return Check::warn(
-        "db_integrity",
-        CheckGroup::Core,
-        "Legacy SQLite DB",
-        format!("retired from normal builds: {}", db_path.display()),
-        "Postgres is the AgentDesk source-of-truth; legacy SQLite integrity checks are no longer compiled.",
-    )
-    .with_subsystem("sqlite_cache")
-    .with_fix_safety(FixSafety::ReadOnly)
-    .with_security_exposure(SecurityExposure::LocalPath)
-    .with_path(db_path.display().to_string())
-    .with_expected_actual("Postgres source-of-truth active", "SQLite check retired");
-}
-
-fn check_postgres_connection(cfg: &config::Config) -> Check {
-    let summary = crate::db::postgres::database_summary(cfg);
-    if !crate::db::postgres::database_enabled(cfg) {
-        return Check::ok(
-            "postgres_connection",
-            CheckGroup::Core,
-            "PostgreSQL",
-            "disabled",
-        )
-        .with_expected_actual("postgres bootstrap configured", "disabled");
-    }
-
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            return Check::fail(
-                "postgres_connection",
-                CheckGroup::Core,
-                "PostgreSQL",
-                format!("{summary} — runtime init failed"),
-                "postgres 연결 검증용 async runtime 생성에 실패했습니다.",
-            )
-            .with_expected_actual(
-                "postgres check runtime initializes",
-                format!("runtime build failed: {error}"),
-            );
-        }
-    };
-
-    match runtime.block_on(crate::db::postgres::connect(cfg)) {
-        Ok(Some(pool)) => {
-            let migration_status = runtime.block_on(crate::db::postgres::migration_status(&pool));
-            let checksum_mismatches = runtime
-                .block_on(crate::db::postgres::applied_migration_checksum_mismatch_details(&pool));
-            drop(pool);
-            match (migration_status, checksum_mismatches) {
-                (Ok(status), Ok(checksum_mismatches))
-                    if postgres_migration_status_is_healthy(&status, &checksum_mismatches) =>
-                {
-                    let pending = status.pending_versions.len();
-                    Check::ok(
-                        "postgres_connection",
-                        CheckGroup::Core,
-                        "PostgreSQL",
-                        format!(
-                            "{summary} — ok; applied={} resolved={} pending={pending}",
-                            status.applied.len(),
-                            status.resolved_versions.len(),
-                        ),
-                    )
-                    .with_subsystem("postgres")
-                    .with_evidence(json!({
-                        "applied_count": status.applied.len(),
-                        "resolved_count": status.resolved_versions.len(),
-                        "pending_versions": status.pending_versions,
-                        "checksum_mismatches": checksum_mismatch_evidence(&checksum_mismatches),
-                    }))
-                    .with_expected_actual("postgres connection and migration metadata readable", "ok")
-                }
-                (Ok(status), Ok(checksum_mismatches)) => Check::fail(
-                    "postgres_connection",
-                    CheckGroup::Core,
-                    "PostgreSQL",
-                    format!(
-                        "{summary} — migration drift: missing_from_resolved={:?} unsuccessful={:?} checksum_mismatches={}",
-                        status.missing_from_resolved,
-                        unsuccessful_migration_versions(&status),
-                        format_checksum_mismatches(&checksum_mismatches)
-                    ),
-                    "Postgres _sqlx_migrations contains drift or unsuccessful migration records.",
-                )
-                .with_subsystem("postgres")
-                .with_fix_safety(FixSafety::NotFixable)
-                .with_security_exposure(SecurityExposure::OperationalMetadata)
-                .with_evidence(json!({
-                    "applied_count": status.applied.len(),
-                    "resolved_count": status.resolved_versions.len(),
-                    "missing_from_resolved": status.missing_from_resolved,
-                    "unsuccessful_versions": unsuccessful_migration_versions(&status),
-                    "pending_versions": status.pending_versions,
-                    "checksum_mismatches": checksum_mismatch_evidence(&checksum_mismatches),
-                }))
-                .with_expected_actual(
-                    "applied migrations all exist in resolved migrations, succeeded, and checksum-matched",
-                    "migration drift, checksum mismatch, or unsuccessful migration",
-                ),
-                (Err(error), _) => Check::fail(
-                    "postgres_connection",
-                    CheckGroup::Core,
-                    "PostgreSQL",
-                    format!("{summary} — migration metadata failed"),
-                    "Postgres connection succeeded but read-only migration metadata could not be queried.",
-                )
-                .with_subsystem("postgres")
-                .with_fix_safety(FixSafety::NotFixable)
-                .with_security_exposure(SecurityExposure::OperationalMetadata)
-                .with_expected_actual("read-only _sqlx_migrations query succeeds", error),
-                (_, Err(error)) => Check::fail(
-                    "postgres_connection",
-                    CheckGroup::Core,
-                    "PostgreSQL",
-                    format!("{summary} — migration checksum verification failed"),
-                    "Postgres connection succeeded but read-only migration checksum metadata could not be queried.",
-                )
-                .with_subsystem("postgres")
-                .with_fix_safety(FixSafety::NotFixable)
-                .with_security_exposure(SecurityExposure::OperationalMetadata)
-                .with_expected_actual("read-only _sqlx_migrations checksum query succeeds", error),
-            }
-        }
-        Ok(None) => Check::ok(
-            "postgres_connection",
-            CheckGroup::Core,
-            "PostgreSQL",
-            "disabled",
-        )
-        .with_expected_actual("postgres bootstrap configured", "disabled"),
-        Err(error) => Check::fail(
-            "postgres_connection",
-            CheckGroup::Core,
-            "PostgreSQL",
-            format!("{summary} — failed"),
-            "check the DATABASE_URL or database configuration values (host/port/dbname/user/password).",
-        )
-        .with_expected_actual("postgres connection succeeds", error)
-        .with_next_steps(vec![
-            "agentdesk doctor --json".to_string(),
-            format!("tail -n 200 {}", dcserver_log_hint()),
-        ]),
-    }
-}
-
-fn unsuccessful_migration_versions(status: &crate::db::postgres::MigrationStatus) -> Vec<i64> {
-    status
-        .applied
-        .iter()
-        .filter(|migration| !migration.success)
-        .map(|migration| migration.version)
-        .collect()
-}
-
-fn checksum_mismatch_evidence(
-    mismatches: &[crate::db::postgres::MigrationChecksumMismatch],
-) -> Vec<Value> {
-    mismatches
-        .iter()
-        .map(|mismatch| {
-            json!({
-                "version": mismatch.version,
-                "applied_checksum": mismatch.applied_checksum,
-                "resolved_checksum": mismatch.resolved_checksum,
-            })
-        })
-        .collect()
-}
-
-fn format_checksum_mismatches(
-    mismatches: &[crate::db::postgres::MigrationChecksumMismatch],
-) -> String {
-    if mismatches.is_empty() {
-        return "[]".to_string();
-    }
-    let parts = mismatches
-        .iter()
-        .map(|mismatch| {
-            format!(
-                "version={} applied_checksum={} resolved_checksum={}",
-                mismatch.version, mismatch.applied_checksum, mismatch.resolved_checksum
-            )
-        })
-        .collect::<Vec<_>>();
-    format!("[{}]", parts.join(", "))
-}
-
-fn postgres_migration_status_is_healthy(
-    status: &crate::db::postgres::MigrationStatus,
-    checksum_mismatches: &[crate::db::postgres::MigrationChecksumMismatch],
-) -> bool {
-    status.missing_from_resolved.is_empty()
-        && unsuccessful_migration_versions(status).is_empty()
-        && checksum_mismatches.is_empty()
-}
-
-fn check_stale_zero_byte_db_files(cfg: &config::Config) -> Check {
-    let Some(runtime_root) = crate::config::runtime_root() else {
-        return Check::warn(
-            "stale_db_files",
-            CheckGroup::Core,
-            "Stale DB Files",
-            "runtime root unresolved",
-            "verify the canonical DB path and clean up zero-byte stale DB files in the runtime root.",
-        )
-        .with_expected_actual(
-            "runtime root path resolvable",
-            "runtime root path unresolved",
-        );
-    };
-
-    let canonical_db_path = cfg.data.dir.join(&cfg.data.db_name);
-    let stale_paths = stale_zero_byte_db_candidates(&runtime_root, &canonical_db_path);
-    if crate::db::postgres::database_enabled(cfg) {
-        if stale_paths.is_empty() {
-            return Check::ok(
-                "stale_db_files",
-                CheckGroup::Core,
-                "Legacy SQLite Stale Files",
-                format!(
-                    "no zero-byte legacy SQLite files near {}",
-                    runtime_root.display()
-                ),
-            )
-            .with_subsystem("sqlite_cache")
-            .with_path(runtime_root.display().to_string())
-            .with_expected_actual(
-                "Postgres source-of-truth active with no stale zero-byte SQLite files",
-                "no stale local artifacts found",
-            );
-        }
-
-        return Check::warn(
-            "stale_db_files",
-            CheckGroup::Core,
-            "Legacy SQLite Stale Files",
-            format!(
-                "{} zero-byte legacy SQLite file(s) near {}",
-                stale_paths.len(),
-                runtime_root.display()
-            ),
-            "Postgres is enabled; these zero-byte SQLite files are stale local artifacts and can be removed with the explicit repair flag.",
-        )
-        .with_subsystem("sqlite_cache")
-        .with_fix_safety(FixSafety::ExplicitDbRepairRequired)
-        .with_security_exposure(SecurityExposure::LocalPath)
-        .with_path(runtime_root.display().to_string())
-        .with_expected_actual(
-            "Postgres source-of-truth active with no stale zero-byte SQLite files",
-            format!("{} stale local artifact(s)", stale_paths.len()),
-        )
-        .with_next_steps(vec![
-            "agentdesk doctor --fix --repair-sqlite-cache".to_string()
-        ]);
-    }
-    if stale_paths.is_empty() {
-        return Check::ok(
-            "stale_db_files",
-            CheckGroup::Core,
-            "Stale DB Files",
-            format!(
-                "none near {} (canonical DB: {})",
-                runtime_root.display(),
-                canonical_db_path.display()
-            ),
-        )
-        .with_path(runtime_root.display().to_string())
-        .with_expected_actual("no zero-byte stale DB files", "no zero-byte stale DB files");
-    }
-
-    let listed = stale_paths
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    Check::warn(
-        "stale_db_files",
-        CheckGroup::Core,
-        "Stale DB Files",
-        format!("zero-byte stale DB file(s): {listed}"),
-        format!(
-            "the canonical DB is {}; do not open guessed paths with sqlite3. Clean up stale files with agentdesk doctor --fix if necessary.",
-            canonical_db_path.display()
-        ),
-    )
-    .with_path(runtime_root.display().to_string())
-    .with_expected_actual("no zero-byte stale DB files", listed)
-    .with_next_steps(vec!["agentdesk doctor --fix".to_string()])
-}
-
 fn check_github_repo_registry(cfg: &config::Config) -> Check {
     let db_path = cfg.data.dir.join(&cfg.data.db_name);
     if crate::db::postgres::database_enabled(cfg) {
@@ -3525,10 +2934,10 @@ pub fn cmd_doctor(options: DoctorOptions) -> Result<(), String> {
 
 #[cfg(test)]
 mod profile_filter_tests {
+    use super::db_checks::{checksum_mismatch_evidence, format_checksum_mismatches};
     use super::{
         Check, CheckGroup, DoctorOptions, HealthSnapshot, build_json_report,
-        check_group_from_report, check_mailbox_consistency, checksum_mismatch_evidence,
-        doctor_profile_includes_check, format_checksum_mismatches,
+        check_group_from_report, check_mailbox_consistency, doctor_profile_includes_check,
     };
     use crate::cli::doctor::contract::{DoctorProfile, RunContext};
     use serde_json::json;
