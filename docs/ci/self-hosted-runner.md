@@ -54,6 +54,20 @@ and its `Check preinstalled` step together (`scripts/ci/preinstalled_tools_wirin
 rejects a mismatch). Then install the new prebuilt binary on the host. Until the
 host has it, jobs download it through install-action.
 
-The host cargo shim keeps the last N machine slots for CI jobs when
-`/etc/adk/cargo_ci_reserve` holds N; the WSL host sets 1. CI cargo (runner
-environment with `ADK_CARGO_PRIORITY`) may take any slot, and lane builds use the rest.
+Both shims keep the last slots for CI according to `/etc/adk/cargo_ci_reserve`.
+On WSL, `/etc/adk/cargo_slots` is 3 and `/etc/adk/cargo_ci_reserve` is 1.
+CI can use all three slots. Lane builds share the first two slots even
+after aging. To apply the [#8344 shim patch](../operator-patches/8344-cargo-ci-reserve.patch),
+stage `cargo-shim/cargo` and `test_cargo_shim.py` from the lane skill's
+`scripts/` under `lane/`, and `shim/cargo` from
+`/usr/local/lib/adk-ci-runner/` under `wsl-runner/`. Run `git apply <patch-path>`
+from the staging root.
+
+- **DoD ④.** At 17:57 KST on 2026-12-04, two GCP runners were online and
+  both WSL runners were offline. The [GCP landing build](https://github.com/itismyfield/AgentDesk/actions/runs/47285713037/job/144882047476)
+  logged zero `machine cargo slots busy` waits. WSL lane and CI overlap remains unverified.
+- **DoD ⑤.** After WSL restarts, run a landing PR CI build in the same WSL
+  lock pool while two lane builds hold the shared slots and another lane
+  has waited at least 30 minutes. With memory available, verify that CI takes
+  slot 2 with zero `machine cargo slots busy` waits and that the aged lane
+  starts only after a shared slot opens. Count `HEAVY_BUDGET` waits separately.
