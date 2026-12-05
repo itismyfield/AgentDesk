@@ -1,7 +1,7 @@
 //! Exact host observation for a queued start and its held-front watch.
 use super::{
-    ChannelId, ChannelMailboxHandle, FrontClaim, ProviderKind, Screen, Shared, StartProbe,
-    TurnHost, Value, claude_handoff, owned_busy::dead_bound, start_target,
+    ChannelId, ChannelMailboxHandle, FrontClaim, ProviderKind, Screen, Shared, TurnHost, Value,
+    claude_handoff, owned_busy::dead_bound, start_target,
 };
 
 pub(super) enum Observed {
@@ -235,13 +235,6 @@ pub(super) fn wait(
     context: &Value,
 ) -> super::Wait {
     let mut said = None;
-    let transcript_unknown = matches!(
-        &observed,
-        Observed::Unrecovered {
-            held_reason: Some("jsonl_unknown"),
-            ..
-        }
-    );
     let cause = match observed {
         Observed::Native(Screen::Ready) => return super::Wait::Go,
         Observed::Reject(reason) => return super::Wait::Reject(reason),
@@ -269,13 +262,7 @@ pub(super) fn wait(
             observed.native().unwrap_or(Screen::Ready)
         })
     };
-    super::Wait::Watch(
-        cause,
-        StartProbe {
-            read: Box::new(read),
-            transcript_unknown,
-        },
-    )
+    super::Wait::Watch(cause, Box::new(read))
 }
 
 /// Changes to either waiting reason reach info; a repeated pair stays at debug.

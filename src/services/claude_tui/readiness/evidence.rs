@@ -1,6 +1,7 @@
 //! Bounded transcript evidence, including the terminal and activity before a completed compact.
 use crate::services::tui_turn_state::{
     CompactionStep, IdleCompaction, claude_completed_reply, claude_idle_metadata,
+    claude_reply_close_metadata,
 };
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -46,6 +47,7 @@ pub(super) enum End {
 pub(super) struct Tail {
     pub stamp: Stamp,
     pub end: End,
+    completed_reply: bool,
     pub terminal: u64,
     pub activity: u64,
     pub activity_start: u64,
@@ -95,6 +97,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
     let mut tail = Tail {
         stamp,
         end: End::None,
+        completed_reply: false,
         terminal: 0,
         activity: 0,
         activity_start: 0,
@@ -153,6 +156,10 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             _ => {}
         }
         let ended = tail.end != End::None;
+        let completed_reply = claude_completed_reply(&record);
+        tail.completed_reply = completed_reply
+            || (tail.completed_reply
+                && (claude_idle_metadata(&record) || claude_reply_close_metadata(&record)));
         match record["type"].as_str()? {
             "result" => {
                 tail.end = End::Hard;
@@ -194,7 +201,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                     }
                     Some(text)
                 });
-                tail.end = if claude_completed_reply(&record) {
+                tail.end = if completed_reply {
                     tail.terminal = offset;
                     End::Reply
                 } else if record["type"] == "user"
@@ -218,7 +225,9 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             // Claude writes it right after `mode` in its session-state block; only a resume start
             // reads that as a turn starting. Alone it is unread and ends what came before.
             "permission-mode" => {
-                if !after_mode && tail.end != End::Reply {
+                let completed =
+                    tail.end == End::Reply || (tail.end == End::Hard && tail.completed_reply);
+                if !after_mode && !completed {
                     tail.end = End::None;
                     tail.terminal = 0;
                 }

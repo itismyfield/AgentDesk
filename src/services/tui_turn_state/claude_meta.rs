@@ -23,12 +23,7 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
         state,
         TuiTurnState::Unknown | TuiTurnState::Streaming | TuiTurnState::UserSubmitted
     ) && !open
-        && completed_tail(&window).unwrap_or_else(|| {
-            tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |wider| {
-                completed_tail(&wider)
-            })
-            .unwrap_or(false)
-        })
+        && completed_reply_at_tail(path, &window, false)
     {
         return TuiTurnState::Idle;
     }
@@ -124,9 +119,20 @@ fn decides_running(window: &JsonlTailWindow) -> bool {
     state != TuiTurnState::Unknown
 }
 
+fn completed_reply_at_tail(path: &Path, window: &JsonlTailWindow, require_close: bool) -> bool {
+    completed_tail(window, require_close).unwrap_or_else(|| {
+        tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |wider| {
+            completed_tail(&wider, require_close)
+        })
+        .unwrap_or(false)
+    })
+}
+
 /// `None` asks for more bytes when the cut tail contains only metadata.
-fn completed_tail(window: &JsonlTailWindow) -> Option<bool> {
+fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool> {
     let mut metadata = false;
+    let mut closed = false;
+    let mut native = None;
     for line in window
         .lines
         .iter()
@@ -136,22 +142,36 @@ fn completed_tail(window: &JsonlTailWindow) -> Option<bool> {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             return Some(false);
         };
+        if let Some(id) = record["sessionId"]
+            .as_str()
+            .or_else(|| record["session_id"].as_str())
+        {
+            if native.as_deref().is_some_and(|seen| seen != id) {
+                return Some(false);
+            }
+            native.get_or_insert_with(|| id.to_owned());
+        }
         if completed_reply(&record) {
-            return Some(metadata);
+            return Some(metadata && (!require_close || closed));
         }
         // Claude can write its stop summary and duration between the finished reply
         // and the session markers. Require the reply itself across those markers.
-        let closing = record["type"] == "system"
-            && matches!(
-                record["subtype"].as_str(),
-                Some("stop_hook_summary" | "turn_duration")
-            );
+        let closing = reply_close_metadata(&record);
         if !closing && !idle_metadata(&record) {
             return Some(false);
         }
         metadata = true;
+        closed |= closing;
     }
     window.window_covers_file.then_some(false)
+}
+
+pub(crate) fn reply_close_metadata(record: &Value) -> bool {
+    record["type"] == "system"
+        && matches!(
+            record["subtype"].as_str(),
+            Some("stop_hook_summary" | "turn_duration")
+        )
 }
 
 #[derive(Default)]
@@ -449,7 +469,8 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
 }
 
 /// For a writer that adds input to a running turn: past the markers Claude writes after each
-/// prompt, a typed prompt or tool result is also still running. Never a new Idle.
+/// prompt, a typed prompt or tool result is also still running. A reply with closing evidence
+/// can prove Idle through the markers.
 pub(super) fn observe_running(path: &Path) -> TuiTurnState {
     let Some((window, open)) = window(path, decides_running) else {
         return TuiTurnState::Unknown;
@@ -464,6 +485,9 @@ pub(super) fn observe_running(path: &Path) -> TuiTurnState {
     };
     if state != TuiTurnState::Unknown {
         return state;
+    }
+    if !open && completed_reply_at_tail(path, &window, true) {
+        return TuiTurnState::Idle;
     }
     match walk(&window, past_marker_running, past_marker_partial) {
         state if state.is_busy() => state,

@@ -750,23 +750,9 @@ mod start_wait;
 enum Wait {
     Go,
     Event(Screen),
-    Watch(Screen, StartProbe),
+    Watch(Screen, held_watch::ScreenProbe),
     /// Its channel's Bound execution can never be recovered by this owner: settled after claim.
     Reject(String),
-}
-
-struct StartProbe {
-    read: held_watch::ScreenProbe,
-    transcript_unknown: bool,
-}
-
-impl StartProbe {
-    fn new(read: held_watch::ScreenProbe) -> Self {
-        Self {
-            read,
-            transcript_unknown: false,
-        }
-    }
 }
 
 /// Whether a start must wait for its pane's idle: a turn AgentDesk did not start holds the channel,
@@ -786,7 +772,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
                 Screen::Unknown
             }
         };
-        return Wait::Watch(Screen::Unknown, StartProbe::new(Box::new(read)));
+        return Wait::Watch(Screen::Unknown, Box::new(read));
     }
     let (provider, id) = (&shared.provider, channel.get());
     let mut hold = start_wait::durable_hold(provider, id);
@@ -872,7 +858,7 @@ fn named_wait(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
             Err(_) => Screen::Unknown,
         }
     };
-    Wait::Watch(Screen::Unknown, StartProbe::new(Box::new(read)))
+    Wait::Watch(Screen::Unknown, Box::new(read))
 }
 
 /// A start's read of its own pane: a running or unreadable native turn holds it with a watch of
@@ -882,7 +868,7 @@ fn native_wait(provider: &ProviderKind, target: NativeTarget) -> Wait {
     let read = move || native_read(&provider, &target);
     match read() {
         Screen::Ready | Screen::Gone => Wait::Go,
-        cause => Wait::Watch(cause, StartProbe::new(Box::new(read))),
+        cause => Wait::Watch(cause, Box::new(read)),
     }
 }
 
@@ -988,16 +974,9 @@ async fn start_idle(
     if let Some(cause) = wait.cause() {
         held_watch::readiness::start_clock(&mailbox, channel.get(), &front, cause).await;
     }
-    if let Wait::Watch(_, probe) = wait {
-        held_watch::arm(channel.get(), probe.read);
+    if let Wait::Watch(_, read) = wait {
+        crate::services::discord::queue_io::input_owner::held_watch::arm(channel.get(), read);
         hold_start(&mailbox, channel, &front).await;
-        if probe.transcript_unknown
-            && !crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel.get())
-        {
-            // Staged starts record their deadline in start_clock. Apply a durable
-            // readiness deadline here for other starts held by an unreadable turn.
-            held_watch::readiness::hold(drive(&shared, channel), &front).await;
-        }
         return Err(START_WAITS.into());
     }
     if let Wait::Event(_) = wait {

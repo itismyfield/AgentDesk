@@ -12,6 +12,7 @@ mod claude_meta;
 pub(crate) use claude_meta::{
     CompactionStep, IdleCompaction, closed_compactions as claude_closed_compactions,
     completed_reply as claude_completed_reply, idle_metadata as claude_idle_metadata,
+    reply_close_metadata as claude_reply_close_metadata,
 };
 #[path = "tui_turn_state/completion_scan.rs"]
 mod completion_scan;
