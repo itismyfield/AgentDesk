@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -14,10 +16,62 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 
 import run_multi_provider_matrix as matrix  # noqa: E402
+import run_tui_relay as driver  # noqa: E402
 from tui_relay import assertions  # noqa: E402
 
 
 class MatrixConfig(unittest.TestCase):
+    def test_cell_release_archives_only_created_threads_before_emitting_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for thread, created in (("301", True), ("302", False)):
+                path = Path(tmp) / f"{thread}.json"
+                path.write_text(json.dumps({"id": thread, "kind": "thread", "parent_channel_id": "100",
+                                            "name": f"leg-7--{thread}", "created": created}))
+                paths.extend(["--receipt", str(path)])
+            args = ["run_tui_relay.py", "cell-release", "--cell", "codex-tui", "--run-id", "leg-7",
+                    "--parent-channel-id", "100", "--event-writer", "/fixture/ev.sh", *paths]
+            routine = Path(tmp) / "routine.json"
+            routine.write_text(json.dumps({"routine": {"id": "routine-7", "name": "leg-7--probe",
+                                                        "discord_thread_id": None}}))
+            runs = Path(tmp) / "runs.json"
+            runs.write_text(json.dumps({"runs": [{"routine_id": "routine-7", "id": "attempt-1",
+                                                  "finished_at": "2026-12-05T00:00:00Z",
+                                                  "run_spec": {"discord_thread_id": "303"}}]}))
+            args.extend(["--routine-receipt", str(routine), str(runs)])
+            archives = [["agentdesk", "discord", "thread-archive", thread, "--expect-parent", "100", "--json"]
+                        for thread in ("301", "302", "303")]
+            emit = ["bash", "/fixture/ev.sh", "CELL_RELEASE codex-tui leg-7"]
+
+            def run(command, **kwargs):
+                if command in archives:
+                    return subprocess.CompletedProcess(command, 0, stdout=json.dumps({
+                        "id": command[3], "parent_channel_id": "100", "archived": True,
+                    }))
+                self.assertEqual(command, emit)
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.object(sys, "argv", args), patch.object(subprocess, "run", side_effect=run) as calls:
+                self.assertEqual(driver.main(), 0)
+                self.assertEqual([call.args[0] for call in calls.call_args_list], [*archives, emit])
+
+            with patch.object(sys, "argv", args), patch.object(subprocess, "run") as calls:
+                calls.side_effect = subprocess.CalledProcessError(1, archives[0])
+                self.assertEqual(driver.main(), 1)
+                self.assertEqual([call.args[0] for call in calls.call_args_list], archives[:1])
+
+            foreign_args = ["another-leg" if item == "leg-7" else item for item in args]
+            with patch.object(sys, "argv", foreign_args), patch.object(subprocess, "run") as calls:
+                self.assertEqual(driver.main(), 1)
+                calls.assert_not_called()
+
+            foreign_runs = json.loads(runs.read_text())
+            foreign_runs["runs"][0]["routine_id"] = "another-routine"
+            runs.write_text(json.dumps(foreign_runs))
+            with patch.object(sys, "argv", args), patch.object(subprocess, "run") as calls:
+                self.assertEqual(driver.main(), 1)
+                calls.assert_not_called()
+
     def test_feature_accounting_keeps_partial_coverage_out_of_pass(self):
         for totals, expected in (({"pass": 1, "skipped_assertions": 2}, "partial"),
                                  ({"dormant": 3}, "partial"),
