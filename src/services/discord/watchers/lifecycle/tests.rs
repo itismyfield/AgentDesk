@@ -120,7 +120,7 @@ mod tests {
     fn turn_starts_reuse_healthy_runtime_path_incumbent_after_handoff() {
         let watchers =
             TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let owner = ChannelId::new(1_485_506_232_256_168_134);
+        let owner = ChannelId::new(9_400_000_000_084_760_001);
         let tmux_name = "AgentDesk-claude-adk-cc-respawn";
         let runtime_path = "/tmp/claude-runtime-after-respawn.jsonl";
         let provisional_path = "/tmp/agentdesk-wrapper-before-handoff.jsonl";

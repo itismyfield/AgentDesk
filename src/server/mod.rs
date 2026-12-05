@@ -5,14 +5,18 @@ mod dashboard_provision;
 #[cfg(test)]
 mod database_fixture_invariant_tests;
 pub mod dto;
+mod github_sync;
 pub(crate) mod issue_specs;
 pub(crate) mod maintenance;
 pub(crate) mod multinode_regression;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
+mod outbox_retry_policy;
 pub(crate) mod outbox_worker;
 mod policy_tick_logging;
+use outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
 use outbox_worker::message_outbox_loop;
+mod rate_limit_headers;
 mod rate_limit_profiles;
 mod rate_limit_sync;
 use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cache_entry};
@@ -48,10 +52,7 @@ const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
 const MEMORY_HEALTH_FIVE_MIN_REASON: &str = "OnTick5min";
 const FIVE_MIN_POLICY_TICK_INTERVAL: u64 = 10;
 const MESSAGE_OUTBOX_CLAIM_STALE_SECS: i64 = 300;
-const MESSAGE_OUTBOX_MAX_RETRY_COUNT: i64 = 4;
-const MESSAGE_OUTBOX_RETRY_BACKOFF_SECS: [i64; 4] = [60, 300, 900, 3600];
 const POLICY_TICK_ADVISORY_LOCK_ID: i64 = 7_801_001;
-const GITHUB_SYNC_ADVISORY_LOCK_ID: i64 = 7_801_002;
 const POLICY_TICK_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 const CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -988,6 +989,8 @@ mod policy_tick_schedule_tests {
 /// Fetch rate limits from the OpenAI API via the models endpoint (free, read-only).
 /// Parses `x-ratelimit-*` response headers into bucket format.
 async fn fetch_openai_rate_limits(api_key: &str) -> Result<Vec<serde_json::Value>, anyhow::Error> {
+    use self::rate_limit_headers::{parse_header_i64, parse_header_reset};
+
     let client = reqwest::Client::new();
     let resp = client
         .get("https://api.openai.com/v1/models")
@@ -1026,81 +1029,11 @@ async fn fetch_openai_rate_limits(api_key: &str) -> Result<Vec<serde_json::Value
     Ok(buckets)
 }
 
-fn parse_header_i64(headers: &reqwest::header::HeaderMap, name: &str) -> Option<i64> {
-    headers.get(name)?.to_str().ok()?.parse().ok()
-}
-
-/// Parse a rate-limit reset header into unix epoch seconds. Accepts RFC3339 (Anthropic) and
-/// relative durations such as `6m0s` (OpenAI).
-fn parse_header_reset(headers: &reqwest::header::HeaderMap, name: &str) -> i64 {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| parse_rate_limit_reset_value(s, chrono::Utc::now().timestamp()))
-        .unwrap_or(0)
-}
-
-fn parse_rate_limit_reset_value(value: &str, now: i64) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|dt| dt.timestamp())
-        .or_else(|| parse_rate_limit_duration_seconds(value).map(|seconds| now + seconds))
-}
-
-fn parse_rate_limit_duration_seconds(value: &str) -> Option<i64> {
-    let input = value.trim();
-    if input.is_empty() {
-        return None;
-    }
-    if let Ok(seconds) = input.parse::<i64>() {
-        return Some(seconds.max(0));
-    }
-
-    let mut total = 0.0_f64;
-    let mut number = String::new();
-    let mut consumed = false;
-    let chars = input.chars().collect::<Vec<_>>();
-    let mut index = 0;
-    while index < chars.len() {
-        let ch = chars[index];
-        if ch.is_ascii_digit() || ch == '.' {
-            number.push(ch);
-            index += 1;
-            continue;
-        }
-        if number.is_empty() {
-            return None;
-        }
-        let amount = number.parse::<f64>().ok()?;
-        number.clear();
-        let multiplier = match ch {
-            'd' => 86_400.0,
-            'h' => 3_600.0,
-            'm' => {
-                if chars.get(index + 1) == Some(&'s') {
-                    index += 1;
-                    0.001
-                } else {
-                    60.0
-                }
-            }
-            's' => 1.0,
-            _ => return None,
-        };
-        total += amount * multiplier;
-        consumed = true;
-        index += 1;
-    }
-
-    if !number.is_empty() || !consumed {
-        return None;
-    }
-    Some(total.ceil().max(0.0) as i64)
-}
-
 #[cfg(test)]
 mod rate_limit_header_tests {
-    use super::{parse_rate_limit_duration_seconds, parse_rate_limit_reset_value};
+    use super::rate_limit_headers::{
+        parse_rate_limit_duration_seconds, parse_rate_limit_reset_value,
+    };
 
     #[test]
     fn parses_openai_relative_reset_duration() {
@@ -1317,140 +1250,6 @@ async fn fetch_codex_oauth_usage(token: &str) -> Result<Vec<serde_json::Value>, 
     Ok(buckets)
 }
 
-/// Background task that periodically syncs GitHub issues for all registered repos.
-async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64) {
-    use std::time::Duration;
-
-    if !crate::github::gh_available() {
-        tracing::warn!("[github-sync] gh CLI not available — periodic sync disabled");
-        return;
-    }
-
-    tracing::info!(
-        "[github-sync] Periodic sync enabled (every {} minutes)",
-        interval_minutes
-    );
-
-    let interval = Duration::from_secs(interval_minutes * 60);
-
-    loop {
-        tokio::time::sleep(interval).await;
-        let sync_start = std::time::Instant::now();
-
-        let mut advisory_lock = match try_acquire_pg_singleton_lock(
-            &pg_pool,
-            GITHUB_SYNC_ADVISORY_LOCK_ID,
-            "github-sync",
-        )
-        .await
-        {
-            Ok(Some(conn)) => Some(conn),
-            Ok(None) => {
-                tracing::debug!("[github-sync] skipped: advisory lock held elsewhere");
-                continue;
-            }
-            Err(error) => {
-                tracing::warn!("[github-sync] advisory lock failed: {error}");
-                continue;
-            }
-        };
-
-        tracing::debug!("[github-sync] Running periodic sync...");
-
-        let repos = match crate::github::list_repos_pg(&pg_pool).await {
-            Ok(repos) => repos,
-            Err(error) => {
-                tracing::error!("[github-sync] Failed to list repos from PG: {error}");
-                record_periodic_job_execution_pg(
-                    &pg_pool,
-                    "github_sync",
-                    "error",
-                    sync_start.elapsed(),
-                )
-                .await;
-                if let Some(conn) = advisory_lock.take() {
-                    release_pg_singleton_lock(conn, GITHUB_SYNC_ADVISORY_LOCK_ID, "github-sync")
-                        .await;
-                }
-                continue;
-            }
-        };
-
-        let mut had_errors = false;
-        for repo in &repos {
-            if !repo.sync_enabled {
-                continue;
-            }
-
-            let issues = match crate::github::sync::fetch_issues(&repo.id) {
-                Ok(i) => i,
-                Err(e) => {
-                    tracing::warn!("[github-sync] Fetch failed for {}: {e}", repo.id);
-                    had_errors = true;
-                    continue;
-                }
-            };
-
-            match crate::github::triage::triage_new_issues_pg(&pg_pool, &repo.id, &issues).await {
-                Ok(count) if count > 0 => {
-                    tracing::info!("[github-sync] Triaged {count} new issues for {}", repo.id);
-                }
-                Err(error) => {
-                    tracing::warn!("[github-sync] Triage failed for {}: {error}", repo.id);
-                    had_errors = true;
-                }
-                _ => {}
-            }
-
-            match crate::github::sync::sync_github_issues_for_repo_pg(&pg_pool, &repo.id, &issues)
-                .await
-            {
-                Ok(result) => {
-                    if result.campaign_nodes.failed() {
-                        tracing::warn!(
-                            "[github-sync] {}: campaign node sync failed: {:?}",
-                            repo.id,
-                            result.campaign_nodes
-                        );
-                        had_errors = true;
-                    }
-                    if result.closed_count > 0
-                        || result.inconsistency_count > 0
-                        || result.stale_card_issue_check_count > 0
-                        || result.stale_card_issue_error_count > 0
-                    {
-                        tracing::info!(
-                            "[github-sync] {}: closed={}, inconsistencies={}, stale_issue_checks={}, stale_issue_batches={}, stale_issue_errors={}",
-                            repo.id,
-                            result.closed_count,
-                            result.inconsistency_count,
-                            result.stale_card_issue_check_count,
-                            result.stale_card_issue_batch_count,
-                            result.stale_card_issue_error_count
-                        );
-                    }
-                }
-                Err(error) => {
-                    tracing::error!("[github-sync] Sync failed for {}: {error}", repo.id);
-                    had_errors = true;
-                }
-            }
-        }
-
-        record_periodic_job_execution_pg(
-            &pg_pool,
-            "github_sync",
-            if had_errors { "error" } else { "ok" },
-            sync_start.elapsed(),
-        )
-        .await;
-
-        if let Some(conn) = advisory_lock.take() {
-            release_pg_singleton_lock(conn, GITHUB_SYNC_ADVISORY_LOCK_ID, "github-sync").await;
-        }
-    }
-}
-
 /// A `message_outbox` row claimed (up to 10 per batch) for in-process Discord delivery.
 #[derive(Clone, Debug)]
 struct PendingMessageOutboxRow {
@@ -1466,12 +1265,6 @@ struct PendingMessageOutboxRow {
         Result<Option<Arc<crate::services::message_outbox::StoredOutboxAttachment>>, &'static str>,
     claim_owner: String,
     claimed_at: chrono::DateTime<chrono::Utc>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MessageOutboxFailureAction {
-    Retry { retry_count: i64, backoff_secs: i64 },
-    Fail { retry_count: i64 },
 }
 
 // reason: callers branch on the variant only; the fields are kept for `Debug` diagnostics.
@@ -1545,32 +1338,14 @@ async fn release_session_for_terminal_outbox_failure(
     Ok(result.rows_affected())
 }
 
-fn message_outbox_failure_action(retry_count: i64) -> MessageOutboxFailureAction {
-    let next_retry_count = retry_count.saturating_add(1);
-    if next_retry_count > MESSAGE_OUTBOX_MAX_RETRY_COUNT {
-        return MessageOutboxFailureAction::Fail {
-            retry_count: next_retry_count,
-        };
-    }
-
-    let backoff_idx = (next_retry_count - 1) as usize;
-    let backoff_secs = MESSAGE_OUTBOX_RETRY_BACKOFF_SECS
-        .get(backoff_idx)
-        .copied()
-        .unwrap_or(3600);
-    MessageOutboxFailureAction::Retry {
-        retry_count: next_retry_count,
-        backoff_secs,
-    }
-}
-
 #[cfg(test)]
 mod message_outbox_retry_tests {
     use super::outbox_delivery_alert::outbox_alert_snippet;
+    use super::outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
     use super::{
-        MessageOutboxFailureAction, MessageOutboxLeaseUpdateError, drain_message_outbox_batch_once,
+        MessageOutboxLeaseUpdateError, drain_message_outbox_batch_once,
         is_terminal_turn_delivery_outbox_source, mark_message_outbox_sent_pg,
-        message_outbox_failure_action, session_can_be_released_for_terminal_outbox_failure,
+        session_can_be_released_for_terminal_outbox_failure,
     };
     use sqlx::Row as _;
 
