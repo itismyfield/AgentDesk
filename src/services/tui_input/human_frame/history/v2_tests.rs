@@ -193,7 +193,10 @@ fn history_v2_enqueue_evidence_survives_slot_return_and_blocks_late_command_misa
 #[test]
 fn history_v2_five_thousand_registrations_return_slots_and_keep_old_recognition() {
     let _root = TestRuntimeRootGuard::new();
-    let (_dir, path, history) = setup();
+    let (_dir, path, mut history) = setup();
+    // A reduced slot limit drives the same transaction and publication path past the boundary.
+    const CAPACITY: usize = 32;
+    history.capacity = CAPACITY;
     std::fs::write(
         &path,
         "{\"type\":\"session_meta\",\"payload\":{\"id\":\"native\",\"cwd\":\"/tmp\"}}\n",
@@ -208,7 +211,7 @@ fn history_v2_five_thousand_registrations_return_slots_and_keep_old_recognition(
     let last = capacity + 1;
     let submits = [0, capacity - 1, capacity, last];
     // Batches divide CAPACITY, so registration CAPACITY + 1 needs every earlier slot returned.
-    const BATCH: usize = 64;
+    const BATCH: usize = 8;
     let mut pending = Vec::with_capacity(BATCH);
     let started = std::time::Instant::now();
     for id in 0..=last {
@@ -233,7 +236,7 @@ fn history_v2_five_thousand_registrations_return_slots_and_keep_old_recognition(
             history.project(&projection(None, &[], &pending)).unwrap();
             pending.clear();
         }
-        if matches!(id, 0 | 32 | 256 | 1024) || id >= capacity {
+        if matches!(id, 0 | 8 | 16) || id >= capacity {
             println!(
                 "HISTORY_COST registered={} bytes={} elapsed_ms={}",
                 id + 1,

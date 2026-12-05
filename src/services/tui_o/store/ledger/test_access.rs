@@ -16,8 +16,8 @@ impl LedgerState {
         self.apply(at, entry);
     }
 
-    pub fn exclusions_empty_for_test(&self) -> bool {
-        self.excluded.is_empty()
+    pub fn excluded_count_for_test(&self) -> usize {
+        self.excluded.len()
     }
 }
 

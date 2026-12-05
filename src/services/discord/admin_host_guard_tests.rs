@@ -192,7 +192,15 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
         assert!(refused, "{case:?}: {reset:?}");
         let pending = &shared.overrides.model_session_reset_pending;
         pending.insert(channel);
-        reset_provider_session_if_pending(&http, &shared, &provider, channel, channel).await;
+        let discord = Recorder::start().await;
+        reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
+            .await;
+        let notices = discord.take();
+        assert_eq!(notices.len(), 1, "{case:?}: {notices:?}");
+        assert!(
+            !notices[0].contains("model session reset pending"),
+            "{notices:?}"
+        );
         assert!(
             pending.contains(&channel),
             "{case:?}: the pending reset is kept"

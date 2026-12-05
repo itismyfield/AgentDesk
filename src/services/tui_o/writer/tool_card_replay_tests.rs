@@ -155,6 +155,75 @@ async fn a_durable_card_disposition_survives_channel_off_before_restart() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn replayed_exclusions_share_reason_storage_and_preserve_card_disposition() {
+    use crate::services::tui_o::repost::{admission::posted_receipts, identity::piece_of};
+    use crate::services::tui_o::store::ledger::LedgerState;
+
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let records = [
+        tool("first", "Bash"),
+        result("first"),
+        tool("second", "Read"),
+        result("second"),
+        body("answer"),
+    ];
+    let mut writer = harness.writer();
+    let mut before = deriver(&mut writer, Arc::new(AtomicBool::new(true)));
+    for record in &records {
+        deliver_all(&mut writer, &before.derive(record)).await;
+    }
+    let legacy = tool_key("legacy");
+    let legacy_reason = "manual policy: 보류\nkeep full detail";
+    for reason in [pieces::TOOL_CALL_CARD, legacy_reason] {
+        writer
+            .store()
+            .append_ledger(LedgerEntry::Excluded {
+                unit_key: legacy.clone(),
+                reason: reason.into(),
+            })
+            .unwrap();
+    }
+    let receipts = |ledger: &LedgerState| {
+        let body = ledger.piece(1).unwrap();
+        posted_receipts([body], &[piece_of(body).unwrap()].into())
+    };
+    let before_receipts = receipts(writer.store().ledger());
+    assert_eq!(before_receipts.len(), 1);
+    let before_posts = harness.port.posts();
+    assert_eq!(before_posts.len(), 2);
+    drop((writer, before));
+
+    let mut writer = harness.writer();
+    let ledger = writer.store().ledger();
+    let (first, second) = (tool_key("first"), tool_key("second"));
+    assert_eq!(ledger.excluded_count_for_test(), 5);
+    assert_eq!(
+        ledger.card_tool_keys(),
+        [first.clone(), second.clone()].into()
+    );
+    assert_eq!(ledger.non_card_tool_keys(), [legacy.clone()].into());
+    assert_eq!(ledger.excluded(&legacy), Some(legacy_reason));
+    assert_eq!(receipts(ledger), before_receipts);
+    let (left, right) = (
+        ledger.excluded(&first).unwrap(),
+        ledger.excluded(&second).unwrap(),
+    );
+    assert_eq!(left, pieces::TOOL_CALL_CARD);
+    let shared = std::ptr::eq(left, right);
+
+    let mut replay = deriver(&mut writer, Arc::new(AtomicBool::new(false)));
+    for record in &records {
+        deliver_all(&mut writer, &replay.derive(record)).await;
+    }
+    assert_eq!(harness.port.posts(), before_posts, "duplicate replay posts");
+    assert!(
+        shared,
+        "replayed card reasons must share their backing string"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn claude_repl_card_hides_only_empty_successful_poll() {
     let harness = Harness::new();
     harness.gate.acquired();

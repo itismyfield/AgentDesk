@@ -110,7 +110,7 @@ fn materialized_unresolved_input_replays_raw_evidence_without_a_receipt() {
         replay.input_notices().reserved_ids,
         BTreeSet::from([40, 50])
     );
-    assert!(replay.exclusions_empty_for_test());
+    assert_eq!(replay.excluded_count_for_test(), 0);
     assert_eq!((replay.anchor(), replay.next_serial()), (100, 0));
 }
 
@@ -371,7 +371,7 @@ fn incomplete_evidence_cannot_import_and_unresolved_candidates_stay_reserved() {
         },
     );
     assert!(state.violation().is_some());
-    assert!(state.exclusions_empty_for_test());
+    assert_eq!(state.excluded_count_for_test(), 0);
 }
 
 #[test]
@@ -464,7 +464,7 @@ fn settled_ownership_rejects_changed_uuid_source_digest_and_boundary() {
         apply(&mut state, entry);
         assert!(state.violation().is_some(), "{change}");
         assert!(state.input_notices().settled.is_empty());
-        assert!(state.exclusions_empty_for_test());
+        assert_eq!(state.excluded_count_for_test(), 0);
     }
 }
 

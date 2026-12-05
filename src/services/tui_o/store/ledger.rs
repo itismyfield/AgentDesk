@@ -17,6 +17,7 @@ use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
 
+pub(in crate::services::tui_o) mod exclusion_reason;
 mod exclusions;
 pub mod input_notices;
 mod piece;
@@ -590,7 +591,10 @@ impl LedgerState {
                 self.resolve(serial, PieceOutcome::Unresolved(reason), at)
             }
             LedgerEntry::Excluded { unit_key, reason } => {
-                self.excluded.record(unit_key, reason);
+                self.excluded.record(
+                    unit_key,
+                    exclusion_reason::ExclusionReason::from_owned(reason),
+                );
             }
             LedgerEntry::SpoolGc {
                 source,

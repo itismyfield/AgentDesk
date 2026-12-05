@@ -253,6 +253,67 @@ pub(super) enum Look {
     Pass(String),
 }
 
+impl Look {
+    pub(super) fn adoption_reason(&self) -> Option<&'static str> {
+        let (detail, fallback) = match self {
+            Self::Committed => return None,
+            Self::Final(detail) => (detail, "Claude takeover blocked"),
+            Self::Wait(detail) => (detail, "Claude takeover waits"),
+            Self::Pass(detail) => (detail, "Claude takeover skips this source"),
+        };
+        Some(safe_reason(detail, fallback))
+    }
+}
+
+/// Log details can contain paths, transcript content, or errors from the host.
+pub(super) fn safe_reason(detail: &str, fallback: &'static str) -> &'static str {
+    const EXACT: &[&str] = &[
+        "no unique transcript bound since the floor",
+        "no record of the bound session yet",
+        "the transcript ends inside a record",
+        "the reserved transcript was replaced",
+        "a Legacy body send started since the baseline",
+        "a Legacy body send started while O fenced the takeover",
+        "a Legacy body send finished while O fenced the takeover",
+        "gateway ownership changed before O activation",
+        "the binding moved while O fenced the takeover",
+        "the rollout grew while O fenced the takeover",
+        "protected Claude binding has no durable frontier",
+        "protected Claude binding changed",
+        "protected Claude binding disappeared",
+        "protected Claude source frontier changed",
+    ];
+    const PREFIXES: &[&str] = &[
+        "old source completion unproven",
+        "the reserved transcript is unavailable",
+        "node override",
+        "a second user prompt",
+        "malformed record",
+        "a turn end",
+        "output",
+    ];
+    if detail.starts_with("source ") {
+        return "the bound transcript could not be read or verified";
+    }
+    if detail.starts_with("record at ") {
+        return "record does not name the bound session";
+    }
+    if detail.ends_with(" sessions on another node") {
+        return "sessions on another node";
+    }
+    EXACT
+        .iter()
+        .copied()
+        .find(|&reason| detail == reason)
+        .or_else(|| {
+            PREFIXES
+                .iter()
+                .copied()
+                .find(|&reason| detail.starts_with(reason))
+        })
+        .unwrap_or(fallback)
+}
+
 pub(super) struct Channel<'a, I: HostIo> {
     pub(super) io: &'a I,
     pub(super) channel: u64,
