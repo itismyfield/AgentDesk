@@ -22,7 +22,7 @@ ENTRIES = {}
 # "*" pins a whole file.
 PROTECTED = {
     'src/cli/dcserver.rs': {'handle_dcserver': '47ef818e528809871ec0963225b09238a4bc3d0796f55e7259744668db91b4e1'},
-    'src/services/discord/runtime_bootstrap.rs': {'run_bot': '7ddded7b67a27462cbf705c3c4a7800b928a844cb700267c3ad52615618df07c',
+    'src/services/discord/runtime_bootstrap.rs': {'run_bot': 'e9973759ed51fef99ff1d5a5077a9c506ba2f808868e504e0bd2a8deb441a1a7',
         'start_standby_runtime': 'fe2e996b7e5fa48866d44cf039ba3d975dd5fbd15fceac68309f5db2b1cd3b6d'},
     'src/services/discord/inflight/removal/boot_reaper.rs': {
         'run_once': '6364c6e13da83bbf08092a6460de03dda10281c0af81b5f1293ab51b3ace9858',
