@@ -372,8 +372,35 @@ async fn run_pass(drive: &Arc<Drive>, pass: Pass) -> Option<Held> {
             crate::logging::intake_timing::Stage::Front,
         );
         let result = tracing::Instrument::instrument((drive.handoff)(front), timing).await;
+        let mut is_held = result.is_err() && held(drive, message).await;
+        if !is_held
+            && let Err(error) = &result
+            && error.starts_with("NotSent(")
+        {
+            let retry = error == crate::domain::retry_wait::IDLE_UNOBSERVED;
+            if timed || retry {
+                let now = wall_ms(drive.channel);
+                let front = judged.clone();
+                let recorded = drive.mailbox.v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                    if timed {
+                        owner.keep_pre_reserve_episode(&front)?;
+                    }
+                    Ok(retry && owner.retry_idle_observer(&front, now, timed)?)
+                });
+                match recorded.await {
+                    Ok(retrying) => {
+                        is_held = retrying;
+                        arm_deadline(drive.clone());
+                    }
+                    Err(error) => {
+                        tracing::warn!(channel_id = drive.channel, %error, "pre-reserve hold not recorded")
+                    }
+                }
+            }
+        }
         let episode = match &result {
-            Err(error) if held(drive, message).await => {
+            Err(error) if is_held => {
                 held_front = Some((
                     (message, judged.1.queued_generation),
                     hold_once::Reason::of(error),
@@ -466,7 +493,8 @@ async fn grant(drive: &Drive, stalled: bool) -> Option<(Front, bool)> {
             let front = owner.front();
             // A front in an armed retry wait waits for its due or a read of its cause.
             if let Some(front) = &front
-                && !owner.grant_front(front)?
+                && ((stalled && owner.retry_waiting_for_recheck(front))
+                    || !owner.grant_front(front)?)
             {
                 return Ok(None);
             }
