@@ -1010,11 +1010,6 @@
       "path": "migrations/postgres/0209_decision_publications.sql",
       "sha256": "bbc0410998806309b3067662b81049ec4d93b47c33b8af6d564a959caa332f71",
       "version": 209
-    },
-    {
-      "path": "migrations/postgres/0215_intake_outbox_status_validate.sql",
-      "sha256": "d751649e0cefd133ce9f680db08427950c052e6fde149e8ac5c0619d6f270257",
-      "version": 215
     }
   ],
   "version": 1
