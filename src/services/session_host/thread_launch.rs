@@ -10,7 +10,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_host::{
-    expected_owner, is_live_thread_endpoint, thread_location_matches,
+    expected_owner, is_live_thread_endpoint, returned, thread_location_matches,
 };
 
 const FRESH_FOLLOWS_PARENT: bool = false;
@@ -19,7 +19,7 @@ const FRESH_FOLLOWS_PARENT: bool = false;
 pub enum HerdrLaunchKind {
     /// Start a new hosted execution, including a successor to a Retired execution.
     Fresh,
-    /// Use the existing, observed Bound pane.
+    /// Reuse the execution selected by its Bound row.
     Bound,
 }
 
@@ -66,31 +66,37 @@ impl<'a> ThreadLaunchFacts<'a> {
         provider: &ProviderKind,
         fresh_follows_parent: bool,
     ) -> ThreadLaunch {
-        let (endpoint, via_parent) = match &self.policy {
+        let endpoint = match &self.policy {
             PolicyHost::Tmux => return ThreadLaunch::Tmux,
             PolicyHost::Unknown(_) => return ThreadLaunch::Hold(HoldReason::RelationUnresolved),
             PolicyHost::Herdr {
                 endpoint,
-                via_parent,
-            } => (endpoint, via_parent),
+                via_parent: None,
+            } => return herdr(endpoint, self.configured_launch_kind(provider, endpoint)),
+            PolicyHost::Herdr { endpoint, .. } => endpoint,
         };
+        let follows_parent = fresh_follows_parent && *provider == ProviderKind::Claude;
         let observed = match self.row {
             Ok(row) => row.as_ref(),
             Err(detail) => return hold(detail.clone()),
         };
-        let has_tmux_selector = match observed.map(|row| &row.record) {
+        let selector_is_tmux = match observed.map(|row| &row.record) {
             None => false,
-            Some(HostedRecord::Legacy) => {
-                let Some(selector) = observed.and_then(HostedObservation::claude_session_id) else {
-                    return hold("tmux selector was not queried");
-                };
-                selector.is_some_and(|id| !id.trim().is_empty())
-            }
+            Some(HostedRecord::Legacy) => true,
             Some(HostedRecord::Unknown(_)) => return hold("hosted execution record is unreadable"),
             Some(HostedRecord::Known(record)) => match record.state {
-                HostedState::Pending => return hold("Herdr execution is pending"),
-                HostedState::Bound => return self.bound(provider, endpoint, record),
-                HostedState::Retired => {
+                HostedState::Pending => return hold("hosted row is not this thread's pane"),
+                HostedState::Bound => {
+                    if !self.matches_bound(provider, endpoint) {
+                        return hold("hosted row is not this thread's pane");
+                    }
+                    return if follows_parent {
+                        observe_bound(endpoint, record)
+                    } else {
+                        herdr(endpoint, HerdrLaunchKind::Bound)
+                    };
+                }
+                HostedState::Retired if follows_parent => {
                     if expected_owner(provider, self.channel, Some(self.session_key)).as_ref()
                         != Some(&record.owner)
                         || record
@@ -100,59 +106,74 @@ impl<'a> ThreadLaunchFacts<'a> {
                     {
                         return hold("Retired row is not this thread's execution");
                     }
-                    // The selector on this row is a native Herdr ID.
-                    false
+                    // A completed return can leave the Retired row with a tmux selector.
+                    cfg!(unix) && returned(&record.owner.logical_key, &record.execution_nonce)
                 }
+                HostedState::Retired => false,
             },
+        };
+        let has_tmux_selector = if follows_parent && selector_is_tmux {
+            let Some(selector) = observed.and_then(HostedObservation::claude_session_id) else {
+                return hold("tmux selector was not queried");
+            };
+            selector.is_some_and(|id| !id.trim().is_empty())
+        } else {
+            false
         };
 
         let Some(name) = tmux_name_from_session_key(self.session_key) else {
             return hold("session key names no tmux session");
         };
-        let follows_parent = fresh_follows_parent && *provider == ProviderKind::Claude;
         match TmuxHost.presence(HostSessionRef::tmux(&name)) {
             HostPresence::ProbeFailed => hold("tmux probe failed"),
-            HostPresence::Missing
-                if !has_tmux_selector && (via_parent.is_none() || follows_parent) =>
-            {
-                ThreadLaunch::Herdr {
-                    endpoint: endpoint.clone(),
-                    kind: HerdrLaunchKind::Fresh,
-                }
+            HostPresence::Missing if follows_parent && !has_tmux_selector => {
+                herdr(endpoint, HerdrLaunchKind::Fresh)
             }
             HostPresence::Present | HostPresence::Missing => ThreadLaunch::Tmux,
         }
     }
 
-    fn bound(
+    fn configured_launch_kind(
         &self,
         provider: &ProviderKind,
         endpoint: &ChannelEndpoint,
-        record: &HostedExecution,
-    ) -> ThreadLaunch {
-        if !is_live_thread_endpoint(
+    ) -> HerdrLaunchKind {
+        if self.matches_bound(provider, endpoint) {
+            HerdrLaunchKind::Bound
+        } else {
+            HerdrLaunchKind::Fresh
+        }
+    }
+
+    fn matches_bound(&self, provider: &ProviderKind, endpoint: &ChannelEndpoint) -> bool {
+        is_live_thread_endpoint(
             self.channel,
             provider,
             Some(self.session_key),
             self.row,
             endpoint,
-        ) {
-            return hold("Bound row is not this thread's pane");
-        }
-        let Some((host, location)) = herdr_endpoints()
-            .host_for_execution(record)
-            .zip(record.location.as_ref())
-        else {
-            return hold("Bound Herdr endpoint is unavailable");
-        };
-        match host.presence(HostSessionRef::herdr_pane(&location.pane_id)) {
-            HostPresence::Present => ThreadLaunch::Herdr {
-                endpoint: endpoint.clone(),
-                kind: HerdrLaunchKind::Bound,
-            },
-            HostPresence::Missing => hold("Bound Herdr pane is missing"),
-            HostPresence::ProbeFailed => hold("Herdr pane probe failed"),
-        }
+        )
+    }
+}
+
+fn observe_bound(endpoint: &ChannelEndpoint, record: &HostedExecution) -> ThreadLaunch {
+    let Some((host, location)) = herdr_endpoints()
+        .host_for_execution(record)
+        .zip(record.location.as_ref())
+    else {
+        return hold("Bound Herdr endpoint is unavailable");
+    };
+    match host.presence(HostSessionRef::herdr_pane(&location.pane_id)) {
+        HostPresence::Present => herdr(endpoint, HerdrLaunchKind::Bound),
+        HostPresence::Missing => hold("Bound Herdr pane is missing"),
+        HostPresence::ProbeFailed => hold("Herdr pane probe failed"),
+    }
+}
+
+fn herdr(endpoint: &ChannelEndpoint, kind: HerdrLaunchKind) -> ThreadLaunch {
+    ThreadLaunch::Herdr {
+        endpoint: endpoint.clone(),
+        kind,
     }
 }
 
