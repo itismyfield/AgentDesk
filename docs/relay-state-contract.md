@@ -1418,7 +1418,7 @@ reachability obligations, I16 and I19 are #5943's, I17 #5941's, I18 #5948's.
   `unpaired_active_token` as `obs=` not `marker=` stays correct for the same reason.
 - Violation surface: retire on presence or age and a live turn loses its answer (the
   #5951 (b) shape); trust presence or age as liveness and the queue wedges behind a
-  turn that finished — 12 minutes on channel 1490141479707086938 on 2026-09-18, with
+  turn that finished — 12 minutes on channel EXAMPLE_CHANNEL_ID on 2026-09-18, with
   `effective_state` already reading `idle`.
 - Observability, not optional here: I17 records its own failure on this point, #5175
   leaving a counter with a producer and no consumer so the loss passed silently. Each
