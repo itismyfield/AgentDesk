@@ -583,7 +583,12 @@ pub struct NativeCleanup {
     row: Option<super::super::inflight::InflightTurnState>,
     pub started_before: std::time::Instant,
     source_fence: Option<native_supply::SourceFence>,
+    timing: Option<Arc<std::sync::Mutex<native_settlement_timing::Timing>>>,
 }
+
+#[cfg(unix)]
+#[path = "native_settlement_timing.rs"]
+mod native_settlement_timing;
 
 #[cfg(unix)]
 impl NativeCleanup {
@@ -617,6 +622,7 @@ impl NativeCleanup {
             row,
             started_before,
             source_fence: None,
+            timing: None,
         })
     }
 
@@ -721,6 +727,13 @@ impl NativeCleanup {
             }
             _ => record()?,
         };
+        if let Some(timing) = &self.timing {
+            timing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .result_saved
+                .get_or_insert_with(std::time::Instant::now);
+        }
         let saved =
             prepare_saved_notice(history, &evidence.namespace, &evidence.ticket, shared).await?;
         if saved.outcome.as_ref() != Some(&outcome) {
@@ -763,7 +776,18 @@ impl NativeCleanup {
                     && token.is_some_and(|current| Arc::ptr_eq(current, actor))
             });
             if !owns_lease && self.row_snapshot(key, token.is_none())?.is_none() {
-                history.try_ack_native_cleanup(&evidence.namespace, &evidence.ticket, &outcome)?;
+                let first = history.try_ack_native_cleanup(
+                    &evidence.namespace,
+                    &evidence.ticket,
+                    &outcome,
+                )?;
+                if first && let Some(timing) = &self.timing {
+                    timing.lock().unwrap_or_else(|e| e.into_inner()).finish(
+                        key.channel_id.get(),
+                        key.user_msg_id,
+                        None,
+                    );
+                }
                 return Ok(true);
             }
             if let Some(mailbox) = shared.mailbox_peek(key.channel_id) {
@@ -786,6 +810,13 @@ impl NativeCleanup {
                         self.started_before, Some(actor.clone()),
                     ).await;
                     if let Some(removed) = finish.removed_token.as_ref() {
+                        if let Some(timing) = &self.timing {
+                            timing
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .mailbox_released
+                                .get_or_insert_with(std::time::Instant::now);
+                        }
                         removed.mark_completion_cleanup();
                         super::super::saturating_decrement_global_active(shared);
                     } else {
@@ -808,10 +839,19 @@ impl NativeCleanup {
                 &row,
                 committed,
             );
-            if !matches!(
+            let cleared = matches!(
                 (cleared, detail.reason),
                 (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
-            ) {
+            );
+            if let Some(timing) = &self.timing {
+                let now = std::time::Instant::now();
+                let mut timing = timing.lock().unwrap_or_else(|e| e.into_inner());
+                timing.inflight_cas = Some((now, cleared, detail.reason));
+                if !cleared {
+                    timing.first_cas_failure.get_or_insert((now, detail.reason));
+                }
+            }
+            if !cleared {
                 return Ok(false);
             }
         }
@@ -823,6 +863,13 @@ impl NativeCleanup {
                 key.channel_id,
                 Some(key.user_msg_id),
             );
+            if let Some(timing) = &self.timing {
+                timing.lock().unwrap_or_else(|e| e.into_inner()).finish(
+                    key.channel_id.get(),
+                    key.user_msg_id,
+                    Some(std::time::Instant::now()),
+                );
+            }
         }
         Ok(true)
     }

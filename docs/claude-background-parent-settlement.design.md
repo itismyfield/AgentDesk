@@ -19,3 +19,11 @@
 ## 배포 후 확인
 
 배포 뒤 Herdr Claude 채널에서 다음 비동기 Agent 실행을 관측한다. 부모 답문이 끝난 뒤 2초 이내에 B를 보낸 사례에서 A·B 메시지 ID와 transcript 종료 시각을 기록한다. 합격 기준은 부모의 `turn_duration` 기록 후 2초 안에 A의 inflight 해제, B의 전달 시도 1회, B에 대한 `busy_source_unavailable` 및 ⏳ 안내 0건, A의 ✅ 추가 1회와 제거 0건이다. 자식이 완료되면 그 알림의 응답도 관측하고 A·B의 반응 및 답 앵커에 알림이 귀속되지 않았는지 확인한다.
+
+### 정산 타이밍 로그
+
+INFO 이벤트 `claude_native_settlement_timing`은 완료된 live Claude primary `Executed` 정산마다 한 줄이다. `channel_id`와 `turn_id`로 A를 찾는다. 단계별 `*_ms`는 관측한 첫 단계 기준의 단조 시계 경과값이다. 로그 시각에서 `total_ms`를 빼면 첫 단계의 시각을 추정할 수 있다. `None`은 해당 프로세스가 그 단계를 관측하지 않았음을 뜻한다. 원시 EOF 복구는 닫힘 증거가 writer에 처음 제시된 시각을 기록한다.
+
+- 부모 transcript의 종료 기록과 `closed_ms` 사이가 길면 writer의 부모 transcript 읽기·캡처 지연을 본다. `membership_ms` 또는 `closed_ms` 뒤 `evidence_ready_ms`까지 길면 native membership·닫힘 귀속과 receipt 대기를 본다.
+- `evidence_ready_ms`부터 `first_executed_offer_ms`, `result_saved_ms`까지 길면 offer 생성, 검증 또는 결과 저장 구간을 본다.
+- `result_saved_ms` 뒤에는 `mailbox_released_ms`, `inflight_cas_ms`, `queue_eligible_ms`를 비교한다. CAS의 최종 성공 여부와 `detail.reason`은 `inflight_cas_succeeded`, `inflight_cas_reason`이며, 재시도에서 앞선 실패는 `first_inflight_cas_failure_ms`와 `first_inflight_cas_failure_reason`에 남는다.

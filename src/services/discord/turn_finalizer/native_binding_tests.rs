@@ -133,6 +133,7 @@ impl Fixture {
                 ShadowProvider::Claude,
             )),
             pending: Mutex::default(),
+            timings: Mutex::default(),
         }
     }
 

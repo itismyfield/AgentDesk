@@ -2,12 +2,12 @@
 use super::*;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
-    native::{Outcome, Ticket},
+    native::{Disposition, Outcome, Ticket},
 };
 use crate::services::tui_o::writer::{
     actor::native_input::{EvidencePort, NativePort, Snapshot},
     binding::{BindingEvents, BindingRecord, BindingTarget},
-    input_facts::native::Observation,
+    input_facts::native::{Evidence, Observation},
     input_notices::NoticeOrigin,
 };
 use std::sync::Mutex;
@@ -39,6 +39,7 @@ struct Port {
     shared: Arc<SharedData>,
     bindings: Arc<dyn BindingEvents>,
     pending: Mutex<HashMap<String, Job>>,
+    timings: Mutex<HashMap<String, Arc<Mutex<native_settlement_timing::Timing>>>>,
 }
 
 pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> NativePort {
@@ -48,6 +49,7 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
             shared,
             bindings,
             pending: Mutex::new(HashMap::new()),
+            timings: Mutex::default(),
         }),
     }
 }
@@ -76,6 +78,22 @@ fn input_id(namespace: &str, ticket: &Ticket) -> Result<String, String> {
 }
 
 impl Port {
+    fn timing(
+        &self,
+        id: &str,
+        evidence: &Evidence,
+    ) -> Option<Arc<Mutex<native_settlement_timing::Timing>>> {
+        if evidence.disposition != Disposition::Executed || evidence.ticket.owning_episode.is_none()
+        {
+            return None;
+        }
+        let mut timings = self.timings.lock().unwrap_or_else(|e| e.into_inner());
+        if timings.len() >= 128 && !timings.contains_key(id) {
+            return None;
+        }
+        Some(timings.entry(id.to_owned()).or_default().clone())
+    }
+
     async fn custody(&self) -> Result<Custody, String> {
         let (ack, rx) = oneshot::channel();
         self.shared
@@ -354,6 +372,10 @@ impl Port {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(id);
+            self.timings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(id);
         }
         Ok(done)
     }
@@ -496,6 +518,14 @@ impl Port {
         }
         let evidence = observed.evidence.get(index).ok_or("native offer missing")?;
         let id = input_id(&evidence.namespace, &evidence.ticket)?;
+        let timing = self.timing(&id, evidence);
+        if let Some(timing) = &timing {
+            timing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .first_offer
+                .get_or_insert_with(std::time::Instant::now);
+        }
         let (live, boot) = self.custody().await?;
         let job = if let Some(prepared) = live.into_iter().find(|p| {
             p.ticket.channel_id == evidence.ticket.channel_id
@@ -528,6 +558,7 @@ impl Port {
                 )
                 .await?;
             work.source_fence = Some(self.fence(origin));
+            work.timing = timing;
             let (ack, rx) = oneshot::channel();
             self.shared
                 .turn_finalizer
@@ -608,6 +639,26 @@ fn check_target(target: &serde_json::Value, origin: &NoticeOrigin) -> Result<(),
     Ok(())
 }
 impl EvidencePort for Port {
+    fn note_settlement_times(
+        &self,
+        evidence: &Evidence,
+        membership: Option<std::time::Instant>,
+        closed: Option<std::time::Instant>,
+    ) {
+        if let Ok(id) = input_id(&evidence.namespace, &evidence.ticket)
+            && let Some(timing) = self.timing(&id, evidence)
+        {
+            let mut timing = timing.lock().unwrap_or_else(|e| e.into_inner());
+            timing.membership = timing.membership.or(membership);
+            timing.closed = timing
+                .closed
+                .or(closed)
+                .or_else(|| evidence.raw.as_ref().map(|_| std::time::Instant::now()));
+            timing
+                .evidence_ready
+                .get_or_insert_with(std::time::Instant::now);
+        }
+    }
     fn snapshot(
         &self,
         origin: NoticeOrigin,

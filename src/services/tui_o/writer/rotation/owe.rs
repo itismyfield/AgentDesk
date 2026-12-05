@@ -878,6 +878,14 @@ impl<B: BindingEvents> Sources<B> {
                 continue;
             };
             for index in 0..observed.evidence.len() {
+                let evidence = &observed.evidence[index];
+                if let Some(Ok(projection)) =
+                    native.seeds.get(&source).map(|seed| seed.projection())
+                {
+                    let (membership, closed) = projection.settlement_times(evidence);
+                    port.inner
+                        .note_settlement_times(evidence, membership, closed);
+                }
                 let Some(target) = observed.evidence[index]
                     .ticket
                     .source

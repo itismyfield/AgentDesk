@@ -230,6 +230,7 @@ mod projection {
     }
     struct Fact {
         range: (u64, u64),
+        closed_at: Option<std::time::Instant>,
         row: Option<String>,
         meta: bool,
         event: Option<Event>,
@@ -245,6 +246,8 @@ mod projection {
         tracker: TurnTracker,
         state: super::super::TurnState,
         through: u64,
+        membership_times:
+            std::sync::Mutex<std::collections::HashMap<(u64, (u64, u64)), std::time::Instant>>,
     }
     struct Decoder {
         projection: Projection,
@@ -265,6 +268,7 @@ mod projection {
                     tracker: TurnTracker::starting_at(0),
                     state: super::super::TurnState::Unknown,
                     through: 0,
+                    membership_times: Default::default(),
                 },
                 partial: Vec::new(),
                 error: None,
@@ -302,6 +306,7 @@ mod projection {
             let raw = raw.filter(|raw| open && raw.tail.through == self.through);
             let closer = raw.map(|raw| Fact {
                 range: raw.range(),
+                closed_at: None,
                 row: None,
                 meta: false,
                 event: None,
@@ -314,18 +319,48 @@ mod projection {
                 interrupt: None,
             });
             let facts = (self.facts.as_slice(), closer.as_ref());
+            let mut membership = |registration: &Registration, range, _: Option<&str>| {
+                if let Some(episode) = &registration.ticket.owning_episode {
+                    self.membership_times
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .entry((episode.user_message_id, range))
+                        .or_insert_with(std::time::Instant::now);
+                }
+            };
             let mut analysis = reduce(
                 &self.binding,
                 facts,
                 registrations,
                 self.through,
-                None,
+                Some(&mut membership),
                 None,
             )?;
             if let Some(raw) = raw {
                 terminal::attach(&mut analysis.evidence, raw);
             }
             Ok(analysis)
+        }
+        pub(crate) fn settlement_times(
+            &self,
+            evidence: &Evidence,
+        ) -> (Option<std::time::Instant>, Option<std::time::Instant>) {
+            let membership = evidence.membership_range.and_then(|range| {
+                let episode = evidence.ticket.owning_episode.as_ref()?;
+                self.membership_times
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&(episode.user_message_id, range))
+                    .copied()
+            });
+            let closed = evidence.closer_range.and_then(|range| {
+                let at = self
+                    .facts
+                    .binary_search_by_key(&range, |fact| fact.range)
+                    .ok()?;
+                self.facts[at].closed_at
+            });
+            (membership, closed)
         }
         pub(crate) fn receipts(&self, registrations: &[Registration]) -> Vec<MembershipReceipt> {
             receipt::candidates(
@@ -470,8 +505,13 @@ mod projection {
                 QueueRecord::Prompt(b) => Event::Prompt(frame_hashes(&b)),
             });
             if event.is_some() || !boundaries.is_empty() {
+                let closed_at = boundaries
+                    .iter()
+                    .any(|edge| matches!(edge, Edge::Closed { .. }))
+                    .then(std::time::Instant::now);
                 self.facts.push(Fact {
                     range,
+                    closed_at,
                     row: value["uuid"].as_str().map(str::to_string),
                     receipt: (!strict)
                         .then(|| receipt::read(&value, line, range))

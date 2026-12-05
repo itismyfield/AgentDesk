@@ -20,6 +20,13 @@ pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitne
 
 #[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
+    fn note_settlement_times(
+        &self,
+        _evidence: &super::super::input_facts::native::Evidence,
+        _membership: Option<std::time::Instant>,
+        _closed: Option<std::time::Instant>,
+    ) {
+    }
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,
