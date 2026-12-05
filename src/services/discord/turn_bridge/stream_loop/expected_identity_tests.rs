@@ -19,7 +19,7 @@ fn owner_state(channel_id: u64, user_msg_id: u64, tmux_session: Option<&str>) ->
         ProviderKind::Codex,
         channel_id,
         Some("adk-stream-handoff".to_string()),
-        343_742_347_365_974_026,
+        42_001,
         user_msg_id,
         18,
         "user prompt".to_string(),
@@ -331,6 +331,7 @@ fn identity_mismatch_handoff_does_not_recapture_or_authorize_stream_tick_flush()
         let persisted =
             load_inflight_state(&ProviderKind::Codex, channel.get()).expect("persisted row");
         assert_eq!(persisted.user_msg_id, 99_999);
+        assert!(persisted.request_owner_user_id == 42_001);
         assert_eq!(persisted.full_response, "successor answer");
         assert_eq!(persisted.last_offset, 8_192);
     });

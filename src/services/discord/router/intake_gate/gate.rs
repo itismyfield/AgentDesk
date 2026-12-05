@@ -34,6 +34,33 @@
 
 use super::*;
 
+/// Runs after authorization, before the busy queue and attachment branches.
+pub(super) async fn consumes_before_intake(
+    data: &Data,
+    message: &serenity::Message,
+    text: &str,
+) -> bool {
+    if !text.is_empty() && try_handle_pending_dm_reply(data.shared.pg_pool.as_ref(), message).await
+    {
+        return true;
+    }
+    let channel = message.channel_id.get();
+    let Some(remote) = crate::services::tui_o::cutover::intake_route::remote_writer(
+        data.provider.as_str(),
+        channel,
+    ) else {
+        return false;
+    };
+    tracing::info!(%channel, owner = %remote.owner, "O input left unread for its remote writer");
+    true
+}
+
+pub(super) fn o_destination(channel: serenity::ChannelId) -> bool {
+    crate::services::tui_o::cutover::boot_snapshot().is_some_and(|snapshot| {
+        snapshot.channels().contains(&channel.get()) || snapshot.child(channel.get()).is_some()
+    })
+}
+
 pub(in crate::services::discord) fn should_process_turn_message(
     kind: serenity::model::channel::MessageType,
 ) -> bool {

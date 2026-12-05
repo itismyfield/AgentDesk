@@ -21,7 +21,8 @@ use crate::services::tmux_diagnostics::{
 };
 use finalize::finalize_stale_busy_turn;
 use host_guard::{
-    HostGate, keyed_host_gate, routine_teardown, tmux_session_not_missing, unified_thread_target,
+    HostGate, REAPER_TMUX_TIMEOUT, keyed_host_gate, kill_reaper_tmux, routine_teardown,
+    tmux_session_not_missing, unified_thread_target, with_reaper_list,
 };
 use stale_busy_identity::{recorded_inflight_tmux_session_name, stale_busy_turn_is_still_reapable};
 
@@ -183,16 +184,8 @@ async fn reap_stale_busy_mailboxes(shared: &Arc<SharedData>) {
 /// Kill orphan tmux sessions (AgentDesk-*) that don't map to any known channel.
 /// Called after restore_tmux_watchers to clean up sessions from renamed/deleted channels.
 pub(super) async fn cleanup_orphan_tmux_sessions(shared: &Arc<SharedData>) {
-    let output = match tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        tokio::task::spawn_blocking(crate::services::platform::tmux::list_session_names),
-    )
-    .await
-    {
-        Ok(Ok(Ok(names))) => names,
-        _ => return,
-    };
-    clean_orphan_sessions(shared, &output).await;
+    let clean = |names: Vec<String>| async move { clean_orphan_sessions(shared, &names).await };
+    with_reaper_list("boot", clean).await;
 }
 
 /// Cleans the unowned sessions among `output`. An orphan has no channel, so no inflight
@@ -322,16 +315,15 @@ async fn clean_orphan_sessions(shared: &Arc<SharedData>, output: &[String]) {
 
     for (name, teardown) in &orphans {
         let name_clone = name.clone();
-        let killed = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            tokio::task::spawn_blocking(move || {
-                record_tmux_exit_reason(&name_clone, "orphan cleanup: no owning channel session");
-                crate::services::session_host::TmuxHost
-                    .kill(&name_clone, "orphan cleanup: no owning channel session")
-            }),
-        )
+        let killed = tokio::task::spawn_blocking(move || {
+            kill_reaper_tmux(
+                &name_clone,
+                "orphan cleanup: no owning channel session",
+                REAPER_TMUX_TIMEOUT,
+            )
+            .is_ok_and(|output| output.status.success())
+        })
         .await
-        .unwrap_or(Ok(false))
         .unwrap_or(false);
 
         if killed {
@@ -353,17 +345,10 @@ async fn clean_orphan_sessions(shared: &Arc<SharedData>, output: &[String]) {
 pub(super) async fn reap_dead_tmux_sessions(shared: &Arc<SharedData>) {
     reap_stale_busy_mailboxes(shared).await;
 
-    // List all tmux sessions
-    let output = match tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        tokio::task::spawn_blocking(|| crate::services::platform::tmux::list_session_names()),
-    )
-    .await
-    {
-        Ok(Ok(Ok(names))) => names,
-        _ => return,
-    };
-    reap_listed_dead_sessions(shared, &output).await;
+    let reap = |names: Vec<String>| async move { reap_listed_dead_sessions(shared, &names).await };
+    if !with_reaper_list("periodic", reap).await {
+        return;
+    }
 
     // #145: Process kill_unified_thread signals from auto-queue.js
     // When a unified-thread run completes, the JS policy writes a kv_meta flag
@@ -547,9 +532,11 @@ async fn reap_listed_dead_sessions(shared: &Arc<SharedData>, output: &[String]) 
         // Kill the dead tmux session
         let sess = session_name.to_string();
         let kill_result = tokio::task::spawn_blocking(move || {
-            record_tmux_exit_reason(&sess, "reaper: dead session with no watcher");
-            crate::services::session_host::TmuxHost
-                .kill_output(&sess, "reaper: dead session with no watcher")
+            kill_reaper_tmux(
+                &sess,
+                "reaper: dead session with no watcher",
+                REAPER_TMUX_TIMEOUT,
+            )
         })
         .await;
         match &kill_result {
@@ -660,21 +647,15 @@ async fn reap_fresh_routine_orphan(
     }
 
     let name = session_name.to_string();
-    let killed = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        tokio::task::spawn_blocking(move || {
-            record_tmux_exit_reason(
-                &name,
-                "tmux reaper backstop: completed fresh routine orphan (#3877)",
-            );
-            crate::services::session_host::TmuxHost.kill(
-                &name,
-                "tmux reaper backstop: completed fresh routine orphan (#3877)",
-            )
-        }),
-    )
+    let killed = tokio::task::spawn_blocking(move || {
+        kill_reaper_tmux(
+            &name,
+            "tmux reaper backstop: completed fresh routine orphan (#3877)",
+            REAPER_TMUX_TIMEOUT,
+        )
+        .is_ok_and(|output| output.status.success())
+    })
     .await
-    .unwrap_or(Ok(false))
     .unwrap_or(false);
 
     if killed {

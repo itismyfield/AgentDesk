@@ -11,19 +11,22 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use self::input_notices::NoticeOrigin;
 use super::rotation::BoundaryEvidence;
 use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
-use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 
 pub mod input_notices;
+mod piece;
+pub use piece::PieceRecord;
+mod replay;
 mod reply_to;
 // Test seams for the ledger notice tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_access::{append_for_test, recover_for_test};
+pub use test_access::{append_for_test, prepared_payloads_for_test, recover_for_test};
 pub mod tool_images;
 #[cfg(test)]
 mod tool_images_tests;
@@ -189,20 +192,6 @@ pub enum PieceOutcome {
     Unresolved(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PieceRecord {
-    pub unit_key: UnitKey,
-    pub piece_index: u32,
-    pub payload: String,
-    pub anchor_id: u64,
-    pub epoch: u64,
-    pub prepared_at: DateTime<Utc>,
-    pub outcome: Option<PieceOutcome>,
-    pub local_retry: Option<LocalRetryMark>,
-    pub notice_origin: Option<Box<NoticeOrigin>>,
-    pub outcome_at: Option<DateTime<Utc>>,
-}
-
 /// The UUID follows the approval across homes; `(channel, rejected_serial)` is local audit identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResumeApproval {
@@ -223,10 +212,10 @@ pub enum PieceDisposition {
     Settled,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// `piece` lookups on this thread, for the retry-selection cost test.
-    pub(crate) static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Replayed ledger. `anchor` moves only on Posted; the first invariant break pauses the channel.
@@ -302,7 +291,7 @@ impl LedgerState {
     }
 
     pub fn piece(&self, serial: u64) -> Option<&PieceRecord> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         PIECE_READS.with(|reads| reads.set(reads.get() + 1));
         self.pieces.get(&serial)
     }
@@ -486,6 +475,15 @@ impl LedgerState {
     }
 
     pub(super) fn apply(&mut self, at: DateTime<Utc>, entry: LedgerEntry) {
+        self.apply_with_posted_payload(at, entry, false);
+    }
+
+    fn apply_with_posted_payload(
+        &mut self,
+        at: DateTime<Utc>,
+        entry: LedgerEntry,
+        posted_payload_nonblank: bool,
+    ) {
         match entry {
             LedgerEntry::InputNotice { entry } => {
                 input_notices::settlement::apply(self, at, *entry);
@@ -605,6 +603,7 @@ impl LedgerState {
                     unit_key,
                     piece_index,
                     payload,
+                    posted_payload_nonblank,
                     anchor_id,
                     epoch,
                     prepared_at: at,
@@ -674,6 +673,9 @@ impl LedgerState {
         };
         if matches!(piece.outcome, Some(PieceOutcome::Posted(_))) {
             return self.violate(format!("serial {serial} has a result after Posted"));
+        }
+        if let PieceOutcome::Posted(_) = outcome {
+            piece.release_posted_payload();
         }
         piece.outcome = Some(outcome);
         piece.outcome_at = Some(at);
@@ -802,7 +804,7 @@ pub(super) fn recover_withdrawing(
     initial_anchor: u64,
     unsent: Option<&Unsent>,
 ) -> Result<(LedgerState, bool), StoreError> {
-    replay(path, initial_anchor, unsent, || {})
+    replay::run(path, initial_anchor, unsent, || {})
 }
 
 /// The last complete line is the one `unsent` names and nothing it follows is still open.
@@ -817,61 +819,7 @@ fn recover_with_tail(
     initial_anchor: u64,
     before_truncate: impl FnMut(),
 ) -> Result<LedgerState, StoreError> {
-    replay(path, initial_anchor, None, before_truncate).map(|(state, _)| state)
-}
-
-fn replay(
-    path: &Path,
-    initial_anchor: u64,
-    unsent: Option<&Unsent>,
-    mut before_truncate: impl FnMut(),
-) -> Result<(LedgerState, bool), StoreError> {
-    let mut state = LedgerState::starting_at(initial_anchor);
-    let file = OpenOptions::new().read(true).write(true).open(path)?;
-    // Refuse recovery while an operator is writing; replay, the withdraw check and every cut share
-    // this handle.
-    let file = super::durable::LockedFile::try_lock(file)?;
-    let mut reader = BufReader::new(&*file);
-    let (mut offset, mut line) = (0u64, Vec::new());
-    // The last complete line waits here until the next read shows whether it ends the file.
-    let mut held: Option<(u64, LedgerLine)> = None;
-    loop {
-        line.clear();
-        let read = reader.read_until(b'\n', &mut line)?;
-        if read == 0 {
-            let Some((start, last)) = held else {
-                return Ok((state, false));
-            };
-            if withdrawable(&state, &last.entry, unsent) {
-                #[cfg(any(test, feature = "test-support"))]
-                super::durable::fault::strike(path, super::durable::fault::Step::Cut)?;
-                reader.get_ref().set_len(start)?;
-                #[cfg(any(test, feature = "test-support"))]
-                super::durable::fault::strike(path, super::durable::fault::Step::CutSync)?;
-                reader.get_ref().sync_all()?;
-                #[cfg(any(test, feature = "test-support"))]
-                super::durable::fault::note_withdrawn(path);
-                return Ok((state, true));
-            }
-            state.apply(last.at, last.entry);
-            return Ok((state, false));
-        }
-        if line.last() != Some(&b'\n') {
-            if let Some((_, last)) = held {
-                state.apply(last.at, last.entry);
-            }
-            before_truncate();
-            reader.get_ref().set_len(offset)?;
-            reader.get_ref().sync_all()?;
-            return Ok((state, false));
-        }
-        let parsed: LedgerLine = serde_json::from_slice(&line)
-            .map_err(|error| damage(format!("ledger byte {offset}: {error}")))?;
-        if let Some((_, last)) = held.replace((offset, parsed)) {
-            state.apply(last.at, last.entry);
-        }
-        offset += read as u64;
-    }
+    replay::run(path, initial_anchor, None, before_truncate).map(|(state, _)| state)
 }
 
 #[cfg(test)]
