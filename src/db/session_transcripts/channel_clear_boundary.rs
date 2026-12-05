@@ -68,9 +68,11 @@ pub async fn finish_channel_clear_boundary_tx(
     finish_boundary(tx, channel_id, None).await
 }
 
-macro_rules! unconsumed_boundary {
+// Legacy writers advance clear_generation without replacing recent_context.
+macro_rules! unconsumed_recent_context {
     () => {
-        "NOT EXISTS (
+        "clear_boundary.recent_context->'clear_generation' = to_jsonb(clear_boundary.clear_generation)
+         AND NOT EXISTS (
              SELECT 1 FROM session_transcripts AS later
              WHERE later.channel_id = clear_boundary.channel_id AND later.channel_context
                AND later.id > clear_boundary.cleared_through_id
@@ -97,7 +99,8 @@ async fn finish_boundary(
         "INSERT INTO channel_session_clear_boundaries AS clear_boundary (
              channel_id, cleared_at, cleared_through_id, clear_generation, recent_context
          )
-         SELECT $1, NOW(), COALESCE(MAX(id), 0), 1, $2
+         SELECT $1, NOW(), COALESCE(MAX(id), 0), 1,
+                $2::jsonb || jsonb_build_object('clear_generation', 1)
            FROM session_transcripts
           WHERE channel_id = $1
          ON CONFLICT (channel_id) DO UPDATE SET
@@ -115,11 +118,11 @@ async fn finish_boundary(
                    AND EXCLUDED.recent_context->>'previous_session' IS NULL
                    AND clear_boundary.recent_context->>'previous_session' IS NOT NULL
                    AND ",
-        unconsumed_boundary!(),
+        unconsumed_recent_context!(),
         " THEN jsonb_set(EXCLUDED.recent_context, '{previous_session}',
                          clear_boundary.recent_context->'previous_session')
                  ELSE EXCLUDED.recent_context
-             END"
+             END || jsonb_build_object('clear_generation', clear_boundary.clear_generation + 1)"
     ))
     .bind(channel_id)
     .bind(context.map(Json))
@@ -137,8 +140,8 @@ pub(super) const FETCH_RECENT_CHANNEL_PAIRS_SQL: &str = concat!(
     "
     WITH scope AS (
         SELECT clear_boundary.cleared_at, clear_boundary.cleared_through_id,
-               CASE WHEN $3 AND clear_boundary.recent_context IS NOT NULL AND ",
-    unconsumed_boundary!(),
+               CASE WHEN $3 AND ",
+    unconsumed_recent_context!(),
     " THEN clear_boundary.recent_context END AS recent_context
         FROM (VALUES ($1::text)) AS channel(id)
         LEFT JOIN channel_session_clear_boundaries AS clear_boundary
