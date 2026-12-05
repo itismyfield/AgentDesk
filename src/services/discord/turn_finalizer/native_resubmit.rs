@@ -1,7 +1,8 @@
 //! A held native job is submitted again only once what it read has changed.
 use super::*;
 use crate::services::provider::{CancelToken, ProviderKind};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
+use tokio::time::Instant;
 
 /// Failed database steps of native cleanup, per channel. A try during which its channel's count
 /// moved is held on a backoff, since nothing reports the database recovering.

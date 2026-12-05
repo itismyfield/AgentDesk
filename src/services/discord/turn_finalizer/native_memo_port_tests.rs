@@ -331,7 +331,9 @@ async fn unsettled_evidence_is_offered_again_only_after_its_turn_owner_changes_p
     assert!(before > 0, "the evidence reached the offer");
     assert!(rig.saved().outcome.is_none());
     poll(&mut rig.capture, &rig.port).await;
-    tokio::time::sleep(Duration::from_secs(16)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16)).await;
+    tokio::time::resume();
     for _ in 0..2 {
         poll(&mut rig.capture, &rig.port).await;
     }
@@ -386,6 +388,49 @@ fn many_unchanged_held_jobs_are_tried_once_per_state() {
     assert_eq!(memo_poll(&seen, 257, &first), 0);
     assert_eq!(memo_poll(&seen, 257, &second), 257);
     assert_eq!(memo_poll(&seen, 257, &second), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_registry_does_not_strand_cleanup_at_an_unchanged_stamp() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history.json");
+    let channel = 83850032;
+    let fixture = Fixture::at(path.clone(), channel, true);
+    let history = &fixture.history;
+    let namespace = "native-fixture";
+    let revision = history.native_classification_revision().unwrap();
+    let stamp = Stamp::for_test(revision, true);
+    let memo = Seen::default();
+    let id = "cleanup";
+
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let result = history
+        .try_native_settlement(namespace, &fixture.ticket)
+        .map(|_| false);
+    assert_eq!(result.as_ref().unwrap_err(), "native control history busy");
+    memo.record(
+        (id.into(), channel),
+        stamp.clone(),
+        &result,
+        db_failures(channel),
+    );
+    assert!(memo.holds(id, &stamp));
+    drop(lock);
+
+    assert_eq!(history.native_classification_revision().unwrap(), revision);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(
+        !memo.holds(id, &stamp),
+        "the same cleanup can retry after contention"
+    );
+    history
+        .try_native_settlement(namespace, &fixture.ticket)
+        .unwrap();
 }
 
 /// When the outbox fails with a free pool, retries back off (after 1s, then 3s).
