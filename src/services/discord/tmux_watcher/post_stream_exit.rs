@@ -411,7 +411,7 @@ mod tests {
     fn stale_post_stream_exit_preserves_a_replacement_watcher_entry() {
         let registry =
             TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let channel = ChannelId::new(1_504_468_805_772_902_471);
+        let channel = ChannelId::new(1_000_000_000_008_476_414);
         let tmux = "AgentDesk-claude-adk-cc";
 
         let old_handle = watcher_handle(tmux);

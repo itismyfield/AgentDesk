@@ -188,7 +188,7 @@ jobs:
         shell: bash
         run: sccache --show-stats || true
 
-  # The same nextest build, workers and audit as ci-pr.yml and ci-main.yml; hardening keeps the jobs equal.
+  # The nightly Linux sweep uses six hosted workers and the strict retry policy.
   rust_build:
     name: Rust tests build and plan
     runs-on: ubuntu-latest
@@ -260,7 +260,7 @@ jobs:
           python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
           python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
             --json-out "$NEXTEST_DIR/compare.json"
-          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings" 6)
+          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")
           python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \
             "${archives[@]}" --workers 6 --sha "$GITHUB_SHA" --scope linux-lib \
             --rust-version 1.94.1 --nextest-version "$(cargo nextest --version | awk 'NR==1 {print $2}')" \
