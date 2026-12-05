@@ -117,6 +117,16 @@ class ScenarioFilter(unittest.TestCase):
         self.assertTrue(e16.get("steps"))
         self.assertNotIn("E-7", ids)
 
+    def test_interrupted_tool_result_draft_uses_synthetic_channel(self):
+        # #8476: the inactive #8322 draft cites its observation on a synthetic channel and is never loaded.
+        draft = (self.scenarios_dir / "drafts" / "8322-interrupted-tool-result.md").read_text(encoding="utf-8")
+        observed = next(line for line in draft.splitlines() if "SealOutcome::Conflict" in line)
+        self.assertTrue("900000000000008322" in observed, "draft observation does not cite the synthetic channel")
+        self.assertIn("09:54 KST", draft)
+        self.assertIn("WriterAlarm::SchemaBlocked", observed)
+        ids = {str(s.get("id")) for s in driver.load_scenarios(self.scenarios_dir, cell="claude-tui")}
+        self.assertNotIn("E-8322", ids)
+
     def test_all_scenario_cells_are_supported(self):
         paths = sorted(self.scenarios_dir.glob("*.yaml"))
         self.assertTrue(paths)

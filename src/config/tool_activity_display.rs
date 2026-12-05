@@ -9,6 +9,30 @@ pub enum ToolActivityDisplay {
     Summary,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PlaceholderConfig {
+    pub tool_activity_display: ToolActivityDisplay,
+    /// Restart-required rollout gate for the two-message panel model (default OFF).
+    #[serde(default)]
+    pub two_message_panel_enabled: bool,
+}
+
+impl Default for PlaceholderConfig {
+    fn default() -> Self {
+        Self {
+            tool_activity_display: ToolActivityDisplay::default(),
+            two_message_panel_enabled: false,
+        }
+    }
+}
+
+impl PlaceholderConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ToolActivityDisplay;
@@ -29,5 +53,10 @@ mod tests {
             assert!(saved.contains(&yaml), "{saved}");
         }
         assert!(serde_yaml::from_str::<PlaceholderConfig>("tool_activity_display: raw\n").is_err());
+        let name = std::any::type_name::<PlaceholderConfig>();
+        assert!(
+            name.ends_with("::config::tool_activity_display::PlaceholderConfig"),
+            "{name}"
+        );
     }
 }
