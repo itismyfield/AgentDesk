@@ -1,12 +1,13 @@
 //! Slash stop execution keeps provider-owned settlement apart from legacy cleanup.
 use super::super::{SharedData, turn_bridge};
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 use turn_bridge::CommandStop;
 
 pub(in crate::services::discord) struct StopReply {
     stop: CommandStop,
+    cancelled_herdr: Option<Arc<CancelToken>>,
 }
 
 impl StopReply {
@@ -55,8 +56,14 @@ impl StopReply {
         provider: &ProviderKind,
         channel: ChannelId,
     ) {
+        let Self {
+            stop,
+            cancelled_herdr,
+        } = self;
+        #[cfg(not(unix))]
+        let _ = cancelled_herdr;
         {
-            match self.stop {
+            match stop {
                 CommandStop::Native(stop) => {
                     if stop.finish().await.token.is_some() {
                         after_native_publish(shared, provider, channel, None).await;
@@ -75,7 +82,14 @@ impl StopReply {
                     after_native_publish(shared, provider, channel, None).await;
                 }
                 #[cfg(unix)]
-                CommandStop::Herdr(_) => {}
+                CommandStop::Herdr(_) => {
+                    if let Some(token) = cancelled_herdr {
+                        super::super::zombie_foreground_release::release_cancelled_herdr_turn(
+                            shared, provider, channel, &token,
+                        )
+                        .await;
+                    }
+                }
                 CommandStop::AlreadyStopping
                 | CommandStop::HostRefused
                 | CommandStop::NoActiveTurn => {}
@@ -89,10 +103,11 @@ pub(in crate::services::discord) async fn run_slash_stop(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> StopReply {
-    {
-        StopReply {
-            stop: turn_bridge::begin_user_stop(shared, provider, channel, false, "/stop").await,
-        }
+    let (stop, cancelled_herdr) =
+        turn_bridge::tmux_runtime::judged_stop::begin_slash_stop(shared, provider, channel).await;
+    StopReply {
+        stop,
+        cancelled_herdr,
     }
 }
 
@@ -108,7 +123,10 @@ pub(crate) async fn run_herdr_cancel(
         .shared_for_provider_on_channel(provider, channel)
         .await?;
     let stop = turn_bridge::ChannelStop::herdr_user_stop(&shared, provider, channel).await?;
-    let reply = StopReply { stop };
+    let reply = StopReply {
+        stop,
+        cancelled_herdr: None,
+    };
     let wire = reply.wire();
     reply.finish(&shared, provider, channel).await;
     Some(wire)
@@ -129,7 +147,13 @@ pub(crate) async fn run_herdr_agent_stop(
         .await?;
     let stop =
         turn_bridge::ChannelStop::herdr_agent_stop(&shared, &provider, channel, expected).await?;
-    Some(StopReply { stop }.wire())
+    Some(
+        StopReply {
+            stop,
+            cancelled_herdr: None,
+        }
+        .wire(),
+    )
 }
 
 /// What `/stop` answers once its owner took the cancel: a Herdr holder's answer as it is, and

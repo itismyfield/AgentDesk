@@ -287,27 +287,26 @@ class Plan(Fixture):
         one = self.plan_ok(self.NAMES, workers=1)
         self.assertEqual(len(one["workers"][0]["tests"]), len(self.NAMES))
 
-    def test_nightly_size_configs_verify_and_audit_on_one_and_six_workers(self):
+    def test_ci_size_configs_verify_and_audit_on_native_nightly_and_main_workers(self):
         import tomllib
         names = [f"m::t{i}" for i in range(9134)] + [FLAKY]
         universe = {(BIN, n) for n in names}
-        for workers in (1, 6):
-            for mode in ("policy", "all-once"):
-                with self.subTest(workers=workers, mode=mode):
-                    plan = self.plan_ok(names, workers=workers, mode=mode)
-                    selected = set()
-                    for worker in plan["workers"]:
-                        cfg = tomllib.loads((self.dir / f"plan/worker-{worker['index']}.toml").read_text())
-                        expr = cfg["profile"]["ci"]["default-filter"]
-                        ids = {tuple(t) for t in worker["tests"]}
-                        self.assertEqual(filter_shape_and_matches(expr, universe)[2], ids)
-                        selected |= ids
-                    self.assertEqual(selected, universe)
-                    results = f"results-{workers}-{mode}"
-                    self.worker_artifacts(plan, results=results)
-                    rc, verdict, err = self.audit(results=results)
-                    self.assertEqual((rc, verdict["verdict"], verdict["totals"]["executed"]),
-                                     (0, "pass", 9135), err)
+        for workers, mode in ((1, "policy"), (6, "policy"), (12, "all-once")):
+            with self.subTest(workers=workers, mode=mode):
+                plan = self.plan_ok(names, workers=workers, mode=mode)
+                selected = set()
+                for worker in plan["workers"]:
+                    cfg = tomllib.loads((self.dir / f"plan/worker-{worker['index']}.toml").read_text())
+                    expr = cfg["profile"]["ci"]["default-filter"]
+                    ids = {tuple(t) for t in worker["tests"]}
+                    self.assertEqual(filter_shape_and_matches(expr, universe)[2], ids)
+                    selected |= ids
+                self.assertEqual(selected, universe)
+                results = f"results-{workers}"
+                self.worker_artifacts(plan, results=results)
+                rc, verdict, err = self.audit(results=results)
+                self.assertEqual((rc, verdict["verdict"], verdict["totals"]["executed"]),
+                                 (0, "pass", len(names)), err)
 
     def test_worker_count_below_one_is_refused(self):
         for workers in (0, -1):
@@ -1098,7 +1097,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
         self.sp = subprocess
         self.repo = self.dir / "repo"
         for rel in ("scripts/ci/nextest_ci.py", "scripts/ci/nextest_required.py", "scripts/ci/rust_test_sources.py",
-                    "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py",
+                    "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
                     "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/nextest-retry-policy.toml"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -1602,6 +1601,97 @@ esac
         verdict = json.loads((self.dir / "runner/nextest/verdict.json").read_text())
         self.assertEqual((verdict["verdict"], verdict["totals"]["planned"], verdict["totals"]["executed"]),
                          ("fail", 3, 2))
+
+
+class MultiArchiveNativeScript(NativeScript):
+    """The root and an upper test package archive in separate Cargo calls; the plan, the worker
+    preflight, the run and the audit must cover both archives or fail."""
+
+    UPPER = "adk-upper-x"
+    CARGO = """#!/bin/sh
+echo "$*" >> "$NATIVE_CARGO_LOG"
+archive_of() { while [ "$1" != --archive-file ]; do shift; done; echo "$2"; }
+case "$2" in
+  --version) echo "cargo-nextest 0.9.149" ;;
+  archive) a="$(archive_of "$@")"; basename "$a" > "$a" ;;
+  list) case "$(archive_of "$@")" in *adk-upper-x*) cat "$UPPER_LIST" ;; *) cat "$NATIVE_LIST" ;; esac ;;
+  run) a="$(archive_of "$@")"; while [ "$1" != --extract-to ]; do shift; done; mkdir -p "$2/target/nextest/ci"
+       case "$a" in *adk-upper-x*) j="$UPPER_JUNIT" ;; *) j="$NATIVE_JUNIT" ;; esac
+       cp "$j" "$2/target/nextest/ci/junit.xml"; exit "${NATIVE_EXIT:-0}" ;;
+esac
+"""
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / "Cargo.toml").write_text(
+            f'[package]\nname = "agentdesk"\n[workspace]\nmembers = ["crates/{self.UPPER}"]\n')
+        (self.repo / f"crates/{self.UPPER}").mkdir(parents=True)
+        (self.repo / f"crates/{self.UPPER}/Cargo.toml").write_text(
+            f'[package]\nname = "{self.UPPER}"\n[lib]\npath = "../../src/upper_x_lib.rs"\n')
+        (self.repo / "src/upper_x_lib.rs").write_text("#[cfg(test)]\nmod moved {\n#[test]\nfn up() {}\n}\n")
+        self.commit(self.LIB, "upper package")
+        upper = nextest_list(["moved::up"])
+        upper["rust-suites"] = {self.UPPER: {**upper["rust-suites"][BIN], "binary-id": self.UPPER}}
+        self.write("upper-list.json", upper)
+        self.upper_ran(["moved::up"])
+
+    def upper_ran(self, names):
+        rows = "".join(f'<testcase name="{n}" classname="{self.UPPER}" time="0.1"></testcase>' for n in names)
+        self.write("upper-junit.xml",
+                   f'<testsuites name="nextest-run"><testsuite name="{self.UPPER}">{rows}</testsuite></testsuites>')
+
+    def native(self, ran, **kw):
+        os.environ.update(UPPER_LIST=str(self.dir / "upper-list.json"), UPPER_JUNIT=str(self.dir / "upper-junit.xml"))
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("UPPER_LIST", "UPPER_JUNIT")])
+        return super().native(ran, **kw)
+
+    def test_both_archives_are_planned_verified_run_and_audited(self):
+        root_tests = ["m::a", "m::health_b", "m::health_pg_c"]
+        upper_archive = f"lib-tests-{self.UPPER}.tar.zst"
+        rc, out, _ = self.native(root_tests, phase="prepare")
+        self.assertEqual(rc, 0, out)
+        directory = self.dir / "runner/nextest"
+        plan = json.loads((directory / "plan/plan.json").read_text())
+        self.assertEqual([a["file"] for a in plan["identity"]["archives"]], ["lib-tests.tar.zst", upper_archive])
+        self.assertIn([self.UPPER, "moved::up"], plan["workers"][0]["tests"])
+        calls = (self.dir / "runner/cargo.log").read_text().splitlines()
+        self.assertEqual([c for c in calls if c.startswith("nextest archive ")], [
+            f"nextest archive --lib --workspace --exclude {self.UPPER} --archive-file {directory}/lib-tests.tar.zst",
+            f"nextest archive --lib -p {self.UPPER} --archive-file {directory}/{upper_archive}"])
+        evidence = json.loads((directory / "archives.json").read_text())
+        self.assertEqual([(row["archive"], row["exit_code"]) for row in evidence],
+                         [("lib-tests.tar.zst", 0), (upper_archive, 0)])
+
+        with self.subTest("pass"):
+            rc, out, _ = self.native(root_tests, phase="run", reset=False)
+            self.assertEqual(rc, 0, out)
+            verdict = json.loads((directory / "verdict.json").read_text())
+            self.assertEqual((verdict["verdict"], verdict["totals"]["executed"]), ("pass", 4))
+            runs = [c for c in (self.dir / "runner/cargo.log").read_text().splitlines() if c.startswith("nextest run ")]
+            self.assertEqual(len(runs), 2)
+            self.assertTrue(all("--no-tests pass" in run for run in runs))
+
+        with self.subTest("an upper test that did not run fails the audit"):
+            self.upper_ran([])
+            rc, out, _ = self.native(root_tests, phase="run", reset=False)
+            self.assertNotEqual(rc, 0, out)
+            verdict = json.loads((directory / "verdict.json").read_text())
+            self.assertEqual((verdict["verdict"], verdict["totals"]["planned"], verdict["totals"]["executed"]),
+                             ("fail", 4, 3))
+            self.upper_ran(["moved::up"])
+
+        with self.subTest("a changed upper archive stops the worker before any run"):
+            (directory / upper_archive).write_bytes(b"changed between steps")
+            (self.dir / "runner/cargo.log").unlink()
+            rc, out, _ = self.native(root_tests, phase="run", reset=False)
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn(f"archive {upper_archive} digest differs from the plan", out)
+            self.assertFalse((self.dir / "runner/cargo.log").exists())
+
+    # The single-archive cases are NativeScript's; this class only adds the two-archive contract.
+    for _name in [n for n in vars(NativeScript) if n.startswith("test_")]:
+        locals()[_name] = None
+    del _name
 
 
 class RustSources(unittest.TestCase):

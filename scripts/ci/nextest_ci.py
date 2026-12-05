@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Plan, preflight and audit time-weighted cargo-nextest workers for CI.
 
-  plan            nextest list JSON + archive -> plan.json and one config per worker (LPT by duration)
+  archive         one archive per Cargo call (root, then each upper test package); see nextest_archives.py
+  plan            nextest list JSON + archives -> plan.json and one config per worker (LPT by duration)
   verify-archive  worker preflight: archive digest, checkout SHA, run and config must match the plan
   audit           per-worker artifacts -> verdict JSON and Markdown summary; any gap is red
   base-diff       compare a plan with the plan of a fixed comparison base SHA (or, with --baseline-sha, of an
@@ -28,6 +29,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nextest_archives  # noqa: E402
 import nextest_required  # noqa: E402
 import pr_nextest  # noqa: E402
 from nextest_removal import (  # noqa: E402
@@ -461,9 +463,13 @@ def cmd_plan(args):
         buckets, loads = lpt(weights, args.workers)
     today = datetime.date.fromisoformat(args.today) if args.today else datetime.datetime.now(datetime.UTC).date()
     policy = load_policy(args.retry_policy, args.scope, today, universe, ignored)
-    archive = Path(args.archive)
-    if not archive.is_file() or archive.stat().st_size == 0:
-        raise PlanError(f"archive {archive} is missing or empty")
+    archives = [Path(path) for path in args.archive]
+    for archive in archives:
+        if not archive.is_file() or archive.stat().st_size == 0:
+            raise PlanError(f"archive {archive} is missing or empty")
+    if len({archive.parent for archive in archives}) != 1:
+        raise PlanError("archives must share one directory")
+    digests = [{"file": archive.name, "sha256": _sha256_file(archive)} for archive in archives]
     base_text = Path(args.base_config).read_text()
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
@@ -475,8 +481,8 @@ def cmd_plan(args):
                         "expected_seconds": round(loads[index], 3),
                         "config_sha256": hashlib.sha256(text.encode()).hexdigest()})
     plan = {"kind": PLAN_KIND, "version": PLAN_VERSION,
-            "identity": {"sha": args.sha, "archive_sha256": _sha256_file(archive), "scope": args.scope,
-                         "run_id": args.run_id, **build},
+            "identity": {"sha": args.sha, "archive_sha256": digests[0]["sha256"], "scope": args.scope,
+                         "run_id": args.run_id, **build, **({"archives": digests} if len(digests) > 1 else {})},
             "universe_count": len(universe), "universe_digest": _digest(sorted(list(t) for t in universe)),
             "ignored": sorted(list(t) for t in ignored), "retry_policy": policy, "retry_mode": args.retry_mode,
             "timing": timing, "workers": workers}
@@ -540,6 +546,10 @@ def cmd_verify_archive(args):
     archive_sha = _sha256_file(args.archive) if Path(args.archive).is_file() else None
     if archive_sha != ident["archive_sha256"]:
         problems.append("archive digest differs from the plan; rebuild through the build job, not here")
+    for entry in ident.get("archives", [])[1:]:
+        path = Path(args.archive).parent / entry["file"]
+        if (_sha256_file(path) if path.is_file() else None) != entry["sha256"]:
+            problems.append(f"archive {entry['file']} digest differs from the plan")
     config_sha = _sha256_file(args.config) if Path(args.config).is_file() else None
     if config_sha != plan["workers"][args.worker]["config_sha256"]:
         problems.append(f"config {args.config} is not the planned worker-{args.worker}.toml")
@@ -858,7 +868,8 @@ def cmd_base_diff(args):
 
 # The plan and JUnit readers that nextest_required reuses.
 _SELF = argparse.Namespace(load_plan=load_plan, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
-                           classify=classify, lpt=lpt, audit_worker=audit_worker, load_universe=load_universe)
+                           classify=classify, lpt=lpt, audit_worker=audit_worker, load_universe=load_universe,
+                           _sha256_file=_sha256_file)
 
 
 def main(argv=None):
@@ -866,7 +877,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("plan")
     p.add_argument("--universe", required=True)
-    p.add_argument("--archive", required=True)
+    p.add_argument("--archive", action="append", required=True, help="root archive first (repeatable)")
     p.add_argument("--workers", type=int, required=True)
     p.add_argument("--sha", required=True)
     p.add_argument("--scope")
@@ -891,7 +902,7 @@ def main(argv=None):
     v = sub.add_parser("verify-archive")
     v.add_argument("--plan", required=True)
     v.add_argument("--worker", type=int, required=True)
-    v.add_argument("--archive", required=True)
+    v.add_argument("--archive", required=True, help="root archive; the plan's other archives sit beside it")
     v.add_argument("--config", required=True)
     v.add_argument("--sha", required=True)
     v.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", "local"))
@@ -916,7 +927,7 @@ def main(argv=None):
     b.add_argument("--justifications", required=True, help="scripts/ci/test-removal-justifications.txt")
     b.add_argument("--source-removed", required=True, help="rust_test_sources.py removed JSON")
     b.add_argument("--json-out", required=True)
-    delegated = nextest_required.register(sub) | pr_nextest.register(sub)
+    delegated = nextest_required.register(sub) | pr_nextest.register(sub) | nextest_archives.register(sub)
     args = parser.parse_args(argv)
     handler = {"plan": cmd_plan, "verify-archive": cmd_verify_archive,
                "audit": cmd_audit, "base-diff": cmd_base_diff}.get(args.command)

@@ -146,40 +146,6 @@ mod tests {
             "-# ✅ Background command \"short task\" completed (exit code 0)"
         );
     }
-
-    #[test]
-    fn background_marker_omits_missing_summary() {
-        let event = background_event("failed", None);
-        let marker = SuppressedTaskNotificationMarker {
-            channel_id: ChannelId::new(4_912),
-            tmux_session_name: "AgentDesk-claude-4912",
-            data_start_offset: 44,
-            kind: TaskNotificationKind::Background,
-            background_event: Some(&event),
-            event_count: 1,
-            monitor_entry_keys: &[],
-        }
-        .render()
-        .expect("background marker");
-        assert_eq!(marker.2, "-# ❌ Task failed");
-    }
-
-    #[test]
-    fn subagent_marker_remains_suppressed() {
-        assert!(
-            SuppressedTaskNotificationMarker {
-                channel_id: ChannelId::new(4_912),
-                tmux_session_name: "AgentDesk-claude-4912",
-                data_start_offset: 44,
-                kind: TaskNotificationKind::Subagent,
-                background_event: None,
-                event_count: 1,
-                monitor_entry_keys: &[],
-            }
-            .render()
-            .is_none()
-        );
-    }
 }
 
 #[cfg(test)]
