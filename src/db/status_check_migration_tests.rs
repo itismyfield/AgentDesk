@@ -271,3 +271,23 @@ async fn operator_acknowledge_of_failed_dispatch_outbox_rows_passes_the_status_c
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn intake_admission_kind_constraint_is_validated_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let validated: bool = sqlx::query_scalar(
+        "SELECT convalidated FROM pg_constraint
+         WHERE conrelid = 'intake_outbox'::regclass
+           AND conname = 'intake_outbox_admission_kind_check'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read intake outbox admission kind CHECK validation state");
+    pool.close().await;
+    db.drop().await;
+    assert!(
+        validated,
+        "intake_outbox_admission_kind_check must be validated"
+    );
+}
