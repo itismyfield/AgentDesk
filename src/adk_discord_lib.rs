@@ -186,6 +186,7 @@ pub mod services {
     }
 
     pub mod discord {
+        pub mod announce_audit;
         pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
         pub(crate) use adk_engine::services::discord::inject_disposition;
         pub(crate) use adk_engine::services::discord::internal_api;

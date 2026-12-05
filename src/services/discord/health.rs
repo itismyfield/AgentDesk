@@ -126,8 +126,7 @@ use crate::services::discord::outbound::send_gate::dm_default_agent_authorizes_u
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
 pub(crate) use crate::services::discord::outbound::send_gate::{
-    ManualOutboundOptions, send_message_with_backends,
-    send_message_with_backends_and_delivery_options,
+    ManualOutboundOptions, send_message_with_backends_and_delivery_options,
 };
 #[allow(unused_imports)]
 pub use headless_turn::HeadlessAgentTurnReservation;

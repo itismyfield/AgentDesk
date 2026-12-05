@@ -997,6 +997,11 @@
       "version": 205
     },
     {
+      "path": "migrations/postgres/0206_audit_logs_detail.sql",
+      "sha256": "d41a93568a21632f4554a780da932b45146d502db3629ed29925832bb89db53e",
+      "version": 206
+    },
+    {
       "path": "migrations/postgres/0207_session_transcripts_dispatch_index.sql",
       "sha256": "880c5e5753fdd9c3ae7470ee4380f023ed678bfcca1bd4580d9f480219b1b77e",
       "version": 207
