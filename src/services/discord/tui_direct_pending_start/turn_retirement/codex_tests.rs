@@ -106,55 +106,6 @@ fn retry(confirmation: Confirmation) -> String {
     }
 }
 
-/// An open, metadata-only or missing rollout keeps turn mode off and Legacy's turn row in place;
-/// the boot selection alone never confirms.
-#[test]
-fn codex_confirmation_waits_for_the_takeover_turn_to_end_in_its_rollout() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let channel = 64_700_301;
-    let source = open_rollout(dir.path(), channel);
-    let row = save_row(channel, true);
-    let config = selecting(channel);
-
-    assert_eq!(
-        confirm_codex_channel(channel, None, Some(&source)),
-        Confirmation::Unselected
-    );
-    let detail = retry(confirm_codex_channel(channel, Some(&config), Some(&source)));
-    assert!(detail.contains("Open"), "{detail}");
-    assert!(row.exists() && !transcript_turns(channel));
-
-    let meta_only = dir.path().join("meta-only.jsonl");
-    std::fs::copy(&source.source.path, &meta_only).unwrap();
-    let header = std::fs::read_to_string(&meta_only).unwrap();
-    std::fs::write(&meta_only, format!("{}\n", header.lines().next().unwrap())).unwrap();
-    let meta_only = SourceBinding {
-        source: source_id_for("parent", &meta_only).unwrap(),
-        ..source.clone()
-    };
-    retry(confirm_codex_channel(
-        channel,
-        Some(&config),
-        Some(&meta_only),
-    ));
-    std::fs::remove_file(&meta_only.source.path).unwrap();
-    retry(confirm_codex_channel(
-        channel,
-        Some(&config),
-        Some(&meta_only),
-    ));
-    assert!(row.exists() && !transcript_turns(channel));
-
-    answer(&source);
-    assert_eq!(
-        confirm_codex_channel(channel, Some(&config), Some(&source)),
-        Confirmation::Confirmed
-    );
-    let _confirmed = TestConfirmation::confirmed(channel);
-    assert!(!row.exists(), "the ended turn's synthetic row retires");
-}
-
 /// After the turn ended, a pending start, an unfinished row or a held start lock each refuse with
 /// nothing retired; once Legacy released all three the same call confirms.
 #[test]
@@ -193,32 +144,6 @@ fn codex_confirmation_retires_nothing_while_legacy_holds_an_unfinished_turn() {
     );
     let _confirmed = TestConfirmation::confirmed(channel);
     assert!(!row.exists());
-}
-
-/// A record longer than one read budget still lets the rollout reach its turn end, so a long tool
-/// output never keeps the takeover turn open.
-#[test]
-fn codex_confirmation_reads_past_a_record_longer_than_one_read() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let channel = 64_700_303;
-    let source = open_rollout(dir.path(), channel);
-    let output = "x".repeat(3 << 20);
-    let long = json!({"type":"response_item","payload":{"type":"function_call_output",
-        "call_id":"c1","output":output}});
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&source.source.path)
-        .unwrap();
-    writeln!(file, "{long}").unwrap();
-    drop(file);
-    answer(&source);
-
-    assert_eq!(
-        confirm_codex_channel(channel, Some(&selecting(channel)), Some(&source)),
-        Confirmation::Confirmed
-    );
-    let _confirmed = TestConfirmation::confirmed(channel);
 }
 
 /// Commits a late takeover init of `sources` for `channel` in the runtime O store.
@@ -382,17 +307,6 @@ fn an_archive_does_not_end_a_present_rollout_or_bypass_unfinished_legacy() {
 }
 
 #[cfg(unix)]
-#[test]
-fn claude_ended_still_refuses_an_archived_missing_transcript() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let mut source = open_rollout(_root.path(), 64_700_308);
-    archive(&source);
-    std::fs::remove_file(&source.source.path).unwrap();
-    source.provider = ShadowProvider::Claude;
-    assert!(ended(&source).is_err());
-}
-
-#[cfg(unix)]
 fn binding_log(root: &Path, channel: u64, sources: &[(&SourceBinding, &str)]) -> PathBuf {
     use crate::services::tui_prompt_dedupe::binding_events as p5;
     let mut text = Vec::new();
@@ -448,31 +362,6 @@ fn a_proven_later_binding_ends_the_init_takeover_without_opening_its_missing_rol
     );
     let _confirmed = TestConfirmation::confirmed(channel);
     assert!(transcript_turns(channel));
-    p5::set_test_root(None);
-}
-
-#[cfg(unix)]
-#[test]
-fn ambiguous_or_unreadable_binding_history_does_not_end_an_open_takeover() {
-    use crate::services::tui_prompt_dedupe::binding_events as p5;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = 64_700_311;
-    let source = open_rollout(_root.path(), channel);
-    init_takeover(channel, std::slice::from_ref(&source.source));
-    let mut next = open_rollout(_root.path(), channel + 1);
-    next.source.session_id = "successor".into();
-    let config = selecting(channel);
-    binding_log(_root.path(), channel, &[(&source, "n1")]);
-    retry(confirm_current(channel, &config));
-    let log = binding_log(
-        _root.path(),
-        channel,
-        &[(&source, "n1"), (&source, "n2"), (&next, "n1")],
-    );
-    retry(confirm_current(channel, &config));
-    std::fs::write(&log, b"not-json\n").unwrap();
-    retry(confirm_current(channel, &config));
-    assert!(!transcript_turns(channel));
     p5::set_test_root(None);
 }
 

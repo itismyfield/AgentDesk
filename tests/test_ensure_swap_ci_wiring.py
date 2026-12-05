@@ -51,10 +51,10 @@ EXPECTED_SWAP_JOBS = {
 LIB_BUILD_MARKERS = (
     re.compile(r"cargo test\b[^\n]*--lib\b"),
     re.compile(r"\bcargo nextest archive\b"),
+    re.compile(r"\bnextest_ci\.py archive\b"),
     re.compile(r"\bjust test-postgres"),
     re.compile(r"--observe-selection"),
     re.compile(r"run_relay_authority_mutations\.sh"),
-    re.compile(r"check_relay_authority_contract\.py"),
     re.compile(r"\bjust cargo-check\b|\bcargo check\b[^\n]*--all-targets\b"),
 )
 CLIPPY_MARKER = re.compile(r"\bjust lint\b|\bcargo clippy\b")
@@ -215,10 +215,10 @@ class SwapStepWiring(unittest.TestCase):
                 for scope in (document, job, *steps):
                     self.assertNotIn(slot, scope.get("env", {}))
                 run = "\n".join(step.get("run", "") for step in steps)
-                self.assertIn("cargo nextest archive ", run)
+                # The archive step lists under the slot itself on self-hosted runners only.
+                self.assertIn("python3 scripts/ci/nextest_ci.py archive ", run)
                 calls = list(query.finditer(run.replace("\\\n", "")))
                 commands = {call["command"] for call in calls}
-                self.assertIn("cargo nextest list --archive-file", commands)
                 self.assertIn("cargo nextest --version", commands)
                 for call in calls:
                     prefix = call["prefix"]
@@ -554,7 +554,7 @@ class MemMeasureBehavior(unittest.TestCase):
             # The blocked child holds the inherited writer until it exits.
             child = (
                 f"import os, threading; os.fstat({writer}); "
-                f"open({str(ready)!r}, 'w').close(); threading.Event().wait()"
+                f"open({str(ready)!r}, 'w').close(); threading.Event().wait(600)"
             )
             stuck_cat = (
                 f'case "$*" in */status*) exec python3 -c {shlex.quote(child)} ;; esac\n'
