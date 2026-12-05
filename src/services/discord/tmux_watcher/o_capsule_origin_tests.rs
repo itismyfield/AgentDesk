@@ -110,12 +110,12 @@ mod evidence_ack {
             let base = f.row.turn_start_offset.unwrap_or(0) as usize;
             let mut start = base + raw[base..].iter().position(|b| *b == b'\n').unwrap() + 1;
             let data = raw[start..].to_vec();
-            let source_authority = WatcherSourceAuthority {
-                source_file: SourceFileIdentity::from_open_file(&file),
-                generation_mtime_ns: 1,
-                reset_incarnation: shared.relay_frontier_token(channel).reset_incarnation,
-                source_stamp: None,
-            };
+            let source_authority = WatcherSourceAuthority::for_test(
+                SourceFileIdentity::from_open_file(&file),
+                1,
+                shared.relay_frontier_token(channel).reset_incarnation,
+                None,
+            );
             let ctx = TurnStreamCollectorContext {
                 http: http.clone(),
                 shared: shared.clone(),
