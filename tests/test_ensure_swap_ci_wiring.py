@@ -25,6 +25,8 @@ ENSURE_SWAP = REPO_ROOT / ".github/actions/ensure-swap/ensure-swap.sh"
 MEM_MEASURE = REPO_ROOT / "scripts/ci/mem-measure.sh"
 SAMPLER_KILL_GRACE_SECONDS = 5
 SWAP_ACTION = "./.github/actions/ensure-swap"
+SCCACHE_ACTION = "./.github/actions/sccache-or-nothing"
+MOZILLA_SCCACHE_ACTION = "mozilla-actions/sccache-action@v0.0.10"
 DUAL_RUNNER_WORKFLOWS = (".github/workflows/ci-main.yml", ".github/workflows/ci-pr.yml")
 
 # Ubuntu jobs that link the lib test binary or run workspace clippy, per workflow.
@@ -49,10 +51,10 @@ EXPECTED_SWAP_JOBS = {
 LIB_BUILD_MARKERS = (
     re.compile(r"cargo test\b[^\n]*--lib\b"),
     re.compile(r"\bcargo nextest archive\b"),
+    re.compile(r"\bnextest_ci\.py archive\b"),
     re.compile(r"\bjust test-postgres"),
     re.compile(r"--observe-selection"),
     re.compile(r"run_relay_authority_mutations\.sh"),
-    re.compile(r"check_relay_authority_contract\.py"),
     re.compile(r"\bjust cargo-check\b|\bcargo check\b[^\n]*--all-targets\b"),
 )
 CLIPPY_MARKER = re.compile(r"\bjust lint\b|\bcargo clippy\b")
@@ -118,9 +120,7 @@ def write_tool(directory: Path, name: str, body: str) -> None:
 
 
 class SwapStepWiring(unittest.TestCase):
-    def test_rust_build_routes_only_trusted_events_to_wsl(self):
-        # The test build and lint run on separate WSL runners so neither queues behind the other.
-        wsl_labels = {"rust_build": "adk-wsl-rust", "lint": "adk-wsl-lint"}
+    def test_rust_build_and_main_non_lib_tests_route_only_trusted_events_to_wsl(self):
         hosted = ["ubuntu-latest"]
         repo = "owner/project"
         cases = (
@@ -143,30 +143,32 @@ class SwapStepWiring(unittest.TestCase):
                 else {"pull_request": {"types": ["opened", "synchronize", "reopened", "ready_for_review"]}}
             )
             self.assertEqual(document[True], expected_events, workflow)
-            for job_id, event, ref, head_repo, expected in ((j, *case) for j in ("rust_build", "lint") for case in cases):
-                expression = re.fullmatch(r"\$\{\{ fromJSON\((.+)\) \}\}", str(jobs[job_id]["runs-on"]))
+            runners = {"rust_build": "adk-wsl-rust"}
+            if workflow.endswith("ci-main.yml"):
+                runners["test_non_lib"] = "adk-wsl-lint"
+            for job_id, label in runners.items():
+                expression = re.fullmatch(r"\$\{\{ fromJSON\((.+)\) \}\}", jobs[job_id]["runs-on"])
                 self.assertIsNotNone(expression, (workflow, job_id))
-                with self.subTest(workflow=workflow, job=job_id, event=event, ref=ref, head_repo=head_repo):
-                    selected = eval_expression(expression[1], {
-                        "github.event_name": event,
-                        "github.ref": ref,
-                        "github.event.pull_request.head.repo.full_name": head_repo,
-                        "github.repository": repo,
-                    })
-                    wsl = ["self-hosted", "linux", "x64", wsl_labels[job_id]]
-                    self.assertEqual(json.loads(selected), expected or wsl)
+                for event, ref, head_repo, expected in cases:
+                    with self.subTest(workflow=workflow, job=job_id, event=event, ref=ref, head_repo=head_repo):
+                        selected = eval_expression(expression[1], {
+                            "github.event_name": event,
+                            "github.ref": ref,
+                            "github.event.pull_request.head.repo.full_name": head_repo,
+                            "github.repository": repo,
+                        })
+                        self.assertEqual(json.loads(selected), expected or ["self-hosted", "linux", "x64", label])
 
-    def test_wsl_jobs_use_only_the_caches_and_swap_for_their_runner(self):
-        sccache = ("./.github/actions/sccache-or-nothing", "mozilla-actions/sccache-action@v0.0.10")
-        for workflow, job_id in ((w, j) for w in DUAL_RUNNER_WORKFLOWS for j in ("rust_build", "lint")):
-            job = yaml.safe_load((REPO_ROOT / workflow).read_text("utf-8"))["jobs"][job_id]
-            actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", sccache[workflow.endswith("ci-main.yml") and job_id == "lint"]}
-            hosted_steps = [step for step in job["steps"] if step.get("uses") in {*actions, *sccache}]
+    def test_rust_build_uses_only_the_caches_and_swap_for_its_runner(self):
+        actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION}
+        for workflow in DUAL_RUNNER_WORKFLOWS:
+            job = yaml.safe_load((REPO_ROOT / workflow).read_text("utf-8"))["jobs"]["rust_build"]
+            hosted_steps = [step for step in job["steps"] if step.get("uses") in actions | {MOZILLA_SCCACHE_ACTION}]
             self.assertEqual({step["uses"] for step in hosted_steps}, actions)
             self.assertEqual(len(hosted_steps), len(actions))
             uncached, = [step for step in job["steps"] if step.get("name") == "Disable remote compiler cache"]
             for environment, hosted in (("github-hosted", True), ("self-hosted", False)):
-                with self.subTest(workflow=workflow, job=job_id, environment=environment):
+                with self.subTest(workflow=workflow, environment=environment):
                     context = {"runner.environment": environment}
                     for step in hosted_steps:
                         self.assertEqual(eval_step_if(step.get("if"), context), hosted, step["name"])
@@ -176,6 +178,28 @@ class SwapStepWiring(unittest.TestCase):
             self.assertLess(job["steps"].index(uncached),
                             next(i for i, step in enumerate(job["steps"]) if needs_swap(step, job)))
             self.assertIn("RUSTC_WRAPPER=\\nSCCACHE_GHA_ENABLED=\\n", uncached["run"])
+
+    def test_lint_always_uses_the_hosted_runner_setup(self):
+        for workflow in DUAL_RUNNER_WORKFLOWS:
+            with self.subTest(workflow=workflow):
+                job = yaml.safe_load((REPO_ROOT / workflow).read_text("utf-8"))["jobs"]["lint"]
+                self.assertEqual(job["runs-on"], "ubuntu-latest")
+                actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION, "taiki-e/install-action@v2"}
+                known_actions = actions | {MOZILLA_SCCACHE_ACTION}
+                hosted_steps = [step for step in job["steps"] if step.get("uses") in known_actions]
+                self.assertEqual({step["uses"] for step in hosted_steps}, actions)
+                self.assertEqual(len(hosted_steps), len(actions))
+                for step in hosted_steps:
+                    self.assertNotIn("if", step)
+                inputs = {step["uses"]: step.get("with") for step in hosted_steps}
+                self.assertEqual(inputs["taiki-e/install-action@v2"], {"tool": "just@1.51.0"})
+                self.assertEqual(inputs["Swatinem/rust-cache@v2"], {
+                    "cache-targets": False,
+                    "cache-bin": False,
+                    "shared-key": "cargo-dependencies-v2",
+                    "save-if": "${{ github.ref == 'refs/heads/main' }}",
+                })
+                self.assertFalse(any(step.get("name") == "Disable remote compiler cache" for step in job["steps"]))
 
     def test_rust_build_bypasses_cargo_slot_only_for_self_hosted_nextest_queries(self):
         slot = "ADK_CARGO_SLOT_HELD"
@@ -191,10 +215,10 @@ class SwapStepWiring(unittest.TestCase):
                 for scope in (document, job, *steps):
                     self.assertNotIn(slot, scope.get("env", {}))
                 run = "\n".join(step.get("run", "") for step in steps)
-                self.assertIn("cargo nextest archive ", run)
+                # The archive step lists under the slot itself on self-hosted runners only.
+                self.assertIn("python3 scripts/ci/nextest_ci.py archive ", run)
                 calls = list(query.finditer(run.replace("\\\n", "")))
                 commands = {call["command"] for call in calls}
-                self.assertIn("cargo nextest list --archive-file", commands)
                 self.assertIn("cargo nextest --version", commands)
                 for call in calls:
                     prefix = call["prefix"]
@@ -231,7 +255,7 @@ class SwapStepWiring(unittest.TestCase):
                     first_build = next(s for s in steps if needs_swap(s, jobs[job_id]))
                     expected_gate = (
                         ("runner.environment == 'github-hosted'",)
-                        if relative in DUAL_RUNNER_WORKFLOWS and job_id in ("rust_build", "lint")
+                        if relative in DUAL_RUNNER_WORKFLOWS and job_id == "rust_build"
                         else (None, first_build.get("if"))
                     )
                     self.assertIn(steps[swap].get("if"), expected_gate)
@@ -530,7 +554,7 @@ class MemMeasureBehavior(unittest.TestCase):
             # The blocked child holds the inherited writer until it exits.
             child = (
                 f"import os, threading; os.fstat({writer}); "
-                f"open({str(ready)!r}, 'w').close(); threading.Event().wait()"
+                f"open({str(ready)!r}, 'w').close(); threading.Event().wait(600)"
             )
             stuck_cat = (
                 f'case "$*" in */status*) exec python3 -c {shlex.quote(child)} ;; esac\n'

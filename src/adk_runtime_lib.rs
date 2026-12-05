@@ -123,7 +123,6 @@ pub mod services {
     pub mod message_outbox;
     pub mod monitoring_store;
     pub mod observability;
-    pub mod opencode;
     pub mod org_catalog;
     pub mod pane_readiness;
     pub mod pipeline_override;
@@ -179,6 +178,7 @@ pub mod services {
         pub mod turn_mode;
         pub mod writer;
     }
+    pub mod transcript_view;
     pub mod tui_prompt_control;
     #[allow(dead_code)]
     pub mod tui_prompt_dedupe;

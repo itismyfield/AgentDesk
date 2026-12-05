@@ -8,7 +8,7 @@ fn names_retired(raw: Option<&str>) -> bool {
 }
 
 /// Config paths naming a retired provider, sorted so the warning text is stable.
-pub(crate) fn retired_provider_refs(config: &Config) -> Vec<String> {
+pub fn retired_provider_refs(config: &Config) -> Vec<String> {
     let mut refs: Vec<String> = config
         .providers
         .keys()
@@ -36,6 +36,23 @@ pub(crate) fn retired_provider_refs(config: &Config) -> Vec<String> {
     for (suffix, provider) in &config.onboarding.provider_suffix_map {
         if names_retired(provider.as_deref()) {
             refs.push(format!("onboarding.provider_suffix_map.{suffix}"));
+        }
+    }
+    let capabilities = &config.cluster.capabilities;
+    let worker = capabilities.get("intake_worker");
+    for (path, listed) in [
+        ("providers", capabilities.get("providers")),
+        (
+            "intake_worker.providers",
+            worker.and_then(|w| w.get("providers")),
+        ),
+    ] {
+        let listed = listed
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten();
+        for id in listed.filter_map(|value| value.as_str().and_then(retired_provider_id)) {
+            refs.push(format!("cluster.capabilities.{path}.{id}"));
         }
     }
     refs.sort();

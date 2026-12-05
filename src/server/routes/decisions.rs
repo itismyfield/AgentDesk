@@ -15,6 +15,15 @@ use crate::services::discord::decisions::{self, Ask, AskError, requester};
 
 type RouteResponse = (StatusCode, Json<Value>);
 
+#[derive(serde::Serialize)]
+struct AskResponse {
+    ok: bool,
+    request_id: uuid::Uuid,
+    created: bool,
+    #[serde(flatten)]
+    publication: crate::db::decisions::requests::Publication,
+}
+
 fn failure(status: StatusCode, error: &str) -> RouteResponse {
     (status, Json(json!({"ok": false, "error": error})))
 }
@@ -43,11 +52,14 @@ pub async fn ask(
     };
     let scope = (target.logical_channel(), target.channel_id);
     match decisions::store(pool, &body, scope, &capability).await {
-        // Stored only: publication is not wired, so no post, button or notice exists.
-        Ok((id, created)) => (
+        Ok((request_id, created, publication)) => (
             StatusCode::ACCEPTED,
-            Json(json!({"ok": true, "request_id": id, "created": created,
-                "publication": "pending"})),
+            Json(json!(AskResponse {
+                ok: true,
+                request_id,
+                created,
+                publication
+            })),
         ),
         Err(AskError::Invalid(rule)) => failure(StatusCode::BAD_REQUEST, rule),
         Err(AskError::Conflict) => failure(StatusCode::CONFLICT, "idempotency_conflict"),
@@ -83,7 +95,6 @@ pub async fn show(
         Ok(Some(request)) => {
             let mut body = json!(request);
             body["ok"] = true.into();
-            body["publication"] = "pending".into();
             (StatusCode::OK, Json(body))
         }
         Ok(None) => failure(StatusCode::FORBIDDEN, "not_request_owner"),

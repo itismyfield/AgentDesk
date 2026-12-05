@@ -295,7 +295,7 @@ pub(super) async fn do_finalize_with_probe(
         event,
         ctx,
         shared,
-        "finalized",
+        "turn_finalizer_cleanup",
         skip_completion_reaction,
         relay_owner_kind,
     );

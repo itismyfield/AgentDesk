@@ -185,6 +185,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "adk-upper-relay"
+version = "0.1.3"
+dependencies = [
+ "adk-discord",
+ "adk-runtime",
+ "serde_json",
+ "serde_yaml",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
