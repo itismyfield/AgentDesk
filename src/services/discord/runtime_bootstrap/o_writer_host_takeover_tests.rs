@@ -391,19 +391,24 @@ impl LegacyView for Delivered {
 struct Rest {
     http: Arc<serenity::Http>,
     posts: Arc<Mutex<Vec<String>>>,
+    release_posts: watch::Sender<bool>,
     server: tokio::task::AbortHandle,
 }
 
 impl Rest {
+    const BOT_ID: u64 = 1;
+
     async fn start(channel: u64) -> Self {
         use axum::{body::Bytes, http::Method, http::Uri, response::IntoResponse};
         let posts: Arc<Mutex<Vec<String>>> = Arc::default();
         let recorded = Arc::clone(&posts);
+        let (release_posts, released) = watch::channel(false);
         let app = axum::Router::new().fallback(axum::routing::any(
             move |method: Method, uri: Uri, body: Bytes| {
                 let recorded = Arc::clone(&recorded);
+                let mut released = released.clone();
                 async move {
-                    let bot = json!({"id": "1", "username": "o-bot", "discriminator": "0001",
+                    let bot = json!({"id": Self::BOT_ID.to_string(), "username": "o-bot", "discriminator": "0001",
                         "avatar": null, "bot": true});
                     if uri.path().ends_with("/users/@me") {
                         return axum::Json(bot).into_response();
@@ -414,9 +419,15 @@ impl Rest {
                     let payload: serde_json::Value =
                         serde_json::from_slice(&body).unwrap_or_default();
                     let content = payload["content"].as_str().unwrap_or_default().to_owned();
-                    let mut posts = recorded.lock().unwrap();
-                    posts.push(content.clone());
-                    let message = json!({"id": (900_001 + posts.len() as u64).to_string(),
+                    let id = {
+                        let mut posts = recorded.lock().unwrap();
+                        posts.push(content.clone());
+                        900_001 + posts.len() as u64
+                    };
+                    if released.wait_for(|ready| *ready).await.is_err() {
+                        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    let message = json!({"id": id.to_string(),
                         "channel_id": channel.to_string(), "content": content, "author": bot,
                         "timestamp": "2026-11-01T00:00:00+00:00", "edited_timestamp": null,
                         "tts": false, "mention_everyone": false, "mentions": [],
@@ -436,6 +447,7 @@ impl Rest {
         Self {
             http: Arc::new(http),
             posts,
+            release_posts,
             server: server.abort_handle(),
         }
     }
@@ -472,7 +484,8 @@ async fn busy_takeover() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
-    use crate::services::tui_o::store::InitOrigin;
+    use crate::services::tui_o::shadow::{UnitKey, UnitKind};
+    use crate::services::tui_o::store::{InitOrigin, delivery_evidence};
     use crate::services::tui_o::writer::host;
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     let fixture = TestPostgresDb::create().await;
@@ -584,18 +597,39 @@ async fn busy_takeover() {
     assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Row));
 
     let reply = "the new turn's answer";
+    let reply_id = "msg_1";
+    let piece = (
+        UnitKey {
+            channel_id: channel,
+            provider: Claude,
+            native_key: format!("{reply_id}:0"),
+            kind: UnitKind::Body,
+        },
+        0,
+    );
+    let confirmed = || {
+        delivery_evidence::local(
+            &root,
+            channel,
+            std::slice::from_ref(&piece),
+            tokio::time::Instant::now() + Duration::from_secs(1),
+        )
+        .and_then(|receipt| receipt.confirmed_post(&piece.0, piece.1, Rest::BOT_ID))
+        .is_some()
+    };
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(&new_path)
         .unwrap();
-    std::io::Write::write_all(&mut file, answer("msg_1", reply).as_bytes()).unwrap();
+    std::io::Write::write_all(&mut file, answer(reply_id, reply).as_bytes()).unwrap();
     assert!(
         within(60, || rest.posts_with(reply) > 0).await,
         "O posts the answer while the turn holds the mailbox"
     );
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(rest.posts_with(reply), 1, "O posts the answer once");
-    assert_eq!(rest.posts_with("the delivered old answer"), 0);
+    assert_eq!(rest.posts_with(reply), 1, "REST recorded the request");
+    assert!(!confirmed(), "the held response has no posting receipt yet");
+    rest.release_posts.send_replace(true);
+    assert!(within(60, confirmed).await, "O records the posting receipt");
     // Legacy's own body send for the same answer goes through the one gate every body takes.
     let sends = AtomicUsize::new(0);
     let legacy_send = || async {
@@ -612,11 +646,13 @@ async fn busy_takeover() {
         "O owns the answer's body: {sent:?}"
     );
     assert_eq!(sends.load(Ordering::SeqCst), 0, "Legacy's send never runs");
-    assert_eq!(rest.posts_with(reply), 1, "the answer is posted once, by O");
     for handle in handles.drain(..) {
-        let stopped = tokio::time::timeout(Duration::from_secs(20), handle.stop_and_join());
-        stopped.await.expect("the writer stops").unwrap();
+        crate::test_support::wait::await_within(handle.stop_and_join(), Duration::from_secs(20))
+            .await
+            .unwrap();
     }
+    assert_eq!(rest.posts_with(reply), 1, "the answer is posted once, by O");
+    assert_eq!(rest.posts_with("the delivered old answer"), 0);
     rest.server.abort();
     pool.close().await;
     fixture.drop().await;
