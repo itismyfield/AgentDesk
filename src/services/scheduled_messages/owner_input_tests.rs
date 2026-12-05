@@ -319,3 +319,252 @@ async fn start_failure_retained_schedule_closes_without_fallback_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn known_unsent_schedule_closes_without_delivery_or_retry_pg() {
+    use crate::services::claude_tui::owner_input::{
+        capture_scope, force_pre_key_hold_for_test, vetoed,
+    };
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+
+    let _root = TestRuntimeRootGuard::new();
+    let (db, pool) = create_test_pool("smsg_known_unsent", "scheduled owner refusal").await;
+    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    let runtime = HealthRegistry::new();
+
+    for (agent, cap, attempt, reason) in [
+        ("cap", true, None, "readiness_cap:"),
+        ("retained", false, Some("InvalidInput"), "known_not_sent:"),
+        ("front", false, None, "readiness_deadline:"),
+        (
+            "leaf",
+            false,
+            Some("readiness_deadline"),
+            "vetoed: readiness_deadline",
+        ),
+    ] {
+        let _cap = cap.then(|| force_pre_key_hold_for_test(123456789));
+        let mailboxes = ChannelMailboxRegistry::default();
+        let path = discord_pending_queue_root()
+            .unwrap()
+            .join(format!("{agent}-owner.json"));
+        let handle = mailboxes.handle(ChannelId::new(123456789));
+        handle
+            .v2_adopt(path.clone(), "scheduled-owner".into())
+            .await
+            .unwrap();
+        let schedule = cap.then_some("@every 10m");
+        let message = insert_agent_message(&pool, agent, "push_raw", schedule).await;
+        sqlx::query(
+            "UPDATE agents SET provider='claude',discord_channel_cc='123456789' WHERE id=$1",
+        )
+        .bind(agent)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let fire = claim_one(&pool, "owner-worker").await;
+        let start = start_agent_turn(&pool, &runtime, &fire);
+        assert!(matches!(
+            owner_input::OWNER
+                .scope(handle.clone(), start)
+                .await
+                .unwrap(),
+            AgentTurnStartDisposition::Accepted
+        ));
+        let mut old = db::list_running_agent_deliveries_pg(&pool, "old-poller", 0, 10)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        let running = db::list_running_agent_deliveries_pg(&pool, "current-poller", 60, 10)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_ne!(old.claim_token, running.claim_token);
+        let (done, _completed) = tokio::sync::mpsc::unbounded_channel();
+        let poll = |owner, delivery| {
+            let poll = poll_agent_delivery(&pool, delivery);
+            let poll = owner_input::REJECTION_TEST.scope((pool.clone(), done.clone()), poll);
+            owner_input::OWNER.scope(owner, poll)
+        };
+        let row = || async {
+            sqlx::query_as::<
+                _,
+                (
+                    String,
+                    Option<i64>,
+                    Option<i64>,
+                    i32,
+                    Option<String>,
+                    Option<DateTime<Utc>>,
+                ),
+            >(
+                "SELECT status,outbox_id,fallback_outbox_id,retry_count,error,finished_at
+                 FROM scheduled_message_deliveries WHERE id=$1",
+            )
+            .bind(&fire.delivery_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        // Even an expired completion clock cannot stand in for positive evidence.
+        let mut held = running.clone();
+        held.started_at -= Duration::hours(1);
+        assert!(!poll(handle.clone(), held).await);
+        assert_eq!(row().await.0, "running");
+
+        if let Some(veto) = attempt {
+            handle
+                .v2_reserve_head_for_tests(agent, false)
+                .await
+                .unwrap();
+            handle
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("owner")?;
+                    let key = owner.active_attempt()?;
+                    let (_, proof) = capture_scope(
+                        "claude".into(),
+                        json!({"host":"none","_attempt":key}),
+                        123456789,
+                        Arc::new(|_| Ok(())),
+                        Arc::new(|_, _| Ok(())),
+                        Arc::new(|_| Ok(())),
+                        || vetoed(veto),
+                    );
+                    let proof = proof.ok_or("missing no-key proof")?;
+                    if veto == "InvalidInput" {
+                        owner.retain_not_sent(&key, proof)
+                    } else {
+                        owner.refuse_not_sent(&key, proof)
+                    }
+                })
+                .await
+                .unwrap();
+        } else {
+            handle
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("owner")?;
+                    owner.hold_readiness(
+                        &owner.front().ok_or("front")?,
+                        "missing_launch",
+                        1_000,
+                    )?;
+                    owner.tick(if cap { 601_000 } else { 11_000 })
+                })
+                .await
+                .unwrap();
+        }
+
+        // Leave a second fire in the same owner's queue while the first one's refusal is read.
+        let other = if agent == "leaf" {
+            insert_one_shot_agent_message(&pool, "other-fire", "push_raw").await;
+            sqlx::query("UPDATE agents SET provider='claude',discord_channel_cc='123456789' WHERE id='other-fire'")
+                .execute(&pool).await.unwrap();
+            let fire = claim_one(&pool, "owner-worker").await;
+            let start = start_agent_turn(&pool, &runtime, &fire);
+            assert!(matches!(
+                owner_input::OWNER
+                    .scope(handle.clone(), start)
+                    .await
+                    .unwrap(),
+                AgentTurnStartDisposition::Accepted
+            ));
+            let listed = db::list_running_agent_deliveries_pg(&pool, "current-poller", 60, 10)
+                .await
+                .unwrap();
+            Some(
+                listed
+                    .into_iter()
+                    .find(|delivery| delivery.delivery_id == fire.delivery_id)
+                    .expect("the second fire must be pollable"),
+            )
+        } else {
+            None
+        };
+        drop(handle);
+        drop(mailboxes);
+        let restarted = ChannelMailboxRegistry::default();
+        let reopened = restarted.handle(ChannelId::new(123456789));
+        reopened
+            .v2_ensure(path.clone(), "scheduled-owner".into())
+            .await
+            .unwrap();
+        let owner_before = std::fs::read(&path).unwrap();
+        assert!(!poll(reopened.clone(), old.clone()).await);
+        old.claim_token.clone_from(&running.claim_token);
+        old.turn_id = Some("another-fire-turn".into());
+        assert!(!poll(reopened.clone(), old).await);
+        assert_eq!(row().await.0, "running");
+        poll(reopened.clone(), running.clone()).await;
+        let closed = poll_within(
+            async || {
+                let state = row().await;
+                if state.0 == "running" {
+                    Err(format!("{agent}: delivery is still running"))
+                } else {
+                    Ok(state)
+                }
+            },
+            WAIT_CAP,
+            "scheduled fire terminal row",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (&*closed.0, closed.1, closed.2, closed.3),
+            ("failed", None, None, 0)
+        );
+        assert!(
+            closed.4.as_deref().unwrap().starts_with(reason),
+            "{closed:?}"
+        );
+        assert!(closed.5.is_some());
+        assert!(!poll(reopened.clone(), running).await);
+        assert_eq!(row().await, closed, "terminal row is written once");
+        if let Some(mut other) = other {
+            other.started_at -= Duration::hours(1);
+            assert!(!poll(reopened, other.clone()).await);
+            let parent = db::get_scheduled_message_pg(&pool, &other.scheduled_message_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                parent.in_flight_delivery_id.as_deref(),
+                Some(other.delivery_id.as_str())
+            );
+        }
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            owner_before,
+            "keep custody and notice unchanged"
+        );
+        let parent = db::get_scheduled_message_pg(&pool, &message.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(parent.in_flight_delivery_id.is_none());
+        assert_eq!(parent.fire_count, 0);
+        if cap {
+            assert_eq!(parent.status, db::STATUS_SCHEDULED);
+            assert!(parent.scheduled_at > Utc::now());
+        } else {
+            assert_eq!(parent.status, db::STATUS_FAILED);
+        }
+    }
+    assert!(
+        db::claim_due_fires_pg(&pool, "retry", true, 10, LEASE_SECS, Utc::now())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let outbox: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(outbox, 0);
+    pool.close().await;
+    db.drop().await;
+}
