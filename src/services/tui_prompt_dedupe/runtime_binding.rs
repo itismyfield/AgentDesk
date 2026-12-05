@@ -1,17 +1,14 @@
 use super::*;
 use binding_events::{BindingPersistError, CauseSource, HookSignal, Proposal};
 mod adopt_skip;
-mod claude_source;
+pub(super) mod claude_source;
 pub(crate) use claude_source::observe_current_claude_hook;
-#[cfg(test)]
-pub(crate) use claude_source::{AFTER_CHECK, BEFORE_AUTHORITY, after_check, before_authority};
+pub(super) use claude_source::refresh_check::after_path_check;
 pub use claude_source::{Persisted, Record, reclaim_with_current_prompt};
 mod binding_access;
 mod codex_cursor;
 pub use codex_cursor::exports::*;
 mod codex_policy;
-#[cfg(test)]
-pub(crate) use codex_policy::DISPOSITIONS;
 pub use codex_policy::{
     clear_relaunch, codex_verified_channel_delivery_allowed, codex_verified_channel_requires_proof,
     codex_verified_events_allowed, codex_verified_hold_detail, codex_verified_hold_reason,

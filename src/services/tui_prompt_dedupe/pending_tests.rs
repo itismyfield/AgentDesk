@@ -1,3 +1,4 @@
+use super::super::runtime_binding::claude_source::AFTER_CHECK;
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::adoption_retry::{
@@ -15,7 +16,7 @@ use crate::services::tui_prompt_dedupe::binding_events::{
     set_test_root,
 };
 use crate::services::tui_prompt_dedupe::{
-    AFTER_CHECK, AdoptSkip, TEST_LOCK, TuiRuntimeBinding, adopt_claude_continuation_explained,
+    AdoptSkip, TEST_LOCK, TuiRuntimeBinding, adopt_claude_continuation_explained,
     adopt_claude_continuation_session, clear_claude_session_rotation,
     lock_claude_session_rotations_for_tests, register_launched_tmux_runtime_binding,
     register_provider_session, register_rehydrated_tmux_runtime_binding, register_tmux_channel,

@@ -802,8 +802,7 @@ impl Writer {
     /// the pinned session and the path still names that file: the identity to re-pin, or what to keep.
     fn renumbered_source(&self, p: &Proposal) -> Result<SourceId, Committed> {
         let opened = observe_transcript(Path::new(p.path));
-        #[cfg(test)]
-        super::after_check();
+        super::runtime_binding::after_path_check!();
         let source = match self.pin_judgment(p, Observation::Opened(opened.as_ref())) {
             PinJudgment::Verified(source) => source,
             PinJudgment::Recheck => return Err(Committed::Recheck),

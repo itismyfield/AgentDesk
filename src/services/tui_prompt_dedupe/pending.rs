@@ -600,8 +600,7 @@ fn restore_under_source_authority(
         let target = |b: &TuiRuntimeBinding| {
             b.session_id.as_deref() == Some(session) && Path::new(&b.output_path) == transcript
         };
-        #[cfg(test)]
-        crate::services::tui_prompt_dedupe::after_check();
+        super::runtime_binding::after_path_check!();
         // A held binding keeps its read offsets and only gets its record logged; any other is replaced.
         let persisted = match runtime().filter(target) {
             Some(held) => {

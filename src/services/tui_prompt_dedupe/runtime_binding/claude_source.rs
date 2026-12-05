@@ -15,12 +15,12 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 use binding_events::{BindingCause, Committed, SourceId};
 
 #[cfg(not(any(test, feature = "test-support")))]
-mod refresh_check;
+pub(in crate::services::tui_prompt_dedupe) mod refresh_check;
 #[cfg(all(feature = "test-support", not(test)))]
-mod refresh_check;
+pub(in crate::services::tui_prompt_dedupe) mod refresh_check;
 #[cfg(test)]
 #[path = "claude_source/refresh_check_test_support.rs"]
-mod refresh_check;
+pub(in crate::services::tui_prompt_dedupe) mod refresh_check;
 
 /// What a registration writes to the binding event log before it publishes the binding.
 #[derive(Clone, Debug)]
@@ -629,23 +629,5 @@ thread_local! {
 pub(crate) fn after_check() {
     if let Some(seam) = AFTER_CHECK.with_borrow_mut(Option::take) {
         seam();
-    }
-}
-
-#[cfg(test)]
-pub(crate) use n2b_seams::{BEFORE_AUTHORITY, before_authority};
-
-#[cfg(test)]
-mod n2b_seams {
-    thread_local! {
-        /// Runs once before a hook takes its pane's authority.
-        pub(crate) static BEFORE_AUTHORITY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-    }
-
-    /// Before a hook takes its pane's authority: runs the seam a test installed, once.
-    pub(crate) fn before_authority(_command_session_id: &str) {
-        if let Some(seam) = BEFORE_AUTHORITY.with_borrow_mut(Option::take) {
-            seam();
-        }
     }
 }

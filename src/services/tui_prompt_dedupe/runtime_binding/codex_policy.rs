@@ -25,15 +25,7 @@ pub(super) enum SourcePolicyState {
     VerifiedUnavailable,
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Source policy dispositions judged on this thread, for the batch cost test.
-    pub(crate) static DISPOSITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 pub(super) fn disposition(authority: &TmuxSourceAuthority<'_>) -> SourcePolicyState {
-    #[cfg(test)]
-    DISPOSITIONS.with(|count| count.set(count.get() + 1));
     // The canary also consults launch configuration, so it is always judged afresh.
     if authority.session() == crate::services::codex_tui::canary::CANARY_TMUX {
         return judge(authority).0;
