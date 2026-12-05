@@ -1,5 +1,6 @@
 use super::{Surface, SurfaceError, component_index, components, fields, text};
 use crate::domain::message_split::discord_message_units;
+use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -35,6 +36,17 @@ pub struct RenderedSurface {
 pub enum Control {
     Button { action: Value },
     ChoicePicker { path: String },
+}
+
+impl Control {
+    pub fn button_action_at(&self, timestamp: DateTime<Utc>) -> Option<Value> {
+        let Self::Button { action } = self else {
+            return None;
+        };
+        let mut action = action.clone();
+        action["action"]["timestamp"] = Value::String(timestamp.to_rfc3339());
+        Some(action)
+    }
 }
 
 enum Part {
