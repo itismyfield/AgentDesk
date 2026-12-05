@@ -41,7 +41,7 @@ REGISTRY_PATTERN = re.compile(
 
 LIVE_FOOTER_MARKER_PATTERN = re.compile(
     r"\bbuild_(?:bridge|watcher)_single_message_panel_status_block\s*\("
-    r"|\breanchor_(?:bridge|watcher)_two_message_status_panel_below_answer\s*\("
+    r"|\breanchor_watcher_two_message_status_panel_below_answer\s*\("
 )
 
 DISCORD_WRITE_CALL_PATTERN = re.compile(
@@ -168,9 +168,6 @@ def _live_footer_write_call_allowed_for_path(rel: str, text: str, offset: int) -
     if rel == "src/services/discord/tmux_watcher/two_message_panel.rs":
         return _has_any(call, ("&panel_text", "panel_text"))
 
-    if rel == "src/services/discord/turn_bridge/two_message_panel.rs":
-        return _has_any(call, ("&panel_block", "panel_block", "&panel_text", "panel_text"))
-
     return False
 
 
@@ -183,8 +180,6 @@ def _live_footer_match_allowed_for_path(
         return rel == "src/services/discord/turn_bridge/mod.rs"
     if match_text.startswith("build_watcher_single_message_panel_status_block"):
         return rel == "src/services/discord/tmux_watcher.rs"
-    if match_text.startswith("reanchor_bridge_two_message_status_panel_below_answer"):
-        return rel == "src/services/discord/turn_bridge/mod.rs"
     if match_text.startswith("reanchor_watcher_two_message_status_panel_below_answer"):
         return rel == "src/services/discord/tmux_watcher.rs"
     return False
