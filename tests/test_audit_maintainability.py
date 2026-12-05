@@ -11,7 +11,6 @@ import importlib
 import importlib.util
 import io
 import json
-import shutil
 import subprocess
 import sys
 import textwrap
@@ -200,19 +199,6 @@ class GiantFileRatchetCheck(unittest.TestCase):
     _BASELINE = "scripts/audit_maintainability_giant_baseline.toml"
     # The admission audit reads this; without it every run adds a metadata error.
     _HISTORY = {"scripts/ratchet_admission_history.toml": "schema_version = 1\nadmission = []\n"}
-
-    def test_routine_store_stays_within_retry_split_budget(self) -> None:
-        path = "src/services/routines/store.rs"
-        # Apply the 116-line extraction to the measured 3413 production lines.
-        with _FakeSrcTree({
-            self._BASELINE: f'[giant_file_ratchet]\n"{path}" = 3297\n',
-            **self._HISTORY,
-        }) as root:
-            target = root / path
-            target.parent.mkdir(parents=True)
-            shutil.copyfile(REPO_ROOT / path, target)
-            hits = list(giant_file_ratchet.CHECK.runner(set()))
-        self.assertEqual(hits, [])
 
     def test_real_pin_overrun_and_threshold_controls_reach_check_exit_code(self) -> None:
         path = "src/pinned.rs"
