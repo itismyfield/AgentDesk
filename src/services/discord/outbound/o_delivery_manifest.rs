@@ -1,6 +1,6 @@
 //! Immutable source-to-body manifests. A query never borrows the current inflight row.
 
-use crate::services::tui_o::shadow::identity::UnitContent::{Payload, Thinking};
+use crate::services::tui_o::shadow::identity::UnitContent::{Payload, Progress, Thinking};
 use crate::services::tui_o::writer::reply_anchor::ReplyRef;
 use crate::services::{
     provider::ProviderKind,
@@ -234,7 +234,11 @@ impl BodyComposer {
         let mut wrote = false;
         if self.producer == BodyProducer::Watcher {
             for fact in identity::classify(self.kind, value) {
-                let RecordFact::Unit(_, UnitKind::Body, Payload(text) | Thinking(text)) = fact
+                let RecordFact::Unit(
+                    _,
+                    UnitKind::Body,
+                    Payload(text) | Progress(text) | Thinking(text),
+                ) = fact
                 else {
                     continue;
                 };
@@ -541,7 +545,11 @@ fn derive_lines(
                     manifest.input = Some(text.clone());
                 }
                 RecordFact::Blocked(_) => return None,
-                RecordFact::Unit(native, UnitKind::Body, Payload(text) | Thinking(text)) => {
+                RecordFact::Unit(
+                    native,
+                    UnitKind::Body,
+                    Payload(text) | Progress(text) | Thinking(text),
+                ) => {
                     if !manifest.body.is_empty()
                         && super::super::semantic_boundaries::semantic_chunk_separator_needed(
                             &manifest.body,
