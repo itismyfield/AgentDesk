@@ -247,15 +247,15 @@ mod tests {
     #[test]
     fn build_channel_deeplinks_emits_https_and_discord_scheme_pair() {
         let (web, deep) =
-            build_channel_deeplinks(Some("1485506232256168011"), Some("1490141479707086938"));
+            build_channel_deeplinks(Some("1485506232256168011"), Some("100000000000000071"));
 
         assert_eq!(
             web.as_deref(),
-            Some("https://discord.com/channels/1490141479707086938/1485506232256168011"),
+            Some("https://discord.com/channels/100000000000000071/1485506232256168011"),
         );
         assert_eq!(
             deep.as_deref(),
-            Some("discord://discord.com/channels/1490141479707086938/1485506232256168011"),
+            Some("discord://discord.com/channels/100000000000000071/1485506232256168011"),
         );
 
         let (web_none, deep_none) = build_channel_deeplinks(Some("1485506232256168011"), None);
@@ -268,7 +268,7 @@ mod tests {
         assert!(deep_bad_guild.is_none());
 
         let (web_bad_channel, deep_bad_channel) =
-            build_channel_deeplinks(Some("thread-work-completed"), Some("1490141479707086938"));
+            build_channel_deeplinks(Some("thread-work-completed"), Some("100000000000000071"));
         assert!(web_bad_channel.is_none());
         assert!(deep_bad_channel.is_none());
     }

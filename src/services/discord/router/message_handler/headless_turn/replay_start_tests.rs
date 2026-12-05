@@ -477,3 +477,5 @@ impl Host {
 
 #[path = "replay_start_origin_tests.rs"]
 mod origin_tests;
+
+mod routine_provider_model_tests;

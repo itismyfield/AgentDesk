@@ -394,6 +394,38 @@ test("kanban-rules sends completed rework dispatches directly back to review", (
   assert.deepEqual(state.statusCalls, [{ cardId: "card-3", status: "review", force: false }]);
 });
 
+test("kanban-rules ignores a completed dispatch the card no longer points at", () => {
+  const dispatchStatuses = { "dispatch-d1": "completed", "dispatch-d2": "pending" };
+  const { policy, state } = loadPolicy("policies/kanban-rules.js", {
+    cards: {
+      "card-late": {
+        id: "card-late",
+        status: "in_progress",
+        latest_dispatch_id: "dispatch-d2"
+      }
+    },
+    dbQuery: createSqlRouter([
+      {
+        match: "FROM task_dispatches WHERE id = ?",
+        result: (_sql, [id]) => [{
+          id,
+          kanban_card_id: "card-late",
+          dispatch_type: "rework",
+          status: dispatchStatuses[id]
+        }]
+      }
+    ])
+  });
+
+  policy.onDispatchCompleted({ dispatch_id: "dispatch-d1" });
+  assert.deepEqual(state.statusCalls, []);
+  assert.equal(state.logs.warn.length, 1);
+
+  dispatchStatuses["dispatch-d2"] = "completed";
+  policy.onDispatchCompleted({ dispatch_id: "dispatch-d2" });
+  assert.deepEqual(state.statusCalls, [{ cardId: "card-late", status: "review", force: false }]);
+});
+
 test("kanban-rules sends a completed implementation with unverified DoD items straight to review", () => {
   const { policy, state } = loadPolicy("policies/kanban-rules.js", {
     cards: {

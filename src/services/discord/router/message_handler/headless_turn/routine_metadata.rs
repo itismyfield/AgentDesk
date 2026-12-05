@@ -14,6 +14,21 @@ pub(super) fn valid_routine_metadata(
         .filter(|value| !value.is_empty())?;
     Some(metadata)
 }
+
+pub(super) fn mark_agy_routine(
+    context: &mut crate::services::provider_cli::ProviderExecutionContext,
+    source: Option<&str>,
+    metadata: Option<&serde_json::Value>,
+) {
+    if context.provider == ProviderKind::Antigravity.as_str()
+        && source == Some("routine")
+        && valid_routine_metadata(metadata).is_some()
+    {
+        context.execution_mode =
+            Some(super::super::provider_isolation::ROUTINE_EXECUTION_MODE.into());
+    }
+}
+
 pub(super) fn routine_metadata_agent_id(metadata: Option<&serde_json::Value>) -> Option<&str> {
     valid_routine_metadata(metadata)?
         .get("agent_id")
