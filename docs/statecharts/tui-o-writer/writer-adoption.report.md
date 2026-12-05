@@ -62,3 +62,30 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 - Turn presence keeps a held turn Busy; that is `turn-presence`'s `EventuallyStableBusy`.
 - Census instrumentation (denominators, end evidence) is an observation contract checked by Rust tests.
 - tmux presence: with tmux alive the recovery budget never clears a row, so only the absent case is modelled.
+
+## Provider selection at boot (#8654)
+
+`SwitchSpec` explores boots starting with either provider, up to three restarts, and a peer channel that keeps its pane selection. A pane `init` and AGY spool each carry an immutable byte token once written. An AGY selection with pane evidence retains its configured selection and has no writer or shadow target in that boot. A Claude boot can adopt a readable `init`, or publish a new one alongside an AGY-only spool. Unreadable and era-only pane evidence follow the existing held path in Rust.
+
+| Model transition | Code |
+|---|---|
+| `SwitchInit` | `src/services/tui_o/channel_policy.rs:251` validates configured membership and `src/services/tui_o/channel_policy/agy.rs:24` projects the AGY selection. |
+| `SwitchBoot` | `src/services/tui_o/channel_policy/children.rs:316` seeds from disk and `src/services/tui_o/channel_policy/adoption.rs:612` includes channel `init` entries and era members. `adoption.rs:632` judges pane evidence. `src/services/tui_o/channel_policy.rs:313` and `src/services/tui_o/channel_policy/agy.rs:38` remove conflicts before pane candidates are made. `src/services/tui_o/alarm/sink.rs:11` reports the isolation. `agy.rs:65` gates the shadow target. |
+| `SwitchRecordSpool` | `src/services/tui_o/store/agy_spool.rs:96` reserves the spool and `agy_spool.rs:208` commits the prefix and checkpoint. |
+| `SwitchCommit(ch)` | `src/services/tui_o/writer/activation.rs:67` enters first activation. `activation.rs:313` uses the same pane evidence check as boot (`src/services/tui_o/store/mod.rs:291`, `store/agy_spool.rs:240`). `store/mod.rs:394` and `store/mod.rs:359` publish `init` and seal the era. |
+| `SwitchReboot` | `src/bootstrap.rs:126` and `src/launch.rs:88` enter boot again. `src/services/tui_o/channel_policy.rs:760` installs one fresh projection per process. |
+| Stutter | `src/services/tui_o/channel_policy.rs:58` and `channel_policy.rs:775` compare the configured selection on a repeated install. Local disk adoption and isolation stay in the installed projection. |
+
+### Entry points
+
+| Entry point | Effect of boot isolation |
+|---|---|
+| dcserver and other launch | `src/cli/dcserver.rs:1176` and `src/launch.rs:88` converge at `src/bootstrap.rs:103`. `src/bootstrap.rs:74` installs the writer snapshot. |
+| Pane host and execution-owner restore | `src/services/tui_o/writer/host.rs:448` reads `src/services/tui_o/cutover.rs:36`. `src/services/discord/runtime_bootstrap/owner_execution.rs:70` and `owner_execution.rs:150` filter execution candidates by pane kind. `src/services/tui_o/writer/host/recover.rs:48` also excludes an isolated `init` from interrupted era repair. |
+| Child `init` and lifecycle restore | `src/services/tui_o/channel_policy/children.rs:316` restores unbound child records through `children.rs:110` and `src/services/tui_o/channel_policy/children/lifecycle.rs:53`. A child of an isolated parent has no pane kind and stays held. `src/services/discord/runtime_bootstrap/owner_execution.rs:154` refreshes the same children through `children.rs:393` and `children.rs:271`. |
+| Open child hint and checked placement | `src/bootstrap.rs:77` calls `src/services/tui_o/channel_policy/children.rs:453`. Only pane members seed reservations. `src/services/tui_o/cutover/intake_route/input.rs:28` resolves them through `src/services/tui_o/cutover.rs:141`. |
+| AGY thread lookup and inheritance | `src/services/discord/runtime_bootstrap/o_writer_host.rs:552` uses the effective AGY selection. `src/services/tui_o/cutover.rs:165` and `cutover.rs:171` converge at `cutover.rs:203` and check inheritance in `src/services/tui_o/channel_policy/agy.rs:88`. Callers are `src/server/routes/discord.rs:125`, `src/services/discord/catch_up/o_threads.rs:55`, `src/services/discord/recovery_engine/manual_rebind/mod.rs:298`, `src/services/discord/router/intake_gate.rs:240`, `src/services/discord/router/message_handler/intake_turn/adk_thread.rs:242`, `src/services/discord/session_runtime.rs:400`, `src/services/tui_o/cutover/channel_gate.rs:740` and `src/services/tui_o/cutover/claude_thread.rs:307`. |
+| AGY spool restore and target lookup | `src/services/discord/runtime_bootstrap.rs:38`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:24` and `src/services/discord/runtime_bootstrap/recovery_flush.rs:45` converge at `queued_recovery.rs:36`. `src/services/discord/runtime_bootstrap/queued_recovery/agy_shadow.rs:30` skips isolated destinations in the spool scan. `agy_shadow.rs:53` checks threads and `agy_shadow.rs:64` gates direct and inherited targets before host construction. |
+| Health snapshot | `src/services/tui_o/alarm/sink.rs:11` records the relative path and logs the runtime path. `src/services/discord/health/snapshot.rs:977` aggregates that health reason. |
+
+`WriterAdoptionProviderSwitch.cfg` checks that a conflicted channel has no writer or shadow target, peer adoption is independent, a Claude boot can adopt with an AGY-only spool and readopt a preserved `init`, disk tokens survive, and every started boot produces a running projection. TLC 2.19 explored 284 distinct states without a violation.

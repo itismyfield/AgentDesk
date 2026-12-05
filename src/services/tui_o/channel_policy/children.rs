@@ -343,7 +343,11 @@ pub(super) fn seeded_from_store(
         }
         Ok(states)
     };
-    boot.clone().seeded(config, states)
+    let boot = boot.clone().seeded(config, states)?;
+    if let Some(root) = root {
+        boot.report_agy_conflicts(root);
+    }
+    Ok(boot)
 }
 
 impl BootChannels {

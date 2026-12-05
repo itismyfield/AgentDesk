@@ -194,7 +194,16 @@ pub struct OStore {
 
 impl OStore {
     pub fn open_if_enabled(config: &StoreConfig, runtime_root: &Path) -> io::Result<Option<Self>> {
-        Self::open_checked(config, runtime_root, PARENT_DIR_FSYNC_FLUSHES)
+        Self::open_checked(config, runtime_root, PARENT_DIR_FSYNC_FLUSHES, |_| true)
+    }
+
+    /// Opens the store for a writer while respecting the boot exclusions during era repair.
+    pub(crate) fn open_for_writer(
+        config: &StoreConfig,
+        runtime_root: &Path,
+        can_seal: impl FnOnce(u64) -> bool,
+    ) -> io::Result<Option<Self>> {
+        Self::open_checked(config, runtime_root, PARENT_DIR_FSYNC_FLUSHES, can_seal)
     }
 
     /// Refuses to enable where a directory fsync is a no-op: names and cursors would not be durable.
@@ -202,6 +211,7 @@ impl OStore {
         config: &StoreConfig,
         runtime_root: &Path,
         dir_fsync_flushes: bool,
+        can_seal: impl FnOnce(u64) -> bool,
     ) -> io::Result<Option<Self>> {
         if !config.enabled {
             return Ok(None);
@@ -214,13 +224,13 @@ impl OStore {
         durable::ensure_dir(&root)?;
         durable::sweep_tmp(&root)?;
         let store = Self { root };
-        store.seal_interrupted_takeover();
+        store.seal_interrupted_takeover(can_seal);
         Ok(Some(store))
     }
 
     /// Seals the era a late takeover's `begin_era_as` left unsealed: only when its `init` is the
     /// store's sole one and the channel recovers under that era. Anything else is left to hold.
-    fn seal_interrupted_takeover(&self) {
+    fn seal_interrupted_takeover(&self, can_seal: impl FnOnce(u64) -> bool) {
         let _sealing = SEALING.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(None) = self.read_era() else { return };
         let Ok(channels) = self.channels_with_init() else {
@@ -229,6 +239,9 @@ impl OStore {
         let [channel] = channels.into_iter().collect::<Vec<_>>()[..] else {
             return;
         };
+        if !can_seal(channel) {
+            return;
+        }
         let origin = self.read_init_origin(channel);
         let Ok(InitOrigin::LateCodexTakeover | InitOrigin::LateClaudeTakeover) = origin else {
             return;
@@ -272,6 +285,11 @@ impl OStore {
     /// entry counts.
     pub fn has_channel_dir(&self, channel: u64) -> bool {
         !not_found(&self.channel_dir(channel))
+    }
+
+    /// Whether this channel has any pane state on disk. AGY spools have their own namespace.
+    pub(crate) fn has_pane_artifacts(&self, channel: u64) -> bool {
+        self.has_channel_dir(channel) && !agy_spool::is_spool_only(&self.channel_dir(channel))
     }
 
     /// Channels whose directory holds an `init` entry, readable or not. Only canonical ids count,
@@ -585,7 +603,7 @@ mod windows_tests {
         let config = StoreConfig { enabled: true };
         assert!(!PARENT_DIR_FSYNC_FLUSHES);
         assert_eq!(
-            OStore::open_checked(&config, runtime.path(), PARENT_DIR_FSYNC_FLUSHES)
+            OStore::open_checked(&config, runtime.path(), PARENT_DIR_FSYNC_FLUSHES, |_| true)
                 .err()
                 .map(|error| error.kind()),
             Some(io::ErrorKind::Unsupported)
@@ -669,7 +687,7 @@ mod tests {
     fn enabling_the_store_is_refused_where_directory_fsync_is_a_no_op() {
         let runtime = tempfile::tempdir().unwrap();
         let config = StoreConfig { enabled: true };
-        let refused = OStore::open_checked(&config, runtime.path(), false);
+        let refused = OStore::open_checked(&config, runtime.path(), false, |_| true);
         assert_eq!(
             refused.err().map(|error| error.kind()),
             Some(io::ErrorKind::Unsupported)
