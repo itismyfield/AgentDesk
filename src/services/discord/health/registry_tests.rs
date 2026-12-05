@@ -294,10 +294,11 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
+    use poise::serenity_prelude::MessageId;
     use serde_json::json;
-    use serenity::MessageId;
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -7,9 +7,7 @@ use crate::services::agent_protocol::SubagentSummary;
 /// Formats the TUI-parity `Done (N tools · M tokens · Xs)` summary. Each part is
 /// included only when present, so a partial summary still renders what it has.
 /// Returns `None` when no part is available.
-pub(in crate::services::discord) fn render_subagent_done_summary(
-    summary: &SubagentSummary,
-) -> Option<String> {
+pub fn render_subagent_done_summary(summary: &SubagentSummary) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(count) = summary.tool_count {
         let noun = if count == 1 { "tool" } else { "tools" };

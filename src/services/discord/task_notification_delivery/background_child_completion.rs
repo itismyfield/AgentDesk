@@ -262,7 +262,7 @@ fn read_child_completions(path: &Path, start: u64) -> std::io::Result<(Vec<Child
     Ok((completions, end))
 }
 
-pub(in crate::services::discord) fn read_complete_lines(
+pub fn read_complete_lines(
     path: &Path,
     start: u64,
     limit: u64,

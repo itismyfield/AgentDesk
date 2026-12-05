@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, OnceLock};
 
+use adk_runtime::services::discord::tui_task_card;
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use poise::serenity_prelude as serenity;
@@ -185,7 +186,7 @@ fn record_events(row: &Value, events: &mut Vec<Event>) {
     }) else {
         return;
     };
-    let note = super::tui_task_card::parse_task_notification(text);
+    let note = tui_task_card::parse_task_notification(text);
     if note.kind() == "subagent"
         && let Some(status) = note.status.filter(|s| notification_is_terminal(s))
     {

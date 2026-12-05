@@ -50,7 +50,10 @@ pub(super) async fn component(
     data: &Data,
 ) -> Result<bool, Error> {
     let delegation = parse_click(&component.data.custom_id);
+    #[cfg(unix)]
     let connect = component.data.custom_id == super::subagent_card::CONNECT;
+    #[cfg(not(unix))]
+    let connect = false;
     if delegation.is_none() && !connect {
         return Ok(false);
     }
@@ -72,6 +75,9 @@ pub(super) async fn component(
             Err(error) => ["위임 카드를 읽지 못했습니다: ", &error].concat(),
         }
     } else {
+        #[cfg(not(unix))]
+        unreachable!("only delegation clicks are handled on this platform");
+        #[cfg(unix)]
         super::subagent_card::connect(ctx, component).await
     };
     component

@@ -23,7 +23,6 @@ pub(crate) use commands::stop::run_herdr_agent_stop;
 pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
-mod subagent_card;
 use adk_discord::services::discord::delete_ownership;
 use adk_discord::services::discord::delivery_lease_cell;
 mod delivery_lease_key;
@@ -145,6 +144,8 @@ pub(crate) use adk_runtime::services::discord::session_notice;
 pub(crate) mod session_notice_delivery;
 mod status_panel_transition_v2;
 use adk_discord::services::discord::task_notification_delivery;
+#[cfg(unix)]
+mod subagent_card;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 use adk_engine::services::discord::synthetic_headless_message_id;
 mod terminal_coordinate;
