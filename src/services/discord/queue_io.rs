@@ -103,6 +103,34 @@ pub async fn cancel_queued_primary_message_with_audit(
     (result, audit_missing)
 }
 
+/// Clears the untaken early ⏳ of each original and source a queue exit took out.
+pub(in crate::services::discord) async fn clear_exited_early(
+    shared: &SharedData,
+    channel_id: ChannelId,
+    events: &[&crate::services::turn_orchestrator::QueueExitEvent],
+) {
+    // Collected before the await: a borrowing flat_map closure held across it makes callers'
+    // spawned futures fail the higher-ranked Send check. Boxed so every exit sink stays small.
+    #[cfg(unix)]
+    let ids: Vec<MessageId> = events
+        .iter()
+        .flat_map(|event| {
+            let sources = event.intervention.source_message_ids.iter().copied();
+            std::iter::once(event.intervention.message_id).chain(sources)
+        })
+        .collect();
+    #[cfg(unix)]
+    Box::pin(input_owner::early_pending::clear_left(
+        shared,
+        channel_id,
+        ids,
+        "queue_exit_accept_pending",
+    ))
+    .await;
+    #[cfg(not(unix))]
+    let _ = (shared, channel_id, events);
+}
+
 pub struct CancelledInput {
     pub author: u64,
     pub bot: bool,
