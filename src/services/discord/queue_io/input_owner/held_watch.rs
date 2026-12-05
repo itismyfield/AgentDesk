@@ -95,6 +95,8 @@ pub enum Verdict {
 #[cfg(any(test, feature = "test-support"))]
 pub struct Observation {
     pub generation: u64,
+    pub message: u64,
+    pub read: Option<Screen>,
     pub verdict: Verdict,
 }
 
@@ -112,6 +114,26 @@ pub fn watch_observed(
     };
     watch(drive, message);
     (generation, receiver)
+}
+
+/// Advances the paused clock through one look of a watch the drive already started.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn advance_to_next_look(channel: u64) -> Observation {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    {
+        let mut all = watches();
+        let watch = all
+            .get_mut(&channel)
+            .filter(|watch| watch.running)
+            .expect("the drive has a running held watch");
+        assert!(watch.completion.replace(sender).is_none());
+    }
+    tokio::time::advance(LOOK).await;
+    await_within(receiver, WAIT_CAP)
+        .await
+        .expect("the running watch reports its look")
 }
 
 /// A missing probe result or gone pane ends the watch. If the front moved, wake the drive once
@@ -208,6 +230,8 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
             if let Some(completion) = watch.completion.take() {
                 let _ = completion.send(Observation {
                     generation,
+                    message,
+                    read,
                     verdict: look,
                 });
             }

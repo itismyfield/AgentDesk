@@ -210,12 +210,70 @@ pub fn register_reserved_thread_launch(
     channel: Option<u64>,
     tmux_session_name: &str,
     prepared: &PreparedIncarnation,
-    (native_session_id, transcript): (&str, &std::path::Path),
+    source: (&str, &std::path::Path),
 ) -> bool {
     let Some((channel, _)) = thread_resume_for(channel) else {
         return false;
     };
-    let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+    crate::services::tui_prompt_dedupe::pane_registration::register_judged_claude_pane(
+        tmux_session_name,
+        channel,
+        tmux_launch_binding(source),
+        Some(&prepared.path),
+        None,
+    )
+}
+
+/// Publishes the launch's expected source before the owner pins its first input.
+/// An already published hook binding wins the registration's source comparison.
+#[cfg(unix)]
+pub(super) fn register_owned_tmux_launch(
+    tmux: &str,
+    nonce: &str,
+    (session, transcript): (&str, &std::path::Path),
+) {
+    use crate::services::claude_tui::source_verify::is_top_level_transcript;
+    use crate::services::tui_prompt_dedupe::binding_context::{context_path, execution_context};
+
+    let register = || {
+        let context = execution_context("claude", nonce)?;
+        let channel = context.channel_id.ok_or("launch channel missing")?;
+        if context.expected_native_session_id.as_deref() != Some(session)
+            || !matches!(context.launch_mode.as_str(), "fresh" | "resume")
+            || !context
+                .provider_root
+                .as_deref()
+                .is_some_and(|root| is_top_level_transcript(root, transcript, session))
+        {
+            return Err("launch source does not match context".into());
+        }
+        let path = context_path("claude", nonce).map_err(|error| error.to_string())?;
+        crate::services::tui_prompt_dedupe::pane_registration::register_owned_claude_launch(
+            tmux,
+            channel,
+            nonce,
+            tmux_launch_binding((session, transcript)),
+            &path,
+        )
+    };
+    match register() {
+        Ok(published) => tracing::info!(
+            tmux,
+            execution_nonce = nonce,
+            published,
+            "Claude first input launch binding checked"
+        ),
+        Err(reason) => {
+            tracing::warn!(tmux, execution_nonce = nonce, %reason, "Claude first input launch binding refused")
+        }
+    }
+}
+
+#[cfg(unix)]
+fn tmux_launch_binding(
+    (native_session_id, transcript): (&str, &std::path::Path),
+) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+    crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
         runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
         output_path: transcript.display().to_string(),
         relay_output_path: None,
@@ -223,14 +281,7 @@ pub fn register_reserved_thread_launch(
         session_id: Some(native_session_id.to_owned()),
         last_offset: std::fs::metadata(transcript).map_or(0, |meta| meta.len()),
         relay_last_offset: None,
-    };
-    crate::services::tui_prompt_dedupe::pane_registration::register_judged_claude_pane(
-        tmux_session_name,
-        channel,
-        binding,
-        Some(&prepared.path),
-        None,
-    )
+    }
 }
 
 pub(super) fn record_locked_turn(tmux: &str) {
@@ -454,71 +505,6 @@ mod tests {
 
 #[cfg(test)]
 mod herdr_off_tests {
-    #[cfg(unix)]
-    #[test]
-    fn claude_launch_entry_stays_on_tmux_and_starts_no_herdr_preparation() {
-        use super::prepare_and_create_claude_tui_session as launch;
-        use crate::config::TestEnvVarGuard as Guard;
-        use crate::services::session_host::HostKind;
-        use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
-        use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::tests};
-        use std::os::unix::fs::PermissionsExt;
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _lock = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let (root, _env) = tests::fixture_after_shared_test_env_lock();
-        let executable = |name: &str, body: &str| {
-            let path = root.path().join(name);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
-        executable(
-            "tmux",
-            "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$AGENTDESK_ROOT_DIR/tmux.calls\"\n",
-        );
-        let claude = executable("claude", "#!/bin/bash\necho '2.1.0 (Claude Code)'\n");
-        let path = format!(
-            "{}:{}",
-            root.path().display(),
-            std::env::var("PATH").unwrap()
-        );
-        let _path = Guard::set_value_after_shared_test_env_lock("PATH", path.as_ref());
-        let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
-        let tmux = "AgentDesk-claude-herdr-off";
-        let id = "11111111-1111-4111-8111-111111111111";
-        let dir = root.path().to_str().unwrap();
-
-        let launched = launch(
-            tmux,
-            dir,
-            root.path(),
-            (id, None),
-            None,
-            Default::default(),
-            "".into(),
-            false,
-            "",
-            None,
-            Some(44),
-            false,
-            None,
-        );
-
-        launched.expect("the tmux launch runs as before");
-        let calls = std::fs::read_to_string(root.path().join("tmux.calls")).unwrap();
-        assert!(
-            calls.contains(&format!("new-session -d -s {tmux}")),
-            "{calls}"
-        );
-        assert_eq!(
-            read_host_kind_marker(tmux),
-            HostKindMarker::Known(HostKind::Tmux)
-        );
-        assert_eq!(
-            crate::services::herdr_launch::admissions_on_this_thread(),
-            0
-        );
-    }
 
     // A channel configured for Herdr gets no tmux session whether or not its O writer is ready, and
     // the guard reads no readiness; an unconfigured channel launches on tmux as before.

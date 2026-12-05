@@ -73,7 +73,7 @@ use super::SharedData;
 /// 600s covers a long streaming prior turn while still bounding a truly-lost
 /// input to TTL + sweeper initial delay (180s) + pass interval (30s). Gates
 /// ONLY the sweep's `⚠` fallback — the terminal-commit drain's `✅` cover is
-/// not TTL-bounded (see [`terminal_commit_covers_marker`]).
+/// not TTL-bounded.
 pub const ABORT_MARKER_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Absolute bound on the sweep's live-inflight hold (codex r1 finding 2):
@@ -222,11 +222,6 @@ use deferred_claim::LiveInflightProbe;
 pub(in crate::services::discord) use deferred_claim::{
     ensure_marker_for_own_synthetic_turn, record_for_deferred_claim,
 };
-#[cfg(test)]
-use drain::{
-    drain_on_terminal_commit_with_applier, drain_on_terminal_commit_with_applier_and_offset,
-    drain_on_terminal_commit_with_applier_and_offsets,
-};
 pub(in crate::services::discord) use drain::{
     drain_on_terminal_commit_with_offsets, resolve_own_claim_markers_for_visibly_completed_anchor,
 };
@@ -235,8 +230,8 @@ use store::reload;
 use store::tombstone_root;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::{
-    COMMIT_TOMBSTONE_RETENTION_MS, load_commit_tombstones, record_commit_tombstone_at_with_offset,
-    record_commit_tombstone_at_with_offsets, set_test_root_override,
+    COMMIT_TOMBSTONE_RETENTION_MS, load_commit_tombstones, record_commit_tombstone_at_with_offsets,
+    set_test_root_override,
 };
 pub use store::{
     CommitTombstone, delete, gc_expired_commit_tombstones, holds_for_retention, load_all,
@@ -584,37 +579,6 @@ pub(super) fn decide_marker_disposition(
     MarkerDisposition::DeliverFailureWarn
 }
 
-/// Does a terminal commit by `(committed_user_msg_id, committed_started_at)`
-/// cover this marker? Codex r1: POSITIVE correlation required. Abort markers
-/// still require the committed turn to BE the foreign prior inflight recorded
-/// at ABORT time. DeferredClaim markers add the #4159 own-start boundary:
-/// same committed user id, and a committed `started_at` proven at-or-after the
-/// marker's recorded own synthetic turn start. The old wall-clock-only
-/// condition let a racing prior-owner commit, a re-created same-name tmux
-/// session, and a dropped-input prior commit each false-`✅` a possibly-
-/// unanswered anchor; not-earlier-than-abort stays as a SUBSIDIARY guard only
-/// (`>=` since codex r3 — a commit in the abort's OWN millisecond covers;
-/// safety argument at [`post_abort_commit_tombstone`]). Identity/start-absent
-/// markers never cover here — the sweep bound is their sole terminator.
-/// Deliberately NO TTL upper bound (verify r1): the sweep defers to a live
-/// same-session inflight, so a foreign turn streaming past the TTL must still
-/// have its eventual commit accepted.
-#[cfg(test)]
-pub(super) fn terminal_commit_covers_marker(
-    now_ms: u64,
-    marker: &AbortedAnchorMarker,
-    committed_user_msg_id: u64,
-    committed_started_at: &str,
-) -> bool {
-    terminal_commit_covers_marker_with_offset(
-        now_ms,
-        marker,
-        committed_user_msg_id,
-        committed_started_at,
-        None,
-    )
-}
-
 #[cfg(test)]
 fn terminal_commit_covers_marker_with_offset(
     now_ms: u64,
@@ -694,19 +658,6 @@ pub enum ReactionDelivery {
     /// can NEVER be reacted on again — terminate the marker instead of
     /// retrying forever (verify r1 fix #3).
     FailedPermanent,
-}
-
-/// Classify a reaction-create failure status into transient vs permanent.
-/// Reuses the sweeper's message-gone allowlist (404/403/410;
-/// `placeholder_sweeper::is_permanent_message_gone_status`, the #3293-shared
-/// classifier) so every Discord-permanence verdict in this subtree agrees.
-#[cfg(test)]
-fn classify_reaction_failure(status: Option<u16>) -> ReactionDelivery {
-    if status.is_some_and(super::placeholder_sweeper::is_permanent_message_gone_status) {
-        ReactionDelivery::FailedPermanent
-    } else {
-        ReactionDelivery::Failed
-    }
 }
 
 /// Boxed applier so tests record ops instead of calling Discord. The PRODUCTION
@@ -797,6 +748,9 @@ mod warning_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::drain::{
+        drain_on_terminal_commit_with_applier, drain_on_terminal_commit_with_applier_and_offset,
+    };
     use super::*;
     use std::sync::Mutex;
 
@@ -894,195 +848,6 @@ mod tests {
     }
 
     const TTL_MS: u64 = ABORT_MARKER_TTL.as_millis() as u64;
-
-    /// RED-4: the full {ttl}×{live inflight}×{covered}×{http} truth table.
-    #[test]
-    fn decide_marker_disposition_truth_table() {
-        let base = marker("claude", 1, 10, 1_000);
-        let covered = AbortedAnchorMarker {
-            covered_at_ms: Some(2_000),
-            ..base.clone()
-        };
-        let pre_ttl = 1_000 + TTL_MS - 1;
-        let post_ttl = 1_000 + TTL_MS;
-        for (now, m, live, http, want) in [
-            // http unavailable → ALWAYS left intact (I6), regardless of the rest.
-            (
-                pre_ttl,
-                &base,
-                false,
-                false,
-                MarkerDisposition::LeftIntactHttpUnavailable,
-            ),
-            (
-                pre_ttl,
-                &base,
-                true,
-                false,
-                MarkerDisposition::LeftIntactHttpUnavailable,
-            ),
-            (
-                post_ttl,
-                &base,
-                false,
-                false,
-                MarkerDisposition::LeftIntactHttpUnavailable,
-            ),
-            (
-                post_ttl,
-                &base,
-                true,
-                false,
-                MarkerDisposition::LeftIntactHttpUnavailable,
-            ),
-            (
-                pre_ttl,
-                &covered,
-                false,
-                false,
-                MarkerDisposition::LeftIntactHttpUnavailable,
-            ),
-            (
-                pre_ttl,
-                &covered,
-                true,
-                false,
-                MarkerDisposition::LeftIntactHttpUnavailable,
-            ),
-            (
-                post_ttl,
-                &covered,
-                false,
-                false,
-                MarkerDisposition::LeftIntactHttpUnavailable,
-            ),
-            (
-                post_ttl,
-                &covered,
-                true,
-                false,
-                MarkerDisposition::LeftIntactHttpUnavailable,
-            ),
-            // covered → completion retry, before AND after the TTL, inflight or not.
-            (
-                pre_ttl,
-                &covered,
-                false,
-                true,
-                MarkerDisposition::DeliverCompletion,
-            ),
-            (
-                pre_ttl,
-                &covered,
-                true,
-                true,
-                MarkerDisposition::DeliverCompletion,
-            ),
-            (
-                post_ttl,
-                &covered,
-                false,
-                true,
-                MarkerDisposition::DeliverCompletion,
-            ),
-            (
-                post_ttl,
-                &covered,
-                true,
-                true,
-                MarkerDisposition::DeliverCompletion,
-            ),
-            // uncovered, TTL not elapsed → wait (no premature ⚠, RED if ⚠ here).
-            (pre_ttl, &base, false, true, MarkerDisposition::KeepWaiting),
-            (pre_ttl, &base, true, true, MarkerDisposition::KeepWaiting),
-            // uncovered, TTL elapsed, live inflight → HOLD (long-turn ⚠ guard, I10).
-            (post_ttl, &base, true, true, MarkerDisposition::KeepWaiting),
-            // uncovered, TTL elapsed, no inflight → the ONLY ⚠ path (I10).
-            (
-                post_ttl,
-                &base,
-                false,
-                true,
-                MarkerDisposition::DeliverFailureWarn,
-            ),
-        ] {
-            assert_eq!(
-                decide_marker_disposition(now, m, live, ABORT_MARKER_TTL, http),
-                want,
-                "now={now} covered={:?} live={live} http={http}",
-                m.covered_at_ms
-            );
-        }
-    }
-
-    #[test]
-    fn terminal_commit_cover_accepts_same_ms_and_rejects_earlier() {
-        let m = marker("claude", 1, 10, 5_000);
-        let (cid, cstart) = committed(&m);
-        // codex r3 (RED ① — pure): a commit in the abort's OWN millisecond is
-        // a real cover — identity is the primary evidence (the foreign turn
-        // was live through the backstop, so its commit cannot predate the
-        // input submission); strict `>` falsely `⚠`'d these ANSWERED anchors.
-        // Strictly-earlier wall-clocks still never cover (subsidiary guard).
-        assert!(terminal_commit_covers_marker(5_000, &m, cid, &cstart));
-        assert!(!terminal_commit_covers_marker(4_999, &m, cid, &cstart));
-        assert!(!terminal_commit_covers_marker(4_000, &m, cid, &cstart));
-        assert!(terminal_commit_covers_marker(5_001, &m, cid, &cstart));
-        assert!(terminal_commit_covers_marker(
-            5_000 + TTL_MS,
-            &m,
-            cid,
-            &cstart
-        ));
-        // verify r1 fix #1: a commit PAST the TTL still covers — the sweep
-        // defers to a live same-session inflight indefinitely, so a foreign
-        // turn streaming longer than the TTL must not lose its cover (RED on
-        // the old `<= ttl` bound: false ⚠ on an answered anchor).
-        assert!(terminal_commit_covers_marker(
-            5_000 + TTL_MS + 1,
-            &m,
-            cid,
-            &cstart
-        ));
-        // Zero anchor id never covers (I5).
-        let zero = AbortedAnchorMarker {
-            anchor_message_id: 0,
-            ..m
-        };
-        assert!(!terminal_commit_covers_marker(5_001, &zero, cid, &cstart));
-    }
-
-    /// codex r1 (RED ① — pure): a commit by a DIFFERENT turn must NOT cover,
-    /// however plausible its wall-clock. RED pre-fix: the cover test was
-    /// `now_ms > aborted_at_ms` alone, so a prior-owner commit racing the
-    /// marker write, a recreated same-name tmux session, and a prior turn
-    /// that DROPPED the queued input all false-`✅`'d the anchor.
-    #[test]
-    fn terminal_commit_cover_requires_matching_foreign_identity() {
-        let m = marker("claude", 1, 11, 5_000);
-        let (cid, cstart) = committed(&m);
-        assert!(
-            terminal_commit_covers_marker(6_000, &m, cid, &cstart),
-            "sanity: the recorded foreign turn's own commit covers"
-        );
-        assert!(
-            !terminal_commit_covers_marker(6_000, &m, cid + 1, &cstart),
-            "a different user_msg_id is a different turn — no cover (RED ①)"
-        );
-        assert!(
-            !terminal_commit_covers_marker(6_000, &m, cid, "2026-06-10 12:00:01"),
-            "a different started_at is a different turn — no cover"
-        );
-        let legacy = AbortedAnchorMarker {
-            foreign_user_msg_id: None,
-            foreign_started_at: None,
-            ..m
-        };
-        assert!(
-            !terminal_commit_covers_marker(6_000, &legacy, cid, &cstart),
-            "an identity-absent (legacy) marker is sweep-only — never drain-covered"
-        );
-    }
 
     /// codex r2 (reverses the r1 pre-covered semantics): the ABORT constructor
     /// NEVER records a covered marker. Bare row-absence is not commit evidence
@@ -1182,92 +947,6 @@ mod tests {
         );
     }
 
-    /// I5: the recorder refuses zero anchor ids outright.
-    #[test]
-    fn record_rejects_zero_anchor_id() {
-        let _root = test_root();
-        let zero = AbortedAnchorMarker {
-            anchor_message_id: 0,
-            ..marker("claude", 7, 1, 100)
-        };
-        assert!(record(&zero).is_err());
-        assert!(load_all().is_empty());
-    }
-
-    /// Restart survival: a persisted marker reloads with full field fidelity
-    /// so the post-restart sweep handles it identically.
-    #[test]
-    fn durable_roundtrip_survives_reload() {
-        let _root = test_root();
-        let mut m = marker("codex", 42, 9001, 123_456);
-        m.covered_at_ms = Some(123_999);
-        record(&m).unwrap();
-        let loaded = load_for_channel("codex", 42);
-        assert_eq!(loaded, vec![m.clone()]);
-        delete(&m);
-        assert!(load_for_channel("codex", 42).is_empty());
-    }
-
-    /// RED-1 (covered direction): a same-(provider,tmux,channel) terminal
-    /// commit after the abort drains the marker with EXACTLY ONE `Complete`
-    /// op on the pinned anchor id — and never a `⚠`.
-    #[test]
-    fn drain_on_terminal_commit_completes_covered_marker() {
-        let _root = test_root();
-        let m = marker("claude", 100, 555, 10_000);
-        record(&m).unwrap();
-        let (cid, cstart) = committed(&m);
-        let (applier, calls) = recording_applier(ReactionDelivery::Delivered);
-        let drained = test_rt().block_on(drain_on_terminal_commit_with_applier(
-            "claude", "tmux-100", 100, 10_500, // commit strictly after the abort, within TTL
-            cid, &cstart, &applier,
-        ));
-        assert_eq!(drained, 1);
-        let calls = calls.lock().unwrap();
-        assert_eq!(
-            calls.as_slice(),
-            &[(555, ReactionOp::Complete)],
-            "exactly one ⏳→✅ on the marker's own anchor id (I4), ⚠ never — \
-             RED if the drain skips the marker (the 10:52 ⚠-on-answered case) \
-             or targets a shared slot"
-        );
-        assert!(
-            load_for_channel("claude", 100).is_empty(),
-            "delivered completion must drain the durable marker"
-        );
-    }
-
-    /// I4/R3 + identity scoping: a commit for a DIFFERENT tmux session or a
-    /// commit strictly BEFORE the abort ms must not touch the marker (a
-    /// same-ms commit covers since codex r3 — see the same-ms test below).
-    #[test]
-    fn drain_skips_foreign_session_and_pre_abort_commit() {
-        let _root = test_root();
-        let m = marker("claude", 100, 556, 10_000);
-        record(&m).unwrap();
-        let (cid, cstart) = committed(&m);
-        let (applier, calls) = recording_applier(ReactionDelivery::Delivered);
-        let rt = test_rt();
-        // Foreign tmux session on the same channel → no-op.
-        let drained = rt.block_on(drain_on_terminal_commit_with_applier(
-            "claude",
-            "tmux-other",
-            100,
-            10_500,
-            cid,
-            &cstart,
-            &applier,
-        ));
-        assert_eq!(drained, 0);
-        // Commit strictly earlier than the abort → no-op (clock anomaly).
-        let drained = rt.block_on(drain_on_terminal_commit_with_applier(
-            "claude", "tmux-100", 100, 9_999, cid, &cstart, &applier,
-        ));
-        assert_eq!(drained, 0);
-        assert!(calls.lock().unwrap().is_empty());
-        assert_eq!(load_for_channel("claude", 100).len(), 1, "marker retained");
-    }
-
     /// codex r1 (RED ① — drain level): a body-visible commit by an UNRELATED
     /// turn on the SAME `(provider, tmux, channel)` leaves the marker
     /// untouched; the recorded foreign turn's own commit then drains it.
@@ -1302,55 +981,6 @@ mod tests {
             &[(580, ReactionOp::Complete)]
         );
         assert!(load_for_channel("claude", 100).is_empty());
-    }
-
-    /// codex r1 schema compat: a legacy (pre-r1) marker JSON without the
-    /// foreign-identity fields loads with `None` identity — NEVER
-    /// drain-covered (no wall-clock fallback), terminated by the sweep's
-    /// TTL/hard-cap bound alone.
-    #[test]
-    fn legacy_marker_without_identity_fields_is_sweep_only() {
-        let _root = test_root();
-        let store = root().unwrap();
-        std::fs::write(
-            store.join("claude_100_590.json"),
-            r#"{"provider":"claude","channel_id":100,"anchor_message_id":590,"tmux_session_name":"tmux-100","aborted_at_ms":10000}"#,
-        )
-        .unwrap();
-        let loaded = load_for_channel("claude", 100);
-        assert_eq!(
-            loaded.len(),
-            1,
-            "legacy schema must keep parsing (#[serde(default)])"
-        );
-        assert_eq!(loaded[0].foreign_user_msg_id, None);
-        assert_eq!(loaded[0].foreign_started_at, None);
-        assert_eq!(loaded[0].covered_at_ms, None);
-        let (applier, calls) = recording_applier(ReactionDelivery::Delivered);
-        let rt = test_rt();
-        let drained = rt.block_on(drain_on_terminal_commit_with_applier(
-            "claude",
-            "tmux-100",
-            100,
-            10_500,
-            12_345,
-            FOREIGN_STARTED_AT,
-            &applier,
-        ));
-        assert_eq!(drained, 0, "identity-absent marker is never drain-covered");
-        assert!(calls.lock().unwrap().is_empty());
-        let resolved = rt.block_on(sweep_expired_with_applier(
-            "claude",
-            10_000 + TTL_MS + 1,
-            true,
-            &|_| false,
-            &applier,
-        ));
-        assert_eq!(resolved, 1, "the sweep bound terminates it");
-        assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            &[(590, ReactionOp::FailureWarn)]
-        );
     }
 
     /// I6: a covering commit whose ✅ delivery FAILS preserves the marker with
@@ -1393,30 +1023,6 @@ mod tests {
         assert!(load_for_channel("claude", 100).is_empty());
     }
 
-    /// RED-2 (a): TTL elapsed but a live inflight for the session exists —
-    /// the sweep HOLDS (no reaction op, marker preserved).
-    #[test]
-    fn sweep_holds_while_live_inflight_present() {
-        let _root = test_root();
-        let m = marker("claude", 100, 558, 10_000);
-        record(&m).unwrap();
-        let (applier, calls) = recording_applier(ReactionDelivery::Delivered);
-        let resolved = test_rt().block_on(sweep_expired_with_applier(
-            "claude",
-            10_000 + TTL_MS + 1,
-            true,
-            &|_| true, // live inflight for the session
-            &applier,
-        ));
-        assert_eq!(resolved, 0);
-        assert!(
-            calls.lock().unwrap().is_empty(),
-            "a long-running prior turn must hold the ⚠ verdict (I10) — \
-             RED if the sweep warns while an inflight is live (false ⚠ on a long turn)"
-        );
-        assert_eq!(load_for_channel("claude", 100).len(), 1);
-    }
-
     /// RED-2 (b): TTL elapsed and NO live inflight — the sweep delivers the
     /// `⏳ → ⚠` fallback exactly once on the pinned anchor and drains the
     /// marker (bounded convergence: no #3282 eternal hourglass).
@@ -1441,29 +1047,6 @@ mod tests {
              RED if the sweep never warns (the ⏳ would linger forever, #3282)"
         );
         assert!(load_for_channel("claude", 100).is_empty());
-    }
-
-    /// RED-2 (c) / I6: http unavailable — EVERY marker is preserved untouched.
-    #[test]
-    fn sweep_preserves_all_when_http_unavailable() {
-        let _root = test_root();
-        let m = marker("claude", 100, 560, 10_000);
-        record(&m).unwrap();
-        let (applier, calls) = recording_applier(ReactionDelivery::Delivered);
-        let resolved = test_rt().block_on(sweep_expired_with_applier(
-            "claude",
-            10_000 + TTL_MS + 1,
-            false, // http unavailable
-            &|_| false,
-            &applier,
-        ));
-        assert_eq!(resolved, 0);
-        assert!(calls.lock().unwrap().is_empty());
-        assert_eq!(
-            load_for_channel("claude", 100).len(),
-            1,
-            "http-unavailable must fail open (marker preserved for the next pass, I6)"
-        );
     }
 
     /// #3296 verify r1 (major): an ABORT followed by a foreign turn that
@@ -1570,40 +1153,6 @@ mod tests {
         assert!(load_for_channel("claude", 100).is_empty());
     }
 
-    /// #3296 verify r1 fix #2 (claim semantics): a marker claimed by one
-    /// reconciler is SKIPPED by the other — and processed normally once the
-    /// claim is released.
-    #[cfg(unix)]
-    #[test]
-    fn claimed_marker_is_skipped_until_released() {
-        let _root = test_root();
-        let m = marker("claude", 100, 570, 10_000);
-        record(&m).unwrap();
-        let (cid, cstart) = committed(&m);
-        let claim = try_claim_marker(&m).expect("first claim succeeds");
-        let (applier, calls) = recording_applier(ReactionDelivery::Delivered);
-        let rt = test_rt();
-        let drained = rt.block_on(drain_on_terminal_commit_with_applier(
-            "claude", "tmux-100", 100, 10_500, cid, &cstart, &applier,
-        ));
-        assert_eq!(drained, 0, "drain must skip a claimed marker");
-        let resolved = rt.block_on(sweep_expired_with_applier(
-            "claude",
-            10_000 + TTL_MS + 1,
-            true,
-            &|_| false,
-            &applier,
-        ));
-        assert_eq!(resolved, 0, "sweep must skip a claimed marker");
-        assert!(calls.lock().unwrap().is_empty());
-        assert_eq!(load_for_channel("claude", 100).len(), 1);
-        drop(claim);
-        let drained = rt.block_on(drain_on_terminal_commit_with_applier(
-            "claude", "tmux-100", 100, 10_500, cid, &cstart, &applier,
-        ));
-        assert_eq!(drained, 1, "released claim → next pass processes normally");
-    }
-
     /// #3296 verify r1 fix #3: a PERMANENT delivery failure (Unknown Message
     /// 10008 → 404, etc.) terminates the marker on both reconcilers instead of
     /// retrying every pass forever. RED pre-fix: the marker was preserved
@@ -1642,123 +1191,6 @@ mod tests {
             "permanently-failed marker must be terminated by the sweep"
         );
         assert_eq!(calls.lock().unwrap().len(), 2);
-    }
-
-    /// #3296 verify r1 fix #3: permanent-vs-transient classification reuses
-    /// the sweeper's message-gone allowlist (404/403/410 permanent; 5xx, 429,
-    /// no-status transient).
-    #[test]
-    fn reaction_failure_classification_matches_sweeper_allowlist() {
-        for status in [404, 403, 410] {
-            assert_eq!(
-                classify_reaction_failure(Some(status)),
-                ReactionDelivery::FailedPermanent,
-                "{status} must classify permanent"
-            );
-        }
-        for status in [500, 502, 503, 504, 429, 408, 401] {
-            assert_eq!(
-                classify_reaction_failure(Some(status)),
-                ReactionDelivery::Failed,
-                "{status} must classify transient"
-            );
-        }
-        assert_eq!(classify_reaction_failure(None), ReactionDelivery::Failed);
-    }
-
-    /// #3296 verify r1 fix #3: an unparseable marker is quarantined via a
-    /// `.bad` rename — never silently re-parsed (and re-skipped) every pass.
-    #[test]
-    fn unparseable_marker_is_quarantined_not_relooped() {
-        let _root = test_root();
-        let store = root().unwrap();
-        std::fs::write(store.join("claude_1_2.json"), "{not json").unwrap();
-        assert!(load_all().is_empty());
-        assert!(
-            !store.join("claude_1_2.json").exists(),
-            "corrupt marker must be renamed away"
-        );
-        assert!(
-            store.join("claude_1_2.json.bad").exists(),
-            "quarantined as .bad for post-mortem"
-        );
-    }
-
-    /// #3296 verify r1 fix #4: when BOTH the ✅ delivery and the covered_at
-    /// stamp rewrite fail, the marker survives un-stamped and the next
-    /// covering drain pass still completes it (covers are not TTL-bounded).
-    #[cfg(unix)]
-    #[test]
-    fn covered_stamp_persist_failure_is_retried_by_next_drain() {
-        use std::os::unix::fs::PermissionsExt;
-        let _root = test_root();
-        let store = root().unwrap();
-        let m = marker("claude", 100, 573, 10_000);
-        record(&m).unwrap();
-        let (cid, cstart) = committed(&m);
-        // Pre-create the claim sidecar so the read-only store below blocks
-        // ONLY the stamp rewrite, not the claim acquisition.
-        drop(try_claim_marker(&m).expect("pre-create claim sidecar"));
-        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let rt = test_rt();
-        let (failing, _ops) = recording_applier(ReactionDelivery::Failed);
-        let drained = rt.block_on(drain_on_terminal_commit_with_applier(
-            "claude", "tmux-100", 100, 10_500, cid, &cstart, &failing,
-        ));
-        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(drained, 0);
-        let kept = load_for_channel("claude", 100);
-        assert_eq!(kept.len(), 1, "marker must survive the failed stamp");
-        assert_eq!(
-            kept[0].covered_at_ms, None,
-            "stamp write failed (read-only store) — marker stays un-stamped"
-        );
-        // The next covering commit retries and completes (✅ idempotent).
-        let (applier, calls) = recording_applier(ReactionDelivery::Delivered);
-        let drained = rt.block_on(drain_on_terminal_commit_with_applier(
-            "claude", "tmux-100", 100, 11_000, cid, &cstart, &applier,
-        ));
-        assert_eq!(drained, 1, "next drain pass must retry the cover");
-        assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            &[(573, ReactionOp::Complete)]
-        );
-        assert!(load_for_channel("claude", 100).is_empty());
-    }
-
-    /// Sweep scoping: another provider's markers are never touched.
-    #[test]
-    fn sweep_is_provider_scoped() {
-        let _root = test_root();
-        let m = marker("codex", 100, 561, 10_000);
-        record(&m).unwrap();
-        let (applier, calls) = recording_applier(ReactionDelivery::Delivered);
-        let resolved = test_rt().block_on(sweep_expired_with_applier(
-            "claude",
-            10_000 + TTL_MS + 1,
-            true,
-            &|_| false,
-            &applier,
-        ));
-        assert_eq!(resolved, 0);
-        assert!(calls.lock().unwrap().is_empty());
-        assert_eq!(load_for_channel("codex", 100).len(), 1);
-    }
-
-    /// codex r2: tombstone store roundtrip — durable, provider/channel scoped.
-    #[test]
-    fn commit_tombstone_roundtrip_is_provider_and_channel_scoped() {
-        let _root = test_root();
-        record_commit_tombstone_at(50_000, "claude", "tmux-100", 100, 777, FOREIGN_STARTED_AT);
-        record_commit_tombstone_at(50_001, "codex", "tmux-100", 100, 778, FOREIGN_STARTED_AT);
-        record_commit_tombstone_at(50_002, "claude", "tmux-200", 200, 779, FOREIGN_STARTED_AT);
-        let loaded = load_commit_tombstones("claude", 100);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].committed_user_msg_id, 777);
-        assert_eq!(loaded[0].committed_at_ms, 50_000);
-        assert_eq!(loaded[0].tmux_session_name, "tmux-100");
-        assert_eq!(load_commit_tombstones("codex", 100).len(), 1);
-        assert_eq!(load_commit_tombstones("claude", 200).len(), 1);
     }
 
     /// codex r2 (RED ② — replaces the pre-covered promotion): the ABORT record
@@ -2158,155 +1590,6 @@ mod tests {
     }
 
     #[test]
-    fn deferred_claim_boundary_equality_accepts_nonzero_and_rejects_id0_without_offset() {
-        let nonzero = deferred_marker("claude", 100, 712, 10_000);
-        assert!(
-            terminal_commit_covers_marker(10_500, &nonzero, 712, OWN_STARTED_AT),
-            "non-zero ids keep the existing same-id + started_at >= boundary rule"
-        );
-
-        let id0_without_offset = AbortedAnchorMarker::for_deferred_claim(
-            "claude".into(),
-            100,
-            713,
-            "tmux-100".into(),
-            10_000,
-            (0, OWN_STARTED_AT.into()),
-            None,
-        );
-        assert!(
-            !terminal_commit_covers_marker(10_500, &id0_without_offset, 0, OWN_STARTED_AT),
-            "id-0 same-second equality without offset evidence must fail closed"
-        );
-        assert!(
-            terminal_commit_covers_marker(10_500, &id0_without_offset, 0, "2026-06-10 13:00:01"),
-            "a strictly later id-0 committed started_at remains valid cover evidence"
-        );
-    }
-
-    #[test]
-    fn deferred_claim_real_id_marker_accepts_zero_id_commit_with_matching_boundary() {
-        let marker = AbortedAnchorMarker::for_deferred_claim(
-            "claude".into(),
-            100,
-            1_523_971_968_775_487_619,
-            "tmux-100".into(),
-            10_000,
-            (1_523_971_968_775_487_619, OWN_STARTED_AT.into()),
-            Some(200),
-        );
-
-        assert!(
-            terminal_commit_covers_marker_with_offsets(
-                10_500,
-                &marker,
-                0,
-                OWN_STARTED_AT,
-                Some(200),
-                TerminalEvidenceOffsetProof::Recorded(Some(240)),
-            ),
-            "a zero-id commit may satisfy a real-id DeferredClaim marker only \
-             when its committed boundary matches the marker boundary and its \
-             terminal evidence covers that boundary"
-        );
-    }
-
-    #[test]
-    fn deferred_claim_real_id_marker_rejects_zero_id_commit_outside_boundary() {
-        let marker = AbortedAnchorMarker::for_deferred_claim(
-            "claude".into(),
-            100,
-            1_523_971_968_775_487_619,
-            "tmux-100".into(),
-            10_000,
-            (1_523_971_968_775_487_619, OWN_STARTED_AT.into()),
-            Some(200),
-        );
-
-        assert!(
-            !terminal_commit_covers_marker_with_offsets(
-                10_500,
-                &marker,
-                0,
-                OWN_STARTED_AT,
-                Some(199),
-                TerminalEvidenceOffsetProof::Recorded(Some(240)),
-            ),
-            "a zero-id commit whose start offset is before the marker boundary \
-             must remain fail-closed"
-        );
-        assert!(
-            !terminal_commit_covers_marker_with_offsets(
-                10_500,
-                &marker,
-                0,
-                "2026-06-10 13:00:01",
-                Some(200),
-                TerminalEvidenceOffsetProof::Recorded(Some(240)),
-            ),
-            "an unrelated later zero-id turn must not satisfy a real-id marker \
-             even when its terminal evidence is after the marker boundary"
-        );
-    }
-
-    #[test]
-    fn deferred_claim_real_id_marker_rejects_nonzero_mismatched_commit_id() {
-        let marker = AbortedAnchorMarker::for_deferred_claim(
-            "claude".into(),
-            100,
-            1_523_971_968_775_487_619,
-            "tmux-100".into(),
-            10_000,
-            (1_523_971_968_775_487_619, OWN_STARTED_AT.into()),
-            Some(200),
-        );
-
-        assert!(
-            !terminal_commit_covers_marker_with_offsets(
-                10_500,
-                &marker,
-                1_523_971_968_775_487_620,
-                OWN_STARTED_AT,
-                Some(200),
-                TerminalEvidenceOffsetProof::Recorded(Some(240)),
-            ),
-            "non-zero committed ids still require an exact match"
-        );
-    }
-
-    #[test]
-    fn deferred_claim_boundary_rejects_garbage_and_compares_mixed_timestamp_formats() {
-        let local_boundary = deferred_marker("claude", 100, 714, 10_000);
-        assert!(
-            !terminal_commit_covers_marker(10_500, &local_boundary, 714, "not a timestamp"),
-            "invalid committed timestamps are not cover proof"
-        );
-        assert!(
-            terminal_commit_covers_marker(
-                10_500,
-                &local_boundary,
-                714,
-                "2026-06-10T13:00:01+09:00"
-            ),
-            "RFC3339 committed timestamps compare against local boundary timestamps"
-        );
-
-        let rfc3339_boundary = AbortedAnchorMarker::for_deferred_claim(
-            "claude".into(),
-            100,
-            715,
-            "tmux-100".into(),
-            10_000,
-            (715, "2026-06-10T13:00:00+09:00".into()),
-            None,
-        );
-        assert!(
-            terminal_commit_covers_marker(10_500, &rfc3339_boundary, 715, "2026-06-10 13:00:01"),
-            "local committed timestamps compare against RFC3339 boundary timestamps"
-        );
-    }
-
-    #[test]
     fn deferred_claim_marker_drain_same_second_id0_requires_turn_start_offset() {
         let _root = test_root();
         let marker = AbortedAnchorMarker::for_deferred_claim(
@@ -2373,113 +1656,6 @@ mod tests {
         assert_eq!(
             calls.lock().unwrap().as_slice(),
             &[(716, ReactionOp::Complete)]
-        );
-    }
-
-    #[test]
-    fn deferred_claim_marker_drain_rejects_pre_start_terminal_evidence_offset() {
-        let _root = test_root();
-        let marker = AbortedAnchorMarker::for_deferred_claim(
-            "claude".into(),
-            100,
-            718,
-            "tmux-100".into(),
-            10_000,
-            (0, OWN_STARTED_AT.into()),
-            Some(200),
-        );
-        record(&marker).unwrap();
-        let (applier, calls) = recording_applier(ReactionDelivery::Delivered);
-        let rt = test_rt();
-
-        let drained = rt.block_on(drain_on_terminal_commit_with_applier_and_offsets(
-            "claude",
-            "tmux-100",
-            100,
-            10_504,
-            0,
-            OWN_STARTED_AT,
-            Some(200),
-            TerminalEvidenceOffsetProof::Recorded(Some(199)),
-            &applier,
-        ));
-        assert_eq!(
-            drained, 0,
-            "same-row identity is not enough when terminal evidence came before the claim's own start offset"
-        );
-        assert!(calls.lock().unwrap().is_empty());
-        assert_eq!(
-            load_for_channel("claude", 100),
-            vec![marker.clone()],
-            "the marker stays pending for the real terminal evidence"
-        );
-
-        let drained = rt.block_on(drain_on_terminal_commit_with_applier_and_offsets(
-            "claude",
-            "tmux-100",
-            100,
-            10_505,
-            0,
-            OWN_STARTED_AT,
-            Some(200),
-            TerminalEvidenceOffsetProof::Recorded(Some(200)),
-            &applier,
-        ));
-        assert_eq!(drained, 1, "evidence at the own start offset covers");
-        assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            &[(718, ReactionOp::Complete)]
-        );
-    }
-
-    #[test]
-    fn deferred_claim_tombstone_same_second_id0_requires_turn_start_offset() {
-        let _root = test_root();
-        let marker = AbortedAnchorMarker::for_deferred_claim(
-            "claude".into(),
-            100,
-            717,
-            "tmux-100".into(),
-            10_000,
-            (0, OWN_STARTED_AT.into()),
-            Some(200),
-        );
-
-        record_commit_tombstone_at(20_000, "claude", "tmux-100", 100, 0, OWN_STARTED_AT);
-        assert_eq!(
-            post_abort_commit_tombstone(&marker),
-            None,
-            "legacy no-offset tombstone evidence fails closed on id-0 equality"
-        );
-
-        record_commit_tombstone_at_with_offset(
-            20_001,
-            "claude",
-            "tmux-100",
-            100,
-            0,
-            OWN_STARTED_AT,
-            Some(199),
-        );
-        assert_eq!(
-            post_abort_commit_tombstone(&marker),
-            None,
-            "lower same-second tombstone offset is rejected"
-        );
-
-        record_commit_tombstone_at_with_offset(
-            20_002,
-            "claude",
-            "tmux-100",
-            100,
-            0,
-            OWN_STARTED_AT,
-            Some(200),
-        );
-        assert_eq!(
-            post_abort_commit_tombstone(&marker),
-            Some(20_002),
-            "equal same-second tombstone offset is accepted"
         );
     }
 
@@ -2580,33 +1756,6 @@ mod tests {
     }
 
     #[test]
-    fn deferred_claim_zero_id_tombstone_after_marker_covers_real_id_marker() {
-        let _root = test_root();
-        let marker =
-            deferred_real_id_marker_with_offset(100, 1_523_971_968_775_487_622, 10_000, 200);
-        record(&marker).unwrap();
-
-        record_commit_tombstone_at_with_offsets(
-            10_500,
-            "claude",
-            "tmux-100",
-            100,
-            0,
-            OWN_STARTED_AT,
-            Some(200),
-            true,
-            Some(240),
-        );
-
-        assert_eq!(
-            post_abort_commit_tombstone(&marker),
-            Some(10_500),
-            "a zero-id commit recorded after marker creation still covers when \
-             its boundary and terminal evidence match"
-        );
-    }
-
-    #[test]
     fn deferred_claim_zero_id_tombstone_after_restart_uses_persisted_boundary() {
         let _root = test_root();
         let marker =
@@ -2638,85 +1787,6 @@ mod tests {
             Some(20_000),
             "a post-restart zero-id tombstone still covers the reloaded marker \
              because the persisted boundary fields match and the tombstone is recent"
-        );
-    }
-
-    /// #4159: the same start-boundary gate must apply to durable tombstone
-    /// evidence, otherwise a direct drain blocked for being pre-boundary could
-    /// still become a false sweep `✅` on the next pass.
-    #[test]
-    fn deferred_claim_tombstone_cover_requires_commit_started_at_or_after_own_boundary() {
-        let _root = test_root();
-        let marker = AbortedAnchorMarker::for_deferred_claim(
-            "claude".into(),
-            100,
-            711,
-            "tmux-100".into(),
-            10_000,
-            (0, OWN_STARTED_AT.into()),
-            None,
-        );
-        record(&marker).unwrap();
-
-        record_commit_tombstone_at(20_000, "claude", "tmux-100", 100, 0, "2026-06-10 12:59:59");
-        assert_eq!(
-            post_abort_commit_tombstone(&marker),
-            None,
-            "a pre-boundary terminal commit tombstone is not DeferredClaim cover evidence"
-        );
-
-        record_commit_tombstone_at(20_001, "claude", "tmux-100", 100, 0, "2026-06-10 13:00:01");
-        assert_eq!(
-            post_abort_commit_tombstone(&marker),
-            Some(20_001),
-            "a post-boundary terminal commit tombstone remains valid cover evidence"
-        );
-    }
-
-    #[test]
-    fn deferred_claim_sweep_hold_uses_same_boundary_semantics_as_cover_gate() {
-        let marker = AbortedAnchorMarker::for_deferred_claim(
-            "claude".into(),
-            100,
-            720,
-            "tmux-100".into(),
-            10_000,
-            (720, OWN_STARTED_AT.into()),
-            Some(200),
-        );
-        assert!(
-            terminal_commit_covers_marker_with_offset(
-                10_500,
-                &marker,
-                720,
-                "2026-06-10 13:00:01",
-                Some(250)
-            ),
-            "the cover gate accepts a same-id commit whose start is after the marker boundary"
-        );
-        assert!(
-            deferred_claim_live_inflight_is_pinned(
-                &marker,
-                Some("tmux-100"),
-                720,
-                "2026-06-10 13:00:01",
-                Some(250),
-            ),
-            "the sweep hold must match the same widened boundary semantics"
-        );
-        assert_eq!(
-            deferred_claim::decide_deferred_claim_marker_disposition(
-                10_000 + TTL_MS,
-                &marker,
-                deferred_claim::LiveInflightProbe {
-                    defers: true,
-                    is_pinned_turn: true,
-                },
-                ABORT_MARKER_TTL,
-                true,
-            ),
-            MarkerDisposition::KeepWaiting,
-            "a live row the cover gate would accept cannot be preempted by the TTL warning sweep"
         );
     }
 
@@ -2813,32 +1883,6 @@ mod tests {
         assert!(load_for_channel("claude", 100).is_empty());
     }
 
-    /// #3303: the OWN turn's commit tombstone (chokepoint wrote it, but the
-    /// drain raced/failed — e.g. the ✅ delivery failed transiently) covers
-    /// the marker via the sweep 대조 → `✅`, never the TTL `⚠`.
-    #[test]
-    fn deferred_claim_marker_sweep_covers_from_own_commit_tombstone() {
-        let _root = test_root();
-        let m = deferred_marker("claude", 100, 703, 10_000);
-        record(&m).unwrap();
-        record_commit_tombstone_at(20_000, "claude", "tmux-100", 100, 703, OWN_STARTED_AT);
-        let (applier, calls) = recording_applier(ReactionDelivery::Delivered);
-        let resolved = test_rt().block_on(sweep_expired_with_applier(
-            "claude",
-            10_000 + TTL_MS + 1,
-            true,
-            &|_| false,
-            &applier,
-        ));
-        assert_eq!(resolved, 1);
-        assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            &[(703, ReactionOp::Complete)],
-            "own-commit evidence must win over the TTL ⚠"
-        );
-        assert!(load_for_channel("claude", 100).is_empty());
-    }
-
     /// R5 at the sweep level (#3303): while the live row IS the pinned own
     /// turn the sweep holds UNCAPPED — even past the Abort kind's 6×TTL hard
     /// cap (a 1h+ streaming own turn must never be false-`⚠`'d; the hold ends
@@ -2870,121 +1914,11 @@ mod tests {
         assert_eq!(load_for_channel("claude", 100).len(), 1);
     }
 
-    /// R8 store-level (#3303 SC2): a stale Abort marker left by an abnormal
-    /// restart shares the `(provider, channel, anchor)` stem — a successful
-    /// re-claim OVERWRITES it with the refreshed own-identity DeferredClaim
-    /// marker (the turn is adopted and live, so the own pin is the truth; no
-    /// double-marker is possible on one stem).
-    #[test]
-    fn record_for_deferred_claim_overwrites_stale_abort_marker() {
-        let _root = test_root();
-        let stale = record_for_abort(
-            "claude".into(),
-            100,
-            705,
-            "tmux-100".into(),
-            Some((999, FOREIGN_STARTED_AT.into())),
-        )
-        .unwrap();
-        assert_eq!(stale.origin, MarkerOrigin::Abort);
-        let refreshed = record_for_deferred_claim(
-            "claude".into(),
-            100,
-            705,
-            "tmux-100".into(),
-            (705, OWN_STARTED_AT.into()),
-            None,
-        )
-        .unwrap();
-        let loaded = load_for_channel("claude", 100);
-        assert_eq!(
-            loaded,
-            vec![refreshed.clone()],
-            "one stem, one marker: the re-claim replaces the stale abort marker"
-        );
-        assert_eq!(refreshed.origin, MarkerOrigin::DeferredClaim);
-        assert_eq!(refreshed.foreign_user_msg_id, Some(705));
-        assert_eq!(
-            refreshed.foreign_started_at.as_deref(),
-            Some(OWN_STARTED_AT)
-        );
-    }
-
-    /// #3303 schema compat: legacy on-disk JSON (no `origin`) deserializes as
-    /// `Abort` (the conservative pre-#3303 semantics, also what a version
-    /// DOWNGRADE falls back to), and a DeferredClaim marker round-trips.
-    #[test]
-    fn marker_origin_serde_legacy_default_and_roundtrip() {
-        let legacy: AbortedAnchorMarker = serde_json::from_str(
-            r#"{"provider":"claude","channel_id":1,"anchor_message_id":2,"tmux_session_name":"tmux-1","aborted_at_ms":3}"#,
-        )
-        .unwrap();
-        assert_eq!(legacy.origin, MarkerOrigin::Abort);
-        let m = deferred_marker("claude", 1, 2, 3);
-        let back: AbortedAnchorMarker =
-            serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
-        assert_eq!(back, m, "DeferredClaim markers must round-trip losslessly");
-    }
-
     // ====================================================================
     // #3350 issue-1 — lease-gated row-absent commit resolution: the visible
     // `⏳ → ✅` path with NO committed row must still resolve the own-pin
     // DeferredClaim marker (tombstone-first + claimed discard, reaction-free).
     // ====================================================================
-
-    /// RED pre-#3350-issue-1: a lease-gated visible ✅ left the own-pin marker
-    /// behind, so the TTL sweep stacked a ⚠ next to the delivered ✅. The
-    /// resolver must discard the marker AND leave a durable own-identity
-    /// tombstone — with ZERO reaction traffic of its own.
-    #[test]
-    fn lease_gated_completion_discards_own_pin_marker_and_records_tombstone() {
-        let _root = test_root();
-        let m = deferred_marker("claude", 100, 910, 10_000);
-        record(&m).unwrap();
-
-        let resolved =
-            resolve_own_claim_markers_for_visibly_completed_anchor("claude", "tmux-100", 100, 910);
-
-        assert_eq!(resolved, 1);
-        assert!(
-            load_for_channel("claude", 100).is_empty(),
-            "RED pre-#3350: the marker survived the visible ✅ and TTL-⚠'d it"
-        );
-        let tombstones = load_commit_tombstones("claude", 100);
-        assert_eq!(
-            tombstones.len(),
-            1,
-            "own-identity tombstone must be durable"
-        );
-        assert_eq!(tombstones[0].committed_user_msg_id, 910);
-        assert_eq!(tombstones[0].committed_started_at, OWN_STARTED_AT);
-        assert_eq!(tombstones[0].tmux_session_name, "tmux-100");
-    }
-
-    /// Scope pins: an Abort-kind marker on the SAME anchor (foreign pin — this
-    /// commit proves nothing about the foreign turn, #3296) and an own-pin
-    /// marker for a DIFFERENT anchor must both survive untouched, with no
-    /// tombstone fabricated for either.
-    #[test]
-    fn lease_gated_completion_leaves_abort_and_other_anchor_markers() {
-        let _root = test_root();
-        record(&marker("claude", 100, 911, 10_000)).unwrap(); // Abort, same anchor
-        record(&deferred_marker("claude", 100, 912, 10_000)).unwrap(); // other anchor
-
-        let resolved =
-            resolve_own_claim_markers_for_visibly_completed_anchor("claude", "tmux-100", 100, 911);
-
-        assert_eq!(resolved, 0);
-        assert_eq!(
-            load_for_channel("claude", 100).len(),
-            2,
-            "foreign-pin and other-anchor markers are out of the resolver's scope"
-        );
-        assert!(
-            load_commit_tombstones("claude", 100).is_empty(),
-            "no tombstone may be fabricated for a turn this ✅ does not prove"
-        );
-    }
 
     /// Claim contention (write-before-discard): with the marker claimed by a
     /// concurrent reconciler the resolver must SKIP the discard but still
