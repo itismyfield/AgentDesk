@@ -147,7 +147,7 @@ pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running
 }
 
 // The current-thread tests can jump the lease clock. Keep the PG observations on real time.
-async fn advance_keepalive_clock() {
+pub(super) async fn advance_keepalive_clock() {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(15)).await;
     tokio::time::resume();
@@ -209,4 +209,49 @@ pub(super) async fn wait_for_handback_health(
     )
     .await
     .unwrap();
+}
+
+impl Fixture {
+    pub(super) async fn backup_with_breaker(&self, mut breaker: GatewayHandbackBreaker) -> Running {
+        let shared =
+            super::super::super::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
+        let GatewayLeaseOutcome::Proceed(Some(acquired)) =
+            self.acquire(&shared, &mut breaker).await
+        else {
+            panic!("backup acquires lease")
+        };
+        Running::start(shared, acquired, Some(breaker)).await
+    }
+
+    pub(super) fn handback_breaker_path(&self) -> std::path::PathBuf {
+        self._root
+            .path()
+            .join("gateway_handback_breaker/claude-7465737467617465.json")
+    }
+
+    pub(super) fn hold_handbacks_until(&self, until: u64) -> Vec<u8> {
+        let path = self.handback_breaker_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let state = json!({"pending": null, "empty": [], "activations": [], "suppress_until": until, "manual": false});
+        let bytes = serde_json::to_vec(&state).unwrap();
+        std::fs::write(path, &bytes).unwrap();
+        bytes
+    }
+
+    pub(super) async fn backup_with_clock(
+        &self,
+        now: u64,
+    ) -> (Running, Arc<std::sync::atomic::AtomicU64>) {
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(now));
+        let breaker_clock = clock.clone();
+        let config = self.config.cluster.gateway_handback_breaker.clone();
+        let breaker = GatewayHandbackBreaker::with_sources(
+            "claude",
+            TOKEN,
+            Some(self._root.path().to_path_buf()),
+            move || breaker_clock.load(Ordering::SeqCst),
+            move || config.clone(),
+        );
+        (self.backup_with_breaker(breaker).await, clock)
+    }
 }
