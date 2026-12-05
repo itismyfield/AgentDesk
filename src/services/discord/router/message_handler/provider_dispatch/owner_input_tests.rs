@@ -34,9 +34,22 @@ static OWNER_TIMING: Timing = Timing {
     confirm_poll: Duration::from_millis(10),
 };
 
-type Answer = tokio::sync::oneshot::Sender<Result<(), String>>;
-/// The handoffs a rig's drive made, each waiting for this thread's answer.
-pub(super) type Inbox = std::sync::mpsc::Receiver<(Front, Answer)>;
+/// The handoffs a drive made, each waiting for this thread's answer.
+pub(super) type Inbox = std::sync::mpsc::Receiver<(Front, Settled)>;
+
+fn handoff_inbox() -> (Handoff, Inbox) {
+    let (fronts, inbox) = std::sync::mpsc::channel();
+    let fronts = std::sync::Mutex::new(fronts);
+    let handoff: Handoff = Arc::new(move |front| {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let sent = fronts.lock().unwrap().send((front, reply));
+        Box::pin(async move {
+            sent.map_err(|e| e.to_string())?;
+            answer.await.map_err(|e| e.to_string())?
+        })
+    });
+    (handoff, inbox)
+}
 
 pub(super) struct Rig {
     pub(super) f: Fixture,
@@ -425,16 +438,7 @@ impl Rig {
 
     /// The owner's drive on this rig, whose every handoff this thread answers through `serve`.
     pub(super) fn drive(&self) -> (Arc<Drive>, Inbox) {
-        let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Answer)>();
-        let fronts = std::sync::Mutex::new(fronts);
-        let handoff: Handoff = Arc::new(move |front| {
-            let (reply, answer) = tokio::sync::oneshot::channel();
-            let sent = fronts.lock().unwrap().send((front, reply));
-            Box::pin(async move {
-                sent.map_err(|e| e.to_string())?;
-                answer.await.map_err(|e| e.to_string())?
-            })
-        });
+        let (handoff, inbox) = handoff_inbox();
         let drive = Drive {
             notice: None,
             mailbox: self.mailbox.clone(),

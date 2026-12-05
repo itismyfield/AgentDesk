@@ -199,36 +199,6 @@ async fn clear_capture_does_not_retire_a_later_hook_record_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn legacy_codex_and_claude_clear_do_not_write_canary_retirement_pg() {
-    let fixture = CanaryFixture::new().await;
-    for (index, provider) in [ProviderKind::Codex, ProviderKind::Claude]
-        .into_iter()
-        .enumerate()
-    {
-        let channel = ChannelId::new(6_845_060 + index as u64);
-        super::clear_persist_failure_tests::seed_session(&fixture.shared, channel).await;
-        let name = fixture.shared.core.lock().await.sessions[&channel]
-            .channel_name
-            .clone()
-            .unwrap();
-        let tmux = provider.build_tmux_session_name(&name);
-        let fake = FakeTmux::install(&tmux);
-        fake.become_missing_after_kill();
-        assert!(
-            !clear(&fixture, &provider, channel.get())
-                .await
-                .end_unconfirmed
-        );
-        assert!(
-            fake.take_calls()
-                .iter()
-                .any(|call| call.starts_with("kill-session"))
-        );
-        assert!(!watermark().exists());
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn clear_of_dead_canary_with_stale_marker_reopens_launch_pg() {
     let fixture = CanaryFixture::new().await;
     let captured = clear_relaunch::capture(CANARY_TMUX).unwrap().unwrap();

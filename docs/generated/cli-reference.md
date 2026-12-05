@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 56
-- Commands including nested subcommands: 104
+- Top-level commands: 57
+- Commands including nested subcommands: 106
 
 ## Global options
 
@@ -130,6 +130,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
 | [`agentdesk decision ask`](#agentdesk-decision-ask) | Store a Decision request from a JSON body; nothing is posted until publication is wired |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
+| [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
+| [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
 
 ## Commands
 
@@ -198,7 +200,7 @@ Usage: `agentdesk restart-dcserver [OPTIONS]`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--report-channel-id <REPORT_CHANNEL_ID>` | `u64` |  | Discord channel ID for restart completion report |
-| `--report-provider <REPORT_PROVIDER>` | `claude`, `codex`, `opencode`, `qwen` |  | Provider for restart report (claude, codex, opencode, or qwen) |
+| `--report-provider <REPORT_PROVIDER>` | `claude`, `codex`, `qwen` |  | Provider for restart report (claude, codex, or qwen) |
 | `--report-message-id <REPORT_MESSAGE_ID>` | `u64` |  | Existing message ID to edit for restart report |
 
 ## `agentdesk discord-sendfile`
@@ -1066,7 +1068,7 @@ Usage: `agentdesk provider-cli status [OPTIONS] [PROVIDER]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `[PROVIDER]` | `String` |  | Restrict output to a single provider (codex, claude, opencode, qwen) |
+| `[PROVIDER]` | `String` |  | Restrict output to a single provider (codex, claude, qwen) |
 | `--json` | flag |  | Output raw JSON instead of the default table |
 
 ### `agentdesk provider-cli plan`
@@ -1077,7 +1079,7 @@ Usage: `agentdesk provider-cli plan <PROVIDER>`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to plan (codex, claude, opencode, qwen) |
+| `<PROVIDER>` | `String` |  | Provider to plan (codex, claude, qwen) |
 
 ### `agentdesk provider-cli upgrade`
 
@@ -1304,3 +1306,25 @@ Usage: `agentdesk decision get <ID>`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `<ID>` | `String` |  | Request id the ask answered |
+
+## `agentdesk o`
+
+Read-only checks of the O writer against local transcripts
+
+Usage: `agentdesk o <COMMAND>`
+
+Subcommands:
+
+- `replay` — Re-derive recent transcripts through the writer's parser, seals and block rules
+
+### `agentdesk o replay`
+
+Re-derive recent transcripts through the writer's parser, seals and block rules
+
+Usage: `agentdesk o replay [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--provider <PROVIDER>` | `claude`, `codex` | `claude` | Transcript provider; picks the default root under the home directory |
+| `--root <ROOT>...` | `PathBuf` (repeatable) |  | Transcript directory inside the home directory (repeatable) |
+| `--days <DAYS>` | `u64` | `7` | Only transcripts modified within this many days |

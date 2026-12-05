@@ -228,7 +228,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 if let Some(origin) = &mut piece.notice_origin {
                     remap(&mut origin.record.source);
                 }
-                if let Some(ReplyRef::At(at) | ReplyRef::Thinking(Some(at), _)) = &mut piece.reply {
+                if let Some(
+                    ReplyRef::At(at)
+                    | ReplyRef::Progress(Some(at))
+                    | ReplyRef::Thinking(Some(at), _),
+                ) = &mut piece.reply
+                {
                     remap(&mut at.source);
                 }
             }
@@ -642,15 +647,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.prepare_notices(fresh).await;
     }
 
-    pub fn defer_notice_for_test(&mut self, id: (SourceId, u64, u64), reason: &str) {
-        self.defer_notice(id, reason);
-    }
-
     pub fn notice_debt_extra_for_test(&mut self) -> usize {
         self.notice_debt_extra()
-    }
-
-    pub fn notice_raw_independent_for_test(&mut self) -> bool {
-        self.notice_raw_independent()
     }
 }

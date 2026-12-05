@@ -178,6 +178,8 @@ pub(crate) enum Commands {
     Herdr(crate::cli::herdr::HerdrArgs),
     /// Ask the operator to decide, and read a Decision request
     Decision(crate::cli::decision::DecisionArgs),
+    /// Read-only checks of the O writer against local transcripts
+    O(crate::cli::o::OArgs),
 }
 
 /// Subcommands for `adk query` (issue #2651).
@@ -538,8 +540,6 @@ pub(crate) enum ConfigAction {
 pub(crate) enum ReportProvider {
     Claude,
     Codex,
-    #[value(name = "opencode", alias = "open-code")]
-    OpenCode,
     Qwen,
 }
 
@@ -770,6 +770,7 @@ mod tests {
             "activity",
             "herdr",
             "decision",
+            "o",
             "help",
         ];
 
@@ -1022,22 +1023,19 @@ mod tests {
             Some(Commands::EmitLaunchdPlist(_))
         ));
 
-        let provider_alias = Cli::try_parse_from([
-            "agentdesk",
-            "restart-dcserver",
-            "--report-channel-id",
-            "42",
-            "--report-provider",
-            "open-code",
-        ])
-        .expect("open-code provider alias should parse");
-        assert!(matches!(
-            provider_alias.command,
-            Some(Commands::RestartDcserver(RestartDcserverArgs {
-                report_provider: Some(ReportProvider::OpenCode),
-                ..
-            }))
-        ));
+        for retired in ["opencode", "open-code"] {
+            assert!(
+                Cli::try_parse_from([
+                    "agentdesk",
+                    "restart-dcserver",
+                    "--report-channel-id",
+                    "42",
+                    "--report-provider",
+                    retired,
+                ])
+                .is_err()
+            );
+        }
     }
 
     #[test]
