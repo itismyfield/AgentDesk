@@ -221,6 +221,7 @@ sleep 180 &
 printf '%s %s\n' "$$" "$!" > "$AGY_FIXTURE.tmp"
 mv "$AGY_FIXTURE.tmp" "$AGY_FIXTURE"
 printf '%s\n' '{"event":"result","status":"SUCCESS","response":"partial agy response"}'
+case "$AGY_FIXTURE" in */retry) exit 0 ;; esac
 wait
 "#;
 
@@ -256,7 +257,10 @@ wait
         root: &Path,
         name: &str,
         token: Arc<CancelToken>,
-    ) -> std::sync::mpsc::Receiver<StreamMessage> {
+    ) -> (
+        std::sync::mpsc::Receiver<StreamMessage>,
+        std::thread::JoinHandle<Result<(), String>>,
+    ) {
         let (tx, rx) = std::sync::mpsc::channel();
         let executable = root.join("agy");
         let command = PreparedCommand {
@@ -280,10 +284,10 @@ wait
             unset_env: vec![],
             codec: Box::new(AgyCodec::new()),
         };
-        std::thread::spawn(move || {
-            run_prepared(command, tx, Duration::from_secs(30), Some(token)).unwrap();
+        let task = std::thread::spawn(move || {
+            run_prepared(command, tx, Duration::from_secs(30), Some(token))
         });
-        rx
+        (rx, task)
     }
 
     if let Ok(case) = std::env::var(CASE) {
@@ -291,6 +295,22 @@ wait
         let singleton =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
         child_ownership::initialize(Some(&root), Some(&singleton));
+        if case == "retry" {
+            let records = root.join("runtime/agy-print");
+            let saved = records.with_extension("saved");
+            fs::rename(&records, &saved).unwrap();
+            fs::write(&records, "").unwrap();
+            let (_rx, first) = launch(&root, "failed", Arc::new(CancelToken::new()));
+            let error = first.join().unwrap().unwrap_err();
+            assert!(!error.contains("ownership is held"), "{error}");
+            assert!(!root.join("failed").exists());
+            fs::remove_file(&records).unwrap();
+            fs::rename(&saved, &records).unwrap();
+            let (_rx, second) = launch(&root, "retry", Arc::new(CancelToken::new()));
+            second.join().unwrap().unwrap();
+            assert!(root.join("retry").is_file());
+            return;
+        }
         if case == "crash" {
             let _old = launch(&root, "old", Arc::new(CancelToken::new()));
             let _foreign = launch(&root, "foreign", Arc::new(CancelToken::new()));
@@ -383,6 +403,7 @@ wait
     let mut cleanup = Cleanup(Vec::new());
     cleanup.track(pids(&root, "legacy")[0]);
 
+    let retry_exit = spawn("retry").0.wait().unwrap();
     let mut old_runtime = spawn("crash");
     let old = pids(&root, "old");
     let foreign = pids(&root, "foreign");
@@ -397,25 +418,30 @@ wait
     assert!(old.into_iter().all(alive));
 
     let records = root.join("runtime/agy-print");
-    let foreign_record = fs::read_dir(&records)
-        .unwrap()
-        .find_map(|entry| {
-            let path = entry.unwrap().path().join("owner.json");
-            let mut record: serde_json::Value =
-                serde_json::from_slice(&fs::read(&path).ok()?).unwrap();
-            if record["pgid"].as_i64() == Some(i64::from(foreign_group)) {
-                record["owner"]["node"] = serde_json::json!("i8621-foreign-node");
-                fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
-                Some(path)
-            } else {
-                None
-            }
-        })
-        .expect("foreign ownership record");
+    let mut foreign_record = None;
+    for entry in fs::read_dir(&records).unwrap() {
+        let path = entry.unwrap().path().join("owner.json");
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        if record["pgid"].as_i64() == Some(i64::from(foreign_group)) {
+            record["owner"]["node"] = serde_json::json!("i8621-foreign-node");
+            record["owner"]["machine"] = serde_json::json!("i8621-foreign-machine");
+            record["owner"]["boot"] = serde_json::json!("f088dbe9-d04b-4556-bc9b-e40d04a3f4cb");
+            foreign_record = Some(path.clone());
+        } else {
+            assert_eq!(record["pgid"].as_i64(), Some(i64::from(old_group)));
+            record["owner"]["node"] = serde_json::json!("i8621-previous-hostname");
+        }
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+    let foreign_record = foreign_record.expect("foreign ownership record");
 
     let mut next = spawn("boot");
     let exit = until(|| next.0.try_wait().unwrap());
-    assert!(exit.success(), "{exit}");
+    assert!(
+        retry_exit.success() && exit.success(),
+        "retry={retry_exit}, boot={exit}"
+    );
     assert!(foreign_record.is_file());
     assert!(foreign.into_iter().all(alive));
     assert!(pids(&root, "legacy").into_iter().all(alive));
