@@ -774,7 +774,7 @@ mod tests {
                 let target = TurnViewTarget::intake_user_message(channel, MessageId::new(message));
                 let path = write_pending_target(&shared, target);
                 crate::services::discord::test_fixtures::age_file(&path, 8 * 24 * 60 * 60);
-                paths.push((path, message, message != orphan));
+                paths.push((path, target, message != orphan));
             }
         }
 
@@ -782,10 +782,13 @@ mod tests {
         let remaining: Vec<_> = paths.iter().map(|(path, _, _)| path.exists()).collect();
         assert_eq!(remaining, [false, true, true, false, true, true]);
         assert_eq!(cleared, 2);
-        for (_, message, owned) in paths {
+        for (_, target, owned) in paths {
             assert_eq!(
-                hourglass_removed(&shared.turn_view_reconciler, message),
-                !owned
+                shared.turn_view_reconciler.ops().iter().any(|op| {
+                    op.target == target && !op.add && op.emoji == '⏳'
+                }),
+                !owned,
+                "{target:?}"
             );
         }
     }
