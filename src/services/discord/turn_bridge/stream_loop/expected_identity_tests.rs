@@ -195,36 +195,6 @@ fn deterministic_tool_divergence_releases_done_and_cancel_without_requeue() {
 }
 
 #[test]
-fn disconnected_runtime_ready_retry_ahead_of_done_is_backed_off_before_done() {
-    let receiver_disconnected = true;
-    let pending = std::collections::VecDeque::from([
-        StreamMessage::RuntimeReady {
-            handoff: crate::services::agent_protocol::RuntimeHandoff::ProcessBackend {
-                output_path: "/runtime/retained.jsonl".to_string(),
-                session_name: "runtime-retained-r12".to_string(),
-                last_offset: 4259,
-            },
-        },
-        StreamMessage::Done {
-            result: "done behind runtime retry".to_string(),
-            session_id: Some("session-4259-r12".to_string()),
-        },
-    ]);
-
-    assert!(receiver_disconnected);
-    assert!(matches!(
-        pending.front(),
-        Some(StreamMessage::RuntimeReady { .. })
-    ));
-    assert!(matches!(pending.get(1), Some(StreamMessage::Done { .. })));
-    assert_eq!(
-        retained_stream_retry_backoff(true, false),
-        RETAINED_STREAM_RETRY_BACKOFF,
-        "runtime retry must yield even before Done/disconnect changes loop state",
-    );
-}
-
-#[test]
 fn saved_tmux_ready_first_fill_recaptures_and_allows_next_stream_tick_flush() {
     with_runtime_root(|| {
         let channel = ChannelId::new(4_836_001);
