@@ -3255,11 +3255,11 @@ assistant output
         // capture-side detector must now read this as a DRAFT (the recovery net's
         // JSONL transcript check, not the footer, decides running-vs-stranded).
         let capture = "\
-❯ [User: 0hbujang (ID: 343742347365974026)] previous prompt
+❯ [User: 0hbujang (ID: 900000000004865321)] previous prompt
 ⏺ acknowledged, nothing to run
 ✻ Brewed for 1s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   🤖 Opus(H) │ █░░░░░░░░░ │ 7%
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
