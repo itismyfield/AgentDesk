@@ -1130,7 +1130,9 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         ),
         (
             213,
-            &["validated_constraint:public.task_dispatches:task_dispatches_replay_projection_check"],
+            &[
+                "validated_constraint:public.task_dispatches:task_dispatches_replay_projection_check",
+            ],
         ),
         (
             216,
