@@ -1007,9 +1007,14 @@
       "version": 208
     },
     {
-      "path": "migrations/postgres/0209_channel_clear_recent_context.sql",
-      "sha256": "4af76469276b9b9913cf082bf0c9f64ceb6195fe1213331f19a35bd58bc36de9",
+      "path": "migrations/postgres/0209_decision_publications.sql",
+      "sha256": "bbc0410998806309b3067662b81049ec4d93b47c33b8af6d564a959caa332f71",
       "version": 209
+    },
+    {
+      "path": "migrations/postgres/0210_channel_clear_recent_context.sql",
+      "sha256": "4af76469276b9b9913cf082bf0c9f64ceb6195fe1213331f19a35bd58bc36de9",
+      "version": 210
     }
   ],
   "version": 1

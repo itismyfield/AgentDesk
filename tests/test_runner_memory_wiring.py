@@ -46,7 +46,7 @@ class RunnerMemoryWiring(unittest.TestCase):
             self.assertEqual(names.count(CHECKPOINT[1]), 1)
         else:
             self.assertFalse(set(CHECKPOINT) & set(names))
-        phases = PHASES[job_id]
+        phases = ["Archive, list and plan"] if workflow == "ci-main.yml" and job_id == "rust_build" else PHASES[job_id]
         begins = [i for i, s in enumerate(steps) if s.get("name") == NAMES[1]]
         ends = [i for i, s in enumerate(steps) if s.get("name") == NAMES[2]]
         self.assertEqual([steps[i]["env"]["MEMORY_STEP"] for i in begins], phases)

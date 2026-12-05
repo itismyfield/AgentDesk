@@ -7,7 +7,7 @@ use std::sync::Mutex;
 /// A completed reply survives a non-conversation tail or finished idle compaction; old terminals
 /// across a session marker still cannot prove Idle, while a pending tool call remains Streaming.
 pub(super) fn observe(path: &Path) -> TuiTurnState {
-    let Some((window, open)) = window(path, decides) else {
+    let Some((window, open, _)) = window(path, decides) else {
         return TuiTurnState::Unknown;
     };
     let state = match walk(
@@ -23,12 +23,7 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
         state,
         TuiTurnState::Unknown | TuiTurnState::Streaming | TuiTurnState::UserSubmitted
     ) && !open
-        && completed_tail(&window).unwrap_or_else(|| {
-            tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |wider| {
-                completed_tail(&wider)
-            })
-            .unwrap_or(false)
-        })
+        && completed_reply_at_tail(path, &window, false)
     {
         return TuiTurnState::Idle;
     }
@@ -46,7 +41,10 @@ const MAX_DECIDING_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The recent records with proven closed compactions taken out, and whether one is
 /// still open, read further back while nothing decides; `None` when nothing in reach does.
-fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTailWindow, bool)> {
+fn window(
+    path: &Path,
+    decides: fn(&JsonlTailWindow) -> bool,
+) -> Option<(JsonlTailWindow, bool, bool)> {
     tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |mut window| {
         window.lines.retain(|line| !line.trim().is_empty());
         let records: Vec<Value> = window
@@ -92,6 +90,7 @@ fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTa
                 return Some(None);
             }
         }
+        let compacted = scan.floor > 0 || closed.iter().any(|skip| *skip);
         let mut rows = closed.into_iter().enumerate();
         window
             .lines
@@ -99,7 +98,7 @@ fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTa
         let settled =
             torn || scan.open || scan.floor > 0 || window.window_covers_file || decides(&window);
         (settled && window.lines.is_empty() == records.is_empty())
-            .then_some(Some((window, scan.open)))
+            .then_some(Some((window, scan.open, compacted)))
     })
     .flatten()
 }
@@ -124,9 +123,21 @@ fn decides_running(window: &JsonlTailWindow) -> bool {
     state != TuiTurnState::Unknown
 }
 
+fn completed_reply_at_tail(path: &Path, window: &JsonlTailWindow, require_close: bool) -> bool {
+    completed_tail(window, require_close).unwrap_or_else(|| {
+        tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |wider| {
+            completed_tail(&wider, require_close)
+        })
+        .unwrap_or(false)
+    })
+}
+
 /// `None` asks for more bytes when the cut tail contains only metadata.
-fn completed_tail(window: &JsonlTailWindow) -> Option<bool> {
+fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool> {
     let mut metadata = false;
+    let mut closed = false;
+    let mut close_confirmed = false;
+    let mut native = None;
     for line in window
         .lines
         .iter()
@@ -136,15 +147,56 @@ fn completed_tail(window: &JsonlTailWindow) -> Option<bool> {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             return Some(false);
         };
-        if completed_reply(&record) {
-            return Some(metadata);
+        if let Some(id) = record["sessionId"]
+            .as_str()
+            .or_else(|| record["session_id"].as_str())
+        {
+            if native.as_deref().is_some_and(|seen| seen != id) {
+                return Some(false);
+            }
+            native.get_or_insert_with(|| id.to_owned());
         }
-        if !idle_metadata(&record) {
+        if completed_reply(&record) {
+            return Some(metadata && (close_confirmed || (!require_close && !closed)));
+        }
+        // Claude can write its stop summary and duration between the finished reply
+        // and the session markers. Require the reply itself across those markers.
+        let closing = reply_close_metadata(&record);
+        if !closing && !idle_metadata(&record) {
             return Some(false);
         }
         metadata = true;
+        closed |= closing;
+        close_confirmed |= measured_turn_duration(&record) || quiet_stop_summary(&record).is_some();
     }
     window.window_covers_file.then_some(false)
+}
+
+pub(crate) fn measured_turn_duration(record: &Value) -> bool {
+    record["type"] == "system"
+        && record["subtype"] == "turn_duration"
+        && record["durationMs"].as_u64().is_some()
+}
+
+pub(crate) fn quiet_stop_summary(record: &Value) -> Option<&str> {
+    let empty = |key: &str| record[key].as_array().is_some_and(Vec::is_empty);
+    (record["type"] == "system"
+        && record["subtype"] == "stop_hook_summary"
+        && record["preventedContinuation"] == false
+        && empty("hookErrors")
+        && (record["hookAdditionalContext"].is_null() || empty("hookAdditionalContext"))
+        && (record["stopReason"].is_null() || record["stopReason"] == ""))
+        .then(|| record["toolUseID"].as_str())
+        .flatten()
+        .filter(|id| !id.is_empty())
+}
+
+fn reply_close_metadata(record: &Value) -> bool {
+    record["type"] == "system"
+        && matches!(
+            record["subtype"].as_str(),
+            Some("stop_hook_summary" | "turn_duration")
+        )
 }
 
 #[derive(Default)]
@@ -442,9 +494,10 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
 }
 
 /// For a writer that adds input to a running turn: past the markers Claude writes after each
-/// prompt, a typed prompt or tool result is also still running. Never a new Idle.
+/// prompt, a typed prompt or tool result is also still running. A reply with closing evidence
+/// can prove Idle through the markers.
 pub(super) fn observe_running(path: &Path) -> TuiTurnState {
-    let Some((window, open)) = window(path, decides_running) else {
+    let Some((window, open, compacted)) = window(path, decides_running) else {
         return TuiTurnState::Unknown;
     };
     let state = match walk(
@@ -457,6 +510,11 @@ pub(super) fn observe_running(path: &Path) -> TuiTurnState {
     };
     if state != TuiTurnState::Unknown {
         return state;
+    }
+    // Completion before a compaction is still usable by the readiness proof with a live
+    // composer check. The busy writer cannot delegate on that historical reply alone.
+    if !open && !compacted && completed_reply_at_tail(path, &window, true) {
+        return TuiTurnState::Idle;
     }
     match walk(&window, past_marker_running, past_marker_partial) {
         state if state.is_busy() => state,

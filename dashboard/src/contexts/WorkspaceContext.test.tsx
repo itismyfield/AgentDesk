@@ -56,7 +56,7 @@ describe("workspace session bootstrap", () => {
       );
     });
     await act(async () => { await Promise.resolve(); });
-    expect(getDispatchedSessions).toHaveBeenCalledWith(true, { suppressErrorToast: true, maxRetries: 0 });
+    expect(getDispatchedSessions).toHaveBeenCalledWith("live", { suppressErrorToast: true, maxRetries: 0 });
     expect(failed).toBe(false);
     expect(count).toBe(1);
   });

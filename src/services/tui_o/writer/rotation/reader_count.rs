@@ -2,8 +2,12 @@
 //! execution a later one replaced in its pane is left out while fully read.
 //! The retention alarm also leaves out such Claude sources whose known dialogue age is still Young.
 
+use std::sync::mpsc;
+
 use super::*;
-use crate::services::tui_o::writer::actor::automatic_age;
+use crate::services::tui_o::shadow::capture::Fingerprint;
+use crate::services::tui_o::writer::RetainedReaderReason;
+use crate::services::tui_o::writer::actor::automatic_age::{self, ClaudeAge};
 use crate::services::tui_o::writer::actor::codex_retention::{Bind, last_bind, superseded};
 
 /// Per old source key and hop seq: whether a later execution replaced its writer.
@@ -29,8 +33,13 @@ impl<B: BindingEvents> Sources<B> {
         let mut stalled = Vec::new();
         for i in left_out {
             let reader = &mut self.readers[i];
-            if !(claude && young(reader, writer.store(), now)) {
-                stalled.push(source_key(&reader.source));
+            let reason = if claude {
+                retained_reason(reader, writer.store(), now)
+            } else {
+                Some(RetainedReaderReason::ProviderPolicy)
+            };
+            if let Some(reason) = reason {
+                stalled.push((reader.key.clone(), reason));
             }
         }
         if count > MAX_READERS && !self.readers_alarmed {
@@ -115,23 +124,82 @@ impl<B: BindingEvents> Sources<B> {
     }
 }
 
-/// Whether the sweep's age check would hold this Claude source as Young; an unknown age or a
-/// stat failure keeps it counted. The age is read again only after the descriptor changed.
-fn young(reader: &mut Reader, store: &ChannelStore, now: SystemTime) -> bool {
-    let Some(fp) = (reader.capture.as_ref()).and_then(|c| c.fingerprint().ok()) else {
-        return false;
-    };
-    let last = match &reader.age {
-        Some((seen, last)) if *seen == fp => *last,
-        _ => {
-            let read =
-                |c: &Cursor| automatic_age::last_dialogue_for(c, ShadowProvider::Claude, None);
-            let last = store.cursor(&reader.source).and_then(read);
-            reader.age = Some((fp, last));
-            last
+pub(super) struct AgeObservation {
+    fingerprint: Fingerprint,
+    cursor: Cursor,
+    age: AgeResult,
+}
+
+enum AgeResult {
+    Pending(mpsc::Receiver<ClaudeAge>),
+    Complete(ClaudeAge),
+}
+
+impl AgeResult {
+    fn receive(&mut self) {
+        let Self::Pending(worker) = self else { return };
+        *self = Self::Complete(match worker.try_recv() {
+            Ok(age) => age,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => ClaudeAge::Unverified,
+        });
+    }
+
+    fn reason(&self, now: SystemTime) -> Option<RetainedReaderReason> {
+        use RetainedReaderReason::*;
+        match self {
+            Self::Pending(_) => Some(AgeScanPending),
+            Self::Complete(ClaudeAge::NoDialogue) => Some(AgeUnknown),
+            Self::Complete(ClaudeAge::Unverified) => Some(AgeUnverified),
+            Self::Complete(ClaudeAge::Dialogue(last)) => {
+                automatic_age::old_enough(Some(*last), now).then_some(AgeEligible)
+            }
         }
+    }
+}
+
+/// A verified Young source is left out. Reuse the observation while the cursor and file agree.
+fn retained_reason(
+    reader: &mut Reader,
+    store: &ChannelStore,
+    now: SystemTime,
+) -> Option<RetainedReaderReason> {
+    let Some(fp) = (reader.capture.as_ref()).and_then(|c| c.fingerprint().ok()) else {
+        return Some(RetainedReaderReason::AgeUnverified);
     };
-    automatic_age::young(last, now)
+    let Some(cursor) = store.cursor(&reader.source) else {
+        return Some(RetainedReaderReason::AgeUnverified);
+    };
+    if Fingerprint::path(&reader.source).ok().as_ref() != Some(&fp) {
+        return Some(RetainedReaderReason::AgeUnverified);
+    }
+    if let Some(seen) = &mut reader.age {
+        seen.age.receive();
+        let reusable = match &seen.age {
+            AgeResult::Pending(_) => true,
+            AgeResult::Complete(_) => seen.fingerprint == fp && &seen.cursor == cursor,
+        };
+        if reusable {
+            return seen.age.reason(now);
+        }
+    }
+    let age = if cursor.captured_through > automatic_age::MAX_BYTES {
+        let (send, worker) = mpsc::channel();
+        let (cursor, fp) = (cursor.clone(), fp.clone());
+        tokio::task::spawn_blocking(move || {
+            let _ = send.send(automatic_age::claude_age(&cursor, Some(&fp)));
+        });
+        AgeResult::Pending(worker)
+    } else {
+        AgeResult::Complete(automatic_age::claude_age(cursor, Some(&fp)))
+    };
+    let reason = age.reason(now);
+    reader.age = Some(AgeObservation {
+        fingerprint: fp,
+        cursor: cursor.clone(),
+        age,
+    });
+    reason
 }
 
 /// Every bind of `key` ran in `pane` before the hop, under a nonce the pane's latest known
