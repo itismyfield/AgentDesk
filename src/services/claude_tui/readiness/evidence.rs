@@ -1,7 +1,7 @@
 //! Bounded transcript evidence, including the terminal and activity before a completed compact.
 use crate::services::tui_turn_state::{
     CompactionStep, IdleCompaction, claude_completed_reply, claude_idle_metadata,
-    claude_reply_close_metadata,
+    claude_measured_turn_duration, claude_quiet_stop_summary,
 };
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -159,7 +159,9 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         let completed_reply = claude_completed_reply(&record);
         tail.completed_reply = completed_reply
             || (tail.completed_reply
-                && (claude_idle_metadata(&record) || claude_reply_close_metadata(&record)));
+                && (claude_idle_metadata(&record)
+                    || claude_measured_turn_duration(&record)
+                    || claude_quiet_stop_summary(&record).is_some()));
         match record["type"].as_str()? {
             "result" => {
                 tail.end = End::Hard;

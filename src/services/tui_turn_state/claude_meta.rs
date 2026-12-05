@@ -136,6 +136,7 @@ fn completed_reply_at_tail(path: &Path, window: &JsonlTailWindow, require_close:
 fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool> {
     let mut metadata = false;
     let mut closed = false;
+    let mut close_confirmed = false;
     let mut native = None;
     for line in window
         .lines
@@ -156,7 +157,7 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
             native.get_or_insert_with(|| id.to_owned());
         }
         if completed_reply(&record) {
-            return Some(metadata && (!require_close || closed));
+            return Some(metadata && (close_confirmed || (!require_close && !closed)));
         }
         // Claude can write its stop summary and duration between the finished reply
         // and the session markers. Require the reply itself across those markers.
@@ -166,11 +167,31 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
         }
         metadata = true;
         closed |= closing;
+        close_confirmed |= measured_turn_duration(&record) || quiet_stop_summary(&record).is_some();
     }
     window.window_covers_file.then_some(false)
 }
 
-pub(crate) fn reply_close_metadata(record: &Value) -> bool {
+pub(crate) fn measured_turn_duration(record: &Value) -> bool {
+    record["type"] == "system"
+        && record["subtype"] == "turn_duration"
+        && record["durationMs"].as_u64().is_some()
+}
+
+pub(crate) fn quiet_stop_summary(record: &Value) -> Option<&str> {
+    let empty = |key: &str| record[key].as_array().is_some_and(Vec::is_empty);
+    (record["type"] == "system"
+        && record["subtype"] == "stop_hook_summary"
+        && record["preventedContinuation"] == false
+        && empty("hookErrors")
+        && (record["hookAdditionalContext"].is_null() || empty("hookAdditionalContext"))
+        && (record["stopReason"].is_null() || record["stopReason"] == ""))
+        .then(|| record["toolUseID"].as_str())
+        .flatten()
+        .filter(|id| !id.is_empty())
+}
+
+fn reply_close_metadata(record: &Value) -> bool {
     record["type"] == "system"
         && matches!(
             record["subtype"].as_str(),
