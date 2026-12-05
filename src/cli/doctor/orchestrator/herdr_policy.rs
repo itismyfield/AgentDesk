@@ -17,9 +17,9 @@ pub(super) fn build_core_checks(cfg: &config::Config, snapshot: &HealthSnapshot)
         config_dir_checks::check_routine_script_registration(cfg),
         check_tmux(),
         check_service_manager(),
-        check_postgres_connection(cfg),
-        check_db_integrity(cfg),
-        check_stale_zero_byte_db_files(cfg),
+        db_checks::check_postgres_connection(cfg),
+        db_checks::check_db_integrity(cfg),
+        db_checks::check_stale_zero_byte_db_files(cfg),
         check_github_repo_registry(cfg),
         check_disk_usage(),
     ];
