@@ -1341,8 +1341,8 @@ fn an_inject_header_is_neither_a_relayed_prompt_nor_a_machine_event() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let transcript = tempfile::NamedTempFile::new().unwrap();
     let inject = |nonce: &str, body: &str| {
-        let frame = plain_inject("", "343742347365974026", "0hbujang", nonce, body);
-        let who = ("claude", "inject-pane", nonce, "343742347365974026");
+        let frame = plain_inject("", "100000000000000072", "0hbujang", nonce, body);
+        let who = ("claude", "inject-pane", nonce, "100000000000000072");
         history::register(who, transcript.path(), 0, &frame).unwrap();
         frame
     };
@@ -1394,7 +1394,7 @@ fn observe_publishes_user_prefixed_subagent_notification_machine_event_3818() {
 The prior authoritative Discord, role, and tool instructions already present in this \
 Codex thread still apply. Treat only this turn's user request, reply context, uploaded \
 files, and memory recall below as new actionable input.\n\n\
-[User: 0hbujang (ID: 343742347365974026)] No response requested.\n\
+[User: 0hbujang (ID: 100000000000000072)] No response requested.\n\
 <subagent_notification>{\"agent_path\":\"/tmp/private\",\"status\":{\"completed\":\"Review complete.\"}}</subagent_notification>";
 
     assert_eq!(
@@ -1409,7 +1409,7 @@ The prior authoritative Discord, role, and tool instructions already present in 
 Codex thread still apply. Treat only this turn's user request, reply context, uploaded \
 files, and memory recall below as new actionable input.\n\n\
 No response requested.\n\
-[User: 0hbujang (ID: 343742347365974026)] \
+[User: 0hbujang (ID: 100000000000000072)] \
 <subagent_notification>{\"agent_path\":\"/tmp/private\",\"status\":{\"completed\":\"Review complete.\"}}</subagent_notification>";
     assert_eq!(
         observe_prompt_by_tmux("codex", "tmux-3818-chrome-first", chrome_before_user),

@@ -128,8 +128,8 @@ pub trait DiscordPort: Send + Sync + 'static {
         }
     }
 
-    /// `post_origin` for one writer unit; the gateway uses `kind` and `thinking` (every piece of
-    /// a thinking unit, labelled or not) for the push decision.
+    /// `post_origin` for one writer unit; the gateway uses `kind` and `progress` for the push decision.
+    /// Every piece of a thinking or pre-tool text unit is progress.
     fn post_unit(
         &self,
         channel: u64,
@@ -138,9 +138,9 @@ pub trait DiscordPort: Send + Sync + 'static {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         kind: crate::services::tui_o::shadow::UnitKind,
-        thinking: bool,
+        progress: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        let _ = (kind, thinking);
+        let _ = (kind, progress);
         self.post_origin(channel, content, origin)
     }
 
@@ -153,11 +153,11 @@ pub trait DiscordPort: Send + Sync + 'static {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         kind: crate::services::tui_o::shadow::UnitKind,
-        thinking: bool,
+        progress: bool,
         reply_to: Option<u64>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let _ = reply_to;
-        self.post_unit(channel, content, origin, kind, thinking)
+        self.post_unit(channel, content, origin, kind, progress)
     }
 
     /// Marks an input confirmed to have joined a running turn; a port without reactions skips it.
