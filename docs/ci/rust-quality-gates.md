@@ -96,11 +96,12 @@ production-only, test-aware, or repo-wide before adding hard gates.
 ## Non-Postgres Test Scope
 
 `just test-non-pg` runs the classifier's non-PG lib tests locally using the same
-helper as nightly Windows. CI does not call the recipe. On `main` push and
-dispatch, every nightly, and on PRs whose `rust_tests` filter is on,
-`rust_build` archives the lib tests and plans every listed test. Main derives its
-12-worker matrix from that plan, PR uses up to 12 workers per phase, and Nightly
-uses six. Each worker has its own PostgreSQL service. `test_evidence` audits
+helper as nightly Windows. CI does not call the recipe. When a full sweep
+runs, `rust_build` archives the lib tests and plans every listed test. CI Main
+and CI PR derive their 12-worker matrices from that plan for main-target
+and `land/` PRs. Other PRs can use scope-first scheduling. Nightly uses six.
+Each worker has its
+own PostgreSQL service. `test_evidence` audits
 that every planned test ran. Main also compares the compiled inventory with
 source and relay authority requirements in `test_evidence`. The
 `scripts/check-ci-runner-hardening.sh` checks each workflow's job layout. PR and
@@ -108,10 +109,12 @@ Main plan `all-once`, and Nightly plans `policy`.
 See [known-flaky-retry.md](known-flaky-retry.md).
 The PR-only `base_compare` job compares the plan with the comparison base in
 parallel with the workers. `CI required` needs it as part of N.
+[CI Main can reuse a full PR sweep of the same tree](main-sweep-reuse.md).
 
-The `lint` job runs fmt, clippy, the policy JS tests, the non-lib side of the
-recipe's `--all-targets` lines (`--bins --test '*'`), and the `ClaudeBinary`
-compile-fail doctests. Nightly Windows uses `scripts/ci/nextest-native.sh` to
+The `lint` job runs fmt, clippy and the policy JS tests. CI Main and CI PR
+run the non-lib side of the recipe's `--all-targets` lines (`--bins --test '*'`)
+and the `ClaudeBinary` compile-fail doctests in `test_non_lib`.
+Nightly Windows uses `scripts/ci/nextest-native.sh` to
 compare, plan, preflight, record and audit the non-PG lib tests selected by
 `scripts/ci/pg_test_classifier.py` on one worker. Both the macOS and Windows
 jobs run the non-lib targets with `cargo test` and the non-Postgres skips.

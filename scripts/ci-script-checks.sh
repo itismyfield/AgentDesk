@@ -583,7 +583,7 @@ if run_check guards "PR infrastructure failure rerun classifier (#4392/#5207)"; 
 ./scripts/ci/infra-failure-rerun.sh --self-test
 "$PYTHON" -m unittest tests.test_known_flaky_retry
 "$PYTHON" -m unittest tests.test_nextest_ci tests.test_nextest_required tests.test_nextest_timings \
-  tests.test_nextest_scope tests.test_pr_scope_core tests.test_pr_nextest tests.test_aggregate_pr_scope
+  tests.test_nextest_scope tests.test_pr_scope_core tests.test_pr_nextest tests.test_aggregate_pr_scope scripts.ci.test_reuse_pr_sweep
 "$PYTHON" -m unittest tests.test_rust_test_failure_history
 bash scripts/main-ci-triage.sh --self-test
 

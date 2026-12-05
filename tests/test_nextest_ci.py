@@ -1070,8 +1070,10 @@ if args[:2] == ["run", "list"] and opt("--workflow") == "ci-main.yml":
     doc = json.dumps([{f: r[f] for f in opt("--json").split(",")} for r in runs])
     sys.stdout.write(subprocess.run(["jq", "-r", opt("--jq")], input=doc, capture_output=True, text=True,
                                     check=True).stdout if opt("--jq") else doc)
-elif args[:2] == ["run", "download"] and opt("--name") == "nextest-baseline":
+elif args[:2] == ["run", "download"] and opt("--name") in ("nextest-baseline", "nextest-reused"):
     src, dest = os.path.join(os.environ["GH_ARTIFACTS"], args[2]), opt("--dir")
+    if opt("--name") == "nextest-reused":
+        src = os.path.join(src, "nextest-reused")
     if not os.path.isfile(os.path.join(src, "plan.json")):
         sys.exit("no valid artifacts found to download")
     os.makedirs(dest, exist_ok=True)
