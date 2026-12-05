@@ -10,7 +10,7 @@ automatic deployment smoke. See the [scenario execution contract](../../tests/e2
 for manual prerequisites and the conditional automatic post-deploy subset
 (`E-1`, `E-35`, `E-50`, `E-51`). Live YAML files alone do not establish CI coverage.
 
-For a coordinator-approved degraded cause, set `AGENTDESK_DEPLOY_ALLOW_DEGRADED='tui_o:schema_blocked:1479671301387059200'` for that deploy: this nonempty ERE (no commas or line breaks) must match each waived reason in full; it applies to local and peer deploy verdicts, logs the additional waived reasons or `none`, and leaves server, DB, dashboard, unhealthy, and rollback checks unchanged. The obsolete `--skip-health` and `--skip-review` flags are rejected.
+For a coordinator-approved degraded cause, set `AGENTDESK_DEPLOY_ALLOW_DEGRADED="tui_o:schema_blocked:${APPROVED_CHANNEL_ID}"` for that deploy with the approved numeric channel ID in `APPROVED_CHANNEL_ID`: this nonempty ERE (no commas or line breaks) must match each waived reason in full; it applies to local and peer deploy verdicts, logs the additional waived reasons or `none`, and leaves server, DB, dashboard, unhealthy, and rollback checks unchanged. The obsolete `--skip-health` and `--skip-review` flags are rejected.
 
 ## Offline Checks
 

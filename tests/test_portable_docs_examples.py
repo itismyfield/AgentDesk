@@ -4,9 +4,11 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DISCORD_ID = re.compile(r"(?<![0-9])[0-9]{17,20}(?![0-9])")
 SPECIFIC_USER_HOME = re.compile(
     r"/Users/(?!REPLACE_ME\b|user\b|me\b|example\b)[A-Za-z0-9._-]+"
+)
+DISCORD_ID = re.compile(
+    r"(?<![0-9])[0-9]{17,20}(?![0-9])|(?<![0-9_])[0-9](?:_?[0-9]){16,19}(?![0-9_])"
 )
 
 
@@ -98,6 +100,46 @@ class PortableDocsExamplesTests(unittest.TestCase):
         channel_urls = re.findall(r"discord\.com/channels/@me/[0-9]+", section)
         self.assertEqual(len(channel_urls), 0, "acceptance boundary links a numeric Discord channel")
         self.assertIn("[#5833 교정 증거](https://github.com/itismyfield/AgentDesk/issues/5833#issuecomment-", section)
+
+    def test_codex_herdr_bootstrap_report_names_canary_without_numeric_id(self):
+        text = self.read("docs/statecharts/session-lifecycle/codex-herdr-bootstrap.report.md")
+        line = next((line for line in text.splitlines() if "The Codex canary channel" in line), "")
+        self.assertTrue(
+            DISCORD_ID.search(line) is None,
+            "The example must omit numeric Discord IDs",
+        )
+        self.assertTrue(
+            "`codex_tui::canary::CANARY_CHANNEL`" in line,
+            "The canary report must reference the channel constant",
+        )
+
+    def test_herdr_handoff_observation_uses_channel_name(self):
+        text = self.read("docs/statecharts/session-lifecycle/herdr-handoff-nonce.report.md")
+        line = next((line for line in text.splitlines() if "Observed 11-15 16:2x" in line), "")
+        self.assertTrue(
+            DISCORD_ID.search(line) is None,
+            "The example must omit numeric Discord IDs",
+        )
+        self.assertTrue(
+            "`claude-tui-2-e2e`" in line,
+            "The handoff observation must identify the channel by name",
+        )
+
+    def test_relay_continuity_waiver_uses_approved_channel_variable(self):
+        text = self.read("docs/runbooks/post-deploy-relay-continuity-smoke.md")
+        line = next(
+            (line for line in text.splitlines() if "For a coordinator-approved degraded cause" in line),
+            "",
+        )
+        self.assertTrue(
+            DISCORD_ID.search(line) is None,
+            "The example must omit numeric Discord IDs",
+        )
+        self.assertTrue(
+            'AGENTDESK_DEPLOY_ALLOW_DEGRADED="tui_o:schema_blocked:${APPROVED_CHANNEL_ID}"' in line,
+            "The waiver example must expand the approved channel variable in double quotes",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
