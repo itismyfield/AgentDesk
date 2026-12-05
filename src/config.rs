@@ -15,7 +15,8 @@ pub use runtime_validation::test_support as runtime_validation_fixtures;
 
 mod agent_memory;
 pub use agent_memory::{
-    AgentDef, FileMemoryConfig, McpMemoryConfig, MemoryConfig, SharedKnowledgeInjection,
+    AgentClaudeConfig, AgentDef, FileMemoryConfig, McpMemoryConfig, MemoryConfig,
+    SharedKnowledgeInjection,
 };
 mod agent_channels;
 pub use agent_channels::{AgentChannelConfig, AgentChannels};
