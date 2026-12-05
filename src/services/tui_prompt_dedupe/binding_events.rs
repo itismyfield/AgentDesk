@@ -1027,7 +1027,7 @@ impl Writer {
         };
         let mut line = serde_json::to_vec(&logged).map_err(io::Error::other)?;
         line.push(b'\n');
-        let mut file = log_record::open_for_append(path)?;
+        let mut file = OpenOptions::new().write(true).create(true).open(path)?;
         let start = file.seek(SeekFrom::End(0))?;
         let parents_synced = self.parents_synced;
         let mut write = || -> io::Result<()> {

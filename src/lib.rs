@@ -14,6 +14,7 @@
 // Test environment wrappers intentionally hold their lock across await to serialize per-test runtimes.
 // Clippy cannot see the MutexGuard stored inside those wrappers.
 #![allow(
+    clippy::absurd_extreme_comparisons,
     clippy::assertions_on_constants,
     clippy::bind_instead_of_map,
     clippy::bool_assert_comparison,
@@ -35,6 +36,7 @@
     clippy::iter_cloned_collect,
     clippy::let_and_return,
     clippy::let_unit_value,
+    clippy::let_underscore_future,
     clippy::manual_clamp,
     clippy::manual_contains,
     clippy::manual_inspect,
@@ -59,6 +61,7 @@
     clippy::nonminimal_bool,
     clippy::obfuscated_if_else,
     clippy::option_as_ref_deref,
+    clippy::overly_complex_bool_expr,
     clippy::print_literal,
     clippy::ptr_arg,
     clippy::question_mark,
@@ -68,6 +71,7 @@
     clippy::redundant_pattern_matching,
     clippy::single_char_add_str,
     clippy::single_match,
+    clippy::suspicious_open_options,
     clippy::trim_split_whitespace,
     clippy::unnecessary_cast,
     clippy::unnecessary_filter_map,

@@ -101,10 +101,7 @@ pub(super) async fn run_watcher_terminal_token_update(ctx: WatcherTerminalTokenU
                         .as_secs() as i64;
                     now - ts > 300 // 5 min cooldown
                 });
-        #[expect(
-            clippy::overly_complex_bool_expr,
-            reason = "Keep auto-compact disabled while token counting is unreliable and retain its threshold and cooldown checks."
-        )]
+        // DISABLED — token counting still unreliable
         if false && pct >= ctx_cfg.compact_pct && !is_prompt_too_long && compact_cooldown_ok {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!(
