@@ -2883,6 +2883,38 @@ mod profile_filter_tests {
     }
 
     #[test]
+    fn doctor_json_includes_service_manager_diagnostic() {
+        let mut cfg = crate::config::Config::default();
+        cfg.database.enabled = false;
+        let snapshot = HealthSnapshot {
+            base: "http://localhost:8787".to_string(),
+            body: None,
+            error: None,
+        };
+        let options = DoctorOptions {
+            fix: false,
+            json: true,
+            allow_restart: false,
+            repair_sqlite_cache: false,
+            allow_remote: false,
+            profile: None,
+            run_context: RunContext::ManualCli,
+            artifact_path: None,
+        };
+
+        let checks = super::build_core_checks(&cfg, &snapshot);
+        let report = serde_json::to_value(build_json_report(&options, &checks, &[])).unwrap();
+        assert!(
+            report["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|check| { check["id"] == "service_manager" && check["group"] == "core" }),
+            "doctor JSON is missing the service_manager core check"
+        );
+    }
+
+    #[test]
     fn json_report_exposes_portable_readiness_sections() {
         let checks = vec![
             Check::ok("runtime_root", CheckGroup::Core, "Runtime root", "ok")
