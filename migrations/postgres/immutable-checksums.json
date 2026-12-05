@@ -1012,6 +1012,11 @@
       "version": 208
     },
     {
+      "path": "migrations/postgres/0209_decision_publications.sql",
+      "sha256": "bbc0410998806309b3067662b81049ec4d93b47c33b8af6d564a959caa332f71",
+      "version": 209
+    },
+    {
       "path": "migrations/postgres/0210_discord_audit_pending.sql",
       "sha256": "65100908d490bb92ae7260c12a5649f8e3240d0b49125fc2fa09a7db362c2c4b",
       "version": 210

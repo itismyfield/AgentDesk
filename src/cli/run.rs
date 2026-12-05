@@ -389,6 +389,13 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 &tag_ids,
                 auto_archive_minutes,
             )),
+            super::args::DiscordAction::ThreadArchive {
+                thread,
+                expect_parent,
+            } => super::direct::run_async(super::direct::cmd_discord_thread_archive(
+                &thread,
+                &expect_parent,
+            )),
         }),
         Commands::Card { action } => exit_for_cli(match action {
             CardAction::Create {

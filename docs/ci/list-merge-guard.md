@@ -48,6 +48,20 @@ Run `bash scripts/setup-merge-drivers.sh` once per clone to register the
 can reconstruct the same lists from the merge inputs. The guard still rejects
 a result that resurrects a deleted row.
 
+For a landing PR, merge the target into the branch before publishing its head.
+Run `bash scripts/landing/merge_pr_base.sh origin/main` from the PR worktree,
+or use the landing regeneration helper that calls it. GitHub computes the PR
+merge before the Actions runner starts. When the PR branch contains the target
+commit, a clone without the driver can build the same candidate tree.
+
+After rollout, use a fresh clone on the Mac landing host and a PR with both
+sides editing the same list rows. Record the landing helper exit status, the
+prepared head and target SHAs, and the tree from
+`git merge-tree --write-tree <target> <prepared-head>` in a second unregistered
+clone. Pass when the helper and `merge-tree` both exit 0, the result tree equals
+the prepared head's tree, and GitHub's required checks pass on that PR head
+with `LIST_MERGE_GUARD_OK lists=5`.
+
 Protected function hashes in `scripts/check_legacy_supervision_census.py`
 require a reviewed change to the pin. Git and landing regeneration leave
 conflicting edits to those pins for manual resolution.
