@@ -1,5 +1,6 @@
 //! A real owned late hold recovers only its unchanged front through a verified clear.
 use super::*;
+use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, wake};
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
 use crate::services::tui_prompt_dedupe::binding_events::{
@@ -356,6 +357,14 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
     });
 }
 
+struct WatchOnlyWake;
+
+impl Drop for WatchOnlyWake {
+    fn drop(&mut self) {
+        set_owner_wake_for_tests(ChannelId::new(CHANNEL), None);
+    }
+}
+
 #[test]
 fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
     let fx = Fixture::new("busy-held-own-unwind", None);
@@ -367,6 +376,12 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
     let intake = Intake::new(&fx, &started);
     intake.runtime.block_on(async {
         let original = queued(&intake).await;
+        // A generic owner wake would construct another drive and bypass the pass receiver.
+        // Keep this fixture on the held watch that owns the original front.
+        assert!(
+            set_owner_wake_for_tests(ChannelId::new(CHANNEL), Some(Arc::new(|| {}))).is_none()
+        );
+        let _watch_only = WatchOnlyWake;
         let pass_pause = Arc::default();
         let (drive, mut passes) = actual_drive(&intake, Arc::clone(&pass_pause));
         let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
