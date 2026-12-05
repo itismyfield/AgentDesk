@@ -175,10 +175,14 @@ async fn observe_host(settled: usize) -> (Duration, usize) {
             "missing stage {stage}: {events:?}"
         );
     }
-    let resumed = events
+    let mut replay_events = events
         .iter()
-        .find(|event| event.stage == "resume_replay")
-        .unwrap();
+        .filter(|event| event.channel == CHANNEL && event.stage == "resume_replay");
+    let resumed = replay_events.next().unwrap();
+    assert!(replay_events.next().is_none());
+    let costs = resumed.details.resume_replay.as_ref().unwrap();
+    assert_eq!(costs.sources, 1);
+    assert_eq!(costs.spool_calls, 1);
     assert_eq!(resumed.details.records, settled as u64 + 1);
     assert_eq!(resumed.details.replay.posted, settled);
     assert_eq!(
