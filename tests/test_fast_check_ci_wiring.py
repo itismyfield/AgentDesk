@@ -63,8 +63,6 @@ UNREACHABLE_RUST_FILES = (
      "src/dispatch/dispatch_context.rs"),
     ("src/dispatch/dispatch_context/issue_scope.rs",
      "src/dispatch/dispatch_context.rs"),
-    ("src/dispatch/dispatch_context/session_policy.rs",
-     "src/dispatch/dispatch_context.rs"),
     ("src/services/discord/tmux/monitor_auto_turn_inflight_tests.rs",
      "src/services/discord/tmux/monitor_auto_turn_inflight.rs"),
     ("src/services/discord/tmux/task_notification_kind_restart_roundtrip_tests.rs",

@@ -2,18 +2,56 @@ use anyhow::Result;
 use serde_json::json;
 use sqlx::PgPool;
 
-use crate::db::agents::AgentChannelBindings;
 use crate::db::agents::load_agent_channel_bindings_pg;
 use crate::services::git::GitCommand;
-use crate::services::provider::ProviderKind;
 
-use super::dispatch_channel::provider_from_channel_suffix;
+mod session_policy;
+
+pub use self::{
+    check_commit_card_issue_scope as commit_belongs_to_card_issue_pg_tri,
+    commit_matches_card_issue as commit_belongs_to_card_issue_pg,
+};
+use session_policy::apply_review_counter_model_provider_context;
+pub(super) use session_policy::dispatch_context_with_session_strategy;
+pub use session_policy::{
+    dispatch_session_strategy_from_context, dispatch_type_force_new_session_default,
+    dispatch_type_requires_fresh_worktree, dispatch_type_session_strategy_default,
+    dispatch_type_uses_thread_routing,
+};
 
 // Keep these items in this module so their tracing targets and paths stay stable.
-include!("dispatch_context/session_policy.rs");
 include!("dispatch_context/issue_scope.rs");
 include!("dispatch_context/completed_work.rs");
 include!("dispatch_context/fallback_targets.rs");
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DispatchSessionStrategy {
+    pub reset_provider_state: bool,
+    pub recreate_tmux: bool,
+}
+
+/// #2341 / #2200 sub-3 (carried forward from PR #2336 HIGH 1): tri-state
+/// scope verification. The bool helper collapses three distinct
+/// outcomes into a single `false`, which is safe for the in-scope dispute
+/// path (where `false` means "fall back to a stricter check") but unsafe for
+/// the out-of-scope close path — there, `false` was being treated as "proven
+/// out-of-scope, allow close". The `Unknown` arm covers transient repo/git
+/// failures, missing repo_dir, and unreachable commits. Out-of-scope close
+/// must fail-closed on `Unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeCheck {
+    /// The commit's subject references this card's issue number, or no
+    /// issue number is recorded for the card (historical default-true).
+    InScope,
+    /// The commit was successfully inspected and its subject does NOT
+    /// reference this card's issue. The only outcome that affirmatively
+    /// proves out-of-scope.
+    OutOfScope,
+    /// Scope verification could not complete (repo dir unavailable, git log
+    /// failed, commit not reachable, etc.). Callers on the out-of-scope
+    /// close path MUST treat this as a refusal.
+    Unknown,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DispatchExecutionTarget {
@@ -1338,7 +1376,7 @@ mod review_target_context_tests {
 
 #[cfg(test)]
 mod issue_reference_tests {
-    use super::commit_subject_references_issue;
+    use crate::dispatch::dispatch_context::commit_subject_references_issue;
 
     #[test]
     fn commit_subject_references_issue_accepts_squash_and_adk_prefix_forms() {
@@ -1554,6 +1592,10 @@ mod issue_reference_tests {
 mod pg_rereview_tests {
     use super::*;
     use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::dispatch::dispatch_context::{
+        latest_completed_dispatch_commit_for_card_pg, resolve_pr_tracking_review_target_pg,
+        resolve_repo_head_fallback_target_pg,
+    };
     use serde_json::json;
 
     fn run_git(dir: &str, args: &[&str]) {

@@ -1,3 +1,11 @@
+use serde_json::json;
+
+use crate::db::agents::AgentChannelBindings;
+use crate::dispatch::dispatch_channel::provider_from_channel_suffix;
+use crate::services::provider::ProviderKind;
+
+use super::{DispatchSessionStrategy, json_map_string_field};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReviewCounterModelProviderResolution {
     pub source_provider: ProviderKind,
@@ -61,7 +69,7 @@ pub(crate) fn resolve_review_counter_model_provider(
     })
 }
 
-fn apply_review_counter_model_provider_context(
+pub(super) fn apply_review_counter_model_provider_context(
     obj: &mut serde_json::Map<String, serde_json::Value>,
     bindings: &AgentChannelBindings,
 ) {
@@ -81,12 +89,6 @@ fn apply_review_counter_model_provider_context(
         "counter_model_resolution_reason".to_string(),
         json!(resolution.reason),
     );
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DispatchSessionStrategy {
-    pub reset_provider_state: bool,
-    pub recreate_tmux: bool,
 }
 
 pub fn dispatch_type_session_strategy_default(
@@ -166,7 +168,7 @@ pub fn dispatch_session_strategy_from_context(
     }
 }
 
-pub(super) fn dispatch_context_with_session_strategy(
+pub(in crate::dispatch) fn dispatch_context_with_session_strategy(
     dispatch_type: &str,
     context: &serde_json::Value,
 ) -> serde_json::Value {

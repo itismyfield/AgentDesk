@@ -215,30 +215,7 @@ fn commit_subject_references_issue(subject: &str, issue_number: i64) -> bool {
     false
 }
 
-/// #2341 / #2200 sub-3 (carried forward from PR #2336 HIGH 1): tri-state
-/// scope verification. The bool helper above collapses three distinct
-/// outcomes into a single `false`, which is safe for the in-scope dispute
-/// path (where `false` means "fall back to a stricter check") but unsafe for
-/// the out-of-scope close path — there, `false` was being treated as "proven
-/// out-of-scope, allow close". The `Unknown` arm covers transient repo/git
-/// failures, missing repo_dir, and unreachable commits. Out-of-scope close
-/// must fail-closed on `Unknown`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScopeCheck {
-    /// The commit's subject references this card's issue number, or no
-    /// issue number is recorded for the card (historical default-true).
-    InScope,
-    /// The commit was successfully inspected and its subject does NOT
-    /// reference this card's issue. The only outcome that affirmatively
-    /// proves out-of-scope.
-    OutOfScope,
-    /// Scope verification could not complete (repo dir unavailable, git log
-    /// failed, commit not reachable, etc.). Callers on the out-of-scope
-    /// close path MUST treat this as a refusal.
-    Unknown,
-}
-
-pub async fn commit_belongs_to_card_issue_pg(
+pub async fn commit_matches_card_issue(
     pool: &PgPool,
     card_id: &str,
     commit_sha: &str,
@@ -309,7 +286,7 @@ pub async fn commit_belongs_to_card_issue_pg(
 /// scope verification (Postgres). Caller on the out-of-scope close path MUST
 /// treat `Unknown` as a refusal (503) — a transient repo/git failure must
 /// never terminalize a card.
-pub async fn commit_belongs_to_card_issue_pg_tri(
+pub async fn check_commit_card_issue_scope(
     pool: &PgPool,
     card_id: &str,
     commit_sha: &str,
