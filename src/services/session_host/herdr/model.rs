@@ -406,10 +406,6 @@ pub enum HerdrResult {
     WorkspaceInfo {
         workspace: HerdrWorkspace,
     },
-    WorkspaceRenamed {
-        workspace_id: String,
-        label: String,
-    },
     Ok,
     #[serde(other)]
     Other,

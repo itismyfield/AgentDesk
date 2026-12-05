@@ -267,8 +267,10 @@ fn created_then(cwd: String, on_create: fn(&AtomicU32)) -> Reply {
 }
 
 fn renamed(request: &Value) -> Value {
-    json!({"type": "workspace_renamed", "workspace_id": request["params"]["workspace_id"],
-        "label": request["params"]["label"]})
+    json!({"type": "workspace_info", "workspace": {
+        "workspace_id": request["params"]["workspace_id"], "label": request["params"]["label"],
+        "pane_count": 1, "tab_count": 1
+    }})
 }
 
 fn created(cwd: String) -> Reply {

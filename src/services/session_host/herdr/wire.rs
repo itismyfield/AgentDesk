@@ -262,11 +262,7 @@ mod tests {
         check_schema(&stage2, observation_requests(), &[]);
         let current = schema("herdr-schema-0.9.3.json");
         let requests = observation_requests().into_iter().chain(launch).collect();
-        check_schema(
-            &current,
-            requests,
-            &["workspace_created", "workspace_info", "workspace_renamed"],
-        );
+        check_schema(&current, requests, &["workspace_created", "workspace_info"]);
     }
 
     fn check_schema(root: &Value, sent: Vec<HerdrRequest>, results: &[&str]) {
