@@ -287,6 +287,8 @@ pub enum HerdrRequest {
         source: String,
         tokens: std::collections::BTreeMap<String, String>,
     },
+    #[serde(rename = "workspace.rename")]
+    WorkspaceRename { workspace_id: String, label: String },
 }
 
 impl HerdrRequest {
@@ -400,6 +402,13 @@ pub enum HerdrResult {
     },
     WorkspaceCreated {
         root_pane: HerdrPane,
+    },
+    WorkspaceInfo {
+        workspace: HerdrWorkspace,
+    },
+    WorkspaceRenamed {
+        workspace_id: String,
+        label: String,
     },
     Ok,
     #[serde(other)]

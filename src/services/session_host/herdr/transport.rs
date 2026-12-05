@@ -154,7 +154,8 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
                     true
                 }
                 HerdrRequest::SessionSnapshot {} => false,
-                HerdrRequest::WorkspaceReportMetadata { workspace_id, .. } => {
+                HerdrRequest::WorkspaceReportMetadata { workspace_id, .. }
+                | HerdrRequest::WorkspaceRename { workspace_id, .. } => {
                     owner.contains_workspace(workspace_id)
                 }
                 _ => {

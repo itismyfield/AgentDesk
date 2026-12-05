@@ -345,6 +345,27 @@ pub(crate) fn created_result(call: &HerdrCall, outcome: HerdrOutcome) -> Created
     }
 }
 
+pub(crate) fn renamed_result(call: &HerdrCall, outcome: HerdrOutcome) -> Result<(), HostError> {
+    let reply = reply_result(call, outcome)?;
+    let (actual_id, actual_label) = match &reply {
+        HerdrResult::WorkspaceInfo { workspace } => (&workspace.workspace_id, &workspace.label),
+        HerdrResult::WorkspaceRenamed {
+            workspace_id,
+            label,
+        } => (workspace_id, label),
+        _ => return Err(unexpected(&reply).into()),
+    };
+    match &call.request {
+        HerdrRequest::WorkspaceRename {
+            workspace_id,
+            label,
+        } if workspace_id == actual_id && label == actual_label => Ok(()),
+        _ => Err(HostError::Protocol(
+            "workspace rename returned a different workspace or label".into(),
+        )),
+    }
+}
+
 /// The pane's foreground processes; a reply without the list is not an empty list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ForegroundProcesses {

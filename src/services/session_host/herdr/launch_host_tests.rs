@@ -261,8 +261,14 @@ fn created_then(cwd: String, on_create: fn(&AtomicU32)) -> Reply {
                 "cwd": cwd
             }})
         }
+        Some("workspace.rename") => renamed(request),
         _ => json!({"type": "ok"}),
     })
+}
+
+fn renamed(request: &Value) -> Value {
+    json!({"type": "workspace_renamed", "workspace_id": request["params"]["workspace_id"],
+        "label": request["params"]["label"]})
 }
 
 fn created(cwd: String) -> Reply {
@@ -614,6 +620,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
                 Some("workspace.create") => json!({"type":"workspace_created", "root_pane":{
                     "pane_id":"w1:p1","workspace_id":"w1","tab_id":"w1:t1","revision":0,"cwd":server_cwd
                 }}),
+                Some("workspace.rename") => renamed(request),
                 Some("pane.send_input") => {
                     let owner: Value =
                         serde_json::from_slice(&std::fs::read(&owner_path).unwrap()).unwrap();

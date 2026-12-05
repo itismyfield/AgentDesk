@@ -131,9 +131,9 @@ pub struct HerdrLaunchEndpoint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrCreateRequest {
     pub endpoint: HerdrLaunchEndpoint,
-    /// Name of the managed workspace/tab; the pane comes back in the reply.
+    /// Display name of the managed workspace after its execution token is recorded.
     pub label: String,
-    /// Execution identity recorded in workspace metadata before provider input.
+    /// Execution identity carried by the create label and then recorded in workspace metadata.
     pub nonce: String,
     pub cwd: PathBuf,
     pub command: String,

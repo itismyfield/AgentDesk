@@ -241,6 +241,15 @@ impl Herdr {
                 }
                 json!({"type": "ok"})
             }
+            "workspace.rename" => {
+                let id = params["workspace_id"].as_str().unwrap();
+                let workspace = self.workspaces.iter_mut().find(|w| w.id == id).unwrap();
+                workspace.label = params["label"].as_str().unwrap().to_owned();
+                json!({"type": "workspace_info", "workspace": {
+                    "workspace_id": workspace.id, "label": workspace.label,
+                    "pane_count": workspace.panes.len(), "tab_count": 1, "tokens": workspace.tokens
+                }})
+            }
             "pane.send_input" => {
                 self.inputs += 1;
                 let text = params["text"].as_str().unwrap_or("");
@@ -465,13 +474,6 @@ impl Rig {
         execution_nonce
     }
 
-    /// Simulate the workspace left by a launch using the previous protocol.
-    async fn lost_legacy_create(&self, host: &Arc<dyn HerdrLaunchHost>) -> String {
-        let nonce = self.lost_create(host).await;
-        self.state().workspaces[0].label = workspace_marker(KEY, &nonce);
-        nonce
-    }
-
     async fn unrecorded_provider(&self, duplicate: bool) -> (String, String, Option<String>) {
         let (started, input) = tokio::sync::oneshot::channel();
         let (release, resume) = mpsc::channel();
@@ -557,7 +559,7 @@ fn other_execution(rig: &Rig) -> (String, PathBuf) {
 async fn workspace_naming_recovery_proves_a_legacy_marker_beside_a_bare_workspace_pg() {
     let rig = Rig::new().await;
     let host = rig.host();
-    let n = rig.lost_legacy_create(&host).await;
+    let n = rig.lost_create(&host).await;
     let residue = {
         let herdr = rig.state();
         assert_eq!(
@@ -700,7 +702,7 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
         let rig = Rig::new().await;
         let _registry = herdr_registry::force_for_test(registry(&rig));
         let host = rig.host();
-        let n = rig.lost_legacy_create(&host).await;
+        let n = rig.lost_create(&host).await;
         let own = rig.state().workspaces[0].panes[0].clone();
         let contexts =
             PathBuf::from(&rig.owner.runtime_root).join("runtime/binding_contexts/claude");

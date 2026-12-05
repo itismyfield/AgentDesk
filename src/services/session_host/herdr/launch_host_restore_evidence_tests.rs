@@ -31,7 +31,7 @@ pub(super) fn create(
     let permit = launching.scope_for_test().effect_permit_for_test().unwrap();
     let request = HerdrCreateRequest {
         endpoint,
-        label: workspace_marker(&owner.logical_key, &nonce(provider)),
+        label: owner.logical_key.clone(),
         nonce: nonce(provider),
         cwd: server.dir.join("work"),
         command: format!("/bin/sh {}", script.display()),

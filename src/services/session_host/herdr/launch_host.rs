@@ -25,7 +25,7 @@ use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue, candidate_label};
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-    launch_command_eligible,
+    launch_command_eligible, workspace_marker,
 };
 use crate::services::session_host::herdr_gate::residue;
 use crate::services::session_host::model::HostMutation;
@@ -600,10 +600,12 @@ impl SocketHerdrLaunchHost {
             &ServerWitness,
         ) -> Result<(), String>,
     ) -> HerdrCreateOutcome {
+        // A lost create reply leaves the marker available to unplaced recovery.
+        let marker = workspace_marker(request.label, request.nonce);
         let mut ownership = match crate::config::test_instance::begin_herdr_create(
             request.endpoint,
             request.witness,
-            request.label,
+            &marker,
             request.cwd,
         ) {
             Ok(ownership) => ownership,
@@ -619,7 +621,7 @@ impl SocketHerdrLaunchHost {
         let transport = &configured.1;
         let call = self.call(HerdrRequest::WorkspaceCreate {
             cwd: request.cwd.to_string_lossy().into_owned(),
-            label: request.label.to_string(),
+            label: marker,
             focus: false,
         });
         let outcome = transport.call_with_witness(&call, witness);
@@ -652,6 +654,17 @@ impl SocketHerdrLaunchHost {
         match contract::mutation_result(&call, outcome, &pane.pane_id) {
             Ok(HostMutation::Confirmed) => {}
             other => return unconfirmed(format!("launch token: {other:?}")),
+        }
+        if let Err(detail) = fence(configured, witness) {
+            return unconfirmed(detail);
+        }
+        let call = self.call(HerdrRequest::WorkspaceRename {
+            workspace_id: pane.workspace_id.clone(),
+            label: request.label.to_owned(),
+        });
+        let outcome = transport.call_with_witness(&call, witness);
+        if let Err(error) = contract::renamed_result(&call, outcome) {
+            return unconfirmed(format!("workspace rename: {error:?}"));
         }
         if let Err(detail) = fence(configured, witness) {
             return unconfirmed(detail);

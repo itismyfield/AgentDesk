@@ -253,12 +253,20 @@ mod tests {
                 source: "agentdesk".into(),
                 tokens: [("adk_launch".into(), "n".into())].into(),
             },
+            HerdrRequest::WorkspaceRename {
+                workspace_id: "w".into(),
+                label: "l".into(),
+            },
         ];
         let stage2 = schema("stage2-herdr-schema.json");
         check_schema(&stage2, observation_requests(), &[]);
         let current = schema("herdr-schema-0.9.3.json");
         let requests = observation_requests().into_iter().chain(launch).collect();
-        check_schema(&current, requests, &["workspace_created"]);
+        check_schema(
+            &current,
+            requests,
+            &["workspace_created", "workspace_info", "workspace_renamed"],
+        );
     }
 
     fn check_schema(root: &Value, sent: Vec<HerdrRequest>, results: &[&str]) {
