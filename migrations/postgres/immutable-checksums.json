@@ -1005,6 +1005,16 @@
       "path": "migrations/postgres/0207_session_transcripts_dispatch_index.sql",
       "sha256": "880c5e5753fdd9c3ae7470ee4380f023ed678bfcca1bd4580d9f480219b1b77e",
       "version": 207
+    },
+    {
+      "path": "migrations/postgres/0208_discord_a2ui_cards.sql",
+      "sha256": "531ba4265d6225ffcd0bdcb0bed7a7940e5a859e05ae1381258a6c2e565d0116",
+      "version": 208
+    },
+    {
+      "path": "migrations/postgres/0209_decision_publications.sql",
+      "sha256": "bbc0410998806309b3067662b81049ec4d93b47c33b8af6d564a959caa332f71",
+      "version": 209
     }
   ],
   "version": 1

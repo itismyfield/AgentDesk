@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Print `--timings <junit.xml>` plan arguments from the newest CI Main run whose every nextest worker kept
 # its JUnit report. On any gap it prints nothing and warns, so the plan splits by test count; the step never fails.
-# Usage: nextest-timings.sh <work dir, emptied first> <workers>   (env: GITHUB_REPOSITORY, GH_TOKEN)
+# Usage: nextest-timings.sh <work dir, emptied first>   (env: GITHUB_REPOSITORY, GH_TOKEN)
 set -uo pipefail
 shopt -s nullglob
 
 work="$1"
-workers="$2"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 max_age_days=7 # CI Main keeps the worker artifacts for 7 days
@@ -29,13 +28,22 @@ for candidate in $runs; do
   names="$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts?per_page=100" \
     --jq '.artifacts[] | select(.expired | not) | .name')" ||
     fallback "cannot list the artifacts of CI Main run $candidate"
+  grep -Fxq nextest-baseline <<<"$names" || continue
+  grep -Eqx "nextest-worker-0-attempt-[0-9]+" <<<"$names" || continue
+  # Use the producer's plan so a six-worker run can seed the first twelve-worker plan, while
+  # an in-progress twelve-worker run with only its first six artifacts cannot.
+  baseline="$work/baseline-$candidate"
+  timeout 60 gh run download "$candidate" --repo "$GITHUB_REPOSITORY" --name nextest-baseline --dir "$baseline" >&2 ||
+    fallback "cannot download the baseline of CI Main run $candidate"
+  workers="$(jq -er '.workers | select(type == "array" and length > 0 and map(.index) == [range(length)]) | length' \
+    "$baseline/plan.json")" || fallback "invalid baseline worker list from CI Main run $candidate"
   for ((i = 0; i < workers; i++)); do
     grep -Eqx "nextest-worker-$i-attempt-[0-9]+" <<<"$names" || continue 2
   done
   run="$candidate"
   break
 done
-[ -n "$run" ] || fallback "no CI Main push or dispatch run of the last $max_age_days days kept all $workers worker artifacts"
+[ -n "$run" ] || fallback "no CI Main push or dispatch run of the last $max_age_days days kept all planned worker artifacts"
 timeout 300 gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'nextest-worker-*' --dir "$work" >&2 ||
   fallback "cannot download the worker artifacts of CI Main run $run"
 

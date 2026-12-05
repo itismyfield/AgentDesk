@@ -44,7 +44,7 @@
 | `src/services/discord/status_panel_singleton_store.rs:94` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/terminal_delivery_custody.rs:258` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/terminal_delivery_custody.rs:348` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/turn_view_reconciler/store.rs:390` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
+| `src/services/discord/turn_view_reconciler/store.rs` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord_config_audit/bot_settings.rs:249` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/legacy_body_census/history.rs:217` | legacy 제외; consumer 전환 없음 |
 | `src/services/mcp_config.rs:166` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
@@ -52,7 +52,7 @@
 | `src/services/mcp_config.rs:222` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/mcp_config.rs:260` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/mcp_config.rs:298` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/mcp_config.rs:757` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
+| `src/services/mcp_config.rs` `run_codex_command_vec` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/onboarding/mod.rs:744` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/onboarding/mod.rs:823` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/tui_input/human_frame/history.rs:185` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
