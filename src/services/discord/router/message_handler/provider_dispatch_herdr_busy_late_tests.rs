@@ -11,11 +11,11 @@ use tokio::sync::{oneshot, watch};
 type Passes = tokio::sync::mpsc::UnboundedReceiver<Option<Result<(), String>>>;
 
 struct PassPause {
-    reached: oneshot::Sender<()>,
+    reached: oneshot::Sender<Result<(), String>>,
     release: oneshot::Receiver<()>,
 }
 
-fn actual_drive(intake: &Intake, pause: Option<PassPause>) -> (Arc<Drive>, Passes) {
+fn actual_drive(intake: &Intake, pause: Arc<Mutex<Option<PassPause>>>) -> (Arc<Drive>, Passes) {
     let shared = intake.shared.clone();
     let channel = ChannelId::new(CHANNEL);
     let idle: Handoff = Arc::new(move |front| {
@@ -41,7 +41,6 @@ fn actual_drive(intake: &Intake, pause: Option<PassPause>) -> (Arc<Drive>, Passe
     });
     let settled = drive.settled.clone();
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let pause = Arc::new(Mutex::new(pause));
     Arc::get_mut(&mut drive).unwrap().settled = Some(Arc::new(move || {
         let (result, settled, sender) = (result.clone(), settled.clone(), sender.clone());
         let pause = pause.clone();
@@ -50,11 +49,16 @@ fn actual_drive(intake: &Intake, pause: Option<PassPause>) -> (Arc<Drive>, Passe
                 settled().await;
             }
             let result = result.lock().unwrap().take();
-            if result.as_ref().is_some_and(Result::is_ok) {
+            if let Some(result) = &result {
                 let pause = pause.lock().unwrap().take();
                 if let Some(pause) = pause {
-                    let _ = pause.reached.send(());
-                    let _ = pause.release.await;
+                    let result = result.clone();
+                    let _ = pause.reached.send(result.clone());
+                    tokio::spawn(async move {
+                        let _ = pause.release.await;
+                        let _ = sender.send(Some(result));
+                    });
+                    return;
                 }
             }
             let _ = sender.send(result);
@@ -134,7 +138,7 @@ async fn late_unknown(
     let before = dispatch::OwnerTurn::probes(CHANNEL);
     let original = queued(intake).await;
     let heads = write_on_enter(fx, intake, &started.session, &started.path, false);
-    let (drive, mut passes) = actual_drive(intake, None);
+    let (drive, mut passes) = actual_drive(intake, Arc::default());
     let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
     wake(drive.clone());
     if let Err(error) = entered.recv_timeout(LIMIT) {
@@ -364,9 +368,8 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
     let intake = Intake::new(&fx, &started);
     intake.runtime.block_on(async {
         let original = queued(&intake).await;
-        let (reached, pass_reached) = oneshot::channel();
-        let (release_pass, release) = oneshot::channel();
-        let (drive, mut passes) = actual_drive(&intake, Some(PassPause { reached, release }));
+        let pass_pause = Arc::default();
+        let (drive, mut passes) = actual_drive(&intake, Arc::clone(&pass_pause));
         let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
         wake(drive.clone());
         entered
@@ -477,12 +480,33 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
             .expect("own unwind releases the pending source wake");
         let mut changes = subscribe_binding_events(CHANNEL).unwrap();
         let is_resolved = || resolved(&session, &path, fx.logical(), &nonce);
+        let (reached, pass_reached) = oneshot::channel();
+        let (release_pass, publish) = oneshot::channel();
+        *pass_pause.lock().unwrap() = Some(PassPause {
+            reached,
+            release: publish,
+        });
+        let deadline = tokio::time::Instant::now() + LIMIT;
         release.send(()).unwrap();
-        let settled = tokio::time::timeout(LIMIT, async {
-            pass_reached
-                .await
-                .expect("the retry reached drive settlement");
-            wait_for_resolution(is_resolved, &mut changes).await;
+        let pass = tokio::time::timeout_at(deadline, pass_reached)
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "retry never reached drive settlement, exact binding resolved: {}, sends: {:?}",
+                    is_resolved(),
+                    &fx.rig.sends()[before..]
+                )
+            })
+            .expect("the drive stays observed");
+        tokio::time::timeout_at(deadline, wait_for_resolution(is_resolved, &mut changes))
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "the exact binding resolves after retry pass {pass:?}, sends: {:?}",
+                    &fx.rig.sends()[before..]
+                )
+            });
+        let settled = tokio::time::timeout_at(deadline, async {
             let state_reads = Cell::new(0);
             let settlement =
                 resolved_and_settled(&intake, is_resolved, &heads, changes, &state_reads);
