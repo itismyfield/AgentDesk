@@ -131,11 +131,11 @@ impl DiscordPort for FakePort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         kind: UnitKind,
-        thinking: bool,
+        progress: bool,
         reply_to: Option<u64>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         self.reply_to.lock().unwrap().push(reply_to);
-        self.post_unit(channel, content, origin, kind, thinking)
+        self.post_unit(channel, content, origin, kind, progress)
     }
 
     fn mark_joined(

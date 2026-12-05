@@ -1,5 +1,5 @@
 //! Transcript identity rules: which records carry output units, how each unit is keyed,
-//! and which records open or close a turn. Changing a rule here requires `IDENTITY_VERSION`.
+//! and which records open or close a turn. Changes to keys, seals or turn boundaries require `IDENTITY_VERSION`.
 
 use serde_json::Value;
 
@@ -27,6 +27,8 @@ pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnitContent {
     Payload(String),
+    /// Text before a tool call, with the same split and seal as Payload.
+    Progress(String),
     Thinking(String),
     Excluded(&'static str),
 }
@@ -127,7 +129,17 @@ fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
                 (UnitKind::Body, content)
             }
             Some("thinking" | "redacted_thinking") => continue,
-            Some("text") => (UnitKind::Body, claude_body(resumed, block)),
+            Some("text") => {
+                let content = match claude_body(resumed, block) {
+                    UnitContent::Payload(text)
+                        if str_at(message, "stop_reason") == Some("tool_use") =>
+                    {
+                        UnitContent::Progress(text)
+                    }
+                    content => content,
+                };
+                (UnitKind::Body, content)
+            }
             Some("tool_use") => (UnitKind::Tool, tool_call(block, &["input"])),
             other => return vec![blocked(&format!("unsupported assistant block {other:?}"))],
         };
@@ -393,11 +405,11 @@ mod tests {
             };
             assert_eq!(key, "msg_1:0");
             assert_eq!(plan(content), plan(&answer), "{stop_reason:?}");
-            assert_eq!(
-                content == &answer,
-                stop_reason != Some("tool_use"),
-                "{stop_reason:?}"
-            );
+            let expected = match stop_reason {
+                Some("tool_use") => UnitContent::Progress(text.into()),
+                _ => answer.clone(),
+            };
+            assert_eq!(content, &expected, "{stop_reason:?}");
         }
     }
 

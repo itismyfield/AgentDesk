@@ -215,12 +215,13 @@ impl DiscordPort for GatewayPort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         kind: crate::services::tui_o::shadow::UnitKind,
-        thinking: bool,
+        progress: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         use super::notification_policy as policy;
-        let class = match thinking {
-            true => policy::NoticeClass::Progress,
-            false => policy::unit_class(kind),
+        let class = if progress {
+            policy::NoticeClass::Progress
+        } else {
+            policy::unit_class(kind)
         };
         policy::scoped(class, self.post_origin(channel, content, origin))
     }
@@ -233,7 +234,7 @@ impl DiscordPort for GatewayPort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         kind: crate::services::tui_o::shadow::UnitKind,
-        thinking: bool,
+        progress: bool,
         reply_to: Option<u64>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         // A copy carries the reply, so `post` stays the sole request and Created response.
@@ -242,7 +243,7 @@ impl DiscordPort for GatewayPort {
             ..self.clone()
         };
         async move {
-            port.post_unit(channel, content, origin, kind, thinking)
+            port.post_unit(channel, content, origin, kind, progress)
                 .await
         }
     }
@@ -505,12 +506,12 @@ mod tests {
             Arc::new(http.ratelimiter_disabled(true).build()),
             42,
         ));
-        for (content, kind, thinking) in [
+        for (content, kind, is_progress) in [
             ("tool card", UnitKind::Tool, false),
             ("thinking", UnitKind::Body, true),
         ] {
             let outcome = await_within(
-                port.post_unit(channel, content.into(), None, kind, thinking),
+                port.post_unit(channel, content.into(), None, kind, is_progress),
                 WAIT_CAP,
             )
             .await;
