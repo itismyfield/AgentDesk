@@ -67,7 +67,7 @@ impl ThreadTurnRuntime {
     }
 
     pub(crate) fn parent_consistent(&self) -> bool {
-        let policy = crate::services::tui_o::cutover::writer_policy_channel(self.channel.get());
+        let policy = crate::services::tui_o::cutover::policy_channel(self.channel.get());
         policy == self.channel.get() || policy == self.parent.get()
     }
 

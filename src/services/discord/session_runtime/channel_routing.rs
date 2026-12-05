@@ -302,71 +302,19 @@ pub async fn resolve_thread_parent(
     http: &Arc<serenity::Http>,
     channel_id: serenity::model::id::ChannelId,
 ) -> Option<(serenity::model::id::ChannelId, Option<String>)> {
-    thread_parent_from_read(http, channel_id, channel_id.to_channel(http).await.ok()?).await
-}
-
-/// Reuses the routing read from this provider's Discord client to record the relationship.
-pub async fn resolve_thread_parent_and_record(
-    http: &Arc<serenity::Http>,
-    channel_id: serenity::ChannelId,
-) -> Option<(serenity::ChannelId, Option<String>)> {
-    let read = channel_id.to_channel(http).await;
-    record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
-    thread_parent_from_read(http, channel_id, read.ok()?).await
-}
-
-/// An expired channel read leaves its relationship unresolved. The optional parent name shares
-/// the deadline but has no bearing on a relationship Discord already confirmed.
-pub(in crate::services::discord) async fn resolve_rebind_thread_parent(
-    http: &Arc<serenity::Http>,
-    channel_id: serenity::ChannelId,
-    timeout: std::time::Duration,
-) -> Result<Option<(serenity::ChannelId, Option<String>)>, tokio::time::error::Elapsed> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    let read = match tokio::time::timeout_at(deadline, channel_id.to_channel(http)).await {
-        Ok(read) => read,
-        Err(error) => {
-            record_thread_parent_read(channel_id, Err(error.to_string()));
-            return Err(error);
+    let channel = channel_id.to_channel(http).await.ok()?;
+    let serenity::model::channel::Channel::Guild(gc) = channel else {
+        return None;
+    };
+    match gc.kind {
+        kind if is_actual_thread_kind(kind) => {
+            let parent_id = gc.parent_id?;
+            remember_thread_parent(channel_id, parent_id);
+            let parent_name = resolve_channel_name(http, parent_id).await.ok().flatten();
+            Some((parent_id, parent_name))
         }
-    };
-    record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
-    tokio::time::timeout_at(deadline, async {
-        thread_parent_from_read(http, channel_id, read.ok()?).await
-    })
-    .await
-}
-
-fn record_thread_parent_read(
-    channel_id: serenity::ChannelId,
-    checked: Result<&serenity::Channel, String>,
-) {
-    if let Err(detail) =
-        crate::services::tui_o::cutover::record_discord_channel_read(channel_id.get(), checked)
-    {
-        tracing::debug!(
-            channel_id = channel_id.get(),
-            detail,
-            "Discord thread relation unresolved"
-        );
+        _ => None,
     }
-}
-
-async fn thread_parent_from_read(
-    http: &Arc<serenity::Http>,
-    channel_id: serenity::ChannelId,
-    read: serenity::Channel,
-) -> Option<(serenity::ChannelId, Option<String>)> {
-    let serenity::Channel::Guild(gc) = read else {
-        return None;
-    };
-    if gc.id != channel_id || !is_actual_thread_kind(gc.kind) {
-        return None;
-    }
-    let parent_id = gc.parent_id.filter(|parent| *parent != channel_id)?;
-    remember_thread_parent(channel_id, parent_id);
-    let parent_name = resolve_channel_name(http, parent_id).await.ok().flatten();
-    Some((parent_id, parent_name))
 }
 
 /// The thread's parent as an automatic check needs it: a channel that is no thread reads `None`,

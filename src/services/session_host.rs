@@ -32,7 +32,6 @@ pub mod host_decision;
 mod idle_cleanup;
 pub mod surface_policy;
 pub mod thread_host;
-pub mod thread_launch;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr_registry::HerdrRegistry;
 #[cfg(any(test, feature = "test-support"))]

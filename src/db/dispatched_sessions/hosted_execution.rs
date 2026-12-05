@@ -204,8 +204,6 @@ pub struct HostedObservation {
     pub record: HostedRecord,
     /// The row's `status` from the same read; equality sees only [`Self::legacy_disconnected`].
     status: Option<String>,
-    /// Selector evidence for launch decisions. It is outside the hosted execution CAS.
-    claude_session_id: Option<Option<String>>,
 }
 
 impl PartialEq for HostedObservation {
@@ -227,11 +225,6 @@ impl HostedObservation {
         self.record == HostedRecord::Legacy && self.status.as_deref() == Some("disconnected")
     }
 
-    /// The selector from this row read. The outer `None` means it was not queried.
-    pub fn claude_session_id(&self) -> Option<Option<&str>> {
-        self.claude_session_id.as_ref().map(|id| id.as_deref())
-    }
-
     /// Test seam: an observation as a row read would produce it, CAS value included.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(session_id: i64, raw: Option<Value>) -> Self {
@@ -241,7 +234,6 @@ impl HostedObservation {
             raw,
             record,
             status: None,
-            claude_session_id: None,
         }
     }
 }
@@ -290,8 +282,7 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
         }
     };
     let row = sqlx::query(
-        "SELECT provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status,
-                claude_session_id
+        "SELECT provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status
          FROM sessions WHERE id = $1",
     )
     .bind(session_id)
@@ -313,10 +304,9 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
             identity,
             row.try_get::<Option<Value>, _>("hosted_execution")?,
             row.try_get::<Option<String>, _>("status")?,
-            row.try_get::<Option<String>, _>("claude_session_id")?,
         ))
     })();
-    let (identity, raw, status, claude_session_id) = match decoded {
+    let (identity, raw, status) = match decoded {
         Ok(decoded) => decoded,
         Err(error) => return HostedLookup::Unknown(format!("decode hosted execution: {error}")),
     };
@@ -331,7 +321,6 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
         raw,
         record,
         status,
-        claude_session_id: Some(claude_session_id),
     })
 }
 
@@ -404,7 +393,6 @@ fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
         raw,
         record,
         status: None,
-        claude_session_id: None,
     })
 }
 

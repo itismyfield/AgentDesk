@@ -234,27 +234,3 @@ New rules: `KeyAfterReservation` (no first key before its output reservation) an
 | `MutW1RestartNoSeed` | RED | `FirstInputResolves` |
 
 Each w1 counterexample was checked against the code coordinates in the table above. The other three P1 (4 command unsent after a tab create, 6 slot archive before settlement, 8 per-provider current execution) are covered by production tests in the design, not by this model.
-
-### S2-J launch judgement
-
-`ThreadHostS1bS2ExecAll.cfg` checked all seven entries across 2,498 states. `ThreadHostS1bS2ExecMain.cfg` reproduced `NoInputRefused`, `RetiredFollowsHerdr` and `FirstInputResolves`. The old cached decision returns Tmux for `Unread`. The Rust regression `thread_launch_decision_table_pg` checks the new Hold and compares the flag-off judgement with the existing keyed decision. Code coordinates below are relative to the repository root.
-
-| Model entry or transition | S2-J code and result |
-|---|---|
-| `NewThread` / `FreshAfterKill` → `Launch` | `src/services/session_host/thread_launch.rs:83,115,127` sends a Claude thread with tmux and selector both absent to Herdr Fresh when enabled. The flag-off decision is Tmux. |
-| `ResumeTmux` → `LaunchHost.Selector` | `src/db/dispatched_sessions/hosted_execution.rs:292,316` reads the selector with hosted execution. `src/services/session_host/thread_launch.rs:115,129` preserves Tmux when the selector is present. |
-| `LiveTmuxNoSel` → `LiveTmuxStaysTmux` | `src/services/session_host/tmux_host.rs:218` supplies the live-session evidence. `src/services/session_host/thread_launch.rs:127` preserves Tmux even when the selector is absent. |
-| `TmuxParentThread` → `LaunchHost` | `src/services/session_host/thread_host.rs:24` resolves the policy. `src/services/session_host/thread_launch.rs:69` returns Tmux. |
-| `SelUnknown` → `ReadRecovers` | `src/services/turn_host.rs:143` distinguishes missing and unread. `src/services/session_host/thread_launch.rs:79,127` preserves unread evidence as Hold. |
-| `RetiredNative` → `LaunchHost.Retired` | `src/services/session_host/thread_launch.rs:99,129` checks owner and endpoint before Herdr Fresh. For a completed return, `src/services/turn_host.rs:132` supplies evidence that a retained selector belongs to tmux. Flag-off uses the existing tmux probe. |
-| `Pending` / `Placed` → `Bound` | `src/services/session_host/thread_launch.rs:88,159` holds Pending and probes the verified Bound endpoint when enabled. Flag-off keeps the Bound row decision of `src/services/turn_host.rs:276`. |
-
-| Entry point | S2-J path |
-|---|---|
-| `src/services/session_host/thread_host.rs:137,142,147` | Cached host judgement in `src/services/session_host/thread_launch.rs:185`. |
-| `src/services/discord/queue_io/input_owner/claude_handoff.rs:273` | Existing `next_is_herdr`. |
-| `src/services/discord/router/intake_gate/busy_inject.rs:110` | Existing `next_is_herdr`. |
-| `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:162` | Existing `next_is_herdr`. |
-| `src/services/discord/router/message_handler/headless_turn/isolated_context_thread_tests.rs:376` | Existing `next_is_herdr` test consumer. |
-| `src/services/turn_host.rs:217` and `src/services/session_host/host_decision.rs:86,238` | Current turn and command decisions. S2-W will connect operating consumers to the new judgement. |
-| `src/services/session_host/thread_launch.rs:46,60` | New observation-based entry exercised in `src/services/session_host/host_decision_tests.rs:57`. |

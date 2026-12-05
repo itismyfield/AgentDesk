@@ -567,7 +567,7 @@ mod routine_result_process_tests {
             .child(THREAD.get())
             .expect("recorded child")
             .expect("verified child");
-        assert_eq!(boot.writer_policy_channel(THREAD.get()), PRIMARY.get());
+        assert_eq!(boot.policy_channel(THREAD.get()), PRIMARY.get());
         assert_eq!(boot.kind(THREAD.get()), Some(kind));
         assert!(child.candidate.late_adopt_origin());
         assert_eq!(child.candidate.peek(), Adoption::Deferred);

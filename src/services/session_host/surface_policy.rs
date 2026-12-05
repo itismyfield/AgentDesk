@@ -2,11 +2,22 @@
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
+static POLICY_CHANNEL: std::sync::OnceLock<fn(u64) -> u64> = std::sync::OnceLock::new();
+
+/// Installs the boot policy's read of a verified child's parent.
+pub(crate) fn install_policy_channel(read: fn(u64) -> u64) {
+    let _ = POLICY_CHANNEL.set(read);
+}
+
 pub(crate) fn policy_channel(channel: u64) -> u64 {
-    match relation(channel) {
-        Relation::Child { parent } => parent,
-        Relation::NotChild | Relation::Unresolved => channel,
+    // A thread forced as a child follows its forced parent, as the boot view's would.
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(Relation::Child { parent }) =
+        FORCED_RELATIONS.with(|forced| forced.borrow().get(&channel).copied())
+    {
+        return parent;
     }
+    POLICY_CHANNEL.get().map_or(channel, |read| read(channel))
 }
 
 /// What the boot view holds for a thread: its checked parent, or a child it could not resolve.
@@ -22,7 +33,7 @@ pub enum Relation {
 
 static RELATION: std::sync::OnceLock<fn(u64) -> Relation> = std::sync::OnceLock::new();
 
-/// Installs the boot policy's read of a thread's relation.
+/// Installs the boot policy's read of a thread's relation, beside [`install_policy_channel`].
 pub(crate) fn install_relation(read: fn(u64) -> Relation) {
     let _ = RELATION.set(read);
 }

@@ -935,8 +935,7 @@ pub(super) async fn resume_gateway(
         .filter(|(channel, _, _)| {
             // A child is served wherever its parent channel is allowed.
             snapshot.execution(*channel).is_none()
-                && (allowed.is_empty()
-                    || allowed.contains(&snapshot.writer_policy_channel(*channel)))
+                && (allowed.is_empty() || allowed.contains(&snapshot.policy_channel(*channel)))
         })
         .collect();
     // Reject changes during sampling; the host follows this gate after the sample.

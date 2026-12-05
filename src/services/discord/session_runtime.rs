@@ -12,12 +12,11 @@ mod worktree;
 use self::channel_routing::choose_restore_channel_name;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::channel_routing::remember_thread_parent_for_tests;
-pub(in crate::services::discord) use self::channel_routing::resolve_rebind_thread_parent;
 pub use self::channel_routing::{
     RuntimeChannelBindingStatus, checked_thread_parent, known_thread_parent,
     provider_handles_channel, resolve_channel_category, resolve_channel_name,
     resolve_is_dm_channel, resolve_runtime_channel_binding_status, resolve_thread_parent,
-    resolve_thread_parent_and_record, synthetic_thread_channel_name, validate_live_channel_routing,
+    synthetic_thread_channel_name, validate_live_channel_routing,
     validate_live_channel_routing_with_dm_hint, validate_rest_channel_routing,
     validate_rest_channel_routing_with_parent,
 };
@@ -393,7 +392,20 @@ pub async fn bootstrap_thread_session(
     let (thread_title, cat_name) = resolve_channel_category(http, cache, thread_channel_id).await;
     let provider_kind = shared.settings.read().await.provider.clone();
     // Build a short, stable channel_name: "{parent_channel}-t{thread_id}"
-    let parent_info = resolve_thread_parent_and_record(http, thread_channel_id).await;
+    let parent_info = resolve_thread_parent(http, thread_channel_id).await;
+    if let Some((parent_id, _)) = &parent_info {
+        // The best-effort parent only picks the checked read that records an O thread.
+        let channel = thread_channel_id.get();
+        let recorded =
+            crate::services::tui_o::cutover::record_thread_child_by_id(channel, parent_id.get());
+        if let Err(detail) = recorded.await {
+            tracing::warn!(
+                channel,
+                detail,
+                "[tui_o] thread session parent not recorded"
+            );
+        }
+    }
     let ch_name = if let Some((parent_id, parent_name)) = parent_info {
         let parent = parent_name.unwrap_or_else(|| format!("{parent_id}"));
         Some(synthetic_thread_channel_name(&parent, thread_channel_id))

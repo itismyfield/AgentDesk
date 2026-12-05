@@ -76,7 +76,7 @@ pub(super) fn candidate_allowed(
     if intake_route::remote_writer(provider.as_str(), channel).is_some() {
         return false;
     }
-    let parent = cutover::writer_policy_channel(channel);
+    let parent = cutover::policy_channel(channel);
     if parent != channel {
         return settings::validate_bot_channel_routing(
             settings,
