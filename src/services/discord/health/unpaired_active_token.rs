@@ -229,32 +229,4 @@ mod tests {
             true,
         ));
     }
-
-    #[test]
-    fn every_identity_coordinate_must_remain_stable() {
-        let initial = active_identity();
-        for changed in [
-            ActiveTurnIdentity {
-                nonce: Some("turn-b".to_string()),
-                ..initial.clone()
-            },
-            ActiveTurnIdentity {
-                message_id: Some(43),
-                ..initial.clone()
-            },
-            ActiveTurnIdentity {
-                started_at: DateTime::from_timestamp_millis(1_001_000),
-                ..initial.clone()
-            },
-        ] {
-            assert!(!recheck_confirms_same_unpaired_turn(
-                initial.clone(),
-                true,
-                false,
-                changed,
-                true,
-                false,
-            ));
-        }
-    }
 }

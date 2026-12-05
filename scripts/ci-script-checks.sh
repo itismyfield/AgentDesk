@@ -320,6 +320,10 @@ if run_check guards "User feature map static check"; then
 "$PYTHON" -m unittest tests.test_user_feature_map_static
 fi
 
+if run_check guards "Rust dependency advisories"; then
+bash scripts/ci/check-rust-advisories.sh --pr
+fi
+
 if run_check guards "Isolated instance declaration tests"; then
 "$PYTHON" -m unittest tests.test_dev_instance
 "$PYTHON" -m unittest tests.test_dev_instance_files
@@ -435,11 +439,8 @@ node --test policies/__tests__/idle-kill-owners.test.js policies/__tests__/timeo
 fi
 
 if run_check guards "Operator routine scripts must stay out of git (docs/source-of-truth.md)"; then
-if tracked_routines="$(git ls-files routines)" && [ -n "$tracked_routines" ]; then
-  echo "✗ routines/ is operator-private and must not be tracked; found:" >&2
-  printf '  %s\n' $tracked_routines >&2
-  exit 1
-fi
+"$PYTHON" scripts/check_operator_private_paths.py
+"$PYTHON" -m unittest tests.test_operator_private_paths
 fi
 
 if run_check guards "External toolchain draft/approval/smoke tests (#4555)"; then
@@ -687,6 +688,7 @@ fi
 if run_check contracts "Union list merge guard and required CI contract"; then
 "$PYTHON" scripts/ci/list_merge_guard.py --ci
 "$PYTHON" -m unittest tests.test_list_merge_guard
+"$PYTHON" -m unittest scripts.ci.test_list_merge
 fi
 
 if run_check contracts "Script checks input selection contract"; then
@@ -848,6 +850,7 @@ fi
 
 if run_check contracts "Session anchor CLI tests"; then
 "$PYTHON" -m unittest scripts.__tests__.test_session_anchor
+"$PYTHON" -m unittest scripts.__tests__.test_token_daily_report
 fi
 
 if run_check contracts2 "Build token serialization tests (#5663)"; then

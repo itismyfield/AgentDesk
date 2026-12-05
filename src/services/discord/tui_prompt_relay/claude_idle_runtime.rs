@@ -509,20 +509,6 @@ pub(super) fn resolve_rehydrated_tmux_channel_id(
     matched
 }
 
-#[cfg(all(unix, test))]
-pub(super) fn rehydrated_claude_channel_id_for_segment(
-    tmux_session_name: &str,
-    segment: &str,
-    parent_channel_id: u64,
-) -> Option<u64> {
-    rehydrated_channel_id_for_segment(
-        &ProviderKind::Claude,
-        tmux_session_name,
-        segment,
-        parent_channel_id,
-    )
-}
-
 #[cfg(unix)]
 pub(super) fn rehydrated_channel_id_for_segment(
     provider: &ProviderKind,

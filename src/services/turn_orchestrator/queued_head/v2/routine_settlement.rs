@@ -257,7 +257,6 @@ impl Owner {
                 unconfirmed,
             },
         );
-        next.cap_receipts(&self.path);
         self.commit(next)?;
         if revoke {
             self.revoke_front();

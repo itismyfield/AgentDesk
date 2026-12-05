@@ -1122,20 +1122,14 @@ impl RoutineAgentExecutor {
             create_routine_thread(bot_http, provider_name, agent_id, parent_channel_id, &title)
                 .await?;
         let thread_id_string = thread_id.get().to_string();
-        if let Err(error) = store
+        let saved = store
             .update_run_discord_thread_id(&claimed.run_id, &thread_id_string)
-            .await
-        {
-            let warning = format!("persist routine discord_thread_id failed: {error}");
-            let _ = store
-                .record_discord_log_result(&claimed.run_id, "failed", Some(&warning))
-                .await;
-            tracing::warn!(
-                routine_id = claimed.routine_id,
-                run_id = claimed.run_id,
-                error = %warning,
-                "routine discord thread created but persistence failed"
-            );
+            .await;
+        if !matches!(saved, Ok(true)) {
+            // Fails as an unconfirmed create does: no provider starts and no second one is made.
+            let message = format!("routine discord thread {thread_id} not saved: {saved:?}");
+            let unsaved = poise::serenity_prelude::Error::Other("routine thread not saved");
+            return Err(start_deferral::thread_error(message, &unsaved, false));
         }
         Ok(RoutineThreadTarget {
             channel_id: thread_id,
@@ -2026,7 +2020,7 @@ pub(crate) mod tests {
                     "pendingDelivery": {
                         "kind": "family-profile-probe",
                         "targetKey": "obujang",
-                        "target": "343742347365974026",
+                        "target": "000000000000847601",
                         "triggerDate": "2026-05-30",
                         "triggeredAt": "2026-05-30T12:00:00+09:00",
                         "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
@@ -2071,7 +2065,7 @@ pub(crate) mod tests {
                 "provider": "codex",
                 "channel_id": "500",
                 "parent_channel_id": "100",
-                "dm_user_id": "343742347365974026",
+                "dm_user_id": "000000000000847601",
                 "is_dm": true,
                 "routine_id": "routine-family-profile",
                 "run_id": "run-family-profile",
@@ -2084,7 +2078,7 @@ pub(crate) mod tests {
                     "pendingDelivery": {
                         "kind": "family-profile-probe",
                         "targetKey": "obujang",
-                        "target": "343742347365974026",
+                        "target": "000000000000847601",
                         "triggerDate": "2026-05-30",
                         "triggeredAt": "2026-05-30T12:00:00+09:00",
                         "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
@@ -2369,7 +2363,7 @@ pub(crate) mod tests {
         // (their session is not thread-resolvable).
         assert!(started_turn_is_dm(&json!({ "is_dm": true })));
         assert!(started_turn_is_dm(
-            &json!({ "dm_user_id": "343742347365974026" })
+            &json!({ "dm_user_id": "000000000000847601" })
         ));
         assert!(started_turn_is_dm(
             &json!({ "is_dm": false, "dm_user_id": "1" })
@@ -2378,14 +2372,13 @@ pub(crate) mod tests {
 
     #[test]
     fn started_turn_is_dm_false_for_thread_turn() {
-        assert!(!started_turn_is_dm(&json!({
-            "is_dm": false,
-            "dm_user_id": Value::Null,
-            "discord_thread_id": "1485506232256168011",
-        })));
-        assert!(!started_turn_is_dm(&json!({
-            "discord_thread_id": "1485506232256168011",
-        })));
+        for result in [
+            json!({ "is_dm": false, "dm_user_id": null, "discord_thread_id": "9100000000000847602" }),
+            json!({ "discord_thread_id": "9100000000000847602" }),
+        ] {
+            assert!(result["discord_thread_id"] == "9100000000000847602");
+            assert!(!started_turn_is_dm(&result));
+        }
         assert!(!started_turn_is_dm(&json!({})));
     }
 }

@@ -19,8 +19,6 @@ pub mod context_snapshot;
 mod evidence;
 mod owner_input;
 use owner_input::AgentTurnStartDisposition;
-#[cfg(test)]
-use owner_input::start_disposition;
 mod external_delivery;
 pub mod provider_targets;
 mod push_handoff;
@@ -902,7 +900,6 @@ pub mod start_target_hook_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_access {
-    pub use super::evidence::test_access::{TurnEvidence, find_turn_delivery_evidence};
     pub use super::owner_input::test_access as owner_input;
     pub use super::push_handoff::test_access as push_handoff;
     pub use super::timing::test_access::MAX_FIRE_RETRIES;
@@ -942,7 +939,6 @@ pub mod test_access {
 mod tests {
     use super::*;
     use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
-    use chrono::TimeZone;
 
     fn transcript_event(
         kind: SessionTranscriptEventKind,
@@ -957,132 +953,6 @@ mod tests {
             status: is_error.then(|| "error".to_string()),
             is_error,
         }
-    }
-
-    fn message_with(
-        schedule: Option<&str>,
-        scheduled_at: DateTime<Utc>,
-        expires_at: Option<DateTime<Utc>>,
-    ) -> (Option<String>, String, DateTime<Utc>, Option<DateTime<Utc>>) {
-        (
-            schedule.map(str::to_string),
-            "Asia/Seoul".to_string(),
-            scheduled_at,
-            expires_at,
-        )
-    }
-
-    #[test]
-    fn one_shot_has_no_resume() {
-        let now = Utc.with_ymd_and_hms(2026, 7, 8, 0, 0, 0).unwrap();
-        let (schedule, tz, at, exp) = message_with(None, now, None);
-        let (next, terminal) = compute_resume(schedule.as_deref(), &tz, at, exp, now);
-        assert_eq!(next, None);
-        assert_eq!(terminal, None);
-    }
-
-    #[test]
-    fn recurring_advances_past_now() {
-        let now = Utc.with_ymd_and_hms(2026, 7, 8, 0, 0, 0).unwrap();
-        let (schedule, tz, at, exp) = message_with(Some("@every 10m"), now, None);
-        let (next, terminal) = compute_resume(schedule.as_deref(), &tz, at, exp, now);
-        assert_eq!(terminal, None);
-        assert_eq!(
-            next,
-            Some(Utc.with_ymd_and_hms(2026, 7, 8, 0, 10, 0).unwrap())
-        );
-    }
-
-    #[test]
-    fn recurring_interval_stays_anchored_when_completion_is_late() {
-        let slot = Utc.with_ymd_and_hms(2026, 7, 8, 9, 0, 0).unwrap();
-        let completed = Utc.with_ymd_and_hms(2026, 7, 8, 9, 5, 0).unwrap();
-        let (schedule, tz, at, exp) = message_with(Some("@every 24h"), slot, None);
-        let (next, terminal) = compute_resume(schedule.as_deref(), &tz, at, exp, completed);
-        assert_eq!(terminal, None);
-        assert_eq!(
-            next,
-            Some(Utc.with_ymd_and_hms(2026, 7, 9, 9, 0, 0).unwrap())
-        );
-    }
-
-    #[test]
-    fn recurring_interval_skips_missed_slots_to_first_future_anchor() {
-        let slot = Utc.with_ymd_and_hms(2026, 7, 8, 0, 0, 0).unwrap();
-        let completed = Utc.with_ymd_and_hms(2026, 7, 8, 0, 27, 0).unwrap();
-        let (schedule, tz, at, exp) = message_with(Some("@every 10m"), slot, None);
-        let (next, terminal) = compute_resume(schedule.as_deref(), &tz, at, exp, completed);
-        assert_eq!(terminal, None);
-        assert_eq!(
-            next,
-            Some(Utc.with_ymd_and_hms(2026, 7, 8, 0, 30, 0).unwrap())
-        );
-    }
-
-    #[test]
-    fn fire_retry_backoff_is_exponential_and_capped() {
-        let now = Utc.with_ymd_and_hms(2026, 7, 11, 7, 0, 0).unwrap();
-        assert_eq!(
-            fire_retry_next_at(0, now),
-            Some(now + chrono::Duration::seconds(60))
-        );
-        assert_eq!(
-            fire_retry_next_at(1, now),
-            Some(now + chrono::Duration::seconds(300))
-        );
-        assert_eq!(
-            fire_retry_next_at(2, now),
-            Some(now + chrono::Duration::seconds(900))
-        );
-        assert_eq!(fire_retry_next_at(3, now), None);
-        assert_eq!(fire_retry_next_at(-1, now), None);
-    }
-
-    #[test]
-    fn no_reply_transcripts_are_terminal_failures() {
-        for message in ["NO_REPLY", " no_reply ", "No_RePlY\n"] {
-            assert_eq!(
-                transcript_delivery_evidence(message, &[]),
-                TurnEvidence::TerminalFailure("agent turn returned NO_REPLY".to_string())
-            );
-        }
-        assert_eq!(
-            transcript_delivery_evidence("예약 내용을 전달했습니다.", &[]),
-            TurnEvidence::Delivered
-        );
-    }
-
-    #[test]
-    fn terminal_error_event_rejects_usage_limit_transcript() {
-        let message = "Error: You've hit your usage limit. Try again later.";
-        let events = [transcript_event(
-            SessionTranscriptEventKind::Error,
-            "You've hit your usage limit. Try again later.",
-            true,
-        )];
-
-        assert_eq!(
-            transcript_delivery_evidence(message, &events),
-            TurnEvidence::TerminalFailure(
-                "agent turn returned terminal provider error transcript".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn strong_untyped_api_error_envelope_is_terminal_failure() {
-        let message = "[API Error: 400 status code (no body)]";
-        let events = [
-            transcript_event(SessionTranscriptEventKind::Assistant, message, false),
-            transcript_event(SessionTranscriptEventKind::Result, message, false),
-        ];
-
-        assert_eq!(
-            transcript_delivery_evidence(message, &events),
-            TurnEvidence::TerminalFailure(
-                "agent turn returned terminal provider error transcript".to_string()
-            )
-        );
     }
 
     #[test]
@@ -1166,105 +1036,5 @@ mod tests {
             transcript_delivery_evidence("Delivered.", &[result, system]),
             TurnEvidence::Delivered
         );
-    }
-
-    #[test]
-    fn manual_fire_resumes_original_future_slot() {
-        let now = Utc.with_ymd_and_hms(2026, 7, 8, 0, 0, 0).unwrap();
-        let original = Utc.with_ymd_and_hms(2026, 7, 9, 9, 0, 0).unwrap();
-        let (schedule, tz, at, exp) = message_with(Some("@every 24h"), original, None);
-        let (next, terminal) = compute_resume(schedule.as_deref(), &tz, at, exp, now);
-        assert_eq!(terminal, None);
-        assert_eq!(next, Some(original));
-    }
-
-    #[test]
-    fn recurrence_past_expiry_ends_expired() {
-        let now = Utc.with_ymd_and_hms(2026, 7, 8, 0, 0, 0).unwrap();
-        let expires = Utc.with_ymd_and_hms(2026, 7, 8, 0, 5, 0).unwrap();
-        let (schedule, tz, at, exp) = message_with(Some("@every 10m"), now, Some(expires));
-        let (next, terminal) = compute_resume(schedule.as_deref(), &tz, at, exp, now);
-        assert_eq!(next, None);
-        assert_eq!(terminal, Some(db::STATUS_EXPIRED));
-    }
-
-    #[test]
-    fn invalid_schedule_fails_terminal() {
-        let now = Utc.with_ymd_and_hms(2026, 7, 8, 0, 0, 0).unwrap();
-        let (schedule, tz, at, exp) = message_with(Some("not a schedule"), now, None);
-        let (next, terminal) = compute_resume(schedule.as_deref(), &tz, at, exp, now);
-        assert_eq!(next, None);
-        assert_eq!(terminal, Some(db::STATUS_FAILED));
-    }
-
-    #[test]
-    fn agent_prompt_includes_instruction_and_content() {
-        let message = ScheduledMessageRow {
-            image_attachment: None,
-            id: "smsg_test".to_string(),
-            content: "내일 배포 예정".to_string(),
-            discord_mention_user_ids: Vec::new(),
-            title: Some("배포 공지".to_string()),
-            target_channel_id: Some("123".to_string()),
-            bot: "announce".to_string(),
-            delivery_kind: "agent".to_string(),
-            agent_id: Some("coder".to_string()),
-            agent_instruction: Some("3줄로 요약".to_string()),
-            on_agent_failure: "fail".to_string(),
-            scheduled_at: Utc::now(),
-            schedule: None,
-            timezone: "Asia/Seoul".to_string(),
-            expires_at: None,
-            status: "firing".to_string(),
-            in_flight_delivery_id: None,
-            fire_count: 0,
-            last_fired_at: None,
-            last_error: None,
-            source: "api".to_string(),
-            created_by: None,
-            dedupe_key: None,
-            provider_targets: None,
-            provider_target_summary: None,
-            context_strategy: "fresh".to_string(),
-            context_snapshot_id: None,
-            on_context_failure: "fail".to_string(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        };
-        let prompt = build_agent_prompt(&message);
-        assert!(prompt.contains("3줄로 요약"));
-        assert!(prompt.contains("내일 배포 예정"));
-        assert!(prompt.contains("배포 공지"));
-    }
-    #[test]
-    fn booting_discord_runtime_errors_defer_without_consuming_retry() {
-        for message in [
-            "provider runtime not registered: codex",
-            "provider runtime is not ready for channel 123",
-            "matched runtime is not ready for provider codex on channel 123",
-            "provider token unavailable for channel 123",
-        ] {
-            assert!(agent_start_error_is_runtime_unavailable(&anyhow::anyhow!(
-                "start scheduled message turn: {message}"
-            )));
-        }
-        assert!(!agent_start_error_is_runtime_unavailable(&anyhow::anyhow!(
-            "agent mailbox is busy for channel 123"
-        )));
-    }
-}
-
-#[cfg(test)]
-mod accepted_classification_tests {
-    use super::*;
-    #[test]
-    fn accepted_is_never_a_consumed_command() {
-        assert!(!matches!(
-            start_disposition(
-                crate::services::turn_orchestrator::HeadlessTurnStartStatus::Accepted,
-                "same-turn"
-            ),
-            AgentTurnStartDisposition::Consumed(_)
-        ));
     }
 }

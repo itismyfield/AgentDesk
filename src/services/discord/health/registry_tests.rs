@@ -189,3 +189,107 @@ async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
     );
     assert_eq!(*runtime.user_id.lock().await, None);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn accept_card_uses_the_requesting_channels_bot() {
+    use axum::http::Method;
+    use serde_json::{Value, json};
+
+    use crate::services::agents::delegation::{
+        CardOrigin, Click, Delegation, DelegationOrigin, parse_click,
+    };
+    use crate::services::discord::{
+        delegation_card::post_accept_card, gateway_context_for_test, make_shared_data_for_tests,
+        test_fixtures::discord_http::MockDiscord, tui_prompt_relay::relay_e2e::discord_mock,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let delegation = Delegation {
+        origin: DelegationOrigin::parse("dlg:101:0123456789abcdef:worker").unwrap(),
+        requester_provider: ProviderKind::Claude,
+    };
+    let channel = delegation.origin.requester_channel;
+    let provider = delegation.requester_provider.as_str();
+    let registry = HealthRegistry::new();
+    let other_bot = await_within(
+        MockDiscord::start_with(Arc::new(|method, _| {
+            (*method == Method::POST).then(|| {
+                (
+                    403,
+                    json!({"code": 50013, "message": "Missing Permissions"}),
+                )
+            })
+        })),
+        WAIT_CAP,
+    )
+    .await;
+    let owner_bot = await_within(MockDiscord::start(), WAIT_CAP).await;
+    let (_, gateway, server) = await_within(
+        discord_mock::start(discord_mock::DiscordMockState::new()),
+        WAIT_CAP,
+    )
+    .await;
+
+    // The other bot is first in the provider-name lookup order.
+    for (bot, token, allowed_channel) in [
+        (&other_bot, "other-bot-token", 102),
+        (&owner_bot, "owner-bot-token", channel),
+    ] {
+        let http = Arc::new(
+            serenity::HttpBuilder::new(token)
+                .proxy(format!("http://127.0.0.1:{}", bot.port))
+                .ratelimiter_disabled(true)
+                .build(),
+        );
+        let ctx = await_within(
+            gateway_context_for_test(http.clone(), gateway.clone()),
+            WAIT_CAP,
+        )
+        .await;
+        let shared = make_shared_data_for_tests();
+        shared.settings.write().await.allowed_channel_ids = vec![allowed_channel];
+        shared.http.cached_serenity_ctx.set(ctx).unwrap();
+        registry.register(provider.to_owned(), shared).await;
+        registry.register_http(provider.to_owned(), http).await;
+    }
+    server.abort();
+
+    let result = await_within(post_accept_card(&registry, &delegation, 103), WAIT_CAP).await;
+
+    let post = format!("POST /api/v10/channels/{channel}/messages ");
+    let other_requests = other_bot.requests_for(channel);
+    assert_eq!(
+        other_requests
+            .iter()
+            .filter(|call| call.starts_with(&post))
+            .count(),
+        0,
+        "the non-owning bot received a card POST"
+    );
+    let owner_requests = owner_bot.requests_for(channel);
+    let payloads: Vec<_> = owner_requests
+        .iter()
+        .filter_map(|call| call.strip_prefix(&post))
+        .collect();
+    assert_eq!(
+        payloads.len(),
+        1,
+        "the channel owner must receive one card POST"
+    );
+    result.expect("post the accept card");
+
+    let payload: Value = serde_json::from_str(payloads[0]).unwrap();
+    let buttons = payload["components"][0]["components"].as_array().unwrap();
+    assert_eq!(buttons.len(), 2);
+    for (label, click) in [("상태", Click::Status), ("중단", Click::Stop)] {
+        assert!(
+            buttons.iter().any(|button| {
+                button["label"] == label
+                    && button["custom_id"].as_str().and_then(parse_click)
+                        == Some((click, CardOrigin::Minted(delegation.origin.clone())))
+            }),
+            "missing {label} button for the delegation origin"
+        );
+    }
+}

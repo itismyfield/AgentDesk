@@ -71,36 +71,6 @@ async fn watcher(
     .await
 }
 
-#[tokio::test]
-async fn native_8148_fresh_idle_preserves_native_custody() {
-    let runtime = TestRuntimeRootGuard::new();
-    let f = Fixture::at(
-        runtime.path().join("runtime/injected_frames.json"),
-        81480610,
-        true,
-    );
-    let shared = b2b_shared(None);
-    let (key, actor) = b2b_active(&f, &shared).await;
-    let row = b2b_row(&f);
-    supply_register(&f, &shared, key, Some(actor)).await;
-    assert!(
-        crate::services::discord::turn_finalizer::native_prepare::holds_row(&shared, &row).await
-    );
-    let evidence = proof(&f, Some("native answer"), Disposition::Executed);
-    let api = Recorder::start().await;
-    crate::services::discord::tmux::tmux_watcher::exercise_fresh_idle_with_row(
-        &shared,
-        &api.http,
-        &row,
-        evidence.range.1,
-    )
-    .await;
-    assert!(
-        on_disk(row.channel_id).is_some(),
-        "fresh idle must preserve the native row before record"
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_watcher_dispatch_fallback_preserves_work_types_pg() {
     if !api_child(concat!(

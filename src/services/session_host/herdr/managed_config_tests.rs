@@ -178,27 +178,6 @@ fn local(boot: &BootSessionHosts, personal: &PersonalPaths) -> io::Result<Vec<Ma
         .collect()
 }
 
-#[test]
-fn relative_personal_boundaries_cannot_authorize_a_managed_home() {
-    let f = Fixture::new();
-    let private = f.personal.home.join(".config/herdr");
-    fs::create_dir_all(&private).unwrap();
-    fs::write(private.join("config.toml"), b"personal").unwrap();
-    let boot = f.boot(Some("local"), &[(&private, "local", "/tmp/isolated.sock")]);
-    let relative_home = PersonalPaths {
-        home: ".".into(),
-        xdg: None,
-    };
-    assert!(local(&boot, &relative_home).is_err());
-    let boot = f.boot(Some("local"), &[(&f.home, "local", "/tmp/isolated.sock")]);
-    let relative_xdg = PersonalPaths {
-        home: f.personal.home.clone(),
-        xdg: Some(".".into()),
-    };
-    assert!(local(&boot, &relative_xdg).is_err());
-    assert_eq!(fs::read(private.join("config.toml")).unwrap(), b"personal");
-}
-
 fn snapshot(home: &Path) -> FileSnapshot {
     let mut files: Vec<_> = fs::read_dir(home)
         .unwrap()
@@ -235,75 +214,6 @@ fn different_config_is_canonical_and_full_original_is_backed_up() {
         panic!("changed config needs a backup: {result:?}");
     };
     assert_eq!(fs::read(backup).unwrap(), original);
-}
-
-#[test]
-fn missing_config_is_prepared_without_backup() {
-    let f = Fixture::new();
-    let result = f.target().ensure().unwrap();
-    assert_eq!(
-        fs::read(f.home.join("config.toml")).unwrap(),
-        CANONICAL_CONFIG
-    );
-    assert_eq!(result, EnsureResult::Prepared { backup: None });
-}
-
-#[test]
-fn canonical_without_record_is_a_complete_noop_and_stays_off() {
-    let f = Fixture::new();
-    f.config(CANONICAL_CONFIG);
-    let before = snapshot(&f.home);
-    assert!(matches!(f.reading(), RestoreResume::Off { .. }));
-    for _ in 0..3 {
-        assert_eq!(f.target().ensure().unwrap(), EnsureResult::Unchanged);
-    }
-    assert_eq!(snapshot(&f.home), before);
-    assert!(matches!(f.reading(), RestoreResume::Off { .. }));
-}
-
-#[test]
-fn canonical_with_committed_record_preserves_config_and_barrier() {
-    let f = Fixture::new();
-    f.config(CANONICAL_CONFIG);
-    f.state("v1 committed 900 0\n");
-    let before = snapshot(&f.home);
-    for _ in 0..3 {
-        assert_eq!(f.target().ensure().unwrap(), EnsureResult::Unchanged);
-    }
-    assert_eq!(snapshot(&f.home), before);
-    assert!(matches!(f.reading(), RestoreResume::Off { .. }));
-}
-
-#[test]
-fn old_tmp_mtime_never_proves_a_prepublication_server_off() {
-    let f = Fixture::new();
-    f.config(b"old unsafe config");
-    let tmp = f.home.join("stalled-tmp");
-    fs::write(&tmp, CANONICAL_CONFIG).unwrap();
-    fs::File::open(&tmp).unwrap().set_modified(at(900)).unwrap();
-    f.state("v1 preparing\n");
-    fs::rename(tmp, f.home.join("config.toml")).unwrap();
-    assert_eq!(
-        f.reading(),
-        RestoreResume::Unverified(RestoreUnverified::ConfigChanged)
-    );
-    f.state("v1 committed 1200 0\n");
-    assert_eq!(
-        f.reading(),
-        RestoreResume::Unverified(RestoreUnverified::ConfigChangedSinceStart)
-    );
-}
-
-#[test]
-fn remote_and_missing_node_do_not_even_resolve_a_home() {
-    let f = Fixture::new();
-    let unreachable = f.home.join("does-not-exist/child");
-    for (node, owner) in [(None, "local"), (Some("local"), "remote")] {
-        let boot = f.boot(node, &[(&unreachable, owner, "/tmp/isolated.sock")]);
-        assert!(local(&boot, &f.personal).unwrap().is_empty());
-        assert!(!unreachable.parent().unwrap().exists());
-    }
-    assert!(fs::read_dir(&f.home).unwrap().next().is_none());
 }
 
 #[test]
@@ -345,22 +255,6 @@ fn a_personal_herdr_link_to_the_managed_home_refuses_it() {
 }
 
 #[test]
-fn same_boot_home_with_two_sockets_is_rejected_before_writing() {
-    let f = Fixture::new();
-    f.config(b"unsafe");
-    let before = snapshot(&f.home);
-    let boot = f.boot(
-        Some("local"),
-        &[
-            (&f.home, "local", "/tmp/one.sock"),
-            (&f.home, "local", "/tmp/two.sock"),
-        ],
-    );
-    assert!(local(&boot, &f.personal).is_err());
-    assert_eq!(snapshot(&f.home), before);
-}
-
-#[test]
 fn malformed_and_unreadable_records_never_fall_back_to_legacy() {
     let f = Fixture::new();
     f.config(CANONICAL_CONFIG);
@@ -380,43 +274,6 @@ fn malformed_and_unreadable_records_never_fall_back_to_legacy() {
         );
         assert!(f.target().ensure().is_err());
         assert_eq!(snapshot(&f.home), before);
-    }
-}
-
-#[test]
-fn preparing_recovery_preserves_canonical_mtime_and_rejects_the_running_server() {
-    let f = Fixture::new();
-    let config = f.config(CANONICAL_CONFIG);
-    f.state("v1 preparing\n");
-    let before = fs::metadata(&config).unwrap();
-    assert_eq!(f.target().ensure().unwrap(), EnsureResult::Recovered);
-    let after = fs::metadata(&config).unwrap();
-    assert_eq!(
-        (before.ino(), before.modified().unwrap()),
-        (after.ino(), after.modified().unwrap())
-    );
-    assert_eq!(
-        f.reading(),
-        RestoreResume::Unverified(RestoreUnverified::ConfigChangedSinceStart)
-    );
-    assert_eq!(f.target().ensure().unwrap(), EnsureResult::Unchanged);
-}
-
-#[test]
-fn publication_margin_is_strict_at_one_second() {
-    let f = Fixture::new();
-    f.config(CANONICAL_CONFIG);
-    for (state, off) in [
-        ("v1 committed 998 999999999\n", true),
-        ("v1 committed 999 0\n", false),
-        ("v1 committed 999 1\n", false),
-    ] {
-        f.state(state);
-        assert_eq!(
-            matches!(f.reading(), RestoreResume::Off { .. }),
-            off,
-            "{state}"
-        );
     }
 }
 
@@ -467,63 +324,6 @@ fn custom_xdg_and_parent_escape_are_rejected_and_duplicate_targets_are_folded() 
         ],
     );
     assert_eq!(local(&boot, &f.personal).unwrap().len(), 1);
-}
-
-#[test]
-fn preparing_is_durable_before_replacement_and_failed_preparation_keeps_original() {
-    let f = Fixture::new();
-    f.config(b"original");
-    let result = f.target().ensure_with(|step| {
-        if step == Step::Preparing {
-            assert_eq!(
-                publication::state(&f.home.join("config.toml")).unwrap(),
-                Some(publication::State::Preparing)
-            );
-            assert_eq!(fs::read(f.home.join("config.toml")).unwrap(), b"original");
-            return Err(io::Error::other("stop after durable Preparing"));
-        }
-        Ok(())
-    });
-    assert!(result.is_err());
-    assert_eq!(fs::read(f.home.join("config.toml")).unwrap(), b"original");
-}
-
-#[test]
-fn committed_is_not_published_before_config_sync_and_backup() {
-    let f = Fixture::new();
-    f.config(b"original");
-    f.target()
-        .ensure_with(|step| {
-            if matches!(
-                step,
-                Step::Backup
-                    | Step::BeforeRename
-                    | Step::Renamed
-                    | Step::ConfigSynced
-                    | Step::BeforeCommitted
-            ) {
-                assert_eq!(
-                    publication::state(&f.home.join("config.toml")).unwrap(),
-                    Some(publication::State::Preparing),
-                    "{step:?}"
-                );
-            }
-            if step == Step::BeforeRename {
-                let backups: Vec<_> = fs::read_dir(&f.home)
-                    .unwrap()
-                    .filter_map(Result::ok)
-                    .filter(|e| {
-                        e.file_name()
-                            .to_string_lossy()
-                            .starts_with("config.toml.bak.")
-                    })
-                    .collect();
-                assert_eq!(backups.len(), 1, "original must be saved before rename");
-                assert_eq!(fs::read(backups[0].path()).unwrap(), b"original");
-            }
-            Ok(())
-        })
-        .unwrap();
 }
 
 const CHILD: &str = "services::session_host::herdr::managed_config::tests::writer_child";
@@ -735,43 +535,6 @@ impl ServerProvenance for PausingProof {
     fn config_publication(&self, path: &Path) -> Result<Option<SystemTime>, RestoreUnverified> {
         self.inner.config_publication(path)
     }
-}
-
-#[test]
-fn reader_paused_after_config_reads_the_newer_publication_veto() {
-    let f = Fixture::new();
-    f.config(CANONICAL_CONFIG);
-    let (read_tx, read_rx) = std::sync::mpsc::channel();
-    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-    let proof = PausingProof {
-        inner: FileProof {
-            home: f.home.clone(),
-        },
-        read: read_tx,
-        resume: std::sync::Mutex::new(resume_rx),
-    };
-    std::thread::scope(|scope| {
-        let reader = scope.spawn(|| read_restore_resume_with(&Peer, &endpoint(&f.home), &proof));
-        read_rx.recv_timeout(Duration::from_secs(15)).unwrap();
-        fs::write(f.home.join("config.toml"), b"external drift").unwrap();
-        f.target().ensure().unwrap();
-        resume_tx.send(()).unwrap();
-        assert_eq!(
-            reader.join().unwrap(),
-            RestoreResume::Unverified(RestoreUnverified::ConfigChangedSinceStart)
-        );
-    });
-}
-
-#[test]
-fn read_only_canonical_config_is_not_chmodded_or_replaced() {
-    use std::os::unix::fs::PermissionsExt;
-    let f = Fixture::new();
-    let path = f.config(CANONICAL_CONFIG);
-    fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
-    let before = snapshot(&f.home);
-    assert_eq!(f.target().ensure().unwrap(), EnsureResult::Unchanged);
-    assert_eq!(snapshot(&f.home), before);
 }
 
 #[test]

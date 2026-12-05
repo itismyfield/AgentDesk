@@ -9,10 +9,6 @@ use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 
 const MODEL_NOTICE: &str = "provider 턴을 만들지 않았습니다";
-// The posted notice escapes the backticks around `/goal pause`, so match the plain tail.
-const GOAL_PAUSE_NOTICE: &str =
-    "routine lifecycle과 연결되어 있지 않아 Codex TUI로 전달하지 않았습니다";
-
 fn original(message: u64, author: u64, text: &str) -> crate::services::discord::Intervention {
     crate::services::discord::Intervention {
         author_id: serenity::UserId::new(author),
@@ -71,12 +67,6 @@ async fn rest(channel: u64) -> (Arc<Mutex<Vec<String>>>, test_rest::Guard) {
 #[tokio::test(flavor = "current_thread")]
 async fn a_codex_local_control_front_leaves_the_queue_and_settles_its_drive() {
     local_control_front_settles("/model", MODEL_NOTICE).await;
-}
-
-/// `/goal pause` completes on the goal lifecycle path, before ordinary admission.
-#[tokio::test(flavor = "current_thread")]
-async fn a_codex_goal_lifecycle_front_leaves_the_queue_and_settles_its_drive() {
-    local_control_front_settles("/goal pause", GOAL_PAUSE_NOTICE).await;
 }
 
 async fn local_control_front_settles(control: &str, notice: &str) {

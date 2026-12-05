@@ -146,7 +146,3 @@ pub(super) async fn wait_metadata(
         wait = (wait * 2).min(resume::FIRST_WAIT);
     }
 }
-
-#[cfg(test)]
-#[path = "fresh_input_tests.rs"]
-mod tests;

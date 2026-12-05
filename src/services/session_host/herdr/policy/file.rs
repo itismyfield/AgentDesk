@@ -84,11 +84,6 @@ impl FileToken {
         &self.logical_path
     }
 
-    #[cfg(test)]
-    pub(crate) fn same_image(&self, other: &Self) -> bool {
-        self.identity == other.identity && self.hash == other.hash
-    }
-
     pub(crate) fn dev_ino(&self) -> (u64, u64) {
         (self.identity.dev, self.identity.ino)
     }

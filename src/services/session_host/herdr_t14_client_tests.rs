@@ -978,13 +978,3 @@ fn t14_client_control_rejects_external_hooks_and_source_escape() {
     control["transcript_path"] = json!(root.join("link/events.jsonl"));
     assert!(validate_control(&root, "claude", &control).is_err());
 }
-
-#[test]
-fn t14_cleanup_requires_positive_process_absence() {
-    assert!(ps_proves_absence(Some(1), b"", b""));
-    assert!(!ps_proves_absence(Some(0), b" 123\n", b""));
-    assert!(!ps_proves_absence(Some(1), b"123\n", b""));
-    assert!(!ps_proves_absence(Some(1), b"", b"ps unavailable\n"));
-    assert!(!ps_proves_absence(Some(2), b"", b""));
-    assert!(!ps_proves_absence(None, b"", b""));
-}

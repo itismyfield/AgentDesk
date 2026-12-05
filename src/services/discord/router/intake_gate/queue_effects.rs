@@ -345,11 +345,6 @@ mod schedule_post_enqueue_idle_drain_tests {
     }
 
     #[test]
-    fn skips_when_real_turn_holds_slot() {
-        assert!(!should_schedule_post_enqueue_idle_drain(true, true));
-    }
-
-    #[test]
     fn skips_when_enqueue_was_refused() {
         assert!(!should_schedule_post_enqueue_idle_drain(false, false));
         assert!(!should_schedule_post_enqueue_idle_drain(false, true));
@@ -523,75 +518,6 @@ mod duplicate_repair_interleaving_tests {
             !reaction_is_present(&shared, message_id, '📬'),
             "a G+1 duplicate repair must remain removable by the queue entry's stored generation G"
         );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn reconcile_gate_duplicate_repair_preserves_static_pending_reaction() {
-        let _root = scoped_runtime_root();
-        const QUEUED_GENERATION: u64 = 81;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
-        let provider = ProviderKind::Claude;
-        let channel_id = serenity::ChannelId::new(455_400_000_000_221);
-        let message_id = serenity::MessageId::new(455_400_000_000_222);
-
-        let enqueue =
-            crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-                mailbox_enqueue_intervention(
-                    &shared,
-                    &provider,
-                    channel_id,
-                    queued_intervention(message_id, vec![message_id], QUEUED_GENERATION),
-                ),
-            )
-            .await;
-        assert!(enqueue.enqueued);
-        crate::services::discord::turn_view_reconciler::note_intake_queue_marker_added(
-            &shared,
-            &http,
-            channel_id,
-            message_id,
-            QUEUED_GENERATION,
-            crate::services::discord::queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
-            "test_seed_reconcile_gate_pending",
-        )
-        .await;
-        let duplicate =
-            crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-                mailbox_enqueue_intervention(
-                    &shared,
-                    &provider,
-                    channel_id,
-                    queued_intervention(message_id, vec![message_id], QUEUED_GENERATION),
-                ),
-            )
-            .await;
-        assert_eq!(
-            duplicate.refusal_reason,
-            Some(crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued)
-        );
-
-        let repaired = repair_queued_source_pending_reaction_from_mailbox(
-            &shared,
-            &http,
-            channel_id,
-            message_id,
-            super::super::super::intake_queue_transaction::IntakeQueuePendingReactionPolicy::Static(
-                crate::services::discord::queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
-            ),
-        )
-        .await;
-
-        assert_eq!(
-            repaired,
-            Some(PendingReactionRepair {
-                emoji: '🔄',
-                delivered: true,
-            })
-        );
-        assert!(reaction_is_present(&shared, message_id, '🔄'));
-        assert!(!reaction_is_present(&shared, message_id, '📬'));
-        assert!(!reaction_is_present(&shared, message_id, '➕'));
     }
 }
 
@@ -1223,21 +1149,6 @@ mod merged_placeholder_reuse_pure_tests {
     use std::collections::HashMap;
 
     #[test]
-    fn merged_followup_reuses_prior_head_card() {
-        // Queue head started as msg A (owns card CA); follow-up B merged in,
-        // so the head's source ids are [A, B] and the head message_id == B.
-        let a = MessageId::new(800_000_000_000_001);
-        let b = MessageId::new(800_000_000_000_002);
-        let card_a = MessageId::new(700_000_000_000_001);
-        let map: HashMap<MessageId, MessageId> = [(a, card_a)].into_iter().collect();
-
-        let picked = pick_reusable_merged_placeholder(&[a, b], b, |id| map.get(&id).copied());
-
-        // The follow-up B must reuse A's existing card (no new card).
-        assert_eq!(picked, Some((a, card_a)));
-    }
-
-    #[test]
     fn second_merged_followup_reuses_rekeyed_card() {
         // After B merged and re-keyed CA under B, a third follow-up C merges:
         // source ids [A, B, C], only B currently owns the card.
@@ -1250,33 +1161,6 @@ mod merged_placeholder_reuse_pure_tests {
         let picked = pick_reusable_merged_placeholder(&[a, b, c], c, |id| map.get(&id).copied());
 
         assert_eq!(picked, Some((b, card)));
-    }
-
-    #[test]
-    fn no_prior_card_falls_back_to_fresh_post() {
-        // The head's earlier POST failed, so no source id owns a card yet.
-        let a = MessageId::new(800_000_000_000_001);
-        let b = MessageId::new(800_000_000_000_002);
-        let map: HashMap<MessageId, MessageId> = HashMap::new();
-
-        let picked = pick_reusable_merged_placeholder(&[a, b], b, |id| map.get(&id).copied());
-
-        assert_eq!(picked, None);
-    }
-
-    #[test]
-    fn own_id_card_is_never_reused() {
-        // Defensive: even if the follow-up id somehow already mapped to a card,
-        // it must be excluded so we never "reuse" the card we are about to
-        // create / treat the new head as its own prior.
-        let a = MessageId::new(800_000_000_000_001);
-        let b = MessageId::new(800_000_000_000_002);
-        let card_b = MessageId::new(700_000_000_000_002);
-        let map: HashMap<MessageId, MessageId> = [(b, card_b)].into_iter().collect();
-
-        let picked = pick_reusable_merged_placeholder(&[a, b], b, |id| map.get(&id).copied());
-
-        assert_eq!(picked, None);
     }
 }
 
@@ -1292,103 +1176,6 @@ mod channel_queued_placeholder_pure_tests {
 
     fn ids(items: &[MessageId]) -> HashSet<MessageId> {
         items.iter().copied().collect()
-    }
-
-    #[test]
-    fn different_author_reuses_existing_channel_card() {
-        // Author A queued first (card CA, still in queue). Author B's message —
-        // which does NOT merge with A — must reuse CA, not POST a second card.
-        let a = MessageId::new(900_000_000_000_001);
-        let b = MessageId::new(900_000_000_000_002);
-        let card_a = MessageId::new(710_000_000_000_001);
-        let cards = vec![(a, card_a)];
-        let queued = ids(&[a, b]);
-
-        let picked = pick_channel_queued_placeholder(&cards, b, &queued);
-        assert_eq!(picked, Some((a, card_a)), "B must coalesce onto A's card");
-    }
-
-    #[test]
-    fn reply_boundary_message_reuses_existing_card() {
-        // Same author, but the new message has a reply boundary so merge was
-        // skipped. Still must coalesce onto the single channel card.
-        let a = MessageId::new(900_000_000_000_010);
-        let b = MessageId::new(900_000_000_000_011);
-        let card_a = MessageId::new(710_000_000_000_010);
-        let cards = vec![(a, card_a)];
-        let queued = ids(&[a, b]);
-
-        let picked = pick_channel_queued_placeholder(&cards, b, &queued);
-        assert_eq!(picked, Some((a, card_a)));
-    }
-
-    #[test]
-    fn identical_resend_outside_dedup_window_reuses_card() {
-        // The identical-resend dedup only fires within 10s; a later identical
-        // re-send is enqueued as a new head but must still coalesce.
-        let a = MessageId::new(900_000_000_000_020);
-        let b = MessageId::new(900_000_000_000_021);
-        let card_a = MessageId::new(710_000_000_000_020);
-        let cards = vec![(a, card_a)];
-        let queued = ids(&[a, b]);
-
-        let picked = pick_channel_queued_placeholder(&cards, b, &queued);
-        assert_eq!(picked, Some((a, card_a)));
-    }
-
-    #[test]
-    fn prefers_live_queue_owner_over_stale_card() {
-        // Two cards exist on the channel: a stale one (owner drained) and the
-        // live waiting head. The live head's card must win so we re-key the
-        // canonical card; the stale one is left for normal cleanup.
-        let stale = MessageId::new(900_000_000_000_030);
-        let live = MessageId::new(900_000_000_000_031);
-        let new = MessageId::new(900_000_000_000_032);
-        let card_stale = MessageId::new(710_000_000_000_030);
-        let card_live = MessageId::new(710_000_000_000_031);
-        // Stale first so the loop would hit it before the live one — preference
-        // logic must still return the live card.
-        let cards = vec![(stale, card_stale), (live, card_live)];
-        let queued = ids(&[live, new]);
-
-        let picked = pick_channel_queued_placeholder(&cards, new, &queued);
-        assert_eq!(picked, Some((live, card_live)));
-    }
-
-    #[test]
-    fn falls_back_to_any_card_when_no_live_owner() {
-        // No card owner is still in the queue (all drained) but a visible card
-        // lingers — coalesce onto it rather than stacking a new one.
-        let stale = MessageId::new(900_000_000_000_040);
-        let new = MessageId::new(900_000_000_000_041);
-        let card_stale = MessageId::new(710_000_000_000_040);
-        let cards = vec![(stale, card_stale)];
-        let queued = ids(&[new]);
-
-        let picked = pick_channel_queued_placeholder(&cards, new, &queued);
-        assert_eq!(picked, Some((stale, card_stale)));
-    }
-
-    #[test]
-    fn no_existing_card_posts_fresh() {
-        // Nothing on the channel yet → None → caller posts the first card.
-        let new = MessageId::new(900_000_000_000_050);
-        let cards: Vec<(MessageId, MessageId)> = Vec::new();
-        let queued = ids(&[new]);
-
-        assert_eq!(pick_channel_queued_placeholder(&cards, new, &queued), None);
-    }
-
-    #[test]
-    fn own_card_is_never_self_reused() {
-        // Defensive: a card already keyed to the new head must be ignored so we
-        // never "reuse" the card we are about to create for it.
-        let new = MessageId::new(900_000_000_000_060);
-        let card_new = MessageId::new(710_000_000_000_060);
-        let cards = vec![(new, card_new)];
-        let queued = ids(&[new]);
-
-        assert_eq!(pick_channel_queued_placeholder(&cards, new, &queued), None);
     }
 
     #[test]

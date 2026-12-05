@@ -4,11 +4,7 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 
-pub(super) fn recorded(owner: &HerdrOwner) -> (TestPostgresDb, sqlx::PgPool, HostedExecution) {
-    prepare(owner, true)
-}
-
-fn prepare(owner: &HerdrOwner, persist: bool) -> (TestPostgresDb, sqlx::PgPool, HostedExecution) {
+fn prepare(owner: &HerdrOwner) -> (TestPostgresDb, sqlx::PgPool, HostedExecution) {
     let mut context: BindingContext =
         serde_json::from_slice(&std::fs::read(&owner.context).unwrap()).unwrap();
     context.provider = "codex".into();
@@ -30,16 +26,6 @@ fn prepare(owner: &HerdrOwner, persist: bool) -> (TestPostgresDb, sqlx::PgPool, 
     );
     let database = owner.runtime.block_on(TestPostgresDb::create());
     let pool = owner.runtime.block_on(database.connect_and_migrate());
-    if persist {
-        owner.runtime.block_on(sqlx::query(
-            "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)"
-        )
-        .bind(format!("codex/owned-herdr/{NODE}:{}", owner.logical))
-        .bind("owned-herdr")
-        .bind(owner.channel.to_string())
-        .bind(raw)
-        .execute(&pool)).unwrap();
-    }
     (database, pool, record)
 }
 
@@ -49,7 +35,7 @@ fn missing_durable_pending_row_refuses_owned_first_input_pg() {
     let owner = HerdrOwner::start("codex", 7_272_614);
     let registry = owner.rig.registry_on_this_thread();
     owner.rig.answer("pane.read", codex_ready());
-    let (database, pool, record) = prepare(&owner, false);
+    let (database, pool, record) = prepare(&owner);
     let turn = owner.codex_turn(&pool);
     let entered = owner.runtime.enter();
     let waiting = owner.wait_for("codex", Lineage::Created);

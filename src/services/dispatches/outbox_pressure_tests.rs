@@ -118,12 +118,11 @@ async fn pressure_window_reports_skips_and_drain_attempts_between_warnings() {
     assert_eq!(pressure.poll_interval(), Duration::from_millis(750));
     assert!(pressure.yield_tick(busy(), "test-owner", now + Duration::from_secs(30)));
     let events = lines.events();
-    assert_eq!(events.len(), 4);
+    // A 20s clear is shorter than the hold, so re-entry stays one episode.
+    assert_eq!(events.len(), 3);
     field(&events[0], "WARN");
     field(&events[1], "DEBUG");
-    field(&events[2], "INFO");
-    assert!(events[2].contains("foreground pool pressure cleared"));
-    field(&events[3], "WARN");
+    field(&events[2], "DEBUG");
     for expected in [
         "skip_count=2",
         "drain_attempt_count=2",
@@ -131,7 +130,7 @@ async fn pressure_window_reports_skips_and_drain_attempts_between_warnings() {
         "window_elapsed_ms=30000",
         "last_completed_drain_elapsed_ms=10000",
     ] {
-        field(&events[3], expected);
+        field(&events[2], expected);
     }
 }
 
@@ -170,4 +169,99 @@ async fn pressure_window_uses_null_until_first_completed_drain() {
     field(&events[4], "last_completed_drain_elapsed_ms=50000");
     field(&events[4], "drain_attempt_count=0");
     field(&events[4], "claim_count=0");
+}
+
+/// Production pressure once flapped every 5-15s and logged a
+/// WARN + "cleared" INFO pair per flap (46 of each in 17 minutes).
+#[test]
+fn flapping_pressure_logs_one_warning_and_one_sustained_clear() {
+    let lines = Lines::default();
+    let _subscriber = tracing::subscriber::set_default(lines.subscriber());
+    let start = Instant::now();
+    let mut pressure = OutboxPressure::new(start);
+    let mut t = 0;
+    for gap in [5, 15, 5, 10, 15, 5, 5, 10, 15, 5] {
+        assert!(pressure.yield_tick(busy(), "test-owner", start + Duration::from_secs(t)));
+        t += gap;
+        assert!(!pressure.yield_tick(idle(), "test-owner", start + Duration::from_secs(t)));
+        t += gap;
+    }
+    assert!(!pressure.yield_tick(idle(), "test-owner", start + Duration::from_secs(t + 29)));
+    assert!(!pressure.yield_tick(idle(), "test-owner", start + Duration::from_secs(t + 30)));
+    let events = lines.events();
+    let at = |level: &str| {
+        events
+            .iter()
+            .filter(|l| l.split_whitespace().any(|p| p == level))
+            .count()
+    };
+    assert_eq!((at("WARN"), at("INFO")), (1, 1), "{events:#?}");
+    assert!(
+        events
+            .last()
+            .unwrap()
+            .contains("foreground pool pressure cleared")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pressure_clear_reports_episode_totals() {
+    use std::future::ready;
+
+    let lines = Lines::default();
+    let _subscriber = tracing::subscriber::set_default(lines.subscriber());
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let owner = "test-owner";
+    let mut pressure = OutboxPressure::new(start);
+    let transitions = || {
+        lines
+            .events()
+            .into_iter()
+            .filter(|line| {
+                line.split_whitespace()
+                    .any(|part| matches!(part, "WARN" | "INFO"))
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert!(!pressure.yield_tick(idle(), owner, at(0)));
+    pressure.drain(ready(11), || at(0)).await;
+    assert!(pressure.yield_tick(busy(), owner, at(1)));
+    assert!(!pressure.yield_tick(idle(), owner, at(6)));
+    pressure.drain(ready(2), || at(6)).await;
+    assert!(!pressure.yield_tick(idle(), owner, at(7)));
+    pressure.drain(ready(0), || at(7)).await;
+    assert!(pressure.yield_tick(busy(), owner, at(8)));
+    assert!(pressure.yield_tick(busy(), owner, at(31)));
+
+    assert!(!pressure.yield_tick(idle(), owner, at(36)));
+    pressure.drain(ready(3), || at(36)).await;
+    assert!(pressure.yield_tick(busy(), owner, at(40)));
+    assert!(pressure.yield_tick(busy(), owner, at(61)));
+
+    assert!(!pressure.yield_tick(idle(), owner, at(66)));
+    pressure.drain(ready(5), || at(66)).await;
+    assert!(!pressure.yield_tick(idle(), owner, at(95)));
+    assert_eq!(transitions().len(), 1);
+    assert!(!pressure.yield_tick(idle(), owner, at(96)));
+
+    pressure.drain(ready(13), || at(96)).await;
+    assert!(pressure.yield_tick(busy(), owner, at(97)));
+    assert!(!pressure.yield_tick(idle(), owner, at(102)));
+    pressure.drain(ready(7), || at(102)).await;
+    assert!(!pressure.yield_tick(idle(), owner, at(132)));
+
+    let events = transitions();
+    assert_eq!(events.len(), 4, "{events:#?}");
+    for (pair, (skips, attempts, claims)) in events.chunks_exact(2).zip([(5, 4, 10), (1, 1, 7)]) {
+        field(&pair[0], "WARN");
+        assert!(pair[0].contains("yielding drain to foreground under pool pressure"));
+        let clear = &pair[1];
+        field(clear, "INFO");
+        assert!(clear.contains("foreground pool pressure cleared"));
+        field(clear, &format!("episode_skip_count={skips}"));
+        field(clear, &format!("episode_drain_attempt_count={attempts}"));
+        field(clear, &format!("episode_claim_count={claims}"));
+    }
 }

@@ -1971,7 +1971,7 @@
         }
       },
       "response": {
-        "error": "provider must be one of claude|codex|opencode|qwen"
+        "error": "provider must be one of claude|codex|qwen"
       },
       "scenario": "error",
       "status": 400
@@ -2031,7 +2031,6 @@
         "enum": [
           "claude",
           "codex",
-          "opencode",
           "qwen"
         ],
         "location": "body",
@@ -2226,7 +2225,7 @@
       },
       "delegation": {
         "default": false,
-        "description": "Delegation: the server mints origin_id (dlg:<requester channel>:<nonce>:<target>) and returns it, posts an accept card with [상태]/[중단] in the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
+        "description": "Delegation: returns the supplied origin_id or mints one when omitted, posts an accept card with [상태]/[중단] in the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -2256,7 +2255,7 @@
         "type": "object"
       },
       "origin_id": {
-        "description": "Accepted-input id the execution's receipt names, as on turn/start (not allowed with delegation=true)",
+        "description": "Accepted-input id the execution's receipt names, as on turn/start. A delegation rejects an ID already assigned to a different requester or worker.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -5743,6 +5742,56 @@
   },
   {
     "category": "ops",
+    "curl_example": "curl -H 'Authorization: Bearer <dashboard-token>' 'http://localhost:8787/api/search?q=8377'",
+    "description": "Read-only search using dashboard authentication. Returns up to 30 results, with at most 10 per kind (agent, campaign, card, pr, routine). Campaigns share the limit and carry source legacy or server. Matching is case-insensitive and literal. Exact IDs and numbers rank ahead of prefixes and substrings. Search covers IDs, names or titles, repository names and issue or PR numbers where present. PRs use the linked card title and a repo#number ID. Only undeleted cards and PRs linked to visible cards are returned. PRs require a registered repository. Result strings are redacted for secrets and email addresses. Each result has kind, id and title, plus status, repo and number when available. A database failure returns HTTP 500.",
+    "error_example": {
+      "request": {
+        "query": {
+          "q": "8377"
+        }
+      },
+      "response": {
+        "code": "database",
+        "context": {},
+        "error": "search database unavailable"
+      },
+      "scenario": "error",
+      "status": 500
+    },
+    "example": {
+      "request": {
+        "query": {
+          "q": "8377"
+        }
+      },
+      "response": {
+        "results": [
+          {
+            "id": "owner/repo#8377",
+            "kind": "pr",
+            "number": 8377,
+            "repo": "owner/repo",
+            "status": "create-pr",
+            "title": "Dashboard search"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "q": {
+        "description": "Search term. Missing, empty or whitespace-only terms return an empty results array.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/search"
+  },
+  {
+    "category": "ops",
     "description": "Get hourly Memento logical call counts and dedup hit rates",
     "example": {
       "request": {
@@ -5968,11 +6017,11 @@
   },
   {
     "category": "dispatches",
-    "description": "List dispatched sessions with recovery identifiers for active dispatch, tmux session, thread channel, and linked auto-queue entry/run/slot when available.",
+    "description": "List dispatched sessions with owner routing and recovery identifiers. Set view=live to include active, waiting, and idle sessions even without a dispatch. This view excludes aborted and disconnected sessions and resolves activity using stored state and heartbeat. It takes precedence over includeMerged=1, which on its own includes terminal session history.",
     "example": {
       "request": {
         "query": {
-          "all": false
+          "view": "live"
         }
       },
       "response": {
@@ -9153,7 +9202,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/opencode/qwen)",
+        "description": "Filter by provider id (claude/codex/qwen)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -9215,7 +9264,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/opencode/qwen)",
+        "description": "Filter by provider id (claude/codex/qwen)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -9296,7 +9345,21 @@
   },
   {
     "category": "ops",
-    "description": "Cached rate limits per provider and auth profile. Missing profile_id is read as default.",
+    "description": "Quota observations from the serving node, available in Full and Runner profiles under the configured API authentication. Returns hostname, instance_id and provider entries for claude, codex, antigravity_claude and antigravity_gemini. Provider status is ok, stale (last Claude snapshot after a failed refresh) or unavailable (accounts empty). Accounts expose only slot_id, masked label, active, paused, measured_at and windows. Claude windows are 5h, 7d and fable_7d. Codex windows are 5h, 7d and credits. Both Antigravity entries expose an unmeasured usage window. Missing measurements have used: null. Reported credits use native units and may include a balance. Valid reset times use resets_at_kst with +09:00. Account state and measurement timestamps may be null.",
+    "method": "GET",
+    "path": "/api/quotas/local",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Quota observations for the serving node and registered peers. Requires an admin API runtime profile and uses the configured API authentication. Returns registry_status (ok or unavailable) and a nodes array. Each node has instance_id, hostname, lookup_status (reached, lookup_failed or unsupported), nullable lookup_error, and providers in the same format as /api/quotas/local. A timed-out peer has lookup_error timeout. A peer returning 404 is unsupported. Failed and unsupported nodes have providers: null. Reached nodes preserve provider status, measured zeroes, null measurements, and +09:00 reset times. The response is available when individual peers or the registry fail.",
+    "method": "GET",
+    "path": "/api/quotas/overview",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Cached rate limits per provider and auth profile. Missing profile_id is read as default. Unmeasured Codex buckets return used and remaining as null after refresh. A missing Codex reset is null.",
     "example": {
       "request": {},
       "response": {
@@ -9445,6 +9508,172 @@
       }
     },
     "path": "/api/home/kpi-trends",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues whose `period_end` is more than 7 calendar days ago. Answers the summary only.",
+    "error_example": {
+      "request": {
+        "body": {
+          "data_model": {},
+          "messages": [],
+          "period_end": "2026-12-02",
+          "period_start": "2026-12-03",
+          "title": "12월 3일 릴리스 노트"
+        }
+      },
+      "response": {
+        "code": "validation",
+        "error": "period_start must not be after period_end"
+      },
+      "scenario": "validation",
+      "status": 400
+    },
+    "example": {
+      "request": {
+        "body": {
+          "data_model": {
+            "deploys": 3
+          },
+          "messages": [
+            {
+              "beginRendering": {
+                "surfaceId": "main"
+              }
+            }
+          ],
+          "period_end": "2026-12-03",
+          "period_start": "2026-12-02",
+          "title": "12월 3일 릴리스 노트"
+        }
+      },
+      "response": {
+        "created_at": "2026-12-03T00:00:05Z",
+        "expired_deleted": 0,
+        "id": 12,
+        "period_end": "2026-12-03",
+        "period_start": "2026-12-02",
+        "replaced": false,
+        "title": "12월 3일 릴리스 노트",
+        "updated_at": "2026-12-03T00:00:05Z"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "PUT",
+    "params": {
+      "data_model": {
+        "description": "A2UI data model object, stored as given.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      },
+      "messages": {
+        "description": "A2UI message array, stored as given.",
+        "location": "body",
+        "required": true,
+        "type": "array"
+      },
+      "period_end": {
+        "description": "Period end date, YYYY-MM-DD; not before period_start.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "period_start": {
+        "description": "Period start date, YYYY-MM-DD.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "title": {
+        "description": "Non-empty issue title.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/release-notes",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "List retained release-note issue summaries, newest `period_end` first. Issues whose `period_end` is more than 7 calendar days ago are hidden.",
+    "example": {
+      "request": {},
+      "response": {
+        "notes": [
+          {
+            "created_at": "2026-12-03T00:00:05Z",
+            "id": 12,
+            "period_end": "2026-12-03",
+            "period_start": "2026-12-02",
+            "title": "12월 3일 릴리스 노트",
+            "updated_at": "2026-12-03T00:00:05Z"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/release-notes",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown ids and issues whose `period_end` is more than 7 calendar days ago answer 404.",
+    "error_example": {
+      "request": {
+        "path": {
+          "id": 999
+        }
+      },
+      "response": {
+        "code": "not_found",
+        "error": "release note not found"
+      },
+      "scenario": "not_found",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "path": {
+          "id": 12
+        }
+      },
+      "response": {
+        "created_at": "2026-12-03T00:00:05Z",
+        "data_model": {
+          "deploys": 3
+        },
+        "id": 12,
+        "messages": [
+          {
+            "beginRendering": {
+              "surfaceId": "main"
+            }
+          }
+        ],
+        "period_end": "2026-12-03",
+        "period_start": "2026-12-02",
+        "title": "12월 3일 릴리스 노트",
+        "updated_at": "2026-12-03T00:00:05Z"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Release-note id from the list.",
+        "location": "path",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/release-notes/{id}",
     "subcategory": "analytics"
   },
   {
@@ -10382,14 +10611,15 @@
   },
   {
     "category": "ops",
-    "description": "List Claude accounts with 5h/7d usage from cswap --list --json (60s server cache). Reports installed=false with an install hint when cswap is absent.",
+    "description": "List Claude accounts with masked slot labels and usage from the 60s server cache. A failed refresh can return cached usage with status usage_data_stale. If cswap is absent, reports not_installed with an install hint.",
     "example": {
       "request": null,
       "response": {
         "accounts": [
           {
             "active": true,
-            "email": "user@example.com",
+            "label": "#2",
+            "number": 2,
             "usage": {
               "fiveHour": {
                 "pct": 12,
@@ -10399,12 +10629,20 @@
                 "pct": 40,
                 "resetsAt": "2026-01-04T00:00:00Z"
               }
-            }
+            },
+            "usageAgeSeconds": 0,
+            "usageFetchedAt": "2026-01-01T00:00:00Z",
+            "usageStatus": "ok"
           }
         ],
-        "fetched_at": "2026-01-01T00:00:00Z",
+        "activeAccountNumber": 2,
+        "cacheTtlSeconds": 60,
+        "fetchedAt": "2026-01-01T00:00:00Z",
         "hostname": "mac-mini",
-        "installed": true
+        "schemaVersion": 1,
+        "servedAt": "2026-01-01T00:00:00Z",
+        "status": "ok",
+        "usageDataStale": false
       },
       "scenario": "happy",
       "status": 200
@@ -10515,7 +10753,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Provider id (claude, codex, grok, qwen, opencode)",
+        "description": "Provider id (claude, codex, grok, qwen)",
         "location": "path",
         "required": true,
         "type": "string"
@@ -10645,22 +10883,29 @@
   },
   {
     "category": "ops",
-    "description": "Switch the machine-global Claude auth via cswap --switch-to (single-flight, 20s timeout). Schedules a best-effort leader rate-limit refresh; the switch applies on the receiving node only.",
+    "description": "Switch the machine-global Claude auth by account slot via cswap --switch-to (single-flight, 20s timeout). Schedules a best-effort leader rate-limit refresh; the switch applies on the receiving node only.",
     "example": {
       "request": {
         "body": {
-          "account": "user@example.com"
+          "account": "2"
         }
       },
       "response": {
-        "from": "old@example.com",
+        "from": null,
         "hostname": "mac-mini",
-        "rate_limit_refresh": {
-          "scheduled": true
+        "instanceId": null,
+        "rateLimitRefresh": {
+          "dispatchGateRefreshed": false,
+          "error": null,
+          "reason": "refresh_scheduled",
+          "refreshedAt": null,
+          "triggered": true
         },
-        "reason": null,
+        "schemaVersion": 1,
+        "status": "ok",
         "switched": true,
-        "to": "user@example.com"
+        "switchedAt": "2026-01-01T00:00:00Z",
+        "to": null
       },
       "scenario": "happy",
       "status": 200
@@ -10668,7 +10913,7 @@
     "method": "POST",
     "params": {
       "account": {
-        "description": "Account number or email as shown by the list endpoint",
+        "description": "Account slot number from the list endpoint, encoded as a string",
         "location": "body",
         "required": true,
         "type": "string"
@@ -11471,7 +11716,7 @@
         "type": "string"
       },
       "nodes": {
-        "description": "Full DAG: id/title/status/stage/group/round, dependencies, assignee/session_id/provider, issue_url/pr_url/head_sha, details/acceptance/findings/evidence/evidence_records/next_action/blocker, optional summary/benefit/post_merge_hold (work left after merge; while set a closed issue does not complete the node). Optional group is trimmed; blank/omitted/null stays unclassified, independent of stage/status. See docs/campaign-ledger.md.",
+        "description": "Full DAG: id/title/status/stage/group/round, dependencies, assignee/session_id/provider, issue_url/pr_url/head_sha, details/acceptance/findings/evidence/evidence_records/next_action/blocker, optional summary/benefit/post_merge_hold (work left after merge; while set a closed issue does not complete the node). Optional phase: design|implement|review|repair|landing_prep|ci|deploy_check or null; server-owned attempts (ignored on input) adds one each time phase enters repair. Optional group is trimmed; blank/omitted/null stays unclassified, independent of stage/status. See docs/campaign-ledger.md.",
         "location": "body",
         "required": false,
         "type": "array"
@@ -11615,7 +11860,7 @@
         "type": "string"
       },
       "nodes": {
-        "description": "Complete replacement DAG, including durable evidence, next actions and optional group labels. Group changes share revision CAS/history; blank/omitted/null means unclassified.",
+        "description": "Complete replacement DAG, including durable evidence, next actions and optional group labels. Group changes share revision CAS/history; blank/omitted/null means unclassified. A supplied attempts is ignored; the server keeps it and adds one when phase enters repair.",
         "location": "body",
         "required": false,
         "type": "array"
@@ -11827,6 +12072,12 @@
         "location": "path",
         "required": true,
         "type": "string"
+      },
+      "phase": {
+        "description": "design|implement|review|repair|landing_prep|ci|deploy_check, or null to clear; entering repair adds one to the read-only attempts.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "post_merge_hold": {
         "description": "Remaining post-merge work; null clears it.",
@@ -12052,7 +12303,7 @@
   },
   {
     "category": "agents",
-    "description": "Store a Decision request an agent asks its operator: a question with two to five options. The request is stored once per idempotency key within the agent and its logical channel; the same key, body and capability answers the same request (created=false), another body or capability gets 409 idempotency_conflict. Only the SHA-256 of the requester capability is stored. Nothing is posted to Discord yet: the answer is 202 with publication=pending, and no button or notice exists. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
+    "description": "Store a Decision request an agent asks its operator: a question with two to five options. The request is stored once per idempotency key within the agent and its logical channel; the same key, body and capability answers the same request (created=false), another body or capability gets 409 idempotency_conflict. Only the SHA-256 of the requester capability is stored. The answer is 202 with the stored publication state. A new request starts pending (no journal). A replay can report posting (in progress or outcome unknown), disabled (starter confirmed), or post_failed (definite rejection). When present, forum_id, forum_thread_id and forum_message_id are string IDs and publication_error is the rejection reason. This route currently stores the request without dispatching a Discord post. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
     "error_example": {
       "request": {
         "body": {
@@ -12101,7 +12352,7 @@
         "request_id": "00000000-0000-4000-8000-000000000002"
       },
       "scenario": "happy",
-      "status": 200
+      "status": 202
     },
     "method": "POST",
     "params": {
@@ -12164,7 +12415,7 @@
   },
   {
     "category": "agents",
-    "description": "Read a stored Decision request as its requester: its agent, channels, ref, title, context and options, with publication=pending while nothing is posted. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Read a stored Decision request as its requester: its agent, channels, ref, title, context and options. The publication fields are the same as in POST /api/decisions: pending before the journal, posting during the attempt or while its outcome is unknown, disabled for a confirmed starter, or post_failed on definite rejection. Optional fields are forum_id, forum_thread_id, forum_message_id and publication_error. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "path": {
@@ -12602,6 +12853,32 @@
       }
     },
     "path": "/api/agents/{id}/anchors"
+  },
+  {
+    "category": "queue",
+    "description": "List human waits for all open server campaigns without query parameters or detail reads. Rows are ordered by campaign_id, then node_id. human_status is decision_required, awaiting_approval, awaiting_deploy or awaiting_start. wait_started_at is the RFC 3339 opening time of the current bound gate through the campaign snapshot's event sequence, or null when unavailable. A successful empty result is {waits:[]}. Requires dashboard authentication and uses Cache-Control: no-store. PostgreSQL unavailable is 503 and other read errors are 500.",
+    "example": {
+      "request": {},
+      "response": {
+        "waits": [
+          {
+            "campaign_id": "release",
+            "campaign_title": "Release",
+            "human_status": "awaiting_approval",
+            "issue_url": "https://github.com/itismyfield/AgentDesk/issues/7438",
+            "node_id": "a",
+            "source": "server",
+            "title": "Verify release",
+            "wait_started_at": "2026-11-19T00:00:00Z"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/human-waits",
+    "subcategory": "campaigns"
   },
   {
     "category": "queue",
