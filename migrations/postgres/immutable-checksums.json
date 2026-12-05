@@ -1007,6 +1007,11 @@
       "version": 208
     },
     {
+      "path": "migrations/postgres/0209_decision_publications.sql",
+      "sha256": "bbc0410998806309b3067662b81049ec4d93b47c33b8af6d564a959caa332f71",
+      "version": 209
+    },
+    {
       "path": "migrations/postgres/0214_message_outbox_circuit_stamp_validate.sql",
       "sha256": "1679a7a13eb1d6d18ea0515f4bbc5d5015a0d272629db250afe3fb9f2b3bd32d",
       "version": 214
