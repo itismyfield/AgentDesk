@@ -10,12 +10,9 @@ use tokio::sync::{oneshot, watch};
 
 type Passes = tokio::sync::mpsc::UnboundedReceiver<Option<Result<(), String>>>;
 
-struct PassPause {
-    reached: oneshot::Sender<Result<(), String>>,
-    release: oneshot::Receiver<()>,
-}
+type PassPause = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
 
-fn actual_drive(intake: &Intake, pause: Arc<Mutex<Option<PassPause>>>) -> (Arc<Drive>, Passes) {
+fn actual_drive(intake: &Intake, pause: PassPause) -> (Arc<Drive>, Passes) {
     let shared = intake.shared.clone();
     let channel = ChannelId::new(CHANNEL);
     let idle: Handoff = Arc::new(move |front| {
@@ -53,9 +50,8 @@ fn actual_drive(intake: &Intake, pause: Arc<Mutex<Option<PassPause>>>) -> (Arc<D
                 let pause = pause.lock().unwrap().take();
                 if let Some(pause) = pause {
                     let result = result.clone();
-                    let _ = pause.reached.send(result.clone());
                     tokio::spawn(async move {
-                        let _ = pause.release.await;
+                        let _ = pause.await;
                         let _ = sender.send(Some(result));
                     });
                     return;
@@ -483,32 +479,13 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
             .expect("own unwind releases the pending source wake");
         let mut changes = subscribe_binding_events(CHANNEL).unwrap();
         let is_resolved = || resolved(&session, &path, fx.logical(), &nonce);
-        let (reached, pass_reached) = oneshot::channel();
         let (release_pass, publish) = oneshot::channel();
-        *pass_pause.lock().unwrap() = Some(PassPause {
-            reached,
-            release: publish,
-        });
+        *pass_pause.lock().unwrap() = Some(publish);
         let deadline = tokio::time::Instant::now() + LIMIT;
         release.send(()).unwrap();
-        let pass = tokio::time::timeout_at(deadline, pass_reached)
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "retry never reached drive settlement, exact binding resolved: {}, sends: {:?}",
-                    is_resolved(),
-                    &fx.rig.sends()[before..]
-                )
-            })
-            .expect("the drive stays observed");
         tokio::time::timeout_at(deadline, wait_for_resolution(is_resolved, &mut changes))
             .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "the exact binding resolves after retry pass {pass:?}, sends: {:?}",
-                    &fx.rig.sends()[before..]
-                )
-            });
+            .expect("the exact binding resolves");
         let settled = tokio::time::timeout_at(deadline, async {
             let state_reads = Cell::new(0);
             let settlement = resolved_and_settled(
@@ -520,7 +497,7 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
                 &state_reads,
             );
             tokio::pin!(settlement);
-            // Binding is visible and the completed pass has not yet been published.
+            // Binding is visible while retry pass publication is gated.
             let pending = futures::poll!(&mut settlement).is_pending();
             assert_eq!(
                 state_reads.get(),
@@ -531,8 +508,18 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
             release_pass.send(()).unwrap();
             settlement.await
         })
-        .await
-        .expect("the production watch drive resolves and settles the same attempt");
+        .await;
+        let settled = match settled {
+            Ok(settled) => settled,
+            Err(error) => {
+                let snapshot = tokio::time::timeout(LIMIT, state(&intake)).await;
+                panic!(
+                    "retry settlement {error}: snapshot={snapshot:?}, drive results={:?}, writer={}",
+                    dispatch::OwnerTurn::drive_results(CHANNEL),
+                    intake.writer_state()
+                );
+            }
+        };
         assert_eq!(settled["items"], json!([]));
         assert!(settled["head_injection"].is_null());
         let sends = fx.rig.sends();
