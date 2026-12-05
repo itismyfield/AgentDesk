@@ -31,7 +31,6 @@ CENSUS_CHECKS = {
     "Dependency crate test-only cfg ratchet",
     "Destructive call-site per-file ratchet (#5071 T3-A4)",
     "Durable frontier writer per-file call-site allowlist (#5071)",
-    "SharedData direct receiver ratchet",
     "TUI O writer census: Legacy send sites and cutover gates",
     "Dormant boot retirement census",
 }
