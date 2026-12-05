@@ -2478,6 +2478,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/codex.rs`
 - `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
+- `src/services/discord/commands/control.rs`
 - `src/services/discord/health.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/outbound/turn_output_controller.rs`
