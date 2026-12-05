@@ -74,21 +74,29 @@ pub async fn sweep_orphan_tui_anchor_reactions(
         marker_anchors.contains(&(channel_id, anchor_message_id))
     };
     // Recheck ownership at removal time under the target lock.
-    let holds_before_removal = |channel_id: u64, anchor_message_id: u64| {
-        !matches!(
+    let removal_hold_reason = |channel_id: u64, anchor_message_id: u64| {
+        if !matches!(
             tui_direct_pending_start::holds_for_retention(
                 provider,
                 channel_id,
                 Some(anchor_message_id)
             ),
             Ok(false)
-        ) || !matches!(
+        ) {
+            Some("pending_start_held_or_unreadable")
+        } else if !matches!(
             tui_direct_abort_marker::holds_for_retention(provider, channel_id, anchor_message_id),
             Ok(false)
-        ) || !matches!(
+        ) {
+            Some("abort_marker_held_or_unreadable")
+        } else if !matches!(
             inflight::load_inflight_state_read_only_result(provider, channel_id),
             Ok(None)
-        )
+        ) {
+            Some("inflight_held_or_unreadable")
+        } else {
+            None
+        }
     };
     let now = SystemTime::now();
     let cleared = sweep_orphan_tui_anchors_with_probes(
@@ -98,7 +106,7 @@ pub async fn sweep_orphan_tui_anchor_reactions(
         Duration::from_secs(ORPHAN_TUI_ANCHOR_MIN_AGE_SECS),
         &has_live_inflight,
         &has_valid_marker,
-        &holds_before_removal,
+        &|channel, message| removal_hold_reason(channel, message).is_some(),
         "orphan_tui_anchor_sweep",
     )
     .await;
@@ -107,7 +115,7 @@ pub async fn sweep_orphan_tui_anchor_reactions(
             &shared.turn_view_reconciler,
             shared,
             now,
-            &holds_before_removal,
+            &removal_hold_reason,
         )
         .await
 }

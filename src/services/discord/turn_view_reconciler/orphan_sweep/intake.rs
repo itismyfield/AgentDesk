@@ -21,7 +21,7 @@ pub(super) async fn sweep(
     reconciler: &TurnViewReconciler,
     shared: &SharedData,
     now: SystemTime,
-    held: &(dyn Fn(u64, u64) -> bool + Send + Sync),
+    removal_hold_reason: &(dyn Fn(u64, u64) -> Option<&'static str> + Send + Sync),
 ) -> usize {
     let Some(cutoff) = runtime_retention::cutoff(now) else {
         return 0;
@@ -94,7 +94,7 @@ pub(super) async fn sweep(
     }
     let mut swept = 0;
     for candidate in candidates {
-        if clear(reconciler, shared, &candidate, cutoff, held).await {
+        if clear(reconciler, shared, &candidate, cutoff, removal_hold_reason).await {
             swept += 1;
         }
     }
@@ -118,15 +118,32 @@ async fn clear(
     shared: &SharedData,
     candidate: &Candidate,
     cutoff: SystemTime,
-    held: &(dyn Fn(u64, u64) -> bool + Send + Sync),
+    removal_hold_reason: &(dyn Fn(u64, u64) -> Option<&'static str> + Send + Sync),
 ) -> bool {
     let lock = reconciler.target_lock(candidate.target);
     let guard = lock.lock().await;
-    let swept = clear_locked(reconciler, shared, candidate, cutoff, held, &lock).await;
+    let result = clear_locked(
+        reconciler,
+        shared,
+        candidate,
+        cutoff,
+        removal_hold_reason,
+        &lock,
+    )
+    .await;
     drop(guard);
     drop(lock);
     reconciler.prune_target_lock_if_idle(candidate.target);
-    swept
+    if let Err(reason) = result {
+        tracing::info!(
+            channel_id = candidate.target.channel_id.get(),
+            message_id = candidate.target.message_id.get(),
+            native_residue = candidate.native_generation.is_some(),
+            reason,
+            "intake reaction cleanup deferred"
+        );
+    }
+    result.is_ok()
 }
 
 fn read_target(path: &Path) -> Option<PersistedTargetState> {
@@ -159,9 +176,9 @@ async fn clear_locked(
     shared: &SharedData,
     candidate: &Candidate,
     cutoff: SystemTime,
-    held: &(dyn Fn(u64, u64) -> bool + Send + Sync),
+    removal_hold_reason: &(dyn Fn(u64, u64) -> Option<&'static str> + Send + Sync),
     lock: &Arc<tokio::sync::Mutex<()>>,
-) -> bool {
+) -> Result<(), &'static str> {
     let Candidate {
         path,
         target,
@@ -169,10 +186,10 @@ async fn clear_locked(
     } = candidate;
     let target = *target;
     let Some(modified) = runtime_retention::regular_file_modified(path) else {
-        return false;
+        return Err("intake_metadata_unavailable");
     };
     let Some(record) = read_target(path) else {
-        return false;
+        return Err("intake_record_unreadable");
     };
     if record.provider != shared.provider.as_str()
         || record.kind != target.kind.as_str()
@@ -186,31 +203,41 @@ async fn clear_locked(
                 | LIVE_QUEUED_MARKER_STATE_VERSION
         )
     {
-        return false;
+        return Err("intake_record_mismatch");
     }
     let native = native_generation.is_some_and(|generation| {
         record.owner_generation == generation && is_native_residue(shared, &record, target)
     });
     if !native && (native_generation.is_some() || modified > cutoff) {
-        return false;
+        return Err("intake_candidate_changed");
     }
     let terminal = TurnViewState::from_str(&record.applied).is_some_and(TurnViewState::terminal);
-    if mailbox_holds(shared, target).await
-        || (!terminal && native_holds(shared, target).await)
-        || disk_holds(shared, target, record.token_hash.as_deref())
-        || held(target.channel_id.get(), target.message_id.get())
-        || (native
-            && !matches!(
-                crate::services::discord::tui_direct_pending_start::holds_for_retention(
-                    &shared.provider,
-                    record.channel_id,
-                    None
-                ),
-                Ok(false)
-            ))
-        || runtime_retention::regular_file_modified(path) != Some(modified)
+    if mailbox_holds(shared, target).await {
+        return Err("mailbox_holds_input");
+    }
+    if !terminal && let Some(reason) = native_hold_reason(shared, target).await {
+        return Err(reason);
+    }
+    if disk_holds(shared, target, record.token_hash.as_deref()) {
+        return Err("disk_queue_held_or_unreadable");
+    }
+    if let Some(reason) = removal_hold_reason(record.channel_id, record.message_id) {
+        return Err(reason);
+    }
+    if native
+        && !matches!(
+            crate::services::discord::tui_direct_pending_start::holds_for_retention(
+                &shared.provider,
+                record.channel_id,
+                None
+            ),
+            Ok(false)
+        )
     {
-        return false;
+        return Err("native_pending_start_held_or_unreadable");
+    }
+    if runtime_retention::regular_file_modified(path) != Some(modified) {
+        return Err("intake_modified_during_recheck");
     }
     let source = if native {
         NATIVE_RESIDUE
@@ -218,7 +245,7 @@ async fn clear_locked(
         INTAKE_RETENTION_SOURCE
     };
     let Some(current) = reconciler.load_persisted_target(target, shared, source) else {
-        return false;
+        return Err("persisted_target_unavailable");
     };
     let delivery = if native {
         reconciler
@@ -241,11 +268,14 @@ async fn clear_locked(
         TurnViewDelivery::Delivered
     };
     if delivery == TurnViewDelivery::Failed {
-        return false;
+        return Err("reaction_delivery_failed");
     }
     reconciler.discard_target_locked(target, source, lock);
-    let cleared = matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
-    if native && cleared {
+    if !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err("intake_delete_unconfirmed");
+    }
+    if native {
         tracing::info!(
             channel_id = target.channel_id.get(),
             message_id = target.message_id.get(),
@@ -253,48 +283,53 @@ async fn clear_locked(
             "native first-input reaction cleanup resolved"
         );
     }
-    cleared
+    Ok(())
 }
 
-async fn native_holds(shared: &SharedData, target: TurnViewTarget) -> bool {
+async fn native_hold_reason(shared: &SharedData, target: TurnViewTarget) -> Option<&'static str> {
     if shared.provider != ProviderKind::Claude {
-        return false;
+        return None;
     }
     #[cfg(unix)]
     {
         let Some(root) = crate::services::discord::runtime_store::runtime_root() else {
-            return true;
+            return Some("native_runtime_root_unavailable");
         };
         return tokio::task::spawn_blocking(move || {
             let history = Registry::at(root.join("injected_frames.json"));
-            crate::services::discord::inflight::native_boot_records_held(
+            let Ok((records, held)) = crate::services::discord::inflight::native_boot_records_held(
                 &root,
                 &ProviderKind::Claude,
-            )
-            .map_or(true, |(records, held)| {
-                // Any refused record still holds the cleanup, as a refused boot read did.
-                !held.is_empty()
-                    || records.iter().any(|record| {
-                        let ticket = &record.settlement.ticket;
-                        let identity = &ticket.key["identity"];
-                        let message = target.message_id.get();
-                        !record.settlement.cleanup_complete
-                            && ticket.channel_id == target.channel_id.get()
-                            && (identity["primary"] == message
-                                || identity["sources"].as_array().is_some_and(|sources| {
-                                    sources.iter().any(|source| source["message_id"] == message)
-                                }))
-                            // An archived revision can predate cleanup of this same ticket.
-                            && !history.try_native_settlement(&record.namespace, ticket)
-                                .is_ok_and(|current| current.cleanup_complete)
-                    })
-            })
+            ) else {
+                return Some("native_custody_unreadable");
+            };
+            if held.contains_key(&target.channel_id.get()) {
+                return Some("native_custody_channel_refused");
+            }
+            records
+                .iter()
+                .any(|record| {
+                    let ticket = &record.settlement.ticket;
+                    let identity = &ticket.key["identity"];
+                    let message = target.message_id.get();
+                    !record.settlement.cleanup_complete
+                        && ticket.channel_id == target.channel_id.get()
+                        && (identity["primary"] == message
+                            || identity["sources"].as_array().is_some_and(|sources| {
+                                sources.iter().any(|source| source["message_id"] == message)
+                            }))
+                        // An archived revision can predate cleanup of this same ticket.
+                        && !history
+                            .try_native_settlement(&record.namespace, ticket)
+                            .is_ok_and(|current| current.cleanup_complete)
+                })
+                .then_some("native_input_owned")
         })
         .await
-        .unwrap_or(true);
+        .unwrap_or(Some("native_custody_probe_failed"));
     }
     #[cfg(not(unix))]
-    false
+    None
 }
 
 async fn mailbox_holds(shared: &SharedData, target: TurnViewTarget) -> bool {
