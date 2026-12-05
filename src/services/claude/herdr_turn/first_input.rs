@@ -44,6 +44,7 @@ impl Attached {
             transcript,
             target,
             bound,
+            resumed: false,
             awaiting_clear,
             physical,
         }
@@ -109,6 +110,7 @@ pub fn owned_pending_prompt_for_tests(
             transcript: transcript.clone(),
             target: gate(record)?,
             bound: true,
+            resumed: false,
             awaiting_clear: false,
             physical: physical(record),
         })
@@ -839,6 +841,7 @@ pub mod regression_tests {
                 transcript: transcript.to_path_buf(),
                 target: herdr_endpoints().target(&record).unwrap(),
                 bound: true,
+                resumed: false,
                 awaiting_clear: false,
                 physical: None,
             },
