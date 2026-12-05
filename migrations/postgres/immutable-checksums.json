@@ -1017,6 +1017,11 @@
       "version": 210
     },
     {
+      "path": "migrations/postgres/0211_message_outbox_cancelled_metadata_validate.sql",
+      "sha256": "8d1ff27ec559c0c3773c0d462c879551d46f602cde262c96605aa7c3904d48c0",
+      "version": 211
+    },
+    {
       "path": "migrations/postgres/0212_intake_outbox_replay_disposition_validate.sql",
       "sha256": "a31b0a9b23ade7c1ca815702268b2274b2832f2e76e4b158fa24c54bbf21c0e5",
       "version": 212
