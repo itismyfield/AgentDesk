@@ -151,7 +151,7 @@ pub mod stale_read_test_support;
 pub use removal::{invalidate_stale_generation_scoped, load_inflight_probe_scoped};
 #[cfg(unix)]
 pub(in crate::services::discord) use removal::{
-    native_boot_records, persist_native_boot_record_off_worker, preserve_native_before_discard,
+    native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
 };
 pub mod restart_mark;
 #[cfg(test)]
