@@ -759,7 +759,7 @@ fn review_lite_and_lite_prompts_omit_tool_feedback_contract() {
 }
 
 fn build_shared_prompt_profile_for_test(
-    binding: &RoleBinding,
+    binding: Option<&RoleBinding>,
     profile: DispatchProfile,
     shared_prompt_profile: SharedPromptProfile,
     shared_knowledge: Option<&str>,
@@ -772,7 +772,7 @@ fn build_shared_prompt_profile_for_test(
         ChannelId::new(1),
         ChannelId::new(1),
         "tok",
-        Some(binding),
+        binding,
         false,
         PromptProfiles::new(profile, shared_prompt_profile),
         (profile == DispatchProfile::ReviewLite).then_some("review"),
@@ -786,6 +786,102 @@ fn build_shared_prompt_profile_for_test(
         None,
         Some(turn_id),
     )
+}
+
+#[test]
+fn runtime_guide_uses_profile_budget_and_rereads_file() {
+    const SECTION: &str = "[AgentDesk Runtime Guide]\n";
+    const LAYER: &str = "agentdesk_runtime_guide";
+    let root = tempfile::tempdir().expect("runtime root");
+    let _runtime_guard = crate::config::set_agentdesk_root_for_test(root.path());
+    let guide_path = root.path().join("prompts/agentdesk-runtime-guide.md");
+    let build = |dispatch, shared| {
+        build_shared_prompt_profile_for_test(
+            None,
+            dispatch,
+            shared,
+            None,
+            "turn-runtime-guide-test",
+        )
+    };
+    let missing = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(!missing.system_prompt.contains(SECTION));
+    assert!(
+        missing
+            .manifest
+            .unwrap()
+            .layers
+            .iter()
+            .all(|layer| layer.layer_name != LAYER)
+    );
+
+    std::fs::create_dir_all(guide_path.parent().unwrap()).expect("create prompts directory");
+    let oversized = "가".repeat(12_000);
+    std::fs::write(
+        &guide_path,
+        format!(
+            "<!-- profile: all -->\nTool result images are attached automatically.\n\
+             agentdesk discord-sendfile <filepath> --channel {{{{channel_id}}}} --key {{{{sendfile_key}}}}\n<!-- /profile -->\n\
+             <!-- profile: full -->\nFULL GUIDE\n<!-- /profile -->\n\
+             <!-- profile: review-lite -->\nREVIEW GUIDE\n<!-- /profile -->\n\
+             <!-- profile: headless -->\nHEADLESS GUIDE\n<!-- /profile -->\n\
+             <!-- profile: full -->\nOVERSIZED GUIDE START\n{oversized}\nOVERSIZED GUIDE END\n<!-- /profile -->\n"
+        ),
+    )
+    .expect("write runtime guide");
+
+    let command =
+        "agentdesk discord-sendfile <filepath> --channel 1 --key discord_1a7674eb4ee78df7";
+    for (dispatch, shared, expected) in [
+        (
+            DispatchProfile::Full,
+            SharedPromptProfile::Full,
+            "FULL GUIDE",
+        ),
+        (
+            DispatchProfile::ReviewLite,
+            SharedPromptProfile::ReviewLite,
+            "REVIEW GUIDE",
+        ),
+        (
+            DispatchProfile::Full,
+            SharedPromptProfile::Headless,
+            "HEADLESS GUIDE",
+        ),
+    ] {
+        let built = build(dispatch, shared);
+        let prompt = &built.system_prompt;
+        assert_eq!(prompt.matches(SECTION).count(), 1);
+        let (_, guide) = prompt.split_once(SECTION).unwrap();
+        assert!(guide.contains("Tool result images are attached automatically."));
+        assert!(guide.contains(command));
+        assert_eq!(prompt.matches("agentdesk discord-sendfile").count(), 1);
+        assert!(!prompt.contains("When your work produces a file"));
+        for marker in ["FULL GUIDE", "REVIEW GUIDE", "HEADLESS GUIDE"] {
+            assert_eq!(guide.contains(marker), marker == expected);
+        }
+        assert!(!guide.contains("OVERSIZED GUIDE START"));
+        assert!(!guide.contains("OVERSIZED GUIDE END"));
+        let manifest = built.manifest.expect("prompt manifest");
+        let mut layers = manifest
+            .layers
+            .iter()
+            .filter(|layer| layer.layer_name == LAYER);
+        let layer = layers.next().expect("runtime guide layer");
+        assert!(layer.enabled);
+        assert!(layer.chars as usize <= SECTION.chars().count() + 12_000);
+        assert!(layers.next().is_none());
+    }
+    assert!(!missing.system_prompt.contains("discord-sendfile"));
+
+    std::fs::write(&guide_path, "REWRITTEN GUIDE\n").expect("rewrite runtime guide");
+    let rewritten = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(
+        rewritten
+            .system_prompt
+            .contains("[AgentDesk Runtime Guide]\nREWRITTEN GUIDE")
+    );
+    assert!(!rewritten.system_prompt.contains("FULL GUIDE"));
 }
 
 #[test]
@@ -832,7 +928,7 @@ fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
         ),
     ] {
         let built = build_shared_prompt_profile_for_test(
-            &binding,
+            Some(&binding),
             dispatch_profile,
             shared_profile,
             None,
@@ -893,7 +989,7 @@ fn file_backed_shared_rules_obey_prompt_section_dedupe() {
     let binding = test_role_binding("shared-prompt-dedupe-4560");
 
     let built = build_shared_prompt_profile_for_test(
-        &binding,
+        Some(&binding),
         DispatchProfile::Full,
         SharedPromptProfile::Full,
         Some(shared_rules),
