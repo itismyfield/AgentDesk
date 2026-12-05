@@ -13,7 +13,7 @@ when the code has none).
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
 - AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 90
-- Platform and third-party variables: 37
+- Platform and third-party variables: 38
 
 ## AgentDesk variables
 
@@ -125,6 +125,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `COMPUTERNAME` | `src/services/tmux_common.rs` |  |
 | `DATABASE_URL` | `src/db/postgres.rs` |  |
 | `GEMINI_API_KEY` | `src/services/decision_gate/runtime/key_initial_env.rs` | # Safety Call only before the binary starts threads or children. |
+| `GEMINI_CLI_HOME` | `src/services/mcp_config.rs` |  |
 | `GROK_BIN_DIR` | `src/services/platform/binary_resolver/grok.rs` |  |
 | `GROK_HOME` | `src/services/platform/binary_resolver/grok.rs` |  |
 | `HERDR_CONFIG_PATH` | `src/services/session_host/herdr/observe.rs` | The ping connection names the server; its version, env, config and start are checked; a last connection that carries no request must still reach that same serv… |

@@ -193,9 +193,13 @@ pub(crate) use adk_runtime::services::turn_summary_line;
 #[cfg(test)]
 pub(crate) mod krx_claude_tests;
 #[cfg(test)]
+mod krx_config_tests;
+#[cfg(test)]
 mod krx_db_b_tests;
 #[cfg(test)]
 pub(crate) mod krx_db_tests;
+#[cfg(all(test, unix))]
+mod krx_db_unix_tests;
 #[cfg(test)]
 mod provider_output_guard_tests;
 

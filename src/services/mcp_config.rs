@@ -195,6 +195,36 @@ pub fn sync_qwen_mcp_servers(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
+pub fn retired_gemini_sync(_config: &Config) -> Result<(), String> {
+    let Some(root) = crate::config::runtime_root() else {
+        return Ok(());
+    };
+    let state_path = crate::runtime_layout::config_dir(&root).join("gemini-mcp-sync-state.json");
+    let raw = match std::fs::read_to_string(&state_path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("Failed to read retired Gemini MCP sync state".into()),
+    };
+    let previous: QwenMcpSyncState = serde_json::from_str(&raw)
+        .map_err(|_| "Invalid retired Gemini MCP sync state".to_string())?;
+    if let Some(path) = gemini_config_path().filter(|path| path.exists()) {
+        let mut value = load_json_object_config_value(&path, "retired Gemini")?;
+        if let Some(servers) = value.get_mut("mcpServers").and_then(Value::as_object_mut) {
+            let mut changed = false;
+            for name in previous.managed_servers {
+                changed |= servers.remove(&name).is_some();
+            }
+            if changed {
+                let rendered = serde_json::to_string_pretty(&value)
+                    .map_err(|_| "Failed to serialize retired Gemini config".to_string())?;
+                atomic_write(&path, &rendered)?;
+            }
+        }
+    }
+    std::fs::remove_file(state_path)
+        .map_err(|_| "Failed to remove retired Gemini MCP sync state".to_string())
+}
+
 fn claude_mcp_config_arg_from_servers(
     servers: &BTreeMap<String, ResolvedMcpServer>,
 ) -> Option<String> {
@@ -573,6 +603,14 @@ fn qwen_config_path() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(current_home_dir)
         .map(|home| home.join(".qwen").join("settings.json"))
+}
+
+fn gemini_config_path() -> Option<PathBuf> {
+    std::env::var_os("GEMINI_CLI_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(current_home_dir)
+        .map(|home| home.join(".gemini").join("settings.json"))
 }
 
 fn load_json_object_config_value(path: &Path, label: &str) -> Result<Value, String> {

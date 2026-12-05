@@ -1,4 +1,6 @@
 //! ROOT-declared KE turn tests that reach ROOT discord health, routes or inflight lookups.
+#[path = "../services/turn_orchestrator/queued_head/v2/origin_tests.rs"]
+mod queued_head_v2_origin;
 #[path = "../services/session_resume/host_rebind_tests.rs"]
 mod session_resume_host_rebind;
 #[path = "../services/stale_turn_reconciler/root_lookup_tests.rs"]

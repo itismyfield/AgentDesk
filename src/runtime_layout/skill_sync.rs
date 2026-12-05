@@ -84,6 +84,7 @@ pub fn sync_managed_skills(root: &Path) -> Result<SkillSyncReport, String> {
     }
 
     let manifest = load_skill_manifest(root)?;
+    cleanup_retired_gemini_skills(root)?;
     let skill_dirs = discover_skill_dirs(root)?;
     if skill_dirs.is_empty() {
         return Ok(SkillSyncReport::default());
@@ -438,6 +439,52 @@ fn normalize_workspace_names(values: &[String]) -> Vec<String> {
     workspaces
 }
 
+fn cleanup_retired_gemini_skills(root: &Path) -> Result<(), String> {
+    let workspaces = root.join("workspaces");
+    if fs::symlink_metadata(&workspaces).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        tracing::info!("Preserving Gemini skills under aliased workspaces root");
+        return Ok(());
+    }
+    for workspace in discover_workspaces(root)? {
+        let workspace = workspaces.join(workspace);
+        if fs::symlink_metadata(&workspace).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            tracing::info!(path = %workspace.display(), "Preserving Gemini skills under aliased workspace");
+            continue;
+        }
+        let gemini = workspace.join(".gemini");
+        let skills = gemini.join("skills");
+        // Do not follow a directory alias into another workspace or a user's home.
+        if fs::symlink_metadata(&gemini).is_ok_and(|meta| meta.file_type().is_symlink())
+            || fs::symlink_metadata(&skills).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            tracing::warn!(path = %skills.display(), "Preserving aliased Gemini skills directory");
+            continue;
+        }
+        let entries = match fs::read_dir(&skills) {
+            Ok(entries) => entries.collect::<Result<Vec<_>, _>>(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("Failed to read '{}': {error}", skills.display())),
+        }
+        .map_err(|error| format!("Failed to read '{}': {error}", skills.display()))?;
+        if entries.iter().any(|entry| {
+            !entry.file_type().is_ok_and(|kind| kind.is_symlink())
+                || match fs::metadata(entry.path()) {
+                    Ok(_) => resolve_linked_skill_source("gemini", &entry.path()).is_none(),
+                    Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+                }
+        }) {
+            tracing::warn!(path = %skills.display(), "Preserving Gemini skills directory containing user files or unknown links");
+            continue;
+        }
+        for entry in entries {
+            remove_link_or_path(&entry.path())?;
+        }
+        fs::remove_dir(&skills)
+            .map_err(|error| format!("Failed to remove '{}': {error}", skills.display()))?;
+    }
+    Ok(())
+}
+
 fn all_skill_providers() -> Vec<String> {
     vec![
         "antigravity".to_string(),
@@ -448,6 +495,7 @@ fn all_skill_providers() -> Vec<String> {
 }
 
 pub(super) fn migrate_legacy_skill_links(root: &Path) -> Result<(), String> {
+    cleanup_retired_gemini_skills(root)?;
     let manifest = load_skill_manifest(root)?;
     let mut candidates = collect_legacy_skill_target_dirs(root, &manifest)?;
     candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
