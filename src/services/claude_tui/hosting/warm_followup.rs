@@ -598,7 +598,15 @@ pub fn owner_observer(
         crate::services::provider::ProviderKind::Claude,
         tmux,
     );
-    let overlay = overlay.ok()?;
+    let overlay = overlay
+        .inspect_err(|_| {
+            tracing::warn!(
+                channel,
+                reason = "account_overlay",
+                "Claude idle observer unavailable"
+            )
+        })
+        .ok()?;
     let matches =
         crate::services::tmux_common::tmux_session_auth_profile_matches(tmux, &overlay.profile_id);
     let at = (
@@ -607,8 +615,19 @@ pub fn owner_observer(
         overlay.home.as_deref(),
     );
     let resolve = crate::services::claude::resolve_live_claude_tui_session;
-    let resolved = resolve(tmux, at, (true, || Ok(matches))).ok()?.resolution;
-    let fallback = std::fs::metadata(&resolved.transcript_path).ok()?.len();
+    let resolved = resolve(tmux, at, (true, || Ok(matches)))
+        .inspect_err(|_| {
+            tracing::warn!(
+                channel,
+                reason = "session_resolution",
+                "Claude idle observer unavailable"
+            )
+        })
+        .ok()?
+        .resolution;
+    let fallback = std::fs::metadata(&resolved.transcript_path)
+        .inspect_err(|error| tracing::warn!(channel, reason = "transcript_metadata", kind = ?error.kind(), "Claude idle observer unavailable"))
+        .ok()?.len();
     let hooks = crate::services::claude_tui::hook_server::subscribe_hook_events();
     let (started_at, tmux, prompt) = (chrono::Utc::now(), tmux.to_string(), prompt.to_string());
     let (dir, requested) = (working_dir.to_path_buf(), at.1.map(str::to_owned));

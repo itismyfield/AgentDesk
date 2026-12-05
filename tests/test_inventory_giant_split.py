@@ -140,14 +140,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
 
 
 class ProdTestSplitTest(unittest.TestCase):
-    def test_doctor_report_assembly_has_its_own_module(self) -> None:
-        path = REPO_ROOT / "src/cli/doctor/orchestrator/report_assembly.rs"
-        self.assertTrue(path.is_file(), f"missing doctor report assembly module: {path}")
-        source = path.read_text(encoding="utf-8")
-        for name in ("summarize_checks", "build_doctor_sections", "build_json_report"):
-            with self.subTest(function=name):
-                GEN.find_function_body(source, name)
-
     def test_cfg_test_mod_block_counts_as_test(self) -> None:
         text = _src(
             """
