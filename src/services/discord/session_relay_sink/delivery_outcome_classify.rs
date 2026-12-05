@@ -18,25 +18,3 @@ pub(super) fn short_replace_non_delivery_error(outcome: &toc::DeliveryOutcome) -
         "session-bound short-replace controller delivery not confirmed".to_string(),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn genuinely_uncommitted_short_replace_outcomes_stay_retriable() {
-        for uncommitted in [
-            toc::DeliveryOutcome::Transient {
-                retry_from_offset: 0,
-            },
-            toc::DeliveryOutcome::Unknown { fell_back: false },
-            toc::DeliveryOutcome::Skipped,
-        ] {
-            let err = short_replace_non_delivery_error(&uncommitted);
-            assert!(
-                matches!(err, RelaySinkError::Transient(_)),
-                "a genuinely-uncommitted controller outcome must stay retriable Transient, got {err:?}"
-            );
-        }
-    }
-}

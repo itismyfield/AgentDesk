@@ -67,7 +67,7 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | --- | --- | --- |
 | root | `src/config/runtime_root_guard.rs:3`은 `AGENTDESK_ROOT_DIR` 우선, `:10`은 test temp, `:34`는 release 기본 | 신규 test-instance startup은 canonical dev root를 필수로 받고 기본값을 거부 |
 | config 선택 | `src/config/config_path.rs:22`, `src/config/config_path/selection.rs:22`는 runtime/cwd/release 탐색; `:41`은 explicit sibling 허용 | test mode에서 정확한 manifest config 파일만 허용. 파일 없음·sibling 대체도 오류, config load 전에 검사 |
-| 파일 경로 | `src/config.rs:2378`의 절대경로는 root 재귀속 없이 그대로 사용 | data·prompt·workspace·policy·routine·o_store·provider output 경로 전수표를 만들고 생성/열기 경계에 동일 root 검사 |
+| 파일 경로 | `src/config.rs`의 절대경로는 root 재귀속 없이 그대로 사용 | data·prompt·workspace·policy·routine·o_store·provider output 경로 전수표를 만들고 생성/열기 경계에 동일 root 검사 |
 | API | `src/config.rs:164`의 `server.port`; `src/cli/dcserver.rs:1147`, `:1183`의 HTTP/self API | endpoint를 receipt에서만 공급하고 health에서 실제 bound port·instance·head를 read-back |
 | DB | `src/config.rs:707`의 database 설정; `src/db/postgres.rs:190`에서 `DATABASE_URL`이 config보다 우선 | DB 접속 전에 test manifest endpoint/DB/user와 실제 connect options 일치. 독립 PG 권한으로 운영 DB 연결 자체가 불가능해야 함 |
 | bot token | `src/services/discord/agentdesk_config.rs:141`은 inline/credential fallback; `src/credential.rs:46`은 runtime root 기준; `src/runtime_layout/paths.rs:10`은 `<bot>_bot_token` 경로 | 신규 token_env를 만들지 않음. root credential만 허용, inline/단일 AGENTDESK_TOKEN 상속 금지. canonical ancestor·파일/권한은 별도 검증 |
@@ -78,7 +78,7 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | store·Herdr default | `src/services/tui_o/store/mod.rs:182`의 root/o_store; `src/config/session_hosts/user_default.rs:31`의 기본 socket | root와 HOME을 모두 강제. 시험 프로필에서 user_default 빈 endpoint 금지 |
 | launchd·doctor | `src/cli/dcserver.rs:15`, `:255`, `:681`, `:734`의 release label/restart fallback; `src/cli/doctor/orchestrator.rs:1712`의 fix restart | 미등록 test label과 고유 `AGENTDESK_RELEASE_TMUX_SESSION` 필수. test startup에서 release/누락 label 거부, 직접 doctor/restart fallback 거부. 후계 dcserver도 supervisor의 lease FD를 받아야 함 |
 | CLI 기본 API | `src/cli/monitoring.rs:3`, `:32`는 기본8791; `src/cli/client.rs:16`은 env/root 사용 | dcserver·provider 자식 모두 두 API env를 시험 주소로 명시; monitoring 등록도 시험 endpoint만 사용 |
-| Memento | `src/config.rs:2323`, `:2354`는 env key만으로 공유 MCP 자동 삽입 가능 | provisioner 외 자식에서 MEMENTO_ACCESS_KEY 제거; test config의 mcp_servers.memento는 startup 거부 |
+| Memento | `src/config.rs`, `:2354`는 env key만으로 공유 MCP 자동 삽입 가능 | provisioner 외 자식에서 MEMENTO_ACCESS_KEY 제거; test config의 mcp_servers.memento는 startup 거부 |
 | Herdr daemon | `src/services/session_host/herdr/launch_host.rs:641`은 UserDefault에서 autostart; `src/services/session_host/herdr/autostart/spawn.rs:244`는 env_clear/setsid | legacy_dedicated 유지, test mode autostart 금지. wrapper receipt daemon만 사용·정리. env_clear/setsid를 FD close 증거로 쓰지 않음 |
 | keychain·자원 | provider HOME 격리만으로 macOS keychain 항목 분리는 코드에서 입증되지 않음 | 준비 단계에서 값 없이 항목 이름/소유 범위가 독립인지 확인 전 BLOCKED_AUTH. 운영 항목을 이번 조사에서 열지 않음; 동일 호스트 자원 경합은 nice/taskpolicy·headroom·§2 한도로 제한 |
 | 하네스 재시작·CLI | `scripts/e2e/tui_relay/restart_guard.py:10`, `:19`는 미확인 포트를 release로 선택; `scripts/e2e/tui_relay/herdr.py:27`, `:69`, `:247`은 기본 CLI 경로/endpoint 사용 가능 | 신규 instance adapter는 restart target을 receipt PID로만 결정하고 endpoint·lane absolute binary를 전달. 미지정은 시작 전 오류. 기존 release/dev 분기를 시험 인스턴스에 사용하지 않음 |
@@ -328,7 +328,7 @@ job가 죽거나 timeout이면 supervisor가 summary 부재를 실패로 만든�
 
 기능 단언 FAIL은 즉시 회귀 알림; provider auth/rate-limit·host 과부하·Discord 장애·임대 경합은 환경/평가 불가로 분류한다.
 환경 실패만 여유 예산 안에서 1회 재시도하고 원 실패를 보존한다. 재시도로 회귀 FAIL을 지우거나 PASS로 덮지 않는다.
-운영 배포의 현재 healthy 후 fail-open(`deploy-release.sh:4870`)은 유지한다.
+운영 배포의 현재 healthy 후 fail-open(`scripts/deploy-release.sh:4696–4700`)은 유지한다.
 **다음 배포 자동 차단은 별도 사용자 결정 전까지 도입하지 않고 알림부터** 시작한다.
 
 비용 수치는 아직 실측하지 않았다. 초안은 global 활성 턴 1, 주기 job 20분/8턴,

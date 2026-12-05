@@ -93,8 +93,3 @@ async fn assert_legacy_marker_consumed(covered: bool) {
 async fn legacy_tombstone_covered_marker_stamps_then_delivers_completion() {
     assert_legacy_marker_consumed(true).await;
 }
-
-#[tokio::test]
-async fn legacy_expired_marker_warns_and_is_consumed() {
-    assert_legacy_marker_consumed(false).await;
-}

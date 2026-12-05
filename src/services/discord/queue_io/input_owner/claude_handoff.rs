@@ -494,26 +494,38 @@ async fn notice(
         return;
     };
     use crate::services::message_outbox::{
-        LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage,
+        LIFECYCLE_NOTIFIER_SOURCE, OutboxEnqueueError, OutboxMessage,
         enqueue_outbox_pg_returning_id_with_persistent_dedupe,
     };
     let key = format!("claude_handoff:{id}:retry");
+    let reason_code = "lifecycle.handoff_retry";
     let result = enqueue_outbox_pg_returning_id_with_persistent_dedupe(pool, OutboxMessage {
         target: &format!("channel:{}", channel.get()), content: "이전 세션 종료 재시도 중입니다. 입력은 보관 중이며 전환 뒤 자동으로 전달합니다.", bot: "claude", source: LIFECYCLE_NOTIFIER_SOURCE,
-        reason_code: Some("lifecycle.handoff_retry"), session_key: Some(&key),
+        reason_code: Some(reason_code), session_key: Some(&key),
     }).await;
-    if result.is_ok() {
-        let id = id.to_string();
-        if let Err(error) = mailbox
-            .v2_request(move |slot| {
-                slot.as_mut()
-                    .ok_or("owner missing")?
-                    .handoff_notice_acked(&id)
-            })
-            .await
-        {
-            tracing::warn!(%error, "handoff notice acknowledgment pending");
-        }
+    if let Err(error) = result {
+        let error_kind = match error {
+            OutboxEnqueueError::SourceNotAllowed { .. } => "source_not_allowed",
+            OutboxEnqueueError::Database(_) => "database",
+        };
+        tracing::warn!(
+            channel_id = channel.get(),
+            reason_code,
+            error_kind,
+            "handoff retry notice enqueue failed"
+        );
+        return;
+    }
+    let id = id.to_string();
+    if let Err(error) = mailbox
+        .v2_request(move |slot| {
+            slot.as_mut()
+                .ok_or("owner missing")?
+                .handoff_notice_acked(&id)
+        })
+        .await
+    {
+        tracing::warn!(%error, "handoff notice acknowledgment pending");
     }
 }
 

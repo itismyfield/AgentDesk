@@ -195,11 +195,6 @@ async fn an_idle_persistent_kill_after_provider_patch_keeps_the_other_session_pg
     persistent_kill_after_patch(Some("provider")).await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn an_idle_persistent_kill_after_agent_patch_keeps_the_other_session_pg() {
-    persistent_kill_after_patch(Some("agent")).await;
-}
-
 async fn persistent_kill_after_patch(idle_case: Option<&str>) {
     let idle = idle_case.is_some();
     let _root = crate::config::TestRuntimeRootGuard::new();

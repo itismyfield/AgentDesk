@@ -1,6 +1,21 @@
 //! Database read models for the agent management views.
 //! HTTP response shaping and runtime identity resolution belong to callers.
 
+use sqlx::PgPool;
+
+use super::search::{SearchRow, search_rows};
+
+pub async fn search_agents(pool: &PgPool, term: &str) -> Result<Vec<SearchRow>, sqlx::Error> {
+    search_rows(
+        pool,
+        term,
+        "SELECT id, name AS title, name_ko AS alternate_title, status,
+                NULL::text AS repo, NULL::bigint AS number
+         FROM agents",
+    )
+    .await
+}
+
 pub async fn list_agent_rows(pool: &sqlx::PgPool) -> Result<Vec<sqlx::postgres::PgRow>, String> {
     let sql = "
         SELECT a.id, a.name, a.name_ko, a.provider, a.department, a.avatar_emoji,

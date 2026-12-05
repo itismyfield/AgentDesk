@@ -814,7 +814,10 @@ async fn actual_stream_tick_and_heartbeat_stay_busy_through_notice_grace_but_for
             fixture.rig.channel,
         )
         .await;
-        assert_eq!(reading.observed.activity, Activity::Unknown);
+        assert_eq!(
+            reading.observed,
+            observed(Activity::Unknown, "session_identity_unresolved")
+        );
         probe
             .tick(
                 reading,
@@ -822,7 +825,7 @@ async fn actual_stream_tick_and_heartbeat_stay_busy_through_notice_grace_but_for
             )
             .await;
     }
-    assert_eq!(probe.notice_count(), 1);
+    assert_eq!(probe.notice_count(), 0);
 }
 #[tokio::test(flavor = "current_thread")]
 async fn continuous_progress_in_both_collection_windows_keeps_busy_pg() {

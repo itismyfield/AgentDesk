@@ -57,16 +57,19 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.name_ko` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name_ko) |
 | `agents.*.provider` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider) |
 | `agents.*.channels.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id/alt/cc/cdx) |
+| `agents.*.channels.*.owner_id` | live | `src/services/discord/delegation_card.rs` component |
 | `agents.*.channels.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback when id absent) |
 | `agents.*.channels.*.aliases` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback only when id and name absent) |
 | `agents.*.channels.*.prompt_file` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel (resolve_role_binding reads the validated snapshot) |
 | `agents.*.channels.*.workspace` | live | `src/services/discord/agentdesk_config.rs` resolve_workspace |
 | `agents.*.channels.*.provider` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config (channel map key) |
 | `agents.*.channels.*.tui_hosting` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
+| `agents.*.channels.*.e2e_cell` | live | `src/services/discord/health/e2e_cells.rs` reads the validated snapshot |
 | `agents.*.channels.*.runtime` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
 | `agents.*.channels.*.model` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
 | `agents.*.channels.*.reasoning_effort` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
 | `agents.*.channels.*.thread_inherit` | live | `src/services/discord/agentdesk_config.rs` thread_inheritance_enabled (validated snapshot per intake) |
+| `agents.*.channels.*.a2ui_enabled` | live | `src/services/discord/agentdesk_config.rs` channel_a2ui_enabled (validated snapshot per lookup) |
 | `agents.*.channels.*.peer_agents` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
 | `agents.*.channels.*.dispatch_profile` | live | `src/services/discord/agentdesk_config.rs` resolve_dispatch_profile |
 | `agents.*.channels.*.isolate_override` | live | `src/services/discord/agentdesk_config.rs` resolve_worktree_isolation_policy |

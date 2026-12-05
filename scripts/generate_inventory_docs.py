@@ -18,13 +18,13 @@ try:
     from rust_cfg import attribute_conditions, cfg_conditions_gate, demote_uncomposed_feature_mounts
     from rust_cfg import feature_gates_under_negated_mounts as rust_cfg_feature_gates_under_negated_mounts
     from rust_cfg import cfg_requires_test as _shared_cfg_requires_test
-    from rust_lex import COMMENT, LITERAL, blank_segments
+    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments
 except ModuleNotFoundError:  # loaded by path from another cwd
     sys.path.append(str(Path(__file__).resolve().parent))
     from rust_cfg import attribute_conditions, cfg_conditions_gate, demote_uncomposed_feature_mounts
     from rust_cfg import feature_gates_under_negated_mounts as rust_cfg_feature_gates_under_negated_mounts
     from rust_cfg import cfg_requires_test as _shared_cfg_requires_test
-    from rust_lex import COMMENT, LITERAL, blank_segments
+    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
@@ -90,6 +90,7 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "adk_engine_lib.rs": "Library root of the `adk-engine` workspace crate; builds the engine modules (policy engine, dispatch, kanban, auto-queue, turn orchestration, services) in place, which the parent re-exports under their old paths.",
     "adk_runtime_lib.rs": "Library root of the `adk-runtime` workspace crate; builds the runtime modules (config, db, logging, the provider/TUI/session services) in place, which the parent re-exports under their old paths.",
     "adk_test_support_lib.rs": "Library root of the `adk-test-support` workspace crate; builds the `test_support` capped waits, serialized runtimes, lock holder records and source lexer in place for dev-dependencies only, which the parent re-exports under `#[cfg(test)]`.",
+    "upper_relay_lib.rs": "Library root of the `adk-upper-relay` workspace crate; builds the relay lib tests that left the root lib-test binary in place under their root module paths, so a moved test keeps its name and only its binary ID changes.",
     "api_caller_observability.rs": "Request-principal classification and uniform log-only API caller attribution records for identity-consuming mutation paths.",
     "bootstrap.rs": "Builds config, database, policy engine, and shared app state before launch.",
     "cli/": "Operator-facing CLI commands, direct API shims, migrations, and Discord send helpers.",
@@ -789,12 +790,13 @@ def _module_file_declarations(
     text: str,
     *,
     parent_requires_test: bool = False,
+    views: tuple[str, str] | None = None,
 ) -> list[ModuleFileDeclaration]:
     declarations: list[ModuleFileDeclaration] = []
     contexts: list[_InlineModuleContext] = []
     if "mod" not in text:
         return declarations
-    code, view = _active_views(text)
+    code, view = views if views is not None else _active_views(text)
     for match in _MOD_DECL_RE.finditer(code):
         start = match.start()
         contexts = [context for context in contexts if start < context.end]
@@ -845,17 +847,15 @@ def test_only_module_files(
     *,
     all_files: Iterable[Path] | None = None,
     read_text_fn: Callable[[Path], str] = read_text,
+    parsed_sources: dict[Path, RustSource] | None = None,
 ) -> set[Path]:
     """Files whose module is declared *only* under a test-requiring cfg.
 
-    A file like ``src/server/routes/routes_tests/common.rs`` carries no
-    ``#[cfg(test)]`` of its own but is compiled solely because its parent
-    ``mod routes_tests;`` is gated behind ``#[cfg(all(test, …))]``. Such whole
-    subtrees are test fixtures and must be excluded from the production
-    giant-file surface (#3036). A module declared in *both* a production and a
-    test context (e.g. ``src/db/schema.rs``) stays production.
+    A test-gated parent excludes its whole fixture subtree from the production
+    giant-file surface (#3036). A module mounted in both contexts stays production.
     """
-
+    if parsed_sources is not None:
+        read_text_fn = lambda path: parsed_sources[path].text
     prod_file_items = list(production_files or production_rust_files())
     prod_by_resolved = {path.resolve(): path for path in prod_file_items}
     prod_files = list(prod_by_resolved)
@@ -871,9 +871,10 @@ def test_only_module_files(
             path,
             text,
             parent_requires_test=is_test_file(path),
+            views=parsed_sources[path].active_views if parsed_sources is not None else None,
         )
-    declarations_by_parent = demote_uncomposed_feature_mounts(declarations_by_parent, read_text_fn)
-
+    read_code = None if parsed_sources is None else lambda path: parsed_sources[path].cfg_code()
+    declarations_by_parent = demote_uncomposed_feature_mounts(declarations_by_parent, read_text_fn, read_code=read_code)
     result: set[Path] = set()
     while True:
         test_targets: set[Path] = set()
@@ -1920,12 +1921,11 @@ def replace_generated_block(
 
 def render_architecture_doc() -> str:
     current = read_text(ARCHITECTURE_DOC)
-    src_tree = "\n".join(["```text", *render_ascii_tree(SRC_ROOT), "```"])
     current = replace_generated_block(
         current,
         ARCHITECTURE_SRC_TREE_START,
         ARCHITECTURE_SRC_TREE_END,
-        src_tree,
+        "Run `python3 scripts/generate_inventory_docs.py --src-tree` for the current source tree.",
     )
     return replace_generated_block(
         current,
@@ -2135,7 +2135,7 @@ def write_documents(documents: dict[Path, str], check: bool) -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate deterministic code inventories and ARCHITECTURE.md source snapshots."
+        description="Generate deterministic code inventories or print the current source tree."
     )
     parser.add_argument(
         "--check",
@@ -2146,12 +2146,20 @@ def parse_args() -> argparse.Namespace:
                         help="write only ARCHITECTURE, route and worker tracked inventories")
     parser.add_argument("--sync-giant-docs", action="store_true",
                         help="refresh the measured giant-path block in change-surfaces.md")
-    return parser.parse_args()
+    parser.add_argument("--src-tree", action="store_true",
+                        help="print the current src/ tree to stdout without generating documents")
+    args = parser.parse_args()
+    if args.src_tree and (args.check or args.review_docs_only or args.sync_giant_docs):
+        parser.error("--src-tree cannot be combined with document generation options")
+    return args
 
 
 def main() -> int:
     args = parse_args()
     try:
+        if args.src_tree:
+            print("\n".join(render_ascii_tree(SRC_ROOT)))
+            return 0
         documents = generated_documents()
         if args.review_docs_only:
             documents = {path: content for path, content in documents.items()

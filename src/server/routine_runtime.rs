@@ -6,6 +6,9 @@ use crate::services::discord::health::HealthRegistry;
 
 use super::{routine_script_audit, routine_services};
 
+// Preserve the target used by log filters before the loop moved here.
+const TRACING_TARGET: &str = "agentdesk::server";
+
 pub(super) async fn routine_runtime_loop(
     pg_pool: Arc<PgPool>,
     health_registry: Option<Arc<HealthRegistry>>,
@@ -19,7 +22,7 @@ pub(super) async fn routine_runtime_loop(
     };
     let boot = tokio::time::Instant::now();
     let Some(tick_interval_secs) = std::num::NonZeroU64::new(tick_interval_secs) else {
-        tracing::warn!("routine runtime not started: tick_interval_secs must be greater than zero");
+        tracing::warn!(target: TRACING_TARGET, "routine runtime not started: tick_interval_secs must be greater than zero");
         return;
     };
 
@@ -34,15 +37,15 @@ pub(super) async fn routine_runtime_loop(
     .await
     {
         Ok(Ok((loader, count))) => {
-            tracing::info!(count, "routine script registry initialized");
+            tracing::info!(target: TRACING_TARGET, count, "routine script registry initialized");
             loader
         }
         Ok(Err(e)) => {
-            tracing::warn!(error = %e, "routine runtime not started: script registry initialization failed");
+            tracing::warn!(target: TRACING_TARGET, error = %e, "routine runtime not started: script registry initialization failed");
             return;
         }
         Err(e) => {
-            tracing::warn!(error = %e, "routine runtime not started: script registry blocking task failed");
+            tracing::warn!(target: TRACING_TARGET, error = %e, "routine runtime not started: script registry blocking task failed");
             return;
         }
     };
@@ -65,12 +68,15 @@ pub(super) async fn routine_runtime_loop(
                 discord_logger.log_recovery(&store, run).await;
             }
             tracing::info!(
+                target: TRACING_TARGET,
                 recovered = recovered.len(),
                 "routine boot recovery: stale runs marked interrupted"
             )
         }
         Ok(_) => {}
-        Err(e) => tracing::warn!(error = %e, "routine boot recovery failed"),
+        Err(e) => {
+            tracing::warn!(target: TRACING_TARGET, error = %e, "routine boot recovery failed")
+        }
     }
     let mut interval =
         tokio::time::interval(std::time::Duration::from_secs(tick_interval_secs.get()));
@@ -89,25 +95,29 @@ pub(super) async fn routine_runtime_loop(
                     discord_logger.log_recovery(&store, run).await;
                 }
                 tracing::info!(
+                    target: TRACING_TARGET,
                     recovered = recovered.len(),
                     "routine periodic recovery: expired-lease runs marked interrupted"
                 )
             }
             Ok(_) => {}
-            Err(e) => tracing::warn!(error = %e, "routine periodic recovery failed"),
+            Err(e) => {
+                tracing::warn!(target: TRACING_TARGET, error = %e, "routine periodic recovery failed")
+            }
         }
         if routines_config.hot_reload {
             let reload_dirs = routine_script_dirs.clone();
             let loader = Arc::clone(&script_loader);
             match tokio::task::spawn_blocking(move || loader.load_dirs(&reload_dirs)).await {
                 Ok(Ok(count)) if count > 0 => {
-                    tracing::debug!(count, "routine script registry hot-reload pass complete")
+                    tracing::debug!(target: TRACING_TARGET, count, "routine script registry hot-reload pass complete")
                 }
                 Ok(Ok(_)) => {}
                 Ok(Err(e)) => {
-                    tracing::warn!(error = %e, "routine script registry hot-reload failed")
+                    tracing::warn!(target: TRACING_TARGET, error = %e, "routine script registry hot-reload failed")
                 }
                 Err(e) => tracing::warn!(
+                    target: TRACING_TARGET,
                     error = %e,
                     "routine script registry hot-reload blocking task failed"
                 ),
@@ -136,7 +146,7 @@ pub(super) async fn routine_runtime_loop(
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "routine stale-paused scan failed")
+                    tracing::warn!(target: TRACING_TARGET, error = %error, "routine stale-paused scan failed")
                 }
             }
         }
@@ -158,6 +168,7 @@ pub(super) async fn routine_runtime_loop(
                         {
                             Ok(true) => {
                                 tracing::info!(
+                                    target: TRACING_TARGET,
                                     routine_id = %routine.id,
                                     routine_name = %routine.name,
                                     "auto-resumed failure-paused routine"
@@ -165,12 +176,14 @@ pub(super) async fn routine_runtime_loop(
                             }
                             Ok(false) => {
                                 tracing::debug!(
+                                    target: TRACING_TARGET,
                                     routine_id = %routine.id,
                                     "auto-resume: routine no longer eligible (already resumed or re-paused)"
                                 );
                             }
                             Err(error) => {
                                 tracing::warn!(
+                                    target: TRACING_TARGET,
                                     routine_id = %routine.id,
                                     error = %error,
                                     "auto-resume failure-paused routine failed"
@@ -180,7 +193,7 @@ pub(super) async fn routine_runtime_loop(
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "routine auto-resume scan failed")
+                    tracing::warn!(target: TRACING_TARGET, error = %error, "routine auto-resume scan failed")
                 }
             }
         }
@@ -199,10 +212,12 @@ pub(super) async fn routine_runtime_loop(
                         .alert_consecutive_failures(&store, outcome, max_consecutive_failures)
                         .await;
                 }
-                tracing::info!(count = outcomes.len(), "routine agent turns completed")
+                tracing::info!(target: TRACING_TARGET, count = outcomes.len(), "routine agent turns completed")
             }
             Ok(_) => {}
-            Err(e) => tracing::warn!(error = %e, "routine agent turn polling failed"),
+            Err(e) => {
+                tracing::warn!(target: TRACING_TARGET, error = %e, "routine agent turn polling failed")
+            }
         }
         let due_tick = run_due_tick(
             &store,
@@ -225,11 +240,13 @@ pub(super) async fn routine_runtime_loop(
                         .alert_consecutive_failures(&store, outcome, max_consecutive_failures)
                         .await;
                 }
-                tracing::info!(count = outcomes.len(), "routine due tick executed")
+                tracing::info!(target: TRACING_TARGET, count = outcomes.len(), "routine due tick executed")
             }
-            Ok(None) => tracing::debug!("routine due tick held by startup grace"),
+            Ok(None) => {
+                tracing::debug!(target: TRACING_TARGET, "routine due tick held by startup grace")
+            }
             Ok(_) => {}
-            Err(e) => tracing::warn!(error = %e, "routine due tick failed"),
+            Err(e) => tracing::warn!(target: TRACING_TARGET, error = %e, "routine due tick failed"),
         }
     }
 }

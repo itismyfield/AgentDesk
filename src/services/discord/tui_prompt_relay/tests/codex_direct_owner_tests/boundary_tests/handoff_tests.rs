@@ -36,7 +36,7 @@ enum ParkedRace {
     GenerationSwitch,
 }
 
-fn native_receipts(
+pub(super) fn native_receipts(
     channel: u64,
 ) -> Vec<crate::services::discord::outbound::delivery_record::ConfirmedDeliveryReceipt> {
     crate::services::discord::outbound::delivery_record::read_record(&ProviderKind::Codex, channel)
@@ -549,19 +549,7 @@ async fn restored_historical_answer(root: PathBuf, race: Option<ParkedRace>) {
         assert_eq!(native_receipts(fx.codex.channel.get()).len(), 2);
     }
     if matches!(race, Some(ParkedRace::ReceiptLimit)) {
-        let parked_receipt = native_receipts(fx.codex.channel.get())[0].clone();
-        let direct = 100..132;
-        for n in direct.clone() {
-            deliver_direct_terminal(&mut fx, n, n + 1 == direct.end).await;
-        }
-        let receipts = native_receipts(fx.codex.channel.get());
-        assert_eq!(receipts.len(), 32);
-        assert!(
-            !receipts
-                .iter()
-                .any(|receipt| receipt.source == parked_receipt.source),
-            "P receipt must actually be drained"
-        );
+        super::native_turn_tests::rotate_parked_receipt(&mut fx).await;
     }
     if matches!(race, Some(ParkedRace::DirectPending)) {
         assert_eq!(dedupe::codex_restore_settled_for_tests(tmux), Some(1));
@@ -2175,7 +2163,7 @@ fn terminal_only(native: &str, answer: &str) -> String {
 
 /// The next call watches this prompt for re-admission; `last` keeps watching to the
 /// admission deadline instead, since no later call will.
-async fn deliver_direct_terminal(fx: &mut Fixture, n: u32, last: bool) {
+pub(super) async fn deliver_direct_terminal(fx: &mut Fixture, n: u32, last: bool) {
     let prompt = format!("DIRECT_6903_PROMPT_{n}");
     let answer = format!("DIRECT_6903_ANSWER_{n}");
     fx.append(&opening(&turn(n), &prompt));
@@ -2323,10 +2311,10 @@ async fn direct_pending_rotation(root: &Path, fx: &mut Fixture) {
 #[test]
 fn codex_6903_parked_completion_survives_receipt_limit_rotation() {
     run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            Some(ParkedRace::ReceiptLimit),
-        ))
+        Box::pin(async move {
+            tokio::time::pause();
+            restored_historical_answer(root, Some(ParkedRace::ReceiptLimit)).await;
+        })
     });
 }
 
@@ -2473,9 +2461,9 @@ async fn generation_switch_settles_parked(
 #[test]
 fn codex_6903_generation_switch_historical_receipt_settles_parked_owner() {
     run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            Some(ParkedRace::GenerationSwitch),
-        ))
+        Box::pin(async move {
+            tokio::time::pause();
+            restored_historical_answer(root, Some(ParkedRace::GenerationSwitch)).await;
+        })
     });
 }

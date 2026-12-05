@@ -23,6 +23,7 @@ pub mod run_diagnostics;
 pub mod runtime;
 pub mod runtime_config;
 pub mod script_refs;
+mod search;
 pub mod session_control;
 pub mod store;
 
@@ -39,6 +40,7 @@ pub use runtime::{
 };
 pub use runtime_config::validate_routine_runtime_config;
 pub use script_refs::registered_routine_script_refs;
+pub use search::search_routines;
 pub use session_control::{RoutineSessionCommand, RoutineSessionController};
 pub use store::{
     DeleteRoutineResult, NewRoutine, RoutinePatch, RoutineStore,
@@ -63,3 +65,5 @@ mod tests {
         assert!(!fresh_context_guaranteed("persistent", true));
     }
 }
+
+mod trigger;

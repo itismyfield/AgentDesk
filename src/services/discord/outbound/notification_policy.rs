@@ -158,7 +158,7 @@ pub fn progress<F: std::future::Future>(send: F) -> impl std::future::Future<Out
 }
 
 /// Outside a [`scoped`] send nothing is suppressed.
-pub(crate) fn scoped_suppresses(channel: u64) -> bool {
+pub fn scoped_suppresses(channel: u64) -> bool {
     SCOPE
         .try_with(|class| *class)
         .is_ok_and(|class| suppresses_now(channel, class))
