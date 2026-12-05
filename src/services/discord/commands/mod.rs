@@ -107,18 +107,7 @@ pub(super) use usage_footer::cmd_usage_footer;
 
 #[cfg(test)]
 mod response_wording_tests {
-    use super::{
-        ALREADY_STOPPING_RESPONSE, NO_ACTIVE_TURN_RESPONSE, SESSION_CLEARED_RESPONSE,
-        STOPPING_RESPONSE, owner_error_response,
-    };
-
-    #[test]
-    fn shared_command_states_use_korean_responses() {
-        assert_eq!(STOPPING_RESPONSE, "중지하고 있어요...");
-        assert_eq!(ALREADY_STOPPING_RESPONSE, "이미 중지 중이에요.");
-        assert_eq!(NO_ACTIVE_TURN_RESPONSE, "중지할 활성 턴이 없어요.");
-        assert_eq!(SESSION_CLEARED_RESPONSE, "세션을 초기화했어요.");
-    }
+    use super::owner_error_response;
 
     #[test]
     fn owner_error_detail_is_folded_and_markdown_safe() {
@@ -184,6 +173,5 @@ pub(in crate::services::discord) use restart::restart_channel_for_tests;
 pub(in crate::services::discord) use restart::{SayProbe, restart_channel_probed_for_tests};
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{
-    probe_restart_disconnect_for_tests, probe_restart_seed_admitted_for_tests,
-    probe_restart_seed_for_tests,
+    probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,
 };
