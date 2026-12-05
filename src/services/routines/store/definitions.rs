@@ -1,4 +1,5 @@
 //! Writes to routine definitions.
+use super::super::{action::without_engine_state, execution_mode::quickjs_runner};
 use super::*;
 
 impl RoutineStore {
@@ -75,9 +76,7 @@ impl RoutineStore {
         };
         let mut runner = execution.map(|definition| definition.runner.clone());
         if let Some(hash) = hook_token_sha256 {
-            let runner = runner.get_or_insert_with(|| {
-                super::execution_mode::quickjs_runner(&new_routine.script_ref)
-            });
+            let runner = runner.get_or_insert_with(|| quickjs_runner(&new_routine.script_ref));
             runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
         }
         let id = Uuid::new_v4().to_string();
@@ -105,11 +104,7 @@ impl RoutineStore {
         .bind(new_routine.execution_strategy)
         .bind(schedule)
         .bind(next_due_at)
-        .bind(
-            new_routine
-                .checkpoint
-                .map(super::action::without_engine_state),
-        )
+        .bind(new_routine.checkpoint.map(without_engine_state))
         .bind(discord_thread_id)
         .bind(new_routine.timeout_secs)
         .bind(fallback_agent_id)
@@ -214,7 +209,7 @@ impl RoutineStore {
         .bind(update_next_due_at)
         .bind(next_due_at)
         .bind(patch.checkpoint.is_some())
-        .bind(patch.checkpoint.flatten().map(super::action::without_engine_state))
+        .bind(patch.checkpoint.flatten().map(without_engine_state))
         .bind(discord_thread_id_was_set)
         .bind(discord_thread_id.flatten())
         .bind(timeout_secs_was_set)

@@ -11,8 +11,8 @@
 
 | 모델 전이 또는 관측 | 제품 진입점과 코드 좌표 |
 |---|---|
-| `PlacementInit` · 정의 생성 | `POST /api/routines` → `src/server/routes/routines/handlers.rs:214` → `src/services/routines/store/definitions.rs:49`. 기본 NULL은 `migrations/postgres/0206_routine_execution_node.sql:1`. 내부 생성도 같은 INSERT를 사용한다 (`src/services/routines/store/definitions.rs:6`). |
-| `PlacementPatch` · 정의 변경 | `PATCH /api/routines/{id}` → `src/server/routes/routines/handlers.rs:294` → `src/services/routines/store/definitions.rs:128`. 생략 보존과 null 해제는 `src/services/routines/store/definitions.rs:198`의 같은 행 UPDATE로 직렬화한다. |
+| `PlacementInit` · 정의 생성 | `POST /api/routines` → `src/server/routes/routines/handlers.rs:214` → `src/services/routines/store/definitions.rs:50`. 기본 NULL은 `migrations/postgres/0206_routine_execution_node.sql:1`. 내부 생성도 같은 INSERT를 사용한다 (`src/services/routines/store/definitions.rs:6`). |
+| `PlacementPatch` · 정의 변경 | `PATCH /api/routines/{id}` → `src/server/routes/routines/handlers.rs:294` → `src/services/routines/store/definitions.rs:123`. 생략 보존과 null 해제는 `src/services/routines/store/definitions.rs:193`의 같은 행 UPDATE로 직렬화한다. |
 | `PlacementScheduled` · 예약 실행 | `src/server/worker_registry/registry.rs:451` 리더 워커 → `src/server/routine_runtime.rs:223` → `src/services/routines/runtime.rs:34` → 잠금과 claim `src/services/routines/store.rs:613`. |
 | `PlacementManual` · 즉시 실행 | `POST /api/routines/{id}/run-now` (`src/server/routes/domains/ops.rs:182`) → `src/server/routes/routines/handlers.rs:485` → 잠금과 claim `src/services/routines/store.rs:1955`. full 프로필에서 요청을 받은 서버가 claim한다 (`src/server/routes/mod.rs:595`). |
 | 웹훅 실행 | `POST /api/routines/{id}/hook/{token}` (`src/server/routes/domains/ops.rs:281`) → `src/server/routes/routines/hook.rs:32` → 인증과 claim `src/services/routines/store/hook.rs:17`. 웹훅의 인증과 중복 판정은 배치 모델 범위 밖이다. |
