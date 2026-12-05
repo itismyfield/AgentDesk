@@ -345,7 +345,7 @@ fn record_thread_parent_read(
         crate::services::tui_o::cutover::record_discord_channel_read(channel_id.get(), checked)
     {
         tracing::debug!(
-            channel = channel_id.get(),
+            channel_id = channel_id.get(),
             detail,
             "Discord thread relation unresolved"
         );
