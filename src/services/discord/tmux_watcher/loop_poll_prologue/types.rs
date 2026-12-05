@@ -6,6 +6,25 @@ pub struct WatcherSourceAuthority {
     pub generation_mtime_ns: i64,
     pub reset_incarnation: u64,
     pub source_stamp: Option<crate::services::cluster::stream_relay::SourceStamp>,
+    pub(in crate::services::discord::tmux::tmux_watcher) claude_read: Option<ClaudeWatcherRead>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl WatcherSourceAuthority {
+    pub fn for_test(
+        source_file: crate::services::cluster::stream_relay::SourceFileIdentity,
+        generation_mtime_ns: i64,
+        reset_incarnation: u64,
+        source_stamp: Option<crate::services::cluster::stream_relay::SourceStamp>,
+    ) -> Self {
+        Self {
+            source_file,
+            generation_mtime_ns,
+            reset_incarnation,
+            source_stamp,
+            claude_read: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

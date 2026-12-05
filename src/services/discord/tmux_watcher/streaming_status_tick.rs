@@ -56,7 +56,6 @@ pub(super) async fn update_streaming_status_tick(
     let task_notification_kind = turn.task_notification_kind;
     let status_panel_started_at = turn.status_panel_started_at;
     let single_message_panel_footer_mode = turn.single_message_panel_footer_mode;
-    let restored_injected_prompt_message_id = turn.restored_injected_prompt_message_id;
 
     // Update Discord placeholder at configurable interval
     if render.last_status_update.elapsed() >= crate::services::discord::status_update_interval() {
@@ -271,46 +270,18 @@ pub(super) async fn update_streaming_status_tick(
             None
         };
         let inflight_missing_for_streaming = legacy_state::inflight_missing_for_streaming(ctx);
-        // #3107: lazy pane-capture probe — only when inflight is
-        // missing (expensive signal stays off the hot path).
-        let pane_actively_streaming_for_streaming = inflight_missing_for_streaming
-            && !crate::services::tui_o::turn_mode::transcript_turns(channel_id.get())
-            && watcher_pane_actively_streaming(&tmux_session_name, ctx.host);
-        if inflight_missing_for_streaming && pane_actively_streaming_for_streaming {
-            // #3107 self-heal: pane live but inflight cleared mid-turn —
-            // re-establish a watcher-owned inflight (idempotent + 1-shot log).
-            let reacquired = reacquire_under_transition(&shared, channel_id, || {
-                reacquire_watcher_inflight_for_active_stream(
-                    &watcher_provider,
-                    channel_id,
-                    &tmux_session_name,
-                    &output_path,
-                    data_start_offset,
-                    status_panel_msg_id,
-                    placeholder_msg_id,
-                    // #3107 (P2#3, F3): thread the #3099 hourglass anchor
-                    // (captured before `restored_turn` was `.take()`n) so a
-                    // mid-stream inflight loss keeps the `⏳ → ✅` cleanup anchor.
-                    restored_injected_prompt_message_id,
-                )
-            });
-            if reacquired && !active_stream_inflight_reacquire_logged {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::warn!(
-                    "  [{ts}] 🩹 watcher: re-acquired watcher-owned inflight for actively-streaming pane that lost its inflight (channel {}, tmux={}, range {}..{})",
-                    channel_id.get(),
-                    tmux_session_name,
-                    data_start_offset,
-                    current_offset
-                );
-                active_stream_inflight_reacquire_logged = true;
-            }
-        }
+        let reacquired = inflight_missing_for_streaming
+            && legacy_state::reacquire_streaming(
+                ctx,
+                &turn,
+                (status_panel_msg_id, placeholder_msg_id),
+                &mut active_stream_inflight_reacquire_logged,
+            );
         #[cfg(all(any(test, feature = "test-support"), unix))]
         crate::services::tui_o::turn_mode::test_tick::completed(channel_id.get());
         if should_skip_streaming_placeholder_without_inflight(
             inflight_missing_for_streaming,
-            pane_actively_streaming_for_streaming,
+            reacquired,
         ) {
             if !streaming_suppressed_by_missing_inflight {
                 let ts = chrono::Local::now().format("%H:%M:%S");
