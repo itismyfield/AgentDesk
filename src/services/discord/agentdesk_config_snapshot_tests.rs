@@ -36,3 +36,30 @@ fn shared_config_keeps_standalone_missing_and_invalid_file_contract() {
         assert!(load_agentdesk_config().is_none());
     });
 }
+
+#[test]
+fn channel_a2ui_opt_in_tracks_validated_reload() {
+    isolated(|| {
+        let fixture = Fixture::new();
+        let omitted = "agents:\n  - id: relay\n    name: Relay\n    provider: claude\n    channels:\n      claude: {id: '42'}\n      codex: '43'\n";
+        let enabled = omitted.replace("'42'", "'42', a2ui_enabled: true");
+        let disabled = enabled.replace("true", "false");
+        fixture.install(omitted, &enabled);
+
+        let opted_in = || channel_a2ui_enabled(ChannelId::new(42), None);
+        assert!(!opted_in());
+        let reload = || {
+            let outcome = crate::config_live_reload::reload_from_path(&fixture.path);
+            assert!(
+                matches!(outcome, crate::config_live_reload::ReloadOutcome::Applied { restart_required } if restart_required.is_empty())
+            );
+        };
+        reload();
+        assert!(opted_in());
+        assert!(!channel_a2ui_enabled(ChannelId::new(43), None));
+        assert!(!channel_a2ui_enabled(ChannelId::new(44), None));
+        fixture.write(&disabled);
+        reload();
+        assert!(!opted_in());
+    });
+}
