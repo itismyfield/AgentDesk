@@ -10,7 +10,7 @@ use super::{
     precomputed_observation_from_kv, truncate_chars,
 };
 
-// Keep the tracing target used before the observation queries moved here.
+// Observation warnings share the routine store's tracing target.
 const LOG_TARGET: &str = concat!(env!("CARGO_CRATE_NAME"), "::services::routines::store");
 
 pub(super) const API_FRICTION_OBSERVATION_QUERY: &str = r#"
@@ -59,9 +59,7 @@ impl RoutineStore {
 
         let now = Utc::now();
 
-        // Each source is fetched by a dedicated helper that owns its query, error
-        // fallback (warn + empty Vec), and row->observation mapping. Behavior is
-        // identical to the previous inline form; this only splits responsibilities.
+        // Each source logs query failures and supplies an empty batch on error.
         let kv_obs = self.fetch_kv_meta_observations(CAP_KV_META, now).await;
         let friction_obs = self.fetch_api_friction_observations(CAP_API_FRICTION).await;
         let outbox_obs = self.fetch_outbox_observations(CAP_OUTBOX).await;
