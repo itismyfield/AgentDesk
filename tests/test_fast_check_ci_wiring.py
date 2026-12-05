@@ -65,6 +65,8 @@ UNREACHABLE_RUST_FILES = (
      "src/services/discord/tmux_output_stream.rs"),
     ("src/services/discord/tmux_watcher/terminal_direct_fallback_tests.rs",
      "src/services/discord/tmux_watcher/terminal_direct_fallback.rs"),
+    ("src/services/routines/store/scheduled_claim.rs",
+     "src/services/routines/store.rs"),
 )
 MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
 WARM_WORKFLOW = REPO_ROOT / ".github/workflows/ci-windows-cache-warm.yml"
