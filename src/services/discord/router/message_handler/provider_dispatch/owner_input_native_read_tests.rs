@@ -200,7 +200,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{id}"));
     let headless = format!("[session-strategy] channel={id}");
     let (drive, mut settled) = rig.drive();
-    let lookup_watch = (case == Read::Unlooked).then(|| drive.clone());
+    let held_watch = matches!(case, Read::Nameless | Read::Unlooked).then(|| drive.clone());
     if matches!(case, Read::UnsettledBootInput | Read::RestartedRow) {
         let blocker = RecoveryHold::install(&rig, case).await;
         let (completed, bridge) = tokio::sync::oneshot::channel();
@@ -483,8 +483,8 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         shim.composer_busy();
     }
     // While the pane reads busy or unknown, the watch hands nothing.
-    if let Some(drive) = lookup_watch {
-        observe_failed_lookup(&rig, drive, &mut settled).await;
+    if let Some(drive) = held_watch {
+        observe_held_front(&rig, drive, &mut settled).await;
     } else {
         let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
         assert!(again.is_err(), "handed while unreadable: {again:?}");
@@ -508,7 +508,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     db.drop().await;
 }
 
-async fn observe_failed_lookup(
+async fn observe_held_front(
     rig: &IntakeRig,
     drive: Arc<discord::queue_io::input_owner::drive::Drive>,
     settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
@@ -549,9 +549,12 @@ async fn observe_failed_lookup(
     .await;
     assert!(
         matches!(settled.try_recv(), Err(TryRecvError::Empty)),
-        "handed while the pane name lookup failed"
+        "handed before the pane was ready"
     );
-    eprintln!("failed lookup observation: {:?}", started.elapsed());
+    let held = rig.state().await;
+    assert_eq!(held["items"][0]["message_id"], message);
+    assert!(held["head_injection"].is_null(), "unattempted: {held}");
+    eprintln!("held front observation: {:?}", started.elapsed());
 }
 
 /// The start, now on an idle pane, runs once as its own turn with no other wake: one Enter, one
