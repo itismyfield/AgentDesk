@@ -567,12 +567,13 @@ mod gateway_admission {
         crate::config_live_reload::install(config);
     }
 
-    async fn insert_capable_peer(pool: &sqlx::PgPool) {
-        let capabilities = {
+    async fn publish_capable_peer(pool: &sqlx::PgPool, token_hash: &str) {
+        let mut capabilities = {
             let _ready = ScopedExecutionProbe::install(&[("claude", true)]);
             crate::services::cluster::readiness::fixture::published_capabilities()
         };
-        sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('book','online',NOW(),$1)")
+        capabilities["discord_gateway_candidates"] = json!({ "claude": [token_hash] });
+        sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('book','online',NOW(),$1) ON CONFLICT (instance_id) DO UPDATE SET capabilities = EXCLUDED.capabilities, last_heartbeat_at = EXCLUDED.last_heartbeat_at")
             .bind(capabilities).execute(pool).await.unwrap();
     }
 
@@ -609,7 +610,7 @@ mod gateway_admission {
         let (root, _live, _paths) = snapshot_root();
         let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
-        insert_capable_peer(&pool).await;
+        publish_capable_peer(&pool, TOKEN).await;
         let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
         for preferred in [None, Some("mini"), Some("book")] {
             cluster_config(root.path(), preferred);
@@ -628,21 +629,24 @@ mod gateway_admission {
                     .is_none()
             );
         }
-        let peer = try_acquire_discord_gateway_lease(&pool, TOKEN, &ProviderKind::Claude)
-            .await
-            .unwrap()
-            .expect("an eligible peer can still take the lease");
-        peer.unlock().await.unwrap();
-
-        sqlx::query("DELETE FROM worker_nodes WHERE instance_id='book'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        cluster_config(root.path(), Some("mini"));
+        cluster_config(root.path(), None);
+        publish_capable_peer(&pool, "discord_6f74686572626f74").await;
         let GatewayLeaseOutcome::Proceed(Some(acquired)) = startup(&pool).await.1 else {
-            panic!("with no capable node the preferred node still takes the gateway");
+            panic!("a capable peer for another token must not block startup");
         };
         acquired.lease.unlock().await.unwrap();
+
+        let lease = try_acquire_standby_gateway(
+            &pool,
+            TOKEN,
+            &ProviderKind::Claude,
+            &mut observability_breaker(),
+            &Diagnostics::default(),
+        )
+        .await
+        .unwrap()
+        .expect("a capable peer for another token must not block standby promotion");
+        lease.unlock().await.unwrap();
         pool.close().await;
         fixture.drop().await;
     }
@@ -655,7 +659,7 @@ mod gateway_admission {
         let pool = fixture.connect_and_migrate().await;
         let diagnostics = Diagnostics::default();
         let mut breaker = observability_breaker();
-        insert_capable_peer(&pool).await;
+        publish_capable_peer(&pool, TOKEN).await;
         {
             let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
             assert!(
