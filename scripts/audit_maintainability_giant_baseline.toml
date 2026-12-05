@@ -763,7 +763,7 @@
 "src/cli/client.rs" = 2417
 "src/cli/dcserver.rs" = 1405
 "src/cli/direct.rs" = 1838
-"src/cli/doctor/orchestrator.rs" = 3253
+"src/cli/doctor/orchestrator.rs" = 2799
 "src/cli/init.rs" = 1439
 "src/cli/migrate/apply.rs" = 3238
 "src/cli/migrate/plan.rs" = 1513
