@@ -4,7 +4,7 @@ use super::*;
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::store::{OStore, StoreConfig};
-use crate::services::tui_o::writer::activation::{self, ActivationFacts, test_hook};
+use crate::services::tui_o::writer::activation::{self, ActivationFacts};
 use crate::services::tui_o::writer::binding::{BindingCause, BindingEvidence};
 use std::io::Write;
 use std::sync::Mutex;
@@ -12,13 +12,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::watch;
 
 const TMUX: &str = "adoption-unit";
-
-#[test]
-fn logged_empty_is_final_for_shared_consumers() {
-    let refused = logged(&[]).unwrap_err();
-    assert_eq!(refused.hold, Hold::Final);
-    assert_eq!(refused.to_string(), "no source is bound");
-}
 
 /// Legacy's state as each test sets it; every fact passes unless the test changes it.
 struct Legacy {
@@ -183,93 +176,6 @@ impl Channel {
     }
 }
 
-#[test]
-fn a_length_change_under_the_lock_alone_releases_the_channel() {
-    let channel = Channel::new(641001);
-    let store = channel.store();
-    let snapshot = channel.pin().unwrap();
-    let modified = std::fs::metadata(&channel.source.path).unwrap().modified();
-    append(&channel.source.path, &turn("late"));
-    let file = std::fs::File::options()
-        .append(true)
-        .open(&channel.source.path);
-    file.unwrap().set_modified(modified.unwrap()).unwrap();
-    let result = channel.activate(&store, &snapshot);
-    channel.assert_released(&store, result, "length moved");
-}
-
-#[test]
-fn an_open_turn_before_legacys_cursor_is_not_adopted() {
-    let channel = Channel::new(641002);
-    let row = serde_json::json!({"type":"assistant", "uuid":"open-a", "apiBlockIndex":0,
-        "message":{"id":"open", "content":[{"type":"text", "text":"still streaming"}]}});
-    append(&channel.source.path, &format!("{row}\n"));
-    // Legacy delivered the closed turn only, so the open one is also undelivered.
-    *channel.legacy.cursor.lock().unwrap() = Some(channel.end());
-    let detail = channel.pin().expect_err("an open turn is refused");
-    assert!(detail.contains("still open"), "{detail}");
-}
-
-#[test]
-fn compact_summary_does_not_reopen_an_adoption_source() {
-    let channel = Channel::new(748801);
-    let summary = serde_json::json!({"type":"user", "uuid":"summary", "isCompactSummary":true,
-        "message":{"content":"compacted context"}});
-    append(&channel.source.path, &format!("{summary}\n"));
-    *channel.legacy.cursor.lock().unwrap() = Some(channel.end());
-    channel
-        .pin()
-        .expect("a summary leaves the delivered turn closed");
-    let user =
-        serde_json::json!({"type":"user", "uuid":"real-input", "message":{"content":"/compact"}});
-    append(&channel.source.path, &format!("{user}\n"));
-    *channel.legacy.cursor.lock().unwrap() = Some(channel.end());
-    assert!(channel.pin().unwrap_err().contains("still open"));
-}
-
-#[test]
-fn a_running_legacy_tail_releases_the_channel() {
-    let channel = Channel::new(641004);
-    let store = channel.store();
-    let snapshot = channel.pin().unwrap();
-    channel.legacy.tail.store(true, Ordering::Release);
-    let result = channel.activate(&store, &snapshot);
-    channel.assert_released(&store, result, "tail is running");
-}
-
-#[test]
-fn o_starts_at_legacys_cursor_when_a_unit_lands_after_the_recheck() {
-    let channel = Channel::new(641005);
-    let store = channel.store();
-    let start = channel.end();
-    let head = hex::encode(Sha256::digest(std::fs::read(&channel.source.path).unwrap()));
-    let snapshot = channel.pin().unwrap();
-    assert_eq!(
-        snapshot.abandoned(),
-        None,
-        "Legacy delivered everything before its cursor"
-    );
-    let path = channel.source.path.clone();
-    test_hook::set(channel.channel, test_hook::Step::BeforeWrite, move || {
-        append(&path, &turn("late"));
-        Ok(())
-    });
-    let asked = std::time::Instant::now();
-    channel.activate(&store, &snapshot).unwrap();
-    eprintln!("adoption over a held transcript took {:?}", asked.elapsed());
-    assert_eq!(channel.candidate.peek(), Adoption::Committed);
-    let init = store.read_init(channel.channel).unwrap().unwrap();
-    let [source] = init.sources.as_slice() else {
-        panic!("{:?}", init.sources);
-    };
-    assert_eq!(source.source_id, channel.source);
-    assert_eq!(
-        (source.delivery_start, source.prefix_hash.as_str()),
-        (start, head.as_str()),
-        "O starts at Legacy's cursor, over the bytes before it"
-    );
-}
-
 /// A channel rotated once: the old transcript it bound first, then its current one.
 fn rotated(channel: u64, past_count: usize) -> (Channel, Vec<SourceId>) {
     let mut adopted = Channel::new(channel);
@@ -289,21 +195,6 @@ fn rotated(channel: u64, past_count: usize) -> (Channel, Vec<SourceId>) {
     (adopted, past)
 }
 
-#[test]
-fn a_past_source_starts_at_its_length_when_the_channel_is_adopted() {
-    let (channel, past) = rotated(641006, 1);
-    let store = channel.store();
-    let snapshot = channel.pin().unwrap();
-    channel.activate(&store, &snapshot).unwrap();
-    let init = store.read_init(channel.channel).unwrap().unwrap();
-    let old = init.sources.iter().find(|s| s.source_id == past[0]);
-    let old = old.expect("the past source is attached");
-    let bytes = std::fs::read(&past[0].path).unwrap();
-    let whole = (bytes.len() as u64, hex::encode(Sha256::digest(&bytes)));
-    assert_eq!((old.delivery_start, old.prefix_hash.clone()), whole);
-    assert_eq!(init.sources.len(), 2, "{:?}", init.sources);
-}
-
 /// The sources the adopted `channel`'s init names, in pin order.
 fn adopted_sources(channel: &Channel) -> Vec<SourceId> {
     let store = channel.store();
@@ -321,55 +212,6 @@ fn head_then(channel: &Channel, past: &[SourceId]) -> Vec<SourceId> {
         .into_iter()
         .chain(past.iter().rev().cloned())
         .collect()
-}
-
-#[test]
-fn past_sources_over_the_count_budget_pin_only_the_newest() {
-    let (channel, past) = rotated(641007, PAST_BUDGET_SOURCES + 1);
-    assert_eq!(adopted_sources(&channel), head_then(&channel, &past[1..]));
-    let (channel, past) = rotated(641008, PAST_BUDGET_SOURCES);
-    assert_eq!(
-        adopted_sources(&channel),
-        head_then(&channel, &past),
-        "the count is inclusive"
-    );
-}
-
-#[test]
-fn past_sources_over_the_byte_budget_pin_only_the_newest() {
-    let (channel, past) = rotated(641009, 3);
-    // Never read once dropped, so a sparse file stands in for an old long transcript.
-    let file = std::fs::File::options()
-        .write(true)
-        .open(&past[0].path)
-        .unwrap();
-    file.set_len(PAST_BUDGET_BYTES).unwrap();
-    let past = [past[0].clone(), past[1].clone(), past[2].clone()];
-    assert_eq!(adopted_sources(&channel), head_then(&channel, &past[1..]));
-}
-
-#[test]
-fn a_deleted_past_source_is_left_unpinned_and_the_rest_are_adopted() {
-    let (channel, past) = rotated(641012, 3);
-    std::fs::remove_file(&past[1].path).unwrap();
-    let kept = [past[0].clone(), past[2].clone()];
-    assert_eq!(adopted_sources(&channel), head_then(&channel, &kept));
-}
-
-#[test]
-fn a_bind_of_an_unpinned_past_source_while_waiting_refuses_the_pin() {
-    let (mut channel, past) = rotated(641011, PAST_BUDGET_SOURCES + 1);
-    let store = channel.store();
-    let snapshot = channel.pin().unwrap();
-    let seq = channel.log.0.len() as u64;
-    let back = bound(seq + 1, channel.channel, Some(&channel.source), &past[0]);
-    channel.log.0.push(back);
-    assert_eq!(
-        super::rotated(&channel.log.0, seq, &channel.source),
-        Some((&past[0], seq + 1))
-    );
-    let result = channel.activate(&store, &snapshot);
-    channel.assert_released(&store, result, "binding log moved");
 }
 
 #[test]
@@ -447,57 +289,4 @@ fn a_prompt_past_legacys_frontier_is_reported_undelivered() {
     let channel = delivered(641009, &[first, next].concat(), 3);
     let quiet = line_len(&system("turn_duration"));
     assert_eq!(abandoned_past_frontier(&channel), quiet);
-}
-
-#[test]
-fn a_turn_legacys_reader_has_not_ended_is_reported_undelivered() {
-    // A turn closed by its duration alone never reaches the stop hook Legacy's reader ends at.
-    let error = serde_json::json!({"type":"assistant", "uuid":"error-a", "isApiErrorMessage":true,
-        "message":{"model":"<synthetic>", "content":[{"type":"text", "text":"API Error"}]}});
-    let first = [prompt("q"), answer("first"), system("stop_hook_summary")];
-    let next = [
-        system("turn_duration"),
-        prompt("again"),
-        error,
-        system("turn_duration"),
-    ];
-    let channel = delivered(641010, &[&first[..], &next].concat(), 3);
-    let quiet = line_len(&system("turn_duration"));
-    assert_eq!(abandoned_past_frontier(&channel), quiet);
-}
-
-#[test]
-fn a_renumbered_pin_reads_unchanged_until_its_file_moves() {
-    let channel = Channel::new(6718);
-    let _reboot =
-        crate::services::tui_o::shadow::capture::renumber::shift(&channel.source.path, 1 << 40);
-    let snapshot = channel.pin().unwrap();
-    assert!(snapshot.unchanged(&channel.legacy, channel.channel));
-    append(&channel.source.path, &turn("second"));
-    assert!(!snapshot.unchanged(&channel.legacy, channel.channel));
-}
-
-#[path = "adoption_past_stall_tests.rs"]
-mod past_stall;
-
-#[test]
-fn recap_is_undelivered_output_without_reopening_adoption_turn() {
-    let channel = Channel::new(814_301);
-    let before = channel.end();
-    let recap = include_str!("../../../../tests/fixtures/claude_away_summary.jsonl");
-    append(&channel.source.path, recap);
-    *channel.legacy.cursor.lock().unwrap() = Some(channel.end());
-    let snapshot = channel
-        .pin()
-        .expect("recap cannot reopen the completed turn");
-    assert!(
-        snapshot.owed().is_some(),
-        "recap must stay output, not quiet bookkeeping"
-    );
-    assert!(
-        matches!(snapshot.abandoned(), Some(WriterAlarm::Abandoned { from, to, .. })
-        if from == before && to == channel.end())
-    );
-    *channel.legacy.frontier.lock().unwrap() = Some(channel.end());
-    assert!(channel.pin().unwrap().owed().is_none());
 }

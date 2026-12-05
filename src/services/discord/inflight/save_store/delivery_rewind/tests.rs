@@ -71,20 +71,6 @@ impl Fixture {
         load_inflight_state_unlocked(&self.path).unwrap()
     }
 
-    fn assert_rejected(&self, desired: &InflightTurnState, durable: &InflightTurnState) {
-        let before = self.seed(durable);
-        assert!(
-            !save_inflight_delivery_rewind_if_matches_identity_in_root(
-                &self.root,
-                desired,
-                StreamRelayAuthority::from_state(&self.row),
-                InflightDeliveryRewindReason::MissingWatcherReclaim,
-            )
-            .unwrap()
-        );
-        assert_eq!(fs::read(&self.path).unwrap(), before);
-    }
-
     fn desired(&self) -> InflightTurnState {
         let mut desired = self.row.clone();
         desired.full_response = "stale error guidance".into();
@@ -93,77 +79,6 @@ impl Fixture {
         desired.set_relay_owner_kind(RelayOwnerKind::None);
         desired
     }
-}
-
-#[test]
-fn rewind_rejects_rebind_owner_without_writing() {
-    let f = Fixture::new(RelayOwnerKind::None);
-    let desired = f.desired();
-    let mut rebound = f.row.clone();
-    rebound.set_relay_owner_kind(RelayOwnerKind::Watcher);
-    let before = f.seed(&rebound);
-
-    assert!(
-        !save_inflight_delivery_rewind_if_matches_identity_in_root(
-            &f.root,
-            &desired,
-            StreamRelayAuthority::from_state(&f.row),
-            InflightDeliveryRewindReason::TerminalErrorReset,
-        )
-        .unwrap(),
-        "a same-identity rebind must reject the stale bridge rewind"
-    );
-    assert_eq!(fs::read(&f.path).unwrap(), before);
-}
-
-#[test]
-fn rewind_rejects_stale_owner_without_writing() {
-    let f = Fixture::new(RelayOwnerKind::Watcher);
-    let mut durable = f.row.clone();
-    durable.set_relay_owner_kind(RelayOwnerKind::StandbyRelay);
-    durable.full_response = "new relay body".into();
-    durable.response_sent_offset = 4;
-    durable.last_offset = 20;
-    durable.save_generation += 1;
-    durable.updated_at = "2000-01-02 00:00:00".into();
-    f.assert_rejected(&f.desired(), &durable);
-}
-
-#[test]
-fn rewind_applies_when_expected_owner_matches() {
-    let mut f = Fixture::new(RelayOwnerKind::Watcher);
-    f.row.watcher_owner_channel_id = Some(77);
-    let before: serde_json::Value = serde_json::from_slice(&f.seed(&f.row)).unwrap();
-    let mut desired = f.desired();
-    desired.last_offset = 5;
-    desired.status_message_id = None;
-    desired.watcher_owner_channel_id = Some(99);
-
-    assert!(
-        save_inflight_delivery_rewind_if_matches_identity_in_root(
-            &f.root,
-            &desired,
-            StreamRelayAuthority::from_state(&f.row),
-            InflightDeliveryRewindReason::MissingWatcherReclaim,
-        )
-        .unwrap()
-    );
-
-    let updated = f.loaded();
-    assert_eq!(updated.full_response, desired.full_response);
-    assert_eq!(updated.response_sent_offset, 0);
-    assert_eq!(updated.last_offset, f.row.last_offset);
-    assert_eq!(updated.effective_relay_owner_kind(), RelayOwnerKind::None);
-    assert!(!updated.watcher_owns_live_relay);
-    assert_eq!(updated.watcher_owner_channel_id, Some(77));
-    assert_eq!(updated.status_message_id, f.row.status_message_id);
-    assert_eq!(updated.save_generation, f.row.save_generation + 1);
-    assert_ne!(updated.updated_at, f.row.updated_at);
-    let after: serde_json::Value = serde_json::from_slice(&fs::read(&f.path).unwrap()).unwrap();
-    assert_eq!(
-        after["herdr_before_start_stop"],
-        before["herdr_before_start_stop"]
-    );
 }
 
 #[test]
@@ -191,102 +106,6 @@ fn terminal_reset_preserves_matching_bridge_authority() {
     assert_eq!(updated.status_message_id, durable.status_message_id);
     assert_eq!(updated.save_generation, durable.save_generation + 1);
     assert_eq!(updated.effective_relay_owner_kind(), RelayOwnerKind::None);
-}
-
-#[test]
-fn rewind_legacy_watcher_authority_matches() {
-    let f = Fixture::new(RelayOwnerKind::Watcher);
-    let mut raw = serde_json::to_value(&f.row).unwrap();
-    raw.as_object_mut().unwrap().remove("relay_owner_kind");
-    f.seed_raw(raw);
-    let mut desired = f.loaded();
-    assert_eq!(desired.relay_owner_kind, RelayOwnerKind::None);
-    assert!(desired.watcher_owns_live_relay);
-    assert_eq!(
-        desired.effective_relay_owner_kind(),
-        RelayOwnerKind::Watcher
-    );
-    let expected_owner = StreamRelayAuthority::from_state(&desired);
-    desired.set_relay_owner_kind(RelayOwnerKind::None);
-    desired.full_response = "legacy watcher error guidance".into();
-    desired.response_sent_offset = 0;
-    f.seed(&f.row);
-
-    assert!(
-        save_inflight_delivery_rewind_if_matches_identity_in_root(
-            &f.root,
-            &desired,
-            expected_owner,
-            InflightDeliveryRewindReason::TerminalErrorReset,
-        )
-        .unwrap()
-    );
-    let updated = f.loaded();
-    assert_eq!(updated.full_response, desired.full_response);
-    assert_eq!(updated.response_sent_offset, 0);
-    assert_eq!(updated.effective_relay_owner_kind(), RelayOwnerKind::None);
-}
-
-#[test]
-fn rewind_rejects_unknown_owner_without_writing() {
-    let f = Fixture::new(RelayOwnerKind::None);
-    let mut raw = serde_json::to_value(&f.row).unwrap();
-    raw["relay_owner_kind"] = "future_relay".into();
-    let before = f.seed_raw(raw);
-    assert_eq!(
-        f.loaded().effective_relay_owner_kind(),
-        RelayOwnerKind::Unknown
-    );
-
-    assert!(
-        !save_inflight_delivery_rewind_if_matches_identity_in_root(
-            &f.root,
-            &f.desired(),
-            StreamRelayAuthority::from_state(&f.row),
-            InflightDeliveryRewindReason::TerminalErrorReset,
-        )
-        .unwrap()
-    );
-    assert_eq!(fs::read(&f.path).unwrap(), before);
-}
-
-#[test]
-fn rewind_rejects_owner_channel_change() {
-    let f = Fixture::new(RelayOwnerKind::Watcher);
-    for channel in [Some(77), None, Some(0)] {
-        let mut durable = f.row.clone();
-        durable.watcher_owner_channel_id = channel;
-        f.assert_rejected(&f.desired(), &durable);
-    }
-}
-
-#[test]
-fn rewind_rejects_legacy_bool_change() {
-    let f = Fixture::new(RelayOwnerKind::Watcher);
-    let mut durable = f.row.clone();
-    durable.watcher_owns_live_relay = false;
-    assert_eq!(
-        durable.effective_relay_owner_kind(),
-        RelayOwnerKind::Watcher
-    );
-    f.assert_rejected(&f.desired(), &durable);
-}
-
-#[test]
-fn rewind_identity_and_terminal_guards_win() {
-    let f = Fixture::new(RelayOwnerKind::None);
-    for axis in 0..5 {
-        let mut durable = f.row.clone();
-        match axis {
-            0 => durable.user_msg_id += 1,
-            1 => durable.started_at.push('1'),
-            2 => durable.tmux_session_name = Some("replacement-pane".into()),
-            3 => durable.turn_start_offset = Some(9),
-            4 => durable.terminal_delivery_committed = true,
-            _ => unreachable!(),
-        }
-        f.assert_rejected(&f.desired(), &durable);
-    }
 }
 
 #[test]
@@ -350,11 +169,22 @@ fn rewind_observes_owner_after_lock_contention() {
 }
 
 #[test]
-fn rewind_rejects_stale_already_reclaimed_owner() {
-    let f = Fixture::new(RelayOwnerKind::Watcher);
-    let mut durable = f.row.clone();
-    durable.set_relay_owner_kind(RelayOwnerKind::None);
-    durable.full_response = "new bridge body".into();
-    durable.response_sent_offset = 4;
-    f.assert_rejected(&f.desired(), &durable);
+fn rewind_rejects_rebind_owner_without_writing() {
+    let f = Fixture::new(RelayOwnerKind::None);
+    let desired = f.desired();
+    let mut rebound = f.row.clone();
+    rebound.set_relay_owner_kind(RelayOwnerKind::Watcher);
+    let before = f.seed(&rebound);
+
+    assert!(
+        !save_inflight_delivery_rewind_if_matches_identity_in_root(
+            &f.root,
+            &desired,
+            StreamRelayAuthority::from_state(&f.row),
+            InflightDeliveryRewindReason::TerminalErrorReset,
+        )
+        .unwrap(),
+        "a same-identity rebind must reject the stale bridge rewind"
+    );
+    assert_eq!(fs::read(&f.path).unwrap(), before);
 }

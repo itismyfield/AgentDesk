@@ -18,7 +18,8 @@ spec = importlib.util.spec_from_file_location("nextest_ci", ROOT / "scripts/ci/n
 nci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nci)
 BIN = "agentdesk"
-WORKERS = 6
+WORKERS = 12
+LEGACY_WORKERS = 6
 
 # GitHub's run list, artifact list and download, filtered the way the real API filters; --jq runs through jq.
 FAKE_GH = f"""#!{sys.executable}
@@ -32,7 +33,8 @@ def jq(doc):
     sys.stdout.write(subprocess.run(["jq", "-r", opt("--jq")], input=json.dumps(doc), text=True,
                                     capture_output=True, check=True).stdout)
 command = " ".join(argv[:2])
-if command in state.get("fail", []):
+artifact = opt("--name") or opt("--pattern")
+if command in state.get("fail", []) or f"{{command}} {{artifact}}" in state.get("fail", []):
     sys.exit("HTTP 403: API rate limit exceeded")
 if command == "run list":
     runs = [r for r in state["runs"] if r["workflow"] == opt("--workflow")
@@ -43,13 +45,16 @@ elif argv[0] == "api":
     jq({{"artifacts": [{{"name": name, "expired": f"{{run}}/{{name}}" in state.get("expired", [])}}
                        for name in state["artifacts"].get(run, {{}})]}})
 elif command == "run download":
+    requested = opt("--name")
+    pattern = requested or opt("--pattern")
     matched = {{name: files for name, files in state["artifacts"].get(argv[2], {{}}).items()
-               if fnmatch.fnmatch(name, opt("--pattern")) and f"{{argv[2]}}/{{name}}" not in state.get("expired", [])}}
+               if fnmatch.fnmatch(name, pattern) and f"{{argv[2]}}/{{name}}" not in state.get("expired", [])}}
     if not matched:
         sys.exit("no artifact matches any of the names or patterns provided")
     for name, files in matched.items():
         for rel, text in files.items():
-            path = Path(opt("--dir")) / name / rel
+            target = Path(opt("--dir"))
+            path = target / rel if requested else target / name / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
 else:
@@ -63,11 +68,12 @@ def junit(seconds):
     return f'<testsuites name="nextest-run"><testsuite name="{BIN}">{rows}</testsuite></testsuites>'
 
 
-def worker_artifacts(seconds, attempt=1, skip=()):
+def worker_artifacts(seconds, attempt=1, skip=(), workers=WORKERS):
     """One artifact per worker; worker i's report times m::t<i> at `seconds` and m::slow at 10*seconds."""
-    return {f"nextest-worker-{i}-attempt-{attempt}": {
+    baseline = {"plan.json": json.dumps({"workers": [{"index": i} for i in range(workers)]})}
+    return {"nextest-baseline": baseline, **{f"nextest-worker-{i}-attempt-{attempt}": {
         "junit.xml": junit({f"m::t{i}": seconds, "m::slow": 10 * seconds}), "exit-code": "0\n"}
-        for i in range(WORKERS) if i not in skip}
+        for i in range(workers) if i not in skip}}
 
 
 def created(days_ago):
@@ -96,13 +102,13 @@ class TimingsScript(unittest.TestCase):
         env = {**os.environ, "PATH": f"{self.dir / 'bin'}{os.pathsep}{os.environ['PATH']}",
                "FAKE_GH_STATE": str(self.dir / "state.json"), "GITHUB_REPOSITORY": "o/r",
                "GITHUB_STEP_SUMMARY": str(summary)}
-        done = subprocess.run(["bash", str(ROOT / "scripts/ci/nextest-timings.sh"), str(self.dir / "timings"),
-                               str(WORKERS)], cwd=ROOT, env=env, capture_output=True, text=True)
+        done = subprocess.run(["bash", str(ROOT / "scripts/ci/nextest-timings.sh"), str(self.dir / "timings")],
+                              cwd=ROOT, env=env, capture_output=True, text=True)
         return done.returncode, done.stdout.splitlines(), done.stderr, summary.read_text()
 
-    def plan(self, args):
-        """nextest_ci plan over m::t0..5 and m::slow with the script's arguments; its log line and plan."""
-        names = [f"m::t{i}" for i in range(WORKERS)] + ["m::slow"]
+    def plan(self, args, workers=WORKERS):
+        """Plan with the script's arguments and return the log line and plan."""
+        names = [f"m::t{i}" for i in range(workers)] + ["m::slow"]
         universe = {"rust-suites": {BIN: {"binary-id": BIN, "kind": "lib", "status": "listed", "testcases": {
             n: {"ignored": False, "filter-match": {"status": "matches"}} for n in names}}}}
         (self.dir / "list.json").write_text(json.dumps(universe))
@@ -119,13 +125,14 @@ class TimingsScript(unittest.TestCase):
         return out.getvalue(), json.loads((self.dir / "plan/plan.json").read_text())
 
     def test_newest_complete_main_push_run_feeds_the_plan_with_every_attempt(self):
-        complete = worker_artifacts(7)
-        complete.update(worker_artifacts(9, attempt=2, skip={0, 2, 3, 4, 5}))
+        complete = worker_artifacts(7, workers=LEGACY_WORKERS)
+        complete.update(worker_artifacts(9, attempt=2, skip={0, 2, 3, 4, 5}, workers=LEGACY_WORKERS))
         state = {"runs": [main_run(13, event="pull_request"), main_run(12, branch="feature", event="workflow_dispatch"),
                           main_run(11, workflow="ci-pr.yml"), main_run(10), main_run(9), main_run(8),
                           main_run(7, days_ago=1), main_run(6, days_ago=8)],
                  "artifacts": {"13": worker_artifacts(1), "12": worker_artifacts(1), "11": worker_artifacts(1),
-                               "10": {}, "9": worker_artifacts(1, skip={2}),
+                               "10": worker_artifacts(1, skip=range(LEGACY_WORKERS, WORKERS)),
+                               "9": worker_artifacts(1, skip={2}),
                                "8": worker_artifacts(1), "7": complete, "6": worker_artifacts(1)},
                  "expired": ["8/nextest-worker-3-attempt-1"]}
         rc, args, err, summary = self.run_script(state)
@@ -138,9 +145,17 @@ class TimingsScript(unittest.TestCase):
         self.assertEqual(timings[(BIN, "m::t1")], 9.0)
         self.assertEqual({timings[(BIN, f"m::t{i}")] for i in (0, 2, 3, 4, 5)}, {7.0})
         self.assertEqual(timings[(BIN, "m::slow")], 90.0)
-        line, plan = self.plan(args)
+        line, plan = self.plan(args, workers=LEGACY_WORKERS)
         self.assertIn("timing timed, known 7, fallback 0", line)
         self.assertEqual([[BIN, "m::slow"]], plan["workers"][0]["tests"])
+
+        state["artifacts"]["10"] = worker_artifacts(3)
+        rc, args, err, summary = self.run_script(state)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("nextest timings: 12 JUnit reports from CI Main run 10", summary)
+        self.assertEqual(args[0::2], ["--timings"] * WORKERS)
+        line, _ = self.plan(args)
+        self.assertIn("timing timed, known 13, fallback 0", line)
 
     def test_any_gap_prints_no_argument_and_warns_without_failing(self):
         def run7(**changes):
@@ -152,7 +167,8 @@ class TimingsScript(unittest.TestCase):
         cases = {
             "cannot list CI Main runs": {**run7(), "fail": ["run list"]},
             "cannot list the artifacts of CI Main run 7": {**run7(), "fail": ["api repos/o/r/actions/runs/7/artifacts?per_page=100"]},
-            "cannot download the worker artifacts of CI Main run 7": {**run7(), "fail": ["run download"]},
+            "cannot download the baseline of CI Main run 7": {**run7(), "fail": ["run download nextest-baseline"]},
+            "cannot download the worker artifacts of CI Main run 7": {**run7(), "fail": ["run download nextest-worker-*"]},
             "no CI Main push or dispatch run of the last 7 days": {"runs": [main_run(7, days_ago=8), main_run(5)],
                                                                     "artifacts": {"7": worker_artifacts(7),
                                                                                   "5": worker_artifacts(7, skip={5})}},
