@@ -463,9 +463,8 @@ fn observe_jsonl_window_turn_state(
     }
 }
 
-/// Result of a bounded tail read: the parsed lines plus whether the window
-/// reached the start of the file. `window_covers_file` is `false` when bytes
-/// precede the window — i.e. there may be an older terminator we did not read.
+/// Bounded tail read: parsed lines, and `window_covers_file` = false when bytes
+/// precede the window (an older terminator may be unread).
 struct JsonlTailWindow {
     lines: Vec<String>,
     window_covers_file: bool,
