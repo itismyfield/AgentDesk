@@ -111,6 +111,7 @@ impl ClearAudit<'_> {
             && let Err(error) = self.stage("cleared").await
         {
             tracing::error!(audit_key = self.key, %error, "could not finalize clear audit outcome");
+            return;
         }
         if let Err(error) = discord_audit::publish_pending(self.pool, Some(&self.key)).await {
             tracing::warn!(audit_key = self.key, %error, "clear audit publication deferred");

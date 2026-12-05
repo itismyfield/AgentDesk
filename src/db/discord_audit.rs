@@ -14,6 +14,16 @@ pub struct Event<'a> {
 
 /// A clear can refine its initial partial outcome. Its actor and target stay fixed.
 pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<(), sqlx::Error> {
+    if let Err(error) = stage_once(pool, &event).await {
+        // The first statement may have committed before the connection failed.
+        // Reuse the same event key so the retry cannot replace its actor or target.
+        tracing::warn!(event_key = event.key, %error, "retrying Discord audit staging");
+        stage_once(pool, &event).await?;
+    }
+    Ok(())
+}
+
+async fn stage_once(pool: &PgPool, event: &Event<'_>) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO discord_audit_pending (event_key, entity_type, entity_id, action, actor, detail)
          VALUES ($1, $2, $3, $4, $5, $6)
@@ -25,7 +35,7 @@ pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<(), sqlx::Error> {
     .bind(event.entity_id)
     .bind(event.action)
     .bind(event.actor)
-    .bind(event.detail)
+    .bind(&event.detail)
     .execute(pool)
     .await?;
     Ok(())
