@@ -971,9 +971,14 @@ async fn start_idle(
         Some(_) => Wait::Go,
         None => Wait::Go,
     };
-    if let Some(cause) = wait.cause() {
-        held_watch::readiness::start_clock(&mailbox, channel.get(), &front, cause).await;
-    }
+    start_wait::note_wait(
+        wait.cause(),
+        &shared,
+        channel,
+        (&mailbox, &front),
+        kept.as_ref(),
+    )
+    .await;
     if let Wait::Watch(_, read) = wait {
         crate::services::discord::queue_io::input_owner::held_watch::arm(channel.get(), read);
         hold_start(&mailbox, channel, &front).await;

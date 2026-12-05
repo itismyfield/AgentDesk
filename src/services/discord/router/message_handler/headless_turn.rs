@@ -164,6 +164,7 @@ async fn start_reserved_headless_turn_admitted(
         if let Some(owner) = owner.as_ref() {
             owner.refused(refusal.clone());
         }
+        admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
     let result_thread = routine_result_process::authorize(
@@ -243,6 +244,7 @@ async fn start_reserved_headless_turn_admitted(
     if prepared_herdr
         && let Some(refusal) = host(pool, &provider, channel_id.get(), session_key, standing).await
     {
+        admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
     let identity = (
@@ -1014,6 +1016,13 @@ async fn start_reserved_headless_turn_admitted(
         &current_path,
         (&turn_host, standing),
     );
+    admission::observe_host(
+        &replay_request,
+        standing,
+        Ok(&turn_host),
+        inflight_state.headless_process_start,
+    )
+    .await;
     let submission = crate::services::discord::inflight::install_managed_submission_boundary(
         &mut inflight_state,
         &turn_host,
