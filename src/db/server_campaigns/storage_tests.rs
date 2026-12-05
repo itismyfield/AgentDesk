@@ -1123,6 +1123,14 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (207, &["index:idx_session_transcripts_dispatch_id"]),
+        (
+            208,
+            &[
+                "table:a2ui_unit_projection",
+                "table:discord_a2ui_cards",
+                "table:a2ui_fallback_parts",
+            ],
+        ),
     ];
     assert_eq!(
         expected
