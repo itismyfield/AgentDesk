@@ -48,6 +48,36 @@ fn message<'a>(target: &'a str, reason: &'a str) -> OutboxMessage<'a> {
 }
 
 #[tokio::test]
+async fn message_outbox_circuit_stamp_constraints_are_validated_pg() {
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "circuit_stamp_constraints",
+        "message outbox circuit stamp constraints",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let constraints: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT conname::text, convalidated
+         FROM pg_constraint
+         WHERE conrelid = 'public.message_outbox'::regclass
+           AND conname IN ('message_outbox_circuit_stamp_complete', 'message_outbox_circuit_stamp_values')
+         ORDER BY conname",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("read message outbox circuit stamp constraints");
+    pool.close().await;
+    db.drop().await;
+
+    assert_eq!(
+        constraints,
+        [
+            ("message_outbox_circuit_stamp_complete".to_owned(), true),
+            ("message_outbox_circuit_stamp_values".to_owned(), true),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn episode_transition_allocates_next_epoch_and_stale_cas_fails_pg() {
     let Some((db, pool)) = setup("circuit_allocate_episode").await else {
         return;
