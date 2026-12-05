@@ -89,7 +89,8 @@ StoresSelector == Eligible /\ Readable /\ WriteOk /\ ~cleared /\ Mode # "NoSelec
 CompletesWork == Eligible /\ Readable /\ ~EmptyBody /\ DispatchTurn
                  /\ (RowHasId \/ Mode = "NativeWithoutId")
 
-Residue == Scenario \in {"IntakeResidue", "UnreadableIntakeResidue", "HeldIntakeResidue"}
+Residue == Scenario \in {"IntakeResidue", "UnreadableIntakeResidue", "HeldIntakeResidue",
+                       "NotSentCopyIntakeResidue"}
 ExactInput == Primary /\ Readable /\ Scenario # "ForeignInputSource"
 MarksInputDone == ExactInput /\ outcome = "Executed" /\ row /\ ~cleared
                   /\ Mode # "NoInputReaction" /\ ~Residue
@@ -162,7 +163,11 @@ ListResidue == /\ Residue /\ acked /\ outcome = "Executed" /\ inputView = "Waiti
 \* Model the fresh target-locked read: the row and native custody are gone after ack.
 \* The pending-start and queue probes are represented by HeldIntakeResidue.
 \* A failed V2 re-read also holds the view. Clearing never adds Done.
-ResidueRecheckAllows == ~row /\ acked /\ Scenario \notin {"UnreadableIntakeResidue", "HeldIntakeResidue"}
+\* NotSentCopyIntakeResidue: a not-sent copy of the input never acks cleanup; in the settled
+\* generation it is no evidence, and only NotSentCopyHolds still counts it.
+ResidueRecheckAllows == /\ ~row /\ acked
+                        /\ Scenario \notin {"UnreadableIntakeResidue", "HeldIntakeResidue"}
+                        /\ ~(Scenario = "NotSentCopyIntakeResidue" /\ Mode = "NotSentCopyHolds")
 ClearResidue == /\ residueListed /\ ResidueRecheckAllows /\ inputView = "Waiting"
                 /\ Mode # "NoResidueSweep"
                 /\ inputView' = "Cleared"

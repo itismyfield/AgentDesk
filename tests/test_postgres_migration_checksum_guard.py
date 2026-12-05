@@ -67,6 +67,44 @@ class PostgresMigrationChecksumGuardTest(unittest.TestCase):
             text=True,
         )
 
+    def test_version_collision_allows_only_matching_up_down_paths(self):
+        cases = (
+            (("0002_feature.up.sql", "0002_feature.down.sql"), 0),
+            (("0002_feature.up.sql", "0002_other.down.sql"), 1),
+            (("0002_feature.sql", "00002_other.sql"), 1),
+        )
+        for names, expected in cases:
+            with self.subTest(names=names):
+                paths = [self.migrations_dir / name for name in names]
+                for path in paths:
+                    path.write_bytes(self.original)
+                result = self.run_guard("--print-manifest")
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                if expected:
+                    self.assertIn("duplicate migration version 0002", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                else:
+                    self.manifest.write_text(result.stdout, encoding="utf-8")
+                    checked = self.run_guard()
+                    self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                for path in paths:
+                    path.unlink()
+
+    def test_base_manifest_rejects_duplicate_versions(self):
+        base_manifest = self.root / "base-immutable-checksums.json"
+        payload = json.loads(self.manifest.read_text(encoding="utf-8"))
+        payload["protected_migrations"].append({
+            "path": "migrations/postgres/0001_alternative_schema.sql",
+            "version": 1,
+            "sha256": sha256(self.original),
+        })
+        base_manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+        result = self.run_guard("--base-manifest", str(base_manifest))
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("duplicate migration version 0001", result.stderr)
+
     def test_fails_when_protected_migration_checksum_drifts_without_allowlist(self):
         self.migration.write_bytes(self.changed)
 
@@ -219,6 +257,28 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1 migrations protected", result.stdout)
+
+    def test_base_tip_reserves_reversible_version_across_branches(self):
+        self.git("switch", "main")
+        for direction in ("up", "down"):
+            (self.migrations_dir / f"0002_feature.{direction}.sql").write_bytes(b"SELECT 1;\n")
+        self.write_manifest()
+        self.commit("Main adds a reversible migration")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "feature")
+
+        for stem, expected in (("0002_feature", 0), ("0002_other", 1)):
+            with self.subTest(stem=stem):
+                for path in self.migrations_dir.glob("0002_*.sql"):
+                    path.unlink()
+                for direction in ("up", "down"):
+                    (self.migrations_dir / f"{stem}.{direction}.sql").write_bytes(b"SELECT 1;\n")
+                self.write_manifest()
+                self.commit("Branch adds a reversible migration")
+                result = self.run_guard(require_base=True)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                if expected:
+                    self.assertIn("duplicate migration version 0002", result.stderr)
 
     def test_pr_deleting_existing_migration_and_manifest_entry_fails(self):
         self.advance_main()
