@@ -217,8 +217,7 @@ mod tests {
         .chain([
             (Some("process_backend"), process_backend),
             (None, without_runtime),
-        ])
-        {
+        ]) {
             if let Some(literal) = literal {
                 assert!(written.contains(&format!("\"runtime_kind\": \"{literal}\"")));
             }

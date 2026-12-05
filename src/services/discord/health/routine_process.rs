@@ -202,8 +202,8 @@ mod tests {
             let process_backend = RuntimeHandoffKind::from_str("process_backend").unwrap();
             row.runtime_kind = Some(process_backend);
             inflight::save_inflight_state(&row).unwrap();
-            let restored = inflight::load_inflight_state_read_only(&ProviderKind::Codex, CHANNEL)
-                .unwrap();
+            let restored =
+                inflight::load_inflight_state_read_only(&ProviderKind::Codex, CHANNEL).unwrap();
             assert_eq!(restored.runtime_kind, Some(process_backend));
             token.bind_unmanaged_session_name("old-routine-tmux");
             assert!(!cancel(&registry).await);
