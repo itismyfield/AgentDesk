@@ -68,6 +68,7 @@ async fn request(
         permit: CreatePermit::new(endpoint.clone(), proof).unwrap(),
         endpoint,
         label: "AgentDesk-user-policy".into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: cwd.into(),
         command: "bash /run/launch.sh".into(),
     }

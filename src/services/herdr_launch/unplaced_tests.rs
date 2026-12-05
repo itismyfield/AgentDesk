@@ -45,6 +45,7 @@ fn pane(id: &str, label: &str, occupant: PaneOccupant) -> ChannelPane {
     ChannelPane {
         pane_id: id.into(),
         label: label.into(),
+        token: None,
         pristine: true,
         occupant,
     }
@@ -99,7 +100,7 @@ fn context_of(path: &Path) -> Result<Option<BindingContext>, String> {
 }
 
 fn judged(panes: &[ChannelPane]) -> Plan {
-    judge(panes, &owner(), N, created(), &context_of)
+    judge(panes, &owner(), N, &context_of)
 }
 
 fn held(plan: &Plan) -> bool {
@@ -154,12 +155,6 @@ fn a_pane_that_cannot_be_attributed_holds_the_row() {
     for case in cases {
         assert!(held(&judged(std::slice::from_ref(&case))), "{case:?}");
     }
-    // A bare shell read as starting half a second before N's context may have started after it.
-    let near = [pane("p1", KEY, shell(at(999, 500)))];
-    assert_eq!(
-        judged(&near),
-        Plan::Held("pane p1: legacy_unattributed".into())
-    );
     let several = [
         pane("p1", &marked(N), provider(N)),
         pane("p2", KEY, provider(N)),
@@ -181,10 +176,10 @@ fn the_untouched_shell_of_the_launch_is_removed_and_other_shells_are_left_alone(
         root: stamp(10),
     };
     assert_eq!(judged(&residue), expected);
-    // An earlier execution's shell and a bare shell older than N's context are no one's launch.
+    // Neither another execution's shell nor an unmarked shell proves N created it.
     let others = [
         pane("p1", &marked(M), shell(at(1_001, 0))),
-        pane("p2", KEY, shell(at(998, 900))),
+        pane("p2", KEY, shell(at(1_001, 0))),
     ];
     assert_eq!(judged(&others), Plan::Retire);
 }

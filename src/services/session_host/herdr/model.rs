@@ -281,6 +281,12 @@ pub enum HerdrRequest {
         label: String,
         focus: bool,
     },
+    #[serde(rename = "workspace.report_metadata")]
+    WorkspaceReportMetadata {
+        workspace_id: String,
+        source: String,
+        tokens: std::collections::BTreeMap<String, String>,
+    },
 }
 
 impl HerdrRequest {
@@ -336,6 +342,16 @@ pub struct HerdrWorkspace {
     pub label: String,
     pub pane_count: u32,
     pub tab_count: u32,
+    #[serde(default)]
+    pub tokens: serde_json::Value,
+}
+
+pub(crate) const LAUNCH_TOKEN: &str = "adk_launch";
+
+impl HerdrWorkspace {
+    pub(crate) fn launch_token(&self) -> Option<&str> {
+        self.tokens.get(LAUNCH_TOKEN)?.as_str()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

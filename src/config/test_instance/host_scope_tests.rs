@@ -267,6 +267,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
     let request = HerdrCreateRequest {
         endpoint: launch.clone(),
         label: "foreign-workspace".into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: scratch.path().into(),
         command: "bash /run/launch.sh".into(),
         restore_off_witness: witness.clone(),

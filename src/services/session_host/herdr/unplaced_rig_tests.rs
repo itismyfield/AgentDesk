@@ -700,7 +700,7 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
         let rig = Rig::new().await;
         let _registry = herdr_registry::force_for_test(registry(&rig));
         let host = rig.host();
-        let n = rig.lost_create(&host).await;
+        let n = rig.lost_legacy_create(&host).await;
         let own = rig.state().workspaces[0].panes[0].clone();
         let contexts =
             PathBuf::from(&rig.owner.runtime_root).join("runtime/binding_contexts/claude");
@@ -723,15 +723,13 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
             (orphan, elsewhere, earlier, person, user, split)
         };
         let pending = rig.record().await;
-        for (why, removed) in [("residue_touched", split), ("legacy_unattributed", user)] {
-            let held = rig.resolve(&host, &n).await;
-            assert!(
-                matches!(held, Resolution::Held(ref reason) if reason.contains(why)),
-                "{why}: {held:?}"
-            );
-            unchanged(&rig, &pending, why).await;
-            rig.state().drop_pane(&removed);
-        }
+        let held = rig.resolve(&host, &n).await;
+        assert!(
+            matches!(held, Resolution::Held(ref reason) if reason.contains("residue_touched")),
+            "{held:?}"
+        );
+        unchanged(&rig, &pending, "residue_touched").await;
+        rig.state().drop_pane(&split);
         // A context this runtime cannot read is not someone else's: the row stays held.
         let m_bytes = std::fs::read(&m_context).unwrap();
         std::fs::write(&m_context, b"{").unwrap();
@@ -793,7 +791,7 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
                 "M closed once, nothing launched"
             );
             let left: Vec<&String> = herdr.workspaces.iter().flat_map(|w| &w.panes).collect();
-            for kept in [&earlier, &person, &own, &elsewhere] {
+            for kept in [&earlier, &person, &own, &elsewhere, &user] {
                 assert!(left.contains(&kept), "{kept}: {left:?}");
             }
         }
@@ -928,15 +926,15 @@ async fn a_resolver_that_holds_the_lease_excludes_the_next_until_it_retires_pg()
         (current.state, current.execution_nonce.as_str()),
         (HostedState::Pending, m.as_str())
     );
-    assert_eq!(rig.state().labels(), vec![workspace_marker(KEY, &m)]);
+    assert_eq!(rig.state().labels(), [KEY, KEY]);
     assert_eq!(
         rig.state().removed.len(),
-        1,
-        "only the lost create's shell was removed"
+        0,
+        "the lost create's shell has no launch token"
     );
     {
         let herdr = rig.state();
-        let pane = &herdr.workspaces[0].panes[0];
+        let pane = &current.location.unwrap().pane_id;
         assert!(
             herdr
                 .foreground(pane)

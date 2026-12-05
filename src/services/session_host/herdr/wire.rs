@@ -248,6 +248,11 @@ mod tests {
                 label: "l".into(),
                 focus: false,
             },
+            HerdrRequest::WorkspaceReportMetadata {
+                workspace_id: "w".into(),
+                source: "agentdesk".into(),
+                tokens: [("adk_launch".into(), "n".into())].into(),
+            },
         ];
         let stage2 = schema("stage2-herdr-schema.json");
         check_schema(&stage2, observation_requests(), &[]);
