@@ -23,7 +23,6 @@ from audit_maintainability.checks.module_layer_gate import _git, resolve_base
 from audit_maintainability.rust_accessor_scan import pairs, production_walk, tokens
 
 BASELINE = Path("scripts/audit_maintainability/baselines/shared_data_receivers.json")
-IDENT = re.compile(r"[A-Za-z_]\w*")
 DIRECT_REFERENCE = re.compile(r"& (?:' \w+ )?(?:mut )?(?::: )?(?:\w+ :: )*SharedData")
 
 
@@ -45,6 +44,17 @@ def _top_level(source, delimiters, start, end):
         index += 1
 
 
+def _is_direct_reference(source, delimiters, start, end, production):
+    # A parenthesized type retains its meaning, while a tuple keeps its comma.
+    while delimiters.get(start) == end - 1 and source[start].value == "(":
+        start += 1
+        end -= 1
+    if start >= end or source[end - 1].start not in production:
+        return False
+    parameter_type = " ".join(token.value for token in source[start:end])
+    return DIRECT_REFERENCE.fullmatch(parameter_type) is not None
+
+
 def _has_receiver(source, delimiters, opener, production):
     close = delimiters[opener]
     colon = None
@@ -53,12 +63,28 @@ def _has_receiver(source, delimiters, opener, production):
         if value == ":":
             colon = index
         elif value in {",", ")"}:
-            if colon is not None and source[index - 1].start in production:
-                parameter_type = " ".join(token.value for token in source[colon + 1:index])
-                if DIRECT_REFERENCE.fullmatch(parameter_type):
-                    return True
+            if colon is not None and _is_direct_reference(
+                source, delimiters, colon + 1, index, production
+            ):
+                return True
             colon = None
     return False
+
+
+def _after_function_name(text, source, index):
+    # The shared lexer can split non-ASCII names. Read the identifier from its
+    # source offset and advance past all tokens belonging to that spelling.
+    start = source[index].start
+    if text.startswith("r#", start):
+        start += 2
+    end = start
+    while end < len(text) and ("a" + text[end]).isidentifier():
+        end += 1
+    if not text[start:end].isidentifier():
+        return len(source)
+    while index < len(source) and source[index].start < end:
+        index += 1
+    return index
 
 
 def _count_file(path, production_tokens):
@@ -66,17 +92,17 @@ def _count_file(path, production_tokens):
     # for signature punctuation, which the walk's module tokenizer can omit.
     production = {token.start for token in production_tokens if token.kind == "ident"
                   and token.value in {"fn", "SharedData"}}
-    source = tokens(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    source = tokens(text)
     delimiters = pairs(source)
     count = 0
     for index in range(len(source) - 2):
         token = source[index]
-        if (
-            token.value != "fn" or token.start not in production
-            or not IDENT.fullmatch(source[index + 1].value)
-        ):
+        if token.value != "fn" or token.start not in production:
             continue
-        opener = index + 2
+        opener = _after_function_name(text, source, index + 1)
+        if opener == len(source):
+            continue
         if source[opener].value == "<":
             header = _top_level(source, delimiters, opener, len(source))
             next(header)  # Skip the opening `<` of the generic parameter list.
