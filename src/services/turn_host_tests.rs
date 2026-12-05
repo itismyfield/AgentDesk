@@ -5,7 +5,7 @@ use crate::config::session_hosts::force_for_test as force_hosts;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 use crate::services::herdr_admission::{Admission, force_for_test as force_admission};
 
-const CHANNEL: u64 = 1_490_141_479_707_086_938;
+const CHANNEL: u64 = 42_401;
 const SESSION_KEY: &str = "claude/discord_0123456789abcdef/test-node:AgentDesk-claude-hosted";
 
 async fn seed(pool: &PgPool, raw: Option<Value>) {
@@ -119,6 +119,16 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
         HerdrRefusal::HostedRowUnreadable { .. }
     ));
     seed(&pool, recorded(HostedState::Bound)).await;
+    let channel_id: String =
+        sqlx::query_scalar("SELECT channel_id FROM sessions WHERE session_key = $1")
+            .bind(SESSION_KEY)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        channel_id == "42401",
+        "the Bound session must use channel 42401"
+    );
     assert_eq!(
         refusal(judge().await),
         HerdrRefusal::AdmissionStopped {
