@@ -105,11 +105,12 @@ async fn late_claude_first_output_after_failed_first_session() {
         stable_host_identity,
     };
 
-    for (before_start, initialized, outstanding) in [
-        (true, false, false),
-        (false, false, false),
-        (false, true, false),
-        (false, false, true),
+    for (before_start, initialized, outstanding, delayed_end) in [
+        (true, false, false, true),
+        (true, false, false, false),
+        (false, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
     ] {
         let f = Late::new();
         let runtime = f.harness._runtime.path();
@@ -119,19 +120,24 @@ async fn late_claude_first_output_after_failed_first_session() {
         let fake = FakeTmux::install(&tmux);
         fake.become_missing_after_kill();
         let mut pane = std::process::Command::new("/bin/sleep")
-            .arg("10")
+            .arg(if delayed_end { "60" } else { "10" })
             .process_group(0)
             .spawn()
             .unwrap();
         fake.run_pane(pane.id());
-        if before_start {
+        let mut delayed_pane = if delayed_end {
+            fake.keep_pane_alive();
+            Some(pane)
+        } else if before_start {
             pane.kill().unwrap();
             pane.wait().unwrap();
             fake.keep_pane_alive();
             fake.mark_dead_pane();
+            None
         } else {
             std::thread::spawn(move || pane.wait());
-        }
+            None
+        };
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         PreparedIncarnation::create(BindingContext {
             schema: 1,
@@ -201,7 +207,7 @@ async fn late_claude_first_output_after_failed_first_session() {
                 crate::services::platform::tmux::session_presence(&tmux),
                 crate::services::platform::tmux::SessionPresence::Missing
             );
-            if !before_start {
+            if !before_start || delayed_end {
                 tc::cleanup_session_temp_files(&tmux);
                 assert_eq!(observe_spawn_nonce_marker(&tmux), SpawnNonceMarker::Absent);
             }
@@ -212,6 +218,11 @@ async fn late_claude_first_output_after_failed_first_session() {
         };
         if before_start {
             end_predecessor();
+            if let Some(pane) = &mut delayed_pane {
+                assert!(pane.try_wait().unwrap().is_none());
+                pane.kill().unwrap();
+                pane.wait().unwrap();
+            }
             publish_successor();
         }
         let handle = f.start();
