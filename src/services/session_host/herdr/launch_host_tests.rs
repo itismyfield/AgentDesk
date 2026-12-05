@@ -279,6 +279,7 @@ fn verified_request(
     HerdrCreateRequest {
         endpoint,
         label: "AgentDesk-claude-x".into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: cwd.to_path_buf(),
         command: "bash /run/launch.sh".into(),
         restore_off_witness: reading.admitted_witness().expect("E7 off"),
@@ -649,6 +650,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         let request = HerdrCreateRequest {
             endpoint: endpoint.clone(),
             label: label.clone(),
+            nonce: "0123456789abcdef0123456789abcdef".into(),
             cwd: cwd.clone(),
             command: "bash /run/launch.sh".into(),
             restore_off_witness: witness.clone(),
@@ -809,6 +811,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         let request = HerdrCreateRequest {
             endpoint,
             label,
+            nonce: "0123456789abcdef0123456789abcdef".into(),
             cwd,
             command: "bash /run/launch.sh".into(),
             restore_off_witness: witness,

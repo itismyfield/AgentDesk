@@ -1206,6 +1206,7 @@ pub(crate) mod residue {
     pub(crate) struct CreateResidue {
         pub pane_id: String,
         pub label: String,
+        pub token: Option<String>,
         pub root: ProcessStamp,
     }
 
@@ -1269,19 +1270,25 @@ pub(crate) mod residue {
         contract::labeled_snapshot(&call, outcome)
     }
 
-    /// Exactly one workspace carries the label, with one tab and one pane, and that pane is the residue.
+    /// The residue is alone in its workspace, identified by the launch token or the unique old label.
     fn untouched(snapshot: &HerdrSnapshot, residue: &CreateResidue) -> bool {
         let Some(workspaces) = &snapshot.workspaces else {
             return false;
         };
-        let labeled: Vec<_> = workspaces
+        let mut matching = workspaces
             .iter()
             .filter(|workspace| workspace.label == residue.label)
-            .collect();
-        let [workspace] = labeled.as_slice() else {
+            .filter(|workspace| {
+                residue
+                    .token
+                    .as_deref()
+                    .is_none_or(|token| workspace.launch_token() == Some(token))
+            });
+        let Some(workspace) = matching.next() else {
             return false;
         };
-        workspace.pane_count == 1
+        matching.next().is_none()
+            && workspace.pane_count == 1
             && workspace.tab_count == 1
             && snapshot.panes.iter().any(|pane| {
                 pane.pane_id == residue.pane_id && pane.workspace_id == workspace.workspace_id
