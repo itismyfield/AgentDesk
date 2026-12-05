@@ -14,12 +14,15 @@ use crate::services::dispatch_gate;
 use crate::services::platform::apply_binary_resolution;
 
 pub(crate) mod backoff;
+mod codex_usage;
+
+pub(super) use codex_usage::fetch_codex_oauth_usage;
+
 use super::rate_limit_fetch;
 use super::rate_limit_headers::{parse_header_i64, parse_header_reset};
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
-    fetch_codex_oauth_usage, fetch_openai_rate_limits, refresh_dispatch_gate_snapshots,
-    upsert_rate_limit_cache_entry,
+    fetch_openai_rate_limits, refresh_dispatch_gate_snapshots, upsert_rate_limit_cache_entry,
 };
 
 type Buckets = Vec<serde_json::Value>;
@@ -474,6 +477,75 @@ mod tests {
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
+    }
+
+    #[test]
+    fn quota_contract_preserves_measured_zero_and_unknown_usage() {
+        use super::codex_usage::parse_codex_oauth_usage_buckets;
+        use serde_json::json;
+
+        let buckets = parse_codex_oauth_usage_buckets(&json!({"rate_limit": {
+            "primary_window": {"limit_window_seconds": 18000, "used_percent": 0, "reset_at": 1796342400},
+            "secondary_window": {"limit_window_seconds": 604800, "reset_at": 0}
+        }}));
+        assert_eq!(
+            buckets,
+            vec![
+                json!({"name":"5h", "limit":100, "used":0, "remaining":100, "reset":1796342400}),
+                json!({"name":"7d", "limit":100, "used":null, "remaining":null, "reset":null}),
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_oauth_usage_keeps_window_bucket_contract() {
+        use super::codex_usage::parse_codex_oauth_usage_buckets;
+        use serde_json::json;
+
+        let cases = [
+            (
+                "inclusive 5h and 1d boundaries",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 18000, "used_percent": 12.49, "reset_at": 1000},
+                    "secondary_window": {"limit_window_seconds": 86400, "used_percent": 12.5, "reset_at": 2000}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":12,"remaining":88,"reset":1000}),
+                    json!({"name":"1d","limit":100,"used":13,"remaining":87,"reset":2000}),
+                ],
+            ),
+            (
+                "one second past each boundary in response order",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 86401, "used_percent": 99.5, "reset_at": 3000},
+                    "secondary_window": {"limit_window_seconds": 18001, "used_percent": 0.49, "reset_at": 4000}
+                }}),
+                vec![
+                    json!({"name":"7d","limit":100,"used":100,"remaining":0,"reset":3000}),
+                    json!({"name":"1d","limit":100,"used":0,"remaining":100,"reset":4000}),
+                ],
+            ),
+            (
+                "missing and nonnumeric window fields",
+                json!({"rate_limit": {
+                    "primary_window": {},
+                    "secondary_window": {"limit_window_seconds": "86401", "used_percent": "25", "reset_at": null}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":null,"remaining":null,"reset":null}),
+                    json!({"name":"7d","limit":100,"used":null,"remaining":null,"reset":null}),
+                ],
+            ),
+            ("missing rate_limit", json!({}), vec![]),
+        ];
+
+        for (case, response, expected) in cases {
+            assert_eq!(
+                parse_codex_oauth_usage_buckets(&response),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test]
