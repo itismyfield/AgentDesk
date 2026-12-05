@@ -16,7 +16,7 @@ import subprocess
 import sys
 import textwrap
 import unittest
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -83,6 +83,26 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 0,
                 f"{snapshot} must remain ignored after de-commit",
             )
+
+    def test_source_tree_cli_prints_current_files_without_writing_docs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            architecture = root / "ARCHITECTURE.md"
+            original = "# Architecture decisions\n"
+            _write(root, "ARCHITECTURE.md", original)
+            _write(root, "src/domain/value.rs", "pub struct Value;\n")
+            output = io.StringIO()
+            with (
+                patch.multiple(GEN, REPO_ROOT=root, SRC_ROOT=root / "src",
+                               ARCHITECTURE_DOC=architecture),
+                patch.object(sys, "argv", [str(SCRIPT_PATH), "--src-tree"]),
+                redirect_stdout(output),
+            ):
+                self.assertEqual(GEN.main(), 0)
+
+            self.assertIn("value.rs", output.getvalue())
+            self.assertEqual(architecture.read_text(encoding="utf-8"), original)
+            self.assertFalse((root / "docs").exists())
 
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.

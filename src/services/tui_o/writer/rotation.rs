@@ -158,13 +158,12 @@ fn halt(detail: impl Into<String>) -> WriterAlarm {
 }
 
 /// Native keys a record would seal or announce; `None` when it cannot be read as units.
-fn record_keys(provider: ShadowProvider, line: &[u8]) -> Option<Vec<(String, UnitKind, Seen)>> {
-    if line.iter().all(u8::is_ascii_whitespace) {
-        return Some(Vec::new());
-    }
-    let value = serde_json::from_slice(line).ok()?;
+fn record_keys(
+    provider: ShadowProvider,
+    value: &serde_json::Value,
+) -> Option<Vec<(String, UnitKind, Seen)>> {
     let mut keys = Vec::new();
-    for fact in classify(provider, &value) {
+    for fact in classify(provider, value) {
         match fact {
             RecordFact::Unit(key, kind, _) => keys.push((key, kind, Seen::Sealed)),
             RecordFact::Announced(key, kind) => keys.push((key, kind, Seen::Announced)),
