@@ -316,16 +316,7 @@ mod tests {
     }
 }
 
-/// #3107: inflight-INDEPENDENT probe — capture the pane right now and classify
-/// it as "actively producing assistant output" (busy/streaming) vs.
-/// "finished/idle". Used to tell a live agentic TUI turn that merely lost its
-/// inflight mid-turn apart from genuine post-finish ghost noise.
-///
-/// THROTTLED hot-path cost: this spawns a `tmux capture-pane` subprocess, so the
-/// callers only invoke it lazily — when they are *already about to suppress*
-/// (the cheap `inflight_missing` prefix is true) — mirroring the existing lazy
-/// SSH-direct / external-lease computations in the post-terminal guard, which
-/// are themselves gated on `turn_result_relayed && post_terminal_inflight_missing`.
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn watcher_pane_actively_streaming(name: &str, host: &HostSnapshot) -> bool {
     host.tmux_only(name, || pane_streaming(name)) == Some(true)
 }
@@ -347,11 +338,6 @@ fn pane_streaming(tmux_session_name: &str) -> bool {
 /// live turn keeps appending output, so its file mtime stays fresh; a frozen
 /// pane's output file goes stale and the turn is correctly declared abandoned
 /// and reclaimed.
-///
-/// This is intentionally distinct from `watcher_pane_actively_streaming` (used
-/// by the self-heal re-acquire): re-acquiring a live-but-inflight-lost turn is
-/// safe even on a single busy frame, but BLOCKING a reclaim is the dangerous
-/// direction (panel orphan leak), so the reclaim path adds the freshness gate.
 pub(super) fn watcher_pane_live_turn_in_progress(
     tmux_session_name: &str,
     output_path: &str,
@@ -391,8 +377,7 @@ pub(super) fn watcher_output_progressed_recently(output_path: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// #3107 self-heal (CHANGE 2): when the pane is actively streaming but the
-/// dcserver has no inflight for this channel, re-establish a minimal
+/// Re-establish a minimal
 /// watcher-owned `InflightTurnState` so subsequent streaming edits relay and the
 /// terminal ack has a target (kills `frame_ack_outcome=MissingTarget`). Mirrors
 /// the watcher-commit / `build_tui_direct_synthetic_inflight_state` construction
@@ -414,7 +399,7 @@ pub fn build_watcher_reacquire_inflight_state(
 
 /// Runs a watcher's inflight reacquire under the channel transition lease, never waiting for it; a
 /// recovery between its no-turn read and its CAS keeps this row out until the next tick.
-pub fn reacquire_under_transition(
+fn reacquire_under_transition(
     shared: &crate::services::discord::SharedData,
     channel_id: ChannelId,
     reacquire: impl FnOnce() -> bool,
@@ -426,6 +411,87 @@ pub fn reacquire_under_transition(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ClaudeWatcherRead {
+    revision: u64,
+    witness: crate::services::cluster::stream_relay::SourceWitness,
+}
+
+impl ClaudeWatcherRead {
+    pub(super) fn capture(
+        provider: &ProviderKind,
+        session: &str,
+        channel: ChannelId,
+    ) -> Option<Self> {
+        if *provider != ProviderKind::Claude
+            || crate::services::tui_o::turn_mode::transcript_turns(channel.get())
+        {
+            return None;
+        }
+        crate::services::tmux_common::try_with_tmux_source_authority(session, Self::read).flatten()
+    }
+
+    fn read(authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>) -> Option<Self> {
+        let witness = crate::services::discord::delivery_lease_cell::source_epoch_observer::read_source_epoch_witness(authority.session());
+        witness.spawn_nonce_hash?;
+        Some(Self {
+            revision: authority.revision()?,
+            witness,
+        })
+    }
+}
+
+pub(super) struct ReacquireMessageAnchors {
+    pub(super) status_panel_msg_id: Option<serenity::MessageId>,
+    pub(super) placeholder_msg_id: Option<serenity::MessageId>,
+    pub(super) injected_prompt_message_id: Option<u64>,
+}
+
+pub(super) fn reacquire_from_claude_transcript(
+    shared: &SharedData,
+    channel: ChannelId,
+    session: &str,
+    path: &str,
+    source: WatcherSourceAuthority,
+    range: std::ops::Range<u64>,
+    messages: ReacquireMessageAnchors,
+) -> bool {
+    let Some(read) = source.claude_read else {
+        return false;
+    };
+    let snapshot = crate::services::claude_tui::activity::observe(session);
+    let Some(floor) =
+        snapshot.watcher_turn_floor(channel.get(), path.as_ref(), source.source_file, &range)
+    else {
+        return false;
+    };
+    let current = || {
+        snapshot
+            .try_current_for_watcher(|authority| ClaudeWatcherRead::read(authority) == Some(read))
+    };
+    if !current() {
+        return false;
+    }
+    reacquire_under_transition(shared, channel, || {
+        let Some(_source) = shared
+            .acquire_relay_frontier_mutation_for_incarnation(channel, source.reset_incarnation)
+        else {
+            return false;
+        };
+        // A poll can straddle turns. Anchor the row at the current turn's first byte.
+        save_reacquired_inflight(
+            &ProviderKind::Claude,
+            channel,
+            session,
+            path,
+            range.start.max(floor),
+            messages,
+            current,
+        )
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub fn reacquire_watcher_inflight_for_active_stream(
     provider: &ProviderKind,
@@ -439,6 +505,30 @@ pub fn reacquire_watcher_inflight_for_active_stream(
     // Ordinary watcher-owned synthetic turns have no user-message anchor.
     injected_prompt_message_id: Option<u64>,
 ) -> bool {
+    save_reacquired_inflight(
+        provider,
+        channel_id,
+        tmux_session_name,
+        output_path,
+        start_offset,
+        ReacquireMessageAnchors {
+            status_panel_msg_id,
+            placeholder_msg_id,
+            injected_prompt_message_id,
+        },
+        || true,
+    )
+}
+
+fn save_reacquired_inflight(
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    tmux_session_name: &str,
+    output_path: &str,
+    start_offset: u64,
+    messages: ReacquireMessageAnchors,
+    current: impl FnOnce() -> bool,
+) -> bool {
     if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
         return false;
     }
@@ -449,8 +539,9 @@ pub fn reacquire_watcher_inflight_for_active_stream(
     // The streaming-edit target is the placeholder/status-panel message still
     // owned by this watcher; pin it as `current_msg_id` so edits + the terminal
     // ack resolve a target instead of MissingTarget.
-    let current_msg_id = placeholder_msg_id
-        .or(status_panel_msg_id)
+    let current_msg_id = messages
+        .placeholder_msg_id
+        .or(messages.status_panel_msg_id)
         .map(serenity::MessageId::get)
         .unwrap_or(0);
     let mut state = crate::services::discord::inflight::InflightTurnState::new(
@@ -470,10 +561,10 @@ pub fn reacquire_watcher_inflight_for_active_stream(
         start_offset,
     );
     state = build_watcher_reacquire_inflight_state(state);
-    if let Some(panel) = status_panel_msg_id {
+    if let Some(panel) = messages.status_panel_msg_id {
         state.status_message_id = Some(panel.get());
     }
-    state.injected_prompt_message_id = injected_prompt_message_id;
+    state.injected_prompt_message_id = messages.injected_prompt_message_id;
     // #3107 codex re-review (P1): atomic compare-and-set. The previous
     // implementation did a non-atomic `load_inflight_state(...).is_some()`
     // preflight here and then an unconditional `save_inflight_state`, leaving a
@@ -483,7 +574,10 @@ pub fn reacquire_watcher_inflight_for_active_stream(
     // existence check and the write under one sidecar flock (shared with
     // intake's `save_inflight_state`), so a concurrent intake inflight always
     // wins and the re-acquire degrades to a no-op.
-    crate::services::discord::inflight::save_inflight_state_if_absent(&state).unwrap_or(false)
+    crate::services::discord::inflight::save_store::save_inflight_state_if_absent_when(
+        &state, current,
+    )
+    .unwrap_or(false)
 }
 
 pub(super) fn watcher_handle_no_dispatch_post_work_idle_body(
