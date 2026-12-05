@@ -118,7 +118,8 @@ impl SupervisedWorkerRegistry {
                 self.register_leader_tokio(spec, move || {
                     let sync_pg_pool = sync_pg_pool.clone();
                     async move {
-                        super::super::github_sync_loop(sync_pg_pool, sync_interval).await;
+                        super::super::github_sync::github_sync_loop(sync_pg_pool, sync_interval)
+                            .await;
                     }
                 });
                 Ok(None)
@@ -447,7 +448,7 @@ impl SupervisedWorkerRegistry {
                     let routines_config = routines_config.clone();
                     let instance_id = instance_id.clone();
                     async move {
-                        super::super::routine_runtime_loop(
+                        super::super::routine_runtime::routine_runtime_loop(
                             routine_pg_pool,
                             routine_health_registry,
                             routines_config,

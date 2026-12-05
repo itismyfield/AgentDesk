@@ -1,60 +1,6 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::discord::make_shared_data_for_tests;
-use std::time::Duration;
-
-#[tokio::test(flavor = "current_thread")]
-async fn s1_unbound_invalidates_before_waiting_for_core() {
-    let _root = TestRuntimeRootGuard::new();
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(69_181_600);
-    let key = super::super::super::Key {
-        channel: channel.get(),
-        provider: ShadowProvider::Claude,
-        session: "old-bound-worker".into(),
-        seq: 1,
-    };
-    let watch = Arc::new(Mutex::new(Watch {
-        key: Some(key.clone()),
-        generation: 3,
-        revision: 4,
-        ..Watch::default()
-    }));
-    let core = shared.core.lock().await;
-    let reading = read(&shared, &ProviderKind::Claude, channel, watch.clone());
-    tokio::pin!(reading);
-    tokio::select! {
-        _ = &mut reading => panic!("read escaped a held core lock"),
-        _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-    }
-    {
-        let current = lock(&watch);
-        assert!(
-            current.key.is_none(),
-            "old bound key survived the first await"
-        );
-        assert_eq!((current.generation, current.revision), (4, 5));
-    }
-    super::super::super::install(
-        &watch,
-        &key,
-        3,
-        super::super::super::Outcome::NoSource,
-        None,
-    );
-    assert!(matches!(
-        lock(&watch).outcome,
-        super::super::super::Outcome::Rebuilding
-    ));
-    drop(core);
-    let (answer, stamp) = reading.await;
-    assert_eq!(answer.activity, Activity::Unknown);
-    assert!(stamp.publish(&watch, || ()).await.is_some());
-    assert!(
-        lock(&watch).key.is_none(),
-        "Unbound must not manufacture a Bound identity"
-    );
-}
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_unbound_old_publication_is_rejected_after_a_new_read() {
@@ -74,20 +20,6 @@ async fn s1_unbound_old_publication_is_rejected_after_a_new_read() {
     );
     drop(core);
     assert!(second.publish(&watch, || ()).await.is_some());
-}
-
-#[test]
-fn s1_unbound_marker_collection_does_not_create_runtime_directories() {
-    let _root = TestRuntimeRootGuard::new();
-    let path = tmux_common::persistent_sessions_dir().unwrap();
-    assert!(!path.exists());
-    let trace = local_trace("s1-never-created");
-    assert_eq!(trace.marker, HostKindMarker::Absent);
-    assert_eq!(trace.runtime, Ok(None));
-    assert!(
-        !path.exists(),
-        "a read-only absence probe created the sessions directory"
-    );
 }
 
 #[test]

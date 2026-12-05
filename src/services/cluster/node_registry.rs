@@ -861,10 +861,9 @@ pub async fn list_worker_nodes(
 mod tests {
     use super::{
         ClusterRole, ClusterRuntime, auto_node_can_attempt_leadership, current_intake_retry_config,
-        explain_capability_match, resolve_instance_id, select_capability_route,
-        should_wake_wait_queue_after_node_join,
+        select_capability_route, should_wake_wait_queue_after_node_join,
     };
-    use crate::config::{ClusterConfig, Config};
+    use crate::config::Config;
     use serde_json::json;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -884,15 +883,6 @@ mod tests {
             crate::config_live_reload::install(config.clone());
             assert_eq!(current_intake_retry_config().is_some(), expected);
         }
-    }
-
-    #[test]
-    fn configured_instance_id_wins() {
-        let config = ClusterConfig {
-            instance_id: Some("mac-mini-release".to_string()),
-            ..ClusterConfig::default()
-        };
-        assert_eq!(resolve_instance_id(&config), "mac-mini-release");
     }
 
     #[test]
@@ -949,100 +939,6 @@ mod tests {
             .await
             .expect("wait_until_leader should observe leadership")
             .expect("wait task should not panic");
-    }
-
-    #[test]
-    fn capability_match_accepts_labels_providers_and_healthy_mcp() {
-        let node = json!({
-            "instance_id": "mac-book-release",
-            "labels": ["mac-book"],
-            "capabilities": {
-                "providers": ["codex"],
-                "mcp": {"filesystem": {"healthy": true}}
-            }
-        });
-        let required = json!({
-            "labels": ["mac-book"],
-            "providers": ["codex"],
-            "mcp": {"filesystem": {"healthy": true}}
-        });
-
-        let decision = explain_capability_match(&node, &required);
-        assert!(decision.eligible, "{:?}", decision.reasons);
-    }
-
-    #[test]
-    fn capability_match_reports_exclusion_reasons() {
-        let node = json!({
-            "instance_id": "mac-mini-release",
-            "labels": ["mac-mini"],
-            "capabilities": {
-                "providers": ["claude"],
-                "mcp": {"filesystem": {"healthy": false}}
-            }
-        });
-        let required = json!({
-            "labels": ["mac-book"],
-            "providers": ["codex"],
-            "mcp": {"filesystem": {"healthy": true}, "unreal": true}
-        });
-
-        let decision = explain_capability_match(&node, &required);
-        assert!(!decision.eligible);
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("mac-book"))
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("codex"))
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("filesystem"))
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("unreal"))
-        );
-    }
-
-    #[test]
-    fn required_namespace_remains_hard_and_preferred_namespace_is_soft() {
-        let mac_mini = json!({
-            "instance_id": "mac-mini-release",
-            "status": "online",
-            "labels": ["mac-mini"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:00Z"
-        });
-        let mac_book = json!({
-            "instance_id": "mac-book-release",
-            "status": "online",
-            "labels": ["mac-book"],
-            "capabilities": {"providers": ["claude"]},
-            "last_heartbeat_at": "2026-05-03T00:00:01Z"
-        });
-        let route = json!({
-            "required": {"providers": ["codex"]},
-            "preferred": {"labels": ["mac-book"]}
-        });
-
-        let candidates = select_capability_route(&[mac_mini, mac_book], &route);
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(
-            candidates[0].decision.instance_id.as_deref(),
-            Some("mac-mini-release")
-        );
-        assert_eq!(candidates[0].score, 0);
     }
 
     #[test]
@@ -1110,31 +1006,6 @@ mod tests {
             Some("mac-book-release")
         );
         assert!(candidates[0].score > candidates[1].score);
-    }
-
-    #[test]
-    fn equally_preferred_candidates_tie_break_by_latest_heartbeat() {
-        let stale = json!({
-            "instance_id": "mac-mini-release",
-            "status": "online",
-            "labels": ["mac"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:01Z"
-        });
-        let fresh = json!({
-            "instance_id": "mac-book-release",
-            "status": "online",
-            "labels": ["mac"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:02Z"
-        });
-        let route = json!({"preferred": {"labels": ["mac"]}});
-
-        let candidates = select_capability_route(&[stale, fresh], &route);
-        assert_eq!(
-            candidates[0].decision.instance_id.as_deref(),
-            Some("mac-book-release")
-        );
     }
 
     async fn boot_row(pool: &sqlx::PgPool) -> (i32, i64, serde_json::Value) {

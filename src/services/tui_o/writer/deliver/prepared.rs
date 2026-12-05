@@ -114,7 +114,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     /// The anchor the piece replies to, durable before it is returned; `Err` keeps it owed.
     pub(super) async fn reply_for(&mut self, piece: &PieceWork) -> Result<Option<u64>, Step> {
         let (coord, can_reply) = match &piece.reply {
-            Some(ReplyRef::At(coord)) => (coord, true),
+            Some(ReplyRef::At(coord) | ReplyRef::Progress(Some(coord))) => (coord, true),
             Some(ReplyRef::Thinking(Some(coord), _)) => (coord, false),
             Some(ReplyRef::Fixed(anchor)) => return Ok(Some(*anchor)),
             _ => return Ok(None),
