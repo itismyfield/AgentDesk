@@ -219,7 +219,7 @@ pub async fn run_terminal_outcome_delivery(
             channel_id,
             user_msg_id,
             inflight_generation,
-            "clear",
+            "bridge_spinner_cleanup",
         )
         .await;
     }
