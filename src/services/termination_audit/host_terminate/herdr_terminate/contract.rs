@@ -6,6 +6,8 @@ use crate::services::session_host::{HerdrGateRefusal, HerdrTarget};
 pub struct OperatorTerminateWarrant<'a> {
     pub(super) target: HerdrTarget,
     pub(super) fence: Option<&'a crate::services::session_host::TerminationFence>,
+    pub(super) placed:
+        Option<crate::services::session_host::herdr_gate::placed_pending::PlacedPendingClose>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,7 +31,8 @@ impl<'a> OperatorTerminateWarrant<'a> {
     ) -> (
         HerdrTarget,
         Option<&'a crate::services::session_host::TerminationFence>,
+        Option<crate::services::session_host::herdr_gate::placed_pending::PlacedPendingClose>,
     ) {
-        (self.target, self.fence)
+        (self.target, self.fence, self.placed)
     }
 }

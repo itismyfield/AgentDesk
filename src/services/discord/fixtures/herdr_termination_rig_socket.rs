@@ -39,6 +39,8 @@ pub struct Server {
     pub withheld: Arc<AtomicUsize>,
     /// Once set, a close removes the pane from every later snapshot, as a last-pane close does.
     pub(super) vanish_on_close: Arc<AtomicBool>,
+    pub(super) workspace: Arc<Mutex<Option<String>>>,
+    pub(super) gone: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -63,10 +65,11 @@ pub(super) fn serve() -> Server {
     let (close_reply, process_info) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
     let vanish_on_close = Arc::new(AtomicBool::new(false));
     let gone = Arc::new(AtomicBool::new(false));
+    let workspace = Arc::new(Mutex::new(None));
     let withheld = Arc::new(AtomicUsize::new(0));
     let (state, stopped, withhold) = (conns.clone(), stop.clone(), withheld.clone());
     let (hello_version, closed) = (version.clone(), (close_reply.clone(), process_info.clone()));
-    let vanish = vanish_on_close.clone();
+    let (vanish, missing, label) = (vanish_on_close.clone(), gone.clone(), workspace.clone());
     let thread = thread::spawn(move || {
         let mut handlers = Vec::new();
         let mut index = 0;
@@ -78,9 +81,10 @@ pub(super) fn serve() -> Server {
             state.lock().unwrap().insert(index, Seen::default());
             let state = state.clone();
             let (version, close_reply) = (hello_version.clone(), closed.clone());
-            let pane = (vanish.clone(), gone.clone(), withhold.clone());
+            let pane = (vanish.clone(), missing.clone(), withhold.clone());
+            let label = label.clone();
             handlers.push(thread::spawn(move || {
-                answer(stream, index, &state, &version, &close_reply, &pane)
+                answer(stream, index, &state, &version, &close_reply, &pane, &label)
             }));
             index += 1;
         }
@@ -99,12 +103,20 @@ pub(super) fn serve() -> Server {
         #[cfg(any(test, feature = "test-support"))]
         withheld,
         vanish_on_close,
+        workspace,
+        gone,
         thread: Some(thread),
     }
 }
 
 /// `scripted` is set only for the request its slot answers.
-fn reply(request: &Value, version: &str, scripted: Option<Value>, gone: bool) -> Value {
+fn reply(
+    request: &Value,
+    version: &str,
+    scripted: Option<Value>,
+    gone: bool,
+    label: Option<&str>,
+) -> Value {
     if let Some(mut reply) = scripted {
         reply["id"] = request["id"].clone();
         return reply;
@@ -113,6 +125,10 @@ fn reply(request: &Value, version: &str, scripted: Option<Value>, gone: bool) ->
         true => json!([]),
         false => json!([{"pane_id": PANE, "terminal_id": "t1", "workspace_id": "w1",
             "tab_id": "w1:1", "focused": false, "agent_status": "idle", "revision": 7}]),
+    };
+    let workspaces = match label.filter(|_| !gone) {
+        Some(label) => json!([{"workspace_id":"w1", "label":label, "pane_count":1, "tab_count":1}]),
+        None => json!([]),
     };
     let result = match request["method"].as_str().unwrap_or("") {
         "ping" => json!({"type": "pong", "version": version, "protocol": 22}),
@@ -128,7 +144,7 @@ fn reply(request: &Value, version: &str, scripted: Option<Value>, gone: bool) ->
             }})
         }
         "session.snapshot" => json!({"type": "session_snapshot", "snapshot": {
-            "version": "0.9.3", "protocol": 22, "workspaces": [], "tabs": [], "layouts": [],
+            "version": "0.9.3", "protocol": 22, "workspaces": workspaces, "tabs": [], "layouts": [],
             "agents": [], "panes": panes
         }}),
         // A launch's root pane opens where it was asked to.
@@ -148,6 +164,7 @@ fn answer(
     version: &Mutex<String>,
     (close_reply, process_info): &(Scripted, Scripted),
     (vanish_on_close, gone, withheld): &(Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicUsize>),
+    label: &Mutex<Option<String>>,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
@@ -177,6 +194,7 @@ fn answer(
             &version.lock().unwrap(),
             close_reply.or(info),
             gone.load(Ordering::SeqCst),
+            label.lock().unwrap().as_deref(),
         );
         if close && vanish_on_close.load(Ordering::SeqCst) {
             gone.store(true, Ordering::SeqCst);
