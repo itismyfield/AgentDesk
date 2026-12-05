@@ -2404,6 +2404,8 @@ tui-o-writer/WriterArchivedSourceBootNoUnsealedGuard.cfg	WriterArchivedSource	No
 tui-o-writer/WriterArchivedSourceNoDrain.cfg	WriterArchivedSource	NoUnsentTailLost
 tui-o-writer/WriterArchivedSourceRebindAfter.cfg	WriterArchivedSource	-	-
 tui-o-writer/WriterArchivedSourceRebindBefore.cfg	WriterArchivedSource	-	NewBindingProgress
+tui-o-writer/WriterClaudeFirstAfter.cfg	WriterAdoption	-	-
+tui-o-writer/WriterClaudeFirstBefore.cfg	WriterAdoption	-	LateClaudeEligibleCommits
 tui-o-writer/WriterCodexLateBefore.cfg	WriterAdoption	LateBindingPrecedesOutput	LateModalExplained
 tui-o-writer/WriterCodexLateBufferedAdmissionHoldMut.cfg	WriterAdoption	-	LateEligibleCommits
 tui-o-writer/WriterCodexLateBufferedCheckedRecheckMut.cfg	WriterAdoption	LateNoUnsafeCommit	-
