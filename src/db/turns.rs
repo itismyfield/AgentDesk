@@ -296,7 +296,12 @@ pub async fn record_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Re
         "INSERT INTO turns (
             turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
             consumed_origin_ids, terminal_outcome, terminal_confirmed_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $7)
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7,
+            $8::TEXT[] || CASE WHEN $9 = 'completed' THEN ARRAY(
+                SELECT DISTINCT origin || '#completed'
+                FROM unnest($8::TEXT[]) AS origin
+                WHERE origin ~ '^discord:[0-9]+:[0-9]+$'
+            ) ELSE '{}' END, $9, $7)
          ON CONFLICT(turn_id) DO UPDATE SET
             consumed_origin_ids = ARRAY(
                 SELECT DISTINCT origin
@@ -417,21 +422,22 @@ pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {
     Ok(!completed_turn_ids(pool, &[turn_id]).await?.is_empty())
 }
 
-/// Find completed turns and their merged origins in live and archived receipts.
-/// A `<turn_id>#completed` origin records completion after a different first terminal.
+/// Find completed turns and merged inputs in live and archived receipts.
+/// Each `#completed` marker identifies an input supported by a successful attempt.
 pub async fn completed_turn_ids(pool: &PgPool, turn_ids: &[&str]) -> Result<Vec<String>> {
     sqlx::query_scalar(
-        "SELECT turn_id FROM turns WHERE turn_id = ANY($1) AND (terminal_outcome = 'completed'
-                OR turn_id || '#completed' = ANY(consumed_origin_ids))
+        "WITH markers AS (
+            SELECT ARRAY(SELECT id || '#completed' FROM unnest($1::TEXT[]) AS id) AS ids
+         )
+         SELECT turn_id FROM turns WHERE turn_id = ANY($1) AND terminal_outcome = 'completed'
          UNION
-         SELECT turn_id FROM turns_archive WHERE turn_id = ANY($1) AND (terminal_outcome = 'completed'
-                OR turn_id || '#completed' = ANY(consumed_origin_ids))
+         SELECT turn_id FROM turns_archive WHERE turn_id = ANY($1) AND terminal_outcome = 'completed'
          UNION
-         SELECT o FROM turns, unnest(consumed_origin_ids) o
-          WHERE consumed_origin_ids && $1::TEXT[] AND terminal_outcome = 'completed' AND o = ANY($1)
+         SELECT left(origin, -length('#completed')) FROM turns, markers, unnest(consumed_origin_ids) origin
+          WHERE consumed_origin_ids && markers.ids AND origin = ANY(markers.ids)
          UNION
-         SELECT o FROM turns_archive, unnest(consumed_origin_ids) o
-          WHERE consumed_origin_ids && $1::TEXT[] AND terminal_outcome = 'completed' AND o = ANY($1)",
+         SELECT left(origin, -length('#completed')) FROM turns_archive, markers, unnest(consumed_origin_ids) origin
+          WHERE consumed_origin_ids && markers.ids AND origin = ANY(markers.ids)",
     )
     .bind(turn_ids)
     .fetch_all(pool)

@@ -137,10 +137,12 @@ async fn concurrent_terminals_keep_one_outcome_with_its_own_instant_pg() {
         });
         left.await.unwrap().unwrap();
         right.await.unwrap().unwrap();
-        let (mut ids, outcome, at) = stored(&pool, "turns", &turn).await;
-        // A completion after the failure is marked as a same-id success.
-        ids.retain(|origin| !origin.ends_with("#completed"));
-        assert_eq!(ids, origins(&["G-left", "G-right"]), "round {round}");
+        let (ids, outcome, at) = stored(&pool, "turns", &turn).await;
+        let mut expected_ids = origins(&["G-left", "G-right"]);
+        if outcome.as_deref() == Some("failed") {
+            expected_ids.push(format!("{turn}#completed"));
+        }
+        assert_eq!(ids, expected_ids, "round {round}");
         let pair = (outcome.as_deref(), at);
         assert!(
             pair == (Some("completed"), Some(left_at)) || pair == (Some("failed"), Some(right_at)),
@@ -273,6 +275,14 @@ async fn retention_keeps_receipt_columns_and_the_origin_lookup_reads_the_archive
     record_turn_receipt(&pool, &receipt(turn, &ids, TerminalOutcome::Failed, aged))
         .await
         .unwrap();
+    let follower = "discord:7340:92";
+    let merged = origins(&[follower]);
+    record_turn_receipt(
+        &pool,
+        &receipt(turn, &merged, TerminalOutcome::Completed, aged),
+    )
+    .await
+    .unwrap();
     let before = stored(&pool, "turns", turn).await;
     crate::services::maintenance::jobs::db_retention::db_retention_job(&pool, false)
         .await
@@ -284,6 +294,7 @@ async fn retention_keeps_receipt_columns_and_the_origin_lookup_reads_the_archive
         .unwrap();
     assert_eq!(remaining, 0, "the aged row left the hot table");
     assert_eq!(stored(&pool, "turns_archive", turn).await, before);
+    assert!(turn_completed(&pool, follower).await.unwrap());
     let found = find_origin_receipt(&pool, "G-aged-2", "receipt-agent", &[])
         .await
         .unwrap()
