@@ -621,6 +621,15 @@ fn record_turn_start(cancel: Option<&CancelToken>, start: HerdrTurnStart) -> Res
     }
 }
 
+#[cfg(unix)]
+fn clear_end_effect() -> Option<clear_epoch::EffectPermit> {
+    clear_epoch::current()?
+        .check_epoch()
+        .ok()?
+        .begin_effect()
+        .ok()
+}
+
 /// A later prompt to a Bound execution: its match, source, launch options and an empty ready
 /// composer are confirmed before one gated write. Only a submitted write ends its hold at once.
 fn followup(
@@ -635,7 +644,7 @@ fn followup(
     let target = gate(record)?;
     ports.confirm_bound(&turn.owner, record, &target)?;
     #[cfg(unix)]
-    if clear_epoch::current().is_some_and(|scope| scope.check_epoch().is_ok()) {
+    if let Some(_permit) = clear_end_effect() {
         crate::services::codex_tui::execution_end::herdr::retry_successor(
             turn.channel_id,
             &turn.owner,

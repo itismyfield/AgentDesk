@@ -5,7 +5,9 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedOwner, HostedRecord, HostedState,
 };
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
-use crate::services::tmux_common::{current_tmux_owner_marker, with_tmux_source_authority};
+use crate::services::tmux_common::{
+    TmuxSourceAuthority, current_tmux_owner_marker, with_tmux_source_authority,
+};
 use crate::services::tui_o::store::codex_end::{
     self, Appended, CodexEnd, ContextSnapshot, EndBasis, SuccessorSeal,
 };
@@ -35,6 +37,10 @@ pub fn record_clear(channel: u64, execution: &HostedExecution) -> Result<(), Str
     let logical = &execution.owner.logical_key;
     let nonce = &execution.execution_nonce;
     with_tmux_source_authority(logical, |authority| {
+        let retries = attempt::herdr_retries_under(channel, authority, true)
+            .ok_or("no capacity to retain Codex clear evidence")?;
+        let mut retries = retries.lock().unwrap_or_else(|error| error.into_inner());
+        retries.successor = None;
         let settled = bound_source(channel, execution)?;
         let context = binding_context::execution_context("codex", nonce)?;
         let host = binding_context::stable_host_identity().ok_or("host unavailable")?;
@@ -65,32 +71,79 @@ pub fn record_clear(channel: u64, execution: &HostedExecution) -> Result<(), Str
             context: ContextSnapshot::from(&context),
             successor: None,
         };
-        match codex_end::append(&root, &record)? {
-            Appended::Durable => {
-                let epoch = attempt::generation(channel, authority);
-                attempt::install_ticket(channel, authority, epoch, &record.end_id)
-                    .then_some(())
-                    .ok_or_else(|| "launch attempt overlaps clear".into())
-            }
-            Appended::PublishedUnsynced(reason) => Err(reason),
-        }
+        retries.clear = Some((execution.owner.clone(), record));
+        retries.persist_clear(&root, authority)
     })
 }
 
-/// A new clear of a previously retired execution supersedes its unclaimed successor.
-pub fn forget_ticket(channel: u64, execution: &HostedExecution) {
-    if execution.owner.provider == "codex" && execution.owner.channel_id == channel.to_string() {
-        with_tmux_source_authority(&execution.owner.logical_key, |authority| {
-            attempt::forget_ticket(channel, authority);
-        });
+/// A repeated clear can publish only the End captured under the original retirement exclusion.
+pub fn clear_retired(channel: u64, execution: &HostedExecution) -> Result<(), String> {
+    if execution.owner.provider != "codex"
+        || execution.owner.channel_id != channel.to_string()
+        || execution.state != HostedState::Retired
+    {
+        return Ok(());
+    }
+    let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
+    with_tmux_source_authority(&execution.owner.logical_key, |authority| {
+        let Some(retries) = attempt::herdr_retries_under(channel, authority, false) else {
+            return Ok(());
+        };
+        let mut retries = retries.lock().unwrap_or_else(|error| error.into_inner());
+        if retries.clear.as_ref().is_some_and(|(owner, end)| {
+            *owner == execution.owner && end.execution_nonce == execution.execution_nonce
+        }) {
+            retries.persist_clear(&root, authority)?;
+        }
+        Ok(())
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Retries {
+    clear: Option<(HostedOwner, CodexEnd)>,
+    successor: Option<Successor>,
+}
+
+impl Retries {
+    fn persist_clear(
+        &mut self,
+        root: &std::path::Path,
+        authority: &TmuxSourceAuthority<'_>,
+    ) -> Result<(), String> {
+        let Some((_, end)) = &self.clear else {
+            return Ok(());
+        };
+        match codex_end::append(root, end)? {
+            Appended::Durable => {
+                let epoch = attempt::generation(end.channel, authority);
+                if !attempt::install_ticket(end.channel, authority, epoch, &end.end_id) {
+                    return Err("launch attempt overlaps clear".into());
+                }
+                self.clear = None;
+                Ok(())
+            }
+            Appended::PublishedUnsynced(reason) => Err(reason),
+        }
+    }
+
+    fn seal(&mut self, root: &std::path::Path, channel: u64) {
+        let Some(successor) = &self.successor else {
+            return;
+        };
+        match successor.seal(root, channel) {
+            Ok(()) => self.successor = None,
+            Err(reason) => tracing::warn!(
+                channel,
+                nonce = successor.context.execution_nonce,
+                reason,
+                "Herdr Codex clear successor was not recorded"
+            ),
+        }
     }
 }
 
-pub fn clear_retired(channel: u64, execution: &HostedExecution) -> Result<(), String> {
-    forget_ticket(channel, execution);
-    Ok(())
-}
-
+/// Owns the ticket before any store read, once the first fresh attempt has attached its source.
 pub(crate) fn observe_successor(
     channel: u64,
     owner: &HostedOwner,
@@ -99,76 +152,83 @@ pub(crate) fn observe_successor(
     context: &BindingContext,
     source: &SourceId,
 ) {
-    if let Some(claim) = Claim::take(channel, owner, endpoint, predecessor) {
-        claim.seal(context, source);
-    }
-}
-
-pub(crate) fn retry_successor(_channel: u64, _owner: &HostedOwner, _nonce: &str) {}
-
-pub(crate) struct Claim {
-    attempt: attempt::AttemptId,
-    end: CodexEnd,
-}
-
-impl Claim {
-    /// Spends the ticket on entry, including when this attempt is refused or resumes a session.
-    pub(crate) fn take(
-        channel: u64,
-        owner: &HostedOwner,
-        endpoint: &HerdrLaunchEndpoint,
-        predecessor: Option<&HostedRecord>,
-    ) -> Option<Self> {
-        let attempt = attempt::current(channel, &owner.logical_key)?;
-        let id = attempt::take_ticket(&attempt)?;
-        let Some(HostedRecord::Known(row)) = predecessor else {
-            return None;
+    let Some(id) = attempt::current(channel, &owner.logical_key) else {
+        return;
+    };
+    with_tmux_source_authority(id.pane(), |authority| {
+        let Some(end_id) = attempt::take_ticket_under(&id, authority) else {
+            return;
         };
-        let location = row.location.as_ref()?;
+        let Some(HostedRecord::Known(row)) = predecessor else {
+            return;
+        };
+        let Some(location) = &row.location else {
+            return;
+        };
         if row.state != HostedState::Retired
             || row.owner != *owner
             || location.execution_node != endpoint.execution_node
             || location.endpoint_config_key != endpoint.config_key
             || location.socket_addr != endpoint.socket_addr
             || location.named_session != endpoint.herdr_session
+            || context.launch_mode != "fresh"
+            || context.expected_native_session_id.is_some()
+            || !attempt::bound_under(&id, authority, &context.execution_nonce)
         {
-            return None;
-        }
-        let end = codex_end::read(attempt.root(), channel)
-            .ok()?
-            .into_iter()
-            .find(|end| {
-                end.end_id == id
-                    && end.basis == EndBasis::HerdrClear
-                    && end.execution_nonce == row.execution_nonce
-            })?;
-        Some(Self { attempt, end })
-    }
-
-    /// The newly created pane attached its first durable binding before this can seal the hop.
-    pub(crate) fn seal(self, context: &BindingContext, source: &SourceId) {
-        if context.launch_mode != "fresh" || context.expected_native_session_id.is_some() {
             return;
         }
-        let nonce = &context.execution_nonce;
-        let result = with_tmux_source_authority(self.attempt.pane(), |authority| {
-            if !attempt::bound_under(&self.attempt, authority, nonce) {
-                return Err("successor attempt changed".into());
-            }
-            self.seal_bound(context, source)
+        let Some(retries) = attempt::herdr_retries_under(channel, authority, false) else {
+            return;
+        };
+        let mut retries = retries.lock().unwrap_or_else(|error| error.into_inner());
+        retries.successor = Some(Successor {
+            owner: owner.clone(),
+            end_id,
+            predecessor_nonce: row.execution_nonce.clone(),
+            context: context.clone(),
+            source: source.clone(),
         });
-        if let Err(reason) = result {
-            tracing::warn!(
-                channel = self.end.channel,
-                nonce,
-                reason,
-                "Herdr Codex clear successor was not recorded"
-            );
-        }
-    }
+        retries.seal(id.root(), channel);
+    });
+}
 
-    fn seal_bound(&self, context: &BindingContext, source: &SourceId) -> Result<(), String> {
-        let end = &self.end;
+/// A follow-up on the confirmed Bound execution may finish its own first seal.
+pub(crate) fn retry_successor(channel: u64, owner: &HostedOwner, nonce: &str) {
+    let Some(root) = crate::config::runtime_root() else {
+        return;
+    };
+    with_tmux_source_authority(&owner.logical_key, |authority| {
+        let Some(retries) = attempt::herdr_retries_under(channel, authority, false) else {
+            return;
+        };
+        let mut retries = retries.lock().unwrap_or_else(|error| error.into_inner());
+        if retries.successor.as_ref().is_some_and(|successor| {
+            successor.owner == *owner && successor.context.execution_nonce == nonce
+        }) {
+            retries.seal(&root, channel);
+        }
+    });
+}
+
+struct Successor {
+    owner: HostedOwner,
+    end_id: String,
+    predecessor_nonce: String,
+    context: BindingContext,
+    source: SourceId,
+}
+
+impl Successor {
+    fn seal(&self, root: &std::path::Path, channel: u64) -> Result<(), String> {
+        let end = codex_end::read(root, channel)?
+            .into_iter()
+            .find(|end| {
+                end.end_id == self.end_id
+                    && end.basis == EndBasis::HerdrClear
+                    && end.execution_nonce == self.predecessor_nonce
+            })
+            .ok_or("the Herdr clear End is absent")?;
+        let (context, source) = (&self.context, &self.source);
         let events = binding_events::records_strict(end.channel)
             .map_err(|error| error.to_string())?
             .map_err(|error| format!("binding log corrupt: {error:?}"))?;
@@ -193,7 +253,7 @@ impl Claim {
             source: source.clone(),
             context: ContextSnapshot::from(context),
         };
-        match codex_end::seal(self.attempt.root(), end.channel, &end.end_id, &seal)? {
+        match codex_end::seal(root, channel, &end.end_id, &seal)? {
             Appended::Durable => Ok(()),
             Appended::PublishedUnsynced(reason) => Err(reason),
         }
