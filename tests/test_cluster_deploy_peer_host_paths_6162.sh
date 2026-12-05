@@ -120,6 +120,7 @@ write_peer_checkout() {
     # The resolution block sources the deploy helpers next to the script.
     cp "$REPO_ROOT"/scripts/_*.sh "$dir/scripts/"
     cp "$REPO_ROOT/scripts/lib/deploy_allow_degraded.sh" "$dir/scripts/lib/"
+    cp "$REPO_ROOT/scripts/lib/deploy_runtime_guide.sh" "$dir/scripts/lib/"
     cat >"$dir/scripts/resolve-config-path.sh" <<'RESOLVER'
 #!/bin/bash
 printf '%s\n' "$1/selected.yaml"
