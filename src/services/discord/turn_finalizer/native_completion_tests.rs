@@ -273,6 +273,134 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
 }
 
 #[tokio::test]
+async fn native_claude_tool_offsets_persist_pg() {
+    use crate::services::tui_o::writer::input_facts::native::Projection;
+    use sha2::{Digest, Sha256};
+
+    let fixture = CompletionFixture::new().await;
+    let shared = fixture.shared(1);
+    let opening_time = "2026-12-05T03:00:00.100Z";
+    let assistant = |row: &str, timestamp: Option<&str>, block: serde_json::Value| {
+        let mut record = json!({"type":"assistant","uuid":row,"sessionId":"native",
+            "apiBlockIndex":0,"message":{"id":row,"role":"assistant","content":[block]}});
+        if let Some(timestamp) = timestamp {
+            record["timestamp"] = json!(timestamp);
+        }
+        record
+    };
+    let tool = |row, timestamp, span_id: Option<&str>| {
+        let mut block = json!({"type":"tool_use","name":"Bash","input":{"command":"pwd"}});
+        if let Some(id) = span_id {
+            block["id"] = json!(id);
+        }
+        assistant(row, timestamp, block)
+    };
+    let close = json!({"type":"system","subtype":"turn_duration","sessionId":"native"});
+    for (channel, host, start) in [
+        (855601, "herdr", Some(opening_time)),
+        (855602, "tmux", None),
+    ] {
+        let f = Fixture::at_target(
+            fixture.root.join(format!("{host}.json")),
+            channel,
+            true,
+            json!({"host":host,"owner":"fixture-pane","root":"/tmp","execution_nonce":"incarnation-1"}),
+        );
+        let row = b2b_row(&f);
+        let key = TurnKey::new(
+            ChannelId::new(channel),
+            row.user_msg_id,
+            row.born_generation,
+        )
+        .with_episode_nonce(row.turn_nonce.as_deref());
+        let source = f.ticket.source.as_ref().unwrap();
+        let mut opener = json!({"type":"user","uuid":"own","sessionId":"native",
+            "message":{"role":"user","content":"한국어 원본 입력"}});
+        if let Some(start) = start {
+            opener["timestamp"] = json!(start);
+        }
+        let transcript = [
+            tool("previous", Some(opening_time), Some("toolu_previous")),
+            close.clone(),
+            opener,
+            tool("first", Some(opening_time), Some("toolu_first")),
+            tool(
+                "second",
+                Some("2026-12-05T03:00:01.456Z"),
+                Some("toolu_second"),
+            ),
+            tool("untimed", None, Some("toolu_untimed")),
+            tool(
+                "reversed",
+                Some("2026-12-05T03:00:00.099999Z"),
+                Some("toolu_reversed"),
+            ),
+            tool("unidentified", Some("2026-12-05T03:00:02.100Z"), None),
+            assistant("answer", None, json!({"type":"text","text":"own answer"})),
+            close.clone(),
+            tool("next", Some(opening_time), Some("toolu_next")),
+            close.clone(),
+        ]
+        .iter()
+        .map(|record| format!("{record}\n"))
+        .collect::<String>();
+        std::fs::write(&source.transcript, &transcript).unwrap();
+        let binding = SourceBinding {
+            channel_id: channel,
+            provider: ShadowProvider::Claude,
+            source: SourceId {
+                session_id: source.session_id.clone(),
+                path: source.transcript.clone(),
+                dev: source.file[0],
+                ino: source.file[1],
+            },
+        };
+        let hash = hex::encode(Sha256::digest(transcript.as_bytes()));
+        let (_, projection) = Projection::reopen(binding, transcript.len() as u64, &hash).unwrap();
+        let registrations = f.history.native_evidence_registrations_for_test().unwrap();
+        let analysis = projection.unwrap().analyze(&registrations).unwrap();
+        let [evidence] = analysis.evidence.as_slice() else {
+            panic!("expected one verified execution for {host}: {analysis:?}");
+        };
+        let settlement = durable(&f, evidence);
+        record(&shared, &settlement, evidence, key, Some(&row), None).await;
+
+        let events: serde_json::Value =
+            sqlx::query_scalar("SELECT events_json FROM session_transcripts WHERE turn_id = $1")
+                .bind(turn(&row))
+                .fetch_one(&fixture.pool)
+                .await
+                .unwrap();
+        let tools: Vec<_> = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "tool_use")
+            .collect();
+        assert_eq!(tools.len(), 5, "{host}: {events}");
+        for (event, (id, offset)) in tools.into_iter().zip([
+            (Some("toolu_first"), Some(0)),
+            (Some("toolu_second"), Some(1356)),
+            (Some("toolu_untimed"), None),
+            (Some("toolu_reversed"), None),
+            (None, Some(2000)),
+        ]) {
+            assert_eq!(
+                event.get("span_id"),
+                id.map(|id| json!(id)).as_ref(),
+                "{host}: {event}"
+            );
+            assert_eq!(
+                event.get("offset_ms"),
+                start.and(offset).map(|ms| json!(ms)).as_ref(),
+                "{host}: {event}"
+            );
+        }
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn native_completion_settles_the_input_hourglass_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::turn_view_reconciler::TurnViewTarget;
