@@ -429,7 +429,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("rust_build", "--workers 12", "--workers 6", "exact cargo/test command list"),
             # Without CI Main's JUnit times the plan silently splits by test count again.
             ("rust_build", ' "${timings[@]}"\n', "\n", "exact cargo/test command list"),
-            ("rust_build", '          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings" 6)\n', "", "exact cargo/test command list"),
+            ("rust_build", '          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")\n', "", "exact cargo/test command list"),
         )
         for job_id, old, new, reason in mutants:
             with self.subTest(job=job_id, mutation=old):
@@ -450,7 +450,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         # Main pins its full sweep and keeps the baseline available to the PR comparison job.
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
         main_mutants = (
-            ("rust_tests", "worker: [0, 1, 2, 3, 4, 5]", "worker: [0, 1, 2, 3, 4]", "main rust_tests must retain the full sweep job"),
+            ("rust_tests", "worker: ${{ fromJSON(needs.rust_build.outputs.workers) }}", "worker: [0, 1, 2, 3, 4, 5]", "main rust_tests must retain the full sweep job"),
+            ("rust_tests", "    needs: rust_build\n", "    needs: [rust_build, scripts]\n", "main rust_tests must keep needs"),
             ("test_evidence", "    needs: [rust_build, rust_tests]\n", "    needs: rust_build\n", "main test_evidence must keep needs"),
             ("rust_build", "          retention-days: 14\n", "          retention-days: 3\n", "nextest-baseline for 14 days"),
             ("rust_build", "          name: nextest-baseline\n", "          name: nextest-plan-copy\n", "nextest-baseline for 14 days"),
@@ -464,11 +465,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(workflow, extra_workflows={"ci-main.yml": main.replace(original, changed, 1)})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
-        # Nightly runs the same N, and no other nightly job may run lib tests outside it.
+        # Nightly has its own six-worker sweep and strict retry policy.
         nightly = NIGHTLY_WORKFLOW.read_text(encoding="utf-8")
         nightly_mutants = (
-            ("rust_tests", "worker: [0, 1, 2, 3, 4, 5]", "worker: [0, 1]", "nightly rust_tests must equal the main job"),
-            ("rust_build", "--retry-mode policy", "--retry-mode all-once", "nightly rust_build must equal the main job"),
+            ("rust_tests", "worker: [0, 1, 2, 3, 4, 5]", "worker: [0, 1]", "nightly rust_tests must retain the full sweep job"),
+            ("rust_build", "--retry-mode policy", "--retry-mode all-once", "nightly rust_build must retain the full sweep job"),
             ("postgres_full", "cargo test --test e2e -- --test-threads=1", "cargo test --lib high_risk_recovery:: -- --test-threads=1",
              "nightly lib tests run only in"),
         )
@@ -1943,10 +1944,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 )
                 # Main, Nightly and PR each accept an explicit boolean false on the archive step.
                 same = {
-                    name: path.read_text(encoding="utf-8").replace(
-                        f"      - name: {step_name}\n", f"      - name: {step_name}\n{insertion}", 1
+                    path.name: path.read_text(encoding="utf-8").replace(
+                        f"      - name: {archive_step}\n", f"      - name: {archive_step}\n{insertion}", 1
                     )
-                    for name, path in (("ci-main.yml", MAIN_WORKFLOW), ("ci-nightly.yml", NIGHTLY_WORKFLOW))
+                    for path, archive_step in ((MAIN_WORKFLOW, "Archive, list and plan"), (NIGHTLY_WORKFLOW, step_name))
                 }
                 result = self.run_hardening_fixture(mutated, same)
                 self.assertEqual(result.returncode, 0, result.stderr)

@@ -135,9 +135,9 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         assert result["coverage"][0]["source"] == "missing"
         assert "budget exhausted" in result["issues"][0]
 
-    def test_timing_sample_includes_legacy_and_expanded_pr_runs(self):
+    def test_timing_sample_includes_legacy_and_expanded_runs(self):
         runs = [(1, "old-pr", 6), (2, "land/batch-new", 12), (3, "new-pr", 12),
-                (4, "land/batch-partial", 11), (5, "main", 6)]
+                (4, "land/batch-partial", 11), (5, "main", 6), (6, "main", 12)]
         payloads = {
             f"workflows/{workflow}/runs?created={WINDOW}&{PAGE}": page(
                 "workflow_runs", *(run(rid, branch, conclusion="success")
@@ -155,8 +155,8 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         install(self.tmp, payloads)
         proc, result = invoke(self.tmp, "--timing-runs", "3")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(result["timing_run_ids"], [1, 2, 3, 5])
-        self.assertEqual(len(result["coverage"]), 36)
+        self.assertEqual(result["timing_run_ids"], [1, 2, 3, 5, 6])
+        self.assertEqual(len(result["coverage"]), 48)
         self.assertFalse(result["collection"]["partial"])
 
 
