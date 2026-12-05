@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "98ad65a9fec418a5196ecd694665cd38bd82fbdb",
+  "measured_at_sha": "c6bd7e290426f7e6d2538a8afe288b9f9c78d2e7",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -214,7 +214,7 @@
       "files": {
         "src/cli/dcserver.rs": 1,
         "src/cli/dcserver_restart_marker.rs": 4,
-        "src/cli/doctor/orchestrator.rs": 1,
+        "src/cli/doctor/orchestrator/fix_apply.rs": 1,
         "src/cli/doctor/startup.rs": 2,
         "src/cli/utils.rs": 1,
         "src/domain/atomic_write.rs": 1,

@@ -51,6 +51,7 @@ src/
 │   │   │   ├── dispatch_outbox.rs
 │   │   │   ├── dispatch_outbox_tests.rs
 │   │   │   ├── fd_usage.rs
+│   │   │   ├── fix_apply.rs
 │   │   │   ├── health_snapshot.rs
 │   │   │   ├── health_snapshot_tests.rs
 │   │   │   ├── herdr_policy.rs

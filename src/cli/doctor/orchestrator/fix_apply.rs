@@ -19,7 +19,7 @@ pub(super) fn apply_safe_fixes(cfg: &config::Config, options: &DoctorOptions) ->
             let mut failed = None;
             for dir in dirs {
                 if let Err(e) = fs::create_dir_all(&dir) {
-                    failed = Some(format!("{}: {}", dir.display(), e));
+                    failed = Some(dir.display().to_string() + ": " + &e.to_string());
                     break;
                 }
             }
@@ -30,7 +30,7 @@ pub(super) fn apply_safe_fixes(cfg: &config::Config, options: &DoctorOptions) ->
                 None => actions.push(FixAction::ok(
                     "runtime_layout",
                     "Runtime Layout",
-                    format!("ensured runtime directories under {}", root.display()),
+                    "ensured runtime directories under ".to_string() + &root.display().to_string(),
                 )),
             }
         }
@@ -45,12 +45,12 @@ pub(super) fn apply_safe_fixes(cfg: &config::Config, options: &DoctorOptions) ->
         Ok(()) => actions.push(FixAction::ok(
             "data_directory",
             "Data Directory",
-            format!("ensured {}", cfg.data.dir.display()),
+            "ensured ".to_string() + &cfg.data.dir.display().to_string(),
         )),
         Err(e) => actions.push(FixAction::fail(
             "data_directory",
             "Data Directory",
-            format!("{}: {}", cfg.data.dir.display(), e),
+            cfg.data.dir.display().to_string() + ": " + &e.to_string(),
         )),
     }
 
@@ -59,7 +59,7 @@ pub(super) fn apply_safe_fixes(cfg: &config::Config, options: &DoctorOptions) ->
         actions.push(FixAction::skipped(
             "db_schema",
             "DB Schema",
-            format!("skipped SQLite schema repair at {}", db_path.display()),
+            "skipped SQLite schema repair at ".to_string() + &db_path.display().to_string(),
             FixSafety::ExplicitDbRepairRequired,
             "rerun with --fix --repair-sqlite-cache to allow SQLite schema mutation",
         ));
@@ -68,10 +68,9 @@ pub(super) fn apply_safe_fixes(cfg: &config::Config, options: &DoctorOptions) ->
             FixAction::skipped(
                 "db_schema",
                 "DB Schema",
-                format!(
-                    "legacy SQLite schema repair retired at {}; Postgres is source-of-truth",
-                    db_path.display()
-                ),
+                "legacy SQLite schema repair retired at ".to_string()
+                    + &db_path.display().to_string()
+                    + "; Postgres is source-of-truth",
                 FixSafety::ExplicitDbRepairRequired,
                 "restore the retired cutover tooling from history only for an approved emergency re-cutover",
             )
@@ -109,7 +108,7 @@ pub(super) fn apply_safe_fixes(cfg: &config::Config, options: &DoctorOptions) ->
                     match fs::remove_file(&path) {
                         Ok(()) => removed.push(path.display().to_string()),
                         Err(error) => {
-                            failed = Some(format!("{}: {}", path.display(), error));
+                            failed = Some(path.display().to_string() + ": " + &error.to_string());
                             break;
                         }
                     }
@@ -122,7 +121,7 @@ pub(super) fn apply_safe_fixes(cfg: &config::Config, options: &DoctorOptions) ->
                         FixAction::ok(
                             "stale_db_files",
                             "Stale DB Files",
-                            format!("removed {}", removed.join(", ")),
+                            "removed ".to_string() + &removed.join(", "),
                         )
                         .with_safety_gate("explicit_db_repair_allowed"),
                     ),
