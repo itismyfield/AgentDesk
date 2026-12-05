@@ -170,10 +170,24 @@ fn receipt_cap_on_resave_compacts_a_loaded_queue() {
     let _root = TestRuntimeRootGuard::new();
     let mut owner = owner();
     let receipts = seed_oversized_receipt_cache(&mut owner);
+    let logs = tempfile::tempdir().unwrap();
+    let audit = logs.path().join("receipt-cap.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(std::fs::File::create(&audit).unwrap())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
 
-    owner.tick(1).unwrap();
+    tracing::subscriber::with_default(subscriber, || {
+        owner.tick(1).unwrap();
+        owner.tick(2).unwrap();
+    });
 
     assert_saved_receipt_cap(&owner.path, &receipts);
+    let log = std::fs::read_to_string(audit).unwrap();
+    let removed = &receipts[..receipts.len() - 256];
+    assert_eq!(log.matches(&format!("receipts={removed:?}")).count(), 1);
 }
 
 #[test]
