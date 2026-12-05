@@ -820,7 +820,7 @@
 "src/services/qwen.rs" = 1535
 "src/services/routines/agent_executor.rs" = 2134
 "src/services/routines/discord_log.rs" = 1575
-"src/services/routines/store.rs" = 3358
+"src/services/routines/store.rs" = 3096
 "src/services/settings.rs" = 1078
 "src/services/tmux_common.rs" = 2083
 "src/services/discord/outbound/completed_turn_ledger/o_pending_tests.rs" = 1087 # #8549 DoD 시험 3개(264줄)가 모두 계약 대응이라 덜 수 없고, 하위 모듈은 state_lint가 운영 코드로 분류(감사 결함, 별도 이슈) — 메인 12-03 22:35
