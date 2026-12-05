@@ -45,6 +45,7 @@ async fn decision_handoff_service_entry_refuses_before_any_backend() {
             None,
             source,
             metadata,
+            None,
         )
         .await;
         let Err(refused) = started else {
