@@ -740,13 +740,6 @@ exit 0
         /// Waits until the watcher has read through everything appended so far and has come back
         /// to its poll loop after handling that read, then for quiet.
         pub async fn drained(&self, what: &str) -> u64 {
-            let end = self.read_through(what).await;
-            self.settle().await;
-            end
-        }
-
-        /// Waits for the appended bytes and the poll heartbeat after their read.
-        pub async fn read_through(&self, what: &str) -> u64 {
             let end = self.len();
             self.until(what, |h| h.read_ends().iter().any(|&read| read >= end))
                 .await;
@@ -754,6 +747,7 @@ exit 0
             let read_seen = crate::services::discord::tmux_watcher_now_ms();
             self.until("poll loop return", |h| h.heartbeat() > read_seen)
                 .await;
+            self.settle().await;
             end
         }
 

@@ -10,11 +10,11 @@ use crate::services::discord::queue_io::input_owner::pump;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
-
 #[path = "drive_tests/claimed_followers_tests.rs"]
 mod claimed_followers_tests;
 #[path = "drive_tests/retry_wait_tests.rs"]
 mod retry_wait_tests;
+const NOTICE_START: u64 = 1_800_000_000_000;
 
 fn original(channel: u64, n: u64) -> PendingQueueItem {
     let id = 8_000_000_000_000_006_000 + channel % 100 * 10 + n;
@@ -996,5 +996,3 @@ async fn the_due_is_judged_before_c_s_and_never_after_an_approved_first_key() {
         assert!(after["head_injection"].is_null(), "{after}");
     }
 }
-
-const NOTICE_START: u64 = 1_800_000_000_000;

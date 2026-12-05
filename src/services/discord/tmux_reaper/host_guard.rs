@@ -2,6 +2,7 @@
 //! They reuse the keyed sessions-row gate; a failed tmux probe never reads as absent.
 
 use std::future::Future;
+use std::process::Output;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,11 +15,23 @@ use super::super::host_teardown_gate::shared_teardown;
 use super::super::inflight::{KeyedTeardown, keyed_teardown};
 use super::super::session_identity::tmux_name_from_session_key;
 use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
-use crate::services::platform::tmux::list_session_names;
+use crate::services::platform::tmux::list_session_names_with_timeout;
 use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
 use crate::services::session_host::{
     HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
 };
+use crate::services::tmux_diagnostics::record_tmux_exit_reason;
+
+pub(super) const REAPER_TMUX_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(super) fn kill_reaper_tmux(
+    name: &str,
+    reason: &str,
+    timeout: Duration,
+) -> Result<Output, String> {
+    record_tmux_exit_reason(name, reason);
+    TmuxHost.kill_output_timeout(name, reason, timeout)
+}
 
 /// Host verdict the stale-busy heal takes before its first probe; `true` lets it go on.
 pub(super) type HostGate = dyn for<'a> Fn(&'a Arc<SharedData>, &'a ProviderKind, ChannelId, &'a str) -> Admits<'a>
@@ -62,12 +75,19 @@ pub(super) async fn with_reaper_list<F: Future<Output = ()>>(
     caller: &'static str,
     clean: impl FnOnce(Vec<String>) -> F,
 ) -> bool {
-    with_reaper_list_using(caller, list_session_names, clean).await
+    with_reaper_list_using(
+        caller,
+        REAPER_TMUX_TIMEOUT,
+        list_session_names_with_timeout,
+        clean,
+    )
+    .await
 }
 
 pub(super) async fn with_reaper_list_using<F: Future<Output = ()>>(
     caller: &'static str,
-    list: impl FnOnce() -> Result<Vec<String>, String> + Send + 'static,
+    timeout: Duration,
+    list: impl FnOnce(Duration) -> Result<Vec<String>, String> + Send + 'static,
     clean: impl FnOnce(Vec<String>) -> F,
 ) -> bool {
     let lookup_id = uuid::Uuid::new_v4();
@@ -75,39 +95,47 @@ pub(super) async fn with_reaper_list_using<F: Future<Output = ()>>(
     let started = Instant::now();
     tracing::info!(%lookup_id, caller, %instance_id, phase = "started", "tmux reaper list");
 
-    let dispatch = tracing::dispatcher::get_default(Clone::clone);
-    let worker_instance_id = instance_id.clone();
-    let list = tokio::task::spawn_blocking(move || {
-        let listed = list();
-        let (result, error) = match &listed {
-            Ok(_) => ("ok", None),
-            Err(error) => ("command_error", Some(error.as_str())),
-        };
-        // The caller can time out before the blocking lookup returns.
-        tracing::dispatcher::with_default(&dispatch, || {
-            tracing::info!(%lookup_id, caller, instance_id = %worker_instance_id,
-                phase = "completed", result, error, elapsed_ms = started.elapsed().as_millis(),
-                "tmux reaper list");
-        });
-        listed
+    let mut worker = tokio::task::spawn_blocking(move || {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err("tmux reaper list deadline elapsed before execution".to_string());
+        }
+        list(remaining)
     });
 
-    match tokio::time::timeout(Duration::from_secs(10), list).await {
-        Ok(Ok(Ok(names))) => {
-            clean(names).await;
-            true
-        }
-        Ok(Ok(Err(_))) => false,
-        Ok(Err(error)) => {
-            tracing::warn!(%lookup_id, caller, %instance_id, phase = "join_error",
+    let listed =
+        match tokio::time::timeout(timeout.saturating_sub(started.elapsed()), &mut worker).await {
+            Ok(Ok(listed)) if started.elapsed() < timeout => listed,
+            Ok(Err(error)) => {
+                tracing::warn!(%lookup_id, caller, %instance_id, phase = "join_error",
                 %error, elapsed_ms = started.elapsed().as_millis(), "tmux reaper list");
-            false
-        }
-        Err(_) => {
-            tracing::warn!(%lookup_id, caller, %instance_id, phase = "wait_timeout",
+                return false;
+            }
+            overdue => {
+                // Abort a queued worker. A running worker enforces the process deadline
+                // itself, so wait for it to finish reaping before returning to the caller.
+                if overdue.is_err() {
+                    worker.abort();
+                    let _ = worker.await;
+                }
+                tracing::warn!(%lookup_id, caller, %instance_id, phase = "wait_timeout",
                 elapsed_ms = started.elapsed().as_millis(), "tmux reaper list");
-            false
-        }
+                return false;
+            }
+        };
+
+    let (result, error) = match &listed {
+        Ok(_) => ("ok", None),
+        Err(error) => ("command_error", Some(error.as_str())),
+    };
+    tracing::info!(%lookup_id, caller, %instance_id, phase = "completed", result, error,
+        elapsed_ms = started.elapsed().as_millis(), "tmux reaper list");
+
+    if let Ok(names) = listed {
+        clean(names).await;
+        true
+    } else {
+        false
     }
 }
 

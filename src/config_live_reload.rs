@@ -677,7 +677,10 @@ mod tests {
             "{enabled: false, channels: []}",
             "{enabled: obsolete, channels: malformed, enabeld: true}",
         ] {
-            write(&path, &format!("{retained}  repost: {retired}\n"));
+            let edited = format!(
+                "{retained}  repost: {retired}\n  shadow: {{enabled: true, channel_allowlist: [41]}}\n  codex_history_adoption: false\n"
+            );
+            write(&path, &edited);
             assert!(matches!(
                 reload_from_path(&path),
                 ReloadOutcome::Applied { .. }
@@ -685,12 +688,8 @@ mod tests {
             let installed = current().unwrap();
             assert_eq!(installed.tui_o, expected);
             assert_eq!(receiver.borrow().as_ref().unwrap().tui_o, expected);
-            assert!(
-                serde_yaml::to_value(&installed.tui_o)
-                    .unwrap()
-                    .get("repost")
-                    .is_none()
-            );
+            let installed_yaml = serde_yaml::to_value(&installed.tui_o).unwrap();
+            assert!(installed_yaml.get("repost").is_none());
         }
     }
 
