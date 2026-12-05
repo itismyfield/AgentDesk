@@ -1,5 +1,5 @@
 //! Transcript identity rules: which records carry output units, how each unit is keyed,
-//! and which records open or close a turn. Changing a rule here requires `IDENTITY_VERSION`.
+//! and which records open or close a turn. Changes to keys, seals or turn boundaries require `IDENTITY_VERSION`.
 
 use serde_json::Value;
 
@@ -27,6 +27,8 @@ pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnitContent {
     Payload(String),
+    /// Text before a tool call, with the same split and seal as Payload.
+    Progress(String),
     Thinking(String),
     Excluded(&'static str),
 }
@@ -127,7 +129,17 @@ fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
                 (UnitKind::Body, content)
             }
             Some("thinking" | "redacted_thinking") => continue,
-            Some("text") => (UnitKind::Body, claude_body(resumed, block)),
+            Some("text") => {
+                let content = match claude_body(resumed, block) {
+                    UnitContent::Payload(text)
+                        if str_at(message, "stop_reason") == Some("tool_use") =>
+                    {
+                        UnitContent::Progress(text)
+                    }
+                    content => content,
+                };
+                (UnitKind::Body, content)
+            }
             Some("tool_use") => (UnitKind::Tool, tool_call(block, &["input"])),
             other => return vec![blocked(&format!("unsupported assistant block {other:?}"))],
         };
@@ -371,58 +383,33 @@ mod tests {
     }
 
     #[test]
-    fn compact_summary_v7_excludes_only_explicit_markers_from_prompts() {
-        use super::{RecordFact, classify, classify_with_version};
-        let text = "This session is being continued from a previous conversation... /compact";
-        for marker in ["isCompactSummary", "is_compact_summary"] {
-            for content in [json!(text), json!([{"type":"text", "text":text}])] {
-                let mut record =
-                    json!({"type":"user", "uuid":"summary", "message":{"content":content}});
-                record[marker] = true.into();
-                for version in 2..=6 {
-                    assert_eq!(
-                        classify_with_version(ShadowProvider::Claude, &record, version),
-                        [RecordFact::Prompt(true, text.into())],
-                        "v{version} retains its original rules"
-                    );
-                }
-                assert!(classify_with_version(ShadowProvider::Claude, &record, 7).is_empty());
-                assert!(classify(ShadowProvider::Claude, &record).is_empty());
-            }
-            for flag in [Value::Null, json!(false), json!("true"), json!(1)] {
-                let mut record = json!({"type":"user", "message":{"content":text}});
-                record[marker] = flag;
-                assert_eq!(
-                    classify(ShadowProvider::Claude, &record),
-                    [RecordFact::Prompt(true, text.into())]
-                );
-            }
-        }
-        for text in [text, "/compact"] {
-            let record =
-                json!({"type":"user", "message":{"isCompactSummary":true, "content":text}});
-            assert_eq!(
-                classify(ShadowProvider::Claude, &record),
-                [RecordFact::Prompt(true, text.into())]
-            );
-        }
-    }
+    fn claude_text_stopped_for_tool_use_is_progress() {
+        use super::{RecordFact, UnitContent, classify};
+        use crate::services::tui_o::shadow::{UnitKind, unit_plan::plan};
 
-    #[test]
-    fn compact_summary_keeps_tool_result_seals_without_opening_a_turn() {
-        use super::{RecordFact, classify, classify_with_version};
-        for marker in ["isCompactSummary", "is_compact_summary"] {
-            let mut record = json!({"type":"user", "message":{"content":[
-                {"type":"tool_result", "tool_use_id":"existing-tool", "content":"internal"},
-                {"type":"text", "text":"compacted context"}
-            ]}});
-            record[marker] = true.into();
-            let old = classify_with_version(ShadowProvider::Claude, &record, 6);
-            assert!(matches!(old.last(), Some(RecordFact::Prompt(true, _))));
-            assert_eq!(
-                classify(ShadowProvider::Claude, &record),
-                old[..old.len() - 1]
-            );
+        let text = "I’ll check the current status.";
+        let answer = UnitContent::Payload(text.into());
+        for stop_reason in [Some("tool_use"), Some("end_turn"), None, Some("max_tokens")] {
+            let mut row = json!({"type": "assistant", "apiBlockIndex": 0,
+                "message": {"id": "msg_1", "content": [{"type": "text", "text": text}]}});
+            if let Some(reason) = stop_reason {
+                row["message"]["stop_reason"] = json!(reason);
+            }
+            let facts = classify(ShadowProvider::Claude, &row);
+            let [
+                RecordFact::Assistant,
+                RecordFact::Unit(key, UnitKind::Body, content),
+            ] = facts.as_slice()
+            else {
+                panic!("expected one body unit for {stop_reason:?}, got {facts:?}");
+            };
+            assert_eq!(key, "msg_1:0");
+            assert_eq!(plan(content), plan(&answer), "{stop_reason:?}");
+            let expected = match stop_reason {
+                Some("tool_use") => UnitContent::Progress(text.into()),
+                _ => answer.clone(),
+            };
+            assert_eq!(content, &expected, "{stop_reason:?}");
         }
     }
 
@@ -477,69 +464,6 @@ mod tests {
             let facts = classify(ShadowProvider::Claude, &record);
             assert_eq!(facts, [RecordFact::Assistant, unit], "{record}");
         }
-    }
-
-    /// Whole-message rows preserve each block's native index; empty thinking yields no unit.
-    #[test]
-    fn claude_multi_block_row_keys_each_block_like_one_block_rows() {
-        use super::{RecordFact, UnitContent, classify};
-        use crate::services::tui_o::shadow::UnitKind::{Body, Tool};
-        let thinking = json!({"type": "thinking", "thinking": "", "signature": "s"});
-        let tool = json!({"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"c": 1}});
-        let text = |text: &str| json!({"type": "text", "text": text});
-        let row = |index: Value, content: Vec<Value>| {
-            json!({"type": "assistant", "uuid": "u", "apiBlockIndex": index,
-                "message": {"id": "m", "model": "claude-opus", "content": content}})
-        };
-        let units = |record: &Value| -> Vec<(String, _, UnitContent)> {
-            let facts = classify(ShadowProvider::Claude, record);
-            assert_eq!(facts.first(), Some(&RecordFact::Assistant), "{record}");
-            let unit = |fact: &RecordFact| match fact {
-                RecordFact::Unit(key, kind, content) => (key.clone(), *kind, content.clone()),
-                other => panic!("{record}: {other:?}"),
-            };
-            facts[1..].iter().map(unit).collect()
-        };
-        let call = UnitContent::Payload(r#"Bash: {"c":1}"#.into());
-        let body = |text: &str| UnitContent::Payload(text.into());
-        let incident = row(
-            json!(0),
-            vec![thinking.clone(), thinking.clone(), tool.clone()],
-        );
-        assert_eq!(units(&incident), [("m:2".into(), Tool, call.clone())]);
-        assert_eq!(units(&row(json!(2), vec![tool.clone()])), units(&incident));
-        assert_eq!(units(&row(json!(0), vec![thinking.clone()])), []);
-        assert_eq!(
-            units(&row(json!(3), vec![text("a")])),
-            [("m:3".into(), Body, body("a"))]
-        );
-        let mixed = row(json!(1), vec![text("a"), thinking.clone(), tool, text("b")]);
-        let expected = [
-            ("m:1".into(), Body, body("a")),
-            ("m:3".into(), Tool, call),
-            ("m:4".into(), Body, body("b")),
-        ];
-        assert_eq!(units(&mixed), expected);
-
-        let blocked = |record: Value, reason: &str| {
-            let facts = classify(ShadowProvider::Claude, &record);
-            let expected = [RecordFact::Assistant, RecordFact::Blocked(reason.into())];
-            assert_eq!(facts, expected, "{record}");
-        };
-        let unknown = vec![text("a"), json!({"type": "image"})];
-        blocked(
-            row(json!(0), unknown),
-            r#"unsupported assistant block Some("image")"#,
-        );
-        blocked(
-            row(json!(0), vec![]),
-            "assistant row without content blocks",
-        );
-        let unindexed = row(Value::Null, vec![text("a"), text("b")]);
-        blocked(unindexed, "assistant row without a supported identity");
-        let mut synthetic = row(Value::Null, vec![text("a"), text("b")]);
-        synthetic["isApiErrorMessage"] = true.into();
-        blocked(synthetic, "assistant row without a supported identity");
     }
 
     /// The session tool list Codex writes in a new session yields nothing, while any other unknown

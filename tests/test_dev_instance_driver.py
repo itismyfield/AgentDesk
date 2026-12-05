@@ -413,10 +413,13 @@ class DriverTests(unittest.TestCase):
                     self.assertEqual(self.execute(rest_factory=factory)['status'],'UNEVALUABLE(identity)')
                 factory.assert_not_called();imported.assert_not_called()
         declare(original)
-        self.ids['announce_bot_token']='1479017284805722200'
+        operating_announce_id='900046'
+        self.ids['announce_bot_token']=operating_announce_id
         self.observed[0]['application_id']=self.ids['announce_bot_token'];self.write_record()
-        with self.assertRaises(admission.IdentityRefused):
-            admission.admit(self.fixture.base,self.root.name,time.monotonic()+10,request=self.request)
+        with mock.patch.object(admission,'OPERATING_BOT_IDS',
+                               admission.OPERATING_BOT_IDS | {operating_announce_id}):
+            with self.assertRaises(admission.IdentityRefused):
+                admission.admit(self.fixture.base,self.root.name,time.monotonic()+10,request=self.request)
 
     def test_rest_fixed_endpoint_roles_mentions_and_no_cleanup_authority(self):
         _,admission,rest=self.modules()
