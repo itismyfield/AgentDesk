@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Days, NaiveDate, NaiveDateTime, Utc};
 use regex::Regex;
+use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 
@@ -339,6 +340,68 @@ pub(super) async fn collect_direct_skill_usage_summary_pg(
                       GROUP BY su.skill_id";
 
     load_skill_usage_summary_rows(pool, days, sql_all, sql_window).await
+}
+
+#[derive(Serialize)]
+pub(super) struct SkillUsageMatrix {
+    dates: Vec<NaiveDate>,
+    series: Vec<SkillUsageSeries>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct SkillUsageSeries {
+    name: String,
+    today_calls: i64,
+    total_calls: i64,
+    daily: Vec<i64>,
+}
+
+pub(super) async fn query_skill_usage_matrix_pg(
+    pool: &PgPool,
+    days: i64,
+    today: NaiveDate,
+) -> Result<SkillUsageMatrix, sqlx::Error> {
+    let first_day = today - Days::new((days - 1) as u64);
+    let dates: Vec<_> = (0..days as u64)
+        .map(|offset| first_day + Days::new(offset))
+        .collect();
+
+    // Keep used_at bare in the range predicate so PostgreSQL can use its index.
+    let series = sqlx::query_as(
+        "WITH daily_counts AS (
+            SELECT LTRIM(BTRIM(skill_id), '/') COLLATE \"C\" AS name,
+                   (used_at AT TIME ZONE 'Asia/Seoul')::date AS day,
+                   COUNT(*) AS calls
+            FROM skill_usage
+            WHERE used_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Seoul')
+              AND used_at < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Seoul')
+              AND LTRIM(BTRIM(skill_id), '/') <> ''
+            GROUP BY 1, 2
+        ),
+        top_skills AS (
+            SELECT name, SUM(calls)::bigint AS total_calls
+            FROM daily_counts
+            GROUP BY name
+            ORDER BY total_calls DESC, name ASC
+            LIMIT 20
+        )
+        SELECT skills.name,
+               COALESCE(MAX(counts.calls) FILTER (WHERE dates.day = $2), 0) AS today_calls,
+               skills.total_calls,
+               ARRAY_AGG(COALESCE(counts.calls, 0) ORDER BY dates.day) AS daily
+        FROM top_skills AS skills
+        CROSS JOIN UNNEST($3::date[]) AS dates(day)
+        LEFT JOIN daily_counts AS counts ON counts.name = skills.name AND counts.day = dates.day
+        GROUP BY skills.name, skills.total_calls
+        ORDER BY skills.total_calls DESC, skills.name ASC",
+    )
+    .bind(first_day)
+    .bind(today)
+    .bind(&dates)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(SkillUsageMatrix { dates, series })
 }
 
 pub(super) async fn collect_direct_agent_skill_usage_summary_pg(
