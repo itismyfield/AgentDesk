@@ -15,6 +15,15 @@ cargo clippy --workspace --all-targets --features adk-base/test-support --messag
 python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1
 """
 PR_RUN = RUN.replace("--base-ref HEAD^1", '--base-ref "$CLIPPY_BASE_REF"')
+LIB_BIN_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro", "bin"}
+
+
+def workspace_packages():
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"], cwd=ROOT,
+    ))
+    members = set(metadata["workspace_members"])
+    return [package for package in metadata["packages"] if package["id"] in members]
 
 
 def valid(document):
@@ -195,17 +204,13 @@ class QualityWiringTest(unittest.TestCase):
             "await_holding_lock", "correctness", "drop_non_drop", "mistyped_literal_suffixes",
         }
         self.assertEqual(effective, group_members | {"dbg_macro", "todo", "unimplemented"})
-        metadata = json.loads(subprocess.check_output(
-            ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"], cwd=ROOT,
-        ))
-        lib_bin_kinds = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro", "bin"}
-        for package in metadata["packages"]:
+        for package in workspace_packages():
             manifest = Path(package["manifest_path"])
             with self.subTest(package=package["name"], manifest=manifest.relative_to(ROOT)):
                 self.assertEqual(tomllib.loads(manifest.read_text()).get("lints"), {"workspace": True})
 
             for target in package["targets"]:
-                if lib_bin_kinds.isdisjoint(target["kind"]):
+                if LIB_BIN_KINDS.isdisjoint(target["kind"]):
                     continue
                 source = Path(target["src_path"]).resolve()
                 with self.subTest(package=package["name"], crate=source.relative_to(ROOT)):
@@ -215,3 +220,38 @@ class QualityWiringTest(unittest.TestCase):
                     for lint in sorted(group_members):
                         self.assertRegex(attributes, r"#!\[\s*deny\s*\([^)]*\bclippy::"
                                          + re.escape(lint) + r"\b[^)]*\)\s*\]", lint)
+
+    def test_crate_roots_do_not_suppress_b05_lints(self):
+        from scripts.check_clippy_allow_ratchet import (
+            LINT_RE, neutralize_source, rust_attributes, suppression_bodies,
+        )
+
+        b05_lints = {
+            "absurd_extreme_comparisons", "let_underscore_future",
+            "overly_complex_bool_expr", "suspicious_open_options",
+        }
+        suppressions = []
+        for package in workspace_packages():
+            for target in package["targets"]:
+                if LIB_BIN_KINDS.isdisjoint(target["kind"]):
+                    continue
+                source = Path(target["src_path"]).resolve()
+                relative = source.relative_to(ROOT)
+                code, ambiguous = neutralize_source(source.read_text())
+                self.assertFalse(ambiguous, relative)
+                # Skip an optional Unix shebang before the crate attributes.
+                remaining = re.sub(r"\A#![^\S\n]*(?![\s\[])[^\n]*\n", "", code).lstrip()
+                attributes, ambiguous = rust_attributes(remaining)
+                self.assertFalse(ambiguous, relative)
+                for attribute in attributes:
+                    if not attribute.startswith("#!") or not remaining.startswith(attribute):
+                        break
+                    remaining = remaining[len(attribute):].lstrip()
+                    bodies, ambiguous = suppression_bodies(attribute)
+                    self.assertFalse(ambiguous, relative)
+                    for body in bodies:
+                        body = re.sub(r"\s*::\s*", "::", body)
+                        for lint in sorted(b05_lints.intersection(LINT_RE.findall(body))):
+                            suppressions.append(f"{relative}: clippy::{lint}")
+
+        self.assertEqual(suppressions, [], "crate-wide B05 suppressions:\n" + "\n".join(suppressions))

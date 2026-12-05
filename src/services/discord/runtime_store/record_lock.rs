@@ -43,7 +43,7 @@ pub fn lock_record_path(record_path: &Path) -> Result<DeliveryRecordLock, String
     }
 }
 
-fn open_sidecar(lock_path: &Path, create: bool) -> io::Result<fs::File> {
+pub(super) fn open_sidecar(lock_path: &Path, create: bool) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .read(true)
         .write(true)

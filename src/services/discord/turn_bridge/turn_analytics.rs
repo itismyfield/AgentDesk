@@ -421,7 +421,8 @@ pub(in crate::services::discord) fn persist_turn_analytics_row_with_handles(
         return;
     };
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        let _ = runtime.spawn(persist_pg(pg_pool, entry));
+        // Dropping the join handle detaches the persistence task.
+        drop(runtime.spawn(persist_pg(pg_pool, entry)));
         return;
     }
     match tokio::runtime::Builder::new_current_thread()
