@@ -7,7 +7,7 @@ use std::sync::Mutex;
 /// A completed reply survives a non-conversation tail or finished idle compaction; old terminals
 /// across a session marker still cannot prove Idle, while a pending tool call remains Streaming.
 pub(super) fn observe(path: &Path) -> TuiTurnState {
-    let Some((window, open)) = window(path, decides) else {
+    let Some((window, open, _)) = window(path, decides) else {
         return TuiTurnState::Unknown;
     };
     let state = match walk(
@@ -41,7 +41,10 @@ const MAX_DECIDING_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The recent records with proven closed compactions taken out, and whether one is
 /// still open, read further back while nothing decides; `None` when nothing in reach does.
-fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTailWindow, bool)> {
+fn window(
+    path: &Path,
+    decides: fn(&JsonlTailWindow) -> bool,
+) -> Option<(JsonlTailWindow, bool, bool)> {
     tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |mut window| {
         window.lines.retain(|line| !line.trim().is_empty());
         let records: Vec<Value> = window
@@ -87,6 +90,7 @@ fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTa
                 return Some(None);
             }
         }
+        let compacted = scan.floor > 0 || closed.iter().any(|skip| *skip);
         let mut rows = closed.into_iter().enumerate();
         window
             .lines
@@ -94,7 +98,7 @@ fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTa
         let settled =
             torn || scan.open || scan.floor > 0 || window.window_covers_file || decides(&window);
         (settled && window.lines.is_empty() == records.is_empty())
-            .then_some(Some((window, scan.open)))
+            .then_some(Some((window, scan.open, compacted)))
     })
     .flatten()
 }
@@ -472,7 +476,7 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
 /// prompt, a typed prompt or tool result is also still running. A reply with closing evidence
 /// can prove Idle through the markers.
 pub(super) fn observe_running(path: &Path) -> TuiTurnState {
-    let Some((window, open)) = window(path, decides_running) else {
+    let Some((window, open, compacted)) = window(path, decides_running) else {
         return TuiTurnState::Unknown;
     };
     let state = match walk(
@@ -486,7 +490,9 @@ pub(super) fn observe_running(path: &Path) -> TuiTurnState {
     if state != TuiTurnState::Unknown {
         return state;
     }
-    if !open && completed_reply_at_tail(path, &window, true) {
+    // Completion before a compaction is still usable by the readiness proof with a live
+    // composer check. The busy writer cannot delegate on that historical reply alone.
+    if !open && !compacted && completed_reply_at_tail(path, &window, true) {
         return TuiTurnState::Idle;
     }
     match walk(&window, past_marker_running, past_marker_partial) {

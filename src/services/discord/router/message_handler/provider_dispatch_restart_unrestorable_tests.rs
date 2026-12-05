@@ -324,17 +324,21 @@ async fn settles_at_due(
     heads: &Arc<Mutex<Vec<Value>>>,
     identity: bool,
 ) {
-    let due = intake
+    let (held, due, wait_ms) = intake
         .mailbox
         .v2_request(move |slot| {
             let hold = slot.as_ref().ok_or("no owner")?.front_hold();
             let hold = hold.ok_or("the hold has no due")?;
-            assert_eq!(hold.identity_held_at_ms.is_some(), identity);
-            assert_eq!(hold.due_at_ms - hold.started_at_ms, 10_000);
-            Ok(hold.due_at_ms)
+            Ok((
+                hold.identity_held_at_ms.is_some(),
+                hold.due_at_ms,
+                hold.due_at_ms - hold.started_at_ms,
+            ))
         })
         .await
         .unwrap();
+    assert_eq!(held, identity);
+    assert_eq!(wait_ms, 10_000);
     let ticked = intake
         .mailbox
         .v2_request(move |slot| slot.as_mut().ok_or("no owner")?.tick(due));
