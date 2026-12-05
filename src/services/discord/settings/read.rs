@@ -22,20 +22,24 @@ struct LegacyBotSettingsEntry {
     allowed_bot_ids: Vec<u64>,
 }
 
-fn load_legacy_bot_settings_json() -> Option<serde_json::Value> {
-    let path = bot_settings_path()?;
-    let content = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<serde_json::Value>(&content).ok()
+type LegacyBotSettingsJson = serde_json::Map<String, serde_json::Value>;
+
+fn read_legacy_bot_settings_json() -> anyhow::Result<Option<LegacyBotSettingsJson>> {
+    let Some(path) = bot_settings_path() else {
+        return Ok(None);
+    };
+    match fs::read_to_string(path) {
+        Ok(content) => Ok(Some(serde_json::from_str(&content)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
-fn load_legacy_bot_settings_entry(token: &str) -> LegacyBotSettingsEntry {
-    let Some(json) = load_legacy_bot_settings_json() else {
-        return LegacyBotSettingsEntry::default();
-    };
-    let Some(obj) = json.as_object() else {
-        return LegacyBotSettingsEntry::default();
-    };
-    let Some((_, entry)) = find_bot_settings_entry(obj, token) else {
+fn legacy_bot_settings_entry(
+    json: Option<&LegacyBotSettingsJson>,
+    token: &str,
+) -> LegacyBotSettingsEntry {
+    let Some((_, entry)) = json.and_then(|obj| find_bot_settings_entry(obj, token)) else {
         return LegacyBotSettingsEntry::default();
     };
 
@@ -265,15 +269,24 @@ pub fn load_last_session_path(
 
 pub fn load_bot_settings(token: &str) -> DiscordBotSettings {
     let configured = agentdesk_config::find_discord_bot_by_token(token);
-    let legacy = load_legacy_bot_settings_entry(token);
+    let legacy = read_legacy_bot_settings_json().ok().flatten();
+    bot_settings_from_entries(
+        configured.as_ref(),
+        legacy_bot_settings_entry(legacy.as_ref(), token),
+    )
+}
+
+fn bot_settings_from_entries(
+    configured: Option<&agentdesk_config::ResolvedDiscordBotConfig>,
+    legacy: LegacyBotSettingsEntry,
+) -> DiscordBotSettings {
     let provider = fallback_legacy_option(
-        configured.as_ref().and_then(|bot| bot.provider.clone()),
+        configured.and_then(|bot| bot.provider.clone()),
         legacy.provider.clone(),
         "provider",
     )
     .unwrap_or(ProviderKind::Claude);
     let allowed_tools = configured
-        .as_ref()
         .and_then(|bot| bot.auth.allowed_tools.as_ref().cloned())
         .map(|tools| normalize_allowed_tools(&tools))
         .or(legacy.allowed_tools.clone())
@@ -281,23 +294,19 @@ pub fn load_bot_settings(token: &str) -> DiscordBotSettings {
 
     DiscordBotSettings {
         agent: fallback_legacy_option(
-            configured.as_ref().and_then(|bot| bot.agent.clone()),
+            configured.and_then(|bot| bot.agent.clone()),
             legacy.agent,
             "agent",
         ),
         provider,
         allowed_tools,
         allowed_channel_ids: fallback_legacy_vec(
-            configured
-                .as_ref()
-                .and_then(|bot| bot.auth.allowed_channel_ids.clone()),
+            configured.and_then(|bot| bot.auth.allowed_channel_ids.clone()),
             legacy.allowed_channel_ids,
             "allowed_channel_ids",
         ),
         require_mention_channel_ids: fallback_legacy_vec(
-            configured
-                .as_ref()
-                .and_then(|bot| bot.auth.require_mention_channel_ids.clone()),
+            configured.and_then(|bot| bot.auth.require_mention_channel_ids.clone()),
             legacy.require_mention_channel_ids,
             "require_mention_channel_ids",
         ),
@@ -310,27 +319,23 @@ pub fn load_bot_settings(token: &str) -> DiscordBotSettings {
         channel_effort_levels: legacy.channel_effort_levels,
         channel_node_overrides: legacy.channel_node_overrides,
         owner_user_id: fallback_legacy_option(
-            configured.as_ref().and_then(|bot| bot.owner_id),
+            configured.and_then(|bot| bot.owner_id),
             legacy.owner_user_id,
             "owner_user_id",
         ),
         allowed_user_ids: fallback_legacy_vec(
-            configured
-                .as_ref()
-                .and_then(|bot| bot.auth.allowed_user_ids.clone()),
+            configured.and_then(|bot| bot.auth.allowed_user_ids.clone()),
             legacy.allowed_user_ids,
             "allowed_user_ids",
         ),
         allow_all_users: fallback_legacy_option(
-            configured.as_ref().and_then(|bot| bot.auth.allow_all_users),
+            configured.and_then(|bot| bot.auth.allow_all_users),
             legacy.allow_all_users,
             "allow_all_users",
         )
         .unwrap_or(false),
         allowed_bot_ids: fallback_legacy_vec(
-            configured
-                .as_ref()
-                .and_then(|bot| bot.auth.allowed_bot_ids.clone()),
+            configured.and_then(|bot| bot.auth.allowed_bot_ids.clone()),
             legacy.allowed_bot_ids,
             "allowed_bot_ids",
         ),
@@ -338,20 +343,117 @@ pub fn load_bot_settings(token: &str) -> DiscordBotSettings {
 }
 
 pub fn load_discord_bot_launch_configs() -> Vec<DiscordBotLaunchConfig> {
-    let configured = agentdesk_config::load_discord_bot_configs();
-    if !configured.is_empty() {
-        let agent_bot_names = agentdesk_config::collect_agent_bot_names();
-        let mut configs = configured
+    let config = agentdesk_config::load_agentdesk_config();
+    let (configured, agent_bot_names) = bot_launch_inputs(config.as_ref());
+    let legacy = read_legacy_bot_settings_json().ok().flatten();
+    bot_launch_configs(&configured, &agent_bot_names, legacy.as_ref())
+}
+
+/// Returns the token hashes of a complete, nonempty set of channel delivery candidates.
+pub fn confirmed_restart_report_candidates(
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    channel_name: Option<&str>,
+) -> Option<Vec<String>> {
+    let config = crate::config::runtime_config_optional();
+    let (configured, agent_bot_names) = bot_launch_inputs(config.as_ref());
+    if config.as_ref().is_some_and(|config| {
+        config.discord.bots.iter().any(|(name, bot)| {
+            agent_bot_names.contains(name)
+                && !configured.iter().any(|resolved| &resolved.name == name)
+                && (configured.is_empty()
+                    || bot
+                        .provider
+                        .as_deref()
+                        .and_then(ProviderKind::from_str)
+                        .is_none_or(|configured_provider| &configured_provider == provider))
+        })
+    }) {
+        return None;
+    }
+    let legacy = read_legacy_bot_settings_json().ok()?;
+    if configured.is_empty()
+        && legacy
+            .as_ref()
+            .is_some_and(legacy_has_unavailable_bot_token)
+    {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    for launch in bot_launch_configs(&configured, &agent_bot_names, legacy.as_ref()) {
+        if &launch.provider != provider {
+            continue;
+        }
+        let configured_bot = configured.iter().find(|bot| bot.token == launch.token);
+        let settings = bot_settings_from_entries(
+            configured_bot,
+            legacy_bot_settings_entry(legacy.as_ref(), &launch.token),
+        );
+        if validate_bot_channel_routing(&settings, provider, channel_id, channel_name, false)
+            .is_ok()
+        {
+            candidates.push(discord_token_hash(&launch.token));
+        }
+    }
+    (!candidates.is_empty()).then_some(candidates)
+}
+
+fn legacy_has_unavailable_bot_token(entries: &LegacyBotSettingsJson) -> bool {
+    entries.iter().any(|(key, entry)| {
+        if key == "suffix_map" {
+            return false;
+        }
+        match entry.get("token") {
+            Some(token) => token.as_str().is_none_or(|value| value.trim().is_empty()),
+            // Runtime-only rows share bot keys but carry no launch or authorization fields.
+            None => [
+                "provider",
+                "agent",
+                "allowed_tools",
+                "allowed_channel_ids",
+                "require_mention_channel_ids",
+                "owner_user_id",
+                "allowed_user_ids",
+                "allow_all_users",
+                "allowed_bot_ids",
+            ]
             .into_iter()
+            .any(|field| entry.get(field).is_some()),
+        }
+    })
+}
+
+fn bot_launch_inputs(
+    config: Option<&crate::config::Config>,
+) -> (
+    Vec<agentdesk_config::ResolvedDiscordBotConfig>,
+    std::collections::HashSet<String>,
+) {
+    let Some(config) = config else {
+        return Default::default();
+    };
+    let names = agentdesk_config::agent_bot_names(config);
+    (agentdesk_config::resolve_discord_bot_configs(config), names)
+}
+
+fn bot_launch_configs(
+    configured: &[agentdesk_config::ResolvedDiscordBotConfig],
+    agent_bot_names: &std::collections::HashSet<String>,
+    legacy: Option<&LegacyBotSettingsJson>,
+) -> Vec<DiscordBotLaunchConfig> {
+    if !configured.is_empty() {
+        let mut configs = configured
+            .iter()
             .filter(|bot| agent_bot_names.contains(&bot.name))
             .map(|bot| {
-                let legacy = load_legacy_bot_settings_entry(&bot.token);
+                let legacy_settings = legacy_bot_settings_entry(legacy, &bot.token);
                 DiscordBotLaunchConfig {
                     hash_key: discord_token_hash(&bot.token),
-                    token: bot.token,
+                    token: bot.token.clone(),
                     provider: bot
                         .provider
-                        .or(legacy.provider)
+                        .clone()
+                        .or(legacy_settings.provider)
                         .unwrap_or(ProviderKind::Claude),
                 }
             })
@@ -361,10 +463,7 @@ pub fn load_discord_bot_launch_configs() -> Vec<DiscordBotLaunchConfig> {
         return configs;
     }
 
-    let Some(json) = load_legacy_bot_settings_json() else {
-        return Vec::new();
-    };
-    let Some(obj) = json.as_object() else {
+    let Some(obj) = legacy else {
         return Vec::new();
     };
 
@@ -408,9 +507,8 @@ pub fn resolve_discord_token_by_hash(hash: &str) -> Option<String> {
         return Some(token);
     }
 
-    let json = load_legacy_bot_settings_json()?;
-    let obj = json.as_object()?;
-    let entry = obj.get(hash)?;
+    let json = read_legacy_bot_settings_json().ok()??;
+    let entry = json.get(hash)?;
     entry
         .get("token")
         .and_then(|v| v.as_str())

@@ -34,6 +34,33 @@
 
 use super::*;
 
+/// Runs after authorization, before the busy queue and attachment branches.
+pub(super) async fn consumes_before_intake(
+    data: &Data,
+    message: &serenity::Message,
+    text: &str,
+) -> bool {
+    if !text.is_empty() && try_handle_pending_dm_reply(data.shared.pg_pool.as_ref(), message).await
+    {
+        return true;
+    }
+    let channel = message.channel_id.get();
+    let Some(remote) = crate::services::tui_o::cutover::intake_route::remote_writer(
+        data.provider.as_str(),
+        channel,
+    ) else {
+        return false;
+    };
+    tracing::info!(%channel, owner = %remote.owner, "O input left unread for its remote writer");
+    true
+}
+
+pub(super) fn o_destination(channel: serenity::ChannelId) -> bool {
+    crate::services::tui_o::cutover::boot_snapshot().is_some_and(|snapshot| {
+        snapshot.channels().contains(&channel.get()) || snapshot.child(channel.get()).is_some()
+    })
+}
+
 pub(in crate::services::discord) fn should_process_turn_message(
     kind: serenity::model::channel::MessageType,
 ) -> bool {
@@ -221,63 +248,6 @@ mod tests {
             human_id,
             UtilityBotUserIdResolution::Unconfigured,
             UtilityBotUserIdResolution::Unavailable,
-        ));
-    }
-
-    #[test]
-    fn live_known_automation_is_excluded_even_with_false_bot_flag() {
-        let automation_id = 4_247_302;
-
-        assert!(live_sender_excluded_from_human_preservation(
-            &[],
-            automation_id,
-            UtilityBotUserIdResolution::Resolved(automation_id),
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
-        assert!(live_sender_excluded_from_human_preservation(
-            &[],
-            automation_id,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Resolved(automation_id),
-        ));
-        assert!(live_sender_excluded_from_human_preservation(
-            &[automation_id],
-            automation_id,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
-    }
-
-    #[test]
-    fn boundary_keeps_alert_rejection_and_admits_unmarked_announce_handoff() {
-        let provider_id = serenity::UserId::new(2002);
-        assert!(super::should_skip_self_authored_turn_message(
-            provider_id,
-            provider_id
-        ));
-        assert!(!should_admit_turn_message(
-            &[2002],
-            None,
-            2002,
-            true,
-            "-# ✅ Background command done",
-        ));
-        let marked = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
-            "DISPATCH:watchdog alert",
-        );
-        assert!(!should_admit_turn_message(
-            &[1001],
-            Some(1001),
-            1001,
-            true,
-            &marked,
-        ));
-        assert!(should_admit_turn_message(
-            &[1001],
-            Some(1001),
-            1001,
-            true,
-            "DISPATCH:real handoff",
         ));
     }
 

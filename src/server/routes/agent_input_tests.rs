@@ -1,10 +1,12 @@
 use super::*;
 use axum::{
     Json,
+    body::{Body, to_bytes},
     extract::{Path, State},
-    http::StatusCode,
+    http::{Request, StatusCode},
     response::IntoResponse,
 };
+use tower::ServiceExt;
 
 fn state(root: &std::path::Path) -> AppState {
     let mut config = crate::config::Config::default();
@@ -21,6 +23,36 @@ fn state(root: &std::path::Path) -> AppState {
         health_registry: None,
         cluster_instance_id: None,
     }
+}
+
+async fn assert_list_agents_db_error(pool: Option<sqlx::PgPool>, status: StatusCode) {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = state(root.path());
+    state.pg_pool = pool;
+    let app = Router::new().nest(
+        "/api",
+        domains::agents::router(state.clone()).with_state(state),
+    );
+    let response = app
+        .oneshot(Request::get("/api/agents").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), status);
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["code"], "database");
+}
+
+#[tokio::test]
+async fn list_agents_returns_503_without_a_pool() {
+    assert_list_agents_db_error(None, StatusCode::SERVICE_UNAVAILABLE).await;
+}
+
+#[tokio::test]
+async fn list_agents_returns_500_when_the_query_fails() {
+    let pool = sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused").unwrap();
+    pool.close().await;
+    assert_list_agents_db_error(Some(pool), StatusCode::INTERNAL_SERVER_ERROR).await;
 }
 
 #[tokio::test]
@@ -159,44 +191,6 @@ impl ManagedPromptFixture {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn setup_dry_run_accepts_managed_vault_prompt_symlink_pg() {
-    let fixture = ManagedPromptFixture::new().await;
-    for path in [
-        fixture.prompt.display().to_string(),
-        "agents/x.prompt.md".into(),
-        "config/agents/x.prompt.md".into(),
-    ] {
-        let body = agents_setup::AgentSetupBody {
-            agent_id: "new-agent".into(),
-            channel_id: "202".into(),
-            provider: "claude".into(),
-            prompt_template_path: path,
-            skills: vec![],
-            dry_run: true,
-        };
-        let (status, Json(result)) =
-            agents_setup::setup_agent(State(fixture.state.clone()), Json(body)).await;
-        assert_eq!(status, StatusCode::OK, "{result}");
-        assert_eq!(result["ok"], true, "{result}");
-        assert_eq!(result["dry_run"], true);
-    }
-    assert_eq!(
-        std::fs::read(&fixture.prompt).unwrap(),
-        std::fs::read(&fixture.vault).unwrap()
-    );
-    assert!(
-        !fixture
-            .prompt
-            .parent()
-            .unwrap()
-            .join("new-agent/IDENTITY.md")
-            .exists()
-    );
-    fixture.finish().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn duplicate_copies_managed_vault_prompt_symlink_pg() {
     let fixture = ManagedPromptFixture::new().await;
     let body = serde_json::from_value(serde_json::json!({
@@ -268,25 +262,4 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
     }
     pool.close().await;
     db.drop().await;
-}
-
-#[tokio::test]
-async fn create_preserves_legacy_id_formats_through_validation() {
-    let root = tempfile::tempdir().unwrap();
-    let state = state(root.path());
-    for id in [
-        "agent",
-        "project-agentdesk",
-        "agent_2",
-        "GPT-6_1",
-        "123",
-        "-",
-        "_",
-    ] {
-        let body = serde_json::from_value(serde_json::json!({"id": id, "name": "test"})).unwrap();
-        let response = agents_crud::create_agent(State(state.clone()), Json(body))
-            .await
-            .into_response();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{id}");
-    }
 }

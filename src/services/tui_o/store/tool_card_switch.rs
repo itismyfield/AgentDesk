@@ -158,7 +158,3 @@ pub fn set(root: &Path, channel: u64, enabled: bool, by: u64) -> Result<Publishe
 #[cfg(test)]
 #[path = "tool_card_switch_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "tool_card_switch_recovery_tests.rs"]
-mod recovery_tests;

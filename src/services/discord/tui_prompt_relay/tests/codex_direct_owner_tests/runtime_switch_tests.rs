@@ -233,6 +233,12 @@ fn scenario(replaced: bool, split_tick: bool) -> (Output, Output) {
 // once to A, and B's output and cursors equal those of B alone.
 #[test]
 fn a_replaced_runtime_relays_through_its_own_routing_and_output() {
+    let _tracing = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_max_level(tracing::Level::DEBUG)
+            .finish(),
+    );
     let _env_lock = crate::config::shared_test_env_lock()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -249,25 +255,4 @@ fn a_replaced_runtime_relays_through_its_own_routing_and_output() {
             "B's output and cursors are those of B alone (split_tick={split_tick})"
         );
     }
-}
-
-// Recovery cannot post for a Codex TUI row yet (no pane-ready fallback), so a stale runtime there
-// changes no output; once this opens, recovery needs its own B-only case.
-#[test]
-fn codex_tui_recovery_has_no_pane_ready_fallback_yet() {
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-    assert!(
-        !crate::services::tui_turn_state::pane_ready_fallback_allowed(
-            &ProviderKind::Codex,
-            Some(RuntimeHandoffKind::CodexTui),
-        )
-    );
-    assert!(
-        crate::services::provider::fallback_capture_ready_for_input(
-            "› ready",
-            &ProviderKind::Codex,
-            Some(RuntimeHandoffKind::CodexTui),
-        )
-        .is_none()
-    );
 }

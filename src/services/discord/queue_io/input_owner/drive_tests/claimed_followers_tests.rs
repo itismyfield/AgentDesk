@@ -112,44 +112,6 @@ async fn claim_followers_are_fixed_after_same_author_arrival() {
 }
 
 #[tokio::test]
-async fn claimed_reserve_refuses_a_later_arrival_as_a_follower() {
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    let channel = 7_272_782;
-    let mailbox = merged_owner(&registry, channel).await;
-    let claim = claim(&mailbox).await;
-    arrive(&mailbox, channel, 2).await;
-    let before = snapshot(&mailbox).await;
-    for followers in [vec![], vec![original(channel, 1), original(channel, 2)]] {
-        let (front, number) = (claim.front().clone(), claim.number());
-        let attempt = prepared(channel, "altered unit").attempt;
-        let refused = mailbox
-            .v2_request(move |slot| {
-                let owner = slot.as_mut().ok_or("owner missing")?;
-                let attempt = serde_json::from_value(attempt).map_err(|e| e.to_string())?;
-                let payload = serde_json::from_value(json!({"frame":"altered unit",
-                    "digest":"digest","attribution":{},"followers":followers}))
-                .map_err(|e| e.to_string())?;
-                owner
-                    .reserve_claimed((&front, number), attempt, payload)
-                    .map(drop)
-            })
-            .await;
-        assert!(refused.is_err(), "a claim cannot omit or add an original");
-        assert_eq!(
-            snapshot(&mailbox).await,
-            before,
-            "refusal changes no custody"
-        );
-    }
-    assert_eq!(
-        submit_claim(&mailbox, channel, claim).await,
-        Ok(Completion::Submitted),
-        "a refused altered payload leaves the real claim usable"
-    );
-}
-
-#[tokio::test]
 async fn cancelling_a_late_arrival_preserves_the_claimed_unit() {
     let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();

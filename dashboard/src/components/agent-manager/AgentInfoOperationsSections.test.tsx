@@ -155,4 +155,23 @@ describe("AgentInfoOperationsSections timeline analytics", () => {
     });
     expect(container.querySelector('[data-testid="agent-timeline-metrics"]')).toBeNull();
   });
+
+  it("excludes idle backlog/queue wait ages from execution duration slices and latency buckets", () => {
+    const withBacklog: api.TimelineEvent[] = [
+      ...EVENTS,
+      {
+        id: "e-backlog",
+        source: "kanban",
+        type: "card",
+        title: "Stale backlog item",
+        status: "backlog",
+        timestamp: BASE_TS + 2 * 3_600_000 + 10 * 60_000,
+        duration_ms: 8 * 86_400_000,
+      },
+    ];
+    const slices = buildTimelineTimeSlices(withBacklog, enTr);
+    expect(slices.find((s) => s.id === "kanban")?.ms).toBe(75_000);
+    const points = buildTimelineLatencyPoints(withBacklog);
+    expect(points.every((pt) => pt.p95 < 120_000)).toBe(true);
+  });
 });

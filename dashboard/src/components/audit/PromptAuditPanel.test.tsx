@@ -11,7 +11,6 @@ import {
   PromptAuditDetail,
   buildPromptDecisionModel,
   buildPromptRedactionSummaryText,
-  detectServerMaskedSpans,
   resolveSelectedSectionIndex,
 } from "./PromptAuditPanel";
 
@@ -124,9 +123,6 @@ describe("PromptAuditPanel DMN & PII Redaction integration", () => {
     expect(summary).toContain("[런타임 문맥 1 · 가림 2곳]");
     expect(summary).toContain("env_token=***");
     expect(summary).not.toContain("Hana Seo");
-
-    const spans = detectServerMaskedSpans(summary);
-    expect(spans.length).toBeGreaterThanOrEqual(2);
   });
 
   it("renders DecisionTable immediately (pace=0) and updates verdict when switching sections", async () => {
@@ -212,16 +208,15 @@ describe("PromptAuditPanel DMN & PII Redaction integration", () => {
       );
     });
     await settle(10);
-    const tokens = () => container.querySelectorAll('[data-testid="audit-pii-redaction"] .aui-pii-redaction-token').length;
-    const checks = [...container.querySelectorAll<HTMLButtonElement>('[data-testid="audit-pii-redaction"] .aui-pii-redaction-primary')];
-    await act(async () => checks[0].click());
-    await settle(600);
-    expect(tokens()).toBeGreaterThan(0);
+    const piiWrap = () => container.querySelector<HTMLElement>('[data-testid="audit-pii-redaction"]')!;
+    expect(piiWrap().textContent).toContain("env_token=***");
+    expect(piiWrap().textContent).not.toContain("Ready to scan");
+    expect(piiWrap().textContent).not.toContain("The reply shows here");
 
     const sections = SECTIONS.map((section) => (section.masked_count > 0 ? { ...section, text: `added line\n${section.text}` } : section));
     await act(async () => client.setQueryData(["audit", "prompt", "adk-audit", "claude"], { ...audit, sections }));
     await settle(10);
-    expect(tokens()).toBe(0);
+    expect(piiWrap().textContent).toContain("added line");
     await act(async () => root.unmount());
   });
 

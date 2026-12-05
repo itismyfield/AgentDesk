@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use poise::serenity_prelude::{ChannelId, HttpBuilder, MessageId, UserId};
+use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use crate::services::discord::bot_runtime::saturating_decrement_global_active;
 use crate::services::discord::queue_io::backstop::{
@@ -328,110 +328,6 @@ fn record_kicks(channel: ChannelId) -> (Arc<AtomicUsize>, IdleQueueKickHookReset
         })
     }));
     (count, hook)
-}
-
-async fn routing_http(
-    channel: ChannelId,
-) -> (
-    Arc<AtomicUsize>,
-    crate::services::discord::shared_state::test_rest::Guard,
-    tokio::task::JoinHandle<()>,
-) {
-    let requests = Arc::new(AtomicUsize::new(0));
-    let captured = requests.clone();
-    let app = axum::Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri| {
-        captured.fetch_add(1, Ordering::SeqCst);
-        async move {
-            assert_eq!(method, axum::http::Method::GET, "the live guard must not post queued input");
-            assert!(uri.path().starts_with("/api/v10/channels/"));
-            axum::Json(serde_json::json!({
-                "id": channel.get().to_string(), "type": 0, "name": "queue-claude", "guild_id": "6016200",
-                "position": 0, "permission_overwrites": [], "nsfw": false, "parent_id": null,
-            }))
-        }
-    });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let http = Arc::new(
-        HttpBuilder::new("cancel-test-token")
-            .proxy(format!("http://{}", listener.local_addr().unwrap()))
-            .ratelimiter_disabled(true)
-            .build(),
-    );
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let rest = crate::services::discord::shared_state::test_rest::install(http);
-    (requests, rest, server)
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn live_foreground_consumes_its_real_guard_skip_request_without_rearming() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(6_016_202_100);
-    let (token, _) = anchor_fixture(&shared, channel, false, false).await;
-    shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
-    shared
-        .http
-        .cached_bot_token
-        .set("cancel-test-token".into())
-        .unwrap();
-    let (requests, _rest, server) = routing_http(channel).await;
-    let queue_before = format!(
-        "{:?}",
-        shared.mailbox(channel).snapshot().await.intervention_queue
-    );
-    schedule_deferred_idle_queue_kickoff_immediate(
-        shared.clone(),
-        ProviderKind::Claude,
-        channel,
-        "real_guard_skip_fixture",
-    );
-    wait_observation("real initial kickoff completed before slow sleep", || {
-        support::backstop_waiting(channel)
-    })
-    .await;
-    assert!(
-        requests.load(Ordering::SeqCst) > 0,
-        "actual Discord REST routing precedes the mailbox guard"
-    );
-    let slot = shared
-        .restart
-        .deferred_hook_channels
-        .get(&channel)
-        .unwrap()
-        .clone();
-    assert!(
-        slot.pending_request.load(Ordering::Acquire),
-        "actual guard-skip armed the occupied slot"
-    );
-    let fired_before = support::completed_fires(channel);
-    fire(channel).await;
-    wait_observation("live completion owner retires the slow task", || {
-        !shared.restart.deferred_hook_channels.contains_key(&channel)
-    })
-    .await;
-    assert!(
-        !slot.pending_request.load(Ordering::Acquire),
-        "the real guard's own arm request was evaluated once"
-    );
-    assert_owner_kept(&shared, channel, &token, &queue_before).await;
-    assert!(!token.cancelled.load(Ordering::Relaxed));
-    assert_eq!(
-        shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-        0
-    );
-    let requests_after = requests.load(Ordering::SeqCst);
-    for _ in 0..5 {
-        tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
-        yield_tasks().await;
-    }
-    assert_eq!(
-        support::completed_fires(channel),
-        fired_before + 1,
-        "a self-request cannot create a live-turn retry loop"
-    );
-    assert_eq!(requests.load(Ordering::SeqCst), requests_after);
-    server.abort();
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

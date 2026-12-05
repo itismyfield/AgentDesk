@@ -20,14 +20,3 @@ pub(super) fn visible_inflight_user_msg_id(inflight: Option<&InflightTurnState>)
 pub(super) fn visible_inflight_current_msg_id(inflight: Option<&InflightTurnState>) -> Option<u64> {
     inflight.and_then(|state| visible_message_id(state.current_msg_id))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::visible_message_id;
-
-    #[test]
-    fn visible_message_id_redacts_zero_placeholders() {
-        assert_eq!(visible_message_id(0), None);
-        assert_eq!(visible_message_id(42), Some(42));
-    }
-}

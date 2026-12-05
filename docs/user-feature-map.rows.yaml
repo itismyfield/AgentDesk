@@ -215,7 +215,6 @@ features:
   needs_live: true
   test_names:
   - src/services/discord/turn_bridge/tmux_runtime/native_stop_contract_tests.rs::preserve_stop_failed_command_notice_once_and_reader_continues
-  - src/services/discord/router/intake_queue_transaction.rs::only_human_intake_sets_cancel_preservation_marker
   - src/services/discord/turn_bridge/tmux_runtime/herdr_http_cancel_tests.rs::herdr_http_cancel_stops_a_live_turn_and_completes_nothing_pg
   applicable:
   - host: tmux
@@ -513,7 +512,6 @@ features:
   needs_live: true
   test_names:
   - src/db/campaigns/tests.rs::postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg
-  - src/services/campaign_execution/view_tests.rs::planned_or_claimed_work_is_not_displayed_as_actual_execution
   - src/server/routes/server_campaigns/http_tests.rs::public_execution_is_unavailable_without_legacy_queue_or_card_effects_pg
   applicable:
   - host: tmux
@@ -976,7 +974,7 @@ host_parity:
     herdr: 이름이 같아도 다른 host 또는 교체 run은 건드리지 않는 기존 조건이 적용. 실제 Herdr 종료는 legacy 효과에서 빠짐
     verdict: 다름
     owner: '#8128 R2c. R2a 효과 및 #7583 actual-owner 종료 포트'
-    evidence: '`src/server/mod.rs:2698–2705`, `src/services/routines/agent_executor.rs:937–966,995–1006`, `src/services/routines/session_control.rs:236–278,676–698`.
+    evidence: '`src/server/mod.rs`, `src/services/routines/agent_executor.rs:937–966,995–1006`, `src/services/routines/session_control.rs:236–278,676–698`.
       소유 증거 부재 및 교체 실행의 종료 0건 검증'
   - feature_id: herdr-handoff
     scope: tmux→Herdr 넘김
@@ -1050,7 +1048,7 @@ host_parity:
     herdr: 동일 컴포넌트. host worker의 배치와 실제 실행 유무는 별도
     verdict: 같음
     owner: '관측 surface 계약. #7438 worker·activation 및 #8120 live'
-    evidence: '`src/services/campaign_execution/view.rs:75`, `src/server/routes/server_campaigns/http_tests.rs:1083`. 시작·취소와
+    evidence: '`src/services/campaign_execution/view.rs:75`, `src/server/routes/server_campaigns/http_tests.rs`의 `public_execution_is_unavailable_without_legacy_queue_or_card_effects_pg`. 시작·취소와
       API 대기의 실제 상태 전이 계약은 #7438'
   - feature_id: null
     scope: Claude `/compact`

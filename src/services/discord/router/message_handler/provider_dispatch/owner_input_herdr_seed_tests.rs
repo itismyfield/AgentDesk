@@ -92,56 +92,6 @@ fn restart_seed_herdr_stop_after_reserve_cancels_seed_keeps_user_input() {
     owner.delivered_once(PROMPT);
 }
 
-/// The owner's own handoff of a claimed greeting installs its successor record: the launch's
-/// record lands in the greeting's context, and nothing records once the launch guard drops.
-#[test]
-fn seed_successor_recorded_through_take_owned() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let owner = HerdrOwner::start("claude", 7_272_652);
-    let (_, seed) = admit_seed(&owner);
-    let claim = claim_front(&owner);
-    let mut registration = owner.registration("claude", "herdr");
-    registration.origin = InputOrigin::RestartSeed;
-    let host = TurnHost::Herdr(Box::new(crate::services::turn_host::HerdrTurnPlan {
-        endpoint: owner.endpoint(),
-        row: None,
-        bootstrap: false,
-    }));
-    let provider = ProviderKind::Claude;
-    let turn = busy_turn::build(
-        None,
-        None,
-        &provider,
-        PROMPT,
-        &owner.logical,
-        &host,
-        owner.channel,
-    );
-    let _entered = owner.runtime.enter();
-    let recorded = || {
-        let read = owner
-            .mailbox
-            .v2_admission_context(seed.clone(), "seed-op".into());
-        let context = owner.runtime.block_on(read).unwrap().unwrap();
-        restart_seed::successor_nonce(&context).map(str::to_owned)
-    };
-    assert_eq!(scope::record_successor_for_test("before"), Ok(()));
-    assert_eq!(recorded(), None, "no record before the owner's handoff");
-    let Some(Taken::Launch(guard)) = take_owned(&turn, Some(claim), registration, reply_once(None))
-    else {
-        panic!("a cold greeting hands its launch over");
-    };
-    assert_eq!(scope::record_successor_for_test("successor"), Ok(()));
-    assert_eq!(recorded().as_deref(), Some("successor"));
-    drop(guard);
-    assert_eq!(scope::record_successor_for_test("after"), Ok(()));
-    assert_eq!(
-        recorded().as_deref(),
-        Some("successor"),
-        "the record left with the guard"
-    );
-}
-
 /// A Herdr user stop before the reserve settles the claimed greeting inside the turn's own
 /// failure finish; the same finish keeps a person's front with its original and ticket.
 #[test]

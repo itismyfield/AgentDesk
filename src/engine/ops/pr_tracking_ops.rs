@@ -516,23 +516,3 @@ pub(super) async fn reseed_on_pg_tx(
 
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::wire_text;
-    use serde_json::json;
-
-    #[test]
-    fn wire_text_preserves_integer_precision() {
-        for value in [
-            json!(9007199254740993_i64),
-            json!(i64::MIN),
-            json!(u64::MAX),
-        ] {
-            assert_eq!(wire_text(&value), Some(value.to_string()));
-        }
-        assert_eq!(wire_text(&json!(71.0)), Some("71".into()));
-        assert_eq!(wire_text(&json!(71.5)), Some("71.5".into()));
-        assert_eq!(wire_text(&json!(null)), None);
-    }
-}

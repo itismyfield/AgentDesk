@@ -6,13 +6,12 @@ pub(crate) use super::outbound::restart_report_types::{
 };
 use super::runtime_store::{atomic_write, discord_restart_reports_root, fsync_parent_dir};
 use super::settings::{
-    BotChannelRoutingGuardFailure, load_bot_settings, load_discord_bot_launch_configs,
+    BotChannelRoutingGuardFailure, confirmed_restart_report_candidates,
     validate_bot_channel_routing,
 };
 use super::{SharedData, mailbox_snapshot};
 use crate::cli::restart_terminal_proof::{RestartTerminalProof, terminal_proof};
 use crate::services::provider::ProviderKind;
-use crate::utils::discord::discord_token_hash;
 use chrono::NaiveDateTime;
 use poise::serenity_prelude as serenity;
 use serde::Deserialize;
@@ -99,7 +98,7 @@ fn load_report(path: &Path) -> Result<Option<RestartCompletionReport>, String> {
     if let Ok(old) = serde_json::from_str::<LegacyRestartReport>(&raw) && old.version == 1 {
         if old.status == "skipped" { fs::remove_file(path).map_err(|e| e.to_string())?; return Ok(None); }
         let state = match old.status.as_str() { "ok" => RestartReportState::Succeeded, "pending" | "sigterm" => RestartReportState::Awaiting, "rolled_back" => RestartReportState::Failed(RestartFailure::RolledBack), _ => RestartReportState::Failed(RestartFailure::Unverified) };
-        let report = RestartCompletionReport { version: RESTART_REPORT_VERSION, provider: old.provider, channel_id: old.channel_id, attempt: RestartAttempt::new(), predecessor: None, state, created_at: old.completed_at, current_msg_id: old.current_msg_id, channel_name: old.channel_name, user_msg_id: old.user_msg_id, generation: old.generation, doctor_summary: old.doctor_summary, delivery_failure_count: 0, first_delivery_failure_at: None, next_delivery_at: None };
+        let report = RestartCompletionReport { version: RESTART_REPORT_VERSION, provider: old.provider, channel_id: old.channel_id, attempt: RestartAttempt::new(), predecessor: None, state, created_at: old.completed_at, current_msg_id: old.current_msg_id, channel_name: old.channel_name, user_msg_id: old.user_msg_id, generation: old.generation, doctor_summary: old.doctor_summary, delivery_failure_count: 0, first_delivery_failure_at: None, next_delivery_at: None, permanently_rejected_bot_hashes: Default::default() };
         save_report(path, &report)?; return Ok(Some(report));
     }
     let quarantine = path.with_extension("json.invalid"); let _ = fs::remove_file(&quarantine);
@@ -208,6 +207,7 @@ fn write_restart_report(
         delivery_failure_count: 0,
         first_delivery_failure_at: None,
         next_delivery_at: None,
+        permanently_rejected_bot_hashes: Default::default(),
     };
     save_report(path, &report)?;
     Ok(attempt.clone())
@@ -433,10 +433,40 @@ fn expire_report_delivery(path: &Path, report: &RestartCompletionReport) -> Resu
     Ok(())
 }
 
+fn defer_report_delivery(
+    path: &Path,
+    report: &mut RestartCompletionReport,
+    settled_at: NaiveDateTime,
+) -> Result<(), RestartReportError> {
+    if delivery_retry_expired_at(report, settled_at) {
+        return expire_report_delivery(path, report);
+    }
+    report.first_delivery_failure_at.get_or_insert(settled_at);
+    report.delivery_failure_count = report.delivery_failure_count.saturating_add(1);
+    let backoff_secs =
+        (1_i64 << report.delivery_failure_count.min(6)).min(MAX_DELIVERY_BACKOFF_SECS);
+    report.next_delivery_at =
+        settled_at.checked_add_signed(chrono::Duration::seconds(backoff_secs));
+    save_report(path, report)
+}
+
+fn reject_report_delivery(path: &Path, report: &RestartCompletionReport) -> Result<(), String> {
+    remove_report_file(path)?;
+    tracing::warn!(
+        provider = %report.provider,
+        channel_id = report.channel_id,
+        attempt = %report.attempt.as_str(),
+        "restart report delivery permanently rejected"
+    );
+    Ok(())
+}
+
 fn settle_failed_send<C>(
     path: &Path,
     expected: &RestartCompletionReport,
     failure: ClassifiedOutboundPostError,
+    token_hash: &str,
+    is_dm: bool,
     now: &C,
 ) -> Result<(), RestartReportError>
 where
@@ -445,33 +475,31 @@ where
     let Some((_lock, mut report)) = lock_current_report(path, expected)? else {
         return Ok(());
     };
+    if report.permanently_rejected_bot_hashes.contains(token_hash) {
+        return Ok(());
+    }
     if matches!(failure, ClassifiedOutboundPostError::Permanent(_)) {
-        tracing::warn!(
-            provider = %report.provider,
-            channel_id = report.channel_id,
-            attempt = %report.attempt.as_str(),
-            "restart report delivery permanently rejected"
-        );
-        return remove_report_file(path);
+        report
+            .permanently_rejected_bot_hashes
+            .insert(token_hash.to_owned());
+        match delivery_candidates(&report, is_dm) {
+            DeliveryCandidates::AllRejected => return reject_report_delivery(path, &report),
+            DeliveryCandidates::Remaining => {
+                // Starts the expiry window without a backoff that would also hold back siblings.
+                report.first_delivery_failure_at.get_or_insert(now());
+                return save_report(path, &report);
+            }
+            DeliveryCandidates::Unconfirmed => {}
+        }
     }
-    let settled_at = now();
-    if delivery_retry_expired_at(&report, settled_at) {
-        return expire_report_delivery(path, &report);
-    }
-    report.first_delivery_failure_at.get_or_insert(settled_at);
-    report.delivery_failure_count = report.delivery_failure_count.saturating_add(1);
-    let backoff_secs =
-        (1_i64 << report.delivery_failure_count.min(6)).min(MAX_DELIVERY_BACKOFF_SECS);
-    report.next_delivery_at =
-        settled_at.checked_add_signed(chrono::Duration::seconds(backoff_secs));
-    save_report(path, &report)
+    defer_report_delivery(path, &mut report, now())
 }
 
 async fn send_report<C>(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     path: &Path,
-    channel_id: serenity::ChannelId,
+    is_dm: bool,
     text: &str,
     report: &RestartCompletionReport,
     now: &C,
@@ -480,10 +508,25 @@ where
     C: Fn() -> NaiveDateTime + Send + Sync,
 {
     let nonce = {
-        let (_lock, current) = lock_current_report(path, report).ok().flatten()?;
+        let (_lock, mut current) = lock_current_report(path, report).ok().flatten()?;
         let gate_at = now();
         if delivery_retry_expired_at(&current, gate_at) {
             let _ = expire_report_delivery(path, &current);
+            return None;
+        }
+        if current
+            .permanently_rejected_bot_hashes
+            .contains(&shared.token_hash)
+        {
+            match delivery_candidates(&current, is_dm) {
+                DeliveryCandidates::AllRejected => {
+                    let _ = reject_report_delivery(path, &current);
+                }
+                DeliveryCandidates::Unconfirmed if current.first_delivery_failure_at.is_none() => {
+                    let _ = defer_report_delivery(path, &mut current, gate_at);
+                }
+                _ => {}
+            }
             return None;
         }
         if current.next_delivery_at.is_some_and(|next| gate_at < next) {
@@ -496,7 +539,7 @@ where
         super::gateway::send_outbound_message_with_nonce_classified(
             Arc::clone(http),
             Arc::clone(shared),
-            channel_id,
+            serenity::ChannelId::new(report.channel_id),
             text,
             &nonce,
         )
@@ -510,25 +553,34 @@ fn consume_after_send_acceptance(path: &Path, attempt: &RestartAttempt, accepted
         let _ = compare_delete(path, attempt);
     }
 }
-fn sibling_can_route(
-    report: &RestartCompletionReport,
-    shared: &SharedData,
-    provider: &ProviderKind,
-    is_dm: bool,
-) -> bool {
-    !is_dm
-        && load_discord_bot_launch_configs().into_iter().any(|config| {
-            config.provider == *provider
-                && discord_token_hash(&config.token) != shared.token_hash
-                && validate_bot_channel_routing(
-                    &load_bot_settings(&config.token),
-                    provider,
-                    serenity::ChannelId::new(report.channel_id),
-                    report.channel_name.as_deref(),
-                    false,
-                )
-                .is_ok()
-        })
+enum DeliveryCandidates {
+    AllRejected,
+    Remaining,
+    Unconfirmed,
+}
+
+fn delivery_candidates(report: &RestartCompletionReport, is_dm: bool) -> DeliveryCandidates {
+    // Only the current bot can deliver to its DM channel.
+    if is_dm {
+        return DeliveryCandidates::AllRejected;
+    }
+    let Some(candidates) = report.provider_kind().and_then(|provider| {
+        confirmed_restart_report_candidates(
+            &provider,
+            serenity::ChannelId::new(report.channel_id),
+            report.channel_name.as_deref(),
+        )
+    }) else {
+        return DeliveryCandidates::Unconfirmed;
+    };
+    if candidates
+        .iter()
+        .all(|hash| report.permanently_rejected_bot_hashes.contains(hash))
+    {
+        DeliveryCandidates::AllRejected
+    } else {
+        DeliveryCandidates::Remaining
+    }
 }
 fn consume_report_for_routing_failure(
     path: &Path,
@@ -612,7 +664,12 @@ async fn flush_restart_reports_with_clock<C>(
                 continue;
             }
         }
-        if !expired && report.next_delivery_at.is_some_and(|next| gate_at < next) {
+        if !expired
+            && !report
+                .permanently_rejected_bot_hashes
+                .contains(&shared.token_hash)
+            && report.next_delivery_at.is_some_and(|next| gate_at < next)
+        {
             continue;
         }
         let channel_id = serenity::ChannelId::new(report.channel_id);
@@ -652,7 +709,7 @@ async fn flush_restart_reports_with_clock<C>(
             RestartReportState::Failed(RestartFailure::Cancelled) => continue,
             RestartReportState::Awaiting => continue,
         };
-        match send_report(http, shared, &path, channel_id, &text, &report, &now).await {
+        match send_report(http, shared, &path, is_dm, &text, &report, &now).await {
             Some(Ok(())) => {
                 if let Some(user_msg_id) = report.user_msg_id {
                     super::turn_view_reconciler::note_intake_turn_completed(
@@ -668,12 +725,8 @@ async fn flush_restart_reports_with_clock<C>(
                 consume_after_send_acceptance(&path, &report.attempt, true);
             }
             Some(Err(failure)) => {
-                if matches!(failure, ClassifiedOutboundPostError::Permanent(_))
-                    && sibling_can_route(&report, shared, provider, is_dm)
-                {
-                    continue;
-                }
-                let _ = settle_failed_send(&path, &report, failure, &now);
+                let _ =
+                    settle_failed_send(&path, &report, failure, &shared.token_hash, is_dm, &now);
             }
             None => {}
         }

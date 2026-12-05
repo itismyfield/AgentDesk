@@ -1,16 +1,10 @@
 #![cfg(unix)]
-//! Both turn creators persist the submission boundary before the provider runs, and a refused
-//! fence reaches the producer and bridge as a hold rather than a provider failure.
+//! Intake persists the submission boundary before the provider runs. A refused fence holds the
+//! prompt at the producer and bridge.
 
 use super::super::*;
 use crate::services::discord::inflight::{SubmissionPhase, fault};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Creator {
-    Headless,
-    Intake,
-}
 
 /// What the stand-in Claude driver saw on the real provider thread.
 #[derive(Debug)]
@@ -50,21 +44,14 @@ const PROVIDER_EXIT: &str = "zp1 provider exited after submit";
 
 /// The Discord, API and workspace fixtures every cell of one creator shares.
 struct Fixture<'a> {
-    ctx: &'a serenity::Context,
     mock: &'a discord_mock::DiscordMockState,
     api: &'a crate::services::discord::admin_host_guard::tests::Recorder,
     shared: &'a Arc<SharedData>,
     workspace: &'a std::path::Path,
 }
 
-async fn run_turn(
-    creator: Creator,
-    fixture: &Fixture<'_>,
-    channel: ChannelId,
-    cell: Cell,
-) -> Outcome {
+async fn run_turn(fixture: &Fixture<'_>, channel: ChannelId, cell: Cell) -> Outcome {
     let Fixture {
-        ctx,
         mock,
         api,
         shared,
@@ -131,60 +118,32 @@ async fn run_turn(
         .lock()
         .unwrap() = Some((channel, completed));
     let timeout = std::time::Duration::from_secs(20);
-    match creator {
-        Creator::Headless => {
-            let started = tokio::time::timeout(
-                timeout,
-                start_reserved_headless_turn_with_owner(
-                    ctx,
-                    channel,
-                    "zp1 headless prompt",
-                    "owner",
-                    UserId::new(7),
-                    shared,
-                    "",
-                    None,
-                    Some(serde_json::json!({"silent": true})),
-                    None,
-                    None,
-                    Some(true),
-                    reserve_headless_turn(),
-                ),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            assert_eq!(started.status, HeadlessTurnStartStatus::Started);
-        }
-        Creator::Intake => {
-            let request = IntakeRequest {
-                intake_outbox_id: None,
-                channel_id: channel,
-                user_msg_id: MessageId::new(channel.get() + 1),
-                source_message_ids: Vec::new(),
-                busy_followup_retry_user_msg_id: MessageId::new(channel.get() + 1),
-                request_owner: UserId::new(7),
-                request_owner_name: "owner".into(),
-                user_text: "zp1 intake prompt".into(),
-                reply_to_user_message: false,
-                defer_watcher_resume: false,
-                wait_for_completion: false,
-                merge_consecutive: false,
-                reply_context: None,
-                has_reply_boundary: false,
-                dm_hint: Some(false),
-                turn_kind: TurnKind::Foreground,
-                preserve_on_cancel: false,
-            };
-            tokio::time::timeout(
-                timeout,
-                execute_intake_turn_core(&api.http, shared, "", request, Vec::new()),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        }
-    }
+    let request = IntakeRequest {
+        intake_outbox_id: None,
+        channel_id: channel,
+        user_msg_id: MessageId::new(channel.get() + 1),
+        source_message_ids: Vec::new(),
+        busy_followup_retry_user_msg_id: MessageId::new(channel.get() + 1),
+        request_owner: UserId::new(7),
+        request_owner_name: "owner".into(),
+        user_text: "zp1 intake prompt".into(),
+        reply_to_user_message: false,
+        defer_watcher_resume: false,
+        wait_for_completion: false,
+        merge_consecutive: false,
+        reply_context: None,
+        has_reply_boundary: false,
+        dm_hint: Some(false),
+        turn_kind: TurnKind::Foreground,
+        preserve_on_cancel: false,
+    };
+    tokio::time::timeout(
+        timeout,
+        execute_intake_turn_core(&api.http, shared, "", request, Vec::new()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let at_provider = tokio::task::spawn_blocking(move || at_provider.recv_timeout(timeout))
         .await
         .unwrap()
@@ -211,7 +170,7 @@ async fn run_turn(
     outcome
 }
 
-async fn creator_cells(creator: Creator, guarded: bool) {
+async fn creator_cells(guarded: bool) {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
     let _tmux = crate::services::tui_prompt_dedupe::binding_context::tests::fake_tmux(&root);
@@ -227,12 +186,9 @@ async fn creator_cells(creator: Creator, guarded: bool) {
     Arc::get_mut(&mut shared).unwrap().api_port = api.port;
     let mock = discord_mock::DiscordMockState::new();
     let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
-    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    let _ctx = discord_mock::serenity_context(proxy, gateway).await;
     let workspace = tempfile::tempdir().unwrap();
-    let base = match creator {
-        Creator::Headless => 6_806_000,
-        Creator::Intake => 6_807_000,
-    };
+    let base = 6_807_000;
     let cell = |warm, refuse, fail_after_fence| Cell {
         warm,
         refuse,
@@ -265,23 +221,20 @@ async fn creator_cells(creator: Creator, guarded: bool) {
     for (index, cell) in cells.into_iter().enumerate() {
         let channel = ChannelId::new(base + index as u64 * 10);
         mock.allow_channel(channel.get());
-        let case = format!("{creator:?} {cell:?}");
+        let case = format!("Intake {cell:?}");
         let fixture = Fixture {
-            ctx: &ctx,
             mock: &mock,
             api: &api,
             shared: &shared,
             workspace: workspace.path(),
         };
-        let outcome = run_turn(creator, &fixture, channel, cell).await;
+        let outcome = run_turn(&fixture, channel, cell).await;
         let at = &outcome.at_provider;
         assert_eq!(
             at.phase_at_entry,
             Some(SubmissionPhase::Waiting),
             "{case}: the created row already carries Waiting when the provider starts"
         );
-        // The headless fixture is a silent turn, so only intake surfaces a failure post.
-        let visible = creator == Creator::Intake;
         let posted = |text: &str| outcome.discord.iter().any(|write| write.contains(text));
         if let Ok(directory) = std::env::var("CG_B2C_EVIDENCE_DIR") {
             let row_phase = outcome
@@ -301,7 +254,7 @@ async fn creator_cells(creator: Creator, guarded: bool) {
             let record = serde_json::json!({"case": case, "phase_at_entry": format!("{:?}", at.phase_at_entry), "fence": at.fence, "phase_after_fence": format!("{:?}", at.phase_after_fence), "row_phase": row_phase, "mailbox_active": outcome.mailbox_active, "requeued": outcome.requeued, "writes": writes});
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(
-                std::path::Path::new(&directory).join(format!("{creator:?}-{index}.json")),
+                std::path::Path::new(&directory).join(format!("Intake-{index}.json")),
                 serde_json::to_vec_pretty(&record).unwrap(),
             )
             .unwrap();
@@ -344,7 +297,7 @@ async fn creator_cells(creator: Creator, guarded: bool) {
                 "{case}"
             );
             assert!(
-                !visible || posted(PROVIDER_EXIT),
+                posted(PROVIDER_EXIT),
                 "{case}: a failure after the fence takes the generic error path: {:?}",
                 outcome.discord
             );
@@ -371,17 +324,6 @@ async fn creator_cells(creator: Creator, guarded: bool) {
 }
 
 #[tokio::test]
-async fn headless_creator_installs_waiting_and_holds_a_refused_prompt() {
-    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::submission_tests::",
-        "headless_creator_installs_waiting_and_holds_a_refused_prompt"
-    )) {
-        return;
-    }
-    creator_cells(Creator::Headless, false).await;
-}
-
-#[tokio::test]
 async fn intake_creator_installs_waiting_and_holds_a_refused_prompt() {
     if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
         "services::discord::router::message_handler::provider_dispatch::submission_tests::",
@@ -389,29 +331,7 @@ async fn intake_creator_installs_waiting_and_holds_a_refused_prompt() {
     )) {
         return;
     }
-    creator_cells(Creator::Intake, false).await;
-}
-
-#[tokio::test]
-async fn cg_b2c_headless_bridge_holds_guarded_stop_and_pending_cancel() {
-    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::submission_tests::",
-        "cg_b2c_headless_bridge_holds_guarded_stop_and_pending_cancel"
-    )) {
-        return;
-    }
-    creator_cells(Creator::Headless, true).await;
-}
-
-#[tokio::test]
-async fn cg_b2c_intake_bridge_holds_guarded_stop_and_pending_cancel() {
-    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::submission_tests::",
-        "cg_b2c_intake_bridge_holds_guarded_stop_and_pending_cancel"
-    )) {
-        return;
-    }
-    creator_cells(Creator::Intake, true).await;
+    creator_cells(false).await;
 }
 
 type OwnerReport = (
@@ -535,7 +455,7 @@ pub(super) fn d1_execution_proof(
     prepared
 }
 
-async fn actual_creator(creator: Creator) {
+async fn actual_creator() {
     use crate::services::claude_tui::input::submission::tests::{
         frame_renderer as renderer, screen,
     };
@@ -543,10 +463,7 @@ async fn actual_creator(creator: Creator) {
     use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture as Tmux;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Tmux::after_shared_test_env_lock();
-    let id = match creator {
-        Creator::Headless => 6_809_001,
-        Creator::Intake => 6_809_002,
-    };
+    let id = 6_809_002;
     let channel = ChannelId::new(id);
     let (_env, config) = d1_fixture_config(&f, &[id]);
     crate::config::session_hosts::install(&config).unwrap();
@@ -562,7 +479,7 @@ async fn actual_creator(creator: Creator) {
     let mock = discord_mock::DiscordMockState::new();
     mock.allow_channel(id);
     let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
-    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    let _ctx = discord_mock::serenity_context(proxy, gateway).await;
     let workspace = f.root.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     let channel_name = format!("cg-d1-real-{id}");
@@ -631,59 +548,32 @@ async fn actual_creator(creator: Creator) {
         "no stand-in driver may replace the real input entry"
     );
     let timeout = std::time::Duration::from_secs(20);
-    match creator {
-        Creator::Headless => {
-            tokio::time::timeout(
-                timeout,
-                start_reserved_headless_turn_with_owner(
-                    &ctx,
-                    channel,
-                    BODY,
-                    "owner",
-                    UserId::new(7),
-                    &shared,
-                    "",
-                    None,
-                    Some(serde_json::json!({"silent":true})),
-                    None,
-                    None,
-                    Some(true),
-                    reserve_headless_turn(),
-                ),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        }
-        Creator::Intake => {
-            let request = IntakeRequest {
-                intake_outbox_id: None,
-                channel_id: channel,
-                user_msg_id: MessageId::new(channel.get() + 1),
-                source_message_ids: Vec::new(),
-                busy_followup_retry_user_msg_id: MessageId::new(channel.get() + 1),
-                request_owner: UserId::new(7),
-                request_owner_name: "owner".into(),
-                user_text: BODY.into(),
-                reply_to_user_message: false,
-                defer_watcher_resume: false,
-                wait_for_completion: false,
-                merge_consecutive: false,
-                reply_context: None,
-                has_reply_boundary: false,
-                dm_hint: Some(false),
-                turn_kind: TurnKind::Foreground,
-                preserve_on_cancel: false,
-            };
-            tokio::time::timeout(
-                timeout,
-                execute_intake_turn_core(&api.http, &shared, "", request, Vec::new()),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        }
-    }
+    let request = IntakeRequest {
+        intake_outbox_id: None,
+        channel_id: channel,
+        user_msg_id: MessageId::new(channel.get() + 1),
+        source_message_ids: Vec::new(),
+        busy_followup_retry_user_msg_id: MessageId::new(channel.get() + 1),
+        request_owner: UserId::new(7),
+        request_owner_name: "owner".into(),
+        user_text: BODY.into(),
+        reply_to_user_message: false,
+        defer_watcher_resume: false,
+        wait_for_completion: false,
+        merge_consecutive: false,
+        reply_context: None,
+        has_reply_boundary: false,
+        dm_hint: Some(false),
+        turn_kind: TurnKind::Foreground,
+        preserve_on_cancel: false,
+    };
+    tokio::time::timeout(
+        timeout,
+        execute_intake_turn_core(&api.http, &shared, "", request, Vec::new()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let cap = tokio::time::timeout(timeout, owner)
         .await
         .unwrap()
@@ -784,7 +674,7 @@ async fn actual_creator(creator: Creator) {
             .any(|write| write.contains("guarded submission") || write.contains("ACK unknown"))
     );
     println!(
-        "CG_D1_ACTUAL_CREATOR {creator:?} phase=MayHaveSubmitted owner=Running payload=1 enter=0 requeue=0"
+        "CG_D1_ACTUAL_CREATOR Intake phase=MayHaveSubmitted owner=Running payload=1 enter=0 requeue=0"
     );
     drop(release_guard);
     // T2: the released paste is followed by its one Enter, which completes the attempt.
@@ -805,7 +695,7 @@ async fn actual_creator(creator: Creator) {
         "T2: one payload and one Enter reached the pane"
     );
     assert_kept("T2", &shared, channel, &born, &token).await;
-    println!("CG_C32 {creator:?} T2=Applied payload=1 enter=1");
+    println!("CG_C32 Intake T2=Applied payload=1 enter=1");
     shared.mailboxes.remove_fixture_for_test(channel);
     server.abort();
 }
@@ -817,16 +707,6 @@ pub(super) fn creator_child(test: &str) -> bool {
 }
 
 #[tokio::test]
-async fn cg_d1_headless_actual_begin_preserves_running_cancelled_bridge() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::submission_tests::",
-        "cg_d1_headless_actual_begin_preserves_running_cancelled_bridge"
-    )) {
-        return;
-    }
-    actual_creator(Creator::Headless).await;
-}
-#[tokio::test]
 async fn cg_d1_intake_actual_begin_preserves_running_cancelled_bridge() {
     if !creator_child(concat!(
         "services::discord::router::message_handler::provider_dispatch::submission_tests::",
@@ -834,5 +714,5 @@ async fn cg_d1_intake_actual_begin_preserves_running_cancelled_bridge() {
     )) {
         return;
     }
-    actual_creator(Creator::Intake).await;
+    actual_creator().await;
 }

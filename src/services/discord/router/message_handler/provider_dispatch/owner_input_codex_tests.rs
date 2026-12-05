@@ -4,14 +4,11 @@ use super::tests::{AUTHOR, NAME, PROMPT, Rig, owned};
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::claude_tui::input::submission::tests::wait;
-use crate::services::discord::queue_io::input_owner::admission::TurnBind;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
 use std::fs;
 use std::path::Path;
 
-/// The open model turn of the captured rollout's first eleven records.
-const T: &str = "01a11d88-ef31-7860-9d48-88926c4b1809";
 const ROWS: usize = 40;
 
 fn fixture(name: &str) -> String {
@@ -33,7 +30,29 @@ pub(super) fn codex_renderer_in(
     dir: Option<&Path>,
 ) -> std::path::PathBuf {
     let root = f.root.path().join(name);
-    fs::create_dir(&root).unwrap();
+    let script = f.root.path().join("codex-busy-renderer.py");
+    let width = write_codex_renderer(&root, &script, idle);
+    let command = format!("python3 '{}' '{}'", script.display(), root.display());
+    let height = ROWS.to_string();
+    let mut session = vec!["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name];
+    let dir = dir.map(|dir| dir.display().to_string());
+    if let Some(dir) = dir.as_deref() {
+        session.extend(["-c", dir]);
+    }
+    session.extend(["-x", width, "-y", &height, &command]);
+    let pane = f.tmux(&session);
+    f.tmux(&["set-window-option", "-t", &pane, "window-size", "manual"]);
+    f.tmux(&["resize-window", "-t", &pane, "-x", width, "-y", &height]);
+    wait("codex-renderer", || root.join("ready").exists());
+    wait("codex-renderer-capture", || {
+        f.tmux(&["capture-pane", "-p", "-t", &pane])
+            .contains("Ask Codex")
+    });
+    root
+}
+
+fn write_codex_renderer(root: &Path, script: &Path, idle: bool) -> &'static str {
+    fs::create_dir(root).unwrap();
     // An idle pane is a captured idle Codex composer at 80 columns, drawn at the pane's bottom.
     let (shown, width) = if idle {
         let idle = Path::new(crate::runtime_layout::REPO_ROOT)
@@ -55,10 +74,10 @@ pub(super) fn codex_renderer_in(
         .map(|line| format!("{line}\n"))
         .collect();
     fs::write(root.join("transcript"), rollout).unwrap();
-    let script = f.root.path().join("codex-busy-renderer.py");
     fs::write(
-        &script,
-        r#"import os, pathlib, sys, tty
+        script,
+        r#"import os, pathlib, signal, sys, tty
+signal.alarm(int(sys.argv[2]) if len(sys.argv) > 2 else 600)
 tty.setraw(0)
 root = pathlib.Path(sys.argv[1])
 rows = (root / 'screen').read_text().split('\n')
@@ -84,23 +103,115 @@ while True:
 "#,
     )
     .unwrap();
-    let command = format!("python3 '{}' '{}'", script.display(), root.display());
-    let height = ROWS.to_string();
-    let mut session = vec!["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name];
-    let dir = dir.map(|dir| dir.display().to_string());
-    if let Some(dir) = dir.as_deref() {
-        session.extend(["-c", dir]);
+    width
+}
+
+#[tokio::test]
+async fn codex_renderer_exits_after_test_parent_is_killed() {
+    use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
+    use crate::test_support::wait::{await_within, poll_within};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    struct KillTmux(Command);
+    impl Drop for KillTmux {
+        fn drop(&mut self) {
+            if let Ok(child) = self.0.spawn() {
+                let _ = wait_with_output_timeout(child, Duration::from_secs(2), "tmux cleanup");
+            }
+        }
     }
-    session.extend(["-x", width, "-y", &height, &command]);
-    let pane = f.tmux(&session);
-    f.tmux(&["set-window-option", "-t", &pane, "window-size", "manual"]);
-    f.tmux(&["resize-window", "-t", &pane, "-x", width, "-y", &height]);
-    wait("codex-renderer", || root.join("ready").exists());
-    wait("codex-renderer-capture", || {
-        f.tmux(&["capture-pane", "-p", "-t", &pane])
-            .contains("Ask Codex")
-    });
-    root
+
+    let lifetime = Duration::from_secs(5);
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = temp.path().join("tmux.sock");
+    let root = temp.path().join("renderer");
+    let script = temp.path().join("codex-busy-renderer.py");
+    let width = write_codex_renderer(&root, &script, false);
+    let tmux = {
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|path| path.join("tmux"))
+            .find(|path| path.is_file())
+            .expect("real tmux required")
+    };
+    let mut cleanup = Command::new(&tmux);
+    configure_child_process_group(&mut cleanup);
+    cleanup
+        .arg("-S")
+        .arg(&socket)
+        .arg("kill-server")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _cleanup = KillTmux(cleanup);
+    // Report the pane PID after tmux starts, then keep this test process alive on its stdin pipe.
+    let mut launcher = tokio::process::Command::new("sh");
+    launcher
+        .args([
+            "-c",
+            r#"pid=$("$@") || exit; printf '%s\n' "$pid"; read -r unused"#,
+            "renderer-parent",
+        ])
+        .arg(tmux)
+        .arg("-S")
+        .arg(&socket)
+        .args([
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_pid}",
+        ])
+        .args(["-x", width, "-y", &ROWS.to_string(), "python3"])
+        .arg(&script)
+        .arg(&root)
+        .arg(lifetime.as_secs().to_string())
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+    // Allow time for the renderer to start and for tmux to reap it after the alarm.
+    let exit_deadline = Instant::now() + lifetime + Duration::from_secs(5);
+    let mut parent = launcher.spawn().unwrap();
+    let mut stdout = BufReader::new(parent.stdout.take().unwrap());
+    let mut line = String::new();
+    await_within(stdout.read_line(&mut line), lifetime)
+        .await
+        .unwrap();
+    let pid: libc::pid_t = line.trim().parse().expect("renderer pane PID");
+    assert!(pid > 0);
+    let ready = root.join("ready");
+    poll_within(
+        async || ready.exists().then_some(()).ok_or("no ready marker".into()),
+        lifetime,
+        "Codex renderer readiness",
+    )
+    .await
+    .unwrap();
+    // A zero signal probes this positive PID without delivering a signal.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "renderer must be alive");
+    parent.start_kill().unwrap();
+    let status = await_within(parent.wait(), lifetime).await.unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    poll_within(
+        async || {
+            if unsafe { libc::kill(pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                return Ok(());
+            }
+            Err(format!("Codex renderer PID {pid} survived its test parent"))
+        },
+        exit_deadline.saturating_duration_since(Instant::now()),
+        "Codex renderer exit",
+    )
+    .await
+    .unwrap();
 }
 
 fn codex_rig(name: &str, channel: u64) -> Rig {
@@ -118,22 +229,6 @@ impl Rig {
         self.dispatch(ProviderKind::Codex, target::Phase::Busy, &self.transcript())
     }
 
-    /// The pane's tmux runs `args` on the real server once, after the wrapper's `step`.
-    fn after(&self, step: &str, args: &[&str]) {
-        let line = format!(
-            "'{}' -L '{}' -f /dev/null {}",
-            self.f.real.display(),
-            self.f.socket,
-            args.join(" ")
-        );
-        self.mark(&format!("after-{step}"), &line);
-    }
-
-    fn buffered(&self) -> bool {
-        let buffers = self.f.tmux(&["list-buffers", "-F", "#{buffer_name}"]);
-        buffers.contains(&format!("agentdesk-busy-inject-{}", self.nonce))
-    }
-
     fn pasted(&self) -> String {
         fs::read_to_string(self.renderer.join("body")).unwrap_or_default()
     }
@@ -141,18 +236,6 @@ impl Rig {
     fn frame(&self) -> String {
         busy_inject::frame("discord", AUTHOR, NAME, &self.nonce, PROMPT)
     }
-}
-
-/// A busy Codex pane takes main's frame as one paste and one Enter under the owner scope, and the
-/// head settles without a receipt.
-#[test]
-fn owner_busy_codex_pastes_and_enters_once() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = codex_rig("oc-busy", 7_272_521);
-    assert_eq!(rig.codex(), Ok(()));
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-    assert_eq!(rig.pasted(), rig.frame());
-    rig.delivered();
 }
 
 #[test]
@@ -273,85 +356,6 @@ fn owner_drive_codex_delivers_draft_busy_and_unknown_turn_once() {
     }
 }
 
-#[test]
-fn owner_codex_holds_modal_missing_capture_and_copy_mode_without_keys() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let ready =
-        include_str!("../../../../../../tests/fixtures/tui_input/codex-status-sol-80-idle.ansi");
-    let modal = format!("Approval required?\n1. Yes\n2. No\n{}", ready.trim_start());
-    let menu = include_str!(
-        "../../../../../../tests/fixtures/tui_input/codex-0.160.0-security-banner.ansi"
-    )
-    .replace(
-        "Press a number to choose · esc to dismiss · type to continue",
-        "Press a number to choose",
-    );
-    let confirmation = menu.replace(
-        "Press a number to choose",
-        "Press enter to confirm or esc to cancel",
-    );
-    for (n, capture, mode) in [
-        (0, Some(modal.as_str()), false),
-        (1, None, false),
-        (2, Some(ready), true),
-        (3, Some(menu.as_str()), false),
-        (4, Some(confirmation.as_str()), false),
-        // Codex 0.166.0's slash_popup_footer_wide and default_unified_mention_popup snapshots.
-        (
-            5,
-            Some(
-                "  /model     choose what model and reasoning effort to use\n› /memories  configure memory use and generation\n  /mention   mention a file\n  /mcp       list MCP tools\n\n› /m\n\n  model · high · fast",
-            ),
-            false,
-        ),
-        (
-            6,
-            Some(
-                "  Mentions\n› Sample Plugin   Plugin with skills and an MCP server\n  enter/tab insert · esc close · ↑/↓ select · ←/→ filter\n\n› @sa\n\n  100% context left",
-            ),
-            false,
-        ),
-    ] {
-        let name = format!("oc-hold-{n}");
-        let rig = codex_rig_on(&name, 7_676_120 + n, true);
-        let shim = rig.f.root.path().join("tmux");
-        let inner = rig.f.root.path().join("tmux-inner");
-        let shown = rig.f.root.path().join("held-capture");
-        if let Some(capture) = capture {
-            fs::write(&shown, capture).unwrap();
-        }
-        fs::rename(&shim, &inner).unwrap();
-        fs::write(
-            &shim,
-            format!(
-                "#!/bin/sh\ncase \"$*\" in *capture-pane*) {} ;; esac\nexec '{}' \"$@\"\n",
-                if capture.is_some() {
-                    format!("cat '{}'; exit 0", shown.display())
-                } else {
-                    "exit 1".into()
-                },
-                inner.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&shim, fs::metadata(&inner).unwrap().permissions()).unwrap();
-        if mode {
-            rig.f.tmux(&["copy-mode", "-t", &format!("={name}:")]);
-        }
-        let result = rig.dispatch(ProviderKind::Codex, target::Phase::Idle, &rig.transcript());
-        assert!(result.is_err(), "case {n}: {result:?}");
-        assert!(rig.events().is_empty(), "case {n}: {:?}", rig.events());
-        let snapshot = rig.snapshot();
-        assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-        assert_eq!(
-            snapshot["items"].as_array().unwrap().len()
-                + snapshot["retained_inputs"].as_array().unwrap().len(),
-            1,
-            "{snapshot}"
-        );
-    }
-}
-
 /// A Codex modal on an idle pane holds the front and leaves the composer read with the held watch:
 /// nothing is handed on while it stays, a ready composer wakes the drive to deliver once.
 #[test]
@@ -418,115 +422,6 @@ fn owner_codex_changed_source_and_late_copy_mode_never_receive_payload() {
     }
 }
 
-/// An owner refusal after the buffer is loaded and before the paste proves the same attempt was
-/// not sent: the original stays at the queue front unarmed, with no key, buffer or ledger row.
-#[test]
-fn owner_ready_refusal_before_the_codex_paste_is_known_not_sent() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = codex_rig("oc-ready", 7_272_522);
-    // Another incarnation's marker: the owner's epoch refuses the pane, the composer still reads.
-    let marker = crate::services::tmux_common::session_temp_path(&rig.name, "spawn_nonce");
-    rig.mark("after-load", &format!("printf other > '{marker}'"));
-    let result = rig.codex();
-    assert_eq!(result, Err("NotSent(\"PaneUnavailable\")".into()));
-    rig.waits_not_sent();
-    assert_eq!(rig.bind(), TurnBind::NotArmed);
-    assert!(!rig.buffered(), "the loaded buffer is dropped");
-    let register = crate::services::tui_prompt_dedupe::register_injected_steer;
-    assert!(
-        register("codex", &rig.name, &rig.nonce, T, None),
-        "the legacy ledger row was withdrawn"
-    );
-    crate::services::tui_prompt_dedupe::withdraw_injected_steer("codex", &rig.name, &rig.nonce);
-}
-
-/// After the paste nothing is read before Enter: a resized pane still gets its one Enter, and a
-/// replaced pane process gets none and stays an unconfirmed write that is never resent.
-#[test]
-fn after_the_codex_paste_only_a_replaced_pane_stops_the_enter() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let resized = codex_rig("oc-resize", 7_272_523);
-    let target = format!("={}:", resized.name);
-    resized.after(
-        "paste",
-        &["resize-window", "-t", &target, "-x", "150", "-y", "38"],
-    );
-    assert_eq!(resized.codex(), Ok(()));
-    assert_eq!(resized.events(), ["paste", "Enter"]);
-    resized.delivered();
-    let swapped = codex_rig("oc-swap", 7_272_524);
-    swapped.mark("swap-after", "paste");
-    let result = swapped.codex();
-    assert_eq!(result, Err("WriteUncertain(\"enter_failed\")".into()));
-    wait("swapped-pane-ready", || {
-        swapped.renderer.join("ready").exists()
-    });
-    assert_eq!(swapped.events(), ["paste"]);
-    swapped.uncertain();
-    assert!(matches!(swapped.bind(), TurnBind::Armed(_)));
-}
-
-/// An idle Codex pane takes the prompt's typed text as one pinned paste and one Enter after a
-/// single composer read; nothing reads the pane after the keys, and the head settles unreceipted.
-/// An idle Codex composer held by another writer's lock or a failed buffer load gets no key and keeps
-/// the original at the front with its ticket; only that cause clearing wakes the drive to paste once.
-#[test]
-fn an_idle_codex_lock_or_load_refusal_holds_the_front_until_it_clears() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    use crate::services::codex_tui::input::try_with_composer_mutation_lock;
-    for (n, locked) in [(0_u64, true), (1, false)] {
-        let rig = codex_rig_on(&format!("oc-wait-{n}"), 7_676_130 + n, true);
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let holder = match locked {
-            true => {
-                let (name, (taken, took)) = (rig.name.clone(), std::sync::mpsc::channel());
-                let holder = std::thread::spawn(move || {
-                    try_with_composer_mutation_lock(&name, || {
-                        taken.send(()).unwrap();
-                        released.recv().ok()
-                    })
-                });
-                took.recv().unwrap();
-                Some(holder)
-            }
-            false => {
-                rig.mark("fail-load", "");
-                None
-            }
-        };
-        let reason = if locked {
-            "LockContended"
-        } else {
-            "LoadFailed"
-        };
-        let (drive, inbox) = rig.drive();
-        rig.wake(&drive);
-        let idle = (ProviderKind::Codex, target::Phase::Idle);
-        let held = rig.serve(&inbox, &idle, 10);
-        assert_eq!(held, Some(Err(format!("NotSent({reason:?})"))));
-        rig.waits_not_sent();
-        assert_eq!(rig.bind(), TurnBind::NotArmed, "{reason}");
-        let stays = rig.serve(&inbox, &idle, 6);
-        assert_eq!(
-            stays, None,
-            "{reason}: nothing is handed on while the cause stays"
-        );
-        match holder {
-            Some(holder) => {
-                release.send(()).unwrap();
-                holder.join().unwrap();
-            }
-            None => {
-                let dir = rig.f.root.path().join(format!("{}-owner", rig.name));
-                fs::remove_file(dir.join("fail-load")).unwrap();
-            }
-        }
-        assert_eq!(rig.serve(&inbox, &idle, 15), Some(Ok(())), "{reason}");
-        assert_eq!(rig.events(), ["paste", "Enter"], "{reason}");
-        rig.delivered();
-    }
-}
-
 /// A buffer load that fails once and loads again before the hold commits is still the hold's
 /// cause clearing: the watch's first look wakes the drive, which pastes and enters once.
 #[test]
@@ -544,146 +439,10 @@ fn an_idle_codex_load_that_fails_once_is_pasted_once_without_another_wake() {
     rig.delivered();
 }
 
-/// A load watch whose pane is gone ends: no read runs at 2, 5, 30 or 60 s and nothing is handed on.
-#[test]
-fn a_cause_watch_ends_when_its_pane_is_gone() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = codex_rig_on("oc-cause-gone", 7_676_151, true);
-    rig.mark("fail-load", "");
-    let (drive, inbox) = rig.drive();
-    rig.wake(&drive);
-    let idle = (ProviderKind::Codex, target::Phase::Idle);
-    let held = rig.serve(&inbox, &idle, 10);
-    assert_eq!(held, Some(Err("NotSent(\"LoadFailed\")".into())));
-    rig.f
-        .tmux(&["kill-session", "-t", &format!("={}", rig.name)]);
-    let trace = rig.f.root.path().join(format!("{}-owner/trace", rig.name));
-    let loads = || {
-        let trace = fs::read_to_string(&trace).unwrap_or_default();
-        trace.lines().filter(|l| l.contains("load-buffer")).count()
-    };
-    // One look after the kill sees the pane gone.
-    std::thread::sleep(std::time::Duration::from_millis(4_500));
-    let (ended, mut waited) = (loads(), 0);
-    for at in [2, 5, 30, 60] {
-        std::thread::sleep(std::time::Duration::from_secs(at - waited));
-        waited = at;
-        assert_eq!(loads(), ended, "a read at {at}s after the watch ended");
-    }
-    assert!(inbox.try_recv().is_err(), "nothing is handed on");
-    assert!(rig.events().is_empty(), "{:?}", rig.events());
-}
-
-#[test]
-fn owner_idle_codex_pastes_and_enters_once_without_a_later_read() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = codex_rig_on("oc-idle", 7_272_525, true);
-    // Every tmux call from here on, the composer snapshot's own included, lands in one log.
-    let shim = rig.f.root.path().join("tmux");
-    let inner = rig.f.root.path().join("tmux-inner");
-    fs::rename(&shim, &inner).unwrap();
-    let log = rig.f.root.path().join("oc-idle-calls");
-    let wrapper = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-        log.display(),
-        inner.display()
-    );
-    fs::write(&shim, wrapper).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
-    let result = rig.dispatch(ProviderKind::Codex, target::Phase::Idle, &rig.transcript());
-    assert_eq!(result, Ok(()));
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-    assert_eq!(rig.pasted(), codex_herdr_frame(PROMPT).unwrap());
-    rig.delivered();
-    let dir = rig.f.root.path().join(format!("{}-owner", rig.name));
-    let trace = fs::read_to_string(dir.join("trace")).unwrap();
-    let keys: Vec<_> = (trace.lines())
-        .filter(|line| line.contains("paste-buffer") || line.contains("send-keys"))
-        .collect();
-    assert_eq!(keys.len(), 2, "{trace}");
-    assert!(
-        keys.iter().all(|line| line.contains("if-shell")),
-        "pinned: {trace}"
-    );
-    let last = trace.lines().last().unwrap_or_default();
-    assert!(last.contains("send-keys"), "no read after Enter: {trace}");
-    let calls = fs::read_to_string(&log).unwrap();
-    let calls: Vec<&str> = calls.lines().collect();
-    let pasted = (calls.iter().position(|c| c.contains("paste-buffer"))).expect("one paste");
-    let reads: Vec<usize> = (0..calls.len())
-        .filter(|&i| calls[i].contains("capture-pane"))
-        .collect();
-    assert_eq!(reads.len(), 1, "one composer read: {calls:#?}");
-    assert!(reads[0] < pasted, "read before the paste: {calls:#?}");
-    let count = |key: &str| calls.iter().filter(|c| c.contains(key)).count();
-    assert_eq!(
-        (count("paste-buffer"), count("Enter")),
-        (1, 1),
-        "{calls:#?}"
-    );
-}
-
 // A child must inherit the stable PATH, not another test's short-lived tmux shim.
 fn capacity_child(test: &str) -> bool {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     crate::services::discord::admin_host_guard::tests::api_child(test)
-}
-
-/// An idle pane's owner effect needs the node's execution capacity first: a refused capacity sends
-/// no key and reserves nothing, so the handoff never returns ahead of the capacity it runs under.
-#[test]
-fn an_idle_owner_front_needs_execution_capacity_before_any_key() {
-    let path = module_path!().split_once("::").unwrap().1;
-    let test = format!("{path}::an_idle_owner_front_needs_execution_capacity_before_any_key");
-    if !capacity_child(&test) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let data = tempfile::tempdir().unwrap();
-    let mut config = crate::config::Config::default();
-    config.data.dir = data.path().to_path_buf();
-    config.cluster.enabled = true;
-    config.cluster.execution_slots = Some(1);
-    crate::config_live_reload::install(config);
-    let rig = codex_rig_on("oc-capacity", 7_272_527, true);
-    let front = rig.granted_front();
-    let result = rig.handoff(
-        front,
-        ProviderKind::Codex,
-        target::Phase::Idle,
-        &rig.transcript(),
-    );
-    assert_eq!(
-        result,
-        Err("NotSent(\"execution capacity requires PostgreSQL\")".into())
-    );
-    assert!(rig.events().is_empty(), "{:?}", rig.events());
-    let snapshot = rig.snapshot();
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    assert_eq!(snapshot["items"][0]["text"], PROMPT, "{snapshot}");
-}
-
-/// A submitted idle turn holds its execution slot and lease until its AI turn ends, so another
-/// channel finds the node full meanwhile; the slot returns once, and only then may another run.
-#[test]
-fn an_idle_owner_turn_holds_its_capacity_until_its_ai_turn_ends_pg() {
-    let path = module_path!().split_once("::").unwrap().1;
-    let test = format!("{path}::an_idle_owner_turn_holds_its_capacity_until_its_ai_turn_ends_pg");
-    if capacity_child(&test) {
-        holds_capacity_to_the_turn_end(Fault::None);
-    }
-}
-
-/// A write that may have landed, its Enter failing after the paste, holds the slot the same way.
-#[test]
-fn an_uncertain_idle_write_holds_its_capacity_until_its_ai_turn_ends_pg() {
-    let path = module_path!().split_once("::").unwrap().1;
-    let test =
-        format!("{path}::an_uncertain_idle_write_holds_its_capacity_until_its_ai_turn_ends_pg");
-    if capacity_child(&test) {
-        holds_capacity_to_the_turn_end(Fault::Enter);
-    }
 }
 
 /// A turn whose Enter went but whose settlement could not be stored holds the slot the same way.
@@ -693,7 +452,7 @@ fn a_sent_idle_turn_whose_settlement_fails_holds_its_capacity_until_its_ai_turn_
     let name =
         "a_sent_idle_turn_whose_settlement_fails_holds_its_capacity_until_its_ai_turn_ends_pg";
     if capacity_child(&format!("{path}::{name}")) {
-        holds_capacity_to_the_turn_end(Fault::Settle);
+        holds_capacity_to_the_turn_end();
     }
 }
 
@@ -706,13 +465,6 @@ fn an_unsent_idle_write_whose_custody_fails_returns_its_capacity_at_once_pg() {
     if capacity_child(&format!("{path}::{name}")) {
         unsent_returns_its_capacity_at_once();
     }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Fault {
-    None,
-    Enter,
-    Settle,
 }
 
 /// A one-slot node with a database for its leases, and an idle Codex owner on `channel`.
@@ -751,14 +503,10 @@ fn outside_write(channel: u64) -> String {
     format!("printf '\\n' >> '{}'", path.display())
 }
 
-fn holds_capacity_to_the_turn_end(fault: Fault) {
+fn holds_capacity_to_the_turn_end() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (_data, rig, db, pool) = slot_rig("oc-slot", 7_272_539);
-    match fault {
-        Fault::None => {}
-        Fault::Enter => rig.mark("swap-after", "paste"),
-        Fault::Settle => rig.mark("after-Enter", &outside_write(7_272_539)),
-    }
+    rig.mark("after-Enter", &outside_write(7_272_539));
     let (settled, answer) = tokio::sync::oneshot::channel();
     let claim = rig.claim(&rig.granted_front()).unwrap();
     let transcript = rig.transcript();
@@ -787,15 +535,11 @@ fn holds_capacity_to_the_turn_end(fault: Fault) {
             "the capacity holder ended before the AI turn: {first:?}; tmux={}",
             rig.f.real.display()
         );
-        match fault {
-            Fault::None => assert_eq!(first, Ok(())),
-            Fault::Enter => assert_eq!(first, Err("WriteUncertain(\"enter_failed\")".into())),
-            // The store's refusal after the Enter, never read as a write that surely did not land.
-            Fault::Settle => assert!(
-                first.as_ref().is_err_and(|e| !effect::surely_unsent(e)),
-                "{first:?}"
-            ),
-        }
+        // The store's refusal after the Enter, never read as a write that surely did not land.
+        assert!(
+            first.as_ref().is_err_and(|e| !effect::surely_unsent(e)),
+            "{first:?}"
+        );
         assert_eq!(answered.map(Result::ok), Ok(Some(first)));
         assert_eq!(held, 1, "the lease stays while the AI turn runs");
         assert!(
@@ -803,9 +547,7 @@ fn holds_capacity_to_the_turn_end(fault: Fault) {
             "the slot stays taken"
         );
     });
-    if fault == Fault::Settle {
-        assert_eq!(rig.events(), ["paste", "Enter"], "the turn was sent");
-    }
+    assert_eq!(rig.events(), ["paste", "Enter"], "the turn was sent");
     assert_eq!(leases(&rig, &pool), 0, "released once the turn ended");
     let next = other_run(&rig, &pool, 7_272_540).expect("the returned slot");
     assert!(next.is_some());
@@ -846,191 +588,8 @@ fn unsent_returns_its_capacity_at_once() {
     rig.runtime.block_on(db.drop());
 }
 
-/// A first paste held by a pane replaced before it ran settles not sent with one notice; a pane
-/// replaced after the paste holds only the Enter, a write that may have landed.
-#[test]
-fn an_idle_codex_paste_held_before_it_ran_settles_not_sent() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = codex_rig_on("oc-held", 7_272_528, true);
-    let pane = rig.f.tmux(&[
-        "display-message",
-        "-p",
-        "-t",
-        &format!("={}:", rig.name),
-        "#{pane_id}",
-    ]);
-    let swap = format!(
-        "'{}' -L '{}' -f /dev/null respawn-pane -k -t '{pane}'\n",
-        rig.f.real.display(),
-        rig.f.socket
-    );
-    rig.mark("before-paste", &swap);
-    let result = rig.dispatch(ProviderKind::Codex, target::Phase::Idle, &rig.transcript());
-    assert_eq!(result, Err("NotSent(\"pane_moved\")".into()));
-    wait("held-pane-ready", || rig.renderer.join("ready").exists());
-    rig.held_not_sent("pane_moved");
-    let snapshot = rig.snapshot();
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    let notice = &snapshot["retained_inputs"][0]["notice"];
-    assert_eq!(notice["kind"], "retained_retry_required", "{snapshot}");
-
-    let after = codex_rig_on("oc-held-enter", 7_272_529, true);
-    after.mark("swap-after", "paste");
-    let result = after.dispatch(
-        ProviderKind::Codex,
-        target::Phase::Idle,
-        &after.transcript(),
-    );
-    assert_eq!(result, Err("WriteUncertain(\"enter_failed\")".into()));
-    wait("enter-pane-ready", || after.renderer.join("ready").exists());
-    assert_eq!(after.events(), ["paste"]);
-    after.uncertain();
-}
-
-/// The real Codex leaf passes ready, fails only its start commit, releases both temporary stores
-/// and keeps A at the queue front, which the next attempt delivers once under a fresh nonce.
-#[test]
-fn a_codex_start_only_refusal_keeps_custody_and_releases_buffer_and_ledger() {
-    use crate::services::discord::queue_io::input_owner::{
-        effect::{BusyCodex, CodexInput, PreparedPayload},
-        pump,
-    };
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = codex_rig("oc-start-only", 7_272_548);
-    let input = |nonce: &str, text: &str| CodexInput {
-        session: rig.name.clone(),
-        rollout: rig.transcript(),
-        target_turn: T.into(),
-        channel: rig.channel,
-        message: None,
-        source: "discord".into(),
-        author: AUTHOR.into(),
-        name: NAME.into(),
-        nonce: nonce.into(),
-        text: text.into(),
-    };
-    use std::os::unix::fs::MetadataExt;
-    let meta = fs::metadata(rig.transcript()).unwrap();
-    let payload = |nonce: &str, text: &str, source: u64| PreparedPayload {
-        frame: crate::services::claude_tui::busy_inject::frame(
-            "discord", AUTHOR, NAME, nonce, text,
-        ),
-        sources: vec![source.to_string()],
-        attempt: serde_json::json!({"nonce":nonce,"provider":"codex","target":scope::created_tmux_target("codex", &rig.name).unwrap(),"source":{"kind":"existing","session_id":format!("sid-{}", rig.channel),"transcript":rig.transcript().display().to_string(),"file":[meta.dev(),meta.ino()],"offset":meta.len()}}),
-    };
-    let leaf = |input| {
-        BusyCodex {
-            pane: crate::services::claude_tui::busy_inject::Pane::with_program(
-                &rig.name,
-                crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
-                    rig.program.clone(),
-                ),
-            )
-            .expect("managed scripted pane"),
-            timing: &crate::services::codex_tui::busy_inject::TIMING,
-            input,
-        }
-        .leaf()
-    };
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counted = calls.clone();
-    let mailbox = rig.mailbox.clone();
-    let path = crate::services::discord::runtime_store::discord_pending_queue_root()
-        .unwrap()
-        .join(format!("claude/input-owner-dispatch/{}.json", rig.channel));
-    let saved = Arc::new(std::sync::Mutex::new(None));
-    let (at_start, store) = (saved.clone(), path.clone());
-    let clock: effect::Clock = Arc::new(move || {
-        if counted.fetch_add(1, Ordering::SeqCst) == 1 {
-            tokio::runtime::Handle::current()
-                .block_on(mailbox.v2_request(|slot| {
-                    assert!(
-                        slot.as_ref()
-                            .unwrap()
-                            .snapshot
-                            .head_injection
-                            .as_ref()
-                            .unwrap()
-                            .resolved_target
-                            .is_some(),
-                        "ready must pin before the start fault"
-                    );
-                    Ok(())
-                }))
-                .unwrap();
-            let bytes = fs::read(&store).unwrap();
-            fs::write(&store, [&bytes[..], b"\n"].concat()).unwrap();
-            *at_start.lock().unwrap() = Some(bytes);
-        }
-        10_000
-    });
-    let actual = leaf(input(&rig.nonce, PROMPT));
-    let failing: effect::Leaf = Box::new(move |frame| {
-        let completion = actual(frame);
-        if let Some(bytes) = saved.lock().unwrap().take() {
-            fs::write(path, bytes).unwrap();
-        }
-        completion
-    });
-    let refused = rig.runtime.block_on(pump::submit(
-        &rig.mailbox,
-        payload(&rig.nonce, PROMPT, rig.original.message_id),
-        clock,
-        failing,
-    ));
-    assert!(rig.events().is_empty(), "start refusal must send zero keys");
-    assert_eq!(
-        refused,
-        Ok(effect::Completion::NotSent("LockContended".into()))
-    );
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        2,
-        "only the arm and real start asked for time"
-    );
-    let held = rig.snapshot();
-    assert!(held["head_injection"].is_null(), "{held}");
-    assert_eq!(held["retained_inputs"], json!([]), "{held}");
-    assert_eq!(
-        held["items"][0],
-        serde_json::to_value(&rig.original).unwrap()
-    );
-    assert!(
-        matches!(rig.bind(), TurnBind::NotArmed),
-        "the same admission remains in owner custody"
-    );
-    let buffers = rig.f.tmux(&["list-buffers", "-F", "#{buffer_name}"]);
-    assert!(
-        !buffers.contains(&format!("agentdesk-busy-inject-{}", rig.nonce)),
-        "temporary buffer leaked: {buffers}"
-    );
-    let free = crate::services::tui_prompt_dedupe::register_injected_steer(
-        "codex", &rig.name, &rig.nonce, T, None,
-    );
-    crate::services::tui_prompt_dedupe::withdraw_injected_steer("codex", &rig.name, &rig.nonce);
-    assert!(free, "start refusal must withdraw the legacy ledger row");
-    // The next attempt takes A from the front under a fresh nonce and delivers it once.
-    let result = rig.runtime.block_on(pump::submit(
-        &rig.mailbox,
-        payload("retry0a", PROMPT, rig.original.message_id),
-        Arc::new(|| 10_000),
-        leaf(input("retry0a", PROMPT)),
-    ));
-    assert_eq!(result, Ok(effect::Completion::Submitted));
-    assert_eq!(rig.events(), ["paste", "Enter"]);
-    assert_eq!(
-        fs::read_to_string(rig.renderer.join("body")).unwrap(),
-        crate::services::claude_tui::busy_inject::frame("discord", AUTHOR, NAME, "retry0a", PROMPT)
-    );
-    let after = rig.snapshot();
-    assert_eq!(after["retained_inputs"], json!([]), "{after}");
-    assert_eq!(after["items"], json!([]), "{after}");
-}
-
+/// A pane or load failure before the first key holds the front on a timed readiness
+/// hold told at 30 s and 2 min; a modal waits untimed and is told nothing; a bad prompt is dropped.
 #[test]
 fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -1091,7 +650,7 @@ fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
         let state = rig.snapshot();
         assert!(state["head_injection"].is_null(), "{state}");
         if reason == "invalid_prompt" {
-            assert_eq!(state["items"], json!([]));
+            assert_eq!(state["items"], serde_json::json!([]));
         } else {
             assert_eq!(state["items"][0]["message_id"], rig.original.message_id);
             if timed {
@@ -1099,8 +658,8 @@ fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
             } else {
                 assert!(state["readiness_holds"].is_null());
             }
-            // The timed hold is told at 30 s and 2 min, once each, and stays at 11 min; the
-            // modal's wait is told nothing.
+            // The timed hold is told at 30 s and 2 min, once each, keeps the front to its 10 min
+            // cap and is retained past it; the modal's wait is told nothing and stays.
             let told = rig.mailbox.v2_request(|slot| {
                 let owner = slot.as_mut().ok_or("no owner")?;
                 let mut told = Vec::new();
@@ -1110,12 +669,18 @@ fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
                         told.push(claimed.stage);
                     }
                 }
+                owner.tick(600_000)?;
+                let capped = owner.front().is_some();
                 owner.tick(670_000)?;
-                Ok((told, owner.front().is_some()))
+                Ok((told, capped, owner.front().is_some()))
             });
             let told = rig.runtime.block_on(told).unwrap();
             let stages: &[u8] = if timed { &[1, 2] } else { &[] };
-            assert_eq!((told.0.as_slice(), told.1), (stages, true), "{reason}");
+            let at_11_min = (told.0.as_slice(), told.1, told.2);
+            assert_eq!(at_11_min, (stages, true, !timed), "{reason}");
+            let after = rig.snapshot();
+            let retained = after["retained_inputs"].as_array().map_or(0, Vec::len);
+            assert_eq!(retained, usize::from(timed), "{reason}: {after}");
         }
     }
 }

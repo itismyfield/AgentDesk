@@ -57,8 +57,6 @@ impl CoordinateExpectation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::services::discord) enum CoordinateChange {
-    /// Make `slug` the row's only coordinate hold; holds of other namespaces stay.
-    Hold(&'static str),
     /// Drop the coordinate holds. The install marker stays until the turn retires.
     Release,
     /// Record a verified proof and hold the row pending while the new source is prepared.
@@ -153,10 +151,6 @@ pub(in crate::services::discord) fn apply_coordinate_change(
     }
     let mut next = durable.clone();
     let source_rebase = match change {
-        CoordinateChange::Hold(slug) => {
-            set_coordinate_hold(&mut next, Some(slug));
-            false
-        }
         CoordinateChange::Release => {
             set_coordinate_hold(&mut next, None);
             false

@@ -9,15 +9,14 @@ fn legit_reset_records_monotonic_violation_at_typed_warn_4422() {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
 
-    // A same-turn full reset is permitted; observe the typed decision,
-    // not formatted tracing output.
+    // The full reset uses its own diagnostic and still trips the debug assertion.
     {
         let temp = TempDir::new().unwrap();
         let channel_id = 44_220_101;
         let mut reset = seed_watcher_stream_state(
             temp.path(),
             channel_id,
-            "AgentDesk-claude-4422-warn",
+            "AgentDesk-claude-4422-reset",
             "streamed answer body",
             120,
         );
@@ -32,34 +31,36 @@ fn legit_reset_records_monotonic_violation_at_typed_warn_4422() {
                     &path,
                     &reset,
                     "src/services/discord/inflight.rs:test",
-                );
+                )
             }))
         });
-        assert!(
-            tripwire.is_err() || cfg!(not(debug_assertions)),
-            "the production monotonic tripwire must fire when debug assertions are enabled"
-        );
+        if cfg!(debug_assertions) {
+            assert!(tripwire.is_err(), "the monotonic assertion must still fire");
+        } else {
+            assert!(tripwire.unwrap(), "the reset must still be permitted");
+        }
 
-        let severities: Vec<_> = events
+        let diagnostics: Vec<_> = events
             .iter()
             .filter(|event| event.invariant == "response_sent_offset_monotonic")
-            .map(|event| event.severity)
+            .map(|event| (event.severity, event.message))
             .collect();
         assert_eq!(
-            severities,
-            [InvariantSeverity::Warn],
-            "legitimate reset must expose exactly one typed WARN invariant: {events:?}"
+            diagnostics,
+            [(
+                InvariantSeverity::Debug,
+                "Reset legacy inflight body and offset"
+            )],
         );
     }
 
-    // Non-reset backward progress is enforce-skipped, so it never persists and
-    // the tripwire stays quiet; the violation is still recorded at WARN.
+    // The guard skips stale progress and records the skipped write at DEBUG.
     let temp = TempDir::new().unwrap();
     let channel_id = 44_220_199;
     let mut regression = seed_watcher_stream_state(
         temp.path(),
         channel_id,
-        "AgentDesk-claude-4422-error",
+        "AgentDesk-claude-4422-stale",
         "the full committed answer",
         200,
     );
@@ -74,21 +75,20 @@ fn legit_reset_records_monotonic_violation_at_typed_warn_4422() {
                 &path,
                 &regression,
                 "src/services/discord/inflight.rs:test",
-            );
+            )
         }))
     });
-    assert!(
-        tripwire.is_ok(),
-        "an enforce-skipped backward write must not trip the monotonic tripwire"
-    );
-    let severities: Vec<_> = events
+    assert!(!tripwire.expect("stale progress must skip without tripping the assertion"));
+    let diagnostics: Vec<_> = events
         .iter()
         .filter(|event| event.invariant == "response_sent_offset_monotonic")
-        .map(|event| event.severity)
+        .map(|event| (event.severity, event.message))
         .collect();
     assert_eq!(
-        severities,
-        [InvariantSeverity::Warn],
-        "enforce-skipped backward progress must expose exactly one typed WARN invariant: {events:?}"
+        diagnostics,
+        [(
+            InvariantSeverity::Debug,
+            "Skipped stale inflight offset write"
+        )],
     );
 }

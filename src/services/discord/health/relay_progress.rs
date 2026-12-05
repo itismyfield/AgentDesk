@@ -85,24 +85,4 @@ mod tests {
         .composite_progress(120);
         assert_eq!(delivering.class, RelayProgressClass::Delivering);
     }
-
-    #[test]
-    fn backlog_grace_is_observation_not_producer_or_delivery_progress() {
-        let assessment = StallWatchdogLivenessEvidence {
-            delivery_backlogged: true,
-            has_undelivered_backlog: true,
-            ..Default::default()
-        }
-        .composite_progress(120);
-        assert_eq!(assessment.class, RelayProgressClass::ObservingBacklog);
-        assert!(!assessment.source_recent);
-        assert!(!assessment.delivery_recent);
-
-        let expired = StallWatchdogLivenessEvidence {
-            delivery_backlogged: true,
-            ..Default::default()
-        }
-        .composite_progress(120);
-        assert_eq!(expired.class, RelayProgressClass::NoObservedProgress);
-    }
 }

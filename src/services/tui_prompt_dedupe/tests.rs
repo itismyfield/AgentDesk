@@ -312,7 +312,7 @@ fn evict_dead_tmux_mirror_drops_runtime_and_channel_then_allows_reregister() {
         .unwrap_or_else(|poison| poison.into_inner());
     reset_state();
 
-    let tmux = "AgentDesk-claude-adk-cc-t1504468805772902471";
+    let tmux = "AgentDesk-claude-adk-cc-t4242";
     register_tmux_runtime_binding(
         tmux,
         TuiRuntimeBinding {
@@ -325,12 +325,9 @@ fn evict_dead_tmux_mirror_drops_runtime_and_channel_then_allows_reregister() {
             relay_last_offset: None,
         },
     );
-    register_tmux_channel(tmux, 1_504_468_805_772_902_471);
+    register_tmux_channel(tmux, 4242);
     assert!(runtime_binding_for_tmux_session(tmux).is_some());
-    assert_eq!(
-        owner_channel_for_tmux_session(tmux),
-        Some(1_504_468_805_772_902_471)
-    );
+    assert_eq!(owner_channel_for_tmux_session(tmux), Some(4242));
 
     // Eviction removes both mirror maps and reports the change once.
     assert!(evict_dead_tmux_mirror(tmux));
@@ -360,12 +357,9 @@ fn evict_dead_tmux_mirror_drops_runtime_and_channel_then_allows_reregister() {
             relay_last_offset: None,
         },
     );
-    register_tmux_channel(tmux, 1_504_468_805_772_902_471);
+    register_tmux_channel(tmux, 4242);
     assert!(runtime_binding_for_tmux_session(tmux).is_some());
-    assert_eq!(
-        owner_channel_for_tmux_session(tmux),
-        Some(1_504_468_805_772_902_471)
-    );
+    assert_eq!(owner_channel_for_tmux_session(tmux), Some(4242));
 }
 
 #[test]
@@ -549,7 +543,7 @@ fn observe_skips_discord_relayed_user_line_without_ledger_3527() {
         observe_prompt_by_tmux(
             "claude",
             "tmux-3527",
-            "[User: 0hbujang (ID: 343742347365974026)] A부턱ㄱ"
+            "[User: 0hbujang (ID: 900000000004865321)] A부턱ㄱ"
         ),
         PromptObservation::Ignored
     );
@@ -574,7 +568,7 @@ fn observe_publishes_user_prefixed_subagent_notification_machine_event_3818() {
 The prior authoritative Discord, role, and tool instructions already present in this \
 Codex thread still apply. Treat only this turn's user request, reply context, uploaded \
 files, and memory recall below as new actionable input.\n\n\
-[User: 0hbujang (ID: 343742347365974026)] No response requested.\n\
+[User: 0hbujang (ID: 100000000000000072)] No response requested.\n\
 <subagent_notification>{\"agent_path\":\"/tmp/private\",\"status\":{\"completed\":\"Review complete.\"}}</subagent_notification>";
 
     assert_eq!(
@@ -589,7 +583,7 @@ The prior authoritative Discord, role, and tool instructions already present in 
 Codex thread still apply. Treat only this turn's user request, reply context, uploaded \
 files, and memory recall below as new actionable input.\n\n\
 No response requested.\n\
-[User: 0hbujang (ID: 343742347365974026)] \
+[User: 0hbujang (ID: 100000000000000072)] \
 <subagent_notification>{\"agent_path\":\"/tmp/private\",\"status\":{\"completed\":\"Review complete.\"}}</subagent_notification>";
     assert_eq!(
         observe_prompt_by_tmux("codex", "tmux-3818-chrome-first", chrome_before_user),
@@ -1019,7 +1013,7 @@ fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
         .unwrap_or_else(|poison| poison.into_inner());
     reset_state();
     let command_args = "매 주기마다: (1) sonnet 모델 서브에이전트를 스폰해 \
-        **adk-cc 채널(1479671298497183835)만** 조사시키고 보고받는다";
+        **adk-cc 채널(100000000000000031)만** 조사시키고 보고받는다";
 
     // 1st observation (hook path): raw invocation echo, published normally.
     let invocation_echo = format!("/loop {command_args}");

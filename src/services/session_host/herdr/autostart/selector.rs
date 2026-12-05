@@ -113,7 +113,3 @@ fn socket(explicit: Option<&str>, environ: &[String]) -> Option<PathBuf> {
         None => named("default"),
     }
 }
-
-#[cfg(test)]
-#[path = "selector_tests.rs"]
-mod tests;

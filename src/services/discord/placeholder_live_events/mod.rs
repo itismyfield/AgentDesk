@@ -112,8 +112,6 @@ pub(in crate::services::discord) use completion_footer::TerminalSlotId;
 use completion_footer::{CompletionFooterRender, render_completion_footer};
 use context_panel::ContextPanelSnapshot;
 use recent_events::render_compact_events;
-#[cfg(any(test, feature = "test-support"))]
-use recent_events::render_events;
 use session_panel::SessionPanelSnapshot;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use session_panel::is_session_panel_banner;
@@ -130,14 +128,6 @@ pub(in crate::services::discord) use probe_fixtures_tests::{
 };
 pub(in crate::services::discord) use task_panel::TaskPanelInfo;
 use task_panel::{TaskPanelSnapshot, clean_task_panel_value};
-
-#[cfg(test)]
-use common::{
-    STATUS_PANEL_SUBAGENT_LIMIT, STATUS_PANEL_TODO_LIMIT, STATUS_PANEL_WORKFLOW_AGENT_LIMIT,
-    STATUS_PANEL_WORKFLOW_LIMIT, STATUS_PANEL_WORKFLOW_PHASE_LIMIT,
-};
-#[cfg(test)]
-use status_panel::{format_and_truncate_status_panel_sections, truncate_status_panel_sections};
 
 pub(in crate::services::discord) use recent_events::RecentPlaceholderEvent;
 pub use status_events::{
@@ -286,15 +276,6 @@ impl PlaceholderLiveEvents {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         render_compact_events(guard.iter())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn render_raw_block_for_tests(&self, channel_id: ChannelId) -> Option<String> {
-        let entry = self.by_channel.get(&channel_id)?;
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        render_events(guard.iter())
     }
 
     pub(in crate::services::discord) fn context_panel_snapshot(

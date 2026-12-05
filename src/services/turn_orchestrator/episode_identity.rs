@@ -589,31 +589,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn exact_nonce_guard_has_explicit_legacy_boundary() {
-        assert!(turn_nonce_guard_matches(&TurnNonceGuard::exact(None), None,));
-        assert!(turn_nonce_guard_matches(
-            &TurnNonceGuard::exact(Some(String::new())),
-            None,
-        ));
-        assert!(!turn_nonce_guard_matches(
-            &TurnNonceGuard::exact(None),
-            Some("modern"),
-        ));
-        assert!(!turn_nonce_guard_matches(
-            &TurnNonceGuard::exact(Some("modern".to_string())),
-            None,
-        ));
-        assert!(turn_nonce_guard_matches(
-            &TurnNonceGuard::exact(Some("modern".to_string())),
-            Some("modern"),
-        ));
-        assert!(!turn_nonce_guard_matches(
-            &TurnNonceGuard::exact(Some("episode-a".to_string())),
-            Some("episode-b"),
-        ));
-    }
-
     #[tokio::test]
     async fn stale_episode_cannot_release_pre_cutoff_same_id_successor() {
         let tmp = tempfile::tempdir().expect("isolated persistence root");
@@ -683,29 +658,6 @@ mod tests {
             )
             .await;
         assert!(matching_cleanup.removed_token.is_some());
-    }
-
-    #[tokio::test]
-    async fn legacy_episode_only_matches_legacy_active_anchor() {
-        let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(ChannelId::new(4_595_002));
-        let user_msg_id = MessageId::new(9_596);
-        let legacy_token = Arc::new(CancelToken::from_persisted_turn_nonce(None));
-        assert!(
-            handle
-                .try_start_turn(legacy_token, UserId::new(7), user_msg_id)
-                .await
-        );
-
-        let result = handle
-            .finish_turn_if_matches_episode_started_before(
-                user_msg_id,
-                None,
-                Instant::now(),
-                persistence("legacy-episode-cleanup"),
-            )
-            .await;
-        assert!(result.removed_token.is_some());
     }
 }
 

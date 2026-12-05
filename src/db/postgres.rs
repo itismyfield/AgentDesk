@@ -22,8 +22,8 @@ mod intake_timing_pg_tests;
 mod pool_return;
 #[cfg(test)]
 mod pool_return_pg_tests;
-pub use advisory_lock::AdvisoryLockLease;
 pub use advisory_lock::PooledAdvisoryLock;
+pub use advisory_lock::{AdvisoryLockLease, LeaseSession};
 pub use agent_sync::sync_agents_from_config_pg;
 use pool_return::{RETURN_CLEANUP_BUDGET, with_return_cleanup};
 pub(crate) mod shared_config;

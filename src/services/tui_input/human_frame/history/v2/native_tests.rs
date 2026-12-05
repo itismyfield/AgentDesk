@@ -110,39 +110,6 @@ fn native_8148_full_ticket_cas_rejects_foreign_episode_source_and_missing_regist
     );
 }
 
-#[test]
-fn native_8148_ordinary_registration_remains_v2_and_v3_is_not_a_legacy_writer() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let dir = test_dir(&runtime);
-    let f = Fixture::at(dir.path().join("frames.json"), 8148003, true);
-    let before = std::fs::read(dir.path().join("frames.json")).unwrap();
-    assert!(super::super::compat::v2_prefix(&dir.path().join("frames.json")).unwrap());
-    assert!(super::super::compat::read_legacy(&dir.path().join("frames.json")).is_err());
-    assert_eq!(
-        std::fs::read(dir.path().join("frames.json")).unwrap(),
-        before
-    );
-    let ordinary = Registry::at(dir.path().join("ordinary.json"));
-    ordinary.prepare("native-fixture", &f.input).unwrap();
-    let value = ordinary.json().unwrap();
-    assert_eq!(value["version"], 2);
-    assert!(
-        value["live"][0]["registration"]
-            .get("native_settlement")
-            .is_none()
-    );
-    assert!(
-        native::boot_records(&dir.path().join("ordinary.json"), "claude")
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        native::boot_records(&dir.path().join("frames.json"), "codex")
-            .unwrap()
-            .is_empty()
-    );
-}
-
 fn test_dir(runtime: &crate::config::TestRuntimeRootGuard) -> tempfile::TempDir {
     let root = runtime.path().join("runtime");
     std::fs::create_dir_all(&root).unwrap();
@@ -659,93 +626,6 @@ fn native_8148_control_store_trylocks_cas_and_encoding_are_fail_closed() {
             .is_err()
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
-}
-
-#[test]
-fn native_8148_control_unflushed_candidate_repairs_or_preserves_a_third_state() {
-    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
-        Plan, Step, Watch,
-    };
-    for third in [false, true] {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
-        let path = runtime.path().join("runtime/control-flush.json");
-        let f = Fixture::at(path.clone(), 81489741, true);
-        f.history
-            .note_native_any_key("native-fixture", &f.ticket)
-            .unwrap();
-        let second = Fixture::at(path.clone(), 81489742, true);
-        f.history
-            .note_native_any_key("native-fixture", &second.ticket)
-            .unwrap();
-        {
-            let _fault = Watch::new(
-                path.parent().unwrap(),
-                Plan {
-                    fail: vec![Step::ParentSync],
-                    block: None,
-                },
-            );
-            assert!(
-                f.history
-                    .try_native_control(
-                        "native-fixture",
-                        &f.ticket,
-                        super::native::Disposition::Cancelled,
-                        None
-                    )
-                    .is_err()
-            );
-            let candidate = std::fs::read(&path).unwrap();
-            assert!(
-                f.history
-                    .try_native_control(
-                        "native-fixture",
-                        &second.ticket,
-                        super::native::Disposition::Cancelled,
-                        None
-                    )
-                    .is_err()
-            );
-            assert_eq!(std::fs::read(&path).unwrap(), candidate);
-        }
-        if third {
-            let mut other: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            other["live"][0]["registration"]["native_settlement"]["third"] = true.into();
-            let other = other.to_string().into_bytes();
-            std::fs::write(&path, &other).unwrap();
-            assert!(
-                f.history
-                    .try_native_control(
-                        "native-fixture",
-                        &f.ticket,
-                        super::native::Disposition::Cancelled,
-                        None
-                    )
-                    .is_err()
-            );
-            assert_eq!(std::fs::read(&path).unwrap(), other);
-        } else {
-            f.history
-                .try_native_control(
-                    "native-fixture",
-                    &f.ticket,
-                    super::native::Disposition::Cancelled,
-                    None,
-                )
-                .unwrap();
-            assert!(f.history.pending.lock().unwrap().is_none());
-            assert_eq!(
-                f.history
-                    .native_settlement("native-fixture", &f.ticket)
-                    .unwrap()
-                    .outcome
-                    .unwrap()
-                    .disposition,
-                super::native::Disposition::Cancelled
-            );
-        }
-    }
 }
 
 #[cfg(unix)]

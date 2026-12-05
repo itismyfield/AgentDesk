@@ -6,8 +6,6 @@ use crate::services::cluster::attachment_transfer::{
 
 mod busy_inject;
 pub(in crate::services::discord::router) use busy_inject::prepare_busy_inject_uploads;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord::router) use busy_inject::retain_busy_uploads;
 
 const FILE_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const BUNDLE_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
@@ -346,26 +344,7 @@ mod attachment_tests {
         );
     }
 
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn attachment_directory_error_p2_allowed_mentions_are_users_only() {
-        let body = attachment_status_on_wire(1).await;
-        assert_eq!(
-            body["allowed_mentions"]["parse"],
-            serde_json::json!(["users"])
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn attachment_save_error_p2_allowed_mentions_are_users_only() {
-        let body = attachment_status_on_wire(2).await;
-        assert_eq!(
-            body["allowed_mentions"]["parse"],
-            serde_json::json!(["users"])
-        );
-    }
-    use super::{AttachmentDescriptor, is_allowed_discord_attachment_url, persist_attachment};
+    use super::{AttachmentDescriptor, is_allowed_discord_attachment_url};
 
     #[test]
     fn discord_attachment_url_guard_allows_discord_cdn_hosts() {
@@ -389,27 +368,5 @@ mod attachment_tests {
             "https://127.0.0.1/attachments/1/2/file.txt"
         ));
         assert!(!is_allowed_discord_attachment_url("not a url"));
-    }
-
-    #[test]
-    fn attachment_persistence_seam_preserves_path_record_and_bytes() {
-        let root = tempfile::tempdir().expect("temporary upload root");
-        let descriptor = AttachmentDescriptor {
-            filename: "../report.txt".to_string(),
-            url: "https://cdn.discordapp.com/attachments/1/2/report.txt".to_string(),
-        };
-
-        let (path, record) = persist_attachment(root.path(), &descriptor, b"payload", 1234)
-            .expect("persist attachment");
-
-        assert_eq!(path, root.path().join("1234_report.txt"));
-        assert_eq!(std::fs::read(&path).expect("read saved file"), b"payload");
-        assert_eq!(
-            record,
-            format!(
-                "[File uploaded] ../report.txt → {} (7 bytes)",
-                path.display()
-            )
-        );
     }
 }

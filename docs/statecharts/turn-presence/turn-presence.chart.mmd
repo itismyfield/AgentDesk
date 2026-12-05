@@ -15,3 +15,21 @@ stateDiagram-v2
     FinalFiles --> Publish: same identity and fences
     FinalFiles --> CollectBefore: changed identity or read failure
     Publish --> CollectBefore: next read
+
+    state RestartPresence {
+        [*] --> BootEvidence
+        BootEvidence --> CurrentExecution
+        BootEvidence --> DisconnectedLegacy
+        BootEvidence --> BindingHistory
+        BootEvidence --> ReadFailed
+        CurrentExecution --> Transcript: same execution reconnects
+        DisconnectedLegacy --> Recheck
+        BindingHistory --> Recheck
+        Recheck --> NoSession: stable scope and ownership, inventory absent
+        Recheck --> RestartUnknown: live evidence, changed inputs, or ownership conflict
+        ReadFailed --> RestartUnknown
+        NoSession --> FirstInput: queued input can start
+        RestartUnknown --> WaitingInput: input arrives
+        WaitingInput --> RestartNotice: eligible cause and 60 seconds of waiting
+        RestartUnknown --> BootEvidence: collect again
+    }

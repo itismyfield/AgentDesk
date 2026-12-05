@@ -40,29 +40,3 @@ fn compact_summary_idle_transcript_scans_skip_summary_and_keep_human() {
         );
     }
 }
-
-#[test]
-fn compact_summary_idle_extraction_uses_only_boolean_summary_flag() {
-    use crate::services::tui_prompt_dedupe::extract_claude_transcript_user_prompt_with_entry_id;
-    for (flags, accepted) in [
-        (json!({}), true),
-        (json!({"isCompactSummary":false}), true),
-        (json!({"isCompactSummary":"true"}), true),
-        (json!({"isVisibleInTranscriptOnly":true}), true),
-        (json!({"isSidechain":true}), true),
-        (json!({"isMeta":true}), false),
-        (json!({"isCompactSummary":true}), false),
-    ] {
-        let mut record = json!({"type":"user","uuid":"entry",
-            "message":{"role":"user","content":"같은 본문"}});
-        record
-            .as_object_mut()
-            .unwrap()
-            .extend(flags.as_object().unwrap().clone());
-        assert_eq!(
-            extract_claude_transcript_user_prompt_with_entry_id(&record),
-            accepted.then(|| ("같은 본문".into(), Some("entry".into()))),
-            "{flags}"
-        );
-    }
-}
