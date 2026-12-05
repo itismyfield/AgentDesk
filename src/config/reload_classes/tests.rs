@@ -93,6 +93,7 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
         ("providers.*", fields_of::<ProviderConfig>()),
         ("mcp_servers.*", fields_of::<McpServerConfig>()),
         ("agents.*", fields_of::<AgentDef>()),
+        ("agents.*.claude", fields_of::<AgentClaudeConfig>()),
         ("agents.*.channels.*", fields_of::<AgentChannelConfig>()),
         ("github", fields_of::<GitHubConfig>()),
         ("policies", fields_of::<PoliciesConfig>()),
