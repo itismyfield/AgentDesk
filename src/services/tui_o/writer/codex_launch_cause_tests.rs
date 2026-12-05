@@ -186,57 +186,97 @@ impl Fixture {
     }
 }
 
+#[test]
+fn unproven_contexts_never_promote_discovery_to_startup() {
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _state = dedupe::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    for case in [
+        "schema",
+        "provider",
+        "nonce",
+        "tmux",
+        "resume",
+        "expected",
+        "verified",
+        "legacy",
+        "owner",
+        "channel",
+        "marker_absent",
+        "marker_unknown",
+        "digest",
+    ] {
+        let mut fixture = Fixture::new();
+        match case {
+            "schema" => fixture.write_context(|context| context.schema = 2),
+            "provider" => fixture.write_context(|context| context.provider = "claude".into()),
+            "nonce" => fixture.write_context(|context| {
+                context.execution_nonce = uuid::Uuid::new_v4().simple().to_string()
+            }),
+            "tmux" => {
+                fixture.write_context(|context| context.tmux_session = "different-pane".into())
+            }
+            "resume" => fixture.write_context(|context| context.launch_mode = "resume".into()),
+            "expected" => fixture.write_context(|context| {
+                context.expected_native_session_id = Some(fixture.id.clone())
+            }),
+            "verified" => {
+                fixture.write_context(|context| context.source_policy = Some("verified".into()))
+            }
+            "legacy" => fixture.write_context(|context| context.source_policy = None),
+            "owner" => fixture
+                .write_context(|context| context.owner_runtime_root = "/different-owner".into()),
+            "channel" => fixture.write_context(|context| context.channel_id = Some(CHANNEL + 1)),
+            "marker_absent" => {
+                std::fs::remove_file(tc::session_temp_path(&fixture.tmux, "spawn_nonce")).unwrap()
+            }
+            "marker_unknown" => {
+                let marker = tc::session_temp_path(&fixture.tmux, "spawn_nonce");
+                std::fs::remove_file(&marker).unwrap();
+                std::fs::create_dir(marker).unwrap();
+            }
+            "digest" => fixture.write_context(|context| {
+                context.first_prompt_digest = Some(format!(
+                    "sha256:{:x}",
+                    Sha256::digest(b"a different prompt")
+                ))
+            }),
+            _ => unreachable!(),
+        }
+        let published = fixture.register();
+        fixture.step();
+        assert_eq!(fixture.harness.port.posts(), Vec::<String>::new(), "{case}");
+        assert_eq!(fixture.posted(), 0, "{case}");
+        let history = fixture.history();
+        assert!(
+            history
+                .iter()
+                .all(|event| event.cause == events::BindingCause::Unknown),
+            "{case}: {history:?}"
+        );
+        if case != "verified" {
+            assert!(
+                published,
+                "definitive context rejection keeps ordinary discovery: {case}"
+            );
+            assert_eq!(history.len(), 1, "{case}");
+            let links = fixture.writer.store().rotation().unwrap().links;
+            assert_eq!(links.len(), 1, "{case}");
+            assert!(
+                links
+                    .values()
+                    .all(|link| matches!(link.boundary, Boundary::Pending { .. })),
+                "{case}"
+            );
+        }
+    }
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         events::forget_channel_for_tests(CHANNEL);
         events::set_test_root(None);
         dedupe::reset_state_for_tests();
     }
-}
-
-#[test]
-fn discovery_first_fresh_codex_posts_once_through_production_registration() {
-    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _state = dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let mut fixture = Fixture::new();
-    assert!(fixture.register());
-    fixture.step();
-    assert_eq!(
-        fixture.harness.port.posts(),
-        [ANSWER],
-        "fresh body reaches Discord"
-    );
-    assert_eq!(
-        fixture.posted(),
-        1,
-        "delivery is durably Posted, not merely captured"
-    );
-    let history = fixture.history();
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0].cause, events::BindingCause::Startup);
-    assert_eq!(
-        history[0].evidence.hook_event, None,
-        "no native hook is needed"
-    );
-    let links = fixture.writer.store().rotation().unwrap().links;
-    assert_eq!(links.len(), 1);
-    assert!(
-        links
-            .values()
-            .all(|link| link.boundary == Boundary::Owed { from: 0 })
-    );
-    assert!(
-        !fixture
-            .harness
-            .alarms
-            .taken()
-            .iter()
-            .any(|alarm| matches!(alarm, WriterAlarm::BoundaryPending { .. }))
-    );
-    assert!(fixture.register());
-    fixture.step();
-    assert_eq!(fixture.harness.port.posts(), [ANSWER]);
-    assert_eq!(fixture.posted(), 1);
 }

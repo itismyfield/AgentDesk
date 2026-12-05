@@ -1,6 +1,8 @@
 use serde_json::json;
 
 use super::*;
+use crate::services::tui_o::shadow::IDENTITY_VERSION;
+use crate::services::tui_o::shadow::identity::V3Rule;
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::writer::rotation::{MAX_READERS, Sources};
 
@@ -67,6 +69,92 @@ fn hop(seq: u64, a: &SourceId, b: &SourceId) -> BindingEvent {
     )
 }
 
+#[tokio::test]
+async fn h4_retained_prepared_payload_identity_and_posted_delivery_survive_restoration() {
+    let (harness, ids, bindings) = fixture(2);
+    append(
+        &ids[0].path,
+        &row("a", "보존할 긴 본문".repeat(400).as_str()),
+    );
+    append(&ids[1].path, &row("b", "새 출력"));
+    checkpoint(&harness, 1);
+    let (mut sources, mut writer, mut deriver, mut owed) = resume(&harness, bindings.clone());
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let expected = owed.clone();
+    assert!(expected.len() >= 3, "exercise split text plus a successor");
+    assert_eq!(writer.deliver(&owed.pop_front().unwrap()).await, Step::Done);
+    let Derived::Piece(open) = owed.front().unwrap() else {
+        panic!("expected piece")
+    };
+    let serial = writer.store().ledger().next_serial();
+    let anchor_id = writer.store().ledger().anchor();
+    writer
+        .store()
+        .append_ledger(LedgerEntry::Prepared {
+            reply_to: None,
+            notice_origin: None,
+            local_retry: None,
+            serial,
+            unit_key: open.unit_key.clone(),
+            piece_index: open.index,
+            payload: open.payload.clone(),
+            anchor_id,
+            epoch: 1,
+        })
+        .unwrap();
+    let posted = harness.port.say(BOT, &open.payload).id;
+    let ledger_path = harness
+        ._runtime
+        .path()
+        .join("o_store")
+        .join(CHANNEL.to_string())
+        .join("ledger.jsonl");
+    let before = std::fs::read(&ledger_path).unwrap();
+    let posts = harness.port.posts();
+    bindings.commit(hop(2, &ids[0], &ids[1]));
+    checkpoint(&harness, 2);
+    drop(writer);
+    let (_, mut writer, _, mut owed) = resume(&harness, bindings);
+    let pieces = |queue: &VecDeque<Derived>| {
+        let mut rows: Vec<_> = queue.iter().map(|item| format!("{item:?}")).collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(
+        pieces(&owed),
+        pieces(&expected),
+        "restored replay preserves every split identity and payload"
+    );
+    assert_eq!(std::fs::read(&ledger_path).unwrap(), before);
+    while let Some(item) = owed.pop_front() {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    let after = std::fs::read(ledger_path).unwrap();
+    assert!(
+        after.starts_with(&before),
+        "existing Prepared/Posted bytes never change"
+    );
+    assert_eq!(
+        writer.store().ledger().piece(serial).unwrap().outcome,
+        Some(PieceOutcome::Posted(posted))
+    );
+    let expected_posts: Vec<_> = expected
+        .iter()
+        .skip(2)
+        .filter_map(|item| match item {
+            Derived::Piece(piece) => Some(piece.payload.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut actual = harness.port.posts();
+    let mut wanted = [posts, expected_posts].concat();
+    actual.sort();
+    wanted.sort();
+    assert_eq!(actual, wanted, "Posted and open Prepared must not repost");
+}
+
 #[test]
 fn h6_failed_rotation_write_aborts_resume_and_restart_keeps_cursor_hash_and_frontier() {
     use std::os::unix::fs::PermissionsExt;
@@ -121,7 +209,12 @@ impl AlarmSink for HealthSink {
     fn raise(&self, channel: u64, alarm: WriterAlarm) {
         self.router.raise(channel, alarm);
     }
-    fn reconcile_retained_readers(&self, channel: u64, reading: usize, retained: &[String]) {
+    fn reconcile_retained_readers(
+        &self,
+        channel: u64,
+        reading: usize,
+        retained: &[RetainedReader],
+    ) {
         self.router
             .reconcile_retained_readers(channel, reading, retained);
     }
@@ -178,6 +271,30 @@ fn body(id: &str, text: &str) -> Vec<u8> {
         "content": [{"type": "output_text", "text": text}]}}))
 }
 
+fn turn_event(kind: &str, turn_id: &str) -> Vec<u8> {
+    codex(json!({"type": "event_msg", "payload": {"type": kind, "turn_id": turn_id}}))
+}
+
+fn resume_codex(
+    harness: &Harness,
+    bindings: Arc<FakeBindings>,
+) -> (
+    Sources<FakeBindings>,
+    Writer,
+    UnitDeriver,
+    VecDeque<Derived>,
+) {
+    let mut writer = harness.writer();
+    let mut sources = Sources::new(CHANNEL, ShadowProvider::Codex, bindings);
+    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+    let mut owed = VecDeque::new();
+    sources
+        .resume(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.follow(&mut writer).unwrap();
+    (sources, writer, deriver, owed)
+}
+
 pub(super) fn segments(harness: &Harness) -> Vec<PathBuf> {
     let dir = harness._runtime.path().join("o_store");
     let dir = dir.join(CHANNEL.to_string()).join("spool");
@@ -190,6 +307,20 @@ pub(super) fn segments(harness: &Harness) -> Vec<PathBuf> {
     paths
 }
 
+/// The segment header line's identity version, rewritten when `set` is given.
+pub(super) fn header_version(segment: &std::path::Path, set: Option<u32>) -> u64 {
+    let bytes = std::fs::read(segment).unwrap();
+    let split = bytes.iter().position(|byte| *byte == b'\n').unwrap();
+    let mut header: serde_json::Value = serde_json::from_slice(&bytes[..split]).unwrap();
+    if let Some(version) = set {
+        header["identity_version"] = version.into();
+        let mut rewritten = serde_json::to_vec(&header).unwrap();
+        rewritten.extend_from_slice(&bytes[split..]);
+        std::fs::write(segment, rewritten).unwrap();
+    }
+    header["identity_version"].as_u64().unwrap()
+}
+
 pub(super) fn payloads(owed: &VecDeque<Derived>) -> Vec<String> {
     let pieces = owed.iter().filter_map(|item| match item {
         Derived::Piece(piece) => Some(piece.payload.clone()),
@@ -198,12 +329,243 @@ pub(super) fn payloads(owed: &VecDeque<Derived>) -> Vec<String> {
     pieces.collect()
 }
 
+#[tokio::test]
+async fn compact_summary_mixed_v6_v7_spool_replays_historical_summaries_once() {
+    let (harness, ids, bindings) = fixture(1);
+    let source = &ids[0];
+    let turn = |id: &str, second: u8| {
+        let stamp = |offset: u8| format!("2026-10-28T00:00:{:02}Z", second + offset);
+        [
+            json!({"type":"user", "uuid":format!("prompt-{id}"), "timestamp":stamp(0), "message":{"content":"actual request"}}),
+            json!({"type":"user", "uuid":format!("summary-{id}"), "timestamp":stamp(5), "isCompactSummary":true, "message":{"content":"compacted context"}}),
+            json!({"type":"assistant", "uuid":format!("body-{id}"), "timestamp":stamp(6), "apiBlockIndex":0, "message":{"id":id, "content":[{"type":"text", "text":id}]}}),
+            json!({"type":"system", "subtype":"turn_duration", "timestamp":stamp(10)}),
+        ].iter().map(|value| format!("{value}\n")).collect::<String>()
+    };
+    let summary_deriver = |writer: &mut Writer| {
+        let ledger = writer.store().ledger();
+        UnitDeriver::new(CHANNEL, ShadowProvider::Claude).with_turn_summary(pieces::SummaryInputs {
+            turn_marks: ledger.summary_turn_marks(),
+            disposed: ledger.disposed_unit_hashes(),
+            context_window: None,
+        })
+    };
+    append(&source.path, turn("old", 0).as_bytes());
+    let mut writer = harness.writer();
+    let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("capture")
+    };
+    writer
+        .store()
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
+    let mut deriver = summary_deriver(&mut writer);
+    let mut original = VecDeque::new();
+    for record in &batch.records {
+        for item in deriver.derive_with_version(record, 6) {
+            // Keep the summary pending across the upgrade after its body is Posted.
+            if !matches!(&item, Derived::Piece(piece) if piece.unit_key.native_key.ends_with("#turn_end"))
+            {
+                assert_eq!(writer.deliver(&item).await, Step::Done);
+            }
+            original.push_back(item);
+        }
+    }
+    let old_payloads = payloads(&original);
+    assert_eq!(old_payloads, ["old", "-# ⏱️ 5초 (09:00)"]);
+    assert_eq!(harness.port.posts(), ["old"]);
+    drop(writer);
+    let old_segment = segments(&harness).pop().unwrap();
+    header_version(&old_segment, Some(6));
+    let old_bytes = std::fs::read(&old_segment).unwrap();
+
+    let mut writer = harness.writer();
+    let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
+    let mut deriver = summary_deriver(&mut writer);
+    let mut owed = VecDeque::new();
+    sources
+        .resume(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.follow(&mut writer).unwrap();
+    assert_eq!(payloads(&owed), ["-# ⏱️ 5초 (09:00)"]);
+    assert_eq!(sources.replayed.posted, 1);
+    while let Some(item) = owed.pop_front() {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    assert_eq!(harness.port.posts(), old_payloads);
+    append(&source.path, turn("new", 20).as_bytes());
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    assert_eq!(payloads(&owed), ["new", "-# ⏱️ 10초 (09:00)"]);
+    while let Some(item) = owed.pop_front() {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    let expected = harness.port.posts();
+    drop((sources, writer));
+    let mixed = segments(&harness);
+    assert_eq!(mixed.len(), 2);
+    assert_eq!(header_version(&mixed[0], None), 6);
+    assert_eq!(header_version(&mixed[1], None), u64::from(IDENTITY_VERSION));
+    assert_eq!(std::fs::read(&old_segment).unwrap(), old_bytes);
+    let ledger_before = std::fs::read(ledger_path(&harness)).unwrap();
+    let mut writer = harness.writer();
+    let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings);
+    let mut deriver = summary_deriver(&mut writer);
+    sources
+        .resume(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    assert!(
+        owed.is_empty(),
+        "durably posted pieces leave the replay queue"
+    );
+    assert_eq!(sources.replayed.posted, expected.len());
+    assert_eq!(harness.port.posts(), expected);
+    assert_eq!(std::fs::read(ledger_path(&harness)).unwrap(), ledger_before);
+    assert_eq!(harness.alarms.taken(), []);
+}
+
+#[tokio::test]
+async fn a_v2_codex_spool_resumes_under_the_current_version_without_reposting_a_delivered_piece() {
+    let (harness, ids, bindings) = fixture(1);
+    let long = "중단 전 긴 본문".repeat(400);
+    let turn = [
+        turn_event("task_started", "t1"),
+        body("a1", &long),
+        body("a2", "pending body"),
+        turn_event("turn_aborted", "t1"),
+    ];
+    append(&ids[0].path, &turn.concat());
+    let (mut sources, mut writer, mut deriver, mut owed) = resume_codex(&harness, bindings.clone());
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let expected = payloads(&owed);
+    assert!(
+        expected.len() >= 3,
+        "exercise a split body and a pending body"
+    );
+    assert_eq!(writer.deliver(&owed.pop_front().unwrap()).await, Step::Done);
+    let expected_owed = owed.clone();
+    drop((sources, writer));
+    let written = segments(&harness);
+    for segment in &written {
+        header_version(segment, Some(2));
+    }
+    let (mut sources, mut writer, mut deriver, mut owed) = resume_codex(&harness, bindings);
+    assert_eq!(
+        owed, expected_owed,
+        "v2 frames retain every unposted piece with its exact key/index"
+    );
+    assert_eq!(sources.replayed.posted, 1);
+    while let Some(item) = owed.pop_front() {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    assert_eq!(
+        harness.port.posts(),
+        expected,
+        "each piece posts exactly once"
+    );
+    append(&ids[0].path, &turn_event("task_started", "t2"));
+    append(&ids[0].path, &body("a3", "after the upgrade"));
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    while let Some(item) = owed.pop_front() {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    let posts = harness.port.posts();
+    assert_eq!(posts[expected.len()..], ["after the upgrade"]);
+    let rolled = segments(&harness);
+    assert_eq!(rolled[..written.len()], written[..]);
+    assert_eq!(rolled.len(), written.len() + 1);
+    let current = header_version(rolled.last().unwrap(), None);
+    assert_eq!(current, u64::from(IDENTITY_VERSION));
+}
+
+/// A store a v3 writer really stopped on a whole-message row resumes under v4: rows past the stop
+/// post once, earlier posts never repeat, and new frames go to a current-version segment.
+#[tokio::test(start_paused = true)]
+async fn a_store_a_v3_writer_stopped_on_a_whole_message_row_resumes_once() {
+    let (harness, path, _) = switched_over(&row("m0", "before the switch"));
+    harness.gate.acquired();
+    let v3 = V3Rule::hold();
+    let (_stop, task) = spawn(harness.writer());
+    append(&path, &row("m1", "first"));
+    polls(3).await;
+    append(
+        &path,
+        &[thinking_then_tool("m2"), row("m3", "after")].concat(),
+    );
+    let cause = task.await.unwrap().unwrap();
+    drop(v3);
+    assert!(matches!(cause.alarm, WriterAlarm::SchemaBlocked { .. }));
+    assert!(matches!(
+        harness.alarms.taken()[..],
+        [WriterAlarm::SchemaBlocked { .. }]
+    ));
+    assert_eq!(harness.port.posts(), ["first"]);
+    assert_eq!(excluded_keys(&harness), ["m1:0#turn"]);
+    // As in the stopped production store, the cursor has captured every row the writer stopped on.
+    let cursor = harness.channel().cursors().next().unwrap().captured_through;
+    assert_eq!(cursor, std::fs::metadata(&path).unwrap().len());
+    let stopped = segments(&harness);
+    for segment in &stopped {
+        header_version(segment, Some(3));
+    }
+    append(&path, &row("m4", "while stopped"));
+    let (stop, task) = spawn(harness.writer());
+    polls(3).await;
+    append(&path, &row("m5", "live"));
+    polls(3).await;
+    assert!(!task.is_finished(), "the actor keeps running");
+    let posts = ["first", "-# ▸ Bash  ?", "after", "while stopped", "live"];
+    assert_eq!(harness.port.posts(), posts);
+    assert_eq!(excluded_keys(&harness), ["m1:0#turn", "m2:2"]);
+    let current = segments(&harness).pop().unwrap();
+    assert!(
+        !stopped.contains(&current),
+        "new frames roll past the v3 segments"
+    );
+    assert_eq!(header_version(&current, None), u64::from(IDENTITY_VERSION));
+    halt(stop, task).await;
+    let (stop, task) = spawn(harness.writer());
+    polls(3).await;
+    assert_eq!(harness.port.posts(), posts);
+    assert_eq!(excluded_keys(&harness), ["m1:0#turn", "m2:2"]);
+    assert_eq!(harness.alarms.taken(), []);
+    halt(stop, task).await;
+}
+
 fn tool_list() -> Vec<u8> {
     codex(
         json!({"type": "response_item", "payload": {"type": "additional_tools", "id": "at_1",
         "role": "developer", "tools": [{"type": "namespace", "name": "ns", "description": "d",
         "tools": [{"type": "function", "name": "t"}]}]}}),
     )
+}
+
+/// A configuration update in the middle of a turn neither stops the actor nor holds the answer.
+#[tokio::test(start_paused = true)]
+async fn a_codex_configuration_update_is_skipped_and_the_answer_posts() {
+    let (harness, path, _) = switched_over(b"");
+    harness.gate.acquired();
+    let (stop, task) = spawn_as(harness.writer(), ShadowProvider::Codex);
+    let update = codex(json!({"type": "response_item", "payload": {
+        "type": "configuration_update", "reasoning": {"effort": "<effort>"}}}));
+    let turn = [
+        turn_event("task_started", "t1"),
+        update,
+        body("a1", "answer"),
+        turn_event("task_complete", "t1"),
+    ];
+    append(&path, &turn.concat());
+    polls(3).await;
+    assert!(!task.is_finished(), "the actor keeps running");
+    assert_eq!(harness.port.posts(), ["answer", "-# ✅ 완료"]);
+    assert_eq!(harness.alarms.taken(), []);
+    halt(stop, task).await;
 }
 
 #[path = "reader_owner_tests.rs"]

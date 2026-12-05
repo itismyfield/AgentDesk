@@ -18,6 +18,104 @@ fn projections(verified: &mut Verified) -> UnitDeriver {
 }
 
 #[tokio::test(start_paused = true)]
+async fn restart_replay_verified_metadata_survives_filter_and_later_exact_permits() {
+    let mut verified = Verified::new(584_659, true);
+    verified.collector.deriver = projections(&mut verified);
+    let first_start = len(&verified.a);
+    append(
+        &verified.a.path,
+        &[
+            event("task_started", "n1"),
+            tool("old"),
+            body("old-body", "old answer"),
+            event("task_complete", "n1"),
+        ],
+    );
+    let first = episode_span(584_659, &verified.a, 1, (first_start, len(&verified.a)));
+    verified
+        .writer
+        .store()
+        .persist_codex_span(first.clone())
+        .unwrap();
+    let _first_token = grant(&first);
+    verified.read();
+    verified.deliver().await;
+    assert_eq!(
+        verified.port.posts().len(),
+        3,
+        "card, body, summary must actually post"
+    );
+    let second_start = len(&verified.a);
+    append(
+        &verified.a.path,
+        &[event("task_started", "n2"), tool("pending")],
+    );
+    verified.read();
+    verified.deliver().await;
+    let bindings = Bindings::on(584_659);
+    bindings.bind(None, &verified.a, BindingCause::Startup);
+    let mut sources = Sources::new(584_659, ShadowProvider::Codex, bindings);
+    let mut deriver = projections(&mut verified);
+    let mut log = OwedLog::new(584_659, ShadowProvider::Codex);
+    sources
+        .resume(&mut verified.writer, &mut deriver, &mut log)
+        .unwrap();
+    assert!(
+        sources.replayed.posted >= 3,
+        "resume did not remove completed pieces"
+    );
+    assert!(sources.replayed.excluded > 0);
+    let metadata = log
+        .replay_metadata
+        .as_ref()
+        .expect("finish_replay was bypassed");
+    assert!(!metadata.associations.is_empty());
+    assert!(!metadata.cards.is_empty());
+    assert!(!metadata.pending.is_empty());
+    assert_eq!(metadata.associations, log.associations);
+    assert_eq!(metadata.cards, log.card_members);
+    assert_eq!(metadata.pending, log.pending_card_members);
+    verified.collector = Collector {
+        sources,
+        deriver,
+        log,
+    };
+    append(
+        &verified.a.path,
+        &[body("new-body", "new answer"), event("task_complete", "n2")],
+    );
+    let second = episode_span(584_659, &verified.a, 2, (second_start, len(&verified.a)));
+    verified
+        .writer
+        .store()
+        .persist_codex_span(second.clone())
+        .unwrap();
+    verified.read();
+    verified.deliver().await;
+    assert_eq!(
+        verified.port.posts().len(),
+        3,
+        "unpermitted card/body/summary must stay owed"
+    );
+    assert_eq!(verified.collector.log.work.len(), 3);
+    assert!(
+        verified
+            .collector
+            .log
+            .work
+            .iter()
+            .all(|work| work.origin.is_some())
+    );
+    let _second_token = grant(&second);
+    verified.deliver().await;
+    let posts = verified.port.posts();
+    assert_eq!(posts.len(), 6);
+    assert!(posts[3].starts_with("-# ▸ "), "pending tool lost its card");
+    assert_eq!(&posts[4..], ["new answer", "-# ✅ 완료"]);
+    assert!(verified.collector.log.work.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn restart_replay_verified_waits_for_origin_before_settling_and_refilters_once() {
     let channel = 584_680;
     let mut verified = Verified::new(channel, true);

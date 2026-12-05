@@ -1,10 +1,5 @@
-#[path = "input_notice_source_tests.rs"]
-mod input_notice_projection;
 use super::*;
 use crate::services::tui_o::store::rotation::Boundary;
-use crate::services::tui_o::writer::rotation::{Owe, Sources};
-#[path = "tool_card_fork_tests.rs"]
-mod tool_cards;
 
 fn prompt(uuid: &str, text: &str) -> Vec<u8> {
     codex_line(serde_json::json!({"type": "user", "uuid": uuid, "message": {"content": text}}))
@@ -20,6 +15,82 @@ fn boundary(harness: &Harness, source: &SourceId) -> Boundary {
         .boundary
         .clone()
 }
+
+#[tokio::test(start_paused = true)]
+async fn pending_parent_resolved_past_row_rebuilds_child_debt_once() {
+    let (harness, a_path, a, bindings) = started(&prompt("a", "adopted"));
+    let z = prompt("z", "unrelated");
+    let r = row("r", "shared row");
+    let parent_body = [z.clone(), r.clone()].concat();
+    let parent_start = z.len() as u64;
+    let parent_from = parent_body.len() as u64;
+    let fresh = prompt("fresh", &"x".repeat(r.len()));
+    let child_start = (z.len() + fresh.len()) as u64;
+    assert!(parent_start < parent_from && parent_from <= child_start);
+    assert_eq!(parent_from, parent_start + r.len() as u64);
+    let (_, p) = transcript(&a_path, "p.jsonl", "sp", &parent_body);
+    let (_, b) = transcript(&a_path, "b.jsonl", "sb", &[z, fresh, r].concat());
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counted = attempts.clone();
+    *harness.lease.on_acquire.lock().unwrap() = Some(Box::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    }));
+    harness.lease.busy.store(true, Ordering::SeqCst);
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    bindings.commit(rotate(2, &a, &p, BindingCause::Fork));
+    polls(3).await;
+    assert!(matches!(boundary(&harness, &p), Boundary::Pending { .. }));
+    assert_eq!(
+        harness.channel().cursor(&p).unwrap().captured_through,
+        parent_from
+    );
+    bindings.commit(rotate(3, &p, &b, BindingCause::Fork));
+    polls(3).await;
+    assert_eq!(
+        boundary(&harness, &b),
+        Boundary::Owed { from: parent_start }
+    );
+    assert_eq!(
+        harness.channel().cursor(&b).unwrap().captured_through,
+        std::fs::metadata(&b.path).unwrap().len()
+    );
+    assert!(
+        attempts.load(Ordering::SeqCst) > 0,
+        "r really reached the busy lease"
+    );
+    assert!(harness.port.posts().is_empty());
+    assert_eq!(
+        harness.channel().ledger().next_serial(),
+        0,
+        "no Prepared before crash"
+    );
+    halt(stop, task).await;
+    let resolution = harness
+        .store
+        .seed_boundary_resolved(CHANNEL, &p, parent_from)
+        .unwrap();
+    assert_eq!(resolution, (p.clone(), parent_from));
+    harness.lease.busy.store(false, Ordering::SeqCst);
+    for _ in 0..2 {
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        polls(4).await;
+        assert_eq!(boundary(&harness, &p), Boundary::Owed { from: parent_from });
+        assert_eq!(
+            harness.port.posts(),
+            ["shared row"],
+            "B.r delivered exactly once"
+        );
+        assert_eq!(harness.channel().ledger().next_serial(), 1);
+        assert!(harness.channel().ledger().unresolved().is_none());
+        assert!(matches!(
+            harness.channel().ledger().piece(0).unwrap().outcome,
+            Some(PieceOutcome::Posted(_))
+        ));
+        halt(stop, task).await;
+    }
+}
+
+use crate::services::tui_o::writer::rotation::{Owe, Sources};
 
 #[derive(Default)]
 struct RecordingOwe {
@@ -60,38 +131,4 @@ fn observe(harness: &Harness, bindings: Arc<FakeBindings>) -> RecordingOwe {
         .capture(&mut writer, &mut deriver, &mut owed)
         .unwrap();
     owed
-}
-
-#[tokio::test(start_paused = true)]
-async fn repeated_parent_identity_after_owed_start_masks_the_child_copy() {
-    let inherited = row("r", "shared");
-    let (harness, a_path, a, bindings) = started(&inherited);
-    let parent_new = prompt("parent-new", "new");
-    let parent_from = inherited.len() as u64;
-    let (_, p) = transcript(
-        &a_path,
-        "p.jsonl",
-        "sp",
-        &[inherited.clone(), parent_new, inherited.clone()].concat(),
-    );
-    bindings.commit(rotate(2, &a, &p, BindingCause::Fork));
-    observe(&harness, bindings.clone());
-    assert_eq!(boundary(&harness, &p), Boundary::Owed { from: parent_from });
-    let fresh = prompt("child-new", "new");
-    let control = prompt("control", "capture ran");
-    let start = (inherited.len() + fresh.len()) as u64;
-    let (_, b) = transcript(
-        &a_path,
-        "b.jsonl",
-        "sb",
-        &[inherited.clone(), fresh, inherited.clone(), control.clone()].concat(),
-    );
-    bindings.commit(rotate(3, &p, &b, BindingCause::Fork));
-    let owed = observe(&harness, bindings);
-    assert!(!owed.saw(&b, start, start + inherited.len() as u64));
-    assert!(owed.saw(
-        &b,
-        start + inherited.len() as u64,
-        start + inherited.len() as u64 + control.len() as u64
-    ));
 }

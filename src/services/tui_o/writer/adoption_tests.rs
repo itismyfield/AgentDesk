@@ -249,10 +249,44 @@ fn delivered(channel: u64, rows: &[serde_json::Value], delivered: usize) -> Chan
     adopted
 }
 
+/// How far past Legacy's frontier the undelivered records the adopted `channel` reports start.
+fn abandoned_past_frontier(channel: &Channel) -> u64 {
+    let snapshot = channel
+        .pin()
+        .expect("undelivered records do not refuse the channel");
+    let frontier = channel.legacy.frontier.lock().unwrap().unwrap();
+    match snapshot.abandoned() {
+        Some(WriterAlarm::Abandoned { source, from, to }) => {
+            assert_eq!((source, to), (channel.source.clone(), channel.end()));
+            from - frontier
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn assistant_text_past_legacys_frontier_is_reported_undelivered() {
+    // The TUI can write late text after the stop hook, where Legacy's reader ends the turn.
+    let late = [answer("first"), system("stop_hook_summary"), answer("late")];
+    let rows = [&[prompt("q")], &late[..], &[system("turn_duration")]].concat();
+    let channel = delivered(641008, &rows, 3);
+    assert_eq!(abandoned_past_frontier(&channel), 0);
+}
+
 /// The length of `row` as a transcript line.
 fn line_len(row: &serde_json::Value) -> u64 {
     format!("{row}\n").len() as u64
 }
 
-#[path = "adoption_past_stall_tests.rs"]
-mod past_stall;
+#[test]
+fn a_prompt_past_legacys_frontier_is_reported_undelivered() {
+    let first = [prompt("q"), answer("first"), system("stop_hook_summary")];
+    let next = [
+        system("turn_duration"),
+        prompt("next"),
+        system("turn_duration"),
+    ];
+    let channel = delivered(641009, &[first, next].concat(), 3);
+    let quiet = line_len(&system("turn_duration"));
+    assert_eq!(abandoned_past_frontier(&channel), quiet);
+}

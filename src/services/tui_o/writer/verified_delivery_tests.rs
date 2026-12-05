@@ -2,18 +2,12 @@
 //! debt and per-source GC protection, with the readiness gate opened only by the test.
 #[path = "tool_card_provenance_tests.rs"]
 mod tool_card_provenance;
-#[path = "tool_card_codex_tests.rs"]
-mod tool_cards;
-#[path = "turn_summary_codex_verified_tests.rs"]
-mod turn_summaries;
 use super::super::test_support::{Gate, episode_span, len, turn};
 use super::*;
 use crate::services::provider::CancelToken;
 use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::writer::owed::deliver_owed;
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::{
-    self, issue_for_tests,
-};
+use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::issue_for_tests;
 use std::sync::atomic::Ordering;
 
 /// A switched-over Codex channel with an empty sidecar and its sources resumed.
@@ -104,26 +98,49 @@ impl<W> crate::services::tui_o::repost::runner::RepostHook<W> for CountTurns {
     }
 }
 
-/// Re-post holds no exact permit, so a verified channel's actor never runs its turn; the same
-/// actor runs it once the readiness gate is off.
-#[tokio::test(start_paused = true)]
-async fn a_verified_channel_never_runs_the_permitless_repost_turn() {
-    for (channel, ready) in [(584_619, true), (584_620, false)] {
-        let _gate = Gate::open(channel, ready);
-        let (_runtime, store, a) = switched_on(channel);
-        let (writer, _) = owed_writer(opened(&store));
-        let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let writer = writer.with_repost(Some(Box::new(CountTurns(Arc::clone(&turns)))));
-        let bindings = Bindings::on(channel);
-        bindings.bind(None, &a, BindingCause::Startup);
-        let (stop, stopped) = watch::channel(false);
-        let resumed = watch::channel(false).0;
-        let codex = ShadowProvider::Codex;
-        let task = tokio::spawn(run_channel(writer, codex, bindings, stopped, resumed));
-        tokio::time::sleep(POLL_INTERVAL * 3).await;
-        stop.send(true).unwrap();
-        task.await.unwrap();
-        let ran = turns.load(Ordering::SeqCst);
-        assert_eq!(ran == 0, ready, "ready {ready}: {ran} re-post turns");
+#[tokio::test]
+async fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
+    let mut verified = Verified::new(584_627, true);
+    verified.turn(1, &["already posted"], false);
+    verified.read();
+    let Derived::Piece(body) = &verified.collector.log.work[0].derived else {
+        panic!("expected a body piece");
+    };
+    let mut store = opened(&verified.store);
+    let image_key = crate::services::tui_o::shadow::UnitKey {
+        kind: crate::services::tui_o::shadow::UnitKind::ToolImage,
+        native_key: "image:open".into(),
+        ..body.unit_key.clone()
+    };
+    for (serial, unit_key, anchor_id) in [(0, body.unit_key.clone(), 100), (1, image_key, 1000)] {
+        store
+            .append_ledger(LedgerEntry::Prepared {
+                serial,
+                unit_key,
+                piece_index: 0,
+                reply_to: Some(None),
+                local_retry: None,
+                notice_origin: None,
+                anchor_id,
+                epoch: 1,
+                payload: "posted".into(),
+            })
+            .unwrap();
+        if serial == 0 {
+            store
+                .append_ledger(LedgerEntry::Posted {
+                    serial,
+                    msg_id: 1000,
+                    confirmation: None,
+                })
+                .unwrap();
+        }
     }
+    let summary = verified.collector.log.finish_replay(store.ledger());
+    assert!(!summary.deferred);
+    assert_eq!(summary.posted, 1);
+    assert!(
+        verified.collector.log.work.is_empty(),
+        "there is no permit for the body on restart"
+    );
 }

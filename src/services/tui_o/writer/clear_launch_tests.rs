@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::tmux_common as tc;
+use crate::services::tui_o::store::rotation::Boundary;
 use crate::services::tui_o::writer::binding::BindingLog;
 use crate::services::tui_o::writer::rotation::Sources;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*};
@@ -166,4 +167,91 @@ async fn fresh_launch_after_clear_posts_once_across_old_tail_and_restart() {
             .iter()
             .any(|a| matches!(a, WriterAlarm::BoundaryPending { .. }))
     );
+}
+
+#[tokio::test]
+async fn unseen_resume_and_unproven_launches_keep_their_bodies_pending() {
+    for scenario in [
+        "resume",
+        "expected",
+        "channel",
+        "pane",
+        "owner",
+        "missing",
+        "same_nonce",
+    ] {
+        let [a, b, c] = [(); 3].map(|_| uuid::Uuid::new_v4().to_string());
+        let (harness, a_path) = launched(&a);
+        let pane = ProducerPane::launch(&a, &a_path);
+        let mut drive = Drive::new(&harness);
+        drive.capture();
+        let b_path = a_path.with_file_name(format!("{b}.jsonl"));
+        std::fs::write(&b_path, session_row(&b)).unwrap();
+        let mut ctx = context(&pane, &b, "fresh");
+        match scenario {
+            "resume" => ctx.launch_mode = "resume".into(),
+            "expected" => ctx.expected_native_session_id = Some(c.clone()),
+            "channel" => ctx.channel_id = Some(OTHER),
+            "pane" => ctx.tmux_session = "other-pane".into(),
+            "owner" => ctx.owner_runtime_root = "foreign-root".into(),
+            _ => {}
+        }
+        if scenario != "missing" {
+            let nonce = ctx.execution_nonce.clone();
+            publish(ctx);
+            std::fs::write(tc::session_temp_path(pane.tmux, "spawn_nonce"), nonce).unwrap();
+        }
+        register(pane.tmux, CHANNEL, binding(&b_path, &b));
+        let (pending, path) = if scenario == "same_nonce" {
+            drive.capture();
+            let path = a_path.with_file_name(format!("{c}.jsonl"));
+            std::fs::write(&path, session_row(&b)).unwrap();
+            register(pane.tmux, CHANNEL, binding(&path, &b));
+            (b, path)
+        } else {
+            (b, b_path)
+        };
+        append(&path, &row("held", "unproven body"));
+        drive.capture();
+        drive.deliver().await;
+        assert_eq!(harness.port.posts(), Vec::<String>::new(), "{scenario}");
+        let source = source_id_for(&pending, &path).unwrap();
+        let rotation = harness.channel().rotation().unwrap();
+        if matches!(scenario, "channel" | "pane" | "owner") {
+            assert!(
+                rotation.link(&source).is_none(),
+                "{scenario}: no stale source attached"
+            );
+            assert_eq!(
+                pane.bound().as_deref(),
+                Some(a.as_str()),
+                "{scenario}: old binding kept"
+            );
+            assert_eq!(
+                p5::binding_events_since(CHANNEL, 0).unwrap().len(),
+                1,
+                "{scenario}: no nonce consumed"
+            );
+            continue;
+        }
+        assert_eq!(
+            harness.channel().cursor(&source).unwrap().captured_through,
+            std::fs::metadata(&path).unwrap().len(),
+            "{scenario}: body retained in spool"
+        );
+        assert!(
+            matches!(
+                rotation.link(&source).unwrap().boundary,
+                Boundary::Pending { .. }
+            ),
+            "{scenario}"
+        );
+        assert!(
+            harness
+                .alarms
+                .taken()
+                .contains(&WriterAlarm::BoundaryPending { source }),
+            "{scenario}"
+        );
+    }
 }

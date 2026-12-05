@@ -74,25 +74,98 @@ fn register_current(c: &Case, frame: &str) -> Value {
     key
 }
 
+fn enqueue_collector(c: &Case, key: &Value, frame: &str) {
+    let mut bytes = serde_json::to_vec(&json!({"type":"queue-operation","operation":"enqueue",
+        "uuid":"resume-enqueue-only","content":frame}))
+    .unwrap();
+    bytes.push(b'\n');
+    append(&c.path, &bytes);
+    let (path, key, frame) = (c.path.clone(), key.clone(), frame.to_owned());
+    let reader = std::thread::spawn(move || {
+        let registry = history::v2::Registry::runtime().unwrap();
+        history::v2::with_attempt(&registry, NAMESPACE, &key, || {
+            crate::services::claude_tui::busy_inject::await_receipt(
+                (&path, 0, "notice-attempt", &frame),
+                std::time::Instant::now() + std::time::Duration::from_secs(2),
+                std::time::Duration::from_millis(2),
+            )
+        })
+        .unwrap()
+    });
+    assert!(
+        reader.join().unwrap().is_ok(),
+        "the scoped collector ended at enqueue before the user row"
+    );
+}
+
 #[tokio::test(start_paused = true)]
-async fn notice_owner_resume_of_other_source_cannot_exclude_this_source() {
-    let c = Case::new("other-source-resume");
-    launch(&c, false, "native");
+async fn notice_owner_same_source_resume_excludes_late_imessage_row_after_reopen() {
+    let c = Case::new("same-source-resume");
+    let first = launch(&c, false, "native");
     let mut actor = c.open();
     c.run(&mut actor).await;
-    launch(&c, true, "other-native");
+    assert!(
+        actor
+            .writer_mut_for_test()
+            .store()
+            .cursor(&c.source)
+            .is_some()
+    );
+    let resumed = launch(&c, true, "native");
+    assert_ne!(
+        first.context.execution_nonce,
+        resumed.context.execution_nonce
+    );
     let frame = c.frame();
-    register_current(&c, &frame);
-    c.input("foreign-resume", &frame);
+    let key = register_current(&c, &frame);
+    assert_eq!(
+        key["attempt"]["target"]["execution_nonce"],
+        resumed.context.execution_nonce
+    );
+    enqueue_collector(&c, &key, &frame);
+    c.input("resume-owned", &frame);
+    assert!(
+        matches!(
+            history::observed_attempt_checked(
+                "claude",
+                &c.logical,
+                std::slice::from_ref(&frame),
+                Some("resume-owned")
+            )
+            .unwrap(),
+            history::ObservedAttempt::Pending
+        ),
+        "no exact UUID receipt bypasses census attribution"
+    );
+    c.run(&mut actor).await;
+    let evidence = actor
+        .writer_mut_for_test()
+        .store()
+        .ledger()
+        .input_notices()
+        .evidence
+        .values()
+        .find(|e| e.unit_key.as_ref() == Some(&input_key("resume-owned")))
+        .unwrap();
+    assert_eq!(
+        evidence.origin.as_ref().unwrap().execution_nonce,
+        first.context.execution_nonce
+    );
+    c.excluded(&mut actor, "resume-owned");
+    drop(actor);
+    let mut actor = c.open();
+    c.run(&mut actor).await;
+    c.excluded(&mut actor, "resume-owned");
+    c.input("resume-direct-twin", &frame);
     c.run(&mut actor).await;
     assert!(
         actor
             .writer_mut_for_test()
             .store()
             .ledger()
-            .excluded(&input_key("foreign-resume"))
+            .excluded(&input_key("resume-direct-twin"))
             .is_none()
     );
-    assert_eq!(c.notices(), 0);
-    assert_eq!(actor.notice_debt_extra_for_test(), 1);
+    assert_eq!(c.notices(), 1);
+    assert_eq!(actor.notice_debt_extra_for_test(), 0);
 }

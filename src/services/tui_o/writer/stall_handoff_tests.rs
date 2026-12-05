@@ -1,7 +1,14 @@
 use super::*;
+use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::tui_o::writer::activation::test_hook;
 use tokio::time::Instant;
+
+const SOFT: Duration = Duration::from_secs(40 * 60);
 const TICK: Duration = Duration::from_secs(5);
+
+fn candidate() -> Candidate {
+    test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone())
+}
 
 async fn drained(condition: impl Fn() -> bool) {
     for _ in 0..2000 {
@@ -105,30 +112,72 @@ async fn finish(tasks: Vec<tokio::task::JoinHandle<()>>) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn frontier_progress_restarts_both_clocks_at_the_observed_tick() {
+async fn appended_source_at_expiry_lock_refuses_once_without_restarting_the_clock() {
     if !isolated(concat!(
         module_path!(),
-        "::frontier_progress_restarts_both_clocks_at_the_observed_tick"
+        "::appended_source_at_expiry_lock_refuses_once_without_restarting_the_clock"
     )) {
         return;
     }
-    let first = row("m0", "delivered late");
-    let body = [first.clone(), row("m1", "undelivered"), closed()].concat();
-    let stalled = Stalled::new(&body, body.len() as u64, Some(0), Custody::Row);
+    let stalled = Stalled::dead_tail();
     let clock = Clock::new();
     let tasks = stalled.start();
     clock.started().await;
-    clock.to(30 * MINUTE - TICK).await;
-    *stalled.legacy.frontier.lock().unwrap() = Some(first.len() as u64);
-    clock.to(30 * MINUTE).await;
-    clock.to(70 * MINUTE - TICK).await;
-    stalled.assert_waiting("frontier movement restarted the clock");
-    clock.to(70 * MINUTE).await;
-    assert_eq!(adoption(CHANNEL), Adoption::Committed);
-    clock.to(70 * MINUTE + TICK).await;
+    let path = stalled.path.clone();
+    let reached = hook_reached(Step::BeforeLock, move || {
+        append(&path, &[row("m1", "raced"), closed()].concat())
+    });
+    clock.to(SOFT).await;
+    assert!(reached.load(Ordering::SeqCst));
+    stalled.assert_waiting("the pinned source changed before its locked recheck");
+    clock.to(SOFT + 4 * TICK).await;
+    assert_eq!(
+        adoption(CHANNEL),
+        Adoption::Committed,
+        "source stats do not restart delivery clocks"
+    );
     drop(clock);
-    stalled
-        .assert_adopted_at_end(Some(first.len() as u64))
-        .await;
+    stalled.assert_adopted_at_end(Some(0)).await;
     finish(tasks).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn frontier_lost_or_misaligned_after_deferral_never_initializes_for_120_minutes() {
+    if !isolated(concat!(
+        module_path!(),
+        "::frontier_lost_or_misaligned_after_deferral_never_initializes_for_120_minutes"
+    )) {
+        return;
+    }
+    for frontier in [None, Some(5)] {
+        let stalled = Stalled::dead_tail();
+        assert_ne!(std::fs::read(&stalled.path).unwrap()[4], b'\n');
+        let clock = Clock::new();
+        let tasks = stalled.start();
+        clock.started().await;
+        *stalled.legacy.frontier.lock().unwrap() = frontier;
+        clock.to(120 * MINUTE).await;
+        assert!(!stalled.harness.store.has_channel_dir(CHANNEL));
+        assert!(stalled.harness.store.read_init(CHANNEL).unwrap().is_none());
+        assert!(stalled.harness.port.posts().is_empty());
+        assert_eq!(candidate().sends(), (0, 0));
+        if frontier.is_none() {
+            assert_eq!(adoption(CHANNEL), Adoption::Released);
+            assert_eq!(
+                stalled.alarms(),
+                [(
+                    CHANNEL,
+                    WriterAlarm::Released {
+                        detail:
+                            "writer host: adoption held: the delivery record is not authoritative"
+                                .into(),
+                    },
+                )]
+            );
+        } else {
+            stalled.assert_waiting("a frontier inside a record stays invalid past both deadlines");
+        }
+        drop(clock);
+        finish(tasks).await;
+    }
 }

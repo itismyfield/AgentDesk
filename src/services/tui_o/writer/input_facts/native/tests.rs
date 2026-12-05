@@ -127,29 +127,35 @@ fn absorbed(body: &str) -> Value {
 }
 
 #[test]
-fn native_8148_b1_absorption_and_command_order_never_changes_membership() {
-    for order in 0..3 {
-        let f = Fixture::new();
-        f.register("join", "ours");
-        f.append(&[
-            user("external", "direct TUI input"),
-            queue("enqueue", "ours"),
-        ]);
-        match order {
-            0 => f.append(&[absorbed("ours"), command("command", "ours")]),
-            1 => f.append(&[command("command", "ours"), absorbed("ours")]),
-            _ => f.append(&[absorbed("ours")]),
-        }
-        assert!(f.read().is_empty());
-        f.append(&[close()]);
-        let proof = f.read();
-        assert_eq!(proof.len(), 1, "order={order}");
-        assert_eq!(
-            proof[0].run.as_ref().unwrap().native_id.as_deref(),
-            Some("external")
-        );
-        assert_eq!(proof[0].disposition, Disposition::Executed);
-    }
+fn native_8148_b2_known_receipt_rejects_the_first_foreign_row() {
+    let f = Fixture::new();
+    let ticket = f.register("receipt", "same");
+    f.append(&[
+        queue("enqueue", "same"),
+        queue("dequeue", ""),
+        user("one", "same"),
+        close(),
+    ]);
+    assert_eq!(
+        f.history.receipt(
+            "native-b1",
+            &ticket.key,
+            (&f.binding.source.path, 0, "user", Some("two"), "same")
+        ),
+        Some(true)
+    );
+    assert!(
+        f.read().is_empty(),
+        "the first close cannot override the registered receipt"
+    );
+    f.append(&[user("two", "same"), close()]);
+    let proof = f.read();
+    assert_eq!(proof.len(), 1);
+    assert_eq!(
+        proof[0].run.as_ref().unwrap().native_id.as_deref(),
+        Some("two")
+    );
+    assert_eq!(proof[0].disposition, Disposition::Executed);
 }
 
 impl Fixture {

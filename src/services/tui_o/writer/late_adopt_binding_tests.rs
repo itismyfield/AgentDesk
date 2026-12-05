@@ -3,7 +3,6 @@
 use super::late_host::{Legacy, closed, seed};
 use super::*;
 use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
-use crate::services::tui_o::writer::activation::test_hook::{self, Step};
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget,
 };
@@ -231,58 +230,6 @@ impl Fixture {
         assert_eq!(handles.len(), 1, "a real host must be created");
         handles.pop().unwrap()
     }
-    async fn deliver_old(&self) -> (SourceId, u64) {
-        let result = claim_then_send(Some(BodyClaim::new(CHANNEL, Some(ClaudeTui))), || async {
-            self.old
-                .lock()
-                .unwrap()
-                .push("old delivered payload".into());
-            append(&self.path, &row("binding-old", "old delivered payload"));
-            append(&self.path, &closed());
-            self.legacy.frontier.store(
-                std::fs::metadata(&self.path).unwrap().len(),
-                Ordering::SeqCst,
-            );
-        })
-        .await
-        .unwrap();
-        assert_eq!(result, BodySend::Sent(()));
-        test_override::with_channels(|boot| {
-            assert_eq!(boot.unwrap().candidate(CHANNEL).unwrap().sends(), (1, 1))
-        });
-        (
-            source_id_for("s1", &self.path).unwrap(),
-            std::fs::metadata(&self.path).unwrap().len(),
-        )
-    }
-    async fn assert_new_once(&self, end: u64) {
-        for _ in 0..20 {
-            if self.ready.accepts(CHANNEL) {
-                break;
-            }
-            tokio::time::advance(Duration::from_secs(5)).await;
-            spin().await;
-        }
-        assert!(
-            self.ready.accepts(CHANNEL),
-            "host did not adopt: {:?}",
-            self.io.base.alarms.0.lock().unwrap()
-        );
-        assert_eq!(adoption(CHANNEL), Adoption::Committed);
-        let init = self.harness.store.read_init(CHANNEL).unwrap().unwrap();
-        assert_eq!(init.sources[0].delivery_start, end);
-        assert!(
-            self.harness.port.posts().is_empty(),
-            "O must not repost the delivered old body"
-        );
-        append(
-            &self.path,
-            &row("binding-new", "unique binding new payload"),
-        );
-        polls(3).await;
-        assert_eq!(self.harness.port.posts(), ["unique binding new payload"]);
-        assert_eq!(*self.old.lock().unwrap(), ["old delivered payload"]);
-    }
 }
 
 async fn spin() {
@@ -292,40 +239,66 @@ async fn spin() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn late_adopt_binding_closed_watch_is_bounded_and_retries_at_five_seconds() {
+async fn late_adopt_binding_legacy_send_while_the_boundary_reads_custody_keeps_the_whole_history() {
     if !test_override::isolated_binding_case(concat!(
         module_path!(),
-        "::late_adopt_binding_closed_watch_is_bounded_and_retries_at_five_seconds"
+        "::late_adopt_binding_legacy_send_while_the_boundary_reads_custody_keeps_the_whole_history"
     )) {
         return;
     }
-    let f = Fixture::new(true);
+    let f = Fixture::new(false);
+    let mut sources = Vec::new();
+    for name in ["first", "second"] {
+        let path = f.harness._runtime.path().join(format!("{name}.jsonl"));
+        std::fs::write(
+            &path,
+            [row(name, "delivered before a restart"), closed()].concat(),
+        )
+        .unwrap();
+        sources.push(source_id_for(name, &path).unwrap());
+    }
+    append(&f.path, &row("binding-old", "old delivered payload"));
+    append(&f.path, &closed());
+    let end = std::fs::metadata(&f.path).unwrap().len();
+    f.legacy.frontier.store(end, Ordering::SeqCst);
+    sources.push(source_id_for("s1", &f.path).unwrap());
+    let events = (sources.iter().enumerate())
+        .map(|(index, source)| bound(index as u64 + 1, source.clone()))
+        .collect();
+    f.io.log.replace(events);
+    // A Legacy body completes between the boundary's first look at its sends and its custody read.
+    *f.io.on_custody.lock().unwrap() = Some(Box::new(|| {
+        let claim = Some(BodyClaim::new(CHANNEL, Some(ClaudeTui)));
+        let sent = futures::executor::block_on(claim_then_send(claim, || async {}));
+        assert_eq!(sent.unwrap(), BodySend::Sent(()));
+    }));
     let handle = f.start();
-    spin().await;
-    let initial = f.io.log.reads.load(Ordering::SeqCst);
-    assert!(
-        (1..=3).contains(&initial),
-        "closed watch must be disabled after its one closure wake"
+    for _ in 0..10 {
+        tokio::time::advance(Duration::from_secs(5)).await;
+        spin().await;
+    }
+    test_override::with_channels(|boot| {
+        assert_eq!(boot.unwrap().candidate(CHANNEL).unwrap().sends(), (1, 1))
+    });
+    assert_eq!(adoption(CHANNEL), Adoption::Released);
+    let (rotated, first) = (sources[1].path.display(), sources[0].path.display());
+    let expected = format!(
+        "source {rotated} was bound while the adoption waited (seq 2; baseline {first}@1; boundary 0;"
     );
-    spin().await;
-    assert_eq!(f.io.log.reads.load(Ordering::SeqCst), initial);
-    let (source, end) = f.deliver_old().await;
-    f.io.log.replace(vec![bound(1, source)]);
-    tokio::time::advance(Duration::from_secs(4)).await;
-    spin().await;
-    assert_eq!(f.io.log.reads.load(Ordering::SeqCst), initial);
-    tokio::time::advance(Duration::from_secs(1)).await;
-    spin().await;
+    let released = f.io.base.alarms.released();
     assert!(
-        f.io.log.reads.load(Ordering::SeqCst) > initial,
-        "fallback must reread the actual host log"
+        released
+            .iter()
+            .any(|(_, detail)| detail.contains(&expected)),
+        "{released:?}"
     );
-    f.assert_new_once(end).await;
+    assert!(!init_path(&f.harness, CHANNEL).exists());
+    assert!(f.harness.port.posts().is_empty());
     handle.stop_and_join().await.unwrap();
 }
 
-#[path = "late_adopt_childheld_tests.rs"]
-mod childheld;
-
 #[path = "late_adopt_child_boundary_tests.rs"]
 mod child_boundaries;
+
+#[path = "late_adopt_childheld_tests.rs"]
+mod childheld;

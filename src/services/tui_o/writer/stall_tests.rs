@@ -134,6 +134,20 @@ impl Stalled {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_turn_opened_and_closed_during_the_stall_restarts_it() {
+    let stalled = Stalled::dead_tail();
+    let tasks = stalled.start();
+    tokio::time::sleep(30 * MINUTE).await;
+    append(&stalled.path, &row("m1", "again"));
+    tokio::time::sleep(15 * MINUTE).await;
+    stalled.assert_waiting("an open turn blocks the expired clock");
+    append(&stalled.path, &closed());
+    retried().await;
+    stalled.assert_adopted_at_end(Some(0)).await;
+    abort(tasks);
+}
+
 async fn stall_not_restarted_by(nudge: impl FnOnce(&Stalled), settle: impl FnOnce(&Stalled)) {
     let stalled = Stalled::dead_tail();
     let tasks = stalled.start();
@@ -149,8 +163,12 @@ async fn stall_not_restarted_by(nudge: impl FnOnce(&Stalled), settle: impl FnOnc
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_cursor_that_moves_restarts_the_stall() {
-    stall_not_restarted_by(|s| s.legacy.at(0), |s| s.legacy.at(s.len())).await;
+async fn an_active_custody_seen_once_restarts_the_stall() {
+    stall_not_restarted_by(
+        |s| *s.io.custody.lock().unwrap() = Ok(Custody::Active),
+        |s| *s.io.custody.lock().unwrap() = Ok(Custody::Row),
+    )
+    .await;
 }
 
 #[path = "stall_handoff_tests.rs"]

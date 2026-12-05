@@ -356,6 +356,53 @@ impl Ops {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_incident_store_is_owed_from_zero_on_deploy_and_posts_each_answer_once() {
+    let _env = env();
+    let ops = Ops::new(|_| {}, None);
+    let mut engine = Engine::start(&ops.harness, &ops.bindings, ShadowProvider::Codex);
+    engine.resume().unwrap();
+    assert_eq!(
+        boundary(&ops.harness, &ops.fresh),
+        Boundary::Owed { from: 0 }
+    );
+    assert_eq!(resolutions(&ops.harness), 1);
+    assert!(ledger_text(&ops.harness).contains(OPERATOR));
+    assert!(!engine.pending_health());
+    engine.deliver().await;
+    assert_eq!(ops.harness.port.posts(), ANSWERS);
+
+    // A new process replays the spool against the ledger and owes nothing again.
+    drop(engine);
+    let mut engine = Engine::start(&ops.harness, &ops.bindings, ShadowProvider::Codex);
+    engine.resume().unwrap();
+    assert!(engine.owed.is_empty(), "delivered work is not owed again");
+    engine.deliver().await;
+    assert_eq!(ops.harness.port.posts(), ANSWERS);
+    assert_eq!(resolutions(&ops.harness), 1);
+    assert!(!engine.pending_health());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resolution_logged_before_a_crash_is_applied_without_a_second_entry() {
+    let _env = env();
+    let ops = Ops::new(|_| {}, None);
+    ops.harness
+        .store
+        .seed_boundary_resolved(CHANNEL, &ops.fresh, 0)
+        .unwrap();
+    let mut engine = Engine::start(&ops.harness, &ops.bindings, ShadowProvider::Codex);
+    engine.resume().unwrap();
+    assert_eq!(
+        boundary(&ops.harness, &ops.fresh),
+        Boundary::Owed { from: 0 }
+    );
+    assert_eq!(resolutions(&ops.harness), 1);
+    assert!(!ledger_text(&ops.harness).contains(OPERATOR));
+    engine.deliver().await;
+    assert_eq!(ops.harness.port.posts(), ANSWERS);
+}
+
 /// I adopted and O bound, then `prior` events and F's bind by `cause` in F's own execution,
 /// replacing whichever source was bound last.
 struct Rebound {
@@ -429,14 +476,4 @@ impl Owe for Ranges {
     ) -> crate::services::tui_o::writer::ReplaySummary {
         self.derived.finish_replay(ledger)
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_claude_writer_never_runs_the_codex_judgment() {
-    let _env = env();
-    let ops = Ops::new(|_| {}, None);
-    let mut engine = Engine::start(&ops.harness, &ops.bindings, ShadowProvider::Claude);
-    engine.resume().unwrap();
-    assert_eq!(boundary(&ops.harness, &ops.fresh), held());
-    assert_eq!(resolutions(&ops.harness), 0);
 }

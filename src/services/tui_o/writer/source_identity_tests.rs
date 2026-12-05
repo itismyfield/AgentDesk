@@ -1,6 +1,8 @@
 //! A Claude hook may fill the empty session of a stored source on a renumbered dev: O reads it as
 //! that source, keeps sources already stored apart, and halts on changed earlier bytes.
 
+use std::io::{Seek, SeekFrom};
+
 use super::*;
 use crate::services::tui_o::shadow::capture::renumber;
 use crate::services::tui_o::store::rotation::{Boundary, SourceLink};
@@ -59,6 +61,39 @@ fn halted_with(alarms: &[WriterAlarm], wanted: &str) -> bool {
     matches!(alarms.last(), Some(WriterAlarm::Halted { detail }) if detail.contains(wanted))
 }
 
+/// Stores `d` beside `w` as a writer before this change applied seq 2's resume: link, cursor,
+/// then checkpoint. `ahead` also spools `d` past `w`'s cursor and names `w` its parent.
+fn stored_apart(harness: &Harness, w: &SourceId, d: &SourceId, ahead: bool) -> SourceLink {
+    let mut store = harness.channel();
+    let link = SourceLink {
+        source: d.clone(),
+        seq: 2,
+        parent: ahead.then(|| w.clone()),
+        hot_candidate: None,
+        committed_at: Utc::now(),
+        boundary: Boundary::Pending {
+            candidates: vec![0],
+        },
+    };
+    let mut rotation = store.rotation().unwrap();
+    rotation.links.insert(source_key(d), link.clone());
+    store.write_rotation(&rotation).unwrap();
+    let attached = store.attach_source(d).unwrap();
+    if ahead {
+        append(&w.path, &row("m2", "second"));
+        let mut capture = SourceCapture::reopen(d.clone(), 0, &attached.prefix_hash).unwrap();
+        let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+            panic!("capture failed");
+        };
+        store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+        assert!(
+            store.cursor(d).unwrap().captured_through > store.cursor(w).unwrap().captured_through
+        );
+    }
+    store.set_binding_checkpoint(2).unwrap();
+    link
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_filled_return_to_an_empty_session_source_survives_restarts_without_reviving_its_old_hop()
 {
@@ -95,6 +130,201 @@ async fn a_filled_return_to_an_empty_session_source_survives_restarts_without_re
             WriterAlarm::Halted { .. } | WriterAlarm::HaltedMissingSource { .. }
         )));
         assert_eq!(harness.channel().binding_checkpoint().unwrap(), Some(3));
+        halt(stop, task).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_filled_rebind_onto_a_stored_source_whose_bytes_changed_halts_without_attaching() {
+    let body = row("m0", &"x".repeat(6000));
+    for case in ["rewritten", "other inode"] {
+        let (harness, path, w, bindings) = started_empty(&body);
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        append(&path, &row("m1", "first"));
+        polls(3).await;
+        let mut filled = named(&w, "A");
+        if case == "rewritten" {
+            // Far behind the tail a poll re-reads, so only the bind's own check sees it.
+            let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.seek(SeekFrom::Start(40)).unwrap();
+            file.write_all(b"y").unwrap();
+        } else {
+            filled.ino += 1;
+        }
+        bindings.commit(resume(2, &w, &filled));
+        polls(3).await;
+        assert!(task.is_finished(), "{case}");
+        let wanted = match case {
+            "rewritten" => "source bytes before the cursor changed",
+            _ => "bound source: source replaced",
+        };
+        let alarms = harness.alarms.taken();
+        assert!(halted_with(&alarms, wanted), "{case}: {alarms:?}");
+        assert_eq!(copies(&harness, &w), 1, "{case}");
+        if case == "rewritten" {
+            let rotation = harness.channel().rotation().unwrap();
+            assert_eq!(alarms.len(), 1);
+            assert!(rotation.links.is_empty() && rotation.successors.is_empty());
+        }
+        assert_eq!(harness.channel().binding_checkpoint().unwrap(), Some(1));
+        assert_eq!(harness.port.posts(), ["first"], "{case}");
+        drop(stop);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_start_names_its_missing_baseline_alias_as_missing() {
+    let (harness, path, w, bindings) = started_empty(&row("m0", "before the loss"));
+    bindings.commit(resume(2, &w, &named(&w, "A")));
+    std::fs::remove_file(&path).unwrap();
+    let (_stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    polls(3).await;
+    assert!(task.is_finished());
+    let alarms = harness.alarms.taken();
+    assert!(
+        matches!(alarms.last(), Some(WriterAlarm::HaltedMissingSource { source, .. }) if *source == w),
+        "{alarms:?}"
+    );
+    assert_eq!(harness.channel().binding_checkpoint().unwrap(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn device_change_resume_preserves_delivery_and_legacy_pending_across_restarts() {
+    for legacy in [false, true] {
+        let pair = std::env::var_os("ADK_OBS_DEVICE_PAIR").map(PathBuf::from);
+        let backing = pair.as_ref().map(|root| {
+            let before = tempfile::tempdir_in(root.join("before")).unwrap();
+            let after = tempfile::tempdir_in(root.join("after")).unwrap();
+            for dir in [&before, &after] {
+                std::fs::write(dir.path().join("t.jsonl"), b"").unwrap();
+            }
+            (before, after)
+        });
+        let body = row("m0", "already delivered");
+        let mut original = None;
+        let harness = Harness::build(|root| {
+            let path = root.join("t.jsonl");
+            if let Some((before, _)) = &backing {
+                std::os::unix::fs::symlink(before.path().join("t.jsonl"), &path).unwrap();
+            }
+            std::fs::write(&path, &body).unwrap();
+            let source_id = source_id_for("", &path).unwrap();
+            original = Some(source_id.clone());
+            vec![InitSource {
+                source_id,
+                delivery_start: body.len() as u64,
+                prefix_hash: hex::encode(Sha256::digest(&body)),
+            }]
+        });
+        let old = original.unwrap();
+        let bindings = Arc::new(FakeBindings::new());
+        bindings.commit(bound(
+            1,
+            None,
+            BindingTarget::Source(old.clone()),
+            BindingCause::Startup,
+            None,
+        ));
+        harness.gate.acquired();
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        append(&old.path, &row("m1", "before device change"));
+        polls(3).await;
+        halt(stop, task).await;
+        let _simulated = if let Some((before, after)) = &backing {
+            let next = after.path().join("t.jsonl");
+            std::fs::copy(before.path().join("t.jsonl"), &next).unwrap();
+            std::fs::remove_file(&old.path).unwrap();
+            std::os::unix::fs::symlink(next, &old.path).unwrap();
+            None
+        } else {
+            Some(renumber::shift(&old.path, REBOOT))
+        };
+        let new = named(&old, "filled-session");
+        assert_ne!(old.dev, new.dev);
+        assert_eq!(old.ino, new.ino, "device renumbering preserves inode");
+        assert_eq!(old.path, new.path);
+        if pair.is_some() {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&old.path).unwrap().dev(), new.dev);
+            println!(
+                "REAL_DEVICE_CHANGE legacy={legacy} old_dev={} new_dev={} ino={}",
+                old.dev, new.dev, new.ino
+            );
+        }
+        bindings.commit(resume(2, &old, &new));
+        if legacy {
+            stored_apart(&harness, &old, &new, false);
+        }
+        for restart in 0..3 {
+            let (stop, task) =
+                spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+            if restart == 0 {
+                append(&old.path, &row("m2", "after device change"));
+            }
+            polls(3).await;
+            assert!(!task.is_finished(), "legacy={legacy} restart={restart}");
+            assert_eq!(
+                harness.port.posts(),
+                ["before device change", "after device change"]
+            );
+            let store = harness.channel();
+            assert_eq!(store.cursors().count(), if legacy { 2 } else { 1 });
+            let pending = store
+                .rotation()
+                .unwrap()
+                .links
+                .values()
+                .filter(|link| matches!(link.boundary, Boundary::Pending { .. }))
+                .count();
+            assert_eq!(pending, usize::from(legacy));
+            let alarms = harness.alarms.taken();
+            assert!(!alarms.iter().any(|alarm| matches!(
+                alarm,
+                WriterAlarm::Halted { .. } | WriterAlarm::HaltedMissingSource { .. }
+            )));
+            assert_eq!(
+                alarms
+                    .iter()
+                    .filter(|alarm| matches!(alarm, WriterAlarm::BoundaryPending { .. }))
+                    .count(),
+                usize::from(legacy)
+            );
+            halt(stop, task).await;
+        }
+    }
+}
+
+// A cursor the resume preflight continues is the one the writer reads on: after an exact name, a
+// renumbered dev or an empty session's filled rebind, only what follows the resume is posted.
+#[tokio::test(start_paused = true)]
+async fn a_cursor_the_resume_preflight_continues_is_read_on_without_reposting() {
+    for variant in ["exact", "renumbered", "empty"] {
+        let body = row("m0", "before the switch");
+        let (harness, path, stored, bindings) = match variant {
+            "empty" => started_empty(&body),
+            _ => started(&body),
+        };
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        append(&path, &row("m1", "first"));
+        polls(3).await;
+        halt(stop, task).await;
+        let _reboot = (variant == "renumbered").then(|| renumber::shift(&path, REBOOT));
+        let session = if variant == "empty" { "A" } else { "s1" };
+        let resumed = named(&stored, session);
+        let cursors = harness.channel().cursors().cloned().collect::<Vec<_>>();
+        let continues = crate::services::tui_o::writer::claude_cursor_continues(&cursors, &resumed);
+        assert_eq!(continues, Ok(true), "{variant}");
+        bindings.commit(resume(2, &stored, &resumed));
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        append(&path, &row("m2", "after the resume"));
+        polls(3).await;
+        assert!(!task.is_finished(), "{variant}");
+        assert_eq!(
+            harness.port.posts(),
+            ["first", "after the resume"],
+            "{variant}"
+        );
+        assert_eq!(harness.alarms.taken(), [], "{variant}");
         halt(stop, task).await;
     }
 }

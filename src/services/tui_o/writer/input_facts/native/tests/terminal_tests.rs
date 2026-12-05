@@ -90,6 +90,82 @@ fn witness(
     }
 }
 
+#[test]
+fn native_8148_terminal_raw_eof_closes_only_the_open_run_at_the_capture_cursor() {
+    let f = Fixture::new();
+    let ticket = f.register("ours", "our request");
+    f.append(&[user("own", "our request")]);
+    f.receipt(&ticket, "own", "our request");
+    let bytes = std::fs::read(&f.binding.source.path).unwrap();
+    let c = bytes.len() as u64;
+    let hash = hex::encode(sha2::Sha256::digest(&bytes));
+    let seed = Projection::reopen(f.binding.clone(), c, &hash)
+        .unwrap()
+        .1
+        .unwrap();
+    let registrations = f.history.native_classification_registrations().unwrap();
+    let stamp = registrations_fingerprint(&registrations).unwrap();
+    let witness = |through: u64| witness(&f, (through, c + 40), &stamp, false);
+    let raw = witness(c);
+    let closed = seed.analyze_closed(&registrations, Some(&raw)).unwrap();
+    let [evidence] = closed.evidence.as_slice() else {
+        panic!("one result: {closed:?}")
+    };
+    assert_eq!(evidence.disposition, Disposition::Executed);
+    assert_eq!(
+        (evidence.closer_range, evidence.raw.as_ref()),
+        (Some(raw.range()), Some(&raw))
+    );
+    let early = seed.analyze_closed(&registrations, Some(&witness(c - 1)));
+    assert_eq!(early.unwrap(), seed.analyze(&registrations).unwrap());
+    let observed = |raw: &terminal::RawWitness, held: bool| {
+        let mut evidence = evidence.clone();
+        evidence.raw = Some(raw.clone());
+        let observed = Observation {
+            devices: Vec::new(),
+            binding: f.binding.clone(),
+            generation: 1,
+            binding_seq: 1,
+            revision: 1,
+            through: c,
+            registrations_fingerprint: stamp.clone(),
+            terminal: held.then(|| raw.clone()),
+            evidence: vec![evidence.clone()],
+            receipts: Vec::new(),
+        };
+        terminal::within(&observed, &evidence)
+    };
+    assert!(observed(&raw, true) && !observed(&raw, false));
+    let forgeries: [fn(&mut terminal::RawWitness); 5] = [
+        |r| r.execution_nonce.push('0'),
+        |r| r.aborted = true,
+        |r| r.tail.fingerprint.ino += 1,
+        |r| r.tail.fingerprint.len += 1,
+        |r| r.registrations_fingerprint.push('0'),
+    ];
+    for forge in forgeries {
+        let mut forged = raw.clone();
+        forge(&mut forged);
+        assert!(!observed(&forged, true), "{forged:?}");
+    }
+    f.append(&[close()]);
+    let bytes = std::fs::read(&f.binding.source.path).unwrap();
+    let hash = hex::encode(sha2::Sha256::digest(&bytes));
+    let at = bytes.len() as u64;
+    let seed = Projection::reopen(f.binding.clone(), at, &hash)
+        .unwrap()
+        .1
+        .unwrap();
+    let late = seed
+        .analyze_closed(&registrations, Some(&witness(at)))
+        .unwrap();
+    assert_eq!(
+        late,
+        seed.analyze(&registrations).unwrap(),
+        "a closed run takes no second closer"
+    );
+}
+
 const WRAPPED: &str =
     "<pasted_content id=\"abcd\">\n[User: ann] our original\n</pasted_content id=\"abcd\">";
 

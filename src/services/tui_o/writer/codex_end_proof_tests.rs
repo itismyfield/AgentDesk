@@ -217,6 +217,86 @@ async fn a_codex_seal_never_proves_an_edge_that_a_later_binding_replaced() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn codex_end_only_and_mismatched_identity_evidence_never_prove_a_hop() {
+    let _contexts = contexts();
+    for case in [
+        "end_only",
+        "binding_nonce",
+        "binding_pane",
+        "end_source",
+        "seal_source",
+        "end_inode",
+        "seal_inode",
+        "old_snapshot",
+        "new_snapshot",
+        "host",
+        "root",
+        "seal_sequence",
+        "replaced_native_file",
+        "non_cli_native_source",
+    ] {
+        let fixture = Fixture::new();
+        let mut hop = codex_hop(2, Some(&fixture.old), &fixture.new, &fixture.new_context);
+        match case {
+            "binding_nonce" => hop.execution_nonce = uuid::Uuid::new_v4().simple().to_string(),
+            "binding_pane" => hop.tmux_session = "other-pane".into(),
+            _ => {}
+        }
+        fixture.bindings.commit(hop);
+        let (mut sources, mut writer, ..) = fixture.engine(false, SystemTime::now());
+        assert_eq!(successor(&fixture.harness, &fixture.old).proof, None);
+        let mut end = fixture.end();
+        let mut seal = fixture.seal(2);
+        match case {
+            "end_source" => {
+                end.source = native(fixture.old_path.parent().unwrap(), "other-old", b"").1
+            }
+            "seal_source" => {
+                seal.source = native(fixture.old_path.parent().unwrap(), "other-new", b"").1
+            }
+            "end_inode" => end.source.ino += 1,
+            "seal_inode" => seal.source.ino += 1,
+            "old_snapshot" => end.context.created_at += chrono::TimeDelta::nanoseconds(1),
+            "new_snapshot" => seal.context.created_at += chrono::TimeDelta::nanoseconds(1),
+            "host" => {
+                end.host = "another-host".into();
+                end.context.host = Some(end.host.clone());
+                seal.context.host = Some(end.host.clone());
+            }
+            "root" => end.provider_root = end.provider_root.parent().unwrap().to_path_buf(),
+            "seal_sequence" => seal.binding_seq = 3,
+            _ => {}
+        }
+        fixture.publish(&end, (case != "end_only").then_some(&seal));
+        if case == "replaced_native_file" {
+            let saved = fixture.new_path.with_extension("saved");
+            std::fs::rename(&fixture.new_path, &saved).unwrap();
+            std::fs::copy(&saved, &fixture.new_path).unwrap();
+            let replacement = source_id_for(&fixture.new.session_id, &fixture.new_path).unwrap();
+            assert_ne!(
+                replacement.ino, fixture.new.ino,
+                "fixture replaces the inode"
+            );
+        }
+        if case == "non_cli_native_source" {
+            let bytes = std::fs::read(&fixture.new_path).unwrap();
+            let mut rows = bytes.split_inclusive(|byte| *byte == b'\n');
+            let mut meta: serde_json::Value = serde_json::from_slice(rows.next().unwrap()).unwrap();
+            meta["payload"]["source"] = "exec".into();
+            let rewritten = [codex_line(meta), rows.flatten().copied().collect()].concat();
+            std::fs::write(&fixture.new_path, rewritten).unwrap();
+        }
+        sources.follow(&mut writer).unwrap();
+        assert_eq!(
+            successor(&fixture.harness, &fixture.old).proof,
+            None,
+            "{case} must not supply rotation proof"
+        );
+        assert!(!retired(&fixture.harness, &fixture.old), "{case}");
+    }
+}
+
 async fn deliver_all(writer: &mut Writer, owed: &mut VecDeque<Derived>) {
     while let Some(item) = owed.pop_front() {
         writer.deliver(&item).await;

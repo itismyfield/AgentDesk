@@ -1,18 +1,130 @@
 #![cfg(unix)]
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use chrono::Utc;
+
+use super::confirm::{self, Verdict};
 use super::deliver::{self, ChannelWriter, Step};
 use super::pieces::{self, Derived, PieceWork, UnitDeriver};
 use super::test_support::*;
 use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
+use crate::services::tui_o::store::InitSource;
 use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
-use crate::services::tui_o::store::{ChannelStore, InitSource, Initialized};
-use chrono::Utc;
+
+#[tokio::test(start_paused = true)]
+async fn a_piece_is_prepared_under_ownership_then_posted_once() {
+    let harness = Harness::new();
+    let epoch = harness.gate.acquired();
+    let mut writer = harness.writer();
+    assert_eq!(writer.deliver(&piece("m1", "hello")).await, Step::Done);
+    assert_eq!(writer.deliver(&piece("m1", "hello")).await, Step::Done);
+    assert_eq!(harness.port.posts(), ["hello"]);
+    assert_eq!(*harness.port.prepared_before_post.lock().unwrap(), [true]);
+    let ledger = writer.store().ledger();
+    assert_eq!(
+        (ledger.anchor(), ledger.piece(0).map(|piece| piece.epoch)),
+        (1000, Some(epoch))
+    );
+    assert_eq!(outcome(&mut writer, "m1"), Some(PieceOutcome::Posted(1000)));
+    assert_eq!(harness.lease.released.load(Ordering::SeqCst), 1);
+    assert_eq!(harness.alarms.taken(), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn settlement_ignores_empty_bot_messages_when_matching_payload() {
+    use crate::test_support::wait::await_within;
+
+    const PAYLOAD: &str = "-# 아래에 응답이 이어집니다.";
+    let port = FakePort::default();
+    let cap = confirm::LAST_LOOK + confirm::READ_TIMEOUT;
+    let settle = || await_within(confirm::settle(&port, CHANNEL, 0, PAYLOAD, false, &[]), cap);
+
+    port.say(BOT, "");
+    assert_eq!(settle().await, Verdict::NotFound);
+    let fallback = port.say(BOT, "different text");
+    assert!(matches!(settle().await, Verdict::Unresolved(_)));
+    let is_attributed_fallback = |message: &SeenMessage| message.id == fallback.id;
+    let filtered = confirm::settle_filtered(
+        &port,
+        CHANNEL,
+        0,
+        PAYLOAD,
+        false,
+        &[],
+        is_attributed_fallback,
+    );
+    assert_eq!(await_within(filtered, cap).await, Verdict::NotFound);
+    let posted = port.say(BOT, PAYLOAD);
+    assert_eq!(settle().await, Verdict::Posted(posted.id));
+}
+
+/// Answers every history read with a full page of chatter just inside the read timeout.
+struct SlowPages;
+
+impl DiscordPort for SlowPages {
+    fn bot_id(&self) -> u64 {
+        BOT
+    }
+
+    fn post(&self, _: u64, _: String) -> impl Future<Output = PostOutcome> + Send + 'static {
+        std::future::pending()
+    }
+
+    async fn history_after(&self, _: u64, after: u64) -> Result<Vec<SeenMessage>, String> {
+        let just_inside = confirm::READ_TIMEOUT - std::time::Duration::from_millis(100);
+        tokio::time::sleep(just_inside).await;
+        let chatter = |n| SeenMessage {
+            id: after + n,
+            author_id: 7,
+            content: "chatter".into(),
+        };
+        Ok((1..=confirm::HISTORY_PAGE as u64).map(chatter).collect())
+    }
+
+    async fn message(&self, _: u64, _: u64) -> Result<Option<SeenMessage>, String> {
+        Ok(None)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_prepared_left_by_a_crash_is_settled_before_the_next_post() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut channel = harness.channel();
+    for (serial, payload) in [(0, "never sent"), (1, "was sent")] {
+        let (unit_key, payload) = (unit(&format!("c{serial}")), payload.to_string());
+        let anchor_id = channel.ledger().anchor();
+        let prepared = LedgerEntry::Prepared {
+            reply_to: None,
+            notice_origin: None,
+            local_retry: None,
+            serial,
+            unit_key,
+            piece_index: 0,
+            payload,
+            anchor_id,
+            epoch: 1,
+        };
+        channel.append_ledger(prepared).unwrap();
+        if serial == 0 {
+            channel
+                .append_ledger(LedgerEntry::NotFound { serial })
+                .unwrap();
+        }
+    }
+    harness.port.say(BOT, "was sent");
+    let mut writer = harness.writer();
+    assert_eq!(writer.deliver(&piece("m1", "next")).await, Step::Done);
+    assert_eq!(outcome(&mut writer, "c1"), Some(PieceOutcome::Posted(1000)));
+    assert_eq!(outcome(&mut writer, "m1"), Some(PieceOutcome::Posted(1001)));
+    assert_eq!(harness.port.posts(), ["next"]);
+}
 
 /// A writer opened after a restart learns O's newest post from the recovered ledger.
 #[tokio::test(start_paused = true)]
@@ -29,23 +141,19 @@ async fn a_restarted_writer_recovers_the_newest_post_from_its_ledger() {
     let _restarted = harness.writer();
     assert!(deliver::last_posted(CHANNEL) >= Some(posted));
 }
-#[path = "notice_retry_tests.rs"]
-mod notice_retry_tests;
+
 #[path = "tool_card_replay_tests.rs"]
 mod tool_card_replay;
 
 #[path = "actor_tests.rs"]
 pub(crate) mod actor;
-#[path = "operator_resume_tests.rs"]
-mod operator_resume;
 #[path = "tool_result_tests.rs"]
 mod tool_result_tests;
-#[path = "turn_summary_replay_tests.rs"]
-mod turn_summary_replay;
 
 #[path = "boundary_pending_health_tests.rs"]
 mod boundary_pending_health_tests;
 #[path = "codex_launch_cause_tests.rs"]
 mod codex_launch_cause;
-#[path = "restart_notice_tests.rs"]
-mod restart_notice_tests;
+
+#[path = "turn_summary_replay_tests.rs"]
+mod turn_summary_replay;

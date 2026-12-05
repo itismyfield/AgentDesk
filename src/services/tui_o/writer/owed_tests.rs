@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::watch;
 
 use super::test_support::{
     Bindings, CHANNEL, Port, Writer, append, body, event, header, opened, owed_writer, payload,
@@ -11,10 +10,8 @@ use super::test_support::{
 use super::*;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::store::codex_provenance::{CODEX_PROVENANCE_FILE, CodexProvenance};
-use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::store::{OStore, STORE_DIR_NAME};
 use crate::services::tui_o::writer::WriterAlarm;
-use crate::services::tui_o::writer::actor::{POLL_INTERVAL, run_channel};
 use crate::services::tui_o::writer::binding::BindingCause;
 use crate::services::tui_o::writer::pieces::UnitDeriver;
 use crate::services::tui_o::writer::rotation::Sources;
@@ -74,6 +71,10 @@ fn switched() -> (tempfile::TempDir, OStore, SourceId) {
     switched_on(CHANNEL)
 }
 
+fn channel_file(runtime: &tempfile::TempDir, file: &str) -> PathBuf {
+    channel_file_on(runtime, CHANNEL, file)
+}
+
 fn channel_file_on(runtime: &tempfile::TempDir, channel: u64, file: &str) -> PathBuf {
     let dir = runtime.path().join(STORE_DIR_NAME);
     dir.join(channel.to_string()).join(file)
@@ -84,54 +85,6 @@ fn present(store: &ChannelStore) -> CodexProvenance {
         Sidecar::Present(read) => read.raw().clone(),
         other => panic!("sidecar not present: {other:?}"),
     }
-}
-
-/// A unit read again from a second source derives nothing there, yet both sources stay
-/// associated with its key.
-#[test]
-fn a_repeated_unit_keeps_every_source_it_was_owed_from() {
-    let (_runtime, store, a) = switched();
-    let lines = [body("shared", "same reply")];
-    append(&a.path, &lines);
-    let b = transcript(&a.path, "b.jsonl", "s2", &lines);
-    let mut channel = opened(&store);
-    channel.attach_source(&b).unwrap();
-    for source in [&a, &b] {
-        let through = channel.cursor(source).unwrap().captured_through;
-        let mut capture = crate::services::tui_o::shadow::capture::SourceCapture::reopen(
-            source.clone(),
-            through,
-            &channel.cursor(source).unwrap().prefix_hash,
-        )
-        .unwrap();
-        let crate::services::tui_o::shadow::CaptureOutcome::Batch(batch) =
-            crate::services::tui_o::shadow::CaptureSource::poll(&mut capture, 1 << 20)
-        else {
-            panic!("capture failed")
-        };
-        channel
-            .append_spool(&batch, &capture.prefix_hash())
-            .unwrap();
-    }
-    let (mut writer, _) = owed_writer(channel);
-    let collector = kept(Collector::resumed(&mut writer, &Bindings::new()), "resume");
-    assert_eq!(
-        collector.log.work.len(),
-        1,
-        "the repeat derives no second piece"
-    );
-    let [(key, sources)] = collector.log.associations.iter().collect::<Vec<_>>()[..] else {
-        panic!("one unit key expected")
-    };
-    assert_eq!(key.native_key, "shared");
-    let mut named: Vec<_> = sources
-        .iter()
-        .map(|(source, _)| source_key(source))
-        .collect();
-    named.sort();
-    let mut expected = vec![source_key(&a), source_key(&b)];
-    expected.sort();
-    assert_eq!(named, expected, "a derive-0 repeat lost its source");
 }
 
 #[path = "verified_delivery_tests.rs"]

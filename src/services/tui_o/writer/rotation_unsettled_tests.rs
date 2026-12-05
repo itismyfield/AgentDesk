@@ -60,7 +60,3 @@ async fn a_cleared_source_stays_unsettled_until_retired_and_its_tail_posts_once(
     assert_eq!(harness.port.posts(), ["first", "old tail", "new first"]);
     halt(stop, task).await;
 }
-
-#[cfg(unix)]
-#[path = "rotation_unsettled_resume_tests.rs"]
-mod resume;

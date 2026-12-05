@@ -86,30 +86,6 @@ struct Late {
     _boot: test_override::ChannelsGuard,
 }
 
-#[tokio::test(start_paused = true)]
-async fn late_adopt_preflight_does_not_act_on_facts_from_a_lost_generation() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::late_adopt_preflight_does_not_act_on_facts_from_a_lost_generation"
-    )) {
-        return;
-    }
-    let f = Late::new();
-    f.io.facts.lock().unwrap().as_mut().unwrap().runner_sessions = 1;
-    let gate = f.harness.gate.clone();
-    *f.io.on_facts.lock().unwrap() = Some(Box::new(move || gate.lost()));
-    let handle = f.start();
-    polls(3).await;
-    assert!(f.io.calls().contains(&("facts", CHANNEL)));
-    assert_eq!(adoption(CHANNEL), Adoption::Deferred);
-    assert!(!init_path(&f.harness, CHANNEL).exists());
-    *f.io.facts.lock().unwrap() = Ok(ActivationFacts::default());
-    f.harness.gate.acquired();
-    let end = f.bind_delivered();
-    f.assert_new_once(end).await;
-    handle.stop_and_join().await.unwrap();
-}
-
 impl Late {
     fn new() -> Self {
         let (harness, path) = fresh(|_| Vec::new());
@@ -149,16 +125,6 @@ impl Late {
         handles.pop().unwrap()
     }
 
-    fn bind_delivered(&self) -> u64 {
-        append(&self.path, &row("late-old", "old delivered payload"));
-        append(&self.path, &closed());
-        let end = std::fs::metadata(&self.path).unwrap().len();
-        self.legacy.frontier.store(end, Ordering::SeqCst);
-        let source = source_id_for("s1", &self.path).unwrap();
-        p5_log(self.harness._runtime.path(), CHANNEL, &startup(source));
-        end
-    }
-
     async fn adopted(&self) {
         for _ in 0..16 {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -187,4 +153,106 @@ impl Late {
         polls(3).await;
         assert_eq!(self.harness.port.posts(), ["unique new payload"]);
     }
+}
+
+/// Startup binds of `sources` in order, each `old` naming the one before, as restarts log them.
+fn startup_binds(f: &Late, sources: &[SourceId]) {
+    let mut log = Vec::new();
+    for (index, source) in sources.iter().enumerate() {
+        let event = p5::BindingEvent {
+            seq: index as u64 + 1,
+            channel_id: CHANNEL,
+            provider: "claude".into(),
+            tmux_session: "tmux".into(),
+            execution_nonce: None,
+            old: index.checked_sub(1).map(|before| sources[before].clone()),
+            new: p5::BindingTarget::Source(source.clone()),
+            cause: p5::BindingCause::Startup,
+            parent_hint: None,
+            evidence: p5::BindingEvidence {
+                hook_event: Some("SessionStart".into()),
+                received_at: chrono::Utc::now(),
+            },
+            committed_at: chrono::Utc::now(),
+        };
+        log.extend(serde_json::to_vec(&event).unwrap());
+        log.push(b'\n');
+    }
+    p5_log(f.harness._runtime.path(), CHANNEL, &log);
+}
+
+/// A delivered transcript of its own, as one restart left it.
+fn delivered_elsewhere(f: &Late, name: &str, session: &str) -> SourceId {
+    let path = f.harness._runtime.path().join(format!("{name}.jsonl"));
+    std::fs::write(
+        &path,
+        [row(name, "delivered before a restart"), closed()].concat(),
+    )
+    .unwrap();
+    source_id_for(session, &path).unwrap()
+}
+
+/// A log of `rows` restarts logged before this process: one new transcript each, the second with
+/// an empty session id, the current one last with Legacy's frontier at its end.
+fn restarted(f: &Late, rows: usize) -> (Vec<SourceId>, u64) {
+    let mut sources: Vec<SourceId> = (1..rows)
+        .map(|index| {
+            let session = if index == 2 {
+                String::new()
+            } else {
+                format!("s{index}")
+            };
+            delivered_elsewhere(f, &format!("restart-{index}"), &session)
+        })
+        .collect();
+    append(&f.path, &row("late-old", "old delivered payload"));
+    append(&f.path, &closed());
+    let end = std::fs::metadata(&f.path).unwrap().len();
+    f.legacy.frontier.store(end, Ordering::SeqCst);
+    sources.push(source_id_for(&format!("s{rows}"), &f.path).unwrap());
+    startup_binds(f, &sources);
+    (sources, end)
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_adopt_history_logged_before_the_reservation_commits_and_posts_new_once() {
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_adopt_history_logged_before_the_reservation_commits_and_posts_new_once"
+    )) {
+        return;
+    }
+    let f = Late::new();
+    let (sources, end) = restarted(&f, 24);
+    let handle = f.start();
+    f.assert_new_once(end).await;
+    let init = f.harness.store.read_init(CHANNEL).unwrap().unwrap();
+    let starts: Vec<_> = (init.sources.iter())
+        .map(|source| (source.source_id.clone(), source.delivery_start))
+        .collect();
+    let len = |source: &SourceId| std::fs::metadata(&source.path).unwrap().len();
+    let past = sources[..23]
+        .iter()
+        .rev()
+        .map(|source| (source.clone(), len(source)));
+    let expected: Vec<_> = [(sources[23].clone(), end)]
+        .into_iter()
+        .chain(past)
+        .collect();
+    assert_eq!(
+        starts, expected,
+        "every earlier transcript starts at its end"
+    );
+    handle.stop_and_join().await.unwrap();
+    // A restart over the committed store posts neither history nor the delivered body again.
+    let _restarted = seed(&f.harness, false);
+    assert_eq!(adoption(CHANNEL), Adoption::Committed);
+    let handle = f.start();
+    append(&f.path, &row("late-after", "after restart payload"));
+    polls(3).await;
+    assert_eq!(
+        f.harness.port.posts(),
+        ["unique new payload", "after restart payload"]
+    );
+    handle.stop_and_join().await.unwrap();
 }

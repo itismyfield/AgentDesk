@@ -1,10 +1,7 @@
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 
 use super::*;
 use crate::services::tui_o::writer::test_support::transition::{started, transcript};
-
-#[path = "archived_source_tests.rs"]
-mod archived_source;
 
 #[path = "archive_boot_tests.rs"]
 mod archive_boot;
@@ -26,46 +23,60 @@ fn retired(harness: &Harness, source: &SourceId) -> bool {
     harness.channel().cursor(source).unwrap().retired
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_bind_waiting_for_its_file_alarms_once_late_and_its_resolution_attaches_it() {
-    let (harness, a_path, a, bindings) = started(&row("m0", "before the switch"));
-    let pending = BindingTarget::Pending {
-        payload_session_id: "s2".into(),
-        payload_transcript_path: a_path.with_file_name("b.jsonl"),
-    };
-    let mut late = bound(2, Some(&a), pending, BindingCause::Clear, None);
-    late.committed_at = Utc::now() - TimeDelta::minutes(2);
-    bindings.commit(late);
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
-    polls(3).await;
-    assert_eq!(
-        harness.alarms.taken(),
-        [WriterAlarm::BindingPending { seq: 2 }]
-    );
-    assert_eq!(harness.channel().binding_checkpoint().unwrap(), Some(1));
-    let (_, b) = transcript(&a_path, "b.jsonl", "s2", &row("n1", "resolved"));
-    let resolved = BindingRecord::Resolved {
-        resolves_seq: 2,
-        source: b.clone(),
-    };
-    bindings.commit(event(3, resolved, Utc::now()));
-    polls(3).await;
-    assert_eq!(harness.port.posts(), ["resolved"]);
-    assert_eq!(harness.channel().binding_checkpoint().unwrap(), Some(3));
-    assert_eq!(harness.alarms.taken(), []);
-    halt(stop, task).await;
-}
-
 fn codex_line(value: serde_json::Value) -> Vec<u8> {
     let mut line = serde_json::to_vec(&value).unwrap();
     line.push(b'\n');
     line
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_body_the_parent_only_announced_is_posted_from_the_resumed_source() {
+    let (harness, a_path, a, bindings) = started(b"");
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings.clone());
+    let announced = codex_line(serde_json::json!({"type": "event_msg", "payload": {
+        "type": "item_completed", "item": {"type": "AgentMessage", "id": "msg_k"}}}));
+    append(&a_path, &announced);
+    polls(3).await;
+    let body = codex_line(serde_json::json!({"type": "response_item",
+        "timestamp": Utc::now().to_rfc3339(), "payload": {
+        "type": "message", "role": "assistant", "id": "msg_k",
+        "content": [{"type": "output_text", "text": "the answer"}]}}));
+    let (_, b) = transcript(&a_path, "b.jsonl", "s2", &[announced, body].concat());
+    bindings.commit(rotate(2, &a, &b, BindingCause::Resume));
+    polls(3).await;
+    assert_eq!(harness.port.posts(), ["the answer"]);
+    assert_eq!(harness.alarms.taken(), []);
+    halt(stop, task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_whose_binding_log_names_no_switched_source_halts_before_capture() {
+    for other in [false, true] {
+        let (harness, path, _) = switched_over(&row("m0", "before the switch"));
+        harness.gate.acquired();
+        append(&path, &row("m1", "after the switch"));
+        let bindings = Arc::new(FakeBindings::new());
+        if other {
+            let (_, x) = transcript(&path, "x.jsonl", "sx", b"");
+            let target = BindingTarget::Source(x);
+            bindings.commit(bound(1, None, target, BindingCause::Startup, None));
+        }
+        let (_stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+        polls(3).await;
+        assert!(task.is_finished(), "other={other}");
+        assert!(harness.port.posts().is_empty(), "other={other}");
+        let alarms = harness.alarms.taken();
+        let baseline = |a: &WriterAlarm| matches!(a, WriterAlarm::Halted { detail } if detail.contains("baseline"));
+        assert!(
+            matches!(alarms.as_slice(), [a] if baseline(a)),
+            "{alarms:?}"
+        );
+        assert_eq!(harness.channel().binding_checkpoint().unwrap(), None);
+    }
+}
+
 #[path = "fork_mask_tests.rs"]
 mod fork_mask_tests;
-#[path = "fork_tests.rs"]
-mod fork_tests;
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
 
@@ -77,5 +88,3 @@ pub(crate) mod retire_tests;
 #[cfg(unix)]
 #[path = "source_identity_tests.rs"]
 mod source_identity_tests;
-#[path = "switch_tests.rs"]
-mod switch_tests;

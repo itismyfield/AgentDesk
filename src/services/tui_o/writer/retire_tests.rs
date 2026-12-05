@@ -71,6 +71,45 @@ fn grew(alarm: &WriterAlarm) -> bool {
     matches!(alarm, WriterAlarm::RetiredSourceGrew { .. })
 }
 
+/// Runs A→B→C with A's backlog longer than one read and B's unread, stopping mid-read when
+/// `restart` is set, then grows B after C was bound; returns what was posted.
+async fn three_hops(restart: bool) -> (Vec<String>, Harness, [SourceId; 3]) {
+    let (harness, a_path, a, bindings) = started(&row("m0", "before the switch"));
+    append(&a_path, &[backlog(0), row("m1", "a last")].concat());
+    let (b_path, b) = transcript(&a_path, "b.jsonl", "s2", &row("n1", "b last"));
+    let (_, c) = transcript(&a_path, "c.jsonl", "s3", &row("k1", "c one"));
+    bindings.commit(rotate(2, &a, &b, BindingCause::Clear));
+    bindings.commit(rotate(3, &b, &c, BindingCause::Clear));
+    let (mut stop, mut task) =
+        spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    tokio::time::sleep(POLL_INTERVAL / 2).await;
+    if restart {
+        halt(stop, task).await;
+        let a_read = harness.channel().cursor(&a).unwrap().captured_through;
+        assert!(a_read < len(&a_path), "stopped mid-read");
+        (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    }
+    polls(4).await;
+    append(&b_path, &row("n2", "b late"));
+    polls(3).await;
+    let posts = harness.port.posts();
+    polls(12).await;
+    assert_eq!(harness.alarms.taken(), [], "[T2:alarms] restart={restart}");
+    halt(stop, task).await;
+    (posts, harness, [a, b, c])
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_b_c_hops_with_both_old_tails_unread_post_every_row_once_in_order_across_a_restart() {
+    let expected = ["a last", "b last", "c one", "b late"];
+    let (live, _, _) = three_hops(false).await;
+    assert_eq!(live, expected, "[T2:order] live");
+    let (restarted, harness, [a, b, c]) = three_hops(true).await;
+    assert_eq!(restarted, expected, "[T2:order] restarted");
+    let states = [&a, &b, &c].map(|source| retired(&harness, source));
+    assert_eq!(states, [true, true, false], "[T2:retired]");
+}
+
 /// A store whose A→B successor record was written before the hop fields were kept: the boundary
 /// file holds only B's identity under A. `hop` is the log's seq 2, read up to the checkpoint.
 fn legacy_rotation(hop: impl FnOnce(&SourceId, &SourceId) -> BindingEvent) -> Legacy {
@@ -166,6 +205,93 @@ async fn reader_tend<A: AlarmSink>(
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     panic!("bounded prefix validation did not finish");
+}
+
+#[tokio::test(start_paused = true)]
+async fn cleanup_retirement_keeps_health_and_notifications_clear_but_missing_undrained_halts() {
+    use super::super::super::{ReaderConfig, rotation::Sources};
+    use crate::services::tui_o::alarm::{
+        AlarmHealth, AlarmNotification, AlarmNotifier, AlarmRouter, NotificationAttempt,
+    };
+    use std::time::{Duration, Instant, SystemTime};
+
+    #[derive(Default)]
+    struct Notices(AtomicUsize);
+    impl AlarmNotifier for Notices {
+        fn notify(&self, _: u64, _: AlarmNotification, _: NotificationAttempt) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let health = Arc::new(AlarmHealth::default());
+    let notices = Arc::new(Notices::default());
+    let router = Arc::new(AlarmRouter::new(
+        Some(900),
+        Some(notices.clone()),
+        health.clone(),
+    ));
+    for _ in 0..2 {
+        router.raise(CHANNEL, WriterAlarm::NotFound { serial: 1 });
+    }
+    for undrained in [false, false, false, true] {
+        let (harness, path, old, bindings) = started(&row("before", "before"));
+        let (_, new) = transcript(&path, "next.jsonl", "s2", b"");
+        let now = SystemTime::now();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(48 * 3600))
+            .unwrap();
+        bindings.commit(hop_at(2, "tmux", Some(&old), &new, BindingCause::Clear, ""));
+        let mut writer = ChannelWriter::new(
+            harness.channel(),
+            harness.gate.clone(),
+            harness.port.clone(),
+            harness.lease.clone(),
+            router.clone(),
+        );
+        let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings)
+            .with_readers(ReaderConfig { dormant: true });
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+        let mut owed = VecDeque::new();
+        sources
+            .resume_at(&mut writer, &mut deriver, &mut owed, now)
+            .unwrap();
+        sources.follow(&mut writer).unwrap();
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        reader_tend(&mut sources, &mut writer, now).await.unwrap();
+        if undrained {
+            append(&path, b"partial record");
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+        }
+        std::fs::remove_file(&path).unwrap();
+        let result = sources.tend_at(&mut writer, now);
+        if undrained {
+            let alarm = result.unwrap_err();
+            assert!(
+                matches!(&alarm, WriterAlarm::HaltedMissingSource { source, detail }
+                if source == &old && detail.contains("no fresh drained cleanup evidence")),
+                "{alarm:?}"
+            );
+            writer.stop(alarm);
+            assert!(!writer.store().cursor(&old).unwrap().retired);
+            assert_eq!(health.current_at(Instant::now()), ["tui_o:halted:7"]);
+            assert_eq!(notices.0.load(Ordering::SeqCst), 1);
+        } else {
+            result.unwrap();
+            assert!(writer.store().cursor(&old).unwrap().retired);
+            assert_eq!(health.current_at(Instant::now()), Vec::<String>::new());
+            assert_eq!(notices.0.load(Ordering::SeqCst), 0);
+        }
+    }
+    router.raise(CHANNEL, WriterAlarm::NotFound { serial: 2 });
+    assert_eq!(
+        health.current_at(Instant::now()),
+        ["tui_o:halted:7", "tui_o:not_found_frequent:7"]
+    );
+    assert_eq!(notices.0.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test(start_paused = true)]

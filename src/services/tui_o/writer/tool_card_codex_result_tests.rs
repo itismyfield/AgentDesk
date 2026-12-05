@@ -53,25 +53,45 @@ fn cards(work: &[Derived]) -> Vec<&PieceWork> {
 }
 
 #[test]
-fn rollout_shaped_codex_outputs_never_claim_success_or_leak_result_text() {
-    let mut derive = deriver();
-    let mut work = derive.derive(&call("function"));
-    work.extend(derive.derive(&output("function", None)));
-    work.extend(derive.derive(&record(json!({"type":"response_item","payload":{
-        "type":"custom_tool_call","id":"native-custom","call_id":"custom",
-        "name":"apply_patch","input":"*** Begin Patch\n*** Add File: src/a.rs\n+x\n*** End Patch"
-    }}))));
-    work.extend(
+fn code_mode_exec_status_line_resolves_the_card_result() {
+    // A completed script can still hold a failed command, so only a script failure is decisive.
+    let failed_command = "{\"exit_code\":1,\"output\":\"error: could not compile\"}";
+    for (header, is_error, expected) in [
+        (
+            "Script completed\nWall time 0.1 seconds\nOutput:",
+            None,
+            '·',
+        ),
+        (
+            "Script completed\nWall time 0.1 seconds\nOutput:",
+            Some(true),
+            '✗',
+        ),
+        ("Script failed\nWall time 0.1 seconds\nOutput:", None, '✗'),
+        ("Script completed later", None, '·'),
+    ] {
+        let mut derive = deriver();
         derive.derive(&record(json!({"type":"response_item","payload":{
-            "type":"custom_tool_call_output","call_id":"custom","output":"PRIVATE_RESULT_BODY"
-        }}))),
-    );
-    work.extend(derive.derive(&end()));
-    let posted = cards(&work);
-    assert_eq!(posted.len(), 1, "the fixture must produce an actual card");
-    assert_eq!(posted[0].payload.matches('✓').count(), 0);
-    assert_eq!(posted[0].payload.matches('·').count(), 2);
-    assert!(!posted[0].payload.contains('✗'));
-    assert!(!posted[0].payload.contains("PRIVATE_RESULT_BODY"));
-    assert!(!posted[0].payload.contains("Process exited"));
+            "type":"custom_tool_call","id":"native-exec","call_id":"exec","name":"exec",
+            "input":"const r = await tools.exec_command({cmd: \"cargo check\"});"
+        }})));
+        let mut output = json!({"type":"response_item","payload":{
+            "type":"custom_tool_call_output","call_id":"exec",
+            "output":[{"type":"input_text","text":header},{"type":"input_text","text":failed_command},
+                {"type":"input_text","text":"PRIVATE_RESULT_BODY"}]
+        }});
+        if let Some(is_error) = is_error {
+            output["payload"]["is_error"] = json!(is_error);
+        }
+        derive.derive(&record(output));
+        let work = derive.derive(&end());
+        let posted = cards(&work);
+        assert_eq!(posted.len(), 1, "{header}");
+        assert!(
+            posted[0].payload.ends_with(&format!("  {expected}")),
+            "{header}: {}",
+            posted[0].payload
+        );
+        assert!(!posted[0].payload.contains("PRIVATE_RESULT_BODY"));
+    }
 }

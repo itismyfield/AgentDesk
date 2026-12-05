@@ -2,7 +2,6 @@
 
 use super::late_host::{Legacy, closed, seed};
 use super::*;
-use crate::services::tui_o::writer::activation::test_hook::{self, Step};
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
@@ -109,21 +108,22 @@ impl Fixture {
 }
 
 #[tokio::test(start_paused = true)]
-async fn cleanup_after_published_write_error_keeps_committed_host_and_posts_new_once() {
+async fn cleanup_duplicate_claim_preserves_original_then_same_generation_posts_once() {
     if !test_override::isolated_binding_case(concat!(
         module_path!(),
-        "::cleanup_after_published_write_error_keeps_committed_host_and_posts_new_once"
+        "::cleanup_duplicate_claim_preserves_original_then_same_generation_posts_once"
     )) {
         return;
     }
     let f = Fixture::new();
-    let end = f.bind_delivered();
-    test_hook::set(CHANNEL, Step::AfterWrite, || {
-        Err("published write error".into())
-    });
     let handle = f.start();
+    let generation = handle.generation();
+    assert!(f.start_with(Some(root(&f.harness))).is_empty());
+    assert_eq!(adoption(CHANNEL), Adoption::Deferred);
+    let end = f.bind_delivered();
     f.adopted_and_posts_new_once(end).await;
+    assert_eq!(handle.generation(), generation);
     handle.stop_and_join().await.unwrap();
+    assert!(!f.ready.is_hosted(CHANNEL));
     assert_eq!(adoption(CHANNEL), Adoption::Committed);
-    assert_eq!(f.harness.port.posts(), ["cleanup unique new payload"]);
 }

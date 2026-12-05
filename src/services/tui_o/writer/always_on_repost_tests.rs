@@ -1,5 +1,30 @@
 use super::*;
+use crate::services::tui_o::repost::identity::piece_of;
 use crate::services::tui_o::repost::io::probe::evidence::{FIRST_PASS_AFTER, SECOND_PASS_AFTER};
+use crate::services::tui_o::repost::o_piece_attempts::AttemptResult;
+use crate::services::tui_o::repost::o_piece_delivery::{
+    Receipt, ReceiptMethod, ReceiptOutcome, record_receipt,
+};
+use crate::services::tui_o::repost::runner::ChannelTurn;
+use crate::services::tui_o::store::delivery_evidence;
+use crate::services::tui_o::writer::test_support::Reply;
+use std::time::Duration;
+
+fn sidecar(harness: &Harness) -> std::path::PathBuf {
+    harness._runtime.path().join("repost").join("7.jsonl")
+}
+
+async fn results(pool: &PgPool, key: &PieceKey) -> Vec<Option<AttemptResult>> {
+    let spent = attempts(pool, key).await.unwrap();
+    spent.into_iter().map(|attempt| attempt.result).collect()
+}
+
+/// Whether message `id` already is `key`'s receipt, read back by recording it once more.
+async fn is_receipt(pool: &PgPool, key: &PieceKey, id: u64) -> bool {
+    let receipt = Receipt::for_test(key.clone(), id, BOT, None, ReceiptMethod::PostResponse);
+    let outcome = record_receipt(pool, &receipt).await.unwrap();
+    outcome == ReceiptOutcome::Known
+}
 
 fn default_hook(harness: &Harness, pool: PgPool, io: &Arc<Io>) -> ChannelTurn<Io> {
     let runner = Runner::new(pool, BOT, run_scope());
@@ -20,10 +45,12 @@ async fn confirmation_case(found: bool, restart: bool) {
     let io = Io::over(&harness.port);
     let hook = default_hook(&harness, pool.clone(), &io);
     let mut writer = harness.writer().with_repost(Some(Box::new(hook)));
-    assert_eq!(
-        writer.deliver(&piece("proof", "read permission")).await,
-        Step::Done
-    );
+    let proof_body = "read permission\n\"확인\"";
+    let proof = piece("proof", proof_body);
+    assert_eq!(writer.deliver(&proof).await, Step::Done);
+    let posted = writer.store().ledger().piece(0).unwrap();
+    assert_eq!(posted.payload.capacity(), 0);
+    assert_eq!(piece_of(posted), Some(key("proof")));
     harness.port.replies.lock().unwrap().push_back(if found {
         Reply::CreatedUnseen
     } else {
@@ -74,6 +101,20 @@ async fn confirmation_case(found: bool, restart: bool) {
         drop(writer);
         let hook = default_hook(&harness, pool.clone(), &io);
         writer = harness.writer().with_repost(Some(Box::new(hook)));
+        let posted = writer.store().ledger().piece(0).unwrap();
+        assert_eq!(posted.payload.capacity(), 0);
+        assert_eq!(piece_of(posted), Some(key("proof")));
+        let proof_key = unit("proof");
+        let snapshot = delivery_evidence::local(
+            harness._runtime.path(),
+            CHANNEL,
+            &[(proof_key.clone(), 0)],
+            tokio::time::Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(snapshot.confirmed_post(&proof_key, 0, BOT), Some(1000));
+        assert_eq!(writer.deliver(&proof).await, Step::Done);
+        assert_eq!(harness.port.posts(), [proof_body, "one answer"]);
         writer.repost_turn_for_test().await;
         tokio::time::advance(FIRST_PASS_AFTER - Duration::from_nanos(1)).await;
         writer.repost_turn_for_test().await;
@@ -148,4 +189,14 @@ async fn confirmation_case(found: bool, restart: bool) {
 #[tokio::test]
 async fn always_on_first_post_confirmed_never_reposts_pg() {
     confirmation_case(true, false).await;
+}
+
+#[tokio::test]
+async fn always_on_missing_post_reposts_once_at_confirmation_boundary_pg() {
+    confirmation_case(false, false).await;
+}
+
+#[tokio::test]
+async fn always_on_restart_requires_fresh_confirmation_before_one_repost_pg() {
+    confirmation_case(false, true).await;
 }

@@ -4,7 +4,7 @@ use crate::services::tui_o::writer::{
     ReaderConfig, ReplaySummary,
     rotation::{Owe, Sources},
 };
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 struct ReplayTouch {
     modified: Option<SystemTime>,
@@ -64,4 +64,52 @@ fn resume_time_live_replay_accepts_mtime_advanced_during_replay() {
         result.is_ok(),
         "legal replay-time mtime advance: {source:?}: {result:?}"
     );
+}
+
+#[test]
+fn resume_time_long_replay_checks_the_eof_boundary_and_reports_future_times() {
+    for future in [false, true] {
+        let (h, path, source, bindings) = retained();
+        let sampled_at = SystemTime::now() - Duration::from_secs(60);
+        let checked_at = sampled_at + Duration::from_secs(23);
+        let modified = checked_at + Duration::from_nanos(u64::from(future));
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(sampled_at)
+            .unwrap();
+        let mut s = Sources::new(CHANNEL, ShadowProvider::Claude, bindings)
+            .with_readers(ReaderConfig { dormant: true });
+        let mut owed = ReplayTouch {
+            modified: Some(modified),
+            records: 0,
+            owed: VecDeque::new(),
+        };
+        let result = s.resume_with_clock(
+            &mut h.writer(),
+            &mut UnitDeriver::new(CHANNEL, ShadowProvider::Claude),
+            &mut owed,
+            sampled_at,
+            &|| checked_at,
+        );
+        assert!(owed.records >= 32);
+        if future {
+            let WriterAlarm::Halted { detail } = result.unwrap_err() else {
+                panic!("legacy alarm variant required")
+            };
+            for expected in [
+                source.path.display().to_string(),
+                format!("modified={modified:?}"),
+                format!("sampled_at={sampled_at:?}"),
+                format!("checked_at={checked_at:?}"),
+                "replay_elapsed_ms=".into(),
+            ] {
+                assert!(detail.contains(&expected), "missing {expected}: {detail}");
+            }
+        } else {
+            assert!(
+                result.is_ok(),
+                "mtime equal to check time is valid: {result:?}"
+            );
+        }
+    }
 }

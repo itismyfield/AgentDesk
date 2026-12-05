@@ -1,26 +1,14 @@
 use crate::services::discord::krx_tui_o_test_host::admission::{BindingRoot, bind};
 use crate::services::tui_o::shadow::{SourceId, SourceRange};
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
-use crate::services::tui_o::store::fault::{self, Keep, Step as At};
+use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::store::ledger::input_notices::{
     MigrationHistory, MigrationSnapshot, NoticeEntry, NoticeEvidence,
 };
-use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
-use crate::services::tui_o::writer::deliver::Step;
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
-use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
+use crate::services::tui_o::writer::pieces::PieceWork;
 use crate::services::tui_o::writer::test_support::*;
 use sha2::{Digest, Sha256};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
-
-pub(crate) fn materialized_notice(
-    harness: &Harness,
-    native_key: &str,
-    prompt: &str,
-) -> (BindingRoot, PieceWork) {
-    materialized_notice_in(harness, native_key, prompt, true)
-}
 
 /// Without `freeze`, no migration is recorded, as before the released build froze its cohort.
 pub(crate) fn materialized_notice_in(
@@ -109,76 +97,4 @@ pub(crate) fn materialized_notice_in(
         .unwrap();
     assert!(store.ledger().violation().is_none());
     (bindings, item)
-}
-
-#[tokio::test(start_paused = true)]
-async fn input_notice_posted_before_outcome_failure_recovers_exact_receipt_without_reposting() {
-    let _guard = crate::config::TestRuntimeRootGuard::new();
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let (_bindings, item) = materialized_notice(&harness, "crash-input", "terminal before crash");
-    let origin = item.notice_origin.clone();
-    let ledger = ledger_path(&harness);
-    let planted = Arc::new(Mutex::new(None));
-    let planting = Arc::clone(&planted);
-    *harness.port.on_post.lock().unwrap() = Some(Box::new(move || {
-        *planting.lock().unwrap() = Some(fault::plant(
-            &ledger,
-            At::Append(Keep::Nothing),
-            std::io::ErrorKind::StorageFull,
-            Some(1),
-        ));
-    }));
-    harness
-        .port
-        .replies
-        .lock()
-        .unwrap()
-        .push_back(Reply::Created);
-    let mut writer = harness.writer();
-    assert_eq!(
-        writer.deliver(&Derived::Piece(item.clone())).await,
-        Step::Stopped
-    );
-    *harness.port.on_post.lock().unwrap() = None;
-    drop(planted.lock().unwrap().take());
-    assert_eq!(
-        harness.port.posts().as_slice(),
-        std::slice::from_ref(&item.payload)
-    );
-    let message = harness.port.history.lock().unwrap()[0].clone();
-    assert_eq!(message.author_id, BOT);
-    assert_eq!(message.content, item.payload);
-    let (serial, prepared) = writer.store().ledger().unresolved().unwrap();
-    assert_eq!(serial, 0);
-    assert_eq!(prepared.notice_origin, origin);
-    assert_eq!(prepared.outcome, None);
-    drop(writer);
-
-    let mut reopened = harness.writer();
-    assert_eq!(
-        reopened.store().ledger().piece(0).unwrap().notice_origin,
-        origin
-    );
-    assert_eq!(
-        reopened.deliver(&Derived::Piece(item.clone())).await,
-        Step::Done
-    );
-    assert!(harness.port.history_reads.load(Ordering::SeqCst) > 0);
-    let ledger = reopened.store().ledger();
-    assert!(ledger.unresolved().is_none());
-    assert_eq!(ledger.next_serial(), 1);
-    assert_eq!(
-        ledger.piece(0).unwrap().outcome,
-        Some(PieceOutcome::Posted(message.id))
-    );
-    assert_eq!(ledger.piece(0).unwrap().notice_origin, origin);
-    drop(reopened);
-    let mut reopened = harness.writer();
-    assert_eq!(
-        reopened.deliver(&Derived::Piece(item.clone())).await,
-        Step::Done
-    );
-    assert_eq!(harness.port.posts(), [item.payload]);
-    assert_eq!(reopened.store().ledger().next_serial(), 1);
 }

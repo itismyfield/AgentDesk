@@ -3,56 +3,30 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use sqlx::PgPool;
-use tokio::sync::{Notify, watch};
+use tokio::sync::Notify;
 
+use crate::services::tui_o::writer::deliver::Step;
+use crate::services::tui_o::writer::test_support::{BOT, CHANNEL, FakePort, Harness, piece, unit};
+
+#[path = "reply_repost_tests.rs"]
+mod reply_repost;
 use super::repost_probe::absent_evidence;
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::tui_o::repost::admission::{Admitter, OriginalAttempt, OriginalGate};
-use crate::services::tui_o::repost::dispatch::{self, Admission, RepostWriter};
+use crate::services::tui_o::repost::admission::{Admitter, OriginalAttempt};
+use crate::services::tui_o::repost::dispatch::{self, Admission};
 use crate::services::tui_o::repost::identity::PieceKey;
 use crate::services::tui_o::repost::io::probe::ProbeRead;
 use crate::services::tui_o::repost::io::probe::evidence::{EvidenceScope, RunScope};
 use crate::services::tui_o::repost::io::probe::matcher::ObservedMessage;
-use crate::services::tui_o::repost::o_piece_attempts::{AttemptResult, attempts};
-use crate::services::tui_o::repost::o_piece_delivery::{
-    Receipt, ReceiptMethod, ReceiptOutcome, load, record_receipt,
-};
+use crate::services::tui_o::repost::o_piece_attempts::attempts;
+use crate::services::tui_o::repost::o_piece_delivery::load;
 use crate::services::tui_o::repost::provenance::ProvenanceLog;
-use crate::services::tui_o::repost::runner::{
-    ChannelTurn, DispatchIntent, RepostHook, Runner, TurnWriter, Turned,
-};
+use crate::services::tui_o::repost::runner::{DispatchIntent, Runner, TurnWriter};
 use crate::services::tui_o::repost::send::{
     AttemptGuard, BoundedTransport, CreatedMessage, RepostEnvelope, WireOutcome,
 };
-use crate::services::tui_o::shadow::binding_reader::source_id_for;
-use crate::services::tui_o::shadow::{UnitKey, UnitKind};
-use crate::services::tui_o::store::InitSource;
-use crate::services::tui_o::store::ledger::PieceOutcome;
-use crate::services::tui_o::store::ledger::PieceRecord;
-use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
-use crate::services::tui_o::writer::test_support::{
-    BOT, CHANNEL, FakePort, Harness, Reply, Writer, ledger_path, outcome, piece, spawn,
-    switched_over, unit,
-};
-use crate::services::tui_o::writer::{
-    DiscordPort, PostOutcome, SeenMessage, WriterAlarm, deliver, pieces,
-};
-use chrono::Utc;
-use sha2::{Digest, Sha256};
-
-#[path = "bo_post_tests.rs"]
-mod bo_post;
-#[path = "local_retry_repost_tests.rs"]
-mod local_retry;
-#[path = "reply_repost_tests.rs"]
-mod reply_repost;
-#[path = "scoped_repost_tests.rs"]
-mod scoped;
-#[path = "tool_result_repost_tests.rs"]
-mod tool_result;
 
 fn key(native_key: &str) -> PieceKey {
     PieceKey::new(unit(native_key), 0).unwrap()
@@ -235,51 +209,6 @@ impl BoundedTransport for Io {
     }
 }
 
-fn sidecar(harness: &Harness) -> std::path::PathBuf {
-    harness._runtime.path().join("repost").join("7.jsonl")
-}
-
-fn turn(harness: &Harness, pool: PgPool, io: &Arc<Io>) -> ChannelTurn<Io> {
-    let runner = Runner::new(pool, BOT, run_scope());
-    let io = Arc::clone(io);
-    ChannelTurn::new(
-        runner,
-        Box::new(move || Some(Arc::clone(&io))),
-        CHANNEL,
-        sidecar(harness),
-    )
-}
-
-fn unreachable() -> PgPool {
-    sqlx::postgres::PgPoolOptions::new()
-        .acquire_timeout(Duration::from_millis(200))
-        .connect_lazy("postgres://agentdesk@127.0.0.1:1/none")
-        .unwrap()
-}
-
-/// Counts the turns the actor asks of `inner`.
-struct Counted<H> {
-    inner: H,
-    turns: Arc<AtomicUsize>,
-}
-
-impl<W, H: RepostHook<W>> RepostHook<W> for Counted<H> {
-    fn turn<'a>(&'a mut self, writer: &'a mut W) -> Turned<'a, ()> {
-        self.turns.fetch_add(1, Ordering::SeqCst);
-        self.inner.turn(writer)
-    }
-
-    fn original(&mut self, serial: u64, record: PieceRecord) -> Turned<'_, OriginalGate> {
-        self.inner.original(serial, record)
-    }
-
-    fn receipts(
-        &mut self,
-    ) -> Turned<'_, crate::services::tui_o::repost::projection::ReceiptOverlay> {
-        self.inner.receipts()
-    }
-}
-
 /// Evidence for `key` as this run would gather it now.
 async fn evidence(pool: &PgPool, key: &PieceKey) -> DispatchIntent<'static> {
     let row = load(pool, key).await.unwrap().unwrap();
@@ -288,52 +217,158 @@ async fn evidence(pool: &PgPool, key: &PieceKey) -> DispatchIntent<'static> {
     DispatchIntent::Auto(Box::new(absent_evidence(scope, run_scope())))
 }
 
-async fn results(pool: &PgPool, key: &PieceKey) -> Vec<Option<AttemptResult>> {
-    let spent = attempts(pool, key).await.unwrap();
-    spent.into_iter().map(|attempt| attempt.result).collect()
-}
+// Delivery and turn selection share the ordinary gateway contract despite stale home state.
+#[tokio::test(flavor = "current_thread")]
+async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_host::{self, TurnHost};
 
-/// Whether message `id` already is `key`'s receipt, read back by recording it once more.
-async fn is_receipt(pool: &PgPool, key: &PieceKey, id: u64) -> bool {
-    let receipt = Receipt::for_test(key.clone(), id, BOT, None, ReceiptMethod::PostResponse);
-    let outcome = record_receipt(pool, &receipt).await.unwrap();
-    outcome == ReceiptOutcome::Known
-}
-
-/// After a restart an admitted piece never posts as a fresh original; an unreadable admission
-/// holds it until PostgreSQL can confirm its ownership.
-#[tokio::test]
-async fn f6_t10_recovered_admitted_piece_never_becomes_new_original_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let key = admitted(&pool, "f6-t10", "piece").await;
+    let _hosts = crate::config::session_hosts::force_for_test(Some("mini"), &[]);
+    let _channels = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let channel = CHANNEL.to_string();
+    let poison_epoch = i64::MAX - 7;
+    sqlx::query(
+        "INSERT INTO o_channel_homes
+          (channel_id, provider, state, holder, target, epoch, renewed_at, detail)
+         VALUES ($1, 'codex', 'worker', 'stale-remote', NULL, $2,
+                 NOW() - INTERVAL '1 year', 'poison: ignore this home authority')",
+    )
+    .bind(&channel)
+    .bind(poison_epoch)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let read = || async {
+        sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT row_to_json(h)::jsonb FROM o_channel_homes h WHERE channel_id=$1",
+        )
+        .bind(&channel)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = read().await;
+    assert_eq!(before["epoch"], poison_epoch);
+    assert_eq!(before["holder"], "stale-remote");
+    assert_eq!(before["provider"], "codex");
     let harness = Harness::new();
+    let mut writer = harness.writer();
     harness.gate.acquired();
-    let io = Io::over(&harness.port);
-    let work = piece("f6-t10", "piece");
-    let cases = [(pool.clone(), Step::Done), (unreachable(), Step::LeaseBusy)];
-    for (pool, step) in cases {
-        let hook = turn(&harness, pool, &io);
-        let mut writer = harness.writer().with_repost(Some(Box::new(hook)));
-        assert_eq!(writer.deliver(&work).await, step);
-    }
-    assert!(
-        harness.port.posts().is_empty(),
-        "recovery invents no original"
+    let posted = writer
+        .deliver(&piece("poison-home", "ignored-home-row"))
+        .await;
+    let judge = turn_host::refusal_before_turn;
+    let key = || async { None };
+    let refusal = judge(Some(&pool), &ProviderKind::Claude, CHANNEL, key, true).await;
+    let host = turn_host::for_turn(Some(&pool), &ProviderKind::Claude, CHANNEL, None).await;
+    assert_eq!(
+        (
+            posted == Step::Done,
+            refusal.is_none(),
+            matches!(host, TurnHost::Tmux)
+        ),
+        (true, true, true),
+        "writer and TurnHost ignore residual home authority",
     );
-    assert!(
-        harness
-            .channel()
-            .ledger()
-            .latest_piece(key.unit_for_test(), 0)
-            .is_none()
-    );
+    assert_eq!(harness.port.posts(), ["ignored-home-row"]);
+    assert_eq!(read().await, before, "residual home row is untouched");
     pool.close().await;
     db.drop().await;
 }
 
-#[path = "../repost/writer_activation_tests.rs"]
-mod activation;
+mod activation {
+    use super::*;
+    use std::time::Duration;
+    use tokio::sync::watch;
+
+    #[tokio::test]
+    async fn repost_failed_dispatch_outcomes_warn_pg() {
+        use crate::test_support::wait::await_within;
+        use tracing::instrument::WithSubscriber;
+
+        const PAYLOAD: &str = "private re-post payload";
+        crate::logging::test_capture::pin_callsite_interest();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish(),
+        );
+        // The cap times the dispatches, not the wait for the shared PostgreSQL test lock.
+        let db = TestPostgresDb::create().await;
+        let keys = await_within(
+            async move {
+                let pool = db.connect_and_migrate().await;
+                let mut keys = Vec::new();
+                for (label, outcome) in [
+                    ("withdrawn", None),
+                    ("refused", Some(WireOutcome::Refused(403))),
+                    ("throttled", Some(WireOutcome::Throttled)),
+                    ("timed_out", Some(WireOutcome::TimedOut)),
+                ] {
+                    let key = admitted(&pool, &format!("dispatch-warn-{label}"), PAYLOAD).await;
+                    let harness = Harness::new();
+                    harness.gate.acquired();
+                    let (stop, stopped) = watch::channel(false);
+                    let mut writer = harness.writer().with_repost_stop(stopped);
+                    writer.set_live(true);
+                    let io = Io::over(&harness.port);
+                    let withdrawn = outcome.is_none();
+                    io.throttle_first
+                        .store(outcome == Some(WireOutcome::Throttled), Ordering::SeqCst);
+                    *io.outcome.lock().unwrap() = outcome;
+                    let mut runner = Runner::new(pool.clone(), BOT, run_scope());
+                    let admission =
+                        runner.try_next_dispatch(&mut writer, evidence(&pool, &key).await);
+                    let Admission::Granted { permit, lease } = admission.await.unwrap() else {
+                        panic!("granted");
+                    };
+                    if withdrawn {
+                        stop.send_replace(true);
+                    }
+                    dispatch::start(&mut writer, permit, lease, &*io)
+                        .await
+                        .finish(&mut writer, &pool)
+                        .await
+                        .unwrap();
+                    assert_eq!(io.wire(), usize::from(!withdrawn), "{label}");
+                    keys.push((label, key));
+                }
+                pool.close().await;
+                db.drop().await;
+                keys
+            }
+            .with_subscriber(subscriber),
+            Duration::from_secs(60),
+        )
+        .await;
+
+        let log = std::fs::read_to_string(log.path()).unwrap();
+        let events: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("re-post dispatch settled"))
+            .collect();
+        let levels: Vec<_> = events
+            .iter()
+            .map(|line| line.split_whitespace().next().unwrap())
+            .collect();
+        assert_eq!(levels, ["WARN"; 4], "{events:#?}");
+        for (event, (label, key)) in events.into_iter().zip(keys) {
+            assert!(event.contains(&format!("outcome={label:?}")), "{event}");
+            assert!(event.contains(&format!("channel={CHANNEL} ")), "{event}");
+            assert!(event.contains(&format!("key={key:?}")), "{event}");
+            assert!(event.contains("slot=1 "), "{event}");
+            assert!(!event.contains(PAYLOAD), "{event}");
+            if label == "withdrawn" {
+                assert!(event.contains("reason=\"writer_not_live\""), "{event}");
+            }
+        }
+    }
+}
 
 #[path = "always_on_repost_tests.rs"]
 mod always_on;

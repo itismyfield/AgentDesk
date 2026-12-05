@@ -300,8 +300,6 @@ async fn targeted(chain: &Chain, run: &Run, observer: &HostObservation) -> (Requ
     (request, digest)
 }
 
-#[path = "transition_actor_ba_backlog_tests.rs"]
-mod backlog;
 fn regrowth_row(id: &str, body: &str) -> Vec<u8> {
     codex_line(
         serde_json::json!({"type":"response_item","timestamp":Utc::now().to_rfc3339(),"payload":{
@@ -429,4 +427,9 @@ async fn native_regrowth(configured: bool) {
 #[tokio::test(start_paused = true)]
 async fn ba_legacy_native_regrowth_unretires_and_restores_without_duplicate_delivery() {
     native_regrowth(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ba_configured_native_regrowth_unretires_and_restores_without_duplicate_delivery() {
+    native_regrowth(true).await;
 }

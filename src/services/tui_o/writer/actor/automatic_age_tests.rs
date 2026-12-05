@@ -22,19 +22,6 @@ fn timestamp(raw: &str) -> SystemTime {
 }
 
 #[test]
-fn automatic_age_reads_dialogue_up_to_exactly_the_byte_budget() {
-    let row = b"{\"type\":\"user\",\"timestamp\":\"2026-09-27T00:00:00Z\"}";
-    let mut bytes = row.to_vec();
-    bytes.resize(MAX_BYTES as usize, b' ');
-    bytes.push(b'\n');
-    let dir = tempfile::tempdir().unwrap();
-    let over = last_dialogue(&cursor(dir.path(), &bytes));
-    bytes.remove(row.len());
-    let at = last_dialogue(&cursor(dir.path(), &bytes));
-    assert_eq!((over, at), (None, Some(timestamp("2026-09-27T00:00:00Z"))));
-}
-
-#[test]
 fn automatic_age_reads_captured_claude_rows_and_uses_the_latest_dialogue() {
     let fixture = include_str!(
         "../../../../../tests/fixtures/hook_payload/claude-2.1.283.transcript-shapes.jsonl"

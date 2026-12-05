@@ -7,8 +7,6 @@ const NAMESPACE: &str = "notice-owner-tests";
 
 #[path = "notice_cache_tests.rs"]
 mod cache_tests;
-#[path = "notice_owner_command_tests.rs"]
-mod command_tests;
 #[path = "notice_resume_tests.rs"]
 mod resume_tests;
 
@@ -151,59 +149,69 @@ impl Case {
     }
 }
 
-async fn repeated_nonce_case(separate_namespace: bool) {
-    let c = Case::new(if separate_namespace {
-        "nonce-namespace"
-    } else {
-        "nonce-identity"
-    });
-    let frame = c.frame();
-    let (registry, first) = c.v2(&frame, 8823, false);
-    c.input("full-key-first", &frame);
-    assert_eq!(
-        registry.receipt(
-            NAMESPACE,
-            &first,
-            (&c.path, 0, "user", Some("full-key-first"), &frame)
-        ),
-        Some(true)
-    );
-    let (second_namespace, mut second) = if separate_namespace {
-        ("notice-owner-other", first.clone())
-    } else {
-        (
-            NAMESPACE,
-            registration(&c.path, &c.logical, OWNER_NONCE, 8824, false),
-        )
-    };
-    if !separate_namespace {
-        second["attempt"]["nonce"] = first["attempt"]["nonce"].clone();
-        second["attempt"]["source"]["offset"] = std::fs::metadata(&c.path).unwrap().len().into();
-    }
-    assert_eq!(first["attempt"]["nonce"], second["attempt"]["nonce"]);
-    assert_ne!((NAMESPACE, &first), (second_namespace, &second));
-    registry
-        .prepare(second_namespace, &registered_input(&second, &frame))
-        .unwrap();
-    assert!(registry.registered(second_namespace, &second, &c.path, &frame));
-    c.input("full-key-second", &frame);
+#[tokio::test(start_paused = true)]
+async fn direct_twin_of_registered_frame_posts_once() {
+    let c = Case::new("body-twin");
+    let text = "same body";
+    let frame = format!("[User: imessage (ID: 1)]\n{text}");
+    c.register(&frame);
+    c.input("injected", &frame);
+    c.input("direct", text);
     let mut actor = c.open();
     c.run(&mut actor).await;
-    assert_eq!(
-        c.notices(),
-        0,
-        "a receipt must occupy only its full namespace/key"
+    assert_eq!(c.notices(), 1);
+    assert!(
+        actor
+            .writer_mut_for_test()
+            .store()
+            .ledger()
+            .excluded(&input_key("direct"))
+            .is_none()
     );
-    c.excluded(&mut actor, "full-key-second");
-    assert_eq!(
-        *c.port.posts.lock().unwrap(),
-        ["answer-full-key-first", "answer-full-key-second"]
+    assert!(
+        matches!(actor.writer_mut_for_test().store().ledger().latest_piece(&input_key("direct"), 0),
+        Some((_, record)) if matches!(record.outcome, Some(crate::services::tui_o::store::ledger::PieceOutcome::Posted(_))))
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn notice_owner_keeps_distinct_v2_identities_with_same_nonce() {
-    repeated_nonce_case(false).await;
+async fn direct_full_frame_twin_after_registered_owner_posts_once() {
+    let c = Case::new("full-frame-twin");
+    let frame = c.frame();
+    c.register(&frame);
+    c.input("injected", &frame);
+    let mut actor = c.open();
+    c.run(&mut actor).await;
+    c.excluded(&mut actor, "injected");
+    c.input("direct", &frame);
+    c.run(&mut actor).await;
+    assert_eq!(c.notices(), 1);
+    assert!(
+        actor
+            .writer_mut_for_test()
+            .store()
+            .ledger()
+            .excluded(&input_key("direct"))
+            .is_none()
+    );
+    assert_eq!(actor.notice_debt_extra_for_test(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn notice_owner_migrated_v1_registration_keeps_its_historical_scope() {
+    let c = Case::new("migrated-v1");
+    let frame = c.frame();
+    c.register(&frame);
+    c.v2(
+        "[User: routine (ID: 1)] another registered input",
+        8821,
+        false,
+    );
+    c.input("migrated", &frame);
+    let mut actor = c.open();
+    c.run(&mut actor).await;
+    assert_eq!(notice_evidence(&mut actor, &input_key("migrated")), 1);
+    c.excluded(&mut actor, "migrated");
 }
 
 #[path = "notice_settlement_tests.rs"]

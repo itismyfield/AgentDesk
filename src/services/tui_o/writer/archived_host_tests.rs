@@ -146,3 +146,13 @@ async fn archived_current_halt_rebind_resumes_same_host_legacy() {
         rebind(false).await;
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn archived_current_halt_rebind_resumes_same_host_readers() {
+    if child_case(concat!(
+        module_path!(),
+        "::archived_current_halt_rebind_resumes_same_host_readers"
+    )) {
+        rebind(true).await;
+    }
+}

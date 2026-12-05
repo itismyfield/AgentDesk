@@ -1,11 +1,12 @@
 use std::cell::{Cell, RefCell};
+use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use super::plan::{Seal, Terminal};
 use super::*;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
-use crate::services::tui_o::store::{Initialized, OEra, OStore, StoreConfig};
+use crate::services::tui_o::store::{Initialized, OEra, OStore, StoreConfig, fault};
 use crate::services::tui_o::writer::DeliveryLease;
 use uuid::Uuid;
 
@@ -209,7 +210,7 @@ async fn finish(replay: &mut Replay<'_>, wire: &Wire, effects: &Effects) {
 }
 
 #[tokio::test]
-async fn lost_owner_cannot_ack_or_post_after_reacquisition() {
+async fn receipt_write_rejection_recovers_the_exact_post() {
     let fixture = Fixture::new();
     let plan = fixture.plan("short answer");
     let wire = Wire::default();
@@ -225,20 +226,24 @@ async fn lost_owner_cannot_ack_or_post_after_reacquisition() {
     .unwrap();
     replay.advance(&wire, &Delivery, &effects).await.unwrap();
     let (created, made) = tokio::sync::oneshot::channel();
-    let (_resume, blocked) = tokio::sync::oneshot::channel();
+    let (resume, blocked) = tokio::sync::oneshot::channel();
     *wire.after_created.lock().unwrap() = Some(created);
     *wire.blocked.lock().unwrap() = Some(blocked);
     let (result, _) = tokio::join!(replay.advance(&wire, &Delivery, &effects), async {
         made.await.unwrap();
-        fixture.gate.lost();
-        fixture.gate.acquired();
+        let fault = fault::plant(
+            &fixture.dir(),
+            fault::Step::Write,
+            io::ErrorKind::StorageFull,
+            Some(1),
+        );
+        resume.send(()).unwrap();
+        fault
     });
-    assert!(matches!(result, Err(Error::Authority)));
-    assert!(matches!(
-        replay.advance(&wire, &Delivery, &effects).await,
-        Err(Error::Authority)
-    ));
+    assert!(matches!(result, Err(Error::Store(_))));
+    assert_eq!(replay.confirmed_bytes(), 0);
     drop(replay);
+    let mut store = fixture.open_store();
     let mut replay = Replay::open(
         &mut store,
         &fixture.gate,

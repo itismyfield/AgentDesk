@@ -124,6 +124,39 @@ async fn tend_validated(sources: &mut Sources<FakeBindings>, writer: &mut Writer
     }
 }
 
+fn too_many(alarm: &WriterAlarm) -> bool {
+    matches!(alarm, WriterAlarm::TooManyReaders { .. })
+}
+
+#[tokio::test(start_paused = true)]
+async fn spaced_confirmed_clears_never_exceed_three_readers() {
+    let _contexts = contexts();
+    let (harness, a_path, a, bindings) = started(&row("m0", "before the clears"));
+    let t0 = SystemTime::now();
+    let (mut sources, mut writer, mut deriver, mut owed) = engine(&harness, bindings.clone(), t0);
+    let (mut old, mut ended, mut at) = (a, "nonce".to_owned(), t0);
+    for seq in 2..=4 {
+        let (new, launch) = clear_and_launch(&bindings, (&a_path, &old, &ended), seq);
+        sources.follow(&mut writer).unwrap();
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        for _ in 0..3 {
+            tend_validated(&mut sources, &mut writer, at).await;
+            tokio::time::advance(RETIRE_QUIET + Duration::from_secs(1)).await;
+            at += RETIRE_QUIET + Duration::from_secs(1);
+        }
+        tend_validated(&mut sources, &mut writer, at).await;
+        assert!(
+            retired(&harness, &old),
+            "clear {seq} retires its old source"
+        );
+        assert!(harness.alarms.readers() <= Some(3), "clear {seq}");
+        (old, ended) = (new, launch);
+    }
+    assert!(!harness.alarms.taken().iter().any(too_many));
+}
+
 #[tokio::test(start_paused = true)]
 async fn burst_confirmed_clears_return_within_three_readers_once_validated() {
     let _contexts = contexts();

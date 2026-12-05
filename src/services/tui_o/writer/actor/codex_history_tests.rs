@@ -104,6 +104,35 @@ fn unknown(input: Inputs) {
     assert!(matches!(assess(input), Observation::Unknown(_)));
 }
 
+#[test]
+fn codex_observation_same_source_resume_needs_no_current_nonce_record() {
+    let mut input = inputs("resume");
+    input.events[0].execution_nonce = Some(PRIOR.into());
+    input.events[0].committed_at = created() - TimeDelta::days(1);
+    let observed = complete(input);
+    assert_eq!(observed.held, vec![source(1)]);
+    assert_eq!(observed.target.nonce, NONCE);
+    let mut input = inputs("resume");
+    input.events[0].execution_nonce = Some(PRIOR.into());
+    input.context.expected_native_session_id = Some(source(8).session_id);
+    unknown(input);
+}
+
+#[test]
+fn codex_observation_resume_holds_the_expected_source_and_later_visits() {
+    let mut input = inputs("resume");
+    input.events[0].execution_nonce = Some(PRIOR.into());
+    input.events.push(event(
+        2,
+        NONCE,
+        Some(source(1)),
+        BindingTarget::Source(source(2)),
+    ));
+    input.current = source(2);
+    input.tail = 2;
+    assert_eq!(complete(input).held, vec![source(1), source(2)]);
+}
+
 #[cfg(unix)]
 mod companions {
     use super::*;
@@ -205,6 +234,58 @@ mod companions {
         fn drop(&mut self) {
             p5::forget_channel_for_tests(CHANNEL);
             p5::set_test_root(None);
+        }
+    }
+
+    #[test]
+    fn codex_observation_settled_resume_companion_allows_history_and_retention() {
+        let fixture = Fixture::new();
+        let rows = rows();
+        let before = fixture.write(&rows);
+        let snapshot = complete(fixture.input().unwrap());
+        assert_eq!(snapshot.held, [snapshot.current.clone()]);
+        let old: SourceId = serde_json::from_value(rows[0]["new"]["source"].clone()).unwrap();
+        let claim = crate::services::tui_o::writer::actor::codex_retention::for_hop(
+            &snapshot,
+            &crate::services::tui_o::store::spool::source_key(&old),
+            &old,
+            122,
+            &snapshot.target.tmux,
+        )
+        .unwrap();
+        assert_eq!((claim.binding_seq, claim.binder_seq), (118, 121));
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
+    }
+
+    #[test]
+    fn codex_observation_companion_requires_same_nonce_and_full_payload() {
+        let fixture = Fixture::new();
+        for mismatch in ["nonce", "session", "path"] {
+            let mut rows = rows();
+            for index in [2, 3] {
+                let row = &mut rows[index];
+                let kind = if index == 2 { "pending" } else { "rejected" };
+                match mismatch {
+                    "nonce" => {
+                        row["execution_nonce"] = "4".repeat(32).into();
+                        row["codex_ownership"]["context"]["execution_nonce"] =
+                            row["execution_nonce"].clone();
+                    }
+                    "session" => {
+                        let id = "01a1392e-0000-7000-8000-000000000009";
+                        row["new"][kind]["payload_session_id"] = id.into();
+                        row["codex_ownership"]["claim"]["session_id"] = id.into();
+                    }
+                    "path" => {
+                        let path = "/native/sessions/other.jsonl";
+                        row["new"][kind]["payload_transcript_path"] = path.into();
+                        row["codex_ownership"]["claim"]["path"] = path.into();
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            fixture.write(&rows);
+            unknown(fixture.input().unwrap());
         }
     }
 }

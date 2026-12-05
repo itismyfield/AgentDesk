@@ -1,37 +1,52 @@
 use super::*;
 use crate::services::tui_o::writer::actor::notice_work::EVALUATIONS;
 
-/// Each native append reopens a pending notice, yet an unchanged history is neither read nor
-/// classified against again.
+async fn evaluations(actor: &mut Host) -> usize {
+    EVALUATIONS.with(|c| c.set((0, 0)));
+    actor.prepare_notices_for_test(&[]).await;
+    EVALUATIONS.with(|c| c.get().0)
+}
+
 #[tokio::test(start_paused = true)]
-async fn native_appends_do_not_reread_an_unchanged_history() {
-    let c = Case::new("settle-history-kept");
+async fn unchanged_unavailable_scope_retries_less_often_until_its_inputs_change() {
+    let c = Case::new("settle-backoff");
     let frame = c.frame();
-    let key = registration(&c.path, &c.logical, "foreign", 8913, false);
-    let registry = history::v2::Registry::runtime().unwrap();
-    registry
-        .prepare(NAMESPACE, &registered_input(&key, &frame))
-        .unwrap();
-    c.input("mismatch", &frame);
-    let history_path = c._guard.path().join("runtime/injected_frames.json");
-    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    let file = std::fs::File::options().write(true).open(&history_path);
-    file.unwrap().set_modified(at).unwrap();
+    c.register(&frame);
+    c.input("missing", &frame);
     let mut actor = c.open();
     let fresh = actor.read_sources_for_test();
+    let parked = c.path.with_extension("parked");
+    std::fs::rename(&c.path, &parked).unwrap();
     actor.prepare_notices_for_test(&fresh).await;
-    history::HISTORY_READS.with(|reads| reads.set(0));
-    crate::services::discord::session_notice::input_notice::INPUT_NOTICE_RUNS
-        .with(|runs| runs.set(0));
-    for _ in 0..4 {
-        EVALUATIONS.with(|c| c.set((0, 0)));
-        append(&c.path, b" ");
-        actor.prepare_notices_for_test(&[]).await;
-        assert_eq!(EVALUATIONS.with(|c| c.get().0), 1, "the append reopens it");
+    // Each retry on the same inputs waits twice as long: 5, 10, 20, 40, then a 60 second cap.
+    for wait in [5, 10, 20, 40, 60, 60] {
+        tokio::time::advance(std::time::Duration::from_secs(wait - 1)).await;
+        assert_eq!(
+            evaluations(&mut actor).await,
+            0,
+            "not yet due after {}s",
+            wait - 1
+        );
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        assert_eq!(evaluations(&mut actor).await, 1, "due after {wait}s");
     }
-    assert_eq!(history::HISTORY_READS.with(|reads| reads.get()), 0);
-    let runs = crate::services::discord::session_notice::input_notice::INPUT_NOTICE_RUNS
-        .with(|runs| runs.get());
-    assert_eq!(runs, 0, "the same prompt is not classified again");
+    // A dependency change reopens it at once and starts the waits over.
+    std::fs::write(&c.path, b"").unwrap();
+    assert_eq!(
+        evaluations(&mut actor).await,
+        1,
+        "a changed native file is selected now"
+    );
+    assert_eq!(evaluations(&mut actor).await, 0);
+    tokio::time::advance(std::time::Duration::from_secs(5)).await;
+    assert_eq!(
+        evaluations(&mut actor).await,
+        1,
+        "the wait is back to five seconds"
+    );
     assert_eq!(actor.notice_debt_extra_for_test(), 1);
+    std::fs::remove_file(&c.path).unwrap();
+    std::fs::rename(parked, &c.path).unwrap();
+    actor.prepare_notices_for_test(&[]).await;
+    c.excluded(&mut actor, "missing");
 }

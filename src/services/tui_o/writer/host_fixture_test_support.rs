@@ -208,13 +208,15 @@ impl HostIo for TestIo {
 
     fn producer_observation(
         &self,
-        _: u64,
+        channel: u64,
         _: ShadowProvider,
     ) -> impl Future<Output = Option<crate::services::tui_o::writer::ProducerObservation>> + Send
     {
         use crate::services::tui_o::writer::{ProducerObservation as Reading, ProducerPresence};
+        let _ = channel;
+        let presence = ProducerPresence::Unknown;
         std::future::ready(Some(Reading {
-            presence: ProducerPresence::Unknown,
+            presence,
             incarnation: None,
         }))
     }

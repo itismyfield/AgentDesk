@@ -3,14 +3,18 @@ use history::notice_owner::{Batch, Decision, context_observation_tests as io};
 
 struct Fixture {
     actor: Host,
-    _resumed: PreparedIncarnation,
+    resumed: PreparedIncarnation,
     paths: Vec<PathBuf>,
     frame: String,
     origin: Box<crate::services::tui_o::writer::input_notices::NoticeOrigin>,
-    _case: Case,
+    case: Case,
 }
 
 impl Fixture {
+    async fn new(rows: usize) -> Self {
+        Self::with_paths(rows, 1).await
+    }
+
     async fn with_paths(rows: usize, paths: usize) -> Self {
         let case = Case::new("context-observations");
         launch(&case, false, "native");
@@ -97,9 +101,9 @@ impl Fixture {
             .clone()
             .unwrap();
         Self {
-            _case: case,
+            case,
             actor,
-            _resumed: resumed,
+            resumed,
             paths,
             frame,
             origin,
@@ -112,13 +116,138 @@ impl Fixture {
 }
 
 #[tokio::test(start_paused = true)]
-async fn notice_owner_changed_context_only_withholds_its_own_registered_frames() {
-    let mut fixture = Fixture::with_paths(64, 2).await;
-    let other = fixture.paths[1].clone();
-    let hook = io::mutate_once(io::Stage::BeforeValidate, move |_| {
-        std::fs::remove_file(other).unwrap();
-    });
-    let batch = Batch::prepare(fixture.actor.writer_mut_for_test().store());
-    assert!(hook.fired());
-    assert_eq!(fixture.decision(&batch), Decision::Owned);
+async fn notice_owner_context_io_tracks_unique_paths_instead_of_registration_rows() {
+    let mut measurements = Vec::new();
+    for (rows, paths) in [(1, 1), (64, 1), (1024, 1), (1024, 4)] {
+        let mut fixture = Fixture::with_paths(rows, paths).await;
+        for path in &fixture.paths {
+            io::take(path);
+        }
+        let began = std::time::Instant::now();
+        let batch = Batch::prepare(fixture.actor.writer_mut_for_test().store());
+        let elapsed = began.elapsed();
+        let counts = fixture.paths.iter().map(|path| io::take(path)).fold(
+            io::Counts::default(),
+            |mut sum, next| {
+                sum.reads += next.reads;
+                sum.stats += next.stats;
+                sum
+            },
+        );
+        assert_eq!(fixture.decision(&batch), Decision::Owned);
+        println!(
+            "CONTEXT_REFRESH rows={rows} paths={paths} reads={} stats={} elapsed_us={}",
+            counts.reads,
+            counts.stats,
+            elapsed.as_micros()
+        );
+        measurements.push((rows, paths, counts));
+        drop(batch);
+        drop(fixture);
+    }
+    for (rows, paths, counts) in measurements {
+        assert_eq!(
+            counts.reads, paths,
+            "{rows} registrations share one real context load"
+        );
+        assert!(
+            counts.stats <= 3 * paths,
+            "{rows} registrations: {counts:?}"
+        );
+    }
+}
+
+fn change_context(path: &Path, variant: &str) {
+    let before = std::fs::read(path).unwrap();
+    let modified =
+        filetime::FileTime::from_last_modification_time(&std::fs::metadata(path).unwrap());
+    match variant {
+        "remove" => std::fs::remove_file(path).unwrap(),
+        "replace" => {
+            let replacement = path.with_extension("replacement");
+            std::fs::write(&replacement, before).unwrap();
+            filetime::set_file_mtime(&replacement, modified).unwrap();
+            std::fs::rename(replacement, path).unwrap();
+        }
+        "rewrite" => {
+            let mut value: Value = serde_json::from_slice(&before).unwrap();
+            value["expected_native_session_id"] = "alien!".into();
+            let after = serde_json::to_vec(&value).unwrap();
+            assert_eq!(before.len(), after.len());
+            std::fs::write(path, after).unwrap();
+            filetime::set_file_mtime(path, modified).unwrap();
+        }
+        _ => panic!("unknown context change"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn notice_owner_rejects_context_changes_during_read_and_before_batch_confirmation() {
+    for stage in [io::Stage::AfterRead, io::Stage::BeforeValidate] {
+        for variant in ["replace", "rewrite", "remove"] {
+            let mut fixture = Fixture::new(64).await;
+            let original = std::fs::read(&fixture.resumed.path).unwrap();
+            let hook = io::mutate_once(stage, move |path| change_context(path, variant));
+            let batch = Batch::prepare(fixture.actor.writer_mut_for_test().store());
+            assert!(
+                hook.fired(),
+                "{stage:?}/{variant}: actual refresh reached the boundary"
+            );
+            assert!(
+                matches!(fixture.decision(&batch), Decision::Pending(_)),
+                "{stage:?}/{variant}"
+            );
+            drop(hook);
+            std::fs::write(&fixture.resumed.path, original).unwrap();
+            fixture.case.run(&mut fixture.actor).await;
+            fixture.case.excluded(&mut fixture.actor, "context-owned");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn notice_owner_context_read_failures_are_shared_without_surviving_the_refresh() {
+    let mut fixture = Fixture::new(64).await;
+    let original = std::fs::read(&fixture.resumed.path).unwrap();
+    for variant in ["corrupt", "nonce", "provider", "schema", "missing"] {
+        if variant == "missing" {
+            std::fs::remove_file(&fixture.resumed.path).unwrap();
+        } else {
+            let mut value: Value = serde_json::from_slice(&original).unwrap();
+            let bytes = match variant {
+                "corrupt" => b"{".to_vec(),
+                "nonce" => {
+                    value["execution_nonce"] = "f".repeat(32).into();
+                    serde_json::to_vec(&value).unwrap()
+                }
+                "provider" => {
+                    value["provider"] = "codex".into();
+                    serde_json::to_vec(&value).unwrap()
+                }
+                "schema" => {
+                    value["schema"] = 2.into();
+                    serde_json::to_vec(&value).unwrap()
+                }
+                _ => panic!("unknown context failure"),
+            };
+            std::fs::write(&fixture.resumed.path, bytes).unwrap();
+        }
+        io::take(&fixture.resumed.path);
+        let refused = Batch::prepare(fixture.actor.writer_mut_for_test().store());
+        assert_eq!(io::take(&fixture.resumed.path).reads, 1, "{variant}");
+        assert_eq!(
+            fixture.decision(&refused),
+            Decision::Pending("execution_context_unavailable"),
+            "{variant}"
+        );
+        std::fs::write(&fixture.resumed.path, &original).unwrap();
+        io::take(&fixture.resumed.path);
+        let restored = Batch::prepare(fixture.actor.writer_mut_for_test().store());
+        assert_eq!(
+            io::take(&fixture.resumed.path).reads,
+            1,
+            "{variant}: new refresh reads again"
+        );
+        assert_eq!(fixture.decision(&restored), Decision::Owned, "{variant}");
+    }
 }

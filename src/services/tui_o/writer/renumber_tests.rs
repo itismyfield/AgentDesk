@@ -1,6 +1,8 @@
 //! A reboot renumbers a transcript's dev while its inode stays: a restarted writer reads it as the
 //! source it stored, and a replaced or rewritten file still halts.
 
+use std::io::{Seek, SeekFrom};
+
 use super::*;
 use crate::services::tui_o::shadow::capture::{renumber, same_file};
 
@@ -31,42 +33,53 @@ fn halted_with(harness: &Harness, wanted: &str) -> bool {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_writer_restarted_after_the_volume_renumbered_continues_from_its_cursor() {
-    let (harness, a_path, a, bindings) = started(&row("m0", "before the switch"));
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
-    append(&a_path, &row("m1", "first"));
-    polls(3).await;
-    halt(stop, task).await;
-
-    let reboot = renumber::shift(&a_path, REBOOT);
-    let a1 = live(&a_path, &a);
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
-    append(&a_path, &row("m2", "second"));
-    polls(3).await;
-    assert_eq!(harness.port.posts(), ["first", "second"]);
-    assert_eq!(harness.alarms.taken(), []);
-    // The resume logged after the reboot names the same file with its new dev.
-    bindings.commit(rotate(2, &a, &a1, BindingCause::Resume));
-    append(&a_path, &row("m3", "third"));
-    polls(12).await;
-    assert_eq!(harness.port.posts(), ["first", "second", "third"]);
-    assert_eq!(copies(&harness, &a), 1);
-    assert!(harness.channel().rotation().unwrap().successors.is_empty());
-    assert_eq!(harness.channel().binding_checkpoint().unwrap(), Some(2));
-    assert_eq!(harness.alarms.taken(), []);
-    halt(stop, task).await;
-
-    drop(reboot);
-    let _again = renumber::shift(&a_path, SECOND_REBOOT);
-    let a2 = live(&a_path, &a);
-    bindings.commit(rotate(3, &a1, &a2, BindingCause::Resume));
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
-    append(&a_path, &row("m4", "fourth"));
-    polls(12).await;
-    assert_eq!(harness.port.posts(), ["first", "second", "third", "fourth"]);
-    assert_eq!(copies(&harness, &a), 1);
-    assert!(harness.channel().rotation().unwrap().successors.is_empty());
-    assert_eq!(harness.channel().binding_checkpoint().unwrap(), Some(3));
-    assert_eq!(harness.alarms.taken(), []);
-    halt(stop, task).await;
+async fn a_renumbered_source_replaced_shrunk_or_rewritten_still_halts_the_restart() {
+    let wanted = [
+        ("replaced", "source reopen: source replaced"),
+        ("same bytes, new inode", "source reopen: source replaced"),
+        ("shrunk", "source reopen: source holds"),
+        ("rewritten", "source bytes before the cursor changed"),
+    ];
+    for (case, wanted) in wanted {
+        let (harness, a_path, _, bindings) = started(&row("m0", "before the switch"));
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        append(&a_path, &row("m1", "first"));
+        polls(3).await;
+        halt(stop, task).await;
+        let bytes = std::fs::read(&a_path).unwrap();
+        // The renumbered inode stays linked, so no other test's file takes its number.
+        std::fs::hard_link(&a_path, a_path.with_file_name("kept.jsonl")).unwrap();
+        let _reboot = renumber::shift(&a_path, REBOOT);
+        let next = a_path.with_file_name("next.jsonl");
+        match case {
+            "replaced" => {
+                std::fs::write(&next, &row("x0", "another session")).unwrap();
+                std::fs::rename(&next, &a_path).unwrap();
+            }
+            "same bytes, new inode" => {
+                std::fs::write(&next, &bytes).unwrap();
+                std::fs::rename(&next, &a_path).unwrap();
+            }
+            "shrunk" => {
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&a_path)
+                    .unwrap();
+                file.set_len(bytes.len() as u64 - 5).unwrap();
+            }
+            _ => {
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&a_path)
+                    .unwrap();
+                file.seek(SeekFrom::Start(10)).unwrap();
+                file.write_all(&[bytes[10] ^ 1]).unwrap();
+            }
+        }
+        let (_stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+        polls(3).await;
+        assert!(task.is_finished(), "{case}");
+        assert!(halted_with(&harness, wanted), "{case}");
+        assert_eq!(harness.port.posts(), ["first"], "{case}");
+    }
 }

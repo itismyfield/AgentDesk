@@ -71,6 +71,64 @@ impl ReactionPort for Reactions {
     }
 }
 
+#[test]
+fn strict_codex_parent_header_rejects_absence_mismatch_child_and_poll_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("parent.jsonl");
+    let parent = json!({"type":"session_meta","payload":{"id":"parent","cwd":root.path(),"source":"cli","originator":"codex-tui"}});
+    for contents in [
+        "".to_string(),
+        "not json\n".into(),
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","payload":{"id":"other","source":"cli"}})
+        ),
+        format!("{}", parent),
+        format!("{}\n", "x".repeat(65537)),
+    ] {
+        std::fs::write(&path, contents).unwrap();
+        assert!(InputFacts::open(binding(&path, ShadowProvider::Codex, 29)).is_err());
+    }
+    std::fs::write(&path, format!("{parent}\n")).unwrap();
+    let mut facts = InputFacts::open(binding(&path, ShadowProvider::Codex, 29)).unwrap();
+    append(
+        &path,
+        &[
+            codex("task_started", "parent"),
+            codex("task_complete", "parent"),
+            codex("task_started", "next"),
+        ],
+    );
+    assert_eq!(
+        facts.poll(u64::MAX).unwrap().state,
+        TurnState::Open {
+            native_turn_id: Some("next".into())
+        },
+        "intermediate idle cannot escape ordered batch"
+    );
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","payload":{"id":"other","source":"cli"}})
+        ),
+    )
+    .unwrap();
+    assert!(facts.poll(u64::MAX).is_err());
+    std::fs::write(&path, format!("{parent}\n")).unwrap();
+    assert!(
+        facts.poll(u64::MAX).is_err(),
+        "halted source cannot silently recover"
+    );
+    assert!(
+        crate::services::codex_tui::rollout_index::strict_parent_session(
+            &root.path().join("missing"),
+            "parent"
+        )
+        .is_err()
+    );
+}
+
 fn shape(event: &Ordered) -> String {
     let id = |id: &Option<String>| id.clone().unwrap_or_else(|| "-".into());
     match event {
@@ -88,37 +146,20 @@ fn shapes(facts: &InputFacts) -> Vec<String> {
     facts.events().iter().map(shape).collect()
 }
 
-fn codex_parent(
-    root: &std::path::Path,
-    name: &str,
-    channel: u64,
-    records: &[Value],
-) -> SourceBinding {
-    let path = root.join(name);
-    let meta = json!({"type":"session_meta","payload":{"id":"parent","cwd":root}});
-    std::fs::write(&path, format!("{meta}\n")).unwrap();
-    append(&path, records);
-    binding(&path, ShadowProvider::Codex, channel)
-}
-
-// A closer of a turn opened without a native id ends the turn without proving it completed.
+// Input injected while a turn runs joins that turn; only its closer ends it.
 #[test]
-fn anonymous_turn_close_preserves_idle_and_ordered_close() {
+fn a_prompt_inside_an_open_turn_keeps_that_turn() {
     let root = tempfile::tempdir().unwrap();
-    let claude = root.path().join("claude.jsonl");
-    std::fs::write(&claude, "").unwrap();
-    let anonymous = json!({"type":"user","message":{"content":"anonymous"}});
-    append(&claude, &[idle(), anonymous, idle()]);
-    let unnamed = |kind: &str| json!({"type":"event_msg", "payload":{"type":kind}});
-    let codex = codex_parent(
-        root.path(),
-        "codex.jsonl",
-        34,
-        &[unnamed("task_started"), unnamed("task_complete")],
-    );
-    for binding in [binding(&claude, ShadowProvider::Claude, 33), codex] {
-        let mut facts = InputFacts::open(binding).unwrap();
-        assert_eq!(facts.poll(u64::MAX).unwrap().state, TurnState::Idle);
-        assert_eq!(shapes(&facts).last().unwrap(), "closed - aborted=false");
-    }
+    let path = root.path().join("parent.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let mut facts = InputFacts::open(binding(&path, ShadowProvider::Claude, 23)).unwrap();
+    append(&path, &[user("a", "first"), user("b", "while busy")]);
+    let open_a = TurnState::Open {
+        native_turn_id: Some("a".into()),
+    };
+    assert_eq!(facts.poll(u64::MAX).unwrap().state, open_a);
+    assert_eq!(shapes(&facts), ["opened a"]);
+    append(&path, &[idle()]);
+    assert_eq!(facts.poll(u64::MAX).unwrap().state, TurnState::Idle);
+    assert_eq!(shapes(&facts), ["closed a aborted=false"]);
 }

@@ -61,30 +61,34 @@ fn native(provider: ShadowProvider, id: &str, text: &str) -> Vec<u8> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn operator_resume_empty_spool_is_owed_before_wait_observation_at_300_seconds() {
-    use std::time::Duration;
-    let (harness, _, _) = switched_over(b"");
-    harness.gate.acquired();
+async fn operator_resume_projection_does_not_overtake_a_real_schema_blocked_record() {
+    let (harness, path, _) = switched_over(b"");
     seed_approval(&harness, ShadowProvider::Claude);
-    harness.lease.busy.store(true, Ordering::SeqCst);
-    let (alarms, stop, task) = spawn_waiting(&harness, Utc::now());
-    waiting_poll(&stop, Duration::ZERO).await;
+    let line = serde_json::json!({"type":"assistant","uuid":"ambiguous","apiBlockIndex":0,
+        "message":{"id":"ambiguous","content":[{"type":"text","text":"a"},{"type":"image"}]}});
+    append(&path, format!("{line}\n").as_bytes());
+    let mut channel = harness.channel();
+    let source = channel.cursors().next().unwrap().source.clone();
+    let mut capture = SourceCapture::open(source, 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("capture failed")
+    };
+    channel
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
+    drop(channel);
+    harness.gate.acquired();
+    let (_stop, task) = spawn(harness.writer());
+    let cause = task.await.unwrap().unwrap();
+    assert!(matches!(cause.alarm, WriterAlarm::SchemaBlocked { .. }));
     assert!(harness.port.posts().is_empty());
-    assert_eq!(harness.channel().ledger().next_serial(), 1);
-    waiting_poll(&stop, Duration::from_millis(300_000)).await;
-    assert!(alarms.raised.lock().unwrap().is_empty());
-    waiting_poll(&stop, Duration::from_millis(1)).await;
-    assert!(matches!(
-        alarms.raised.lock().unwrap().as_slice(),
-        [WriterAlarm::WaitingTooLong {
-            ready: 1,
-            prepared: None,
-            ..
-        }]
-    ));
-    harness.lease.busy.store(false, Ordering::SeqCst);
-    waiting_poll(&stop, Duration::ZERO).await;
-    assert_eq!(harness.port.posts(), ["ledger-only payload"]);
-    assert_eq!(alarms.cleared.load(Ordering::SeqCst), 1);
-    halt(stop, task).await;
+    assert_eq!(
+        harness
+            .channel()
+            .ledger()
+            .approval(0)
+            .unwrap()
+            .consumed_serial,
+        None
+    );
 }

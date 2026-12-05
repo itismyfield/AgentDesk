@@ -618,3 +618,13 @@ async fn actual_driver_case(mode: &'static str) {
         "no cleanup/fallback/replay effect"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn s1w_actual_warm_missing_endpoint_refuses_before_capture() {
+    actual_driver_case("s1w_initial").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn s1w_actual_warm_rechecks_before_enter_without_claiming_no_attempt() {
+    actual_driver_case("s1w_enter").await;
+}

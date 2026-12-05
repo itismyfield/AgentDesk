@@ -65,22 +65,22 @@ fn pieces(work: &[Derived]) -> Vec<(String, String)> {
 }
 
 #[test]
-fn repeat_excluded_body_and_result_do_not_close_or_duplicate_a_run() {
-    let (mut derive, _) = enabled(ShadowProvider::Claude);
-    let call = tool("t", "Bash", json!({"cmd":"safe"}));
-    derive.derive(&call);
-    assert!(derive.derive(&call).is_empty());
-    let mut excluded = body("e", "No response requested.");
-    let mut value: Value = serde_json::from_slice(&excluded.line).unwrap();
-    value["message"]["model"] = json!("<synthetic>");
-    value.as_object_mut().unwrap().remove("apiBlockIndex");
-    value["uuid"] = json!("excluded");
-    excluded.line = serde_json::to_vec(&value).unwrap();
-    assert!(pieces(&derive.derive(&excluded)).is_empty());
-    derive.derive(&result("t", false));
-    assert!(derive.derive(&result("t", false)).is_empty());
-    let closing = record(json!({"type":"result","subtype":"success"}));
-    let work = derive.derive(&closing);
-    assert_eq!(pieces(&work).len(), 1);
-    assert!(pieces(&work)[0].1.ends_with('✓'));
+fn successful_cards_fold_only_identical_optional_summaries() {
+    for (commands, lines, folded) in [
+        ([Some("one"), Some("two")], 2, false),
+        ([None, Some("two")], 2, false),
+        ([Some("one"), None], 2, false),
+        ([Some("one"), Some("one")], 1, true),
+        ([None, None], 1, true),
+    ] {
+        let (mut derive, _) = enabled(ShadowProvider::Claude);
+        for (n, command) in commands.into_iter().enumerate() {
+            let id = format!("fold-{n}");
+            derive.derive(&tool(&id, "Bash", json!({"command":command})));
+            derive.derive(&result(&id, false));
+        }
+        let output = pieces(&derive.derive(&body("end", "answer")))[0].1.clone();
+        assert_eq!(output.lines().count(), lines, "{commands:?}: {output}");
+        assert_eq!(output.contains("×2"), folded, "{output}");
+    }
 }

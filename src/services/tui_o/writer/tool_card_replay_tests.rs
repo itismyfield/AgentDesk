@@ -1,4 +1,7 @@
 use super::*;
+use crate::services::tui_o::store::ledger::{
+    LocalRetryMark, PieceDisposition, prepared_payloads_for_test,
+};
 
 fn captured(value: serde_json::Value) -> CapturedRecord {
     let line = serde_json::to_vec(&value).unwrap();
@@ -149,4 +152,363 @@ async fn recorded_card_survives_off_restart(global_off: bool) {
 #[tokio::test(start_paused = true)]
 async fn a_durable_card_disposition_survives_channel_off_before_restart() {
     recorded_card_survives_off_restart(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn claude_repl_card_hides_only_empty_successful_poll() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let enabled = Arc::new(AtomicBool::new(true));
+    let code_tool = |id, name, input| {
+        let record = tool(id, name);
+        let mut value: serde_json::Value = serde_json::from_slice(&record.line).unwrap();
+        value["replMode"] = true.into();
+        value["message"]["content"][0]["input"] = input;
+        captured(value)
+    };
+    let poll = |id| code_tool(id, "Poll", serde_json::json!({}));
+    let mut failed: serde_json::Value = serde_json::from_slice(&result("failed").line).unwrap();
+    failed["message"]["content"][0]["is_error"] = true.into();
+    let records = [
+        code_tool(
+            "repl",
+            "REPL",
+            serde_json::json!({"description": "Inspect writer output", "code": "private code"}),
+        ),
+        result("repl"),
+        code_tool(
+            "secret",
+            "REPL",
+            serde_json::json!({"description": "api_key=REPL_CREDENTIAL_SENTINEL"}),
+        ),
+        result("secret"),
+        poll("failed"),
+        captured(failed),
+        poll("pending"),
+        poll("hidden"),
+        result("hidden"),
+        body("code-body"),
+        poll("empty"),
+        result("empty"),
+        captured(serde_json::json!({
+            "type": "user", "uuid": "prompt", "message": {"content": "continue"}
+        })),
+        tool("bash", "Bash"),
+        result("bash"),
+        tool("read", "Read"),
+        result("read"),
+        body("normal-body"),
+    ];
+    let mut writer = harness.writer();
+    let mut before = deriver(&mut writer, enabled.clone());
+    for record in &records {
+        deliver_all(&mut writer, &before.derive(record)).await;
+    }
+    let expected = [
+        "-# ▸ REPL  Inspect writer output  ✓\n-# ▸ REPL  ✓\n-# ▸ Poll  ✗\n-# ▸ Poll  ?",
+        "answer",
+        "-# ▸ Bash  cargo check  ✓\n-# ▸ Read  src/lib.rs  ✓",
+        "answer",
+    ];
+    assert_eq!(harness.port.posts(), expected, "Discord card projection");
+    let ledger = writer.store().ledger();
+    assert!(matches!(
+        ledger.disposition(&card_key("hidden"), 0),
+        PieceDisposition::Settled
+    ));
+    assert!(ledger.latest_piece(&card_key("empty"), 0).is_none());
+    for id in ["hidden", "empty"] {
+        assert_eq!(ledger.excluded(&tool_key(id)), Some(pieces::TOOL_CALL_CARD));
+    }
+
+    // An old writer prepared a Poll-only card and reached Discord before recording Posted.
+    let legacy = [poll("legacy"), result("legacy")];
+    for record in &legacy {
+        deliver_all(&mut writer, &before.derive(record)).await;
+    }
+    let ledger = writer.store().ledger();
+    let (serial, anchor_id) = (ledger.next_serial(), ledger.anchor());
+    let saved = "-# ▸ Poll  ✓";
+    writer
+        .store()
+        .append_ledger(LedgerEntry::Prepared {
+            reply_to: None,
+            notice_origin: None,
+            local_retry: Some(LocalRetryMark::Budget),
+            serial,
+            unit_key: card_key("legacy"),
+            piece_index: 0,
+            payload: saved.into(),
+            anchor_id,
+            epoch: 1,
+        })
+        .unwrap();
+    let posted = harness.port.say(BOT, saved);
+    drop((writer, before));
+
+    for _ in 0..2 {
+        let mut writer = harness.writer();
+        let mut replay = deriver(&mut writer, enabled.clone());
+        for record in records.iter().chain(&legacy).chain([&body("legacy-body")]) {
+            deliver_all(&mut writer, &replay.derive(record)).await;
+        }
+        let ledger = writer.store().ledger();
+        let prepared = ledger.piece(serial).unwrap();
+        let payloads = prepared_payloads_for_test(&ledger_path(&harness));
+        assert_eq!(payloads[&serial].as_bytes(), saved.as_bytes());
+        assert_eq!(prepared.outcome, Some(PieceOutcome::Posted(posted.id)));
+        assert_eq!(ledger.violation(), None);
+    }
+    assert_eq!(
+        harness.port.posts(),
+        [expected.as_slice(), &["answer"]].concat()
+    );
+    let history = harness.port.history.lock().unwrap();
+    assert_eq!(history.iter().filter(|m| m.content == saved).count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn secret_corpus_672_actual_card_posts_hide_sentinels_and_error_result_bodies() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "curl -H 'Authorization: Basic dXNlcjpwYXNz' https://example.test",
+            &["dXNlcjpwYXNz"],
+        ),
+        (
+            "curl -H 'aUtHoRiZaTiOn: Bearer HEADERLEAK' https://example.test",
+            &["HEADERLEAK"],
+        ),
+        (
+            "curl -H 'Authorization: CUSTOMLEAK' https://example.test",
+            &["CUSTOMLEAK"],
+        ),
+        ("echo Basic BASIC_LEAK", &["BASIC_LEAK"]),
+        ("echo Bearer BEARER_LEAK", &["BEARER_LEAK"]),
+        (
+            "mysql --password 'FLAG_HEAD FLAG_TAIL'",
+            &["FLAG_HEAD", "FLAG_TAIL"],
+        ),
+        ("mysql -pSHORTPWD", &["SHORTPWD"]),
+        (
+            "cat '/Users/SPACE_HEAD SPACE_TAIL/file.rs'",
+            &["SPACE_HEAD", "SPACE_TAIL"],
+        ),
+        (
+            "mysql --pass\"word\" OBFUSCATED_VALUE",
+            &["OBFUSCATED_VALUE"],
+        ),
+        ("echo to\"ken\"=OBFUSCATED_TOKEN", &["OBFUSCATED_TOKEN"]),
+        ("echo gh\"p\"_QUOTE_LEAK9", &["QUOTE_LEAK9"]),
+        (
+            "curl ht\"tps\"://QUOTE_USER:QUOTE_PASS@example.test/path",
+            &["QUOTE_USER", "QUOTE_PASS"],
+        ),
+        ("cat /Us\"ers\"/FAKE_ACCOUNT/file.rs", &["FAKE_ACCOUNT"]),
+        (
+            "mysql --PaSsWoRd='FLAG_HEAD'\"FLAG_TAIL\"",
+            &["FLAG_HEAD", "FLAG_TAIL"],
+        ),
+        (
+            "echo \"token=WRAPPED_HEAD WRAPPED_TAIL\"",
+            &["WRAPPED_HEAD", "WRAPPED_TAIL"],
+        ),
+        (
+            "password = 'SPACED_HEAD SPACED_TAIL' echo safe",
+            &["SPACED_HEAD", "SPACED_TAIL"],
+        ),
+        ("passwd PASSWD_LEAK", &["PASSWD_LEAK"]),
+        ("token=TOKEN_LEAK", &["TOKEN_LEAK"]),
+        ("api_key=API_LEAK", &["API_LEAK"]),
+        ("secret=SECRET_LEAK", &["SECRET_LEAK"]),
+        (
+            "export SERVICE_KEY=ENV_KEY_LEAK echo safe",
+            &["ENV_KEY_LEAK"],
+        ),
+        ("export SERVICE_TOKEN=ENV_TOKEN_LEAK", &["ENV_TOKEN_LEAK"]),
+        (
+            "export SERVICE_SECRET=ENV_SECRET_LEAK",
+            &["ENV_SECRET_LEAK"],
+        ),
+        (
+            "export MY_PASSWORD_VALUE=ENV_PASSWORD_LEAK",
+            &["ENV_PASSWORD_LEAK"],
+        ),
+        (
+            "curl https://SHORTUSER:SHORTPASS@example.test/path",
+            &["SHORTUSER", "SHORTPASS"],
+        ),
+        (
+            "curl 'https://example.test/path?X-Amz-Signature=AMZLEAK&sig=SIGLEAK&token=QUERYLEAK'",
+            &["AMZLEAK", "SIGLEAK", "QUERYLEAK"],
+        ),
+        ("echo ghp_ShortFakeLeak9", &["ghp_ShortFakeLeak9"]),
+        ("echo gho_ShortFakeLeak9", &["gho_ShortFakeLeak9"]),
+        (
+            "echo github_pat_ShortFakeLeak9",
+            &["github_pat_ShortFakeLeak9"],
+        ),
+        ("echo sk-FakeLeak123", &["sk-FakeLeak123"]),
+        ("echo sk-ant-FakeLeak123", &["sk-ant-FakeLeak123"]),
+        ("echo xoxb-FakeLeak123", &["xoxb-FakeLeak123"]),
+        ("echo xoxp-FakeLeak123", &["xoxp-FakeLeak123"]),
+        ("echo AKIAFAKELEAK123", &["AKIAFAKELEAK123"]),
+        ("echo ASIAFAKELEAK123", &["ASIAFAKELEAK123"]),
+        ("echo AIzaFakeLeak123", &["AIzaFakeLeak123"]),
+        (
+            "echo eyJhbGciOiJub25lIn0.eyJpZCI6MTIzfQ.fake",
+            &["eyJhbGciOiJub25lIn0", "eyJpZCI6MTIzfQ", ".fake"],
+        ),
+        (
+            "echo abcdef0123456789abcdef0123456789",
+            &["abcdef0123456789abcdef0123456789"],
+        ),
+        (
+            "echo QWxwaGFCZXRhR2FtbWFEZWx0YUVwc2lsb24=",
+            &["QWxwaGFCZXRhR2FtbWFEZWx0YUVwc2lsb24="],
+        ),
+        (
+            "echo -----BEGIN PRIVATE KEY-----\nPEMLEAK\n-----END PRIVATE KEY-----",
+            &["PEMLEAK", "BEGIN PRIVATE KEY"],
+        ),
+        (
+            "TOKEN=$(security find-generic-password -s KEYCHAINLEAK -w)",
+            &["KEYCHAINLEAK"],
+        ),
+        (
+            "curl https://ENCUSER:ENCPASS@example.test/%67%68%70_LEAK",
+            &["ENCUSER", "ENCPASS", "LEAK"],
+        ),
+        ("echo safe\necho SECOND_LINE_LEAK", &["SECOND_LINE_LEAK"]),
+        ("cat <<EOF\nHEREDOC_LEAK\nEOF", &["HEREDOC_LEAK"]),
+        (
+            "echo token='UNTERMINATED_HEAD UNTERMINATED_TAIL",
+            &["UNTERMINATED_HEAD", "UNTERMINATED_TAIL"],
+        ),
+        (
+            "echo TOKEN=$'ANSI_HEAD ANSI_TAIL'",
+            &["ANSI_HEAD", "ANSI_TAIL"],
+        ),
+        (
+            "curl --header 'Cookie: COOKIE_HEAD COOKIE_TAIL'",
+            &["COOKIE_HEAD", "COOKIE_TAIL"],
+        ),
+        (
+            "curl -u admin:PairLeak9 example.test",
+            &["admin", "PairLeak9"],
+        ),
+        (
+            "curl --user admin:PairLeak9 example.test",
+            &["admin", "PairLeak9"],
+        ),
+        ("sshpass -p CmdLeak9 ssh host", &["CmdLeak9"]),
+        ("MYSQL_PWD=EnvLeak9 client", &["EnvLeak9"]),
+        ("DB_PASS=EnvLeak9 client", &["EnvLeak9"]),
+        ("redis-cli -a CmdLeak9", &["CmdLeak9"]),
+        ("export GITLAB=glpat-SmallLeak9", &["glpat-SmallLeak9"]),
+        ("htpasswd -b f admin CmdLeak9", &["CmdLeak9"]),
+        (
+            "echo CmdLeak9 | docker login --password-stdin",
+            &["CmdLeak9"],
+        ),
+        ("the password is ProseLeak9", &["ProseLeak9"]),
+        ("SERVICE_AUTH=EnvLeak9 client", &["EnvLeak9"]),
+        ("SERVICE_CRED=EnvLeak9 client", &["EnvLeak9"]),
+        ("client --api-key APILEAK9", &["APILEAK9"]),
+        ("inspect glptt-SmallLeak9", &["glptt-SmallLeak9"]),
+        ("inspect npm_SmallLeak9", &["npm_SmallLeak9"]),
+        ("inspect pypi-SmallLeak9", &["pypi-SmallLeak9"]),
+        ("inspect hf_SmallLeak9", &["hf_SmallLeak9"]),
+        ("inspect xapp-SmallLeak9", &["xapp-SmallLeak9"]),
+        ("inspect xoxa-SmallLeak9", &["xoxa-SmallLeak9"]),
+        ("inspect xoxr-SmallLeak9", &["xoxr-SmallLeak9"]),
+        ("inspect shpat_SmallLeak9", &["shpat_SmallLeak9"]),
+        ("inspect SG.SmallLeak9.part", &["SG.SmallLeak9.part"]),
+        ("echo $HOME ${PROJECT} ghp_RefLeak9", &["ghp_RefLeak9"]),
+        ("DB_PASS=RefLeak9 echo $HOME", &["RefLeak9"]),
+        ("echo $(client --password SubLeak9)", &["SubLeak9"]),
+        ("echo `client --password TickLeak9`", &["TickLeak9"]),
+        (
+            "echo $HOME https://UsrLeak9:PwdLeak9@example.test",
+            &["UsrLeak9", "PwdLeak9"],
+        ),
+        ("curl $HOST/path?sig=SignedLeak9", &["SignedLeak9"]),
+        ("npm config set _authToken SpacedLeak9", &["SpacedLeak9"]),
+        (
+            "rclone config secret_access_key SpacedLeak9",
+            &["SpacedLeak9"],
+        ),
+        ("the password was ProseLeak9", &["ProseLeak9"]),
+        ("비밀번호는 KoreanLeak9", &["KoreanLeak9"]),
+        ("비밀번호: KoreanLeak9", &["KoreanLeak9"]),
+        ("echo $ghp_RefTokenLeak9 $HOME", &["RefTokenLeak9"]),
+        ("echo ${ghp_RefTokenLeak9} $HOME", &["RefTokenLeak9"]),
+        ("echo $sk-RefTokenLeak9 $HOME", &["RefTokenLeak9"]),
+        ("export $KEY=RefAssignLeak9", &["RefAssignLeak9"]),
+    ];
+    assert_eq!(cases.len(), 84);
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let mut derive = deriver(&mut writer, Arc::new(AtomicBool::new(true)));
+    let mut card_posts = 0;
+    for (case_index, (command, secrets)) in cases.iter().enumerate() {
+        for (tool_index, name) in ["Bash", "exec_command", "Task", "WebSearch"]
+            .into_iter()
+            .enumerate()
+        {
+            let input = serde_json::json!({
+                "command":command, "cmd":command, "description":command, "query":command,
+            });
+            for (encoding, value) in [input.clone(), serde_json::json!(input.to_string())]
+                .into_iter()
+                .enumerate()
+            {
+                let id = format!("corpus-{case_index}-{tool_index}-{encoding}");
+                let call_id = format!("call-{id}");
+                let tool = captured(serde_json::json!({
+                    "type":"assistant", "uuid":format!("uuid-{id}"), "apiBlockIndex":0,
+                    "cwd":"/work/project", "message":{"id":id, "content":[{
+                        "type":"tool_use", "id":call_id, "name":name, "input":value,
+                    }]},
+                }));
+                deliver_all(&mut writer, &derive.derive(&tool)).await;
+                let result = captured(serde_json::json!({
+                    "type":"user", "uuid":format!("result-{id}"), "message":{"content":[{
+                        "type":"tool_result", "tool_use_id":call_id, "is_error":true,
+                        "content":format!("SECRET_RESULT_BODY: {command}"),
+                    }]},
+                }));
+                deliver_all(&mut writer, &derive.derive(&result)).await;
+                let closing = derive.derive(&body(&format!("body-{id}")));
+                let expected = card(&closing);
+                assert_eq!(expected.unit_key, card_key(&id));
+                deliver_all(&mut writer, &closing).await;
+                let posts = harness.port.posts.lock().unwrap();
+                let posted = &posts[card_posts * 2];
+                assert_eq!(
+                    posted, &expected.payload,
+                    "the checked bytes must reach POST"
+                );
+                assert_eq!(posts[card_posts * 2 + 1], "answer");
+                assert_eq!(posts.len(), (card_posts + 1) * 2);
+                assert!(posted.starts_with("-# ▸ ") && posted.ends_with('✗'));
+                let visible = posted.replace(['\\', '\u{200b}'], "");
+                assert!(
+                    !posted.contains("SECRET_RESULT_BODY")
+                        && !visible.contains("SECRET_RESULT_BODY")
+                );
+                for secret in *secrets {
+                    assert!(
+                        !posted.contains(secret) && !visible.contains(secret),
+                        "case {case_index}, {name}, encoding {encoding}: {secret:?} survived POST {posted:?}",
+                    );
+                }
+                card_posts += 1;
+            }
+        }
+    }
+    assert_eq!(card_posts, 672);
+    assert_eq!(harness.port.posts().len(), 1344);
+    assert_eq!(writer.store().ledger().next_serial(), 1344);
+    assert_eq!(writer.store().ledger().violation(), None);
 }

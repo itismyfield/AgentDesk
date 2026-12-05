@@ -59,6 +59,56 @@ fn empty_engine(harness: &Harness, bindings: Arc<FakeBindings>, dormant: bool) -
     reader_engine_at(harness, bindings, policy, SystemTime::now())
 }
 
+async fn retires_after_quiet_validation(
+    harness: &Harness,
+    old: &SourceId,
+    dormant: bool,
+    (mut sources, mut writer, mut deriver, mut owed): ReaderEngine,
+) {
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let now = SystemTime::now();
+    tend_validated(&mut sources, &mut writer, now).await;
+    assert!(!retired(harness, old), "proof alone does not retire");
+    tokio::time::advance(RETIRE_QUIET + Duration::from_secs(1)).await;
+    let quiet = now + RETIRE_QUIET + Duration::from_secs(1);
+    sources.tend_at(&mut writer, quiet).unwrap();
+    if dormant {
+        assert!(
+            !retired(harness, old) && probe::validating(&sources),
+            "quiet starts validation without retiring"
+        );
+        validated(&sources).await;
+        assert!(!retired(harness, old), "validation must be consumed");
+        sources.tend_at(&mut writer, quiet).unwrap();
+    }
+    assert!(
+        retired(harness, old),
+        "proven and validated old source retires"
+    );
+}
+
+async fn empty_sessions_retire(dormant: bool) {
+    let _contexts = contexts();
+    let (harness, path, old, bindings) = started_empty();
+    let (_, new) = successor_empty(&path, &session_row(NEW_SESSION, "after"));
+    publish(&path, clear_end(&old, "nonce", 1));
+    bound_empty(&bindings, &old, &new, NEW_SESSION, "fresh");
+    let engine = empty_engine(&harness, bindings, dormant);
+    assert_eq!(
+        successor(&harness, &old).proof,
+        Some(2),
+        "empty sessions need a verified first-record fresh-hop proof"
+    );
+    retires_after_quiet_validation(&harness, &old, dormant, engine).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_sessions_prove_and_retire_with_the_legacy_engine() {
+    empty_sessions_retire(false).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn empty_sessions_never_prove_foreign_or_unprepared_fresh_hops() {
     let _contexts = contexts();

@@ -40,7 +40,9 @@ impl SessionIdentity {
         // must instead contain every namespaced part.
         let prefix_parts: Vec<&str> = prefix.splitn(3, '/').collect();
         let (host, provider_from_key, token_hash, namespaced) = match prefix_parts.as_slice() {
-            [provider, token, host_part] if ProviderKind::from_str(provider).is_some() => {
+            [provider, token, host_part]
+                if ProviderKind::from_str_or_retired(provider).is_some() =>
+            {
                 if provider.is_empty() || token.is_empty() || host_part.trim().is_empty() {
                     return None;
                 }
@@ -52,7 +54,8 @@ impl SessionIdentity {
                 )
             }
             [provider, ..]
-                if ProviderKind::from_str(provider).is_some() && prefix.contains('/') =>
+                if ProviderKind::from_str_or_retired(provider).is_some()
+                    && prefix.contains('/') =>
             {
                 return None;
             }
@@ -129,27 +132,51 @@ mod tests {
     #[test]
     fn legacy_parser_preserves_last_colon_tail_and_host_aliases() {
         let multi_colon = SessionIdentity::parse(
-            "claude:1473922824350601297:agentdesk-claude-channel-1473922824350601297",
+            "claude:0000000000000000042:agentdesk-claude-channel-0000000000000000042",
         )
         .unwrap();
         assert!(!multi_colon.namespaced);
-        assert_eq!(multi_colon.host, "claude:1473922824350601297");
+        assert_eq!(multi_colon.host, "claude:0000000000000000042");
         assert_eq!(
             multi_colon.tmux_name,
-            "agentdesk-claude-channel-1473922824350601297"
+            "agentdesk-claude-channel-0000000000000000042"
         );
         assert_eq!(
             tmux_name_from_session_key(
-                "claude:1473922824350601297:agentdesk-claude-channel-1473922824350601297"
+                "claude:0000000000000000042:agentdesk-claude-channel-0000000000000000042"
             )
             .as_deref(),
-            Some("agentdesk-claude-channel-1473922824350601297")
+            Some("agentdesk-claude-channel-0000000000000000042")
         );
 
         let host_alias = SessionIdentity::parse("remote-host/farbox:codex-1234").unwrap();
         assert!(!host_alias.namespaced);
         assert_eq!(host_alias.host, "farbox");
         assert_eq!(host_alias.tmux_name, "codex-1234");
+    }
+
+    /// An old key keeps naming its removed provider; it never becomes another provider's session.
+    #[test]
+    fn retired_provider_names_and_keys_read_as_unsupported() {
+        use super::naming::{parse_provider_and_channel_from_tmux_name, recorded_provider};
+        use crate::domain::provider::ProviderKind;
+
+        for id in ["gemini", "opencode"] {
+            let retired = ProviderKind::Unsupported(id.to_string());
+            let tmux = format!("AgentDesk-{id}-dev");
+            let key = format!("{id}/hash123/mac-mini:{tmux}");
+            assert_eq!(
+                parse_provider_and_channel_from_tmux_name(&tmux),
+                Some((retired.clone(), "dev".to_string()))
+            );
+            let identity = SessionIdentity::parse(&key).unwrap();
+            assert!(identity.namespaced);
+            assert_eq!(identity.provider_from_key.as_deref(), Some(id));
+            assert!(!identity.records_provider(&ProviderKind::Claude));
+            assert_eq!(recorded_provider(Some(id), None), Some(retired.clone()));
+            assert_eq!(recorded_provider(None, Some(&key)), Some(retired));
+        }
+        assert_eq!(recorded_provider(Some("future-cli"), None), None);
     }
 
     #[test]

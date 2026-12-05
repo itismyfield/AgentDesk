@@ -70,6 +70,76 @@ fn startup_log_on(writer: &mut Writer, channel: u64) -> Arc<FakeBindings> {
     bindings
 }
 
+/// A confirmed turn-mode channel's actor answers the carried-turn close only while asked,
+/// with each source's real capture and the debts the close requires to be zero.
+#[tokio::test(start_paused = true)]
+async fn actual_actor_uncaptured_end_cannot_close_carried_turn() {
+    let channel = 7_533_201;
+    let _turns = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
+    let (harness, path, _) = switched_over_on(channel, &row("m0", "before"));
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let bindings = startup_log_on(&mut writer, channel);
+    let (stop, task, owed, demand) = spawn_owing(writer, bindings, ShadowProvider::Claude);
+    polls(3).await;
+    assert!(
+        !owed.has_changed().unwrap(),
+        "nobody asked, so nothing is read"
+    );
+    let wanting = demand.want();
+    polls(2).await;
+    let len = std::fs::metadata(&path).unwrap().len();
+    let drained = owed.borrow().clone().expect("a turn-mode channel answers");
+    assert!(drained.asked >= wanting.asked());
+    assert_eq!(
+        counts(&owed),
+        Some(Undelivered {
+            asked: drained.asked,
+            ..owes(0, 0, 0, 0)
+        })
+    );
+    assert_eq!(
+        drained.captured,
+        vec![(path.clone(), len)],
+        "captured through the end"
+    );
+
+    // The last reply and its end land before the actor's next poll: the published capture is
+    // behind them, so no close can stand on it.
+    append(&path, &row("m1", "last"));
+    let end = std::fs::metadata(&path).unwrap().len();
+    let stale = owed.borrow().clone().unwrap();
+    assert!(stale.captured.iter().all(|(_, through)| *through < end));
+    polls(2).await;
+    let caught = owed.borrow().clone().unwrap();
+    assert_eq!(caught.captured, vec![(path.clone(), end)]);
+    assert_eq!(harness.port.posts(), ["last"]);
+
+    // A line still being written is read past by the file length but not captured: the actor
+    // publishes where its capture stands, never the length.
+    let torn = row("m2", "torn");
+    let (head, tail) = torn.split_at(torn.len() / 2);
+    append(&path, head);
+    polls(2).await;
+    let partial = owed.borrow().clone().unwrap();
+    let len = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(partial.uncaptured, 1, "{partial:?}");
+    assert_eq!(
+        partial.captured,
+        vec![(path.clone(), end)],
+        "short of the torn line"
+    );
+    assert!(end < len);
+    append(&path, tail);
+    polls(2).await;
+    let whole = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(
+        owed.borrow().clone().unwrap().captured,
+        vec![(path.clone(), whole)]
+    );
+    halt(stop, task).await;
+}
+
 /// A bind not applied yet keeps `binding_pending`, so no capture can be read as complete.
 #[tokio::test(start_paused = true)]
 async fn unapplied_binding_cannot_publish_close_proof() {
