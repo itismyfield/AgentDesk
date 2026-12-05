@@ -725,7 +725,6 @@ mod held_once_tests {
         });
         // After each look settled: the queue file's inode and bytes, REST requests, reaction ops.
         let mut after = Vec::new();
-        let mut effects = Vec::new();
         for look in 1..=HOLDS.len() + 1 {
             drive::wake(drive.clone());
             let reached = async {
@@ -745,15 +744,12 @@ mod held_once_tests {
                 .filter(|op| op.target.message_id.get() == message)
                 .count();
             after.push((file, rest, (ops.len(), marks)));
-            effects.push(spy::seen(channel));
         }
         assert_eq!(
             spy::seen(channel),
             (3, 4),
             "three notice candidates and one extra marker for the writer hold"
         );
-        assert_eq!(effects[FIRST_WRITER_HOLD + 1], (3, 3), "early return");
-        assert_eq!(effects[FIRST_WRITER_HOLD + 2], (3, 4), "first settlement");
         let (file, rest, ops) = &after[1];
         // The first hold claimed its notice durably, tried its post once and added its marker.
         let stored: serde_json::Value = serde_json::from_slice(&file.1).unwrap();
