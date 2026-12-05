@@ -172,6 +172,7 @@ fn claude_terminal_range_admits_actual_file_and_retains_receipt_after_cursor_pro
                 assert_eq!(range.source_file_identity, Some(fixture.file));
                 let restored: InflightTurnState =
                     serde_json::from_slice(&fixture.durable()).unwrap();
+                assert!(restored.request_owner_user_id == 42_001);
                 assert_eq!(
                     restored.tui_terminal_source_file_identity,
                     Some(fixture.file),

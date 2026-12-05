@@ -1341,8 +1341,8 @@ fn an_inject_header_is_neither_a_relayed_prompt_nor_a_machine_event() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let transcript = tempfile::NamedTempFile::new().unwrap();
     let inject = |nonce: &str, body: &str| {
-        let frame = plain_inject("", "343742347365974026", "0hbujang", nonce, body);
-        let who = ("claude", "inject-pane", nonce, "343742347365974026");
+        let frame = plain_inject("", "100000000000000072", "0hbujang", nonce, body);
+        let who = ("claude", "inject-pane", nonce, "100000000000000072");
         history::register(who, transcript.path(), 0, &frame).unwrap();
         frame
     };
