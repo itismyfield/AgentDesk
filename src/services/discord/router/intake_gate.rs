@@ -1296,8 +1296,7 @@ pub(in crate::services::discord) async fn handle_event(
             };
             // A replay-deferred direct dispatch checkpoints only once its custody is settled.
             let settle_checkpoint = attachment_local_permit.is_none()
-                && (data.shared.pg_pool.is_some()
-                    || super::live_checkpoint_waits(&data.provider, channel_id));
+                && super::live_checkpoint_waits(&data.provider, channel_id);
             let owner_custody =
                 queue_io::input_ingress::adopt(&data.shared, &data.provider, channel_id).await
                     != Ok(false);

@@ -112,7 +112,6 @@ fn admit_and_finish_queued<'a>(
             Disposition::Admitted(admitted) => admitted,
             Disposition::Deferred
             | Disposition::RejectedNonPortableAttachment
-            | Disposition::RejectedWriterStartup
             | Disposition::ConsumedToHold
             | Disposition::ClosedDecision => return QueuedRun::NotAdmitted,
             Disposition::RejectedRestore => return QueuedRun::RejectedRestore,

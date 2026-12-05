@@ -4,69 +4,6 @@
 
 pub mod materialize;
 pub mod store;
-pub mod staged {
-    //! Local attachment custody during a PG outage. A queue reference is published only after
-    //! the complete, validated bundle reaches disk.
-    use super::{AttachmentBundleV1, ValidatedAttachmentBundle, store, uploads::StagedBundle};
-    use crate::services::discord::runtime_store::{
-        AtomicWriteContext,
-        durable_publish::{FlushStatus, critical_publish_status},
-    };
-    use sha2::{Digest, Sha256};
-
-    impl StagedBundle {
-        fn file(&self) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
-            let root =
-                crate::config::runtime_root().ok_or("attachment custody root unavailable")?;
-            let path = root
-                .join("intake-attachments")
-                .join(hex::encode(self.digest));
-            Ok((root, path))
-        }
-    }
-
-    pub async fn save(bundle: ValidatedAttachmentBundle) -> Result<StagedBundle, String> {
-        store::check_limits(bundle.as_bundle())?;
-        tokio::task::spawn_blocking(move || {
-            let body = serde_json::to_string(bundle.as_bundle()).map_err(|e| e.to_string())?;
-            let reference = StagedBundle {
-                staged_attachment: bundle.as_bundle().identity.clone(),
-                source_count: bundle.as_bundle().source_attachment_count,
-                digest: Sha256::digest(body.as_bytes()).into(),
-            };
-            let (root, path) = reference.file()?;
-            let context = AtomicWriteContext::new("intake-attachments").durable_root(&root);
-            if let FlushStatus::SyncFailed { error, .. } =
-                critical_publish_status(&path, &body, context)?
-            {
-                return Err(error);
-            }
-            Ok(reference)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
-
-    pub async fn load(reference: StagedBundle) -> Result<ValidatedAttachmentBundle, String> {
-        tokio::task::spawn_blocking(move || {
-            let (_, path) = reference.file()?;
-            let body = std::fs::read(path).map_err(|e| e.to_string())?;
-            if <[u8; 32]>::from(Sha256::digest(&body)) != reference.digest {
-                return Err("staged attachment digest changed".into());
-            }
-            let bundle: AttachmentBundleV1 =
-                serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-            store::check_limits(&bundle)?;
-            if bundle.source_attachment_count != reference.source_count {
-                return Err("staged attachment count changed".into());
-            }
-            super::validate_attachment_bundle_v1(bundle, &reference.staged_attachment)
-                .map_err(|e| format!("staged attachment validation failed: {e:?}"))
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
-}
 pub(crate) mod temporary;
 pub mod uploads;
 

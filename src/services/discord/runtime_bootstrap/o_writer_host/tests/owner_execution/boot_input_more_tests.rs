@@ -12,8 +12,6 @@ struct Fixture {
     release: Arc<tokio::sync::Semaphore>,
     handles: Vec<host::ManagedWriterHandle>,
     discord: Discord,
-    gateway_posts:
-        crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState,
     effects: Arc<AtomicUsize>,
     checkpoints: Arc<AtomicUsize>,
 }
@@ -149,12 +147,7 @@ async fn scenario(
         })
         .unwrap();
     let (registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "gateway").await;
-    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    let gateway_posts = discord_mock::DiscordMockState::new();
-    gateway_posts.allow_channel(channel);
-    let (proxy, gateway, server) = discord_mock::start(gateway_posts.clone()).await;
-    let context = discord_mock::serenity_context(proxy, gateway).await;
-    assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
+    let server = gateway_context(&shared, channel).await;
     let discord = Discord::new().await;
     let ready = host::process_readiness();
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -214,7 +207,6 @@ async fn scenario(
         release,
         handles,
         discord,
-        gateway_posts,
         effects,
         checkpoints: Arc::new(AtomicUsize::new(0)),
     };

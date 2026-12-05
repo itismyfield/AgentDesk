@@ -85,7 +85,6 @@ pub enum ObservedIntakeOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntakeBlockedReason {
-    Transient(TransientIntake),
     OwnerLookupFailed { detail: String },
     StaleSessionOwners { instance_ids: Vec<String> },
     ConflictingLiveSessionOwners { instance_ids: Vec<String> },
@@ -96,14 +95,6 @@ pub enum IntakeBlockedReason {
     AttachmentUnavailable { detail: String },
     RoutingDependencyFailed { detail: String },
     RemoteOWriter { owner_instance_id: String },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TransientIntake {
-    GatewayLease,
-    ExecutionRead,
-    WriterStarting,
-    Postgres(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

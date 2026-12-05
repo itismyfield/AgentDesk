@@ -2546,7 +2546,6 @@ tui-o-writer/WriterWakeMain.cfg	WriterWake	NoQuietReboot	WaitingInputGetsFirstRe
 tui-o-writer/WriterWakePark.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeSupersededMain.cfg	WriterWake	-	NewSourceGetsFirstReply
 tui-o-writer/WriterWakeSupersededPark.cfg	WriterWake	-	-
-tui-o-writer/WriterWakeTransient.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeUnsafeLoss.cfg	WriterWake	-	-
 turn-mailbox/DeleteOwnershipAfterS1b.cfg	DeleteOwnership	-	-
 turn-mailbox/DeleteOwnershipBefore.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-

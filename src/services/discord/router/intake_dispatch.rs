@@ -2,7 +2,7 @@ use super::message_handler::{self, IntakeDeps, IntakeRequest};
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::services::cluster::intake_router_hook::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, ResolvedSessionOwner,
-    TransientIntake, try_route_intake,
+    try_route_intake,
 };
 use crate::services::cluster::intake_routing_config::OwnerAuthorityChannelOptIn;
 use crate::services::provider::ProviderKind;
@@ -24,11 +24,6 @@ impl std::error::Error for QueuedTransitionBusyHandoff {}
 
 use crate::services::cluster::intake_router_hook::owner_record::custody as routed;
 
-mod admission;
-#[cfg(test)]
-use admission::admission_for_decision;
-pub(in crate::services::discord::router) use admission::turn_mode_uploads;
-pub(crate) use writer_hold::admit_text_intake;
 mod attachment;
 mod boot_custody;
 #[cfg(test)]
@@ -54,8 +49,6 @@ pub(in crate::services::discord) use attachment::prepare_catch_up_uploads;
 pub(crate) use attachment::resolve_attachment_admission;
 pub(in crate::services::discord) use boot_custody::{WRITER_HELD, writer_boot_held};
 use notice::notify_blocked_intake;
-#[cfg(unix)]
-pub(in crate::services::discord) use queued::fail_writer_front;
 pub(in crate::services::discord::router) use queued::hand_back_race_lost;
 pub(crate) use queued::{
     QueuedAdmissionDisposition, admit_queued_intake, finish_admitted_queued_intake,
@@ -133,7 +126,6 @@ pub(crate) enum IntakeAdmission {
     DeferredWriterBoot(
         Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String>,
     ),
-    Transient(TransientIntake),
     /// An O Hold without local custody authority; it never settles a live checkpoint.
     WriterBlocked {
         reason: IntakeBlockedReason,
@@ -164,6 +156,406 @@ pub(crate) enum IntakeAdmission {
 impl IntakeAdmission {
     pub(in crate::services::discord) fn is_local_for_tests(&self) -> bool {
         matches!(self, Self::Local(_))
+    }
+}
+
+/// Makes the Discord attachments portable and validates every bundle the input would carry.
+async fn portable_uploads(
+    pool: &sqlx::PgPool,
+    submission: &IntakeSubmission,
+    channel_id: &str,
+) -> Result<
+    (
+        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+        Vec<crate::services::cluster::attachment_transfer::uploads::BundleRef>,
+    ),
+    IntakeBlockedReason,
+> {
+    let mut prepared_uploads = Vec::new();
+    if !submission.attachments.is_empty() {
+        let identity = crate::services::cluster::attachment_transfer::AttachmentMessageIdentity {
+            provider: submission.provider.as_str().to_string(),
+            channel_id: channel_id.to_string(),
+            user_msg_id: submission.request.user_msg_id.get().to_string(),
+        };
+        prepared_uploads =
+            message_handler::prepare_portable_attachments(pool, identity, &submission.attachments)
+                .await
+                .map_err(|detail| IntakeBlockedReason::AttachmentUnavailable { detail })?;
+    }
+    let attachment_refs: Vec<_> = prepared_uploads
+        .iter()
+        .chain(&submission.preloaded_uploads)
+        .filter_map(|upload| match upload {
+            crate::services::cluster::attachment_transfer::uploads::Upload::Bundle(reference) => {
+                Some(reference.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let validated = crate::services::cluster::attachment_transfer::store::validate_refs(
+        pool,
+        &attachment_refs,
+        submission.provider.as_str(),
+        channel_id,
+    )
+    .await;
+    validated.map_err(|error| match error {
+        crate::services::cluster::attachment_transfer::store::ReadError::Rejected(detail) => {
+            IntakeBlockedReason::AttachmentUnavailable { detail }
+        }
+        error => IntakeBlockedReason::RoutingDependencyFailed {
+            detail: error.to_string(),
+        },
+    })?;
+    Ok((prepared_uploads, attachment_refs))
+}
+
+/// The attachments a turn-mode wait queues; without Postgres they cannot be made portable.
+pub(in crate::services::discord::router) async fn turn_mode_uploads(
+    deps: &IntakeDeps<'_>,
+    submission: &IntakeSubmission,
+    channel_id: &str,
+) -> Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String> {
+    if submission.attachments.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pool = deps
+        .shared
+        .pg_pool
+        .as_ref()
+        .ok_or("no Postgres for portable attachments")?;
+    let prepared = portable_uploads(pool, submission, channel_id).await;
+    prepared
+        .map(|(uploads, _)| uploads)
+        .map_err(|reason| format!("{reason:?}"))
+}
+
+pub(crate) use writer_hold::admit_text_intake;
+
+async fn admit_after_remote_check(
+    deps: &IntakeDeps<'_>,
+    submission: &IntakeSubmission,
+) -> IntakeAdmission {
+    #[cfg(unix)]
+    if let Some(hold) =
+        super::herdr_consent::admission::check(deps, &submission.provider, &submission.request)
+            .await
+    {
+        return IntakeAdmission::ConsentHeld(Box::new(hold));
+    }
+    let channel_id = submission.request.channel_id.get().to_string();
+    if let Some(pool) = deps.shared.pg_pool.as_ref() {
+        let request = &submission.request;
+        let input = replay_admission::discord_input(
+            submission.provider.as_str(),
+            request.channel_id.get(),
+            request.user_msg_id.get(),
+            request.source_message_ids.iter().map(|id| id.get()),
+            &request.user_text,
+        );
+        match routed::lookup_source(pool, &input).await {
+            Ok(Some(stored)) if stored.routing_state == "admitted" => {
+                return IntakeAdmission::Forwarded {
+                    target_instance_id: stored.target_instance_id,
+                    outbox_id: stored.id,
+                };
+            }
+            Ok(Some(_)) => return IntakeAdmission::ConsumedToHold,
+            // A changed source body is permanent; an unreadable lookup is the replay retry case below.
+            Err(sqlx::Error::Protocol(detail)) => {
+                return IntakeAdmission::Blocked {
+                    reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
+                };
+            }
+            Err(error) => {
+                tracing::warn!(%error, "[intake_dispatch] routed source lookup failed; deferring for retry");
+                return IntakeAdmission::ReplayDeferred(
+                    replay_admission::ReplayDefer::LookupFailed,
+                );
+            }
+            Ok(None) => {}
+        }
+        let instance =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let ctx = replay_admission::ReplayAdmissionContext::production(
+            pool,
+            &instance,
+            crate::domain::process_incarnation::incarnation(),
+        )
+        .for_channel(&channel_id);
+        // Consume every absorbed source before routing or attachment effects; mixed items stay intact.
+        match replay_admission::preflight_source(&ctx, &input).await {
+            replay_admission::ReplayPreflight::LegacyUnprotected
+            | replay_admission::ReplayPreflight::Admit(_) => {}
+            replay_admission::ReplayPreflight::ConsumeProtected(_) => {
+                return IntakeAdmission::ConsumedToHold;
+            }
+            replay_admission::ReplayPreflight::Defer(defer) => {
+                return IntakeAdmission::ReplayDeferred(defer);
+            }
+        }
+    }
+    if let Some(hold) = writer_hold::admit(deps, submission, &channel_id).await {
+        return hold;
+    }
+    let effective_config =
+        crate::services::cluster::intake_router_hook::effective_intake_routing_config();
+    let mode = effective_config.mode;
+    let user_msg_id = submission.request.user_msg_id.get().to_string();
+    let authority_channel_opt_in = effective_config.owner_authority_channel_opt_in(&channel_id);
+    let Some(pool) = deps.shared.pg_pool.as_ref() else {
+        let decision = if matches!(
+            mode,
+            crate::services::cluster::intake_router_hook::IntakeRoutingMode::Enforce
+        ) || crate::config::runtime_config().cluster.enabled
+        {
+            IntakeRouterDecision::Blocked {
+                reason: IntakeBlockedReason::RoutingDependencyFailed {
+                    detail: "Postgres pool unavailable for owner lookup".to_string(),
+                },
+            }
+        } else {
+            IntakeRouterDecision::RanLocal {
+                reason: if matches!(
+                    mode,
+                    crate::services::cluster::intake_router_hook::IntakeRoutingMode::Disabled
+                ) {
+                    crate::services::cluster::intake_router_hook::RanLocalReason::HookDisabled
+                } else {
+                    crate::services::cluster::intake_router_hook::RanLocalReason::DbErrorFellBackToLocal {
+                        detail: "Postgres pool unavailable for owner-aware planning".to_string(),
+                    }
+                },
+            }
+        };
+        crate::services::cluster::intake_routing_telemetry::record_decision(
+            mode,
+            &channel_id,
+            &user_msg_id,
+            authority_channel_opt_in,
+            &decision,
+        );
+        return match decision {
+            IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },
+            IntakeRouterDecision::RanLocal { .. } => {
+                IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
+            }
+            _ => unreachable!("dependency-free admission creates only blocked or local decisions"),
+        };
+    };
+
+    let policy_channel_id = match policy_channel::resolve(
+        deps,
+        pool,
+        submission.request.channel_id,
+        submission.request.dm_hint == Some(true),
+    )
+    .await
+    {
+        Ok(channel) => channel,
+        Err(detail) => {
+            return IntakeAdmission::Blocked {
+                reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
+            };
+        }
+    };
+    let (prepared_uploads, attachment_refs) =
+        match portable_uploads(pool, submission, &channel_id).await {
+            Ok(prepared) => prepared,
+            Err(reason) => return IntakeAdmission::Blocked { reason },
+        };
+    let request = &submission.request;
+    let self_instance_id =
+        crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let request_owner_id = request.request_owner.get().to_string();
+    let node_override = match super::super::commands::channel_node_override(
+        deps.shared,
+        request.channel_id,
+    )
+    .await
+    {
+        Ok(home) => home,
+        Err(detail) => {
+            return IntakeAdmission::Blocked {
+                reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
+            };
+        }
+    };
+    let turn_kind = match request.turn_kind {
+        super::TurnKind::Foreground => "foreground",
+        super::TurnKind::BackgroundTrigger => "background_trigger",
+    };
+    let replay_sources = checkpoint_waits_for_admission(request.channel_id).then(|| {
+        replay_admission::discord_input(
+            submission.provider.as_str(),
+            request.channel_id.get(),
+            request.user_msg_id.get(),
+            request.source_message_ids.iter().map(|source| source.get()),
+            &request.user_text,
+        )
+        .sources
+    });
+    let routed_reply_context = RetryPromptContext::for_routing(
+        request.reply_context.clone(),
+        matches!(submission.origin, IntakeOrigin::QueuedDrain(_)),
+    );
+    let ctx = IntakeRouterContext {
+        mode,
+        leader_instance_id: &self_instance_id,
+        provider: submission.provider.as_str(),
+        channel_id: &channel_id,
+        policy_channel_id: &policy_channel_id,
+        user_msg_id: &user_msg_id,
+        replay_source_message_ids: replay_sources.as_deref(),
+        request_owner_id: &request_owner_id,
+        request_owner_name: Some(&request.request_owner_name),
+        user_text: &request.user_text,
+        reply_context: routed_reply_context.as_deref(),
+        has_reply_boundary: request.has_reply_boundary,
+        dm_hint: request.dm_hint,
+        turn_kind,
+        merge_consecutive: request.merge_consecutive,
+        reply_to_user_message: request.reply_to_user_message,
+        defer_watcher_resume: request.defer_watcher_resume,
+        wait_for_completion: request.wait_for_completion,
+        preserve_on_cancel: submission.preserve_on_cancel,
+        node_override_instance_id: node_override.as_deref(),
+        has_nonportable_uploads: submission.has_nonportable_uploads
+            || submission
+                .preloaded_uploads
+                .iter()
+                .any(|upload| upload.is_local()),
+        attachment_refs: &attachment_refs,
+    };
+
+    let decision = try_route_intake(pool, &ctx).await;
+    crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Route);
+    crate::services::cluster::intake_routing_telemetry::record_decision(
+        mode,
+        &channel_id,
+        &user_msg_id,
+        authority_channel_opt_in,
+        &decision,
+    );
+    let stale_recovery = match &decision {
+        IntakeRouterDecision::DeferredOpenRoute {
+            open_route_id: Some(route_id),
+            open_route_status,
+            open_route_age_secs: Some(age_secs),
+            resolved_owner: ResolvedSessionOwner::LiveLocal,
+            ..
+        } if matches!(authority_channel_opt_in, OwnerAuthorityChannelOptIn::NotOptedIn)
+            && *open_route_status == Some(IntakeOutboxStatus::Pending)
+            && *age_secs as u64 >= effective_config.forward_pre_claim_timeout_secs =>
+        {
+            match crate::services::cluster::intake_router_hook::owner_record::
+                retire_stale_pending_route_for_local(
+                    pool,
+                    submission.provider.as_str(),
+                    &channel_id,
+                    *route_id,
+                    effective_config.forward_pre_claim_timeout_secs,
+                )
+                .await
+            {
+                Ok(retired) => retired,
+                Err(error) => {
+                    tracing::warn!(%error, route_id, "[intake_dispatch] stale route retirement failed; retaining fence");
+                    false
+                }
+            }
+        }
+        _ => true,
+    };
+    let mut admission = if !stale_recovery {
+        match decision {
+            IntakeRouterDecision::DeferredOpenRoute {
+                target_instance_id, ..
+            } => IntakeAdmission::DeferredOpenRoute {
+                target_instance_id,
+                prepared_uploads: Vec::new(),
+            },
+            other => admission_for_decision(
+                authority_channel_opt_in,
+                effective_config.forward_pre_claim_timeout_secs,
+                other,
+                submission,
+            ),
+        }
+    } else {
+        admission_for_decision(
+            authority_channel_opt_in,
+            effective_config.forward_pre_claim_timeout_secs,
+            decision,
+            submission,
+        )
+    };
+
+    match &mut admission {
+        IntakeAdmission::Local(permit) => permit.prepared_uploads = prepared_uploads,
+        IntakeAdmission::DeferredOpenRoute {
+            prepared_uploads: uploads,
+            ..
+        } => *uploads = prepared_uploads,
+        _ => {}
+    }
+    log_nonlocal_admission(&admission, &channel_id, &user_msg_id);
+    admission
+}
+
+fn admission_for_decision(
+    authority_channel_opt_in: OwnerAuthorityChannelOptIn,
+    forward_pre_claim_timeout_secs: u64,
+    decision: IntakeRouterDecision,
+    submission: &IntakeSubmission,
+) -> IntakeAdmission {
+    match decision {
+        IntakeRouterDecision::RanLocal { .. } | IntakeRouterDecision::Observed { .. } => {
+            IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
+        }
+        IntakeRouterDecision::Forwarded {
+            target_instance_id,
+            outbox_id,
+            ..
+        } => IntakeAdmission::Forwarded {
+            target_instance_id,
+            outbox_id,
+        },
+        IntakeRouterDecision::SkippedDuplicate { .. } => IntakeAdmission::SkippedDuplicate,
+        // A pending row has not crossed the worker claim boundary; claimed,
+        // accepted, and spawned rows may already be executing and remain
+        // fenced. Local recovery retires only a stale pending row before
+        // execution begins. The retirement CAS relies on the pending status
+        // predicate and PostgreSQL row lock, not advisory-lock coverage.
+        IntakeRouterDecision::DeferredOpenRoute {
+            target_instance_id,
+            open_route_status,
+            open_route_age_secs,
+            resolved_owner: ResolvedSessionOwner::LiveLocal,
+            ..
+        } if open_route_status == Some(IntakeOutboxStatus::Pending)
+            && open_route_age_secs.is_some_and(|age| age >= forward_pre_claim_timeout_secs)
+            && matches!(
+                authority_channel_opt_in,
+                OwnerAuthorityChannelOptIn::NotOptedIn
+            ) =>
+        {
+            tracing::warn!(
+                %target_instance_id,
+                ?open_route_status,
+                authority_channel_opt_in = authority_channel_opt_in.as_str(),
+                "[intake_dispatch] admitted local live owner despite pending open route; stale-route recovery exception"
+            );
+            IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
+        }
+        IntakeRouterDecision::DeferredOpenRoute {
+            target_instance_id, ..
+        } => IntakeAdmission::DeferredOpenRoute {
+            target_instance_id,
+            prepared_uploads: Vec::new(),
+        },
+        IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },
     }
 }
 
@@ -240,9 +632,7 @@ pub(crate) fn dispatch_o_hold_intake<'a, 'b: 'a>(
         let admission = admit_text_intake(deps, &submission).await;
         if matches!(
             &admission,
-            IntakeAdmission::DeferredWriterBoot(_)
-                | IntakeAdmission::Transient(_)
-                | IntakeAdmission::WriterBlocked { .. }
+            IntakeAdmission::DeferredWriterBoot(_) | IntakeAdmission::WriterBlocked { .. }
         ) {
             finish_deferred(deps, admission, submission, checkpoint).await
         } else {
@@ -264,7 +654,6 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
         admission,
         IntakeAdmission::DeferredTurnMode(_)
             | IntakeAdmission::DeferredWriterBoot(_)
-            | IntakeAdmission::Transient(_)
             | IntakeAdmission::WriterBlocked { .. }
     );
     #[cfg(unix)]
@@ -295,7 +684,6 @@ fn admission_waits_for_custody(admission: &IntakeAdmission) -> bool {
         IntakeAdmission::ReplayDeferred(_)
             | IntakeAdmission::DeferredTurnMode(_)
             | IntakeAdmission::DeferredWriterBoot(_)
-            | IntakeAdmission::Transient(_)
             | IntakeAdmission::WriterBlocked { .. }
     )
 }
@@ -321,9 +709,6 @@ pub(crate) async fn finish_text_intake_admission(
     mut submission: IntakeSubmission,
 ) -> Result<(), super::super::Error> {
     match admission {
-        IntakeAdmission::Transient(reason) => {
-            boot_custody::retain_transient(deps, submission, reason).await?
-        }
         IntakeAdmission::DeferredWriterBoot(prepared) => {
             boot_custody::retain(deps, submission, prepared).await?;
         }
@@ -655,6 +1040,6 @@ fn log_nonlocal_admission(admission: &IntakeAdmission, channel_id: &str, user_ms
             user_msg_id,
             "[intake_dispatch] queued until Codex turn mode is confirmed"
         ),
-        IntakeAdmission::Local(_) | IntakeAdmission::Transient(_) => {}
+        IntakeAdmission::Local(_) => {}
     }
 }

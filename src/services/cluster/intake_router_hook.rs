@@ -50,7 +50,7 @@ mod placement;
 use model::build_payload_for_insert;
 pub use model::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, IntakeRoutingBasis,
-    ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner, TransientIntake,
+    ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner,
 };
 use placement::route_by_preference;
 
@@ -140,7 +140,7 @@ pub async fn try_route_intake(
 async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRouterDecision {
     let policy = match admission_policy::for_intake(pool, ctx.policy_channel_id, ctx.mode).await {
         Ok(policy) => policy,
-        Err(reason) => return IntakeRouterDecision::Blocked { reason },
+        Err(error) => return required_block(error),
     };
     let requirements = policy.requirements;
     let agent_default = policy.agent_default;

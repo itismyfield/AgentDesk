@@ -50,9 +50,7 @@ pub(in crate::services::discord) async fn prepare_catch_up_uploads(
         channel_id: message.channel_id.to_string(),
         user_msg_id: message.id.to_string(),
     };
-    prepare_portable_attachments(Some(pool), identity, &describe_attachments(message))
-        .await
-        .map_err(|error| error.to_string())
+    prepare_portable_attachments(pool, identity, &describe_attachments(message)).await
 }
 
 async fn record_upload_history(

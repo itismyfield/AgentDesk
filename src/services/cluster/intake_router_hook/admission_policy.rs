@@ -1,5 +1,5 @@
 //! One fresh row supplies both policies; ambiguous bindings keep their legacy lookup behavior.
-use super::{ExecutionRequirements, IntakeBlockedReason, IntakeRoutingMode};
+use super::{ExecutionRequirements, IntakeRoutingMode};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -12,7 +12,7 @@ pub(super) async fn for_intake(
     pool: &PgPool,
     channel: &str,
     mode: IntakeRoutingMode,
-) -> Result<AdmissionPolicy, IntakeBlockedReason> {
+) -> Result<AdmissionPolicy, String> {
     let rows: Result<Vec<(Value, Option<String>)>, _> = sqlx::query_as(
         "SELECT execution_requirements, default_execution_node_id FROM agents
          WHERE discord_channel_id=$1 OR discord_channel_alt=$1
@@ -26,16 +26,9 @@ pub(super) async fn for_intake(
             Some(rows.pop().unwrap_or((serde_json::json!({}), None)))
         }
         // A combined query must not change legacy LIMIT 1 selection or error precedence.
-        Err(error) if crate::db::retryable_pg_read(&error) => {
-            return Err(IntakeBlockedReason::postgres(
-                "execution policy lookup failed",
-                error,
-            ));
-        }
         _ => None,
     };
-    let dependency = |detail| IntakeBlockedReason::RoutingDependencyFailed { detail };
-    let policy_error = |error| dependency(format!("execution policy lookup failed: {error}"));
+    let policy_error = |error| format!("execution policy lookup failed: {error}");
     let (requirements, default_snapshot) = match snapshot {
         Some((raw, node)) => (
             ExecutionRequirements::parse(raw).map_err(policy_error)?,
@@ -49,20 +42,16 @@ pub(super) async fn for_intake(
         ),
     };
     if !requirements.is_empty() && mode != IntakeRoutingMode::Enforce {
-        return Err(dependency(
-            "hard execution requirements require enforce routing".into(),
-        ));
+        return Err("hard execution requirements require enforce routing".into());
     }
     let agent_default = match default_snapshot {
         Some(node) => node,
         None => super::super::agent_execution_node::for_channel(pool, channel)
             .await
-            .map_err(|error| dependency(format!("agent execution node lookup failed: {error}")))?,
+            .map_err(|error| format!("agent execution node lookup failed: {error}"))?,
     };
     if agent_default.is_some() && mode != IntakeRoutingMode::Enforce {
-        return Err(dependency(
-            "agent default execution node requires enforce routing".into(),
-        ));
+        return Err("agent default execution node requires enforce routing".into());
     }
     Ok(AdmissionPolicy {
         requirements,

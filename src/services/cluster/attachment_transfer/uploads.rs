@@ -24,15 +24,6 @@ pub struct BundleRef {
 pub enum Upload {
     Local(String),
     Bundle(BundleRef),
-    Staged(StagedBundle),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StagedBundle {
-    pub staged_attachment: AttachmentMessageIdentity,
-    pub source_count: u32,
-    pub digest: [u8; 32],
 }
 
 impl Upload {
@@ -46,10 +37,6 @@ impl Upload {
             Self::Bundle(reference) => format!(
                 "[Attachments] {} file(s), message {}",
                 reference.source_count, reference.identity.user_msg_id
-            ),
-            Self::Staged(reference) => format!(
-                "[Attachments] {} file(s), message {}",
-                reference.source_count, reference.staged_attachment.user_msg_id
             ),
         }
     }

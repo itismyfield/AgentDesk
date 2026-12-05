@@ -152,7 +152,7 @@ fn blocked_reason_code(reason: &IntakeBlockedReason) -> IntakeRoutingReasonCode 
             IntakeRoutingReasonCode::AttachmentUnavailable
         }
         IntakeBlockedReason::RemoteOWriter { .. } => IntakeRoutingReasonCode::RemoteOWriter,
-        IntakeBlockedReason::RoutingDependencyFailed { .. } | IntakeBlockedReason::Transient(_) => {
+        IntakeBlockedReason::RoutingDependencyFailed { .. } => {
             IntakeRoutingReasonCode::RoutingDependencyFailed
         }
     }
@@ -339,8 +339,7 @@ fn blocked_telemetry(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_>
         IntakeBlockedReason::OverrideUnavailable { .. }
         | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
         | IntakeBlockedReason::AttachmentUnavailable { .. }
-        | IntakeBlockedReason::RoutingDependencyFailed { .. }
-        | IntakeBlockedReason::Transient(_) => OwnerResolutionCode::NotEvaluated,
+        | IntakeBlockedReason::RoutingDependencyFailed { .. } => OwnerResolutionCode::NotEvaluated,
     };
     IntakeRoutingTelemetry {
         reason_code: blocked_reason_code(reason),
