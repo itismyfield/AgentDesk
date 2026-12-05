@@ -7,9 +7,14 @@ module PrNextestWiring
   SWEEP_GATE = "${{ #{TEST_READY} && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}"
   EVIDENCE_GATE = "${{ !github.event.pull_request.draft && !cancelled() }}"
   MAIN_JOB_SHA = {
-    "rust_build" => "00618bdb269a84bc68254302f97a36c5daaad6ce37f451c6e83a64211b3fa499",
-    "rust_tests" => "8025830bb721235ab4738ba15d85de348abf234f7f3a473167d86d38065b77ea",
-    "test_evidence" => "76e76c159c32a8899fa5b7b11b1396fc609cbfd232a3400e669990f3633660ba",
+    "rust_build" => "4c19720c96d8b8daa2b38929cc4109d8b5cffb32f12ab5abb4ab43434b9eb7d3",
+    "rust_tests" => "6cfce0559200dd53bb98743f73210e8ed08e70be0675ae76b56405698af8bb84",
+    "test_evidence" => "4ef2ba1c6db70e5191ecce2dadcdc09526d8e456bd24ed0a2c857f35c37ca244",
+  }.freeze
+  NIGHTLY_JOB_SHA = {
+    "rust_build" => "eeabbee340efc3c1324a87535cbe1016f2aae4b42efd66a6080cd51a901e5b38",
+    "rust_tests" => "bbb2bc6740eb599b2ed71c991fe732dbc373b274abe17ed3f0fcdf4a509ea67e",
+    "test_evidence" => "34e3bd34e6e0131b163d0d7560b71d3e37860ad38531b9d01ca0eddca6845386",
   }.freeze
 
   def self.matrix(job_id)
@@ -22,7 +27,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "6c6ceb5c5661a1cb92719fa849f7b2c20170d2bc9ac58b2482d90c8b2521a326",
+        "job_timeout_minutes" => 100, "job_sha256" => "8ff1d595a6cba2f597c7ce43c38dbf00c6b7176c1b1f8bcd4ba82c9daa1df71d",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -42,9 +47,9 @@ module PrNextestWiring
               'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"',
               'python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \\',
               '--json-out "$NEXTEST_DIR/compare.json"',
-              'mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings" 6)',
+              'mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")',
               'python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \\',
-              '"${archives[@]}" --workers 6 --sha "$GITHUB_SHA" --scope linux-lib \\',
+              '"${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \\',
               %q{--rust-version 1.94.1 --nextest-version "$(${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}cargo nextest --version | awk 'NR==1 {print $2}')" \\},
               "--target x86_64-unknown-linux-gnu --build-option CARGO_PROFILE_DEV_DEBUG=0 \\",
               '--build-option CARGO_PROFILE_TEST_DEBUG=0 --retry-mode all-once --pr-scope "$GITHUB_OUTPUT" --output "$NEXTEST_DIR/plan" "${timings[@]}"',

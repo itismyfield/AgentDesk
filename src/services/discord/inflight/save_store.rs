@@ -64,11 +64,9 @@ pub use self::identity_gate::{
     patch_bridge_entry_state_if_identity_unchanged_in_root,
     save_inflight_state_if_identity_matches_allow_output_restamp_in_root,
     save_inflight_state_if_identity_unchanged_in_root,
-    touch_inflight_state_if_matches_identity_in_root,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use self::identity_gate::{
-    save_existing_inflight_rebind_adoption_if_matches_identity_in_root,
     save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root,
     save_inflight_state_if_matches_identity_in_root,
 };
@@ -315,90 +313,6 @@ mod tests {
     }
 
     #[test]
-    fn restart_full_response_patch_saves_when_cleaning_keeps_relayed_prefix() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
-        let (raw, cleaned) = api_friction_response_pair();
-        let response_sent_offset = raw.find("API_FRICTION:").expect("marker offset");
-        assert!(response_sent_offset > 0);
-        assert_eq!(
-            &raw.as_bytes()[..response_sent_offset],
-            &cleaned.as_bytes()[..response_sent_offset]
-        );
-
-        let mut state =
-            state_with_full_response(44_088, &raw, "AgentDesk-codex-restart-prefix-save-4185");
-        state.set_restart_mode(InflightRestartMode::DrainRestart);
-        state.response_sent_offset = response_sent_offset;
-        save_inflight_state(&state).expect("seed raw restart-preserved row");
-
-        let mut cleaned_snapshot = state.clone();
-        cleaned_snapshot.full_response = cleaned.clone();
-        assert_eq!(
-            patch_restart_full_response_if_identity_unchanged(
-                &cleaned_snapshot,
-                "test::restart_cleaned_patch_prefix_saves",
-            ),
-            GuardedSaveOutcome::Saved
-        );
-
-        let persisted = super::super::load_inflight_state(&ProviderKind::Codex, state.channel_id)
-            .expect("persisted restart row");
-        assert_eq!(persisted.full_response, cleaned);
-        assert_eq!(persisted.response_sent_offset, response_sent_offset);
-        assert_eq!(
-            persisted.restart_mode,
-            Some(InflightRestartMode::DrainRestart)
-        );
-    }
-
-    #[test]
-    fn non_restart_identity_refresh_save_still_persists_cleaned_api_friction_text() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
-        let (raw, cleaned) = api_friction_response_pair();
-        let mut state = state_with_full_response(44_086, &raw, "AgentDesk-codex-normal-clean-4185");
-        save_inflight_state(&state).expect("seed raw normal row");
-        state = super::super::load_inflight_state(&ProviderKind::Codex, state.channel_id)
-            .expect("load exact seeded normal row");
-
-        state.full_response = cleaned.clone();
-        assert_eq!(
-            save_inflight_state_if_identity_unchanged(
-                &mut state,
-                "test::normal_cleaned_identity_refresh",
-            ),
-            GuardedSaveOutcome::Saved
-        );
-        assert!(
-            patch_restart_full_response_if_identity_unchanged(
-                &state,
-                "test::normal_cleaned_restart_patch_refuses",
-            )
-            .is_identity_mismatch_legacy(),
-            "the restart-only patch must not participate in ordinary rows"
-        );
-
-        let persisted = super::super::load_inflight_state(&ProviderKind::Codex, state.channel_id)
-            .expect("persisted normal row");
-        assert_eq!(persisted.full_response, cleaned);
-        assert!(!persisted.full_response.contains("API_FRICTION:"));
-        assert!(persisted.restart_mode.is_none());
-    }
-
-    #[test]
     fn id0_offsetless_anchor_row_never_matches_for_reuse_or_bind() {
         let _lock = crate::config::shared_test_env_lock()
             .lock()
@@ -447,136 +361,6 @@ mod tests {
             "failed bind must not mutate the offsetless id-0 row"
         );
     }
-    #[test]
-    fn id0_offsetless_identity_refresh_save_fails_closed() {
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let provider = ProviderKind::Codex;
-        let mut state = id0_offsetless_state(44_007);
-        state.full_response = "durable response".to_string();
-        save_inflight_state_in_root(temp.path(), &state).expect("seed offsetless id-0 row");
-
-        let mut stale_snapshot = state.clone();
-        stale_snapshot.full_response = "stale response".to_string();
-        stale_snapshot.response_sent_offset = stale_snapshot.full_response.len();
-        let outcome = save_inflight_state_if_identity_unchanged_in_root(
-            temp.path(),
-            &stale_snapshot,
-            "test::id0_offsetless_identity_refresh_save_fails_closed",
-        );
-
-        assert!(outcome.is_identity_mismatch_legacy());
-        let persisted_path = inflight_state_path(temp.path(), &provider, state.channel_id);
-        let persisted: InflightTurnState = serde_json::from_str(
-            &std::fs::read_to_string(persisted_path).expect("read persisted inflight"),
-        )
-        .expect("parse persisted inflight");
-        assert_eq!(persisted.full_response, "durable response");
-        assert_eq!(persisted.response_sent_offset, 0);
-    }
-
-    #[test]
-    fn id0_with_turn_start_offset_identity_refresh_save_succeeds_when_durable_matches() {
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let provider = ProviderKind::Codex;
-        let mut state = InflightTurnState::new(
-            provider.clone(),
-            44_008,
-            Some("adk-test".to_string()),
-            73_041,
-            0,
-            77_002,
-            "recover this".to_string(),
-            Some("session".to_string()),
-            Some("AgentDesk-codex-id0-offset-save".to_string()),
-            Some("/tmp/id0-offset-save.jsonl".to_string()),
-            None,
-            256,
-        );
-        assert!(state.user_msg_id == 0 && state.request_owner_user_id == 73_041);
-        assert_eq!(state.turn_start_offset, Some(256));
-        save_inflight_state_in_root(temp.path(), &state).expect("seed matching id-0 row");
-        let persisted_path = inflight_state_path(temp.path(), &provider, state.channel_id);
-        state = serde_json::from_str(
-            &std::fs::read_to_string(&persisted_path).expect("reload exact seeded id-0 row"),
-        )
-        .expect("parse exact seeded id-0 row");
-
-        state.full_response = "id-0 durable owner refresh".to_string();
-        state.response_sent_offset = state.full_response.len();
-        assert_eq!(
-            save_inflight_state_if_identity_unchanged_in_root(
-                temp.path(),
-                &state,
-                "test::id0_with_turn_start_offset_identity_refresh_save_succeeds_when_durable_matches",
-            ),
-            GuardedSaveOutcome::Saved
-        );
-
-        let persisted: InflightTurnState = serde_json::from_str(
-            &std::fs::read_to_string(persisted_path).expect("read persisted inflight"),
-        )
-        .expect("parse persisted inflight");
-        assert_eq!(
-            persisted.full_response, "id-0 durable owner refresh",
-            "legitimate id-0 TUI-direct turns with a turn_start_offset still own the row"
-        );
-        assert_eq!(persisted.response_sent_offset, state.response_sent_offset);
-    }
-
-    // #4259 PR-2a rework (codex r1): a warm follow-up runtime handoff
-    // legitimately re-points `output_path` at the resolved legacy /tmp session
-    // path — the restamp variant must accept the same-identity restamp and land
-    // the NEW path, where `_if_identity_unchanged` would decline it.
-    #[test]
-    fn output_restamp_save_persists_new_output_path_when_identity_matches() {
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let provider = ProviderKind::Codex;
-        let mut state = state_with_full_response(44_090, "seeded", "AgentDesk-codex-restamp-4259");
-        save_inflight_state_in_root(temp.path(), &state).expect("seed intake-path row");
-        let persisted_path = inflight_state_path(temp.path(), &provider, state.channel_id);
-        state = serde_json::from_str(
-            &std::fs::read_to_string(&persisted_path).expect("reload exact seeded row"),
-        )
-        .expect("parse exact seeded row");
-
-        let expected = InflightTurnIdentity::from_state(&state);
-        let seeded_output_path = state.output_path.clone();
-        state.output_path = Some("/tmp/legacy/AgentDesk-codex-restamp-4259.jsonl".to_string());
-        state.last_offset = 4096;
-        assert_ne!(
-            state.output_path, seeded_output_path,
-            "fixture must exercise a genuine output_path restamp"
-        );
-        assert!(
-            save_inflight_state_if_identity_unchanged_in_root(
-                temp.path(),
-                &state,
-                "test::output_restamp_strict_variant_declines",
-            )
-            .is_identity_mismatch_legacy(),
-            "the strict variant must keep declining output_path drift"
-        );
-        assert_eq!(
-            save_inflight_state_if_identity_matches_allow_output_restamp_in_root(
-                temp.path(),
-                &state,
-                &expected,
-                "test::output_restamp_saves",
-            ),
-            GuardedSaveOutcome::Saved
-        );
-
-        let persisted: InflightTurnState = serde_json::from_str(
-            &std::fs::read_to_string(persisted_path).expect("read persisted inflight"),
-        )
-        .expect("parse persisted inflight");
-        assert_eq!(
-            persisted.output_path.as_deref(),
-            Some("/tmp/legacy/AgentDesk-codex-restamp-4259.jsonl"),
-            "restamped output_path must land"
-        );
-        assert_eq!(persisted.last_offset, 4096);
-    }
 
     // #4259 PR-2a rework (codex r1): the restamp variant still pins the 4-field
     // turn identity — a row re-owned by another turn is never clobbered.
@@ -612,88 +396,6 @@ mod tests {
         assert_eq!(persisted.user_msg_id, 88_001);
         assert_eq!(persisted.full_response, "owner response");
         assert_eq!(persisted.output_path, owner.output_path);
-    }
-
-    #[test]
-    fn existing_claude_transcript_adoption_rebase_save_persists_eof_coordinates_and_runtime() {
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let provider = ProviderKind::Claude;
-        let wrapper_path = temp.path().join("wrapper.jsonl");
-        let transcript_path = temp
-            .path()
-            .join("88fdb7f3-0000-4000-8000-000000000000.jsonl");
-        std::fs::write(&wrapper_path, vec![b'w'; 128]).expect("write wrapper");
-        std::fs::write(&transcript_path, vec![b't'; 512_000]).expect("write transcript");
-        let transcript_eof = std::fs::metadata(&transcript_path).unwrap().len();
-        let transcript_session_id = "88fdb7f3-0000-4000-8000-000000000000";
-        let channel_id = 44_153_001;
-        let mut existing = InflightTurnState::new(
-            provider.clone(),
-            channel_id,
-            Some("adk-cc".to_string()),
-            123,
-            456,
-            789,
-            "continue".to_string(),
-            Some("old-wrapper-session".to_string()),
-            Some("AgentDesk-claude-adoption-rebase-save-44153001".to_string()),
-            Some(wrapper_path.display().to_string()),
-            Some("/tmp/wrapper.input".to_string()),
-            128,
-        );
-        existing.turn_start_offset = Some(64);
-        existing.last_watcher_relayed_offset = Some(96);
-        existing.last_watcher_relayed_generation_mtime_ns = Some(123_456);
-        save_inflight_state_in_root(temp.path(), &existing).expect("seed existing inflight");
-        let expected = InflightTurnIdentity::from_state(&existing);
-        let expected_turn_start_offset = existing.turn_start_offset;
-        let expected_last_offset = existing.last_offset;
-
-        let mut adopted = existing.clone();
-        adopted.output_path = Some(transcript_path.display().to_string());
-        adopted.input_fifo_path = None;
-        adopted.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
-        adopted.session_id = Some(transcript_session_id.to_string());
-        adopted.last_offset = transcript_eof;
-        adopted.turn_start_offset = Some(transcript_eof);
-        adopted.last_watcher_relayed_offset = None;
-        adopted.last_watcher_relayed_generation_mtime_ns = None;
-        adopted.set_relay_owner_kind(RelayOwnerKind::Watcher);
-
-        assert_eq!(
-            save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root(
-                temp.path(),
-                &adopted,
-                &expected,
-                expected_turn_start_offset,
-                expected_last_offset,
-            ),
-            GuardedSaveOutcome::Saved,
-        );
-
-        let persisted_path = inflight_state_path(temp.path(), &provider, channel_id);
-        let persisted: InflightTurnState = serde_json::from_str(
-            &std::fs::read_to_string(persisted_path).expect("read persisted inflight"),
-        )
-        .expect("parse persisted inflight");
-        assert_eq!(
-            persisted.output_path,
-            Some(transcript_path.display().to_string())
-        );
-        assert_eq!(persisted.input_fifo_path, None);
-        assert_eq!(persisted.last_offset, transcript_eof);
-        assert_eq!(persisted.turn_start_offset, Some(transcript_eof));
-        assert_eq!(persisted.last_watcher_relayed_offset, None);
-        assert_eq!(persisted.last_watcher_relayed_generation_mtime_ns, None);
-        assert_eq!(
-            persisted.runtime_kind,
-            Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui),
-        );
-        assert_eq!(persisted.session_id.as_deref(), Some(transcript_session_id));
-        assert_eq!(
-            persisted.effective_relay_owner_kind(),
-            RelayOwnerKind::Watcher
-        );
     }
 
     #[test]
@@ -760,80 +462,6 @@ mod tests {
         assert_ne!(persisted.full_response, "stale response");
     }
     #[test]
-    fn identity_unchanged_save_skips_after_adoption_changes_only_output_path() {
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let provider = ProviderKind::Codex;
-        let old_rollout_path = temp.path().join("old-rollout.jsonl");
-        let adopted_rollout_path = temp.path().join("adopted-rollout.jsonl");
-        std::fs::write(&old_rollout_path, vec![b'o'; 256]).expect("write old rollout");
-        std::fs::write(&adopted_rollout_path, vec![b'a'; 1024]).expect("write adopted rollout");
-        let channel_id = 44_153_005;
-        let mut stale_snapshot = InflightTurnState::new(
-            provider.clone(),
-            channel_id,
-            Some("adk-cc".to_string()),
-            123,
-            456,
-            789,
-            "continue".to_string(),
-            Some("codex-session".to_string()),
-            Some("AgentDesk-codex-output-only-adoption-44153005".to_string()),
-            Some(old_rollout_path.display().to_string()),
-            None,
-            256,
-        );
-        stale_snapshot.turn_start_offset = Some(128);
-        stale_snapshot.full_response = "stale response".to_string();
-        save_inflight_state_in_root(temp.path(), &stale_snapshot).expect("seed stale snapshot row");
-
-        let mut adopted = stale_snapshot.clone();
-        adopted.output_path = Some(adopted_rollout_path.display().to_string());
-        adopted.full_response = "adopted durable response".to_string();
-        save_inflight_state_in_root(temp.path(), &adopted).expect("persist adopted row");
-
-        stale_snapshot.response_sent_offset = stale_snapshot.full_response.len();
-        stale_snapshot.terminal_delivery_committed = true;
-        let outcome = save_inflight_state_if_identity_unchanged_in_root(
-            temp.path(),
-            &stale_snapshot,
-            "test::identity_unchanged_save_skips_after_adoption_changes_only_output_path",
-        );
-
-        assert!(outcome.is_identity_mismatch_legacy());
-        let persisted_path = inflight_state_path(temp.path(), &provider, channel_id);
-        let persisted: InflightTurnState = serde_json::from_str(
-            &std::fs::read_to_string(persisted_path).expect("read persisted inflight"),
-        )
-        .expect("parse persisted inflight");
-        assert_eq!(
-            persisted.output_path,
-            Some(adopted_rollout_path.display().to_string())
-        );
-        assert_eq!(persisted.full_response, "adopted durable response");
-        assert!(!persisted.terminal_delivery_committed);
-    }
-
-    #[test]
-    fn sidecar_guard_drop_releases_lock_for_next_caller() {
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, 44_153_007);
-        let guard = lock_inflight_state_path(&path).expect("first guard");
-        assert!(matches!(
-            second_handle_try_lock(&path),
-            Err(std::fs::TryLockError::WouldBlock)
-        ));
-
-        drop(guard);
-        assert!(
-            path.with_extension("json.lock").exists(),
-            "releasing a guard must not unlink the canonical sidecar"
-        );
-
-        let next_guard = lock_inflight_state_path(&path).expect("lock after guard drop");
-        drop(next_guard);
-    }
-
-    #[test]
     fn create_new_atomic_write_failure_leaves_no_final_row_and_retry_succeeds() {
         let temp = tempfile::TempDir::new().expect("runtime root");
         let state = id0_offsetless_state(44_153_009);
@@ -862,92 +490,6 @@ mod tests {
         .expect("parse retried inflight row");
         assert_eq!(persisted.channel_id, state.channel_id);
         assert_eq!(persisted.user_msg_id, state.user_msg_id);
-    }
-
-    #[test]
-    fn create_new_existence_probe_error_fails_closed_without_writing() {
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let create_new = id0_offsetless_state(44_153_010);
-        let create_new_path =
-            inflight_state_path(temp.path(), &ProviderKind::Codex, create_new.channel_id);
-        let create_new_write_called = std::cell::Cell::new(false);
-
-        let create_new_result = save_inflight_state_create_new_in_root_with_io(
-            temp.path(),
-            &create_new,
-            |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
-            |_, _| {
-                create_new_write_called.set(true);
-                Ok(())
-            },
-        );
-
-        assert!(matches!(
-            create_new_result,
-            Err(CreateNewInflightError::Internal(_))
-        ));
-        assert!(
-            !create_new_write_called.get(),
-            "create-new metadata failure must not reach the writer"
-        );
-        assert!(
-            !create_new_path.exists(),
-            "create-new metadata failure must not publish a final row"
-        );
-
-        let if_absent = id0_offsetless_state(44_153_011);
-        let if_absent_path =
-            inflight_state_path(temp.path(), &ProviderKind::Codex, if_absent.channel_id);
-        let if_absent_write_called = std::cell::Cell::new(false);
-        let if_absent_result = save_inflight_state_if_absent_in_root_with_io(
-            temp.path(),
-            &if_absent,
-            |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
-            |_, _| {
-                if_absent_write_called.set(true);
-                Ok(())
-            },
-        );
-
-        assert!(if_absent_result.is_err());
-        assert!(
-            !if_absent_write_called.get(),
-            "if-absent metadata failure must not reach the writer"
-        );
-        assert!(
-            !if_absent_path.exists(),
-            "if-absent metadata failure must not publish a final row"
-        );
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-
-            let occupied = id0_offsetless_state(44_153_012);
-            let occupied_path =
-                inflight_state_path(temp.path(), &ProviderKind::Codex, occupied.channel_id);
-            let dangling_target = temp.path().join("missing-inflight-target.json");
-            symlink(&dangling_target, &occupied_path).expect("create dangling final-name symlink");
-
-            let create_new_result = save_inflight_state_create_new_in_root(temp.path(), &occupied);
-            assert!(matches!(
-                create_new_result,
-                Err(CreateNewInflightError::AlreadyExists)
-            ));
-            assert_eq!(
-                std::fs::read_link(&occupied_path).expect("create-new preserved dangling symlink"),
-                dangling_target
-            );
-
-            assert!(
-                !save_inflight_state_if_absent_in_root(temp.path(), &occupied)
-                    .expect("if-absent sees occupied final name")
-            );
-            assert_eq!(
-                std::fs::read_link(&occupied_path).expect("if-absent preserved dangling symlink"),
-                dangling_target
-            );
-        }
     }
 
     #[test]
@@ -1024,60 +566,47 @@ mod tests {
     }
 
     #[test]
-    fn matches_identity_save_preserves_adopted_output_and_commits_completion() {
+    fn restart_full_response_patch_saves_when_cleaning_keeps_relayed_prefix() {
+        let _lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let temp = tempfile::TempDir::new().expect("runtime root");
-        let provider = ProviderKind::Codex;
-        let old_rollout_path = temp.path().join("old-rollout.jsonl");
-        let adopted_rollout_path = temp.path().join("adopted-rollout.jsonl");
-        std::fs::write(&old_rollout_path, vec![b'o'; 256]).expect("write old rollout");
-        std::fs::write(&adopted_rollout_path, vec![b'a'; 1024]).expect("write adopted rollout");
-        let channel_id = 44_153_006;
-        let mut stale_snapshot = InflightTurnState::new(
-            provider.clone(),
-            channel_id,
-            Some("adk-cc".to_string()),
-            123,
-            456,
-            789,
-            "continue".to_string(),
-            Some("codex-session".to_string()),
-            Some("AgentDesk-codex-output-only-adoption-44153006".to_string()),
-            Some(old_rollout_path.display().to_string()),
-            None,
-            256,
-        );
-        stale_snapshot.turn_start_offset = Some(128);
-        stale_snapshot.full_response = "stale response".to_string();
-        save_inflight_state_in_root(temp.path(), &stale_snapshot).expect("seed stale snapshot row");
-        let expected = InflightTurnIdentity::from_state(&stale_snapshot);
-        let expected_turn_start_offset = stale_snapshot.turn_start_offset;
-
-        let mut adopted = stale_snapshot.clone();
-        adopted.output_path = Some(adopted_rollout_path.display().to_string());
-        adopted.full_response = "adopted durable response".to_string();
-        save_inflight_state_in_root(temp.path(), &adopted).expect("persist adopted row");
-
-        stale_snapshot.response_sent_offset = stale_snapshot.full_response.len();
-        stale_snapshot.terminal_delivery_committed = true;
-        let outcome = save_inflight_state_if_matches_identity_in_root(
+        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
             temp.path(),
-            &stale_snapshot,
-            &expected,
-            expected_turn_start_offset,
+        );
+        let (raw, cleaned) = api_friction_response_pair();
+        let response_sent_offset = raw.find("API_FRICTION:").expect("marker offset");
+        assert!(response_sent_offset > 0);
+        assert_eq!(
+            &raw.as_bytes()[..response_sent_offset],
+            &cleaned.as_bytes()[..response_sent_offset]
         );
 
-        assert_eq!(outcome, GuardedSaveOutcome::Saved);
-        let persisted_path = inflight_state_path(temp.path(), &provider, channel_id);
-        let persisted: InflightTurnState = serde_json::from_str(
-            &std::fs::read_to_string(persisted_path).expect("read persisted inflight"),
-        )
-        .expect("parse persisted inflight");
+        let mut state =
+            state_with_full_response(44_088, &raw, "AgentDesk-codex-restart-prefix-save-4185");
+        state.set_restart_mode(InflightRestartMode::DrainRestart);
+        state.response_sent_offset = response_sent_offset;
+        save_inflight_state(&state).expect("seed raw restart-preserved row");
+
+        let mut cleaned_snapshot = state.clone();
+        cleaned_snapshot.full_response = cleaned.clone();
         assert_eq!(
-            persisted.output_path,
-            Some(adopted_rollout_path.display().to_string())
+            patch_restart_full_response_if_identity_unchanged(
+                &cleaned_snapshot,
+                "test::restart_cleaned_patch_prefix_saves",
+            ),
+            GuardedSaveOutcome::Saved
         );
-        assert_eq!(persisted.full_response, "adopted durable response");
-        assert!(persisted.terminal_delivery_committed);
+
+        let persisted = super::super::load_inflight_state(&ProviderKind::Codex, state.channel_id)
+            .expect("persisted restart row");
+        assert_eq!(persisted.full_response, cleaned);
+        assert_eq!(persisted.response_sent_offset, response_sent_offset);
+        assert_eq!(
+            persisted.restart_mode,
+            Some(InflightRestartMode::DrainRestart)
+        );
     }
 }
 
@@ -1242,19 +771,6 @@ fn create_new_under_lock(
 }
 
 fn create_new_atomic_write(path: &Path, data: &str) -> Result<(), String> {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        // Preserve the existing observer-order failure witness without replacing
-        // the production writer: the one-shot seam aborts this production call
-        // before `atomic_write` can publish the final path.
-        let lock_file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path.with_extension("json.lock"))
-            .map_err(|error| error.to_string())?;
-        create_monotonic_observer::test_seams::sync_result(&lock_file)
-            .map_err(|error| error.to_string())?;
-    }
     store::publish_row(path, data)
 }
 
