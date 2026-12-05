@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 57
-- Commands including nested subcommands: 106
+- Commands including nested subcommands: 107
 
 ## Global options
 
@@ -65,6 +65,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord category-create`](#agentdesk-discord-category-create) | Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild. |  |
 | [`agentdesk discord channel-create`](#agentdesk-discord-channel-create) | Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock. |  |
 | [`agentdesk discord thread-create`](#agentdesk-discord-thread-create) | Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads. |  |
+| [`agentdesk discord thread-archive`](#agentdesk-discord-thread-archive) | Archive a thread after verifying its parent channel. |  |
 | [`agentdesk card`](#agentdesk-card) | Kanban utility commands without HTTP server dependency |  |
 | [`agentdesk card create`](#agentdesk-card-create) | Create a card from a GitHub issue |  |
 | [`agentdesk card status`](#agentdesk-card-status) | Inspect a card and connected lifecycle state |  |
@@ -551,6 +552,7 @@ Subcommands:
 - `category-create` — Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild.
 - `channel-create` — Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock.
 - `thread-create` — Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads.
+- `thread-archive` — Archive a thread after verifying its parent channel.
 
 ### `agentdesk discord read`
 
@@ -603,6 +605,17 @@ Usage: `agentdesk discord thread-create [OPTIONS]`
 | `--message <MESSAGE>` | `String` |  | Starter message required for forum/media parents (alias: --starter-message) (alias `--starter-message`) |
 | `--tag-id <TAG_IDS>...` | `u64` (repeatable) |  | Forum/media tag id to apply (repeat for multiple tags) |
 | `--auto-archive-minutes <AUTO_ARCHIVE_MINUTES>` | `u16` | `1440` | Auto-archive duration in minutes (60, 1440, 4320, 10080) |
+
+### `agentdesk discord thread-archive`
+
+Archive a thread after verifying its parent channel.
+
+Usage: `agentdesk discord thread-archive [OPTIONS] <THREAD>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<THREAD>` | `String` |  | Thread channel id |
+| `--expect-parent <EXPECT_PARENT>` (required) | `String` |  | Expected parent channel id |
 
 ## `agentdesk card`
 
