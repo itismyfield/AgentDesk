@@ -15,6 +15,7 @@ import urllib.request
 
 from .assertions import DIRECT_INPUT_NOTICE as DIRECT_NOTICE, is_our_send, relay_body
 from .discord import DiscordClient
+from .interrupted_tool_result import witness as interrupted_tool_result_witness
 from .normal_intake_evidence import content, tool_result
 from .wait_timeout import expand_markers, marker_identity
 
@@ -48,7 +49,7 @@ def markers(text, pattern):
     return {m.groupdict().get("marker", m.group(0)) for m in pattern.finditer(text)} - {None, ""}
 
 
-def transcript_rows(path):
+def transcript_rows(path, *, with_line_numbers=False):
     with Path(path).open(encoding="utf-8") as stream:
         for number, line in enumerate(stream, 1):
             if not line.strip():
@@ -57,7 +58,7 @@ def transcript_rows(path):
                 row = json.loads(line)
                 if not isinstance(row, dict):
                     raise ValueError("expected object")
-                yield row
+                yield (number, row) if with_line_numbers else row
             except (ValueError, TypeError, AttributeError) as error:
                 raise ValueError(f"invalid transcript {path}:{number}: {error}") from error
 
@@ -360,8 +361,12 @@ def fetch_messages(base, channel_id, *, after_id="0", max_pages=100):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--autonomous-background-turn", action="store_true",
-                        help="verify S4 background native turn evidence (requires --run-id)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--autonomous-background-turn", action="store_true",
+                      help="verify S4 background native turn evidence (requires --run-id)")
+    mode.add_argument("--interrupted-tool-result-witness", action="store_true",
+                      help="check Claude transcript evidence for [E2E:E8322:<run-id>:START] "
+                           "and its interrupted Bash call (requires --run-id)")
     parser.add_argument("--agent-id")
     parser.add_argument("--channel-id")
     selector = parser.add_mutually_exclusive_group(required=True)
@@ -378,12 +383,22 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.agent_id and not args.channel_id:
         parser.error("--agent-id or --channel-id is required")
+    if args.interrupted_tool_result_witness and not args.run_id:
+        parser.error("--interrupted-tool-result-witness requires --run-id")
     try:
         marker_pattern(marker_regex=args.marker_regex, run_id=args.run_id)
         if not args.after_id.isdigit() or args.max_pages < 1:
             raise ValueError("after-id must be digits and max-pages must be positive")
         binding = resolve_binding(args.api_base, agent_id=args.agent_id, channel_id=args.channel_id,
                                   transcript_root=args.transcript_root)
+        if args.interrupted_tool_result_witness:
+            if binding["provider"] != "claude":
+                raise ValueError("interrupted tool result evidence requires Claude")
+            result = interrupted_tool_result_witness(
+                transcript_rows(binding["transcript_path"], with_line_numbers=True),
+                run_id=args.run_id, session_id=binding["session_id"])
+            print(json.dumps(result, indent=2))
+            return int(result["verdict"] != "WITNESSED")
         if args.autonomous_background_turn:
             if not args.run_id or binding["provider"] != "claude":
                 raise ValueError("S4 evidence requires --run-id and Claude provider")
@@ -407,6 +422,9 @@ def main(argv=None):
         print(json.dumps({"binding": binding, "markers": result}, ensure_ascii=False, indent=2))
         return int(any(row["verdict"] not in PASSING_VERDICTS for row in result.values()))
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, re.error) as error:
+        if args.interrupted_tool_result_witness:
+            print(json.dumps({"verdict": "UNEVALUABLE", "rows": {}}))
+            return 1
         print(json.dumps({"error": str(error)}, ensure_ascii=False), file=sys.stderr)
         return 2
 

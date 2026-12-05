@@ -39,6 +39,13 @@ pub(super) async fn observe_serving(fixture: &Fixture, running: &Running, before
     fixture.ticks(2).await;
 }
 
+pub(super) async fn advance_lease_keepalive() {
+    // The lease interval is 15s. Resume before observing real PostgreSQL or gateway I/O.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(15)).await;
+    tokio::time::resume();
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Events {
     pub(super) ready: Arc<AtomicUsize>,

@@ -476,7 +476,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
         let (send, worker) = mpsc::channel();
         let wall = Arc::clone(&job.wall);
-        let automatic = job.automatic.is_some();
+        let read_age = match job.stage {
+            Stage::Second => job.automatic.is_some(),
+            _ => false,
+        };
         let provider = self.sources.transition_provider();
         let root = match job.common.codex() {
             Some(super::super::codex_snapshot::Observation::Complete(snapshot)) => {
@@ -488,7 +491,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let done = test_hooks::worker_started();
         tokio::task::spawn_blocking(move || {
             let seen = batch.into_iter().map(|(key, cursor)| {
-                let age = automatic
+                let age = read_age
                     .then(|| {
                         super::automatic_age::last_dialogue_for(&cursor, provider, root.as_deref())
                     })
