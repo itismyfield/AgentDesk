@@ -5,6 +5,33 @@ use std::time::UNIX_EPOCH;
 use super::*;
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 
+#[cfg(unix)]
+#[test]
+fn record_lock_reopens_replaced_sidecar() {
+    use crate::services::discord::runtime_store::record_lock::lock_sidecar;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("record.json.lock");
+    let mut replace = Some(|| {
+        fs::remove_file(&path).unwrap();
+        fs::File::create_new(&path).unwrap();
+    });
+    let _guard = lock_sidecar(&path, || {
+        if let Some(replace) = replace.take() {
+            replace();
+        }
+    })
+    .unwrap();
+
+    let current = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let error = current.try_lock().expect_err("replacement must be locked");
+    assert_eq!(io::Error::from(error).kind(), io::ErrorKind::WouldBlock);
+}
+
 fn chain(root: &Path, parent: &Path) -> Vec<PathBuf> {
     parent
         .ancestors()
