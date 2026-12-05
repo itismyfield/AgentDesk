@@ -27,8 +27,8 @@ pub use idle_candidates::{CandidatePage, CandidateReply, idle_cleanup_candidates
 mod canonical_identity;
 pub mod hosted_cleanup;
 mod listing;
-pub use listing::list_dispatched_sessions;
 pub use listing::list_dispatched_sessions_pg;
+pub use listing::{ListDispatchedSessionsQuery, list_dispatched_sessions};
 mod output;
 #[cfg(all(test, unix))]
 mod resume_fence_api_tests;
@@ -80,12 +80,6 @@ fn normalize_hook_active_dispatch_id(status: &str, dispatch_id: Option<&str>) ->
 }
 
 // ── Query / Body types ────────────────────────────────────────
-
-#[derive(Debug, Deserialize)]
-pub struct ListDispatchedSessionsQuery {
-    #[serde(rename = "includeMerged")]
-    pub include_merged: Option<String>,
-}
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateDispatchedSessionBody {
