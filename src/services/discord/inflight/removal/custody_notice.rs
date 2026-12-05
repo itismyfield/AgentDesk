@@ -61,6 +61,8 @@ pub struct Notice {
     pub bot: String,
     pub text: String,
     pub dir: PathBuf,
+    #[cfg(unix)]
+    channel: u64,
     kind: Option<NoticeKind>,
     input_executed: bool,
     output_identified: bool,
@@ -409,6 +411,8 @@ fn episode_notice(
         bot,
         text,
         dir,
+        #[cfg(unix)]
+        channel,
         kind,
         input_executed: evidence.input_executed,
         output_identified: evidence.output_identified,

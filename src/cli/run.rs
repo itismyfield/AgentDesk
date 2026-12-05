@@ -118,6 +118,7 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Deploy
         | Commands::ReleaseMigratePostgres
         | Commands::Herdr(..)
+        | Commands::O(..)
         | Commands::Show { .. } => false,
 
         Commands::TmuxWrapper(_) | Commands::CodexTmuxWrapper(_) | Commands::QwenTmuxWrapper(_) => {
@@ -385,6 +386,13 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 message.as_deref(),
                 &tag_ids,
                 auto_archive_minutes,
+            )),
+            super::args::DiscordAction::ThreadArchive {
+                thread,
+                expect_parent,
+            } => super::direct::run_async(super::direct::cmd_discord_thread_archive(
+                &thread,
+                &expect_parent,
             )),
         }),
         Commands::Card { action } => exit_for_cli(match action {
@@ -709,6 +717,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::Show { action } => exit_for_cli(handle_show(action)),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
+        Commands::O(command) => exit_for_cli(super::o::run(command)),
         Commands::Health => exit_for_cli(super::client::cmd_health(json)),
         Commands::MachineCompare => exit_for_cli(super::client::cmd_machine_compare(json)),
         Commands::Activity(ActivityArgs {
