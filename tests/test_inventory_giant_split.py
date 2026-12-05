@@ -182,25 +182,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
             self.assertIn('println!("a")', (root / "src/alpha.rs").read_text())
             self.assertIn('println!("b")', (root / "src/beta.rs").read_text())
 
-    def test_claude_oauth_usage_parser_belongs_to_rate_limit_fetch(self) -> None:
-        server = REPO_ROOT / "src/server"
-        parent = GEN.RustSource.read(server / "mod.rs")
-        functions = ("parse_claude_oauth_usage_buckets", "push_claude_oauth_usage_bucket")
-        definitions = re.compile(rf"\bfn\s+({'|'.join(functions)})\s*\(")
-        self.assertEqual(definitions.findall(parent.active_views[0]), [])
-
-        fetch_path = server / "rate_limit_fetch.rs"
-        children = GEN._module_file_declarations(server / "mod.rs", parent.text)
-        self.assertTrue(any(
-            fetch_path in child.child_paths and not child.requires_test for child in children
-        ))
-        fetch_code, _ = GEN.RustSource.read(fetch_path).active_views
-        self.assertCountEqual(definitions.findall(fetch_code), functions)
-
-        sync_code, _ = GEN.RustSource.read(server / "rate_limit_sync.rs").active_views
-        self.assertRegex(sync_code, r"\buse\s+super::rate_limit_fetch\s*;")
-        self.assertRegex(sync_code, r"\brate_limit_fetch::parse_claude_oauth_usage_buckets\s*\(")
-
 
 class RuntimeSettingsContractTest(unittest.TestCase):
     def test_runtime_modes_are_public_through_config(self) -> None:

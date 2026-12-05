@@ -1076,6 +1076,9 @@ mod claude_oauth_usage_tests {
         assert_eq!(buckets.len(), 3);
         assert_eq!(buckets[2]["name"], "7d Fable");
         assert_eq!(buckets[2]["used"], 55);
+        assert_eq!(buckets[2]["limit"], 100);
+        assert_eq!(buckets[2]["remaining"], 45);
+        assert_eq!(buckets[2]["reset"], 1_785_196_800);
     }
 
     #[test]
