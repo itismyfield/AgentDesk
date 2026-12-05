@@ -1040,7 +1040,7 @@ mod tests {
             {
                 let mut changed = original.clone();
                 changed.runtime_kind =
-                    Some(crate::services::agent_protocol::RuntimeHandoffKind::ProcessBackend);
+                    Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui);
                 changed
             },
             {
