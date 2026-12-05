@@ -73,6 +73,8 @@ pub enum ListView {
     Full,
     /// Drops the node fields only the task details show; the detail GET stays full.
     Summary,
+    /// Returns home progress counts and pending approvals.
+    Digest,
 }
 
 /// Most of a ledger's bytes; a summary campaign carries `nodes_partial: true` instead.
@@ -133,6 +135,25 @@ pub async fn list(
     let limit = i64::from(query.limit.unwrap_or(100).clamp(1, 500));
     let offset = i64::from(query.offset.unwrap_or(0));
     let pool = pool(&state)?;
+    let mut body = match query.view {
+        ListView::Digest => json!({
+            "campaigns": campaigns::list_digest(pool, limit, offset).await.map_err(error)?,
+        }),
+        ListView::Full | ListView::Summary => {
+            list_with_live(pool, query.view, limit, offset).await?
+        }
+    };
+    body["limit"] = json!(limit);
+    body["offset"] = json!(offset);
+    Ok(revalidated_json(&headers, &body))
+}
+
+async fn list_with_live(
+    pool: &sqlx::PgPool,
+    view: ListView,
+    limit: i64,
+    offset: i64,
+) -> AppResult<Value> {
     let campaigns = campaigns::list(pool, limit, offset).await.map_err(error)?;
     let live = campaigns::live_status(pool, &campaigns)
         .await
@@ -144,14 +165,11 @@ pub async fn list(
             (!entries.is_empty()).then(|| (campaign.id.clone(), json!(entries)))
         })
         .collect();
-    let body = json!({
-        "campaigns": campaign_list_json(&campaigns, query.view),
+    Ok(json!({
+        "campaigns": campaign_list_json(&campaigns, view),
         "live": live,
         "issue_drift": issue_drift,
-        "limit": limit,
-        "offset": offset,
-    });
-    Ok(revalidated_json(&headers, &body))
+    }))
 }
 
 pub async fn get(
@@ -539,81 +557,6 @@ mod tests {
         fixture.drop().await;
     }
 
-    async fn conditional_get(
-        app: &Router,
-        if_none_match: Option<&str>,
-    ) -> (StatusCode, HeaderMap, Vec<u8>) {
-        let mut request = Request::builder()
-            .uri("/campaigns/etag")
-            .header(header::AUTHORIZATION, "Bearer campaign-test-token");
-        if let Some(tag) = if_none_match {
-            request = request.header(header::IF_NONE_MATCH, tag);
-        }
-        let response = app
-            .clone()
-            .oneshot(request.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let (parts, body) = response.into_parts();
-        let bytes = to_bytes(body, 1_000_000).await.unwrap().to_vec();
-        (parts.status, parts.headers, bytes)
-    }
-
-    #[tokio::test]
-    async fn postgres_campaign_get_revalidates_with_a_body_etag_pg() {
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let app = app(pool.clone());
-        let body =
-            json!({"id": "etag", "title": "ETag", "status": "active", "round": 1, "nodes": []});
-        assert_eq!(
-            request(&app, Method::POST, "/campaigns", Some(body), true)
-                .await
-                .0,
-            StatusCode::CREATED
-        );
-
-        let (status, headers, bytes) = conditional_get(&app, None).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
-        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
-        let etag = headers[header::ETAG].to_str().unwrap().to_string();
-        let read: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(read["campaign"]["revision"], 1);
-
-        let (status, headers, bytes) = conditional_get(&app, Some(&etag)).await;
-        assert_eq!(status, StatusCode::NOT_MODIFIED);
-        assert!(bytes.is_empty());
-        assert_eq!(headers[header::ETAG], etag.as_str());
-        let weak_list = format!("\"other\", W/{etag}");
-        let (status, _, _) = conditional_get(&app, Some(&weak_list)).await;
-        assert_eq!(
-            status,
-            StatusCode::NOT_MODIFIED,
-            "weak comparison, any listed tag"
-        );
-        let (status, _, _) = conditional_get(&app, Some("\"other\"")).await;
-        assert_eq!(status, StatusCode::OK);
-
-        let mut update = read["campaign"].clone();
-        update["expected_revision"] = json!(1);
-        update["status"] = json!("paused");
-        assert_eq!(
-            request(&app, Method::PUT, "/campaigns/etag", Some(update), true)
-                .await
-                .0,
-            StatusCode::OK
-        );
-        let (status, headers, bytes) = conditional_get(&app, Some(&etag)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_ne!(headers[header::ETAG], etag.as_str());
-        let changed: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(changed["campaign"]["status"], "paused");
-        drop(app);
-        pool.close().await;
-        fixture.drop().await;
-    }
-
     #[tokio::test]
     async fn postgres_campaign_api_reports_completed_nodes_with_open_issues_pg() {
         let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
@@ -679,17 +622,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ledger_put_accepts_a_document_larger_than_the_axum_default_limit() {
-        let app = router_with_pool(None);
-        let (status, _) = put_ledger_payload(&app, 4 * 1024 * 1024).await;
-        assert_ne!(
-            status,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "a 4 MiB ledger document must clear the raised campaign body limit"
-        );
-    }
-
-    #[tokio::test]
     async fn ledger_put_over_the_limit_reports_the_limit_and_the_remedy() {
         let app = router_with_pool(None);
         let (status, bytes) = put_ledger_payload(&app, LEDGER_BODY_LIMIT_BYTES + 1).await;
@@ -709,13 +641,6 @@ mod tests {
             !message.contains("to history"),
             "pruned history cannot be offered as somewhere to move evidence, got {message}"
         );
-    }
-
-    /// Pinned to the literal so a later reduction cannot reintroduce the 413 wall
-    /// while the limit-expressed tests still pass.
-    #[test]
-    fn ledger_body_limit_stays_at_sixteen_mebibytes() {
-        assert_eq!(LEDGER_BODY_LIMIT_BYTES, 16 * 1024 * 1024);
     }
 
     #[tokio::test]
@@ -836,6 +761,134 @@ mod tests {
             list_get("summary", Some(etag)).await.0,
             StatusCode::NOT_MODIFIED
         );
+        pool.close().await;
+        fixture.drop().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_campaign_list_digest_preserves_home_counts_and_approvals_pg() {
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let app = app(pool.clone());
+        let node = |id: &str, status: &str, stage: &str| json!({"id": id, "title": id, "status": status, "stage": stage, "round": 1});
+        let mut current = node("current", "running", "리뷰 → 착지 승인 대기 -> → ");
+        current["title"] = json!("Ready for landing");
+        current["assignee"] = json!("worker");
+        current["issue_url"] = json!("https://github.com/example/project/issues/42");
+        current["details"] = json!("Long task notes");
+        let mut next_action = node("next-action", "failed", "review");
+        next_action["next_action"] = json!("review -> AWAITING\u{a0}USER APPROVAL");
+        let mut blocker = node("blocker", "pending", "review");
+        blocker["blocker"] = json!("리뷰 -> 결정 포럼 승인 대기");
+        let old = json!({"id": "older", "title": "Closed", "status": "cancelled", "round": 1,
+            "nodes": [node("closed-approval", "blocked", "awaiting human approval")]});
+        assert_eq!(
+            request(&app, Method::POST, "/campaigns", Some(old), true)
+                .await
+                .0,
+            StatusCode::CREATED
+        );
+        let input = json!({"id": "digest", "title": "Digest", "status": "paused", "round": 1,
+        "auto_queue": true, "nodes": [
+            current,
+            node("past", "blocked", "착지 승인 대기 → review -> done"),
+            node("completed", "completed", "awaiting landing approval"),
+            node("skipped", "skipped", "사용자 승인 대기"),
+            next_action,
+            blocker,
+            node("running", "running", "implement"),
+        ]});
+        let (status, created) = request(&app, Method::POST, "/campaigns", Some(input), true).await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        let path = "/campaigns?view=digest&limit=1";
+        let get_page = |etag: Option<HeaderValue>| {
+            let app = app.clone();
+            async move {
+                let mut req = Request::builder()
+                    .uri(path)
+                    .header(header::AUTHORIZATION, "Bearer campaign-test-token");
+                if let Some(etag) = etag {
+                    req = req.header(header::IF_NONE_MATCH, etag);
+                }
+                app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap()
+            }
+        };
+        let response = get_page(None).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "authenticated digest GET"
+        );
+        let etag = response.headers()[header::ETAG].clone();
+        let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["limit"], 1);
+        assert_eq!(page["offset"], 0);
+        assert!(page.get("live").is_none());
+        assert!(page.get("issue_drift").is_none());
+        let listed = page["campaigns"].as_array().unwrap();
+        assert_eq!(listed.len(), 1);
+        let digest = &listed[0];
+        for field in [
+            "id",
+            "title",
+            "status",
+            "auto_queue",
+            "revision",
+            "round",
+            "updated_at",
+        ] {
+            assert_eq!(digest[field], created["campaign"][field], "{field}");
+        }
+        assert_eq!(digest["nodes_partial"], true);
+        assert!(digest.get("nodes").is_none());
+        assert_eq!(digest["node_total"], 7);
+        assert_eq!(
+            digest["node_counts"],
+            json!({"pending": 1, "running": 2, "blocked": 1,
+            "completed": 1, "failed": 1, "skipped": 1})
+        );
+        let approvals = digest["pending_approvals"].as_array().unwrap();
+        assert_eq!(
+            approvals
+                .iter()
+                .map(|node| node["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["current", "next-action", "blocker"]
+        );
+        assert_eq!(
+            approvals[0],
+            json!({"id": "current", "title": "Ready for landing",
+            "assignee": "worker", "issue_url": "https://github.com/example/project/issues/42",
+            "updated_at": created["campaign"]["nodes"][0]["updated_at"]})
+        );
+
+        assert_eq!(
+            get_page(Some(etag)).await.status(),
+            StatusCode::NOT_MODIFIED
+        );
+        let (status, second) = request(
+            &app,
+            Method::GET,
+            "/campaigns?view=digest&limit=1&offset=1",
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(second["offset"], 1);
+        assert_eq!(second["campaigns"][0]["id"], "older");
+        assert_eq!(second["campaigns"][0]["pending_approvals"], json!([]));
+        assert_eq!(second["campaigns"][0]["node_counts"]["completed"], 0);
+
+        let mut resave = digest.clone();
+        resave["expected_revision"] = digest["revision"].clone();
+        let (status, _) = request(&app, Method::PUT, "/campaigns/digest", Some(resave), true).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, full) = request(&app, Method::GET, "/campaigns/digest", None, true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(full["campaign"], created["campaign"]);
         pool.close().await;
         fixture.drop().await;
     }

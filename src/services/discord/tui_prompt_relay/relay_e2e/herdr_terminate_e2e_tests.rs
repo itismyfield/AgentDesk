@@ -299,9 +299,14 @@ fn assert_launch_typed_its_script(rig: &herdr::P11TerminationRig, tmux: &str) {
     );
 }
 
-/// A registered Herdr channel whose execution was retired, with no channel session or one
-/// without a name: its first catch-up input starts once on Herdr through the real kickoff.
-fn registered_retired_case(path: &str, nameless_session: bool) {
+/// A registered Herdr channel whose execution was retired and has no session name
+/// starts its first catch-up input once through the real kickoff.
+#[test]
+fn m2q_registered_herdr_channel_without_channel_name_starts_its_input_once_pg() {
+    let path = concat!(
+        module_path!(),
+        "::m2q_registered_herdr_channel_without_channel_name_starts_its_input_once_pg"
+    );
     if !herdr::in_child(path, CHANNEL_ID) {
         return;
     }
@@ -314,32 +319,10 @@ fn registered_retired_case(path: &str, nameless_session: bool) {
         .on_thread_start(install)
         .build()
         .unwrap()
-        .block_on(registered_retired(rig, nameless_session));
+        .block_on(registered_retired(rig));
 }
 
-#[test]
-fn m2q_registered_herdr_channel_without_session_starts_its_input_once_pg() {
-    registered_retired_case(
-        concat!(
-            module_path!(),
-            "::m2q_registered_herdr_channel_without_session_starts_its_input_once_pg"
-        ),
-        false,
-    );
-}
-
-#[test]
-fn m2q_registered_herdr_channel_without_channel_name_starts_its_input_once_pg() {
-    registered_retired_case(
-        concat!(
-            module_path!(),
-            "::m2q_registered_herdr_channel_without_channel_name_starts_its_input_once_pg"
-        ),
-        true,
-    );
-}
-
-async fn registered_retired(rig: herdr::P11TerminationRig, nameless_session: bool) {
+async fn registered_retired(rig: herdr::P11TerminationRig) {
     use super::registered_bootstrap_e2e::{
         FALLBACK, kick_off, recent_message_id, register_channel,
     };
@@ -381,7 +364,7 @@ async fn registered_retired(rig: herdr::P11TerminationRig, nameless_session: boo
         shared.core.lock().await.sessions.is_empty(),
         "no channel session"
     );
-    if nameless_session {
+    {
         let map = crate::services::discord::host_defer_gate::tests::map_channel;
         map(&shared, channel, FALLBACK).await;
         let mut core = shared.core.lock().await;

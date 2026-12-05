@@ -15,6 +15,7 @@ import {
   buildTurnTokenBudget,
   estimateTranscriptTokens,
   parsePayloadOrRaw,
+  resolveTranscriptCallStatus,
 } from "./TurnTranscriptTraceViews";
 
 const getCardTranscripts = vi.fn();
@@ -523,5 +524,13 @@ describe("TurnTranscriptPanel trace views & token budget integration", () => {
     expect(byTestId("turn-transcript-flame")?.textContent).toContain(
       "에이전트 플레임 그래프 (추정 토큰)",
     );
+    expect(byTestId("turn-transcript-steps")).toBeNull();
+
+    expect(
+      resolveTranscriptCallStatus(
+        { kind: "tool_use", tool_name: "Bash", summary: null, content: "ls", status: "running", is_error: false },
+        { kind: "tool_result", tool_name: "Bash", summary: null, content: "ok", status: "success", is_error: false },
+      ),
+    ).toBe("done");
   });
 });

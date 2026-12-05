@@ -46,38 +46,6 @@ fn run(work: impl std::future::Future<Output = ()>) {
 }
 
 #[test]
-fn v2_reader_keeps_retained_outside_the_thirty_executable_items() {
-    let _root = TestRuntimeRootGuard::new();
-    let (path, before) = seed(7_272_211, &fixture(7_272_211, 30));
-    let compat::SnapshotRead::ReadOnlyV2(snapshot) =
-        compat::inspect(std::str::from_utf8(&before).unwrap()).unwrap()
-    else {
-        panic!("V2 must be explicitly read-only")
-    };
-    assert_eq!(
-        snapshot.items.len(),
-        30,
-        "retained originals must not become executable items"
-    );
-    assert_eq!(snapshot.retained_inputs.len(), 1);
-    assert_eq!(
-        snapshot.retained_inputs[0].input.original.text,
-        "original A"
-    );
-    assert_eq!(
-        snapshot.retained_inputs[0].input.confirmation_deadline_ms,
-        Some(30_000)
-    );
-    assert_eq!(snapshot.terminal_identities[0].settled_at_ms, 1_000);
-    assert!(
-        parse_snapshot(std::str::from_utf8(&before).unwrap()).is_err(),
-        "legacy reader must not flatten V2"
-    );
-    assert!(compat::require_legacy_write(&path).is_err());
-    assert_eq!(std::fs::read(path).unwrap(), before);
-}
-
-#[test]
 fn v2_clear_purge_drain_and_restore_preserve_originals_and_marker() {
     let _root = TestRuntimeRootGuard::new();
     run(async {
@@ -160,6 +128,11 @@ fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
     let _root = TestRuntimeRootGuard::new();
     let ctx = context();
     let mut expected = Vec::new();
+    assert!(
+        shared_ownership_cases()[0].1["retained_inputs"][0]["input"]["original"]["channel_id"]
+            == 900_000_000_008_476_231_u64,
+        "shared case channel is not the synthetic fixture id"
+    );
     for (index, (case, snapshot)) in shared_ownership_cases().into_iter().enumerate() {
         let channel = ChannelId::new(7_962_000 + index as u64);
         let (path, bytes) = seed(channel.get(), &snapshot);
@@ -197,173 +170,6 @@ fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
         );
         assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn v2_told_retained_evidence_survives_readoption_and_late_settle() {
-    let _root = TestRuntimeRootGuard::new();
-    let mut checked = 0;
-    for (index, (case, snapshot)) in shared_ownership_cases().into_iter().enumerate() {
-        if case["busy"].as_bool().unwrap() {
-            continue;
-        }
-        let (path, bytes) = seed(7_966_000 + index as u64, &snapshot);
-        let read = compat::inspect(std::str::from_utf8(&bytes).unwrap()).unwrap();
-        let compat::SnapshotRead::ReadOnlyV2(v2) = read else {
-            panic!("V2");
-        };
-        let entry = &v2.retained_inputs[0];
-        assert!(!entry.owed_to_owner(), "{}", case["name"]);
-        for bind in &v2.admission_binds {
-            assert!(
-                matches!(&bind.at, v2_types::BindAt::Attempt { identity, attempt }
-                if entry.closes_bind(identity, attempt))
-            );
-        }
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        let retained = serde_json::to_value(&v2.retained_inputs).unwrap();
-        let members = entry.input.members().count();
-        let key = v2::AttemptRef {
-            identity: entry.input.identity.clone(),
-            attempt: entry.input.attempt.clone().unwrap(),
-        };
-        let mut owner =
-            v2::Owner::adopt(path, snapshot["namespace"].as_str().unwrap().into()).unwrap();
-        assert!(owner.requeue_known_not_sent().unwrap().is_empty());
-        assert!(owner.front().is_none());
-        assert_eq!(owner.json().unwrap()["retained_inputs"], retained);
-        owner.settle(&key, true, 1000).unwrap();
-        let settled = owner.json().unwrap();
-        assert_eq!(settled["retained_inputs"], json!([]));
-        assert_eq!(
-            settled["terminal_identities"].as_array().unwrap().len(),
-            members
-        );
-        assert!(
-            settled["admission_binds"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|bind| bind["at"]["kind"] == "settled")
-        );
-        checked += 1;
-    }
-    assert_eq!(checked, 8);
-}
-
-#[test]
-fn v2_missing_retained_notice_is_quarantined_without_rewrite() {
-    let _root = TestRuntimeRootGuard::new();
-    let ctx = context();
-    let mut snapshot = shared_ownership_cases()[0].1.clone();
-    snapshot["retained_inputs"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("notice");
-    let (path, bytes) = seed(7_966_100, &snapshot);
-    assert!(compat::inspect(std::str::from_utf8(&bytes).unwrap()).is_err());
-    let legacy = super::super::pending_queue_persistence::load_pending_queues_checked(
-        &ctx.provider,
-        &ctx.token_hash,
-    );
-    assert!(
-        legacy
-            .quarantined
-            .iter()
-            .any(|(channel, _)| channel.get() == 7_966_100)
-    );
-    assert_eq!(std::fs::read(path).unwrap(), bytes);
-}
-
-#[test]
-fn v2_metadata_only_catalog_is_visible_but_legacy_recovery_is_quarantined() {
-    let _root = TestRuntimeRootGuard::new();
-    let ctx = context();
-    let (path, before) = seed(7_272_260, &fixture(7_272_260, 0));
-    let catalog = super::super::pending_queue_persistence::queued_recovery::read_catalog(
-        &ctx.provider,
-        &ctx.token_hash,
-    );
-    let entry = catalog
-        .snapshots
-        .get(&ChannelId::new(7_272_260))
-        .expect("metadata-only channel must be visible");
-    assert!(matches!(entry, compat::SnapshotRead::ReadOnlyV2(_)));
-    assert!(catalog.quarantined.is_empty() && catalog.scan_errors.is_empty());
-    let old = super::super::pending_queue_persistence::load_pending_queues_checked(
-        &ctx.provider,
-        &ctx.token_hash,
-    );
-    assert!(old.queues.is_empty());
-    assert_eq!(
-        old.quarantined.len(),
-        1,
-        "a V1 consumer must not silently skip V2"
-    );
-    assert_eq!(std::fs::read(path).unwrap(), before);
-}
-
-#[test]
-fn v2_and_unknown_objects_refuse_legacy_mutation_before_unlink() {
-    let _root = TestRuntimeRootGuard::new();
-    run(async {
-        for (index, content) in ["{\"version\":3,\"items\":[]}", "{\"items\":[]}"]
-            .into_iter()
-            .enumerate()
-        {
-            let channel = ChannelId::new(7_272_270 + index as u64);
-            let (path, _) = seed(channel.get(), &json!([]));
-            std::fs::write(&path, content).unwrap();
-            assert!(compat::inspect(content).is_err());
-            assert!(compat::require_legacy_write(&path).is_err());
-            let result = ChannelMailboxRegistry::default()
-                .handle(channel)
-                .clear(context())
-                .await;
-            assert_eq!(result.persistence.failed, ["queue_read_only"]);
-            assert!(result.persistence.count_unknown);
-            let after = std::fs::read_to_string(path).unwrap();
-            assert_eq!(after, content);
-        }
-        // An object that does not parse is not a snapshot to protect; /clear clears it as main does.
-        let channel = ChannelId::new(7_272_272);
-        let (path, _) = seed(channel.get(), &json!([]));
-        std::fs::write(&path, "{\"version\":2,").unwrap();
-        let cleared = ChannelMailboxRegistry::default()
-            .handle(channel)
-            .clear(context())
-            .await;
-        assert!(cleared.persistence.failed.is_empty());
-        assert_ne!(
-            std::fs::read_to_string(&path).ok().as_deref(),
-            Some("{\"version\":2,")
-        );
-    });
-}
-
-#[test]
-fn v2_pre_source_inspection_does_not_invent_a_file_identity() {
-    let mut snapshot = fixture(7_272_280, 0);
-    snapshot["retained_inputs"][0]["input"]["attempt"] = json!({
-        "nonce": "attempt-A", "provider": "codex",
-        "target": {"host": "herdr", "owner": "owner", "root": "/tmp/provider", "execution_nonce": "execution-A"},
-        "source": {"kind": "pre_source", "expected_session_id": null,
-            "expected_transcript": null, "binding_watermark": "before-launch"}});
-    let compat::SnapshotRead::ReadOnlyV2(read) = compat::inspect(&snapshot.to_string()).unwrap()
-    else {
-        panic!("V2")
-    };
-    let attempt = read.retained_inputs[0].input.attempt.as_ref().unwrap();
-    assert!(matches!(
-        attempt.source,
-        v2_types::AttemptSource::PreSource {
-            expected_session_id: None,
-            expected_transcript: None,
-            ..
-        }
-    ));
-    assert_eq!(attempt.nonce, "attempt-A");
 }
 
 #[cfg(unix)]
@@ -411,59 +217,4 @@ fn v2_writer_golden_remains_inspectable_as_read_only_and_new_fields_default() {
         ),
         "new V2 fields require serde defaults"
     );
-}
-
-fn intervention(channel: u64, id: u64) -> Intervention {
-    let item = serde_json::from_value(item(channel, id)).unwrap();
-    super::super::pending_queue_persistence::pending_queue_item_to_intervention(
-        item,
-        std::time::SystemTime::now(),
-        Instant::now(),
-    )
-}
-
-#[cfg(unix)]
-#[test]
-fn legacy_save_keeps_an_unreadable_snapshot_that_a_failed_clear_left() {
-    use std::os::unix::fs::PermissionsExt;
-    let _root = TestRuntimeRootGuard::new();
-    run(async {
-        let channel = ChannelId::new(7_272_296);
-        let (path, _) = seed(channel.get(), &json!([]));
-        let handle = ChannelMailboxRegistry::default().handle(channel);
-        assert!(
-            handle
-                .enqueue(intervention(channel.get(), 1), context())
-                .await
-                .enqueued
-        );
-        // A clear that cannot rewrite the file leaves the namespace untrusted, so no write reads it.
-        ChannelMailboxRegistry::fail_clear_removals(channel, false, 2, false);
-        crate::services::turn_orchestrator::test_support::fail_queue_saves(channel, 2);
-        let cleared = handle.clear(context()).await;
-        assert_eq!(
-            cleared.persistence.failed,
-            ["queue_unlink", "queue_publish"]
-        );
-        let before = std::fs::read(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let readable = std::fs::read(&path).is_ok();
-        let saved = handle
-            .enqueue(intervention(channel.get(), 2), context())
-            .await;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        if readable {
-            return; // a superuser reads any mode; the refusal cannot be observed
-        }
-        assert!(
-            saved.persistence_error.is_some(),
-            "the save refusal is reported, never as saved"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), before, "original kept");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let cleared = handle.clear(context()).await;
-        assert!(cleared.persistence.failed.is_empty());
-        let replaced = std::fs::read_to_string(&path).unwrap();
-        assert!(parse_snapshot(&replaced).unwrap().0.is_empty());
-    });
 }

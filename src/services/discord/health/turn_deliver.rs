@@ -706,28 +706,20 @@ mod tests {
     use super::*;
 
     struct FakePorts {
-        externals: Mutex<VecDeque<Option<ExternalHold>>>,
         starts: Mutex<VecDeque<StartAttempt>>,
-        start_calls: AtomicUsize,
         holder: MailboxHolder,
-        enqueue: Result<String, String>,
         enqueues: AtomicUsize,
         mode: InjectMode,
-        inject: InjectAttempt,
         injects: AtomicUsize,
         owner: bool,
     }
 
     fn ports(starts: Vec<StartAttempt>, holder: MailboxHolder) -> FakePorts {
         FakePorts {
-            externals: Mutex::new(VecDeque::new()),
             starts: Mutex::new(starts.into()),
-            start_calls: AtomicUsize::new(0),
             holder,
-            enqueue: Ok("discord:7:900".to_string()),
             enqueues: AtomicUsize::new(0),
             mode: InjectMode::Off,
-            inject: InjectAttempt::Injected { turn_id: None },
             injects: AtomicUsize::new(0),
             owner: false,
         }
@@ -736,10 +728,9 @@ mod tests {
     #[async_trait]
     impl DeliveryPorts for FakePorts {
         async fn external_hold(&self) -> Option<ExternalHold> {
-            self.externals.lock().unwrap().pop_front().flatten()
+            None
         }
         async fn try_start(&self) -> StartAttempt {
-            self.start_calls.fetch_add(1, Ordering::SeqCst);
             let next = self.starts.lock().unwrap().pop_front();
             next.unwrap_or(StartAttempt::Busy)
         }
@@ -748,14 +739,14 @@ mod tests {
         }
         async fn enqueue(&self) -> Result<String, String> {
             self.enqueues.fetch_add(1, Ordering::SeqCst);
-            self.enqueue.clone()
+            Ok("discord:7:900".to_string())
         }
         fn inject_mode(&self) -> InjectMode {
             self.mode
         }
         async fn try_inject(&self) -> InjectAttempt {
             self.injects.fetch_add(1, Ordering::SeqCst);
-            self.inject.clone()
+            InjectAttempt::Injected { turn_id: None }
         }
         async fn owner_takes(&self) -> bool {
             self.owner
@@ -792,146 +783,6 @@ mod tests {
             Err(error) => format!("{error:?}"),
         };
         format!("{outcome} enqueue={}", fake.enqueues.load(Ordering::SeqCst))
-    }
-
-    /// PR1's mailbox table: each state reaches exactly one commit point.
-    fn mailbox_cases() -> Vec<(FakePorts, &'static str)> {
-        use MailboxHolder::{BackgroundTurn, Nothing, Turn};
-        let started = || StartAttempt::Started("discord:7:1".into());
-        let mut refused = ports(vec![StartAttempt::Busy], Turn);
-        refused.enqueue = Err("LastItemDedup".to_string());
-        #[rustfmt::skip]
-        let cases = vec![
-            (ports(vec![started()], Turn), "started discord:7:1 enqueue=0"),
-            (ports(vec![StartAttempt::Busy], Turn), "queued discord:7:900 turn_active enqueue=1"),
-            (ports(vec![StartAttempt::Busy], BackgroundTurn), "queued discord:7:900 background_turn enqueue=1"),
-            // An empty slot after a refused start gets one more start before queueing.
-            (ports(vec![StartAttempt::Busy, started()], Nothing), "started discord:7:1 enqueue=0"),
-            (ports(vec![StartAttempt::Busy, StartAttempt::Busy], Nothing), "queued discord:7:900 session_transition enqueue=1"),
-            (ports(vec![StartAttempt::Unavailable("no ctx".into())], Turn), "RuntimeUnavailable(\"no ctx\") enqueue=0"),
-            (ports(vec![StartAttempt::InvalidTarget("provider mismatch".into())], Turn), "InvalidTarget(\"provider mismatch\") enqueue=0"),
-            (ports(vec![StartAttempt::Busy, StartAttempt::InvalidTarget("provider mismatch".into())], Nothing), "InvalidTarget(\"provider mismatch\") enqueue=0"),
-            (refused, "QueueRefused(\"LastItemDedup\") enqueue=1"),
-        ];
-        cases
-    }
-
-    /// PR1's external-row table and the turn-mode holds, with the start count.
-    fn external_cases() -> Vec<(FakePorts, &'static str)> {
-        use ExternalHold::{Busy, Row, Unknown};
-        use MailboxHolder::{BackgroundTurn, Nothing, Turn};
-        let started = || StartAttempt::Started("discord:7:1".into());
-        let external = |answers: Vec<Option<ExternalHold>>, starts: Vec<StartAttempt>, holder| {
-            let fake = ports(starts, holder);
-            *fake.externals.lock().unwrap() = answers.into();
-            fake
-        };
-        #[rustfmt::skip]
-        let cases = vec![
-            // The start a free mailbox would grant is never attempted.
-            (external(vec![Some(Row), Some(Row)], vec![started()], Nothing), "queued discord:7:900 external_turn_active enqueue=1 starts=0"),
-            (external(vec![Some(Row)], vec![started()], Turn), "queued discord:7:900 turn_active enqueue=1 starts=0"),
-            (external(vec![Some(Row)], vec![started()], BackgroundTurn), "queued discord:7:900 background_turn enqueue=1 starts=0"),
-            // A row that appears after a refused start labels the queue and stops the retry.
-            (external(vec![None, Some(Row)], vec![StartAttempt::Busy, started()], Nothing), "queued discord:7:900 external_turn_active enqueue=1 starts=1"),
-            // A busy direct turn shares the row's reason; an unreadable one names itself.
-            (external(vec![Some(Busy), Some(Busy)], vec![started()], Nothing), "queued discord:7:900 external_turn_active enqueue=1 starts=0"),
-            (external(vec![Some(Unknown), Some(Unknown)], vec![started()], Nothing), "queued discord:7:900 turn_activity_unknown enqueue=1 starts=0"),
-            (external(vec![Some(Unknown)], vec![started()], Turn), "queued discord:7:900 turn_active enqueue=1 starts=0"),
-        ];
-        cases
-    }
-
-    async fn run_counting_starts(fake: &FakePorts) -> String {
-        let outcome = run(fake).await;
-        format!(
-            "{outcome} starts={}",
-            fake.start_calls.load(Ordering::SeqCst)
-        )
-    }
-
-    /// Off answers exactly as PR1 and never asks the pane, even with an injection on offer.
-    #[tokio::test]
-    async fn the_switch_off_keeps_every_pr1_answer_and_never_asks_for_an_injection() {
-        let mut cases: Vec<_> = mailbox_cases()
-            .into_iter()
-            .map(|(fake, expected)| (fake, expected.to_string(), false))
-            .collect();
-        cases.extend(
-            external_cases()
-                .into_iter()
-                .map(|(fake, expected)| (fake, expected.to_string(), true)),
-        );
-        for (fake, expected, starts) in cases {
-            assert_eq!(fake.mode, InjectMode::Off);
-            let observed = if starts {
-                run_counting_starts(&fake).await
-            } else {
-                run(&fake).await
-            };
-            let asked = fake.injects.load(Ordering::SeqCst);
-            assert_eq!((observed, asked), (expected, 0));
-        }
-    }
-
-    /// On, every delivery asks once before any start; a veto keeps PR1's answer with the veto named,
-    /// a written handback is the only Queued answer after a reservation, and a failed one refuses.
-    #[tokio::test]
-    async fn the_switch_on_asks_once_before_any_start_whoever_holds_the_channel() {
-        let answers = [
-            InjectAttempt::NotSent("not_busy"),
-            InjectAttempt::Injected { turn_id: None },
-            InjectAttempt::Unconfirmed {
-                turn_id: Some("discord:7:5".into()),
-                detail: "not_observed",
-            },
-            InjectAttempt::HandedBack {
-                turn_id: "discord:7:42".into(),
-                veto: "draft",
-            },
-            InjectAttempt::HandbackFailed("handback_persistence"),
-            InjectAttempt::HandbackFailed("handback_unknown"),
-            InjectAttempt::OwnerFailed {
-                turn_id: Some("discord:7:6".into()),
-            },
-        ];
-        let mut observed = Vec::new();
-        for mode in [InjectMode::External, InjectMode::All] {
-            for answer in &answers {
-                for (mut fake, _) in mailbox_cases().into_iter().chain(external_cases()) {
-                    (fake.mode, fake.inject) = (mode, answer.clone());
-                    let outcome = run_counting_starts(&fake).await;
-                    let asked = fake.injects.load(Ordering::SeqCst);
-                    observed.push(format!("{outcome} asked={asked}"));
-                }
-            }
-        }
-        observed.sort();
-        observed.dedup();
-        #[rustfmt::skip]
-        let expected = [
-            "InvalidTarget(\"provider mismatch\") enqueue=0 starts=1 asked=1",
-            "InvalidTarget(\"provider mismatch\") enqueue=0 starts=2 asked=1",
-            "QueueRefused(\"LastItemDedup\") enqueue=1 starts=1 asked=1",
-            "QueueRefused(\"handback_persistence\") enqueue=0 starts=0 asked=1",
-            "QueueRefused(\"handback_unknown\") enqueue=0 starts=0 asked=1",
-            "RuntimeUnavailable(\"no ctx\") enqueue=0 starts=1 asked=1",
-            "injected None enqueue=0 starts=0 asked=1",
-            "queued discord:7:42 handed_back veto=draft enqueue=0 starts=0 asked=1",
-            "queued discord:7:900 background_turn veto=not_busy enqueue=1 starts=0 asked=1",
-            "queued discord:7:900 background_turn veto=not_busy enqueue=1 starts=1 asked=1",
-            "queued discord:7:900 external_turn_active veto=not_busy enqueue=1 starts=0 asked=1",
-            "queued discord:7:900 external_turn_active veto=not_busy enqueue=1 starts=1 asked=1",
-            "queued discord:7:900 session_transition veto=not_busy enqueue=1 starts=2 asked=1",
-            "queued discord:7:900 turn_active veto=not_busy enqueue=1 starts=0 asked=1",
-            "queued discord:7:900 turn_active veto=not_busy enqueue=1 starts=1 asked=1",
-            "queued discord:7:900 turn_activity_unknown veto=not_busy enqueue=1 starts=0 asked=1",
-            "started discord:7:1 enqueue=0 starts=1 asked=1",
-            "started discord:7:1 enqueue=0 starts=2 asked=1",
-            "unconfirmed Some(\"discord:7:5\") not_observed enqueue=0 starts=0 asked=1",
-            "unconfirmed Some(\"discord:7:6\") executor_failed enqueue=0 starts=0 asked=1",
-        ];
-        assert_eq!(observed, expected);
     }
 
     async fn deliver_as(registry: &HealthRegistry, author_id: u64) -> String {

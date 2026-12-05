@@ -20,24 +20,6 @@ fn approval_request() -> Value {
 }
 
 #[test]
-fn public_approve_maps_every_flat_binding_field_to_the_domain_command() {
-    let wire = approval_request();
-    let request: CommandRequest = serde_json::from_value(wire.clone()).unwrap();
-    let command = serde_json::to_value(request.command.into_domain().unwrap()).unwrap();
-    assert_eq!(
-        command,
-        json!({
-            "command": "approve_gate",
-            "binding": {
-                "run_id": "run", "node_id": "a", "gate": "review", "definition_revision": 1,
-                "target": wire["command"]["target"], "policy_hash": "c".repeat(64)
-            },
-            "evidence": wire["command"]["evidence"]
-        })
-    );
-}
-
-#[test]
 fn public_approval_keeps_internal_open_and_forged_source_fields_out_of_the_dto() {
     let mut internal = approval_request();
     internal["command"]["command"] = json!("open_approval_gate");

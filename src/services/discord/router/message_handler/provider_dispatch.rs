@@ -13,7 +13,7 @@ use crate::services::discord::router::intake_dispatch::replay_admission::ReplayS
 use crate::services::provider::{CancelToken, LegacyDispatchKind, ProviderKind};
 use crate::services::provider_teardown::TeardownClearance;
 use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, ReturnPlan, TurnHost};
-use crate::services::{claude, claude_tui, codex, opencode, qwen};
+use crate::services::{claude, claude_tui, codex, qwen};
 
 #[cfg(unix)]
 mod owner_input;
@@ -514,20 +514,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
             None,
             turn.force_fresh,
         ),
-        LegacyDispatchKind::OpenCode => opencode::execute_command_streaming(
-            turn.prompt,
-            turn.session_id,
-            turn.working_dir,
-            sender,
-            turn.system_prompt,
-            Some(turn.allowed_tools),
-            Some(turn.cancel),
-            turn.tmux_session_name,
-            Some(turn.channel_id),
-            Some(turn.provider.clone()),
-            turn.model,
-            None,
-        ),
         LegacyDispatchKind::StreamJsonCli(dialect) => {
             stream_json_turn::execute(dialect, &turn, sender)
         }
@@ -1021,13 +1007,13 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn configured_herdr_turn_reaches_no_tmux_or_process_driver_until_an_executor_is_wired_pg()
     {
-        use crate::config::TestEnvVarGuard as Guard;
+        use crate::config::{TestEnvVarGuard as Guard, session_hosts::has_herdr_endpoint};
         use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
         use crate::services::herdr_admission::{Admission, force_for_test as force_admission};
         use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
         use crate::services::tui_prompt_dedupe::binding_context::tests;
         use std::os::unix::fs::PermissionsExt;
-        const CHANNEL: u64 = 1_490_141_479_707_086_938;
+        const CHANNEL: u64 = 3_900_000_000_000_047_611;
         let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let (root, _env) = tests::fixture_after_shared_test_env_lock();
         let _tmux = tests::fake_tmux(root.path());
@@ -1088,10 +1074,10 @@ pub(super) mod tests {
         };
 
         let off = force_admission(Admission::new(false, None));
-        assert_eq!(
-            run().await.unwrap_err(),
-            "herdr turn refused: admission_stopped(env)"
-        );
+        let refusal = run().await.unwrap_err();
+        let registered = has_herdr_endpoint(3_900_000_000_000_047_611);
+        let expected = "herdr turn refused: admission_stopped(env)";
+        assert_eq!((refusal.as_str(), registered), (expected, true));
         drop(off);
         let absent = root.path().join("no-stop-file");
         let _open = force_admission(Admission::new(true, Some(absent)));
@@ -1123,7 +1109,7 @@ pub(super) mod tests {
                     }
                     false => {
                         use crate::services::turn_host::refusal_before_turn as entry;
-                        entry(pool, provider, CHANNEL, key).await
+                        entry(pool, provider, CHANNEL, key, true).await
                     }
                 }
             }

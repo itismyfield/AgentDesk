@@ -585,15 +585,6 @@ pub fn deferred_adoption_count() -> usize {
     deferred().values().map(VecDeque::len).sum()
 }
 
-#[cfg(test)]
-pub(crate) fn forget_pending_record_for_tests(tmux: &str) {
-    if let Some(queue) = deferred().get_mut(tmux) {
-        for entry in queue {
-            entry.pending_record = None;
-        }
-    }
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_deferred_adoptions_for_tests() {
     deferred().clear();

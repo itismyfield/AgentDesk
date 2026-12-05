@@ -77,8 +77,6 @@ fn read_window(path: &Path) -> Option<Option<DateTime<Utc>>> {
         published_at: DateTime<Utc>,
         response: Option<Response>,
     }
-    #[cfg(test)]
-    tests::note_read(path);
     let encoded = std::fs::read(path).ok()?;
     let window = serde_json::from_slice::<Window>(&encoded).ok()?;
     let response = window.response.map(|response| response.timeout_millis);
@@ -92,33 +90,4 @@ pub(super) fn delay(refusals: u32) -> Duration {
         .unwrap_or(u32::MAX);
     let delay = FIRST_DELAY.saturating_mul(factor);
     delay.min(MAX_DELAY)
-}
-
-#[cfg(test)]
-pub(super) mod tests {
-    use std::sync::{LazyLock, Mutex};
-
-    use super::*;
-
-    static READS: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Default::default);
-
-    pub(super) fn note_read(path: &Path) {
-        let mut reads = READS.lock().unwrap_or_else(|poison| poison.into_inner());
-        *reads.entry(path.to_path_buf()).or_default() += 1;
-    }
-
-    /// How often each file under `dir` had its reply window read.
-    pub(in crate::services::claude_tui::hook_relay) fn window_reads(dir: &Path) -> Vec<usize> {
-        let reads = READS.lock().unwrap_or_else(|poison| poison.into_inner());
-        let under = reads.iter().filter(|(path, _)| path.starts_with(dir));
-        under.map(|(_, count)| *count).collect()
-    }
-
-    #[test]
-    fn a_refused_head_waits_twice_as_long_each_time_up_to_two_seconds() {
-        let millis = |n| delay(n).as_millis();
-        let delays: Vec<_> = (1..=9).map(millis).collect();
-        assert_eq!(delays, [25, 50, 100, 200, 400, 800, 1600, 2000, 2000]);
-        assert_eq!(millis(u32::MAX), 2000);
-    }
 }

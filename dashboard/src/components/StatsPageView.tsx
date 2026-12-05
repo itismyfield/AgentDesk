@@ -406,7 +406,6 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
             t={t}
             locale={localeTag}
             allowSwitch
-            defaultMasked
             className="min-w-0 flex-[1_1_18rem]"
           />
         </div>

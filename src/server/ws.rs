@@ -36,8 +36,8 @@ pub(crate) async fn ws_handler(
 
     // #2050 P1 finding 2 — accept `?since=<id>` (or legacy `?last_event_id=`)
     // query parameter, or `Last-Event-Id` header, so reconnecting clients can
-    // replay events they missed while disconnected. The id is the numeric
-    // envelope id assigned by BroadcastBus.
+    // replay events they missed while disconnected. The id is the
+    // `<incarnation>-<seq>` envelope id assigned by BroadcastBus.
     let last_event_id = query
         .get("since")
         .or_else(|| query.get("last_event_id"))

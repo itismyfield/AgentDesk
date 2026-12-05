@@ -6,7 +6,7 @@ description = "AI agent orchestration platform"
 license = "MIT"
 
 [workspace]
-members = ["crates/adk-base", "crates/adk-discord", "crates/adk-engine", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support"]
+members = ["crates/adk-base", "crates/adk-discord", "crates/adk-engine", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support", "crates/adk-upper-relay"]
 resolver = "3"
 
 [lib]
@@ -16,7 +16,10 @@ path = "src/lib.rs"
 name = "agentdesk"
 path = "src/main.rs"
 
-[lints.clippy]
+[lints]
+workspace = true
+
+[workspace.lints.clippy]
 # #2954 stage-1 hard gates. Full `-D warnings` is tracked separately because
 # the current tree still has existing clippy/rustc warning debt.
 dbg_macro = "deny"
@@ -117,7 +120,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 # From RCC — crypto
 sha2 = "0.10"
 hex = "0.4"
-zstd = { version = "=0.13.3", default-features = false }
+zstd = { version = "=0.13.4", default-features = false }
 # #2049 Finding 11 — constant-time bearer comparison
 subtle = "2"
 

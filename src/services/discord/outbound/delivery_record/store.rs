@@ -522,34 +522,6 @@ pub fn write_delivered_frontier(
     )
 }
 
-/// Recovery-only equal-range replacement after Discord has proved the recorded
-/// anchor gone. All other range relationships retain the normal monotonic merge.
-///
-/// #5071 T1 S7 TOOK THIS OUT OF PRODUCTION. Its single production caller was the
-/// recovery path's re-anchor arm, which now selects the same
-/// [`EqualRangeAnchorPolicy::ReplaceProvenGone`] through
-/// `shadow_mirror_delivered_frontier_inner` instead. It is kept, and kept
-/// exercised, because its record-shape tests are the direct coverage of that CAS
-/// — but it is `#[cfg(test)]` so that "no production caller" is held by the
-/// compiler and not only by
-/// `scripts/check_durable_frontier_writer_call_sites.py`.
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) fn write_proven_gone_equal_range_frontier(
-    provider: &ProviderKind,
-    channel_id: u64,
-    tmux_session_name: &str,
-    expected_gone_anchor: (u64, u64),
-    frontier: DeliveredCommit,
-) -> Result<(), String> {
-    write_proven_gone_equal_range_frontier_at_with_before_lock(
-        &record_path_or_err(provider, channel_id)?,
-        tmux_session_name,
-        expected_gone_anchor,
-        frontier,
-        || {},
-    )
-}
-
 #[cfg(all(test, unix))]
 pub(super) fn write_proven_gone_equal_range_frontier_at_with_before_lock(
     path: &Path,
@@ -610,19 +582,4 @@ pub(super) fn write_confirmed_delivery_at_with_lock_authority(
         lock_authority,
         || {},
     )
-}
-
-/// Acquire/refresh the transient lease. Preserves any existing
-/// `delivered_frontier` (never advances it — I2). Test-only: the B1 lease
-/// cutover (#3089 B0) never landed, so nothing in production writes the field.
-#[cfg(test)]
-pub(super) fn upsert_lease_at(path: &Path, lease: DurableLease) -> Result<(), String> {
-    mutate_record_at(path, |record| record.delivery_lease = Some(lease))
-}
-
-/// Release: clear the lease ONLY. `delivered_frontier` survives (design §4.3).
-/// Test-only, like `upsert_lease_at`.
-#[cfg(test)]
-pub(super) fn clear_lease_at(path: &Path) -> Result<(), String> {
-    mutate_record_at(path, |record| record.delivery_lease = None)
 }

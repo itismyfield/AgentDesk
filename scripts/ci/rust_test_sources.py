@@ -795,8 +795,12 @@ def _declarations(repo_root, libraries, same_binary=False):
 def explicit_relocations(head_root):
     """RELOCATIONS rows as ((binary, file, ID) before, (binary, file, ID) after)."""
     path = head_root / RELOCATIONS
+    return parse_relocations(path.read_text("utf-8") if path.is_file() else "")
+
+
+def parse_relocations(text):
     rows = []
-    for number, line in enumerate(path.read_text("utf-8").splitlines() if path.is_file() else (), 1):
+    for number, line in enumerate(text.splitlines(), 1):
         words = line.split("#", 1)[0].split()
         if words and len(words) != 6:
             raise ValueError(f"{RELOCATIONS}:{number}: expected 6 fields, found {len(words)}")
@@ -867,16 +871,17 @@ def _ignored_on(conditions, target_os, features):
     return True if True in verdicts else (None if None in verdicts else False)
 
 
-def _cfg_requires_test_text(expression, strict=False):
-    """`rust_cfg.cfg_requires_test` for a cfg predicate's source text, comments ignored; the script may run from any cwd."""
+def _rust_cfg():
     try:
-        from rust_cfg import cfg_requires_test
-        from rust_lex import COMMENT, blank_segments
+        import rust_cfg
     except ModuleNotFoundError:
         sys.path.append(str(Path(__file__).resolve().parents[1]))
-        from rust_cfg import cfg_requires_test
-        from rust_lex import COMMENT, blank_segments
-    return cfg_requires_test(blank_segments(expression, {COMMENT})[0], strict=strict)
+        import rust_cfg
+    return rust_cfg
+
+
+def _cfg_requires_test_text(expression, strict=False):
+    return _rust_cfg().cfg_requires_test(expression, strict=strict)
 
 
 def _cfg_text(text, predicate):
@@ -979,10 +984,12 @@ def _macro_end(tokens, opener):
 def wait_allowlist(repo_root):
     """(entries, problems) of the unbounded-wait allowlist: one repo path per line, `#` comments without issue numbers."""
     path = repo_root / WAIT_ALLOWLIST
+    return parse_wait_allowlist(path.read_text("utf-8") if path.is_file() else "")
+
+
+def parse_wait_allowlist(contents):
     entries, problems = [], []
-    if not path.is_file():
-        return entries, problems
-    for number, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+    for number, line in enumerate(contents.splitlines(), 1):
         text = line.strip()
         if not text:
             continue
@@ -1004,12 +1011,11 @@ def unbounded_wait_files(repo_root, inventory):
         if "fixtures" not in path.relative_to(root).parts:
             files[path.resolve()] = None
     violations = {}
-    for path in sorted(files):
+    for path, chains in sorted(files.items()):
         rel = path.relative_to(root).as_posix()
         if rel == WAIT_HELPER:
             continue
-        chains = files[path]
-        whole = chains is None or all(any(_cfg_requires_test_text(cfg) for cfg in chain) for chain in chains)
+        whole = chains is None or _rust_cfg().file_is_test_only(chains)
         raw = path.read_text("utf-8")
         if not WAIT_CALL.search(raw):
             continue

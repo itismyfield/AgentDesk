@@ -210,6 +210,7 @@ fn bundled_sample_routines_load_and_validate() {
         },
         agent: None,
         checkpoint: None,
+        trigger: None,
         now: chrono::Utc::now(),
         observations: None,
         automation_inventory: None,
@@ -316,6 +317,7 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
                 checkpoint: Some(serde_json::json!({
                     "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
                 })),
+                trigger: None,
                 now,
                 observations: None,
                 automation_inventory: None,
@@ -330,7 +332,7 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
             checkpoint,
             ..
         } => {
-            assert_eq!(dm_user_id.as_deref(), Some("343742347365974026"));
+            assert_eq!(dm_user_id.as_deref(), Some("000000000000847601"));
             let checkpoint = checkpoint.expect("agent checkpoint");
             assert!(
                 checkpoint.get("lastTriggeredDate").is_none(),
@@ -351,16 +353,4 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
         }
         other => panic!("unexpected action: {other:?}"),
     }
-}
-
-fn routine_observation(signature: &str, weight: u8, timestamp: &str) -> serde_json::Value {
-    serde_json::json!({
-        "timestamp": timestamp,
-        "source": "routine_result",
-        "category": "routine-candidate",
-        "signature": signature,
-        "summary": "routine completed with repeated evidence",
-        "weight": weight,
-        "evidence_ref": format!("routine_run:{signature}:{timestamp}"),
-    })
 }

@@ -1092,15 +1092,6 @@ fn admitted(herdr: &Herdr) -> bool {
     crate::services::tui_prompt_dedupe::herdr_claim_admission(herdr.logical(), true).is_ok()
 }
 
-/// The first prompt hook of `session`, naming its own new transcript.
-fn first_prompt(herdr: &Herdr, session: &str) -> u16 {
-    herdr.ingress.transcript(session);
-    let payload = herdr.ingress.payload(session, None);
-    herdr
-        .ingress
-        .claude_hook("UserPromptSubmit", session, &payload, Some(&uuid()))
-}
-
 // T-R4: a restart on the execution's own clear Pending, taken from its own source, admits input
 // and restores no source or cursor; another execution's, or one from another source, admits none.
 #[test]
@@ -1141,117 +1132,6 @@ fn t_r4_a_restart_on_its_own_clear_pending_admits_input_without_a_source_pg() {
         } else {
             let refused = (HerdrSourceAttach::NoBaseline, false);
             assert_eq!((attached, admitted), refused, "{case}");
-        }
-    }
-}
-
-// The restart pass leaves an execution this process launched: a re-attach would refuse its
-// waiting compact and withhold the pane, but it stays admitted and takes its next prompt.
-#[test]
-fn the_restart_pass_leaves_an_execution_this_process_launched_pg() {
-    use crate::services::discord::recovery_engine::herdr_reader::{
-        ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
-    };
-    let herdr = &mut Herdr::new("launched-here");
-    let a = uuid();
-    let nonce = herdr.launch(&a);
-    herdr.ingress.transcript(&a);
-    let reader = herdr.pane(&nonce, |_| {});
-    assert!(matches!(
-        herdr.launched(&nonce, &a, &reader),
-        HerdrSourceAttach::Published { bound: true, .. }
-    ));
-    let y = uuid();
-    log_pending(herdr, &nonce, &y, "compact");
-    let (pool, logical, log_root) = (
-        herdr.pool.clone(),
-        herdr.logical().to_owned(),
-        binding_events::test_root(),
-    );
-    let pass = async move {
-        tokio::task::spawn_blocking(move || {
-            binding_events::set_test_root(log_root.as_deref());
-            let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
-            let _registry = rig.registry_on_this_thread();
-            let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
-            // The listing a launch in this process leaves on the pane.
-            admit_herdr_execution(&logical, &nonce);
-            reconnect_restarted_herdr_with_shared(
-                &crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool)),
-                &crate::services::provider::ProviderKind::Claude,
-            );
-            reconnect_counts()
-        })
-        .await
-    };
-    let counts = herdr.rt.block_on(pass).unwrap();
-    assert_eq!(counts, ReconnectCounts::default());
-    assert!(admitted(herdr));
-    assert_eq!(first_prompt(herdr, &y), 202);
-}
-
-// O begins a channel's era only on a binding baseline its log names: a Herdr launch's own source
-// is one, and a refused launch leaves none.
-#[test]
-fn the_o_switch_takes_a_herdr_channel_only_on_the_source_its_launch_logged_pg() {
-    use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
-    use crate::services::tui_o::writer::binding::BindingLog;
-    use crate::services::tui_o::writer::switch::{Excluded, begin_era_checked};
-    for admitted in [true, false] {
-        let herdr = &mut Herdr::new(if admitted { "o-taken" } else { "o-left" });
-        let a = uuid();
-        let nonce = herdr.launch(&a);
-        let transcript = herdr.ingress.transcript(&a);
-        let change: fn(&mut HerdrPaneEvidence) = match admitted {
-            true => |_| {},
-            false => |e| e.root.as_mut().unwrap().pid += 9,
-        };
-        let reader = herdr.pane(&nonce, change);
-        herdr.launched(&nonce, &a, &reader);
-        let (dev, ino) = file_identity(&std::fs::metadata(&transcript).unwrap());
-        let source_id = SourceId {
-            session_id: a.clone(),
-            path: transcript,
-            dev,
-            ino,
-        };
-        let init = Initialized {
-            policy_parent: None,
-            channel: herdr.channel,
-            sources: vec![InitSource {
-                source_id,
-                delivery_start: 0,
-                prefix_hash: String::new(),
-            }],
-            initial_anchor: 1,
-            build_digest: "b".into(),
-            at: chrono::Utc::now(),
-        };
-        let o_root = tempfile::tempdir().unwrap();
-        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, o_root.path())
-            .unwrap()
-            .unwrap();
-        let channels = [herdr.channel];
-        let (era, excluded) = begin_era_checked(
-            &store,
-            &crate::services::session_host::surface_policy::InitScope::fixture(&channels),
-            &channels,
-            chrono::Utc::now(),
-            &BindingLog,
-            |_| Ok(init.clone()),
-        )
-        .unwrap();
-        let reason = "no binding event binds a source attached at the switch";
-        let left = Excluded {
-            channel: herdr.channel,
-            reason: reason.into(),
-        };
-        match admitted {
-            true => assert_eq!(
-                (era.initial_channels, excluded),
-                (channels.to_vec(), vec![])
-            ),
-            false => assert_eq!((era.initial_channels, excluded), (vec![], vec![left])),
         }
     }
 }

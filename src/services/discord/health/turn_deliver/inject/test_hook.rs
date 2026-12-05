@@ -9,7 +9,6 @@ use super::InjectMode;
 static FORCED: Mutex<Option<HashMap<u64, (InjectMode, PathBuf)>>> = Mutex::new(None);
 static CODEX_ENABLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static QUEUED_ENABLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-static CRASHING: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static FINAL_LOOKUP: Mutex<Option<HashMap<u64, Arc<Notify>>>> = Mutex::new(None);
 type Park = (Arc<Notify>, Arc<Notify>);
 static BEFORE_RESERVE: Mutex<Option<HashMap<u64, Park>>> = Mutex::new(None);
@@ -243,8 +242,6 @@ pub(crate) fn clear(channel_id: u64) {
     if let Some(map) = forced.as_mut() {
         map.remove(&channel_id);
     }
-    let mut crashing = CRASHING.lock().unwrap_or_else(|e| e.into_inner());
-    crashing.retain(|channel| *channel != channel_id);
     let mut crashing = OWNER_CRASHING.lock().unwrap_or_else(|e| e.into_inner());
     crashing.retain(|channel| *channel != channel_id);
     let mut faults = HANDBACK_FAULTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -253,17 +250,4 @@ pub(crate) fn clear(channel_id: u64) {
     if let Some(starts) = starts.as_mut() {
         starts.remove(&channel_id);
     }
-}
-
-/// Makes the channel's effect panic outside its own `catch_unwind`, as a dying executor would.
-pub(crate) fn crash_effect(channel_id: u64) {
-    let mut crashing = CRASHING.lock().unwrap_or_else(|e| e.into_inner());
-    crashing.push(channel_id);
-}
-
-pub(super) fn crash(channel_id: u64) {
-    let crashing = CRASHING.lock().unwrap_or_else(|e| e.into_inner());
-    let crash = crashing.contains(&channel_id);
-    drop(crashing);
-    assert!(!crash, "scripted executor crash");
 }

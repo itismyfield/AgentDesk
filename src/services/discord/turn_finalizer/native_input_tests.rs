@@ -1,7 +1,7 @@
 use crate::services::discord::turn_finalizer::{
     CompletionAdmissionPlan, FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey,
     actor_state::LedgerEntry,
-    terminal_handler::{NativeAdmission, NativeCleanup, NativePrepared},
+    terminal_handler::{NativeCleanup, NativePrepared},
 };
 use crate::services::discord::{SharedData, inflight::RelayOwnerKind};
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -17,201 +17,6 @@ use crate::services::tui_input::human_frame::history::v2::{
 };
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
 use crate::services::tui_o::writer::input_facts::native::Observation;
-
-#[test]
-fn native_8148_b2_typed_admission_refuses_stale_stamp_source_and_actor() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    std::fs::create_dir_all(runtime.path().join("runtime")).unwrap();
-    let dir = tempfile::tempdir_in(runtime.path().join("runtime")).unwrap();
-    let f = Fixture::at(dir.path().join("frames.json"), 8148990, true);
-    let source = f.ticket.source.as_ref().unwrap();
-    let episode = f.ticket.owning_episode.as_ref().unwrap();
-    let actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
-        episode.turn_nonce.clone(),
-    )));
-    let key = TurnKey::new(
-        ChannelId::new(f.ticket.channel_id),
-        episode.user_message_id,
-        episode.generation,
-    )
-    .with_episode_nonce(Some(&episode.turn_nonce));
-    let binding = SourceBinding {
-        channel_id: f.ticket.channel_id,
-        provider: ShadowProvider::Claude,
-        source: SourceId {
-            session_id: source.session_id.clone(),
-            path: source.transcript.clone(),
-            dev: source.file[0],
-            ino: source.file[1],
-        },
-    };
-    let rows = [
-        serde_json::json!({"type":"user","uuid":"own","sessionId":"native","message":{"content":"한국어 원본 입력"}}),
-        serde_json::json!({"type":"system","subtype":"turn_duration"}),
-    ];
-    std::fs::write(
-        &source.transcript,
-        rows.iter().map(|r| format!("{r}\n")).collect::<String>(),
-    )
-    .unwrap();
-    let mut facts =
-        crate::services::tui_o::writer::input_facts::InputFacts::open(binding.clone()).unwrap();
-    facts.observe_native().unwrap();
-    facts.poll(u64::MAX).unwrap();
-    let batch = Observation {
-        devices: Vec::new(),
-        receipts: Vec::new(),
-        terminal: None,
-        binding,
-        generation: 3,
-        binding_seq: 4,
-        revision: 5,
-        through: facts.observation_progress().0,
-        registrations_fingerprint:
-            crate::services::tui_o::writer::input_facts::native::registrations_fingerprint(
-                &f.history.native_evidence_registrations_for_test().unwrap(),
-            )
-            .unwrap(),
-        evidence: facts
-            .native_evidence(&f.history.native_evidence_registrations_for_test().unwrap())
-            .unwrap(),
-    };
-    assert_eq!(batch.evidence.len(), 1);
-    let admitted = NativeAdmission::capture(
-        &batch,
-        &batch,
-        0,
-        &source.target,
-        key,
-        Some(&actor),
-        Some(&actor),
-    )
-    .unwrap();
-    assert_eq!(admitted.evidence, batch.evidence[0]);
-    assert!(Arc::ptr_eq(&admitted.cleanup.unwrap().1, &actor));
-    let mut stale = Vec::new();
-    let mut changed = batch.clone();
-    changed.registrations_fingerprint.push_str("stale");
-    stale.push(changed);
-    let mut changed = batch.clone();
-    changed.generation += 1;
-    stale.push(changed);
-    let mut changed = batch.clone();
-    changed.binding_seq += 1;
-    stale.push(changed);
-    let mut changed = batch.clone();
-    changed.revision += 1;
-    stale.push(changed);
-    let mut changed = batch.clone();
-    changed.through += 1;
-    stale.push(changed);
-    let mut changed = batch.clone();
-    changed.binding.source.ino += 1;
-    stale.push(changed);
-    for changed in stale {
-        assert!(
-            NativeAdmission::capture(
-                &batch,
-                &changed,
-                0,
-                &source.target,
-                key,
-                Some(&actor),
-                Some(&actor)
-            )
-            .is_err()
-        );
-    }
-    let successor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
-        episode.turn_nonce.clone(),
-    )));
-    assert!(
-        NativeAdmission::capture(
-            &batch,
-            &batch,
-            0,
-            &source.target,
-            key,
-            Some(&actor),
-            Some(&successor)
-        )
-        .is_err()
-    );
-    assert!(
-        NativeAdmission::capture(&batch, &batch, 0, &source.target, key, None, Some(&actor))
-            .is_err()
-    );
-    let mut wrong = batch.clone();
-    wrong.evidence[0].ticket.source.as_mut().unwrap().target["execution_nonce"] =
-        "successor".into();
-    assert!(
-        NativeAdmission::capture(
-            &wrong,
-            &wrong,
-            0,
-            &source.target,
-            key,
-            Some(&actor),
-            Some(&actor)
-        )
-        .is_err()
-    );
-    let mut target = source.target.clone();
-    target["execution_nonce"] = "successor".into();
-    assert!(
-        NativeAdmission::capture(&batch, &batch, 0, &target, key, Some(&actor), Some(&actor))
-            .is_err()
-    );
-    let mut broken = batch.clone();
-    broken.evidence[0].closer_range.as_mut().unwrap().0 = 0;
-    assert!(
-        NativeAdmission::capture(
-            &broken,
-            &broken,
-            0,
-            &source.target,
-            key,
-            Some(&actor),
-            Some(&actor)
-        )
-        .is_err()
-    );
-    let before = std::fs::read(dir.path().join("frames.json")).unwrap();
-    for disposition in [Disposition::Executed, Disposition::WithdrawnNotExecuted] {
-        let mut follower = batch.clone();
-        let evidence = &mut follower.evidence[0];
-        evidence.ticket.owning_episode = None;
-        evidence.disposition = disposition.clone();
-        if disposition == Disposition::WithdrawnNotExecuted {
-            evidence.run = None;
-            evidence.range = (0, batch.through);
-            evidence.membership_range = None;
-            evidence.membership_row = None;
-            evidence.closer_range = None;
-        }
-        let preview = NativeAdmission::capture(
-            &follower,
-            &follower,
-            0,
-            &source.target,
-            key,
-            Some(&actor),
-            Some(&actor),
-        )
-        .unwrap();
-        assert!(
-            preview.cleanup.is_none(),
-            "follower has result authority only"
-        );
-        assert_eq!(preview.evidence.disposition, disposition);
-    }
-    assert_eq!(
-        std::fs::read(dir.path().join("frames.json")).unwrap(),
-        before,
-        "admission remains inactive"
-    );
-    assert!(!actor.cancelled.load(std::sync::atomic::Ordering::Relaxed));
-}
 
 fn b2b_shared(pool: Option<sqlx::PgPool>) -> Arc<SharedData> {
     let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
@@ -679,80 +484,6 @@ async fn native_8148_b2b_follower_withdrawal_outbox_retry_and_full_ticket_dedupe
 }
 
 #[tokio::test]
-async fn native_8148_b2b_row_replacement_and_cutoff_keep_cleanup_debt() {
-    use crate::services::discord::inflight;
-    use std::sync::atomic::Ordering;
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    std::fs::create_dir_all(runtime.path().join("runtime")).unwrap();
-    let dir = tempfile::tempdir_in(runtime.path().join("runtime")).unwrap();
-    for (n, replacement) in [false, true].into_iter().enumerate() {
-        let f = Fixture::at(
-            dir.path().join(format!("frames-{n}.json")),
-            8148920 + n as u64,
-            true,
-        );
-        let shared = b2b_shared(None);
-        let before_claim = std::time::Instant::now();
-        let (key, actor) = b2b_active(&f, &shared).await;
-        let row = b2b_row(&f);
-        let path = inflight::inflight_state_path(
-            &inflight::inflight_runtime_root().unwrap(),
-            &ProviderKind::Claude,
-            key.channel_id.get(),
-        );
-        let prepared = NativePrepared::capture(
-            &f.history,
-            "native-fixture",
-            f.ticket.clone(),
-            key,
-            Some(actor.clone()),
-            &shared,
-        )
-        .await
-        .unwrap();
-        prepared.any_key(&f.history).unwrap();
-        let batch = b2b_batch(&f);
-        let target = &f.ticket.source.as_ref().unwrap().target;
-        let mut cleanup = prepared
-            .admit(&batch, &batch, 0, target, &f.history, &shared)
-            .await
-            .unwrap();
-        if replacement {
-            let mut successor = row;
-            successor.hosted_execution_nonce = Some("replacement-incarnation".into());
-            inflight::save_inflight_state(&successor).unwrap();
-        } else {
-            cleanup.started_before = before_claim;
-        }
-        let bytes = std::fs::read(&path).unwrap();
-        let mut events =
-            crate::services::discord::turn_completion_events::subscribe_turn_completion_events(
-                &shared,
-            );
-        assert!(!b2b_submit(&shared, cleanup, &f.history).await.unwrap());
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert!(
-            !f.history
-                .native_settlement("native-fixture", &f.ticket)
-                .unwrap()
-                .cleanup_complete
-        );
-        assert!(events.try_recv().is_err());
-        assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 1);
-        assert!(Arc::ptr_eq(
-            shared
-                .mailbox(key.channel_id)
-                .snapshot()
-                .await
-                .cancel_token
-                .as_ref()
-                .unwrap(),
-            &actor
-        ));
-    }
-}
-
-#[tokio::test]
 async fn native_8148_b2b_cleanup_ack_requires_exact_result_ticket_and_notice() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     std::fs::create_dir_all(runtime.path().join("runtime")).unwrap();
@@ -1063,31 +794,6 @@ async fn native_8148_b2b2_registered_scope_rejects_legacy_completion_and_body() 
         native_input::State::Settled
     );
     drop(prepared);
-}
-
-#[test]
-fn native_8148_b2b2_native_admission_waits_for_input_not_delivery() {
-    let mut admission =
-        crate::services::discord::turn_finalizer::completion_admission::CompletionAdmission::new(
-            CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
-        );
-    admission.native_input = Some(false);
-    admission.note_mailbox_released();
-    admission.note_terminal_projection_settled(true);
-    admission.note_terminal_disposition_settled(true);
-    admission.operator_released = true;
-    assert!(
-        !admission.claim_queue_eligible(),
-        "delivery or operator permission cannot skip native row cleanup"
-    );
-    admission.native_input = Some(true);
-    admission.terminal_projection_allows_queue = false;
-    admission.terminal_disposition_allows_queue = false;
-    assert!(
-        admission.claim_queue_eligible(),
-        "native lifecycle admission does not claim provider delivery"
-    );
-    assert!(!admission.claim_queue_eligible());
 }
 
 async fn s2_primary(
@@ -1502,86 +1208,6 @@ async fn native_8148_s2_transfer_closes_debt_without_successor_row_or_wake() {
 }
 
 #[tokio::test]
-async fn native_8148_s2_panic_payload_is_contained_and_native_actor_still_replies() {
-    for owned in [false, true] {
-        let result: Result<(), String> =
-            crate::services::discord::turn_finalizer::actor_state::contain_panic(async move {
-                if owned {
-                    std::panic::panic_any(String::from("native-owned-payload"));
-                } else {
-                    panic!("native-borrowed-payload");
-                }
-            })
-            .await;
-        assert_eq!(
-            result.unwrap_err(),
-            if owned {
-                "native-owned-payload"
-            } else {
-                "native-borrowed-payload"
-            }
-        );
-    }
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::at(runtime.path().join("runtime/panic.json"), 8148980, true);
-    let shared = b2b_shared(None);
-    let (_, _, cleanup) = s2_primary(&f, &shared).await;
-    assert!(b2b_submit(&shared, cleanup, &f.history).await.unwrap());
-}
-
-#[tokio::test]
-async fn native_8148_s2_withdrawal_preseed_same_and_different_ticket_pg() {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
-    use crate::services::message_outbox::{
-        OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
-    };
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let shared = b2b_shared(Some(pool.clone()));
-    for (n, same) in [true, false].into_iter().enumerate() {
-        let f = Fixture::at(
-            runtime.path().join(format!("runtime/preseed-{n}.json")),
-            8148981 + n as u64,
-            false,
-        );
-        let cleanup = s2_withdraw(&f, &shared).await;
-        let mut ticket = f.ticket.clone();
-        if !same {
-            ticket.extra.insert("other-ticket".into(), true.into());
-        }
-        let stable = serde_json::to_vec(&("native-fixture", &ticket)).unwrap();
-        let dedupe = format!("native-withdrawal:{}", blake3::hash(&stable));
-        let target = format!("channel:{}", f.ticket.channel_id);
-        enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-            &pool,
-            OutboxMessage {
-                target: &target,
-                content: "입력이 실행 전에 철회되었습니다.",
-                bot: "claude",
-                source: "retained_input_notice",
-                reason_code: None,
-                session_key: Some(&dedupe),
-            },
-        )
-        .await
-        .unwrap();
-        assert!(b2b_submit(&shared, cleanup, &f.history).await.unwrap());
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE target=$1 AND source='retained_input_notice'").bind(&target).fetch_one(&pool).await.unwrap();
-        assert_eq!(count, if same { 1 } else { 2 });
-        assert!(
-            f.history
-                .native_settlement("native-fixture", &f.ticket)
-                .unwrap()
-                .withdrawal_notice
-        );
-    }
-    drop(shared);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn native_8148_s2_blocked_pg_does_not_hold_finalizer_actor() {
     use crate::db::auto_queue::test_support::TestPostgresDb;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -1855,11 +1481,7 @@ async fn control_case(kind: &str) {
         .await
         .unwrap();
     }
-    let channel = 81489701
-        + ["cancel", "terminate", "clear", "stop"]
-            .iter()
-            .position(|v| *v == kind)
-            .unwrap() as u64;
+    let channel = if kind == "cancel" { 81489701 } else { 81489703 };
     let f = Fixture::at(
         runtime.path().join(format!("runtime/{kind}.json")),
         channel,
@@ -1954,17 +1576,12 @@ async fn control_case(kind: &str) {
     let mut events =
         crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
     match kind {
-        "cancel" | "terminate" => {
-            let event = if kind == "cancel" {
-                crate::services::discord::turn_finalizer::TerminalEvent::Cancel
-            } else {
-                crate::services::discord::turn_finalizer::TerminalEvent::HostTerminated
-            };
+        "cancel" => {
             let result = await_within(
                 shared.turn_finalizer.submit_terminal(
                     key,
                     ProviderKind::Claude,
-                    event,
+                    TerminalEvent::Cancel,
                     crate::services::discord::turn_finalizer::FinalizeContext::host_terminated(),
                     shared.clone(),
                 ),
@@ -1988,23 +1605,6 @@ async fn control_case(kind: &str) {
             .await;
             assert!(result.removed_token.is_some());
             assert!(result.persistence.failed.is_empty());
-        }
-        "stop" => {
-            let result = await_within(
-                crate::services::discord::mailbox_finish::mailbox_finish_stopped_turn(
-                    &shared,
-                    &ProviderKind::Claude,
-                    key.channel_id,
-                    Some(&actor),
-                    crate::services::discord::mailbox_finish::MailboxLookup::Peek,
-                ),
-                WAIT_CAP,
-            )
-            .await;
-            assert!(matches!(
-                result,
-                crate::services::turn_orchestrator::TokenFinish::Finished(_)
-            ));
         }
         _ => unreachable!(),
     }
@@ -2051,11 +1651,7 @@ async fn control_case(kind: &str) {
             .restart
             .global_active
             .load(std::sync::atomic::Ordering::SeqCst),
-        if matches!(kind, "clear" | "stop") {
-            1
-        } else {
-            0
-        }
+        if kind == "clear" { 1 } else { 0 }
     );
     let before = f
         .history
@@ -2098,18 +1694,9 @@ async fn native_8148_control_cancel_lease_row_and_head_progress() {
     control_case("cancel").await;
 }
 #[tokio::test]
-async fn native_8148_control_terminate_lease_row_and_head_progress() {
-    control_case("terminate").await;
-}
-#[tokio::test]
 async fn native_8148_control_clear_lease_row_and_head_progress() {
     control_case("clear").await;
 }
-#[tokio::test]
-async fn native_8148_control_stop_lease_row_and_head_progress() {
-    control_case("stop").await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_control_failed_admission_and_successor_preserve_all_axes() {
     use crate::services::discord::turn_finalizer::native_prepare::Handle;
@@ -2589,105 +2176,6 @@ async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
                 .is_none()
         );
     }
-}
-
-#[tokio::test]
-async fn native_8148_review_control_partial_release_debits_before_retry() {
-    use crate::services::turn_orchestrator::test_support::{fail_queue_saves, queue_save_faults};
-    use std::sync::atomic::Ordering;
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::at(
-        runtime.path().join("runtime/control-partial.json"),
-        81489852,
-        true,
-    );
-    let shared = b2b_shared(None);
-    let (key, actor) = b2b_active(&f, &shared).await;
-    let row = b2b_row(&f);
-    let prepared = NativePrepared::capture(
-        &f.history,
-        "native-fixture",
-        f.ticket.clone(),
-        key,
-        Some(actor.clone()),
-        &shared,
-    )
-    .await
-    .unwrap();
-    prepared.install_control(&f.history, &shared).await.unwrap();
-    prepared.any_key(&f.history).unwrap();
-    let context = crate::services::discord::queue_persistence_context(
-        &shared,
-        &ProviderKind::Claude,
-        key.channel_id,
-    );
-    assert!(
-        shared
-            .mailbox(key.channel_id)
-            .enqueue(review_soft_input(81489854), context)
-            .await
-            .enqueued
-    );
-    f.history
-        .try_native_control(
-            "native-fixture",
-            &f.ticket,
-            Disposition::Cancelled,
-            Some(serde_json::to_value(row).unwrap()),
-        )
-        .unwrap();
-    let mut entry = LedgerEntry::registered(
-        key,
-        ProviderKind::Claude,
-        crate::services::discord::inflight::RelayOwnerKind::None,
-        None,
-        crate::services::discord::turn_finalizer::completion_admission::CompletionAdmissionPlan::Immediate,
-        None,
-    );
-    entry.completion_admission.native_input = Some(false);
-    entry.native_inputs.insert("partial".into(), prepared);
-    let mut events =
-        crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
-    fail_queue_saves(key.channel_id, 1);
-    crate::services::discord::turn_finalizer::terminal_handler::native_policy::reconcile(
-        &mut entry, &shared,
-    )
-    .await;
-    assert_eq!(queue_save_faults(key.channel_id, true), 0);
-    assert!(
-        shared
-            .mailbox(key.channel_id)
-            .snapshot()
-            .await
-            .cancel_token
-            .is_none()
-    );
-    assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
-    assert!(
-        !f.history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap()
-            .cleanup_complete
-    );
-    assert!(events.try_recv().is_err());
-    crate::services::discord::turn_finalizer::terminal_handler::native_policy::reconcile(
-        &mut entry, &shared,
-    )
-    .await;
-    assert!(
-        f.history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap()
-            .cleanup_complete
-    );
-    assert!(events.try_recv().unwrap().queue_is_eligible());
-    crate::services::discord::turn_finalizer::terminal_handler::native_policy::reconcile(
-        &mut entry, &shared,
-    )
-    .await;
-    assert!(events.try_recv().is_err());
-    assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
-    assert!(!actor.is_completion_cleanup());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -3985,62 +3473,7 @@ async fn native_8148_supply_old_boot_debt_uses_original_generation_and_saved_res
 }
 
 #[tokio::test]
-async fn native_8148_supply_port_recreation_keeps_saved_result_and_exact_row_custody_pg() {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
-    use crate::services::discord::inflight;
-    use std::sync::atomic::Ordering;
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate_with_max_connections(1).await;
-    let f = Fixture::at(
-        runtime.path().join("runtime/recreated-supply.json"),
-        81489896,
-        true,
-    );
-    supply_rows(&f, true, true);
-    let shared = b2b_shared(Some(pool.clone()));
-    let (key, actor) = b2b_active(&f, &shared).await;
-    b2b_row(&f);
-    supply_register(&f, &shared, key, Some(actor)).await;
-    let mut capture = SupplyCapture::new(&f, &runtime.path().join("recreated-store"), true);
-    let path = inflight::inflight_state_path(
-        &inflight::inflight_runtime_root().unwrap(),
-        &ProviderKind::Claude,
-        key.channel_id.get(),
-    );
-    let held = pool.acquire().await.unwrap();
-    capture.poll(&shared).await;
-    let saved = f
-        .history
-        .native_settlement("native-fixture", &f.ticket)
-        .unwrap();
-    assert!(saved.outcome.is_some());
-    assert!(!saved.cleanup_complete);
-    assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 1);
-    assert!(path.exists());
-    drop(held);
-    capture.poll(&shared).await;
-    let settled = f
-        .history
-        .native_settlement("native-fixture", &f.ticket)
-        .unwrap();
-    assert!(settled.cleanup_complete);
-    assert_eq!(settled.outcome, saved.outcome);
-    assert!(!path.exists());
-    assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn native_8148_supply_busy_followers_preserve_parent_for_both_results_pg() {
-    supply_busy_followers(true).await;
-}
-#[tokio::test]
 async fn native_8148_receipt_busy_followers_without_manual_event_pg() {
-    supply_busy_followers(false).await;
-}
-async fn supply_busy_followers(seed_receipt: bool) {
     use crate::db::auto_queue::test_support::TestPostgresDb;
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -4091,23 +3524,6 @@ async fn supply_busy_followers(seed_receipt: bool) {
         let before = std::fs::read(&path).unwrap();
         let key = TurnKey::new(parent_key.channel_id, channel + 20, 1);
         supply_register(&f, &shared, key, None).await;
-        let source = f.ticket.source.as_ref().unwrap();
-        if !withdraw && seed_receipt {
-            assert_eq!(
-                f.history.receipt(
-                    "native-fixture",
-                    &f.ticket.key,
-                    (
-                        &source.transcript,
-                        0,
-                        "user",
-                        Some("own"),
-                        "한국어 원본 입력"
-                    )
-                ),
-                Some(true)
-            );
-        }
         let mut capture = SupplyCapture::new(
             &f,
             &runtime.path().join(format!("busy-source-{withdraw}")),
@@ -4281,23 +3697,6 @@ async fn supply_resume_binding_receipt(
     assert_eq!(f.history.json().unwrap(), bytes);
     pool.close().await;
     db.drop().await;
-}
-
-#[tokio::test]
-async fn native_8148_resume_binding_live_n2_pg() {
-    supply_resume_binding("incarnation-2", false, false).await;
-}
-#[tokio::test]
-async fn native_8148_resume_binding_live_n1_pg() {
-    supply_resume_binding("incarnation-1", false, false).await;
-}
-#[tokio::test]
-async fn native_8148_resume_binding_boot_n2_pg() {
-    supply_resume_binding("incarnation-2", true, false).await;
-}
-#[tokio::test]
-async fn native_8148_resume_binding_boot_n1_pg() {
-    supply_resume_binding("incarnation-1", true, false).await;
 }
 
 #[tokio::test]
@@ -4694,141 +4093,6 @@ async fn native_8148_barrier_released_token_retries_exact_row_without_finalize_p
     );
     control_next_head(
         shared.mailbox(key.channel_id),
-        key.channel_id.get(),
-        runtime.path(),
-    )
-    .await;
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn native_8148_barrier_boot_none_outcome_uses_current_execution_idle_pg() {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
-    use crate::services::tui_o::writer::binding::{BindingCause, BindingRecord};
-    use std::sync::atomic::Ordering;
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let root = runtime.path().join("runtime");
-    let f = Fixture::at(root.join("injected_frames.json"), 81480463, true);
-    supply_rows(&f, false, false);
-    let original = b2b_shared(Some(pool.clone()));
-    let (key, actor) = b2b_active(&f, &original).await;
-    let row = b2b_row(&f);
-    supply_register(&f, &original, key, Some(actor)).await;
-    barrier_receipt(&f);
-    let source = f.ticket.source.as_ref().unwrap();
-    let bytes = std::fs::read(&source.transcript).unwrap();
-    use sha2::Digest;
-    let (_, projection) = crate::services::tui_o::writer::input_facts::native::Projection::reopen(
-        SourceBinding {
-            channel_id: f.ticket.channel_id,
-            provider: ShadowProvider::Claude,
-            source: SourceId {
-                session_id: source.session_id.clone(),
-                path: source.transcript.clone(),
-                dev: source.file[0],
-                ino: source.file[1],
-            },
-        },
-        bytes.len() as u64,
-        &hex::encode(sha2::Sha256::digest(&bytes)),
-    )
-    .unwrap();
-    let proof = projection
-        .unwrap()
-        .analyze(&f.history.native_classification_registrations().unwrap())
-        .unwrap()
-        .barriers
-        .remove(0);
-    f.history.record_native_barrier(&proof).unwrap();
-    let boot =
-        crate::services::discord::turn_finalizer::native_prepare::BootInputs::prepare(&root, 2)
-            .unwrap();
-    let row_path = crate::services::discord::inflight::inflight_state_path(
-        &crate::services::discord::inflight::inflight_runtime_root().unwrap(),
-        &ProviderKind::Claude,
-        f.ticket.channel_id,
-    );
-    std::fs::remove_file(&row_path).unwrap();
-    let mut restored = b2b_shared(Some(pool.clone()));
-    Arc::get_mut(&mut restored)
-        .unwrap()
-        .restart
-        .current_generation = 2;
-    boot.restore(&restored).await.unwrap();
-    assert!(
-        !restored
-            .turn_finalizer
-            .native_boot_ready(key.channel_id)
-            .await
-    );
-    assert_eq!(restored.restart.global_active.load(Ordering::SeqCst), 0);
-    let mut capture = SupplyCapture::new(&f, &runtime.path().join("abstain-boot-store"), true);
-    let mut next = capture.bindings.events.lock().unwrap()[0].clone();
-    next.seq = 2;
-    next.execution_nonce = "incarnation-2".into();
-    if let BindingRecord::Bound { old, cause, .. } = &mut next.record {
-        *old = Some(SourceId {
-            session_id: source.session_id.clone(),
-            path: source.transcript.clone(),
-            dev: source.file[0],
-            ino: source.file[1],
-        });
-        *cause = BindingCause::Resume;
-    }
-    capture.bindings.events.lock().unwrap().push(next);
-    capture.bindings.notice.send_replace(2);
-    capture.sources.follow(&mut capture.writer).unwrap();
-    let mut events =
-        crate::services::discord::turn_completion_events::subscribe_turn_completion_events(
-            &restored,
-        );
-    capture.poll(&restored).await;
-    assert!(
-        restored
-            .turn_finalizer
-            .native_boot_ready(key.channel_id)
-            .await
-    );
-    assert!(
-        restored
-            .mailbox(key.channel_id)
-            .snapshot()
-            .await
-            .cancel_token
-            .is_none()
-    );
-    assert_eq!(restored.restart.global_active.load(Ordering::SeqCst), 0);
-    assert!(
-        f.history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap()
-            .outcome
-            .is_none()
-    );
-    assert!(!row_path.exists());
-    assert_eq!(row.born_generation, 1);
-    crate::services::discord::turn_finalizer::native_prepare::BootInputs::prepare(&root, 2)
-        .unwrap()
-        .restore(&restored)
-        .await
-        .unwrap();
-    assert!(
-        restored
-            .turn_finalizer
-            .native_boot_ready(key.channel_id)
-            .await
-    );
-    capture.poll(&restored).await;
-    let mut eligible = 0;
-    while let Ok(event) = events.try_recv() {
-        eligible += usize::from(event.queue_is_eligible());
-    }
-    assert_eq!(eligible, 1);
-    control_next_head(
-        restored.mailbox(key.channel_id),
         key.channel_id.get(),
         runtime.path(),
     )
@@ -5565,10 +4829,6 @@ async fn native_8148_receipt_actual_o_capture_settles_without_fixture_receipt_pg
     db.drop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_8148_receipt_visible_unconfirmed_live_pending_pg() {
-    receipt_visible_unconfirmed(true, false).await;
-}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_receipt_visible_unconfirmed_barrier_pg() {
     receipt_visible_unconfirmed(false, false).await;

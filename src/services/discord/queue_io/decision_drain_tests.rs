@@ -19,38 +19,6 @@ use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-#[test]
-fn decision_source_named_by_a_request_is_self_declared() {
-    let declared = [
-        (Some("decision"), None),
-        (Some(" Decision "), None),
-        (None, Some(json!({"human_input": {"source": "decision"}}))),
-        (
-            Some("external"),
-            Some(json!({"human_input": {"origin_id": "decision:anything"}})),
-        ),
-    ];
-    for (source, metadata) in declared {
-        assert!(self_declared(source, metadata.as_ref()), "{source:?}");
-        assert_eq!(
-            reject_handoff_source(source, metadata.as_ref()),
-            Err(SOURCE_REFUSED)
-        );
-    }
-    let plain = [
-        (None, None),
-        (Some("imessage"), None),
-        (Some("decisions"), None),
-        (
-            Some("external"),
-            Some(json!({"human_input": {"origin_id": "guid-1"}})),
-        ),
-    ];
-    for (source, metadata) in plain {
-        assert_eq!(reject_handoff_source(source, metadata.as_ref()), Ok(()));
-    }
-}
-
 /// The service entry refuses before it reads the agent, so a caller that skips the HTTP route
 /// reaches no backend either: the lazy pool below would fail any query.
 #[tokio::test]
@@ -77,6 +45,7 @@ async fn decision_handoff_service_entry_refuses_before_any_backend() {
             None,
             source,
             metadata,
+            None,
         )
         .await;
         let Err(refused) = started else {

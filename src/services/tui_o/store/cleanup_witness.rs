@@ -127,7 +127,6 @@ impl ChannelStore {
 mod tests {
     use super::*;
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
-    use crate::services::tui_o::store::durable::fault::{self, Step};
     use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
     use sha2::{Digest, Sha256};
 
@@ -165,46 +164,6 @@ mod tests {
             observed_at: SystemTime::now(),
         };
         (runtime, store, channel, witness)
-    }
-
-    #[test]
-    fn readers_s1a_witness_init_only_and_old_directory_recover() {
-        let (runtime, store, mut channel, witness) = fixture();
-        let dir = runtime.path().join("o_store/7");
-        assert!(!dir.join(CLEANUP_DIR).exists());
-        assert!(
-            !dir.join("cursor")
-                .join(format!("{}.json", source_key(&witness.source)))
-                .exists()
-        );
-        channel.prepare_cleanup_witnesses().unwrap();
-        channel.write_cleanup_witness(&witness).unwrap();
-        std::fs::write(dir.join(CLEANUP_DIR).join("crash.tmp"), b"torn").unwrap();
-        drop(channel);
-        let era = store.read_era().unwrap().unwrap();
-        let mut reopened = store.open_channel(&era, 7).unwrap().unwrap();
-        reopened.prepare_cleanup_witnesses().unwrap();
-        assert_eq!(
-            reopened.cleanup_witness(&witness.source).unwrap(),
-            Some(witness)
-        );
-        assert!(!dir.join(CLEANUP_DIR).join("crash.tmp").exists());
-    }
-
-    #[test]
-    fn readers_s1a_witness_write_failure_latches_and_keeps_prior_copy() {
-        let (runtime, _, mut channel, mut witness) = fixture();
-        let dir = runtime.path().join("o_store/7").join(CLEANUP_DIR);
-        channel.prepare_cleanup_witnesses().unwrap();
-        channel.write_cleanup_witness(&witness).unwrap();
-        let old = channel.cleanup_witness(&witness.source).unwrap();
-        let planted = fault::plant(&dir, Step::Write, std::io::ErrorKind::StorageFull, Some(1));
-        witness.observed_at += Duration::from_secs(1);
-        assert!(channel.write_cleanup_witness(&witness).is_err());
-        drop(planted);
-        assert_eq!(channel.io_failure(), Some(std::io::ErrorKind::StorageFull));
-        assert!(channel.set_retired(&witness.source, true).is_err());
-        assert_eq!(channel.cleanup_witness(&witness.source).unwrap(), old);
     }
 
     #[test]

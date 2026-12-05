@@ -6,6 +6,7 @@ use crate::db::session_agent_resolution::normalize_thread_channel_id;
 
 #[path = "dispatched_sessions/listing.rs"]
 mod listing;
+pub use listing::SessionListingMode;
 pub use listing::{DispatchedSessionSnapshot, list_dispatched_session_snapshots_pg};
 
 #[path = "dispatched_sessions/force_kill.rs"]
@@ -28,7 +29,8 @@ pub use force_kill::{
 #[path = "dispatched_sessions/thread_gc.rs"]
 mod thread_gc;
 pub use thread_gc::{
-    delete_stale_thread_cleanup_row_pg, load_stale_thread_cleanup_rows_pg, thread_session_exists_pg,
+    delete_stale_thread_cleanup_row_pg, gc_stale_fixed_working_sessions_filtered_pg,
+    load_stale_thread_cleanup_rows_pg, thread_session_exists_pg,
 };
 
 async fn resolve_session_locator_pg(
@@ -828,23 +830,47 @@ pub mod selector_cleanup_tests {
 
         #[tokio::test]
         async fn gc_stale_fixed_working_sessions_db_pg_preserves_provider_selectors() {
+            use crate::services::session_host::{
+                HostLiveness, HostSessionRef, test_support::InjectedLivenessGuard as Guard,
+            };
             let pg_db = TestPostgresDb::create().await;
             let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:selector-gc-stale";
-
-            seed_session_with_selectors(
-                &pool,
-                session_key,
-                "turn_active",
-                Some("dispatch-1841-gc"),
+            let host = crate::services::platform::session_host_label();
+            let orphan_key = format!("claude/selector-gc/{host}:selector-gc-stale");
+            let remote_key = "claude/selector-gc/remote-selector-gc:selector-gc-remote";
+            let live_key = format!("claude/selector-gc/{host}:selector-gc-live");
+            for (key, dispatch) in [
+                (&*orphan_key, "dispatch-gc-orphan"),
+                (remote_key, "dispatch-gc-remote"),
+                (&*live_key, "dispatch-gc-live"),
+            ] {
+                seed_session_with_selectors(&pool, key, "turn_active", Some(dispatch)).await;
+                sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
+                    .bind(dispatch)
+                    .execute(&pool)
+                    .await
+                    .expect("seed dispatch");
+            }
+            let t = HostSessionRef::tmux;
+            let _o = Guard::set(t("selector-gc-stale"), HostLiveness::DeadOrAbsent);
+            let _l = Guard::set(t("selector-gc-live"), HostLiveness::Live);
+            let cleared = gc_stale_fixed_working_sessions_db_pg(&pool).await;
+            assert_cleanup_preserved_selectors(&pool, &orphan_key).await;
+            let remote = session_state(&pool, remote_key).await;
+            let live = session_state(&pool, &live_key).await;
+            let dispatches: Vec<String> = sqlx::query_scalar(
+                "SELECT status FROM task_dispatches WHERE id LIKE 'dispatch-gc-%' ORDER BY id",
             )
-            .await;
-
-            assert_eq!(gc_stale_fixed_working_sessions_db_pg(&pool).await, 1);
-            assert_cleanup_preserved_selectors(&pool, session_key).await;
-
+            .fetch_all(&pool)
+            .await
+            .expect("load dispatches");
             pool.close().await;
             pg_db.drop().await;
+            for (s, d) in [(remote, "dispatch-gc-remote"), (live, "dispatch-gc-live")] {
+                assert_eq!((&*s.0, s.1.as_deref()), ("turn_active", Some(d)));
+            }
+            assert_eq!(dispatches, ["dispatched", "failed", "dispatched"]);
+            assert_eq!(cleared, 1);
         }
 
         #[tokio::test]
@@ -1629,67 +1655,7 @@ pub async fn refresh_session_heartbeat_by_key_to_unix_nanos_pg(
 /// Mark stale fixed-channel working sessions as disconnected without clearing
 /// provider selectors needed for resume after runtime cleanup.
 pub async fn gc_stale_fixed_working_sessions_db_pg(pool: &PgPool) -> usize {
-    let stale_dispatches = match sqlx::query_scalar::<_, String>(
-        "SELECT active_dispatch_id
-         FROM sessions
-         WHERE thread_channel_id IS NULL
-           AND status IN ('working', 'turn_active')
-           AND active_dispatch_id IS NOT NULL
-           AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] gc_stale_fixed_working_sessions_db_pg: failed to load stale dispatches: {error}"
-            );
-            return 0;
-        }
-    };
-
-    for dispatch_id in stale_dispatches {
-        if let Err(error) = sqlx::query(
-            "UPDATE task_dispatches
-             SET status = 'failed',
-                 updated_at = NOW(),
-                 last_stuck_alert_at = NULL,
-                 completed_at = COALESCE(completed_at, NOW())
-             WHERE id = $1
-               AND status IN ('pending', 'dispatched')",
-        )
-        .bind(&dispatch_id)
-        .execute(pool)
-        .await
-        {
-            tracing::warn!(
-                "[dispatched-sessions] gc_stale_fixed_working_sessions_db_pg: failed to mark stale dispatch {} as failed: {}",
-                dispatch_id,
-                error
-            );
-        }
-    }
-
-    match sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected',
-             active_dispatch_id = NULL
-         WHERE thread_channel_id IS NULL
-           AND status IN ('working', 'turn_active')
-           AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
-    )
-    .execute(pool)
-    .await
-    {
-        Ok(result) => result.rows_affected() as usize,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] gc_stale_fixed_working_sessions_db_pg: failed to disconnect stale sessions: {error}"
-            );
-            0
-        }
-    }
+    gc_stale_fixed_working_sessions_filtered_pg(pool, |_, _| true).await
 }
 
 pub async fn disconnect_stale_fixed_session_by_key_pg(pool: &PgPool, session_key: &str) -> usize {

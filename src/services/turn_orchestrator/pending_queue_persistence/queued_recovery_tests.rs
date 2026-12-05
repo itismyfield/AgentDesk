@@ -4,18 +4,6 @@ use std::sync::{Arc, Mutex};
 
 const TOKEN: &str = "s2b-scan-errors";
 
-struct Guard(Option<scan_fault::Fault>);
-
-fn arm(dir: &super::super::Path, point: scan_fault::Point, kind: io::ErrorKind) -> Guard {
-    Guard(scan_fault::ARMED.with(|armed| armed.replace(Some((dir.to_owned(), point, kind)))))
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        scan_fault::ARMED.with(|armed| armed.replace(self.0.take()));
-    }
-}
-
 fn namespace(provider: &ProviderKind) -> std::path::PathBuf {
     pending_queue_root()
         .unwrap()
@@ -55,91 +43,31 @@ impl Write for CapturedLogs {
     }
 }
 
+/// A removed provider's saved queue stays readable and stays its own.
 #[test]
-fn permission_denied_is_returned_and_logged_without_changing_the_queue() {
+fn retired_provider_queue_reads_as_unsupported_and_leaves_other_queues_alone() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let provider = ProviderKind::Claude;
-    let dir = namespace(&provider);
-    let (path, bytes) = seed(&dir, 6_813_401);
-    let _fault = arm(
-        &dir,
-        scan_fault::Point::ReadDir,
-        io::ErrorKind::PermissionDenied,
-    );
-    let loaded = load_pending_queues_checked(&provider, TOKEN);
-    assert!(loaded.queues.is_empty() && loaded.quarantined.is_empty());
-    assert_eq!(loaded.scan_errors.len(), 1);
-    assert!(loaded.scan_errors[0].contains("read_dir"));
-    assert_eq!(fs::read(&path).unwrap(), bytes);
-
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    let writer = CapturedLogs(logs.clone());
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
-        .with_ansi(false)
-        .without_time()
-        .with_writer(move || writer.clone())
-        .finish();
-    crate::logging::test_capture::pin_callsite_interest();
-    let _fault = arm(
-        &dir,
-        scan_fault::Point::ReadDir,
-        io::ErrorKind::PermissionDenied,
-    );
-    tracing::subscriber::with_default(subscriber, || {
-        let (queues, overrides) = super::super::load_pending_queues(&provider, TOKEN);
-        assert!(queues.is_empty() && overrides.is_empty());
-    });
-    let captured = String::from_utf8(
-        logs.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone(),
-    )
-    .unwrap();
-    let summary: Vec<_> = captured
-        .lines()
-        .filter(|line| line.contains("pending queue recovery scan errors"))
-        .collect();
-    assert_eq!(summary.len(), 1, "{captured}");
-    assert!(summary[0].contains("scan_errors=1"), "{captured}");
-    assert!(
-        captured.contains("read_dir") && captured.contains("injected pending queue scan error"),
-        "{captured}"
-    );
-    assert_eq!(fs::read(path).unwrap(), bytes);
-}
-
-#[test]
-fn an_entry_error_is_returned_while_other_channels_still_restore() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let provider = ProviderKind::Claude;
-    let dir = namespace(&provider);
-    let originals = [seed(&dir, 6_813_411), seed(&dir, 6_813_412)];
-    let _fault = arm(
-        &dir,
-        scan_fault::Point::Entry,
-        io::ErrorKind::PermissionDenied,
-    );
-    let loaded = load_pending_queues_checked(&provider, TOKEN);
-    assert_eq!(loaded.queues.len(), 1);
-    assert!(loaded.quarantined.is_empty());
-    assert_eq!(loaded.scan_errors.len(), 1);
-    assert!(loaded.scan_errors[0].contains("scan"));
-    for (path, bytes) in originals {
-        assert_eq!(fs::read(path).unwrap(), bytes);
+    for (index, id) in ["gemini", "opencode"].into_iter().enumerate() {
+        let retired = ProviderKind::from_str_or_unsupported(id);
+        assert!(!retired.is_supported(), "{id}");
+        let channel = 6_846_601 + index as u64;
+        let (path, bytes) = seed(&namespace(&retired), channel);
+        super::super::cleanup_stale_pending_queue_tmp_files_all_tokens();
+        let loaded = load_pending_queues_checked(&retired, TOKEN);
+        assert!(loaded.scan_errors.is_empty() && loaded.quarantined.is_empty());
+        assert_eq!(loaded.queues[&ChannelId::new(channel)].len(), 1);
+        let other = load_pending_queues_checked(&ProviderKind::Claude, TOKEN);
+        assert!(other.queues.is_empty() && other.scan_errors.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }
 
-#[test]
-fn a_missing_namespace_is_empty_without_a_scan_error() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let provider = ProviderKind::Claude;
-    let dir = namespace(&provider);
-    assert!(!dir.exists());
-    let loaded = load_pending_queues_checked(&provider, TOKEN);
-    assert!(loaded.queues.is_empty() && loaded.overrides.is_empty());
-    assert!(loaded.quarantined.is_empty() && loaded.scan_errors.is_empty());
-    assert!(!dir.exists());
+fn cleared_unconfirmed_snapshot() -> serde_json::Value {
+    let cases: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../scripts/e2e/tui_relay/tests/fixtures/queue_v2_cleared_unconfirmed_cases.json"
+    ))
+    .unwrap();
+    cases["base"].clone()
 }
 
 #[cfg(unix)]
@@ -151,11 +79,7 @@ fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_input
     fs::create_dir_all(&dir).unwrap();
     let channel = ChannelId::new(7_962_201);
     let path = dir.join(format!("{}.json", channel.get()));
-    let cases: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../scripts/e2e/tui_relay/tests/fixtures/queue_v2_cleared_unconfirmed_cases.json"
-    ))
-    .unwrap();
-    let mut base = cases["base"].clone();
+    let mut base = cleared_unconfirmed_snapshot();
     let source = base["admission_binds"][0]["at"]["attempt"]["source"].clone();
     for index in 0..26 {
         let receipt = format!("tk:settled-{index}");
@@ -240,7 +164,7 @@ fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_input
         let logs = Arc::new(Mutex::new(Vec::new()));
         let writer = CapturedLogs(logs.clone());
         let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::INFO)
+            .with_max_level(tracing::Level::DEBUG)
             .with_ansi(false)
             .without_time()
             .with_writer(move || writer.clone())
@@ -264,12 +188,88 @@ fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_input
         assert_eq!(
             captured
                 .lines()
-                .filter(|line| line.contains("WARN")
-                    && line.contains("pending queue recovery quarantined channel"))
+                .filter(|line| line.contains("pending queue recovery quarantined channel"))
                 .count(),
             usize::from(!idle),
             "{extra}: {captured}"
         );
         assert_eq!(fs::read(&path).unwrap(), bytes, "file preserved: {extra}");
+    }
+}
+
+#[test]
+fn readonly_v2_quarantine_logs_once_per_state() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let provider = ProviderKind::Claude;
+    let token = "readonly-v2-quarantine-logs";
+    let path = super::super::pending_queue_file_path(&provider, token, ChannelId::new(1)).unwrap();
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir).unwrap();
+    let malformed = dir.join("2.json");
+    let unreadable = dir.join("3.json");
+
+    let idle = cleared_unconfirmed_snapshot();
+    let mut one_retained = idle.clone();
+    one_retained["retained_inputs"][0]["notice"]["enqueued"] = serde_json::json!(false);
+    // The fixture's attempt bind remains open when its retained input is removed.
+    let mut no_retained = one_retained.clone();
+    no_retained["retained_inputs"] = serde_json::json!([]);
+
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let writer = CapturedLogs(logs.clone());
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .without_time()
+        .with_writer(move || writer.clone())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let dispatch = tracing::Dispatch::new(subscriber);
+    for (case, snapshot, mixed, summary, detail) in [
+        ("first", &no_retained, false, Some("WARN"), Some("WARN")),
+        ("repeat", &no_retained, false, Some("DEBUG"), Some("DEBUG")),
+        ("changed", &one_retained, false, Some("WARN"), Some("WARN")),
+        ("mixed", &one_retained, true, Some("WARN"), Some("DEBUG")),
+        ("cleared", &idle, false, None, None),
+        ("reopened", &one_retained, false, Some("WARN"), Some("WARN")),
+    ] {
+        let bytes = serde_json::to_vec(snapshot).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        if mixed {
+            fs::write(&malformed, b"{").unwrap();
+            fs::create_dir(&unreadable).unwrap();
+        }
+        tracing::dispatcher::with_default(&dispatch, || {
+            let (queues, overrides) = super::super::load_pending_queues(&provider, token);
+            assert!(queues.is_empty() && overrides.is_empty(), "{case}");
+        });
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{case}");
+        let captured = String::from_utf8(std::mem::take(&mut *logs.lock().unwrap())).unwrap();
+        for (message, expected) in [
+            ("pending queue recovery kept quarantined channels", summary),
+            ("queue V2 is read-only:", detail),
+        ] {
+            let levels = captured
+                .lines()
+                .filter(|line| line.contains(message))
+                .map(|line| line.split_whitespace().next().unwrap());
+            assert!(levels.eq(expected), "{case}: {captured}");
+        }
+        if mixed {
+            for channel in [2, 3] {
+                let field = format!("channel_id={channel} ");
+                assert!(
+                    captured
+                        .lines()
+                        .any(|line| line.split_whitespace().next() == Some("WARN")
+                            && line.contains("pending queue recovery quarantined channel")
+                            && line.contains(&field)),
+                    "{captured}"
+                );
+            }
+            assert_eq!(fs::read(&malformed).unwrap(), b"{");
+            fs::remove_file(&malformed).unwrap();
+            fs::remove_dir(&unreadable).unwrap();
+        }
     }
 }

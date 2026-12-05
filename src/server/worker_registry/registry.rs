@@ -118,7 +118,8 @@ impl SupervisedWorkerRegistry {
                 self.register_leader_tokio(spec, move || {
                     let sync_pg_pool = sync_pg_pool.clone();
                     async move {
-                        super::super::github_sync_loop(sync_pg_pool, sync_interval).await;
+                        super::super::github_sync::github_sync_loop(sync_pg_pool, sync_interval)
+                            .await;
                     }
                 });
                 Ok(None)
@@ -214,23 +215,23 @@ impl SupervisedWorkerRegistry {
                 });
                 Ok(None)
             }
-            ServerWorkerId::MaintenanceScheduler => {
+            ServerWorkerId::MaintenanceScheduler | ServerWorkerId::LocalMaintenance => {
                 let Some(maintenance_pg_pool) = self.pg_pool.clone() else {
                     self.log_skip(spec, "postgres pool unavailable");
                     return Ok(None);
                 };
                 let prompt_manifest_retention = self.config.prompt_manifest_retention.clone();
-                self.register_leader_tokio(spec, move || {
-                    let maintenance_pg_pool = maintenance_pg_pool.clone();
-                    let prompt_manifest_retention = prompt_manifest_retention.clone();
-                    async move {
-                        super::super::maintenance::scheduler_loop(
-                            maintenance_pg_pool,
-                            prompt_manifest_retention,
-                        )
-                        .await;
-                    }
-                });
+                let run = move || {
+                    super::super::maintenance::scheduler_loop(
+                        maintenance_pg_pool.clone(),
+                        prompt_manifest_retention.clone(),
+                        spec.execution_scope,
+                    )
+                };
+                match spec.execution_scope {
+                    WorkerExecutionScope::LeaderOnly => self.register_leader_tokio(spec, run),
+                    WorkerExecutionScope::WorkerLocal => self.register_tokio(spec, run),
+                }
                 Ok(None)
             }
             ServerWorkerId::MessageOutbox => {
@@ -444,7 +445,7 @@ impl SupervisedWorkerRegistry {
                     let routine_health_registry = routine_health_registry.clone();
                     let routines_config = routines_config.clone();
                     async move {
-                        super::super::routine_runtime_loop(
+                        super::super::routine_runtime::routine_runtime_loop(
                             routine_pg_pool,
                             routine_health_registry,
                             routines_config,

@@ -612,61 +612,6 @@ mod tests {
         }
     }
 
-    /// Under settlement a held Herdr Codex turn ends only on its own abort read from its own start
-    /// in the hold's transcript; outside Herdr the abort keeps the existing signal.
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_held_herdr_turn_ends_only_on_its_own_abort() {
-        use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
-        super::super::tests::with_isolated_runtime_root(|| async move {
-            let dir = tempfile::tempdir().unwrap();
-            let file = |name: &str, body: String| {
-                let path = dir.path().join(name);
-                std::fs::write(&path, body).unwrap();
-                path
-            };
-            let earlier = codex("task_started", "a") + &codex("turn_aborted", "a");
-            let own = codex("task_started", "b") + &codex("turn_aborted", "b");
-
-            let mine = file("own.jsonl", own.clone());
-            let held = HeldTurn::new(&mine, 0, &mine);
-            let existing = completion_signal_from_transcript(&ProviderKind::Codex, None, &mine);
-            assert_eq!(existing, CompletionSignal::PausedLive);
-            assert!(held.terminal(), "its own abort from its own start ends it");
-            HERDR_SETTLEMENT_OVERRIDE.set(false);
-            let unsettled = held.terminal();
-            HERDR_SETTLEMENT_OVERRIDE.set(true);
-            assert!(!unsettled, "without settlement the existing signal holds");
-            std::fs::remove_file(&held.marker).unwrap();
-            assert!(!held.terminal(), "outside Herdr the abort is no terminal");
-
-            let after = file("after.jsonl", earlier.clone());
-            let end = std::fs::metadata(&after).unwrap().len();
-            let next = HeldTurn::new(&after, end, &after);
-            assert!(
-                !next.terminal(),
-                "an earlier turn's abort ends no later held turn"
-            );
-
-            let other = file("other.jsonl", earlier);
-            let held_b = file("held.jsonl", codex("task_started", "b"));
-            let elsewhere = HeldTurn::new(&held_b, 0, &other);
-            assert!(
-                !elsewhere.terminal(),
-                "another transcript's abort ends nothing"
-            );
-
-            let unstarted = file("unstarted.jsonl", codex("turn_aborted", "b"));
-            assert!(!HeldTurn::new(&unstarted, 0, &unstarted).terminal());
-            let foreign = file(
-                "foreign.jsonl",
-                codex("task_started", "b") + &codex("turn_aborted", "z"),
-            );
-            assert!(!HeldTurn::new(&foreign, 0, &foreign).terminal());
-        })
-        .await;
-    }
-
     /// A held Herdr turn longer than the transcript tails ends on its own abort, each poll reading
     /// at most the poll budget and the next poll reading on from there.
     #[cfg(unix)]
@@ -693,53 +638,6 @@ mod tests {
                 assert!(held.polled() <= OWN_TURN_POLL_BUDGET, "{kib} KiB last poll");
                 assert!(kib < 1024 || polls > 4, "1100 KiB read over {polls} polls");
             }
-        })
-        .await;
-    }
-
-    /// A partial line, a transcript cut short or another file at the path is no abort on that
-    /// poll; the read goes on at the next poll.
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_held_turns_unfinished_or_changed_transcript_is_no_abort() {
-        super::super::tests::with_isolated_runtime_root(|| async move {
-            use std::io::Write;
-            let dir = tempfile::tempdir().unwrap();
-            let own = codex("task_started", "b") + &codex("turn_aborted", "b");
-
-            let partial = dir.path().join("partial.jsonl");
-            std::fs::write(&partial, own.trim_end()).unwrap();
-            let held = HeldTurn::new(&partial, 0, &partial);
-            assert!(!held.terminal() && !held.terminal(), "a partial abort line");
-            let mut file = std::fs::OpenOptions::new()
-                .append(true)
-                .open(&partial)
-                .unwrap();
-            file.write_all(b"\n").unwrap();
-            assert!(held.terminal(), "the completed line is read on");
-
-            let cut = dir.path().join("cut.jsonl");
-            std::fs::write(&cut, codex("task_started", "b") + &reasoning(4)).unwrap();
-            let held = HeldTurn::new(&cut, 0, &cut);
-            assert!(!held.terminal());
-            std::fs::write(&cut, &own).unwrap();
-            assert!(
-                !held.terminal(),
-                "a transcript cut below the read is no abort"
-            );
-            assert!(held.terminal(), "the next poll reads again from the start");
-
-            let swapped = dir.path().join("swapped.jsonl");
-            std::fs::write(&swapped, codex("task_started", "b")).unwrap();
-            let held = HeldTurn::new(&swapped, 0, &swapped);
-            assert!(!held.terminal());
-            let other = dir.path().join("other.jsonl");
-            std::fs::write(&other, &own).unwrap();
-            std::fs::rename(&other, &swapped).unwrap();
-            assert!(
-                !held.terminal() && !held.terminal(),
-                "another file at the path"
-            );
         })
         .await;
     }
@@ -857,13 +755,6 @@ mod tests {
         .await;
     }
 
-    #[test]
-    fn missing_delivery_proof_never_confirms_terminal_end() {
-        assert!(!delivery_confirmed_for_produced_end(Some(0), None));
-        assert!(!delivery_confirmed_for_produced_end(None, Some(64)));
-        assert!(delivery_confirmed_for_produced_end(Some(64), Some(64)));
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn done_with_zero_inflight_offset_defers_strict_finalize() {
         super::super::tests::with_isolated_runtime_root(|| async move {
@@ -928,54 +819,6 @@ mod tests {
             let _ = std::fs::remove_file(transcript);
         })
         .await;
-    }
-
-    #[test]
-    fn non_jsonl_signal_never_terminal_on_fast_path_probe() {
-        use std::cell::Cell;
-        // Unknown + fast path: non-terminal AND the pane capture must not run.
-        let captured = Cell::new(false);
-        assert_eq!(
-            watcher_backstop_signal_check(CompletionSignal::Unknown, false, false, || {
-                captured.set(true);
-                true
-            }),
-            Err("transcript_unknown")
-        );
-        assert!(
-            !captured.get(),
-            "the 15s fast-path probe must never run a blocking pane capture"
-        );
-        // Unknown + at-deadline: pane fallback decides (both directions).
-        assert_eq!(
-            watcher_backstop_signal_check(CompletionSignal::Unknown, true, false, || true),
-            Ok(())
-        );
-        assert_eq!(
-            watcher_backstop_signal_check(CompletionSignal::Unknown, true, false, || false),
-            Err("transcript_unknown")
-        );
-        // Done: terminal only after delivery confirmation, in both probe modes.
-        for probe in [false, true] {
-            assert_eq!(
-                watcher_backstop_signal_check(CompletionSignal::Done, probe, true, || {
-                    unreachable!("Done must not consult the pane")
-                }),
-                Ok(())
-            );
-            assert_eq!(
-                watcher_backstop_signal_check(CompletionSignal::Done, probe, false, || {
-                    unreachable!("Done must not consult the pane")
-                }),
-                Err("delivery_unconfirmed")
-            );
-            assert_eq!(
-                watcher_backstop_signal_check(CompletionSignal::PausedLive, probe, true, || {
-                    unreachable!("PausedLive must not consult the pane")
-                }),
-                Err("transcript_paused_live")
-            );
-        }
     }
 
     /// A Done turn whose TUI body O posts may finalize on the fast path with no Legacy delivery

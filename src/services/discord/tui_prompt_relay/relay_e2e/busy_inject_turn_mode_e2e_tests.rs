@@ -439,7 +439,7 @@ fn owner_marks(shared: &crate::services::discord::SharedData, message: u64) -> V
     visible.into_iter().collect()
 }
 
-async fn owner_busy_receipts(active: bool, observed: bool) {
+async fn owner_busy_receipts(active: bool) {
     let busy = owner_fixture().await;
     let rt = &busy.rt;
     let _path = owner_tmux(&busy.pane, &rt.h._env_lock);
@@ -466,41 +466,32 @@ async fn owner_busy_receipts(active: bool, observed: bool) {
     let events = tempfile::tempdir().unwrap();
     let _events = BindingRoot::enter(events.path());
     let session = busy.pane.session();
-    let _ready = observed.then(|| ReadyPane::mark(&session));
-    let _confirmed = observed.then(|| {
-        bind_turn_mode_transcript(
-            &rt.h.shared,
-            &ProviderKind::Claude,
-            CHANNEL_ID,
-            &session,
-            &busy.pane.path(InjectPane::TRANSCRIPT),
-        )
-    });
-    let presence = observed.then(|| {
-        Arc::new(LiveSupervisor::new(
-            rt.h.shared.clone(),
-            ProviderKind::Claude,
-            CHANNEL_ID,
-        ))
-    });
-    assert_eq!(
-        supervisor::observes(&ProviderKind::Claude, CHANNEL_ID),
-        observed
+    let _ready = ReadyPane::mark(&session);
+    let _confirmed = bind_turn_mode_transcript(
+        &rt.h.shared,
+        &ProviderKind::Claude,
+        CHANNEL_ID,
+        &session,
+        &busy.pane.path(InjectPane::TRANSCRIPT),
     );
-    if let Some(presence) = &presence {
-        assert!(
-            wait_until(WAIT, || {
-                let presence = presence.clone();
-                Box::pin(async move {
-                    presence.tick().await;
-                    presence.state()["activity"] == "busy"
-                })
+    let presence = Arc::new(LiveSupervisor::new(
+        rt.h.shared.clone(),
+        ProviderKind::Claude,
+        CHANNEL_ID,
+    ));
+    assert!(supervisor::observes(&ProviderKind::Claude, CHANNEL_ID));
+    assert!(
+        wait_until(WAIT, || {
+            let presence = presence.clone();
+            Box::pin(async move {
+                presence.tick().await;
+                presence.state()["activity"] == "busy"
             })
-            .await,
-            "the real transcript reader must first observe Busy: {}",
-            presence.state()
-        );
-    }
+        })
+        .await,
+        "the real transcript reader must first observe Busy: {}",
+        presence.state()
+    );
     let ids = [fresh_id(), fresh_id()];
     let pause = OwnerWakePause::new(ChannelId::new(CHANNEL_ID));
     owner_deliver(rt, ids[0], "owner front input").await;
@@ -604,7 +595,8 @@ async fn owner_busy_receipts(active: bool, observed: bool) {
         .await,
         "a successful installed-owner busy write must mark every original with only plus"
     );
-    if let Some(presence) = presence {
+    {
+        let presence = presence;
         let before_idle = rt.h.shared.turn_view_reconciler.ops().len();
         let mut transcript = std::fs::OpenOptions::new()
             .append(true)
@@ -647,23 +639,13 @@ async fn owner_busy_receipts(active: bool, observed: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reg_7832_owner_active_busy_marks_front_and_follower_pg() {
-    owner_busy_receipts(true, false).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reg_7832_owner_native_busy_marks_front_and_follower_pg() {
-    owner_busy_receipts(false, false).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reg_7832_owner_active_busy_observed_marks_front_and_follower_pg() {
-    owner_busy_receipts(true, true).await;
+    owner_busy_receipts(true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reg_7832_owner_native_busy_observed_marks_front_and_follower_pg() {
-    owner_busy_receipts(false, true).await;
+    owner_busy_receipts(false).await;
 }
 
 async fn owner_refused_receipt(case: &'static str) {

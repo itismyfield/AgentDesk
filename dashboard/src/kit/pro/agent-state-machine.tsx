@@ -289,7 +289,7 @@ export function AgentStateMachine({
               const x2 = to.column * 20 + 10;
               const y1 = from.row * 24 + 8;
               const y2 = to.row * 24 + 8;
-              return <path key={`${item.from}-${item.to}`} d={`M${x1},${y1} C${(x1 + x2) / 2},${y1} ${(x1 + x2) / 2},${y2} ${x2},${y2}`} fill="none" stroke={item.count ? 'var(--aui-sm-edge)' : 'var(--aui-sm-edge-dim)'} strokeWidth="1.2" />;
+              return <path key={`${item.from}-${item.to}`} d={`M${x1},${y1} C${(x1 + x2) / 2},${y1} ${(x1 + x2) / 2},${y2} ${x2},${y2}`} fill="none" stroke={item.count ? 'var(--aui-sm-edge)' : 'var(--aui-sm-edge-dim)'} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />;
             })}
           </svg>
           {orderedStates.map((state) => {
@@ -319,14 +319,25 @@ export function AgentStateMachine({
           {edges.map((item) => {
             const from = byId.get(item.from);
             const to = byId.get(item.to);
-            if (!from || !to || from.row !== to.row) return null;
+            if (!from || !to) return null;
+            const sameRow = from.row === to.row;
+            if (!sameRow && !(item.count && item.count > 0)) return null;
+            const hasReverse = !sameRow && edges.some((e) => e.from === item.to && e.to === item.from && (e.count ?? 0) > 0);
             const order = from.row * 20 + from.column * 2 + 1;
             const countText = `${item.count ?? 0}×`;
             const adjacent = Math.abs(to.column - from.column) === 1;
             const gapIdx = Math.min(from.column, to.column);
-            const chipLeft = adjacent
-              ? `calc(${(gapIdx + 1) * 20}% + ${(gapIdx * 6.4 - 9.6).toFixed(1)}px)`
-              : `calc(${(from.column + to.column + 1) * 10}%)`;
+            const diagonalCross = !sameRow && from.column !== to.column;
+            const reverseShiftPx = hasReverse ? (from.row < to.row ? -22 : 22) : 0;
+            const crossCol = diagonalCross
+              ? from.column * 0.28 + to.column * 0.72
+              : (from.column + to.column) / 2;
+            const chipLeft = sameRow
+              ? (adjacent
+                ? `calc(${(gapIdx + 1) * 20}% + ${(gapIdx * 6.4 - 9.6).toFixed(1)}px)`
+                : `calc(${(from.column + to.column + 1) * 10}%)`)
+              : `calc(${(crossCol * 20 + 10).toFixed(1)}% + ${reverseShiftPx}px)`;
+            const chipTop = sameRow ? (from.row ? '78%' : '22%') : (diagonalCross ? '56%' : '50%');
             return (
               <button
                 key={`${item.from}-${item.to}`}
@@ -334,7 +345,7 @@ export function AgentStateMachine({
                 className="aui-agent-state-machine-chip"
                 data-hit-slop="11"
                 data-dim={!item.count || undefined}
-                style={{ left: chipLeft, top: from.row ? '78%' : '22%', '--aui-sm-order': order } as CSSProperties}
+                style={{ left: chipLeft, top: chipTop, '--aui-sm-order': order } as CSSProperties}
                 aria-label={`${item.label ?? 'transition'} ${item.count ?? 0}`}
                 onClick={() => setEdge(`${item.from}-${item.to}`)}
               >
@@ -354,7 +365,15 @@ export function AgentStateMachine({
           {onReject && <button type="button" onClick={() => onReject(current)}>{labels?.reject ?? '거부'}</button>}
         </div>
       )}
-      {edge && <p className="aui-agent-state-machine-note" role="status">{edges.find((item) => `${item.from}-${item.to}` === edge)?.detail ?? edges.find((item) => `${item.from}-${item.to}` === edge)?.label}</p>}
+      {edge && (() => {
+        const picked = edges.find((item) => `${item.from}-${item.to}` === edge);
+        if (!picked) return null;
+        const fromTitle = byId.get(picked.from)?.title ?? picked.from;
+        const toTitle = byId.get(picked.to)?.title ?? picked.to;
+        const summary = picked.detail ?? picked.label;
+        const countSuffix = typeof picked.count === 'number' ? ` (${picked.count}×)` : '';
+        return <p className="aui-agent-state-machine-note" role="status">{`${fromTitle} → ${toTitle}${summary ? ` · ${summary}` : ''}${countSuffix}`}</p>;
+      })()}
     </section>
   );
 }

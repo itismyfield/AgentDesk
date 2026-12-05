@@ -20,6 +20,7 @@ import { CopyWell, DetailHeading, KIT_TOUCH_BUTTON, PropList } from "./CardDetai
 import {
   TurnTokenBudgetSection,
   TurnTraceViewsSection,
+  isTranscriptTurnSettled,
   pairTranscriptToolEvents,
   resolveTranscriptCallStatus,
   type TranscriptTraceViewMode,
@@ -41,6 +42,7 @@ import {
   eventTitle,
   eventTone,
   formatAxisOffset,
+  formatEventStatus,
   orderTicks,
   shouldRefreshAgent,
   shouldRefreshCard,
@@ -99,6 +101,7 @@ export function buildTurnToolSummary(
   const parsed = parseTranscriptDate(transcript.created_at);
   const timePrefix = parsed ? parsed.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : null;
   const { pairedResultForUse, usedResult } = pairTranscriptToolEvents(events);
+  const settled = isTranscriptTurnSettled(transcript, events);
   const calls: DeskCall[] = [];
   for (let i = 0; i < events.length; i += 1) {
     const event = events[i];
@@ -111,7 +114,7 @@ export function buildTurnToolSummary(
         id: `${transcript.turn_id}-call-${calls.length + 1}`,
         toolId: name,
         at: timePrefix ? `${timePrefix} #${calls.length + 1}` : `#${calls.length + 1}`,
-        status: resolveTranscriptCallStatus(event, paired),
+        status: resolveTranscriptCallStatus(event, paired, { settled }),
         input,
         run: transcript.turn_id,
       });
@@ -122,7 +125,7 @@ export function buildTurnToolSummary(
         id: `${transcript.turn_id}-call-${calls.length + 1}`,
         toolId: name,
         at: timePrefix ? `${timePrefix} #${calls.length + 1}` : `#${calls.length + 1}`,
-        status: resolveTranscriptCallStatus(event),
+        status: resolveTranscriptCallStatus(event, null, { settled }),
         input,
         run: transcript.turn_id,
       });
@@ -644,7 +647,9 @@ export default function TurnTranscriptPanel({
                 tr={tr}
               />
 
-              <section className="flex min-w-0 flex-col gap-1.5" aria-labelledby={`${id}-steps`}>
+              {traceView === "timing" && (
+                <>
+                  <section className="flex min-w-0 flex-col gap-1.5" aria-labelledby={`${id}-steps`}>
                 <DetailHeading id={`${id}-steps`} aside={
                   <ul aria-hidden="true" className="m-0 flex list-none flex-wrap justify-end gap-x-3 gap-y-1 p-0 text-xs text-th-text-secondary">
                     {TRANSCRIPT_TONES.map((tone) => (
@@ -778,7 +783,7 @@ export default function TurnTranscriptPanel({
                     <PropList items={[
                       [tr("순서", "Order"), `${activeEventIndex! + 1} / ${events.length}`],
                       [tr("도구", "Tool"), selectedEvent.tool_name],
-                      [tr("상태", "Status"), selectedEvent.status],
+                      [tr("상태", "Status"), formatEventStatus(selectedEvent.status, tr)],
                       [tr("요약", "Summary"), selectedEvent.summary && selectedEvent.summary !== body ? selectedEvent.summary : null],
                     ]} />
                     {body
@@ -787,6 +792,8 @@ export default function TurnTranscriptPanel({
                   </section>
                 );
               })()}
+                </>
+              )}
             </section>
           )}
         </>
