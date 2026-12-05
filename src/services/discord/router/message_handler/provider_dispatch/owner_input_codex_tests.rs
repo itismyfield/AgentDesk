@@ -32,7 +32,7 @@ pub(super) fn codex_renderer_in(
     let root = f.root.path().join(name);
     let script = f.root.path().join("codex-busy-renderer.py");
     let width = write_codex_renderer(&root, &script, idle);
-    let command = format!("exec python3 '{}' '{}'", script.display(), root.display());
+    let command = format!("python3 '{}' '{}'", script.display(), root.display());
     let height = ROWS.to_string();
     let mut session = vec!["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name];
     let dir = dir.map(|dir| dir.display().to_string());
