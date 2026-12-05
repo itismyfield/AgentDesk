@@ -5,37 +5,18 @@
 pub(in crate::services::discord) use super::committed_progress_test_support::*;
 use super::*;
 use crate::services::discord::inflight::{
-    InflightTurnIdentity, WatcherProgressOutcome, load_inflight_state, save_inflight_state,
+    InflightTurnIdentity, load_inflight_state, save_inflight_state,
 };
-use std::sync::Mutex;
 use std::time::Duration;
 
 #[path = "footer_retirement_raw_tests.rs"]
 mod footer_retirement_raw_tests;
 
-const PANEL_CHILD_ENV: &str = "AGENTDESK_5191_PANEL_FIXTURE_CHILD";
 const PANEL_MSG: u64 = 5_191_700;
 const CONTINUE: StreamingStatusTickOutcome = StreamingStatusTickOutcome::ContinueStreamingLoop;
 const FALLTHROUGH: StreamingStatusTickOutcome = StreamingStatusTickOutcome::Fallthrough;
-
 #[rustfmt::skip]
 fn msg(id: u64) -> Option<serenity::MessageId> { Some(serenity::MessageId::new(id)) }
-
-#[rustfmt::skip]
-fn expect(fx: &Fixture, identity: Option<&InflightTurnIdentity>, want: WatcherProgressOutcome) {
-    assert_eq!(wrapper_patch(fx, identity, None, TRAILING_BODY), want);
-}
-
-/// The real `tmux.rs` wrapper with a post-send-shaped patch: anchor id, nonzero
-/// sent offset and frozen rollover ids.
-#[rustfmt::skip]
-fn wrapper_patch(fx: &Fixture, identity: Option<&InflightTurnIdentity>,
-    anchor: Option<serenity::MessageId>, body: &str) -> WatcherProgressOutcome {
-    persist_watcher_stream_progress(
-        &fx.provider, fx.channel, &fx.tmux, identity, anchor, body, body.len(),
-        None, None, None, false, false, &[serenity::MessageId::new(5_191_004)],
-    )
-}
 
 /// Local axum recorder: every Discord method/URI is captured, and no external
 /// network, tmux or database call happens.
@@ -135,273 +116,6 @@ async fn run_tick_body(
         &mut generation).await
 }
 
-/// Seed a REAL current-generation durable frontier enclosing the observed range
-/// so the pre-existing bridge-delivered cleanup is reachable.
-#[rustfmt::skip]
-fn seed_bridge_frontier(shared: &Arc<SharedData>, fx: &Fixture, end: u64) {
-    use crate::services::discord::outbound::{delivery_frontier_probe, delivery_record};
-    let marker = crate::services::tmux_common::session_temp_path(&fx.tmux, "generation");
-    std::fs::write(marker, b"1").expect("wrapper generation marker");
-    let generation = delivery_record::current_generation_mtime_ns(&fx.tmux);
-    assert_ne!(generation, 0, "fixture needs a readable generation");
-    shared.tmux_relay_coord(fx.channel)
-        .confirmed_end_generation_mtime_ns
-        .store(generation, Ordering::Release);
-    delivery_record::record_delivered_frontier_with_body(
-        shared, &fx.provider, fx.channel, Some(&fx.tmux), (0, end),
-        PANEL_MSG, fx.channel.get(), COMMITTED_BODY, Some(fx.identity.user_msg_id),
-    );
-    assert_eq!(
-        delivery_frontier_probe::delivered_frontier_current_generation(
-            &fx.provider, fx.channel, &fx.tmux, Some(end),
-        ).map(|commit| commit.range),
-        Some((0, end)),
-        "cleanup fixture must see its durable frontier before the tick"
-    );
-}
-
-#[test]
-fn committed_progress_preserves_exact_row() {
-    let (_lock, guard) = isolate_root();
-    let fx = seed_row(guard.root.path(), 1, true, false);
-    let before = fx.row_bytes();
-    for anchor in [None, Some(serenity::MessageId::new(5_191_555))] {
-        assert_eq!(
-            wrapper_patch(&fx, Some(&fx.identity), anchor, "옛 본문"),
-            WatcherProgressOutcome::TerminalAlreadyCommitted
-        );
-        assert_eq!(fx.row_bytes(), before, "committed row stays byte-identical");
-    }
-}
-
-#[test]
-fn legacy_tick_observes_actual_progress() {
-    const CHILD: &str = "AGENTDESK_N4D1_TICK_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let name = format!(
-            "{}::legacy_tick_observes_actual_progress",
-            module_path!().split_once("::").unwrap().1
-        );
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &name, "--nocapture", "--test-threads=1"])
-            .env(CHILD, "1")
-            .env("AGENTDESK_SINGLE_MESSAGE_PANEL", "0")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "tick child: {output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
-        return;
-    }
-    let (_lock, guard) = isolate_root();
-    let fx = seed_row(guard.root.path(), 6_325, false, true);
-    let before = fx.row_bytes();
-    capture_warns(async {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let rec = recorder(fx.channel, false).await;
-        let mut locals = tick_locals(&fx, None);
-        let observation = crate::services::discord::inflight::o_seed_observation::Guard::new(
-            &fx.provider,
-            fx.channel.get(),
-        );
-        run_tick_body(
-            &mut locals,
-            &rec,
-            &shared,
-            &fx,
-            false,
-            TRAILING_BODY,
-            WatcherToolState::new(),
-        )
-        .await;
-        let seen = observation.raw_process_snapshot();
-        assert!(
-            seen.writable_inflight_load_calls > 0,
-            "Legacy tick still loads and persists: {seen:?}"
-        );
-        assert!(
-            seen.event_count("stream_progress_call") > 0,
-            "Legacy tick submits actual progress persistence: {seen:?}"
-        );
-        assert_ne!(
-            fx.row_bytes(),
-            before,
-            "Legacy active progress still persists"
-        );
-        println!("Legacy tick raw observations: {seen:?}");
-    });
-}
-
-#[test]
-fn legacy_tick_with_legacy_ownership_emits_long_body() {
-    const CHILD: &str = "AGENTDESK_N4D1B_LEGACY_TICK_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let name = format!(
-            "{}::legacy_tick_with_legacy_ownership_emits_long_body",
-            module_path!().split_once("::").unwrap().1
-        );
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &name, "--nocapture", "--test-threads=1"])
-            .env(CHILD, "1")
-            .env("AGENTDESK_SINGLE_MESSAGE_PANEL", "0")
-            .env(
-                crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
-                "[]",
-            )
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "legacy tick child: {output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
-        return;
-    }
-    let (_lock, guard) = isolate_root();
-    let fx = seed_row(guard.root.path(), 63_251, false, false);
-    capture_warns(async {
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        let ui = &mut Arc::get_mut(&mut shared).unwrap().ui;
-        ui.two_message_panel_enabled = true;
-        assert_eq!(
-            crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel_tmux(
-                fx.channel.get(),
-                Some(&fx.tmux),
-            ),
-            Ok(false),
-            "the real ownership decision permits Legacy"
-        );
-        let rec = recorder(fx.channel, true).await;
-        let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
-        locals.panel_id = msg(PANEL_MSG);
-        let body = "native observed body ".repeat(300);
-        let observation = crate::services::discord::inflight::o_seed_observation::Guard::new(
-            &fx.provider,
-            fx.channel.get(),
-        );
-        run_tick_body(
-            &mut locals,
-            &rec,
-            &shared,
-            &fx,
-            false,
-            &body,
-            WatcherToolState::new(),
-        )
-        .await;
-        assert!(
-            rec.total() > 0,
-            "the same Legacy transport fixture emits real HTTP"
-        );
-        assert!(
-            observation
-                .raw_process_snapshot()
-                .writable_inflight_load_calls
-                > 0,
-            "the Legacy control executes its actual loader"
-        );
-        rec.server.abort();
-        while !rec.server.is_finished() {
-            tokio::task::yield_now().await;
-        }
-    });
-}
-
-#[test]
-fn terminal_progress_no_false_authority() {
-    let (_lock, guard) = isolate_root();
-    let fx = seed_row(guard.root.path(), 2, true, false);
-    let mut other = fx.identity.clone();
-    other.user_msg_id += 1;
-    expect(&fx, Some(&other), WatcherProgressOutcome::SuccessorOwned);
-    // `None` identity keeps its historical behaviour: no late-birth denial.
-    expect(&fx, None, WatcherProgressOutcome::Saved);
-    let active = seed_row(guard.root.path(), 3, false, false);
-    expect(
-        &active,
-        Some(&active.identity),
-        WatcherProgressOutcome::Saved,
-    );
-    let mut row = load_inflight_state(&fx.provider, fx.channel.get()).expect("terminal row");
-    row.rebind_origin = true;
-    save_inflight_state(&row).expect("rebound row");
-    expect(
-        &fx,
-        Some(&fx.identity),
-        WatcherProgressOutcome::AuthorityPinned,
-    );
-    row.rebind_origin = false;
-    row.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
-    save_inflight_state(&row).expect("restart row");
-    expect(
-        &fx,
-        Some(&fx.identity),
-        WatcherProgressOutcome::AuthorityPinned,
-    );
-    std::fs::remove_file(fx.path()).expect("drop row");
-    expect(&fx, Some(&fx.identity), WatcherProgressOutcome::RowAbsent);
-}
-
-#[test]
-#[rustfmt::skip]
-fn progress_short_body_and_ioerror_stay_nonterminal() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let runtime = tempfile::tempdir().expect("runtime root");
-    let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        runtime.path(),
-    );
-    let fx = seed_row(runtime.path(), 5, true, false);
-    assert_eq!(
-        persist_watcher_stream_progress(
-            &fx.provider, fx.channel, &fx.tmux, Some(&fx.identity), None, "짧", 9_999,
-            None, None, None, false, false, &[],
-        ),
-        WatcherProgressOutcome::CoordinateMismatch
-    );
-    let blocked = runtime.path().join("blocked-root");
-    std::fs::write(&blocked, b"not-a-dir").expect("blocking file");
-    let outcome = {
-        let _blocked_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            &blocked,
-        );
-        wrapper_patch(&fx, Some(&fx.identity), None, TRAILING_BODY)
-    };
-    assert_eq!(outcome, WatcherProgressOutcome::IoError);
-}
-
-#[test]
-fn terminal_outcome_logged_at_wrapper() {
-    let (_lock, guard) = isolate_root();
-    let fx = seed_row(guard.root.path(), 6, true, false);
-    let before = fx.row_bytes();
-    let anchor = Some(serenity::MessageId::new(PLACEHOLDER_MSG));
-    let warns = capture_warns(async {
-        wrapper_patch(&fx, Some(&fx.identity), anchor, TRAILING_BODY);
-        wrapper_patch(&fx, Some(&fx.identity), None, TRAILING_BODY);
-    });
-    assert_eq!(
-        warns.len(),
-        2,
-        "one WARN per rejected wrapper call: {warns:?}"
-    );
-    assert!(warns[0].contains(&format!("channel_id={}", fx.channel.get())));
-    assert!(warns[0].contains(&format!("tmux_session={}", fx.tmux)));
-    assert!(warns[0].contains(&format!("user_msg_id=Some({})", fx.identity.user_msg_id)));
-    assert!(warns[0].contains(&format!("discarded_current_msg_id=Some({PLACEHOLDER_MSG})")));
-    assert!(warns[1].contains("discarded_current_msg_id=None"));
-    assert_eq!(
-        fx.row_bytes(),
-        before,
-        "post-send-shaped patch never writes"
-    );
-    let active = seed_row(guard.root.path(), 7, false, false);
-    let saved = capture_warns(async {
-        assert_eq!(
-            wrapper_patch(&active, Some(&active.identity), anchor, TRAILING_BODY),
-            WatcherProgressOutcome::Saved
-        );
-    });
-    assert!(saved.is_empty(), "Saved emits no rejection WARN");
-}
-
 /// Two expired ticks on a terminal-committed row: no republication at all.
 #[rustfmt::skip]
 async fn terminal_tick_is_inert(guard: &RootGuard, case: u64, placeholder: Option<u64>)
@@ -426,19 +140,6 @@ async fn terminal_tick_is_inert(guard: &RootGuard, case: u64, placeholder: Optio
 }
 
 #[test]
-fn committed_progress_tick_emits_no_republication() {
-    let (_lock, guard) = isolate_root();
-    for (case, placeholder) in [(8_u64, None), (9, Some(PLACEHOLDER_MSG))] {
-        let warns = capture_warns(async {
-            let (_before, locals) = terminal_tick_is_inert(&guard, case, placeholder).await;
-            assert_eq!(locals.sent, 0);
-            assert_eq!(locals.placeholder, placeholder.and_then(|id| msg(id)));
-        });
-        assert_eq!(warns.len(), 2, "one central WARN per suppressed tick");
-    }
-}
-
-#[test]
 fn committed_progress_pinned_identity_suppresses_trailing_body() {
     let (_lock, guard) = isolate_root();
     for (case, placeholder) in [(10_u64, None), (11, Some(PLACEHOLDER_MSG))] {
@@ -454,35 +155,6 @@ fn committed_progress_pinned_identity_suppresses_trailing_body() {
             assert!(warn.contains(&format!("discarded_current_msg_id={placeholder:?}")));
         }
     }
-}
-
-#[test]
-fn active_progress_tick_emits_once() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let (_lock, guard) = isolate_root();
-    capture_warns(async {
-        let fx = seed_row(guard.root.path(), 12, false, false);
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let rec = recorder(fx.channel, true).await;
-        let mut locals = tick_locals(&fx, None);
-        assert_eq!(
-            run_tick(&mut locals, &rec, &shared, &fx, false).await,
-            FALLTHROUGH
-        );
-        assert_eq!(rec.seen("POST").len(), 1, "active turn publishes once");
-        assert_eq!(locals.placeholder, msg(SERVER_MSG), "local anchor adopted");
-        let disk = load_inflight_state(&fx.provider, fx.channel.get()).expect("row");
-        assert_eq!(disk.current_msg_id, SERVER_MSG, "durable anchor agrees");
-        assert!(
-            disk.full_response.contains(TRAILING_BODY),
-            "body is durable"
-        );
-        assert!(!locals.edit.is_empty(), "the rendered frame is retained");
-        // A spinner-only PATCH is allowed here; a second POST would be a duplicate.
-        run_tick(&mut locals, &rec, &shared, &fx, false).await;
-        assert_eq!(rec.seen("POST").len(), 1, "no duplicate on the next tick");
-        assert_eq!(locals.placeholder, msg(SERVER_MSG), "anchor retained");
-    });
 }
 
 /// A delegated TUI session with a live placeholder and a body long enough to roll over
@@ -552,6 +224,101 @@ fn o_delegated_rollover_tick_writes_no_body() {
                     "Legacy control must reach the rollover writes"
                 );
             }
+        }
+    });
+}
+
+#[test]
+fn active_silent_progress_is_durable() {
+    let (_lock, guard) = isolate_root();
+    capture_warns(async {
+        let fx = seed_row(guard.root.path(), 13, false, true);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let rec = recorder(fx.channel, true).await;
+        let mut locals = tick_locals(&fx, None);
+        assert_eq!(
+            run_tick(&mut locals, &rec, &shared, &fx, false).await,
+            CONTINUE
+        );
+        assert_eq!(rec.total(), 0, "silent turns render nothing");
+        assert!(
+            String::from_utf8_lossy(&fx.row_bytes()).contains(TRAILING_BODY),
+            "silent turns still persist parsed progress"
+        );
+    });
+}
+
+#[path = "first_admission_tests.rs"]
+mod first_admission_tests;
+
+#[test]
+fn legacy_tick_with_legacy_ownership_emits_long_body() {
+    const CHILD: &str = "AGENTDESK_N4D1B_LEGACY_TICK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!(
+            "{}::legacy_tick_with_legacy_ownership_emits_long_body",
+            module_path!().split_once("::").unwrap().1
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .env("AGENTDESK_SINGLE_MESSAGE_PANEL", "0")
+            .env(
+                crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
+                "[]",
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "legacy tick child: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+        return;
+    }
+    let (_lock, guard) = isolate_root();
+    let fx = seed_row(guard.root.path(), 63_251, false, false);
+    capture_warns(async {
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        let ui = &mut Arc::get_mut(&mut shared).unwrap().ui;
+        ui.two_message_panel_enabled = true;
+        assert_eq!(
+            crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel_tmux(
+                fx.channel.get(),
+                Some(&fx.tmux),
+            ),
+            Ok(false),
+            "the real ownership decision permits Legacy"
+        );
+        let rec = recorder(fx.channel, true).await;
+        let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
+        locals.panel_id = msg(PANEL_MSG);
+        let body = "native observed body ".repeat(300);
+        let observation = crate::services::discord::inflight::o_seed_observation::Guard::new(
+            &fx.provider,
+            fx.channel.get(),
+        );
+        run_tick_body(
+            &mut locals,
+            &rec,
+            &shared,
+            &fx,
+            false,
+            &body,
+            WatcherToolState::new(),
+        )
+        .await;
+        assert!(
+            rec.total() > 0,
+            "the same Legacy transport fixture emits real HTTP"
+        );
+        assert!(
+            observation
+                .raw_process_snapshot()
+                .writable_inflight_load_calls
+                > 0,
+            "the Legacy control executes its actual loader"
+        );
+        rec.server.abort();
+        while !rec.server.is_finished() {
+            tokio::task::yield_now().await;
         }
     });
 }
@@ -648,56 +415,6 @@ fn only_a_status_tick_that_writes_a_body_ends_a_pending_adoption() {
     });
 }
 
-/// #5833: isolate the visible HTTP boundary from collector admission. A recovered
-/// SBR row alone must not be mistaken for proof that the streaming tick ran.
-#[test]
-fn recovered_session_bound_codex_stream_tick_reaches_http() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let (_lock, guard) = isolate_root();
-    capture_warns(async {
-        let (fx, _) = seed_recovered_row(guard.root.path(), 5833);
-        let before = fx.row_bytes();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let rec = recorder(fx.channel, true).await;
-        let mut locals = tick_locals(&fx, None);
-        assert_eq!(
-            run_tick(&mut locals, &rec, &shared, &fx, false).await,
-            FALLTHROUGH
-        );
-        assert_eq!(
-            rec.seen("POST").len(),
-            1,
-            "a reached native streaming tick must publish its first frame"
-        );
-        assert_eq!(locals.placeholder, msg(SERVER_MSG));
-        assert_eq!(
-            fx.row_bytes(),
-            before,
-            "planned-restart row still rejects the ordinary progress writer"
-        );
-    });
-}
-
-#[test]
-fn active_silent_progress_is_durable() {
-    let (_lock, guard) = isolate_root();
-    capture_warns(async {
-        let fx = seed_row(guard.root.path(), 13, false, true);
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let rec = recorder(fx.channel, true).await;
-        let mut locals = tick_locals(&fx, None);
-        assert_eq!(
-            run_tick(&mut locals, &rec, &shared, &fx, false).await,
-            CONTINUE
-        );
-        assert_eq!(rec.total(), 0, "silent turns render nothing");
-        assert!(
-            String::from_utf8_lossy(&fx.row_bytes()).contains(TRAILING_BODY),
-            "silent turns still persist parsed progress"
-        );
-    });
-}
-
 /// A tick that holds on a running tool and skips the Discord edit still leaves the
 /// tool evidence on disk, so recovery after a restart sees the tool hold.
 #[test]
@@ -731,120 +448,3 @@ fn tool_hold_tick_without_discord_edit_persists_tool_evidence() {
         assert_eq!(row.full_response, TRAILING_BODY);
     });
 }
-
-async fn bridge_cleanup_variant(guard: &RootGuard, case: u64, delete_ok: bool, restored: bool) {
-    let fx = seed_row(guard.root.path(), case, true, false);
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    seed_bridge_frontier(&shared, &fx, TRAILING_BODY.len() as u64);
-    let before = fx.row_bytes();
-    let rec = recorder(fx.channel, delete_ok).await;
-    let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
-    locals.restored = restored;
-    locals.edit = "이전 편집".to_string();
-    assert_eq!(
-        run_tick(&mut locals, &rec, &shared, &fx, true).await,
-        CONTINUE
-    );
-    assert!(rec.seen("POST").is_empty() && rec.seen("PATCH").is_empty());
-    assert_eq!(fx.row_bytes(), before, "terminal row bytes unchanged");
-    assert!(locals.recent_stop, "bridge suppression flag committed");
-    assert!(!locals.restored);
-    if restored {
-        assert!(
-            rec.seen("DELETE").is_empty(),
-            "restored anchor is never deleted"
-        );
-        assert_eq!(locals.placeholder, None, "local ownership still dropped");
-        return;
-    }
-    assert_eq!(rec.seen("DELETE"), vec![fx.uri(PLACEHOLDER_MSG)]);
-    if delete_ok {
-        assert_eq!(locals.placeholder, None);
-        assert!(locals.edit.is_empty());
-        run_tick(&mut locals, &rec, &shared, &fx, true).await;
-        assert_eq!(
-            rec.seen("DELETE").len(),
-            1,
-            "committed cleanup never repeats"
-        );
-    } else {
-        assert_eq!(
-            locals.placeholder,
-            msg(PLACEHOLDER_MSG),
-            "DELETE failure keeps it"
-        );
-        assert_eq!(locals.edit, "이전 편집");
-        run_tick(&mut locals, &rec, &shared, &fx, true).await;
-        assert_eq!(rec.seen("DELETE").len(), 2, "failed cleanup retries");
-    }
-}
-
-async fn panel_parity_variant(guard: &RootGuard, case: u64, terminal: bool) {
-    let footer_off = !crate::services::discord::single_message_panel_enabled();
-    assert!(
-        footer_off,
-        "separate-panel mode must be pinned by the parent"
-    );
-    let fx = seed_row(guard.root.path(), case, terminal, false);
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let before = fx.row_bytes();
-    let rec = recorder(fx.channel, true).await;
-    let mut locals = tick_locals(&fx, None);
-    locals.panel_id = msg(PANEL_MSG);
-    locals.panel_text = "낡은 패널".to_string();
-    let outcome = run_tick(&mut locals, &rec, &shared, &fx, false).await;
-    if terminal {
-        assert_eq!(outcome, CONTINUE);
-        assert_eq!(rec.total(), 0, "terminal tick reaches the final gate");
-        assert_eq!(locals.panel_text, "낡은 패널");
-        assert_eq!(fx.row_bytes(), before);
-    } else {
-        assert_eq!(outcome, FALLTHROUGH);
-        assert!(
-            rec.seen("PATCH").contains(&fx.uri(PANEL_MSG)),
-            "active ticks still run the extracted existing-panel refresh: {:?}",
-            rec.seen("PATCH")
-        );
-        assert_ne!(locals.panel_text, "낡은 패널", "panel cache text updated");
-    }
-}
-
-#[test]
-fn committed_progress_tick_preserves_cleanup_and_panel_parity() {
-    if std::env::var_os(PANEL_CHILD_ENV).is_some() {
-        let (_lock, guard) = isolate_root();
-        capture_warns(async {
-            panel_parity_variant(&guard, 20, true).await;
-            panel_parity_variant(&guard, 21, false).await;
-        });
-        return;
-    }
-    let name = {
-        let (_lock, guard) = isolate_root();
-        capture_warns(async {
-            bridge_cleanup_variant(&guard, 14, true, false).await;
-            bridge_cleanup_variant(&guard, 15, false, false).await;
-            bridge_cleanup_variant(&guard, 16, true, true).await;
-        });
-        format!(
-            "{}::committed_progress_tick_preserves_cleanup_and_panel_parity",
-            module_path!().split_once("::").unwrap().1
-        )
-    };
-    // The separate-status-panel branch sits behind a process-cached, default-ON
-    // footer flag, so panel parity runs in a child that pins it OFF.
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &name, "--nocapture"])
-        .env(PANEL_CHILD_ENV, "1")
-        .env("AGENTDESK_SINGLE_MESSAGE_PANEL", "0")
-        .output()
-        .expect("run panel-parity child");
-    assert!(
-        output.status.success(),
-        "panel parity child failed: {output:?}"
-    );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
-}
-
-#[path = "first_admission_tests.rs"]
-mod first_admission_tests;

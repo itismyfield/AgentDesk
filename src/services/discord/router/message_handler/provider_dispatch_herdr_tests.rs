@@ -809,7 +809,7 @@ fn pending_on(
 fn never_attached(fx: &Fixture, launcher: &Arc<Launcher>) -> String {
     launcher.unconfirmed.store(true, Ordering::SeqCst);
     let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(launcher), || {});
-    assert!(first.unwrap_err().contains("has no provider evidence yet"));
+    assert!(first.unwrap_err().contains("herdr launch did not complete"));
     launcher.unconfirmed.store(false, Ordering::SeqCst);
     let HostedRecord::Known(pending) = fx.record() else {
         panic!("no stored execution");

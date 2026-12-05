@@ -44,7 +44,7 @@ impl Control {
             return None;
         };
         let mut action = action.clone();
-        action["action"]["timestamp"] = json!(timestamp.to_rfc3339());
+        action["action"]["timestamp"] = Value::String(timestamp.to_rfc3339());
         Some(action)
     }
 }

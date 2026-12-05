@@ -204,3 +204,38 @@ fn a_compact_summary_neither_starts_nor_splits_a_herdr_claude_turn() {
         );
     }
 }
+
+#[test]
+fn claude_replay_requires_the_sampled_extent_and_a_live_row_requires_complete_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("turn.jsonl");
+    let submitted = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+        .unwrap()
+        .to_utc();
+    let mut prompt: serde_json::Value = serde_json::from_str(PROMPT).unwrap();
+    prompt["timestamp"] = "2026-01-01T00:00:00Z".into();
+    let body = format!("{prompt}\n{ASSISTANT}\n{RESULT}");
+    std::fs::write(&path, &body).unwrap();
+    let mut file = std::fs::File::open(&path).unwrap();
+    let len = body.len() as u64;
+
+    assert_eq!(
+        replay_herdr_turn(&mut file, submitted, len),
+        Some((0, NativeTerminalKind::Completed, len))
+    );
+    assert_eq!(replay_herdr_turn(&mut file, submitted, len + 1), None);
+    assert_eq!(closed_turn_read(&mut file, Some(submitted), len), None);
+    let TurnRead::Terminal(ended) = ended_turn_read(&mut file, submitted, len).unwrap() else {
+        panic!("a complete terminal JSON record is accepted after the writer exits");
+    };
+    assert_eq!(ended.end, len);
+    assert_eq!(ended.output, [TurnOutput::Text("partial".into())]);
+
+    std::fs::write(&path, format!("{body}\n{ASSISTANT}\n")).unwrap();
+    assert!(matches!(
+        closed_turn_read(&mut file, Some(submitted), len + 1),
+        Some(Some(TurnRead::Terminal(_)))
+    ));
+    let extended = file.metadata().unwrap().len();
+    assert_eq!(closed_turn_read(&mut file, Some(submitted), extended), None);
+}

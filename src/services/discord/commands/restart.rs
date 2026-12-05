@@ -522,8 +522,7 @@ mod host_hold_tests;
 
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use herdr::{
-    probe_restart_disconnect_for_tests, probe_restart_seed_admitted_for_tests,
-    probe_restart_seed_for_tests,
+    probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,
 };
 
 #[cfg(all(test, unix))]
