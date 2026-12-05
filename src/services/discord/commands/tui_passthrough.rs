@@ -1,8 +1,11 @@
 use crate::services::provider::ProviderKind;
 
+#[cfg(unix)]
+mod compact;
 pub(super) mod herdr_settings;
 
 use super::super::{Context, Error, SharedData, check_auth};
+#[cfg(unix)]
 use super::config::provider_settings::ProviderSettingsExt;
 use super::config::{effective_provider_for_channel, fallback_channel_name_for_feature_toggle};
 
@@ -190,8 +193,8 @@ async fn saved_effort_notice(
     )
 }
 
-/// Why a passthrough may not reach the channel's session: a host the check keeps off its
-/// tmux name, before any probe, then no live pane.
+/// A refusal for the legacy adapter, before it probes tmux by name.
+#[cfg(unix)]
 async fn passthrough_block(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -206,22 +209,20 @@ async fn passthrough_block(
         )
         .await
     {
-        return Some(format!(
-            "{}를 전달하지 않았어요: {error}",
-            command.slash_name()
-        ));
+        return Some(error.to_string());
     }
     let refusal = super::super::admin_host_guard::channel_refusal;
     if let Some(reason) = refusal(shared, provider, channel_id, tmux_name).await {
-        return Some(format!(
-            "{}를 전달하지 않았어요: {reason}",
-            command.slash_name()
-        ));
+        return Some(reason);
+    }
+    if crate::services::session_backend::process_session_pid(tmux_name).is_some() {
+        return Some("현재 실행은 Claude TUI pane이 아닙니다".into());
     }
     let live = crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_name);
     (!live).then(|| live_session_required_notice(command))
 }
 
+#[cfg(any(unix, test))]
 fn prompt_ready_timeout_notice(command: ClaudeSlashPassthrough) -> String {
     let name = command.slash_name();
     format!(
@@ -231,7 +232,7 @@ fn prompt_ready_timeout_notice(command: ClaudeSlashPassthrough) -> String {
 
 fn live_session_required_notice(command: ClaudeSlashPassthrough) -> String {
     format!(
-        "{} needs a live Claude tmux session for this channel. Start or resume the Claude session first.",
+        "{} needs a live Claude session for this channel. Start or resume the Claude session first.",
         command.slash_name(),
     )
 }
@@ -283,64 +284,26 @@ async fn run_claude_passthrough(
 
     log_command_received!(ctx.channel_id().get(), user_name, command.prompt());
 
-    let (effective_provider, tmux_name) = resolve_effective_provider_and_tmux_name(ctx).await;
+    let (effective_provider, logical_name) = resolve_effective_provider_and_tmux_name(ctx).await;
     if let Some(notice) = provider_preflight_notice(&effective_provider, command) {
         ctx.say(notice).await?;
         return Ok(());
     }
 
-    let Some(tmux_name) = tmux_name else {
+    let Some(logical_name) = logical_name else {
         ctx.say(live_session_required_notice(command)).await?;
         return Ok(());
     };
-    let (shared, channel_id) = (&ctx.data().shared, ctx.channel_id().get());
-    let block = passthrough_block(shared, &effective_provider, channel_id, &tmux_name, command);
-    if let Some(notice) = block.await {
-        ctx.say(notice).await?;
-        return Ok(());
-    }
-
     ctx.defer().await?;
-
-    let tmux_name_for_send = tmux_name.clone();
-    let prompt = command.prompt();
-    let send_result = tokio::task::spawn_blocking(move || {
-        crate::services::claude_tui::input::send_followup_prompt(&tmux_name_for_send, &prompt, None)
-    })
-    .await
-    .unwrap_or_else(|error| Err(format!("join error: {error}")));
-
-    match send_result {
-        Ok(()) => {
-            ctx.say(format!(
-                "{}를 live Claude session `{}`에 전달했습니다. Claude 응답은 채널에 이어서 올라옵니다.",
-                command.slash_name(),
-                tmux_name,
-            ))
-            .await?;
-        }
-        Err(error) if crate::services::claude_tui::input::is_prompt_ready_timeout_error(&error) => {
-            ctx.say(prompt_ready_timeout_notice(command)).await?;
-        }
-        Err(error)
-            if crate::services::claude_tui::input::is_prompt_ready_cancelled_error(&error) =>
-        {
-            ctx.say(format!(
-                "{} 전달이 취소됐습니다. 다른 stop/restart/reset이 먼저 들어온 상태입니다.",
-                command.slash_name(),
-            ))
-            .await?;
-        }
-        Err(error) => {
-            ctx.say(format!(
-                "{} passthrough failed for `{}`: {}",
-                command.slash_name(),
-                tmux_name,
-                error,
-            ))
-            .await?;
-        }
-    }
+    #[cfg(unix)]
+    let notice =
+        compact::notice(&ctx.data().shared, ctx.channel_id(), &logical_name, command).await;
+    #[cfg(not(unix))]
+    let notice = {
+        let _ = logical_name;
+        live_session_required_notice(command)
+    };
+    ctx.say(notice).await?;
 
     Ok(())
 }
@@ -466,10 +429,211 @@ mod host_guard_tests {
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
     use crate::services::discord::host_teardown_gate::test_support::channel_key;
 
+    #[test]
+    fn compact_targets_only_the_verified_claude_pane_pg() {
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
+        };
+        use crate::services::claude_tui::{
+            input::compact::Outcome,
+            input::submission::tests::{ScriptedTmux, view},
+            readiness::tests::Rig,
+        };
+        use crate::services::discord::host_defer_gate::tests::map_channel;
+        use crate::services::session_host::herdr_socket_rig_tests::{
+            HerdrRig, NODE, PANE, SESSION,
+        };
+        use poise::serenity_prelude::ChannelId;
+        use serde_json::json;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_INSTANCE_ID",
+            std::ffi::OsStr::new(NODE),
+        );
+        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CONFIG",
+            &crate::config::runtime_root().unwrap().join("missing.yaml"),
+        );
+        let channel = ChannelId::new(8_128_001);
+        let tmux_channel = ChannelId::new(8_128_002);
+        let rig = HerdrRig::start();
+        let endpoint_key = format!("{NODE}-endpoint");
+        let _current_registry =
+            rig.registry_as_on_this_thread(NODE, &endpoint_key, rig.socket(), SESSION);
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some(NODE), &[(channel.get(), NODE)]);
+        let admission = || {
+            crate::services::herdr_admission::force_for_test(
+                crate::services::herdr_admission::Admission::new(
+                    true,
+                    Some(std::env::temp_dir().join("adk-i8128-no-stop")),
+                ),
+            )
+        };
+        let _admission = admission();
+        let registry = rig.thread_installer(NODE, &endpoint_key, rig.socket(), SESSION);
+        let install = move || {
+            registry();
+            std::mem::forget(crate::config::session_hosts::force_for_test(
+                Some(NODE),
+                &[(channel.get(), NODE)],
+            ));
+            std::mem::forget(admission());
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(install)
+            .build()
+            .unwrap();
+        let ready = view("", false);
+        let tmux = ScriptedTmux::new(&ready);
+        tmux.set_dead(false);
+        tmux.enable_pinned_input();
+        runtime.block_on(async {
+            let (db, pool) = postgres().await;
+            let shared = shared_on(&pool).await;
+            map_channel(&shared, channel, "herdr-compact").await;
+            let logical = ProviderKind::Claude.build_tmux_session_name("herdr-compact");
+            let native = uuid::Uuid::new_v4().to_string();
+            {
+                let mut core = shared.core.lock().await;
+                let session = core.sessions.get_mut(&channel).unwrap();
+                session.session_id = Some(native.clone());
+                session.current_path = Some("/work".into());
+            }
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let context = rig.context(&nonce);
+            rig.run_provider(&context, false);
+            let owner = HostedOwner {
+                provider: "claude".into(), discord_token_hash: shared.token_hash.clone(),
+                channel_id: channel.to_string(), logical_key: logical.clone(), owner_node: NODE.into(),
+                runtime_root: "/adk/runtime".into(),
+            };
+            let record = HostedExecution {
+                schema: 1, state: HostedState::Bound, execution_nonce: nonce.clone(),
+                expected: Some(rig.expected(&nonce)),
+                location: Some(HostedLocation {
+                    host: "herdr".into(), execution_node: NODE.into(), endpoint_config_key: endpoint_key,
+                    socket_addr: rig.socket().display().to_string(), named_session: SESSION.into(), pane_id: PANE.into(),
+                }),
+                source_ref: SourceRef {
+                    runtime_root: owner.runtime_root.clone(), channel: channel.to_string(), provider: "claude".into(),
+                    logical_key: logical.clone(), execution_nonce: nonce, initial_source: None, baseline_event_seq: None,
+                },
+                owner,
+            };
+            sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,claude_session_id,hosted_execution,instance_id) VALUES ($1,'claude','idle','discord_channel',$2,$3,'/work',$4,$5,$6)")
+                .bind(channel_key(&shared, &logical)).bind(&shared.token_hash).bind(channel.to_string()).bind(native).bind(serde_json::to_value(&record).unwrap()).bind(NODE)
+                .execute(&pool).await.unwrap();
+            rig.answer("pane.get", json!({"type":"pane_info","pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,"cwd":"/work","foreground_cwd":"/work"}}));
+            rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":ready,"revision":1,"truncated":false}}));
+
+            let unverified = compact::notice(&shared, channel, &logical, ClaudeSlashPassthrough::Compact).await;
+            assert_eq!(unverified, "/compact를 전달하지 않았어요. 현재 Claude pane에 입력할 수 있는 상태인지 확인하지 못했습니다");
+            assert!(rig.sends().is_empty(), "an unverified host receives no key");
+            std::fs::write(
+                crate::services::tmux_common::session_temp_path(&logical, "host_kind"),
+                "herdr",
+            ).unwrap();
+
+            let legacy = passthrough_block(&shared, &ProviderKind::Claude, channel.get(), &logical, ClaudeSlashPassthrough::Compact).await;
+            assert!(legacy.is_some(), "the old path refuses this Herdr execution");
+            assert!(rig.sends().is_empty());
+            let notice = compact::notice(&shared, channel, &logical, ClaudeSlashPassthrough::Compact).await;
+            assert!(notice.contains("전달했습니다"), "{notice}");
+            let sends = rig.sends();
+            assert_eq!(sends.len(), 2);
+            assert!(sends.iter().all(|p| p["pane_id"] == PANE));
+            assert_eq!(sends[0]["text"], "/compact");
+            assert_eq!(sends[1]["keys"], json!(["enter"]));
+            assert!(tmux.sends().is_empty());
+            assert_compact_relay(&shared, channel, &logical, sends[0]["text"].as_str().unwrap()).await;
+
+            let approved = compact::prepare(&shared, channel, &logical).await.unwrap();
+            rig.run_provider(&context, true);
+            assert!(matches!(approved.send(&shared, channel).await, Outcome::Refused(_)));
+            assert_eq!(rig.sends(), sends, "replacement receives no key");
+
+            let source = Rig::new();
+            source.assistant("previous turn finished");
+            source.terminal();
+            assert!(source.ready(), "the tmux fixture has a ready transcript");
+            let notice = compact::notice(&shared, tmux_channel, &source.session, ClaudeSlashPassthrough::Compact).await;
+            assert!(notice.contains("전달했습니다"), "{notice}");
+            assert_eq!(tmux.body(), "/compact");
+            assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
+            assert_eq!(rig.sends(), sends);
+
+            pool.close().await;
+            db.drop().await;
+        });
+    }
+
+    async fn assert_compact_relay(
+        shared: &std::sync::Arc<SharedData>,
+        channel: poise::serenity_prelude::ChannelId,
+        logical: &str,
+        submitted: &str,
+    ) {
+        use crate::services::discord::{
+            inflight,
+            tui_prompt_relay::{relay_e2e::discord_mock, relay_observed_prompt},
+        };
+        use crate::services::tui_prompt_dedupe as dedupe;
+
+        let mock = discord_mock::DiscordMockState::new();
+        mock.allow_channel(channel.get());
+        mock.park_first_placeholder
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
+        shared
+            .http
+            .cached_serenity_ctx
+            .set(discord_mock::serenity_context(proxy, gateway).await)
+            .unwrap();
+        dedupe::register_tmux_channel(logical, channel.get());
+        let mut observed = dedupe::subscribe_observed_prompts();
+
+        let row = serde_json::json!({"type":"user", "uuid":uuid::Uuid::new_v4().to_string(),
+            "message":{"role":"user", "content":format!("<command-name>{submitted}</command-name>\n<command-message>compact</command-message>")}});
+        let (prompt, entry_id) =
+            dedupe::extract_claude_transcript_user_prompt_with_entry_id(&row).unwrap();
+        dedupe::hosted_source::observe_claude_record_at(
+            logical,
+            &prompt,
+            (entry_id.as_deref(), None),
+            chrono::Utc::now(),
+            None,
+        );
+        let observation = tokio::time::timeout(std::time::Duration::from_secs(5), observed.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(observation.tmux_session_name, logical);
+        relay_observed_prompt(shared, observation).await;
+
+        let delivered = mock.delivered_texts();
+        assert_eq!(delivered.len(), 1, "{delivered:?}");
+        assert!(delivered[0].starts_with("-# 🧹 "), "{delivered:?}");
+        assert!(!delivered[0].contains('⏳'), "{delivered:?}");
+        assert!(!dedupe::external_input_relay_lease_present(
+            "claude",
+            logical,
+            channel.get()
+        ));
+        assert!(!inflight::inflight_state_file_exists(
+            &ProviderKind::Claude,
+            channel.get()
+        ));
+        server.abort();
+    }
+
     // A passthrough to a kept session is refused before any tmux probe by its name; a
     // legacy row, or no row yet, probes the pane as in main.
     #[tokio::test]
     async fn passthrough_is_refused_before_probing_a_kept_session_pg() {
+        use poise::serenity_prelude::ChannelId;
         let _root = crate::config::TestRuntimeRootGuard::new();
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
@@ -496,20 +660,18 @@ mod host_guard_tests {
                 .unwrap();
             tmux.take_calls();
             let command = ClaudeSlashPassthrough::Compact;
-            let block = passthrough_block(&shared, &provider, channel, &name, command).await;
+            let notice = compact::notice(&shared, ChannelId::new(channel), &name, command).await;
             let probes = tmux.take_calls();
             if case.admitted() {
-                assert_eq!(
-                    block,
-                    Some(live_session_required_notice(command)),
-                    "{case:?}"
+                assert!(
+                    notice.contains(&live_session_required_notice(command)),
+                    "{case:?}: {notice}"
                 );
                 assert!(!probes.is_empty(), "{case:?}: main probes the pane");
             } else {
-                let notice = block.expect("a kept session refuses the passthrough");
                 assert!(
                     notice.starts_with("/compact를 전달하지 않았어요"),
-                    "{notice}"
+                    "{case:?}: {notice}"
                 );
                 assert_eq!(probes, Vec::<String>::new(), "{case:?}: no tmux probe");
             }
@@ -520,15 +682,13 @@ mod host_guard_tests {
             &[(remote_channel, "remote-node")],
         );
         tmux.take_calls();
-        let notice = passthrough_block(
+        let notice = compact::notice(
             &shared,
-            &provider,
-            remote_channel,
+            ChannelId::new(remote_channel),
             "foreign-pane",
             ClaudeSlashPassthrough::Compact,
         )
-        .await
-        .unwrap();
+        .await;
         assert!(
             notice.starts_with("/compact를 전달하지 않았어요"),
             "{notice}"
