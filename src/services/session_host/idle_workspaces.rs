@@ -8,9 +8,9 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::herdr_launch::workspace_marker;
 
-pub fn spawn(pool: PgPool, minutes: Option<u64>) {
+pub fn spawn(pool: PgPool, node: Option<String>, minutes: Option<u64>) {
     let (Some(node), Some(root), false) = (
-        crate::config::session_hosts::local_node(),
+        node,
         crate::config::runtime_root(),
         herdr_registry::registry().is_empty(),
     ) else {
@@ -81,14 +81,12 @@ async fn sweep_channel(
             candidates.push(record);
         }
     }
-    if let Err(error) = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         for record in &candidates {
             herdr_registry::registry().sweep_idle_channel(record, &current, busy, idle_for);
         }
     })
     .await
-    {
-        tracing::warn!(%channel, %error, "Herdr idle workspace scan interrupted");
-    }
+    .map_err(|error| sqlx::Error::Io(std::io::Error::other(error)))?;
     tx.rollback().await
 }

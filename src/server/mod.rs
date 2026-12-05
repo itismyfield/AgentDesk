@@ -361,6 +361,7 @@ pub(crate) async fn run(
     if let Some(pool) = pg_pool.clone() {
         crate::services::session_host::idle_workspaces::spawn(
             pool,
+            crate::config::session_hosts::local_node(),
             config.session_hosts.herdr.idle_workspace_minutes,
         );
     }
