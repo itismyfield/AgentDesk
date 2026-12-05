@@ -1,9 +1,11 @@
 """Exercise shared libtest and fallback without compiling or running Rust."""
 
+from contextlib import chdir
 import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -236,6 +238,58 @@ class LibTestArtifactTests(unittest.TestCase):
             self.assertEqual(artifact.run(["cargo", "test", "--lib"], self.root), 1)
         self.assertEqual(call.call_count, 1)
         self.assertEqual(call.call_args.args[0], [str(self.directory / "lib-tests")])
+
+    def test_archive_args_use_lf_on_windows(self):
+        out = self.root / "nightly archives" / "nextest"
+        upper = self.root / "crates/adk-upper-fixture"
+        upper.mkdir(parents=True)
+        (upper / "Cargo.toml").write_text('[package]\nname = "adk-upper-fixture"\n')
+        write_text = Path.write_text
+
+        def windows_write_text(path, text, encoding=None, errors=None, newline=None):
+            return write_text(path, text, encoding=encoding, errors=errors,
+                              newline="\r\n" if newline is None else newline)
+
+        def run_archive_command(argv, **kwargs):
+            if argv == ["git", "rev-parse", "HEAD"]:
+                return subprocess.CompletedProcess(argv, 0, "a" * 40 + "\n")
+            if argv[:3] == ["cargo", "nextest", "archive"]:
+                Path(argv[argv.index("--archive-file") + 1]).write_bytes(b"archive fixture")
+                return subprocess.CompletedProcess(argv, 0)
+            self.assertEqual(argv[:3], ["cargo", "nextest", "list"])
+            return subprocess.CompletedProcess(argv, 0, '{"rust-suites": {}}')
+
+        with (chdir(self.root), patch.object(subprocess, "run", side_effect=run_archive_command),
+              patch.object(Path, "write_text", windows_write_text)):
+            self.assertEqual(nextest_ci.main(["archive", "--output", str(out),
+                                              "--workspace-remap", str(self.root)]), 0)
+
+        # Keep the real Bash reader and capture the arguments at the plan boundary.
+        script = Path(SPEC.origin).with_name("nextest-native.sh")
+        native = subprocess.run(
+            ["bash", "-c", r"""
+                git() { printf '%s\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; }
+                cargo() { printf 'cargo-nextest 0.9.149\n'; }
+                rustc() { printf 'host: x86_64-pc-windows-msvc\n'; }
+                python3() {
+                    if [[ $1 == scripts/ci/nextest_ci.py && $2 == plan ]]; then
+                        shift 2
+                        printf '%s\0' "$@"
+                    fi
+                }
+                source "$1" windows windows-lib pg-classifier prepare
+            """, "nextest-native", str(script)],
+            cwd=self.root, env={"RUNNER_TEMP": str(out.parent), "GITHUB_WORKSPACE": str(self.root)},
+            capture_output=True, timeout=10,
+        )
+        self.assertEqual(native.returncode, 0, native.stderr.decode())
+        plan_args = native.stdout.decode().split("\0")[:-1]
+        with patch.object(nextest_ci, "cmd_plan", return_value=0) as plan:
+            self.assertEqual(nextest_ci.main(["plan", *plan_args]), 0)
+        self.assertEqual(plan.call_args.args[0].archive, [
+            str(out / "lib-tests.tar.zst"),
+            str(out / "lib-tests-adk-upper-fixture.tar.zst"),
+        ])
 
     def nextest_source(self):
         source = self.root / "nextest"
