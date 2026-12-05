@@ -18,7 +18,7 @@ use crate::services::discord::turn_bridge::tmux_runtime::judged_stop_test_suppor
 use crate::services::discord::turn_bridge::tmux_runtime::stop_host::StopTarget;
 use crate::services::discord::turn_bridge::tmux_runtime::stop_host::tests::{
     FakeHerdr, Fixture, Mark, NOT_TMUX, SERVERS, Server, bound_token, generating_turn,
-    herdr_target, mark, run,
+    herdr_target, mark, preserve_stop_cases, run,
 };
 use crate::services::discord::{SharedData, inflight};
 use crate::services::engine_runtime::health_port::InflightDisposition;
@@ -129,8 +129,7 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
         let mut n = 0;
         for server in SERVERS {
             fx.serve(server);
-            let hosts = NOT_TMUX.into_iter().chain([Mark::Absent]);
-            for (host, named) in hosts.flat_map(|host| [(host, true), (host, false)]) {
+            for (host, named) in preserve_stop_cases(server) {
                 n += 1;
                 let channel = ChannelId::new(5_340_610_000 + n * 10);
                 let name = format!("AgentDesk-claude-p6asb-tl-{n}");
@@ -161,6 +160,7 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
                 assert_eq!(fx.take_calls(), Vec::<String>::new(), "{case}");
             }
         }
+        assert_eq!(n, 14);
     });
 }
 

@@ -1,7 +1,7 @@
 use reqwest::header::HeaderMap;
 use serde_json::{Map, Value};
 
-use super::super::{parse_header_i64, parse_header_reset};
+use super::super::rate_limit_headers::{parse_header_i64, parse_header_reset};
 
 /// Fetch rate limits from the OpenAI API via the models endpoint (free, read-only).
 /// Parses `x-ratelimit-*` response headers into bucket format.
