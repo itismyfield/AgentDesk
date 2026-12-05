@@ -14,7 +14,9 @@ use super::super::super::session_enrichment::{
 };
 use super::super::super::{HealthRegistry, ProviderEntry};
 use super::super::HealthStatus;
-use crate::services::discord::tmux_watcher_registry::AuthoritativeSessionBinding;
+use crate::services::discord::tmux_watcher_registry::{
+    AuthoritativeSessionBinding, owner_observation_epoch, with_owner_publication,
+};
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 
@@ -81,8 +83,10 @@ impl HealthRegistry {
             let left = deadline.saturating_duration_since(Instant::now());
             let mut tmux = waiting.tmux.with_remaining(left);
             let idle = waiting.still_idle(&mut tmux);
-            if timeout_at(deadline, idle).await.unwrap_or(false) {
-                waiting.withdraw(&mut status, &mut json);
+            if let Ok(Some(epoch)) = timeout_at(deadline, idle).await {
+                let _ = with_owner_publication(epoch, |_| {
+                    waiting.withdraw(&mut status, &mut json);
+                });
             }
         }
         (status, json)
@@ -90,9 +94,8 @@ impl HealthRegistry {
 }
 
 impl Awaiting {
-    /// Every owner seen is witnessed absent, and after that the channel still has those owners
-    /// only, no watcher, no in-flight row and an idle mailbox.
-    async fn still_idle(&self, tmux: &mut TmuxObservationBudget) -> bool {
+    /// Tie the owner probes and mailbox read to one registry epoch.
+    async fn still_idle(&self, tmux: &mut TmuxObservationBudget) -> Option<u64> {
         let Self {
             shared,
             provider_kind,
@@ -100,18 +103,34 @@ impl Awaiting {
             owners,
             ..
         } = self;
-        if !owned_executors_absent(owners, tmux).await {
-            return false;
-        }
+        let epoch = owner_observation_epoch()?;
         let bound = shared
             .tmux_watchers
             .authoritative_session_bindings(*channel);
-        let row =
-            discord::inflight::load_inflight_state_read_only_result(provider_kind, channel.get());
-        session_names(&bound) == *owners
-            && shared.tmux_watchers.channel_binding(channel).is_none()
-            && matches!(row, Ok(None))
-            && mailbox_idle(&discord::mailbox_snapshot(shared, *channel).await)
+        let row_absent = || {
+            matches!(
+                discord::inflight::load_inflight_state_read_only_result(
+                    provider_kind,
+                    channel.get()
+                ),
+                Ok(None)
+            )
+        };
+        if session_names(&bound) != *owners
+            || shared.tmux_watchers.channel_binding(channel).is_some()
+            || !owned_executors_absent(owners, tmux).await
+            || !row_absent()
+        {
+            return None;
+        }
+        let mailbox = shared.mailbox_peek(*channel)?;
+        let snapshot = mailbox.try_snapshot().await.ok()?;
+        (mailbox_idle(&snapshot)
+            && row_absent()
+            && shared
+                .mailbox_peek(*channel)
+                .is_some_and(|current| current.same_actor(&mailbox)))
+        .then_some(epoch)
     }
 
     /// Moves the vote beside the degraded reasons. Every `Degraded` of a snapshot names a reason,
