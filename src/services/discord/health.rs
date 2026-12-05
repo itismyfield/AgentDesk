@@ -22,6 +22,7 @@ use crate::services::provider::ProviderKind;
 //     send-to-agent/outbound dispatch, re-exported here for compatibility
 pub(in crate::services::discord) mod boot_hold;
 mod consumer_ports;
+mod e2e_cells;
 pub(super) use consumer_ports::registry_for;
 pub(crate) use consumer_ports::resume_ports;
 mod headless_turn;

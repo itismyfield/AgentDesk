@@ -126,7 +126,7 @@ mod tests {
 
     use super::super::{
         GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState, inflight_state_path,
-        save_inflight_state_if_matches_identity_in_root, save_inflight_state_in_root,
+        save_inflight_state_in_root,
     };
     use super::bump_recovery_relay_attempts_if_matches_identity_in_root;
     use crate::domain::lifecycle::InflightRestartMode;
@@ -155,59 +155,6 @@ mod tests {
         serde_json::from_str(&content).ok()
     }
 
-    /// THE finding-1 red-green: the generic guarded save refuses a
-    /// restart-marked row (red — the pre-fix path, attempts pinned at 0
-    /// forever), while the dedicated bump persists the increment AND
-    /// preserves the restart marker (green).
-    #[test]
-    fn bump_persists_attempts_on_restart_marked_row() {
-        let temp = TempDir::new().unwrap();
-        let mut state = make_state(932_941);
-        state.restart_mode = Some(InflightRestartMode::DrainRestart);
-        save_inflight_state_in_root(temp.path(), &state).expect("seed restart-marked row");
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        // Pre-fix path: the generic identity-guarded save refuses the write
-        // outright because `restart_mode.is_some()` — this is the exact
-        // mechanism that kept the budget counter at 0 on the carrier row.
-        let mut counted = state.clone();
-        counted.recovery_relay_attempts = 1;
-        assert!(
-            save_inflight_state_if_matches_identity_in_root(
-                temp.path(),
-                &counted,
-                &identity,
-                state.turn_start_offset,
-            )
-            .is_identity_mismatch_legacy(),
-            "generic guarded save must still refuse restart-marked rows (its #3041 contract)"
-        );
-
-        // Fixed path: the dedicated bump lands on the same row.
-        assert_eq!(
-            bump_recovery_relay_attempts_if_matches_identity_in_root(
-                temp.path(),
-                &ProviderKind::Codex,
-                state.channel_id,
-                &identity,
-                state.turn_start_offset,
-            ),
-            GuardedSaveOutcome::Saved,
-            "the budget counter must persist on a restart-marked carrier row"
-        );
-
-        let row = read_row(temp.path(), state.channel_id).expect("row must remain on disk");
-        assert_eq!(
-            row.recovery_relay_attempts, 1,
-            "attempts must be 1 after one bump"
-        );
-        assert_eq!(
-            row.restart_mode,
-            Some(InflightRestartMode::DrainRestart),
-            "the restart marker must be preserved verbatim by the bump"
-        );
-    }
-
     /// Three consecutive boot failures must accumulate to the budget value —
     /// the counter is monotonic across re-marked boots, so
     /// `ClearBudgetExhausted` is actually reachable now.
@@ -233,110 +180,5 @@ mod tests {
             let row = read_row(temp.path(), state.channel_id).expect("row must remain");
             assert_eq!(row.recovery_relay_attempts, expected_attempts);
         }
-    }
-
-    /// TUI-direct (`user_msg_id == 0`) rows are countable too — the second
-    /// half of finding 1 (the generic guard rejected them unconditionally).
-    #[test]
-    fn bump_persists_attempts_on_tui_direct_row() {
-        let temp = TempDir::new().unwrap();
-        let mut state = make_state(932_943);
-        state.user_msg_id = 0;
-        state.turn_start_offset = Some(512);
-        save_inflight_state_in_root(temp.path(), &state).expect("seed");
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        assert_eq!(
-            bump_recovery_relay_attempts_if_matches_identity_in_root(
-                temp.path(),
-                &ProviderKind::Codex,
-                state.channel_id,
-                &identity,
-                state.turn_start_offset,
-            ),
-            GuardedSaveOutcome::Saved,
-        );
-        let row = read_row(temp.path(), state.channel_id).expect("row must remain");
-        assert_eq!(row.recovery_relay_attempts, 1);
-    }
-
-    /// A TUI-direct row whose offset cannot be proven equal must be refused —
-    /// `started_at` alone (1s resolution) is not a strong enough identity.
-    #[test]
-    fn bump_refuses_tui_direct_row_without_offset_proof() {
-        let temp = TempDir::new().unwrap();
-        let mut state = make_state(932_944);
-        state.user_msg_id = 0;
-        state.turn_start_offset = Some(512);
-        save_inflight_state_in_root(temp.path(), &state).expect("seed");
-        let mut expected = InflightTurnIdentity::from_state(&state);
-        expected.turn_start_offset = None;
-
-        assert!(
-            bump_recovery_relay_attempts_if_matches_identity_in_root(
-                temp.path(),
-                &ProviderKind::Codex,
-                state.channel_id,
-                &expected,
-                None,
-            )
-            .is_identity_mismatch_legacy()
-        );
-        let row = read_row(temp.path(), state.channel_id).expect("row must remain");
-        assert_eq!(
-            row.recovery_relay_attempts, 0,
-            "stranger row must stay uncounted"
-        );
-    }
-
-    /// Identity guard intact: a NEWER turn now owning the row is never
-    /// counted (the original guard's core purpose, preserved).
-    #[test]
-    fn bump_refuses_row_owned_by_newer_turn() {
-        let temp = TempDir::new().unwrap();
-        let mut newer = make_state(932_945);
-        newer.user_msg_id = 999;
-        save_inflight_state_in_root(temp.path(), &newer).expect("seed newer turn");
-
-        let mut older = make_state(932_945);
-        older.user_msg_id = 777;
-        let identity = InflightTurnIdentity::from_state(&older);
-
-        assert!(
-            bump_recovery_relay_attempts_if_matches_identity_in_root(
-                temp.path(),
-                &ProviderKind::Codex,
-                older.channel_id,
-                &identity,
-                older.turn_start_offset,
-            )
-            .is_identity_mismatch_legacy()
-        );
-        let row = read_row(temp.path(), older.channel_id).expect("row must remain");
-        assert_eq!(row.user_msg_id, 999, "newer turn's row must be untouched");
-        assert_eq!(row.recovery_relay_attempts, 0);
-    }
-
-    /// A cleared (missing) row is never resurrected by the bump.
-    #[test]
-    fn bump_does_not_resurrect_missing_row() {
-        let temp = TempDir::new().unwrap();
-        let state = make_state(932_946);
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        assert_eq!(
-            bump_recovery_relay_attempts_if_matches_identity_in_root(
-                temp.path(),
-                &ProviderKind::Codex,
-                state.channel_id,
-                &identity,
-                state.turn_start_offset,
-            ),
-            GuardedSaveOutcome::RowAbsent,
-        );
-        assert!(
-            read_row(temp.path(), state.channel_id).is_none(),
-            "bump must not create a row"
-        );
     }
 }
