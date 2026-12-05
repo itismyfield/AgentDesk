@@ -37,9 +37,6 @@ impl DialogWait {
         let Some(dialog) = detect_claude_startup_dialog(&snapshot.pane_tail) else {
             return Ok(false);
         };
-        if self.readiness == PromptReadinessKind::LocalControl {
-            return Ok(true);
-        }
         match plan_startup_dialog_response(&dialog) {
             StartupDialogPlan::FailUntrustedWorkspace { workspace } => Err(format!(
                 "claude tui startup blocked by workspace trust dialog for untrusted path '{workspace}'; refusing to auto-trust; fix the agent/channel workspace mapping so claude does not spawn there"
