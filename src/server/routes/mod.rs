@@ -43,6 +43,7 @@ mod imessage_input_notice_tests;
 pub(crate) mod kakao_calendar;
 pub mod kanban;
 pub mod kanban_repos;
+mod local_quotas;
 mod maintenance;
 pub mod memory_api;
 pub mod message_outbox;
@@ -595,14 +596,14 @@ pub(super) fn api_router_with_dashboard_access(
 fn compose_api_router(state: AppState) -> ApiRouter {
     let runtime = Router::new()
         .merge(domains::access::router(state.clone()))
-        .merge(domains::runtime::router(state.clone()));
+        .merge(domains::runtime::router(state.clone()))
+        .merge(domains::analytics::router(state.clone()));
     if !state.config.cluster.runtime_profile.modules().admin_api {
         return runtime;
     }
     runtime
         .merge(domains::onboarding::router(state.clone()))
         .merge(domains::agents::router(state.clone()))
-        .merge(domains::analytics::router(state.clone()))
         .merge(domains::kanban::router(state.clone()))
         .merge(domains::reviews::router(state.clone()))
         .merge(domains::ops::router(state.clone()))

@@ -594,10 +594,6 @@ impl NoticeReaderProbe {
         Reading::bound(observed, stamp, Some(self.probe.watch.clone()), Some(label))
     }
 
-    pub fn unreadable_seq(&self) {
-        *lock(&self.probe.fake.seq) = Err("unreadable seq".into());
-    }
-
     pub fn force_retry_due(&self) {
         let mut watch = lock(&self.probe.watch);
         let Outcome::Unreadable { retry_at } = &mut watch.outcome else {
@@ -626,18 +622,6 @@ impl NoticeReaderProbe {
         *lock(&self.probe.fake.events) = Ok(vec![binding]);
         *lock(&self.probe.fake.seq) = Ok(1);
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn resumed_notice_observations(root: &Path) -> (NoticeObservation, usize, NoticeObservation) {
-    let (probe, path) = codex_probe(root, &[codex("task_started", "A")]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    let blocked = json!({"type":"response_item","payload":{"type":"unknown_item","id":"x"}});
-    write(&path, &[blocked, codex("turn_aborted", "B")]);
-    let resumed = strict_reading(&probe).notice_observation();
-    let jobs = probe.run_jobs();
-    let boundary = strict_reading(&probe).notice_observation();
-    (resumed, jobs, boundary)
 }
 
 #[cfg(test)]

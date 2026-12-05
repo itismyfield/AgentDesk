@@ -166,6 +166,54 @@ async fn at(channel: u64, start: u64, ms: u64) {
     tokio::time::sleep(Duration::from_millis((start + ms).saturating_sub(now))).await;
 }
 
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_799;
+    let mailbox = owner(&registry, channel, 1).await;
+    let mut next = original(channel, 1);
+    next.author_id += 1;
+    admit(&mailbox, &next, AdmissionTicket::new()).await;
+    test_clock::pin(channel, NOTICE_START);
+    let claimed = mailbox.clone();
+    let (handed, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let handoff: Handoff = Arc::new(move |front| {
+        let (mailbox, handed) = (claimed.clone(), handed.clone());
+        Box::pin(async move {
+            let message = front.1.message_id;
+            handed.send(message).unwrap();
+            if message == original(channel, 0).message_id {
+                let claim = claim_turn(&mailbox, message, &front);
+                assert!(await_within(claim, WAIT_CAP).await?.is_some());
+                return Err("NotSent(\"idle_unobserved\")".into());
+            }
+            Ok(())
+        })
+    });
+    wake(Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        handoff,
+        settled: None,
+        notice: None,
+    }));
+    let expected = [original(channel, 0).message_id; 3];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    for message in expected.into_iter().chain([next.message_id]) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert_eq!(await_within(seen.recv(), remaining).await, Some(message));
+    }
+    let after = await_within(snapshot(&mailbox), WAIT_CAP).await;
+    assert_eq!(after["items"].as_array().unwrap().len(), 1);
+    let retained = &after["retained_inputs"][0];
+    assert_eq!(retained["disposition"], "known_not_sent", "{after}");
+    assert_eq!(
+        retained["notice"],
+        json!({"kind":"retained_retry_required","enqueued":false})
+    );
+}
+
 /// A person's screen pauses the front's delay clock, even across one failed watch read.
 /// Consecutive failures restart the clock and retain the front unsent after ten minutes.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
