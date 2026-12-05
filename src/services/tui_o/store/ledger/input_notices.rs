@@ -226,6 +226,17 @@ impl NoticeEvidence {
     }
 }
 
+#[cfg(test)]
+impl NoticeEvidence {
+    pub(crate) fn prompt(&self) -> Option<String> {
+        self.prompt.clone()
+    }
+
+    pub(crate) fn retained_prompt_bytes_for_test(&self) -> usize {
+        self.prompt.as_ref().map_or(0, String::capacity)
+    }
+}
+
 impl MigrationSnapshot {
     fn contains(&self, record: &SourceRange) -> bool {
         self.sources.iter().any(|source| {
