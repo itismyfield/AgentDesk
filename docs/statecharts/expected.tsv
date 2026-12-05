@@ -1190,6 +1190,7 @@ input-single-path/NativeCompletionRecordFixedHeldIntakeResidue.cfg	NativeComplet
 input-single-path/NativeCompletionRecordFixedIntakeResidue.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedNoDispatchId.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedNormal.cfg	NativeCompletionRecord	-	-
+input-single-path/NativeCompletionRecordFixedNotSentCopyIntakeResidue.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedPromptOnlyId.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedRegistryContended.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedUnreadable.cfg	NativeCompletionRecord	-	-
@@ -1202,6 +1203,7 @@ input-single-path/NativeCompletionRecordInputReactionBootBefore.cfg	NativeComple
 input-single-path/NativeCompletionRecordInputReactionLiveBefore.cfg	NativeCompletionRecord	-	InputEventuallyDone
 input-single-path/NativeCompletionRecordIntakeResidueBefore.cfg	NativeCompletionRecord	-	SettledIntakeResidueEventuallyClears
 input-single-path/NativeCompletionRecordNativeWithoutIdBefore.cfg	NativeCompletionRecord	WorkAtMostOnce	-
+input-single-path/NativeCompletionRecordNotSentCopyHoldsBefore.cfg	NativeCompletionRecord	-	SettledIntakeResidueEventuallyClears
 input-single-path/NativeCompletionRecordOrderingBefore.cfg	NativeCompletionRecord	NoCleanupBeforeRecordStage	ScheduledEventuallySettles,TranscriptEventuallyRecorded,WorkEventuallyCompleted
 input-single-path/NativeCompletionRecordRegistryContendedBefore.cfg	NativeCompletionRecord	-	ScheduledEventuallySettles,TranscriptEventuallyRecorded,WorkEventuallyCompleted
 input-single-path/NativeCompletionRecordSelectorBefore.cfg	NativeCompletionRecord	-	SelectorEventuallyStored
