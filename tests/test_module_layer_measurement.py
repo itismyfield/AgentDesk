@@ -102,6 +102,43 @@ pub fn write() { url::Url::parse("https://example.test/").unwrap(); }
             [(caller, "direct::queries::missing")],
         )
 
+    def test_service_server_backflow_reads_workspace_crate_roots(self):
+        from audit_maintainability.checks.service_server_backflow import CHECK
+        from tests.test_audit_maintainability import _FakeSrcTree
+
+        shared_root = "src/db/adk_store_lib.rs"
+        member_root = "crates/extra/library.rs"
+        local_alias = "mod server {}\nuse server as srv;\n"
+        files = {
+            "Cargo.toml": '[workspace]\nmembers = ["crates/adk-store", "crates/extra"]\n',
+            "crates/adk-store/Cargo.toml": f'''
+[package]
+name = "adk-store"
+version = "0.1.0"
+edition = "2024"
+[lib]
+path = "../../{shared_root}"
+''',
+            "crates/extra/Cargo.toml": '''
+[package]
+name = "extra"
+version = "0.1.0"
+edition = "2024"
+[lib]
+path = "library.rs"
+''',
+            shared_root: local_alias + "mod child {\n" + local_alias + "}\nmod sibling;\n",
+            member_root: local_alias,
+            "src/db/sibling.rs": local_alias,
+        }
+        with _FakeSrcTree(files):
+            findings = list(CHECK.runner(set()))
+
+        self.assertEqual(
+            [(finding.rule, finding.file, finding.line) for finding in findings],
+            [("service_server_backflow", root, 2) for root in (member_root, shared_root)],
+        )
+
     def test_macro_expression_evidence_keeps_literals_operators_and_balanced_groups(self):
         from audit_maintainability.checks.module_layers import _call_expressions
         with TemporaryDirectory() as temporary:
