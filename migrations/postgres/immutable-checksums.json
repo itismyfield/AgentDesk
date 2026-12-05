@@ -1005,6 +1005,11 @@
       "path": "migrations/postgres/0208_discord_a2ui_cards.sql",
       "sha256": "531ba4265d6225ffcd0bdcb0bed7a7940e5a859e05ae1381258a6c2e565d0116",
       "version": 208
+    },
+    {
+      "path": "migrations/postgres/0215_intake_outbox_status_validate.sql",
+      "sha256": "d751649e0cefd133ce9f680db08427950c052e6fde149e8ac5c0619d6f270257",
+      "version": 215
     }
   ],
   "version": 1
