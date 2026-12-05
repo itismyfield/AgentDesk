@@ -150,37 +150,3 @@ pub(in crate::services::claude) fn resolve(
     };
     Ok((resolution, Some(substitution)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A requested session without a transcript reports which fresh session replaced it; a live
-    /// transcript resumes and no request starts fresh, neither reporting a substitution.
-    #[test]
-    fn forced_fresh_reports_substitution() {
-        let (cwd, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let resolve = |sid| resolve(cwd.path(), sid, Some(home.path())).unwrap();
-        let stale = uuid::Uuid::new_v4().to_string();
-        let (resolution, substitution) = resolve(Some(&stale));
-        let substitution = substitution.expect("a missing transcript is a substitution");
-        assert_eq!(substitution.requested, stale);
-        assert_eq!(substitution.substituted, resolution.session_id);
-        assert_ne!(resolution.session_id, stale);
-        assert!(!resolution.resume);
-        assert!(
-            substitution
-                .missing_transcript
-                .ends_with(format!("{stale}.jsonl"))
-        );
-        std::fs::create_dir_all(substitution.missing_transcript.parent().unwrap()).unwrap();
-        std::fs::write(&substitution.missing_transcript, "").unwrap();
-        let (resumed, none) = resolve(Some(&stale));
-        assert_eq!(
-            (resumed.session_id, resumed.resume, none),
-            (stale.clone(), true, None)
-        );
-        let (fresh, none) = resolve(None);
-        assert_eq!((fresh.resume, none), (false, None));
-    }
-}

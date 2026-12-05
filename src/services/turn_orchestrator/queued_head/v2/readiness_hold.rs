@@ -130,12 +130,16 @@ impl Owner {
     }
 
     /// Starts the wait clock of the uncapped front a drive granted: its stored hold's start, else
-    /// `now`. Kept in memory only; the first reserve or start wait records it.
+    /// the start an earlier grant of the same original opened, else `now`. Kept in memory only;
+    /// the first reserve or start wait records it, and only an ended episode clears it.
     #[cfg(unix)]
     pub fn open_episode(&mut self, front: &Front, now: u64) {
         let member = refused::refused_member(&front.1);
         let held = self.snapshot.hold_for_member(&member);
-        let started = held.map_or(now, |hold| hold.started_at_ms);
+        let open = (self.granted.as_ref()).filter(|(granted, _)| *granted == member);
+        let started = (held.map(|hold| hold.started_at_ms))
+            .or_else(|| open.map(|(_, started)| *started))
+            .unwrap_or(now);
         self.granted = Some((member, started));
     }
 
@@ -256,6 +260,7 @@ impl Owner {
             .cloned()
             .collect();
         let mut next = self.snapshot.clone();
+        let scheduled_receipts = next.scheduled_refusal_receipts(unit.iter(), None);
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
         for item in &unit {
             next.items.remove(0);
@@ -269,6 +274,7 @@ impl Owner {
                 identity: expected.identity.clone(),
             },
             members: unit.iter().map(refused::refused_member).collect(),
+            scheduled_receipts,
             reason: format!("readiness_deadline: {}", expected.cause),
             notice: NoticeIntent {
                 kind: refused::READINESS_UNPROVEN.into(),
@@ -463,7 +469,20 @@ impl SnapshotV2 {
                 || hold.identity != member.identity
                 || hold.fingerprint != member.fingerprint
         });
-        self.readiness_holds.len() != before
+        // Its notice keeps its message, but a later episode times its stages from its own start;
+        // a request still open keeps the pin until it settles.
+        let mut unpinned = false;
+        for notice in (self.hold_notices.iter_mut()).filter(|notice| notice.names(member)) {
+            if notice.started_at_ms.is_none() || notice.episode_ended {
+                continue;
+            }
+            unpinned = true;
+            match notice.pending {
+                Some(_) => notice.episode_ended = true,
+                None => notice.started_at_ms = None,
+            }
+        }
+        self.readiness_holds.len() != before || unpinned
     }
 
     /// A retry keeps the first deadline and the first unit it covers.

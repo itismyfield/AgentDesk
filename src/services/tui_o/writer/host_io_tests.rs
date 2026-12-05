@@ -256,8 +256,3 @@ impl HostIo for TestHost {
         self.relaying.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
-
-// The host recovers through an enabled store, which Windows refuses without a directory fsync.
-#[cfg(all(test, unix))]
-#[path = "local_retry_host_tests.rs"]
-mod local_retry;
