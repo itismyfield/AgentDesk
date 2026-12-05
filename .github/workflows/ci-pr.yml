@@ -376,6 +376,7 @@ jobs:
               - 'src/services/discord/mcp_credential_watcher.rs'
               - 'src/services/discord/mod.rs'
               - 'src/services/discord/model_catalog/**'
+              - 'src/services/discord/model_picker_interaction.rs'
               - 'src/services/discord/monitoring_status_inline_tests.rs'
               - 'src/services/discord/org_writer.rs'
               - 'src/services/discord/outbound/**'
