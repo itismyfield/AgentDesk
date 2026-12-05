@@ -82,7 +82,7 @@ pub mod herdr_registry_for_test {
 }
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr_host::HerdrHost;
-pub use idle_cleanup::{IdleCleanupPreserved, IdleCleanupRequest};
+pub use idle_cleanup::{IdleCleanupPreserved, IdleCleanupRequest, IdleWorkspaceSweep};
 
 pub use herdr::contract::ServerWitness;
 // Dedicated Herdr config upkeep: the boot pass, the 30-second task, doctor and health.

@@ -22,6 +22,101 @@ use crate::services::session_host::herdr::wire::LineJsonFraming;
 
 const HOME: &str = "/srv/herdr-home";
 
+#[test]
+fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
+    use std::fs::{File, FileTimes};
+    use std::os::fd::FromRawFd;
+
+    use crate::services::session_host::{IdleWorkspaceSweep, InteractiveSessionHost};
+    use crate::services::session_host::herdr_host::HerdrHost;
+
+    const KEY: &str = "AgentDesk-codex-test";
+    let now = SystemTime::now();
+    let mut terminals = Vec::new();
+    let mut workspaces = Vec::new();
+    let mut panes = Vec::new();
+    let mut processes = std::collections::HashMap::new();
+    let current_panes = vec!["current-pane".to_owned()];
+    let current_labels = vec![format!("{KEY}#{:032x}", 5)];
+    for (index, (id, input, output, status, foreground)) in [
+        ("expired", 61, 61, "idle", false),
+        ("recent-input", 59, 61, "idle", false),
+        ("recent-output", 61, 59, "idle", false),
+        ("current-pane", 61, 61, "idle", false),
+        ("current-marker", 61, 61, "idle", false),
+        ("agent-status", 61, 61, "working", false),
+        ("agent-process", 61, 61, "idle", true),
+        ("foreign", 61, 61, "idle", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut master, mut slave) = (-1, -1);
+        let mut name = [0; 256];
+        // SAFETY: openpty writes the descriptors and a terminal name into live buffers.
+        let rc = unsafe {
+            libc::openpty(&mut master, &mut slave, name.as_mut_ptr(), std::ptr::null(), std::ptr::null())
+        };
+        assert_eq!(rc, 0);
+        // SAFETY: the successful openpty supplied new descriptors and a NUL-terminated name.
+        let (master, slave, tty) = unsafe {
+            (File::from_raw_fd(master), File::from_raw_fd(slave), std::ffi::CStr::from_ptr(name.as_ptr()))
+        };
+        slave.set_times(FileTimes::new()
+            .set_accessed(now - Duration::from_secs(input * 60))
+            .set_modified(now - Duration::from_secs(output * 60))).unwrap();
+        terminals.push((master, slave));
+        let label = match id {
+            "current-marker" => current_labels[0].clone(),
+            "foreign" => format!("{KEY}-personal"),
+            _ => format!("{KEY}#{:032x}", index + 100),
+        };
+        workspaces.push(json!({"workspace_id": id, "label": label, "pane_count": 1, "tab_count": 1}));
+        panes.push(json!({"pane_id": id, "workspace_id": id, "tab_id": id, "revision": 1, "agent_status": status}));
+        let foreground = if foreground { json!([{"pid": 11, "name": "codex"}]) } else { json!([{"pid": 10}]) };
+        processes.insert(id, json!({"type": "pane_process_info", "process_info": {
+            "pane_id": id, "shell_pid": 10, "foreground_processes": foreground, "tty": tty.to_str().unwrap()
+        }}));
+    }
+
+    let workspaces = Arc::new(Mutex::new(workspaces));
+    let server_workspaces = workspaces.clone();
+    let server = serve(Box::new(move |request, _| {
+        let mut workspaces = server_workspaces.lock().unwrap();
+        match request["method"].as_str().unwrap() {
+            "session.snapshot" => {
+                let present: Vec<_> = panes.iter().filter(|pane| workspaces.iter().any(|workspace| workspace["workspace_id"] == pane["workspace_id"])).collect();
+                json!({"type": "session_snapshot", "snapshot": {"version": "0.9.5", "protocol": 22, "workspaces": *workspaces, "panes": present}})
+            }
+            "pane.process_info" => processes[request["params"]["pane_id"].as_str().unwrap()].clone(),
+            "workspace.close" => {
+                workspaces.retain(|workspace| workspace["workspace_id"] != request["params"]["workspace_id"]);
+                json!({"type": "ok"})
+            }
+            method => panic!("unexpected fixture request {method}"),
+        }
+    }));
+    let endpoint = HerdrEndpoint::new("mac-mini", "pilot", &server.path, "adk").unwrap();
+    let serving = server.serving.clone();
+    let transport = HerdrSocketTransport::new_for_test(&endpoint, HerdrSocketConfig::default(), LineJsonFraming)
+        .with_peer_reader(Box::new(move |_| {
+            let pid = serving.load(Ordering::SeqCst);
+            Ok((pid, start_of(pid)))
+        }));
+    let witness = transport.server_witness().unwrap();
+    let host = HerdrHost::new_for_test(endpoint, transport);
+    let mut sweep = IdleWorkspaceSweep { logical_key: KEY, current_panes: &current_panes,
+        current_labels: &current_labels, dispatch_in_flight: true, idle_for: Duration::from_secs(60 * 60), witness: &witness };
+    host.sweep_idle_workspaces(&sweep);
+    assert_eq!(workspaces.lock().unwrap().len(), 8, "dispatch protects the channel");
+
+    sweep.dispatch_in_flight = false;
+    host.sweep_idle_workspaces(&sweep);
+    let workspaces = workspaces.lock().unwrap();
+    let remaining: Vec<_> = workspaces.iter().map(|w| w["workspace_id"].as_str().unwrap()).collect();
+    assert_eq!(remaining, ["recent-input", "recent-output", "current-pane", "current-marker", "agent-status", "agent-process", "foreign"]);
+}
+
 /// Each serving pid has its own start, so a replaced server never reads as the old one.
 fn start_of(pid: u32) -> ProcessStart {
     ProcessStart {
