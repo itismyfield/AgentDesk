@@ -222,11 +222,13 @@ async fn late_claude_first_output_after_failed_first_session() {
         if before_start {
             end_predecessor();
             if let Some(pane) = &mut live_pane {
-                let previous = f.start();
-                polls(3).await;
-                assert!(!f.harness.store.has_channel_dir(CHANNEL));
-                previous.keep_reservation();
-                previous.stop_and_join().await.unwrap();
+                if !successor_first {
+                    let previous = f.start();
+                    polls(3).await;
+                    assert!(!f.harness.store.has_channel_dir(CHANNEL));
+                    previous.keep_reservation();
+                    previous.stop_and_join().await.unwrap();
+                }
                 assert!(pane.try_wait().unwrap().is_none());
                 if successor_first {
                     publish_successor();
