@@ -111,15 +111,16 @@ async fn actual_quiet_bridge_completion_retires_its_actor_and_durable_inflight()
                 0,
             );
             row.turn_nonce = fixture.token.turn_nonce().map(str::to_owned);
-            row.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
             row.silent_turn = silent;
             inflight::save_inflight_state(&row).unwrap();
-            assert!(
-                inflight::load_inflight_state_read_only(
-                    &fixture.shared.provider,
-                    fixture.channel.get()
-                )
-                .is_some()
+            let saved = inflight::load_inflight_state_read_only(
+                &fixture.shared.provider,
+                fixture.channel.get(),
+            )
+            .unwrap();
+            assert_eq!(
+                saved.runtime_kind, None,
+                "hostless bridge fixture runtime kind"
             );
             fixture.assert_same_actor_retained();
             crate::services::discord::increment_global_active(
