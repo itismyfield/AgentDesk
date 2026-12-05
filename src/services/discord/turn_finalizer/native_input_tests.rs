@@ -2962,6 +2962,82 @@ async fn native_8148_supply_same_o_capture_late_receipt_closes_once_before_forei
 }
 
 #[tokio::test]
+async fn a_parent_turn_releases_its_next_input_while_the_async_agent_is_running_pg() {
+    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::services::discord::turn_completion_events::subscribe_turn_completion_events;
+    use adk_test_support::test_support::wait::await_within;
+    use serde_json::json;
+    use std::io::Write;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let f = Fixture::at(runtime.path().join("runtime/async-parent.json"), 81489874, true);
+    let path = &f.ticket.source.as_ref().unwrap().transcript;
+    let stamp = chrono::Utc::now();
+    let rows = [
+        json!({"type":"user","uuid":"own","sessionId":"native","timestamp":stamp,
+            "message":{"role":"user","content":"한국어 원본 입력"}}),
+        json!({"type":"assistant","uuid":"launch","sessionId":"native","apiBlockIndex":0,
+            "message":{"id":"launch-api","role":"assistant","stop_reason":"tool_use","content":[
+                {"type":"tool_use","id":"agent-tool","name":"Agent","input":{"run_in_background":true}}]}}),
+        json!({"type":"user","uuid":"launch-ack","sessionId":"native","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"agent-tool","content":"Async agent launched successfully"},
+            {"type":"text","text":"<system-reminder>The Agent is running in the background.</system-reminder>"}]},
+            "toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"background-1"}}),
+        json!({"type":"assistant","uuid":"answer","sessionId":"native","apiBlockIndex":0,
+            "message":{"id":"answer-api","role":"assistant","stop_reason":"end_turn","content":[
+                {"type":"text","text":"I started the background agent."}]}}),
+        json!({"type":"system","subtype":"stop_hook_summary","sessionId":"native","preventedContinuation":false}),
+        json!({"type":"system","subtype":"turn_duration","sessionId":"native","durationMs":1400}),
+    ];
+    let body: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    std::fs::write(path, &body).unwrap();
+    let shared = b2b_shared(Some(pool.clone()));
+    let (key, actor) = b2b_active(&f, &shared).await;
+    b2b_row(&f);
+    supply_register(&f, &shared, key, Some(actor.clone())).await;
+    shared.turn_finalizer.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
+    let mut events = subscribe_turn_completion_events(&shared);
+    let mut capture = SupplyCapture::new(&f, &runtime.path().join("async-parent-store"), true);
+
+    // The following input arrives two seconds after the answer. There has been no live Stop hook
+    // delivery, and the provider has yet to put its child completion into the parent transcript.
+    await_within(capture.poll(&shared), Duration::from_secs(2)).await;
+    let settled = || f.history.native_settlement("native-fixture", &f.ticket).unwrap();
+    let parent = settled();
+    assert_eq!(parent.outcome.as_ref().map(|outcome| &outcome.disposition), Some(&Disposition::Executed));
+    assert!(parent.cleanup_complete);
+    assert!(events.try_recv().unwrap().queue_is_eligible());
+    assert!(crate::services::discord::inflight::load_inflight_state_read_only(
+        &ProviderKind::Claude, f.ticket.channel_id
+    ).is_none());
+    control_next_head(shared.mailbox(key.channel_id), f.ticket.channel_id, runtime.path()).await;
+
+    let note = "<task-notification><task-id>background-1</task-id><status>completed</status></task-notification>";
+    let notified = stamp + chrono::Duration::seconds(80);
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    for row in [
+        json!({"type":"queue-operation","operation":"enqueue","content":note,"timestamp":notified}),
+        json!({"type":"queue-operation","operation":"dequeue","timestamp":notified}),
+        json!({"type":"user","uuid":"notification","isMeta":true,"sessionId":"native","timestamp":notified,
+            "message":{"role":"user","content":note}}),
+        json!({"type":"assistant","uuid":"notification-reply","sessionId":"native","apiBlockIndex":0,
+            "message":{"id":"notification-api","role":"assistant","stop_reason":"end_turn","content":[
+                {"type":"text","text":"The background agent is done."}]}}),
+        rows[4].clone(),
+        rows[5].clone(),
+    ] {
+        writeln!(file, "{row}").unwrap();
+    }
+    await_within(capture.poll(&shared), Duration::from_secs(2)).await;
+    assert_eq!(settled().outcome, parent.outcome);
+    assert!(events.try_recv().is_err(), "the notification cannot settle the parent again");
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn native_8148_supply_withdraw_reaches_native_actor_row_and_next_head_pg() {
     use crate::db::auto_queue::test_support::TestPostgresDb;
     use std::sync::atomic::Ordering;
