@@ -10,3 +10,26 @@ tokio::task_local! {
         tokio::sync::oneshot::Receiver<()>,
     )>>;
 }
+
+#[cfg(unix)]
+pub type Pause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+#[cfg(unix)]
+tokio::task_local! {
+    pub static BEFORE_EARLY_NOTE: std::cell::RefCell<Option<Pause>>;
+    pub static AFTER_EARLY_NOTE: std::cell::RefCell<Option<Pause>>;
+}
+
+/// Holds a test at `seam` until it releases the task.
+#[cfg(unix)]
+pub(super) async fn pause_at(
+    seam: &'static tokio::task::LocalKey<std::cell::RefCell<Option<Pause>>>,
+) {
+    if let Ok(Some((entered, release))) = seam.try_with(|pause| pause.borrow_mut().take()) {
+        let _ = entered.send(());
+        let _ = release.await;
+    }
+}
