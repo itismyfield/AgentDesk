@@ -185,7 +185,7 @@ I에는 `issue_create_capabilities()`(`src/server/routes/github.rs:242`)와 API 
 |---|---|---|
 | `:283` 기본 off, validated QuickJS agent만 적용. script/complete/skip/pause 제외 | routine adapter가 `prejudge.enabled=false` 기본값·action 종류를 먼저 판정 | 공통 feature/repo가 on이어도 루틴 opt-in 없으면 호출 0 |
 | `:285` 이번 수집 자료·변화·완전성만 prejudge_input으로 전달. 불완전하면 원래 규칙 | 결정적 자료 guard를 API 앞에 둠. prompt/환경 dump로 대체하지 않음 | 불완전 자료를 no로 변환하지 않는 fixture 유지 |
-| `:287` shared close_action Agent arm, start_agent_run 앞. due/manual 공통 | `src/services/routines/runtime.rs:787`~`:818`의 소비자 adapter | provider/thread/DM/owner admission 앞을 유지 |
+| `:287` shared close_action Agent arm, start_agent_run 앞. due/manual 공통 | `src/services/routines/runtime.rs`~`:818`의 소비자 adapter | provider/thread/DM/owner admission 앞을 유지 |
 | `:287` attempted를 기존 row fence로 저장, 복구 후 재요청 0 | 소비자가 기존 run fence를 소유하고 접점 retry는 0 | Off는 network attempted로 기록하지 않되 해당 run의 저장된 판정 결과로 재판정을 막음. 전송 전 fence 저장 뒤 답을 잃으면 unknown/fallback, 재전송 0. 공통 접점에 영구 fence를 복제하지 않음 |
 | `:289` subprocess CLI와 스킬의 키 조회 | Rust에서 같은 REST로 직접 호출. 기동에 취득한 메모리 키만 사용 | CLI 실행/private input-file/missing CLI 분기 삭제. 공통 ref/API를 pin |
 | `:291` yesno, confidence 기본값 0.9 | Noul의 bool/p_yes/confidence, 소비자가 confidence>=임계값이면 사용 | rc0/2/3은 의미 대응만 유지. rc2=NoAnswer(키 없으면 Off), rc3=낮은 confidence의 Answer 폐기. 정확히 0.9는 사용 가능 |
