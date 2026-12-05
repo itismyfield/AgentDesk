@@ -29,12 +29,28 @@ fn executions_with(
         let (pane, nonce) = run(event.seq);
         (event.tmux_session, event.execution_nonce) = (pane.into(), nonce);
     }
-    for (i, source) in ids.iter().enumerate() {
-        append(&source.path, &body(i));
-    }
+    let total: u64 = ids
+        .iter()
+        .enumerate()
+        .map(|(i, source)| {
+            let bytes = body(i);
+            append(&source.path, &bytes);
+            bytes.len() as u64
+        })
+        .sum();
     let (mut sources, mut writer, mut deriver, _) = resume(harness, bindings.clone());
-    let captured = sources.capture(&mut writer, &mut deriver, &mut VecDeque::new());
-    captured.unwrap();
+    let mut through = 0;
+    while through < total {
+        sources
+            .capture(&mut writer, &mut deriver, &mut VecDeque::new())
+            .unwrap();
+        let next: u64 = writer.store().cursors().map(|c| c.captured_through).sum();
+        assert!(
+            next > through,
+            "the fixture must capture every source to EOF"
+        );
+        through = next;
+    }
 }
 
 fn restarted<B: BindingEvents>(
@@ -86,6 +102,46 @@ fn restart_counts_only_sources_an_unreplaced_execution_may_still_write() {
         )
     });
     assert_eq!(other_pane, (2, false), "each pane keeps its latest writer");
+}
+
+#[tokio::test(start_paused = true)]
+async fn claude_large_retained_source_alarms_after_two_hours_only_if_old() {
+    use chrono::TimeDelta;
+    use std::time::Duration;
+
+    let metadata = json!({"type": "queue-operation", "content": "x".repeat(128 << 10)});
+    let metadata = format!("{metadata}\n");
+    let padding = metadata.repeat((32 << 20) / metadata.len() + 1);
+    let reason = format!("tui_o:reader_retention_stalled:{CHANNEL}");
+    for (age, alarmed) in [(1, false), (8, true)] {
+        let (harness, ids, bindings) = fixture(MAX_READERS + 1);
+        let now = Utc::now();
+        let run = |seq: u64| ("tmux", format!("execution-{seq}"));
+        executions_with(&harness, &bindings, &ids, run, |i| {
+            let id = format!("m{i}");
+            if i == 0 {
+                let dialogue = row_at(&id, "dialogue", now - TimeDelta::days(age));
+                [padding.as_bytes(), &dialogue].concat()
+            } else {
+                row_at(&id, "recent dialogue", now)
+            }
+        });
+        let (mut sources, (mut writer, health, counts), _) = restarted(&harness, bindings);
+        assert_eq!(counts.lock().unwrap().last(), Some(&1));
+        // Tokio waits for the blocking age worker before auto-advancing paused time.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        sources.tend(&mut writer).unwrap();
+        tokio::time::advance(Duration::from_secs(2 * 3600 - 1)).await;
+        sources.tend(&mut writer).unwrap();
+        assert!(!active(&health).contains(&reason));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        sources.tend(&mut writer).unwrap();
+        assert_eq!(
+            active(&health).contains(&reason),
+            alarmed,
+            "dialogue age {age} days"
+        );
+    }
 }
 
 /// A log that cannot be watched, as a failed subscription leaves it.
