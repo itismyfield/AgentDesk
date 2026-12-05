@@ -109,15 +109,14 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn(LANE, select(self.filters, [path]))
 
-    def test_ci_main_runs_the_lane_unconditionally(self) -> None:
-        """Main's nextest build plans every lib test, this lane included, on every merge;
-        a path filter there would silently skip it, so main keeps none."""
+    def test_ci_main_runs_the_lane_on_every_cache_miss(self) -> None:
+        """High-risk recovery must run whenever a verified sweep is unavailable."""
         workflow = WORKFLOW_DIR / "ci-main.yml"
         main = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
         self.assertIn("main", main["on"]["push"]["branches"])
         self.assertIn("workflow_dispatch", main["on"])
-        self.assertNotIn("if", main["jobs"]["rust_build"])
-        self.assertNotIn("needs", main["jobs"]["rust_build"])
+        self.assertEqual(main["jobs"]["rust_build"]["needs"], "reuse_pr_sweep")
+        self.assertEqual(main["jobs"]["rust_build"]["if"], "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}")
         for name in ("rust_tests", "test_evidence"):
             self.assertNotIn("needs.changes", main["jobs"][name]["if"])
         self.assertEqual(list(filter_blocks(workflow)), [])
@@ -130,10 +129,12 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         job = yaml.safe_load(
             (WORKFLOW_DIR / "ci-main.yml").read_text(encoding="utf-8")
         )["jobs"]["rust_build"]
-        _, heading, rest = GATES_DOC.read_text(encoding="utf-8").partition(ALWAYS_ON)
+        doc = GATES_DOC.read_text(encoding="utf-8")
+        self.assertEqual(doc.splitlines().count(ALWAYS_ON), 1, "release-gates.md needs a single Always-on section")
+        _, heading, rest = doc.partition(ALWAYS_ON)
         self.assertTrue(heading, f"release-gates.md: `{ALWAYS_ON}` section is gone")
         self.assertEqual(
-            not {"if", "needs"} & job.keys(),
+            job["needs"] == "reuse_pr_sweep" and "needs.changes" not in job["if"],
             job["name"] in rest.split("\n###", 1)[0],
             "ci-main gating and the release-gates.md always-on list disagree",
         )

@@ -26,12 +26,12 @@ CI_RUNNER_HARDENING_SHA256 = re.search(
 ).group(1)
 NESTED_CHECKER_STUB = "import sys\nassert sys.argv[1:] == ['check'], 'nested checker must receive check'\n"
 
-MIRROR_IF = "${{ !github.event.pull_request.draft && !cancelled() }}"
+MIRROR_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}"
 JUDGE_IF = "${{ always() }}"
 JUDGE_IF_LINE = f"    if: {JUDGE_IF}\n"
-RUST_REQUIRED_IF = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}"
+RUST_REQUIRED_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}"
 _LINT_FILTER = (
-    "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || "
+    "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || "
     "needs.changes.outputs.relay_contract == 'true') }}"
 )
 FILTER_BLOCK_HEADER = re.compile(r"^            \w+:$", re.M)
@@ -140,6 +140,8 @@ def eval_expression(condition: object, context: dict[str, object]) -> object:
             python.append(str(name == "true"))
         elif name in ("always()", "success()"):
             python.append("True")
+        elif name == "needs.changes.outputs.sweep_cache":
+            python.append(repr(context.get(name, "")))
         elif name in context:
             python.append(repr(context[name]))
         else:
@@ -407,7 +409,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         baseline = self.run_hardening_fixture(workflow)
         self.assertEqual(baseline.returncode, 0, baseline.stderr)
         mutants = (
-            ("rust_build", "if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}", "if: ${{ !github.event.pull_request.draft && !cancelled() }}", "required needs closure"),
+            ("rust_build", "if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}", "if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}", "required needs closure"),
             ("rust_build", "          python3 scripts/ci/nextest_ci.py selector-audit --plan \"$NEXTEST_DIR/plan/plan.json\"\n", "", "exact cargo/test command list"),
             ("rust_build", "python3 scripts/ci/rust_test_sources.py compare --platform linux", "true", "exact cargo/test command list"),
             ("rust_build", "          name: nextest-plan\n", "          name: nextest-plan-copy\n", "artifact uploads"),
@@ -524,7 +526,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         }
         for (rust_tests, outcome), expected_red in red.items():
             n_result = "success" if rust_tests == "true" else "skipped"
-            needs = {job: {"result": n_result} for job in ("rust_build", "base_compare", "rust_tests", "test_evidence")}
+            needs = {job: {"result": n_result} for job in ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")}
             needs.update(changes={"result": "success", "outputs": {"rust_build": rust_tests, "rust_tests": rust_tests}},
                          pg15_owner_proof={"result": outcome})
             with self.subTest(rust_tests=rust_tests, outcome=outcome):
@@ -647,7 +649,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(check["strategy"], {"fail-fast": False, "matrix": {"os": ["windows-latest"]}})
         self.assertEqual(
             check["if"],
-            "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}",
+            "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}",
         )
         setup = [step.get("name", step.get("uses")) for step in check["steps"]]
         setup = setup[: setup.index("Cache Cargo dependencies") + 1]
@@ -867,7 +869,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertFalse(selects(commented, owner_path))
         self.assertEqual(
             cross_os["if"],
-            "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && "
+            "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && "
             "needs.changes.outputs.cross_os_rust == 'true' }}",
         )
         self.assertEqual(cross_os["strategy"]["matrix"]["os"], ["windows-latest"])
@@ -951,7 +953,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ],
         )
         test_job = main_jobs["test_non_lib"]
-        self.assertNotIn("needs", test_job)
+        self.assertEqual(test_job["needs"], "reuse_pr_sweep")
         non_lib_step, = [step for step in test_job["steps"] if step.get("name") == "Non-lib tests and doctests"]
         self.assertEqual(non_lib_step, {
             "name": "Non-lib tests and doctests",
@@ -1104,7 +1106,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 "GFP_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
                 "TEST_LANE_BASELINE_REF": "HEAD^1",
                 "SCRIPT_CHECK_SHARD": "cargo",
-                "SCRIPT_CHECK_CHANGES_RESULT": "${{ needs.changes.result }}",
+                "SCRIPT_CHECK_CHANGES_RESULT": "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}",
                 "SCRIPT_CHECK_CHANGED_FILES": "${{ needs.changes.outputs.script_check_files }}",
                 "ADK_LIB_TEST_ARTIFACT": "${{ runner.temp }}/lib-test-artifact",
                 "CARGO_PROFILE_DEV_DEBUG": "0",
@@ -1277,8 +1279,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 1,
             ),
             "runs-on": workflow.replace(
-                "  scripts:\n    name: Script checks runner\n    needs: changes\n    if: ${{ !github.event.pull_request.draft && !cancelled() }}\n    runs-on: ubuntu-latest\n",
-                "  scripts:\n    name: Script checks runner\n    needs: changes\n    if: ${{ !github.event.pull_request.draft && !cancelled() }}\n    runs-on: macos-latest\n",
+                "  scripts:\n    name: Script checks runner\n    needs: changes\n    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}\n    runs-on: ubuntu-latest\n",
+                "  scripts:\n    name: Script checks runner\n    needs: changes\n    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}\n    runs-on: macos-latest\n",
                 1,
             ),
         }
@@ -1363,7 +1365,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "evidence dependency deleted": (judge.replace("      - test_evidence\n", "", 1), None),
             "job if deleted": (judge.replace(JUDGE_IF_LINE, "", 1), closure_if),
             "job if success": (judge.replace(JUDGE_IF_LINE, "    if: success()\n", 1), closure_if),
-            "job if not cancelled": (judge.replace(JUDGE_IF_LINE, "    if: ${{ !github.event.pull_request.draft && !cancelled() }}\n", 1), closure_if),
+            "job if not cancelled": (judge.replace(JUDGE_IF_LINE, "    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}\n", 1), closure_if),
             "job if event": (judge.replace(JUDGE_IF_LINE, "    if: ${{ github.event_name == 'push' }}\n", 1), closure_if),
             "job continue-on-error injected": (judge.replace("    runs-on: ubuntu-latest\n", "    continue-on-error: true\n    runs-on: ubuntu-latest\n", 1), closure_if),
             "checkout provenance": (judge.replace("      - uses: actions/checkout@v4\n", "      - uses: actions/checkout@v4\n        with:\n          repository: attacker/green-judge\n", 1), None),
@@ -1416,7 +1418,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for cross_os_rust in ("true", "false"):
             for check in outcomes:
                 for targets in outcomes:
-                    needs = {job: {"result": "success"} for job in ("rust_build", "base_compare", "rust_tests", "test_evidence")}
+                    needs = {job: {"result": "success"} for job in ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")}
                     needs.update(changes={"result": "success", "outputs": {"rust_build": "true", "rust_tests": "true", "cross_os_rust": cross_os_rust}},
                                  check_fast_cross_os={"result": check}, check_fast_cross_os_targets={"result": targets})
                     with self.subTest(cross_os_rust=cross_os_rust, check=check, targets=targets):
@@ -1444,19 +1446,20 @@ class FastCheckCiWiringTests(unittest.TestCase):
     def test_required_job_needs_closure_has_role_specific_scheduling_policy(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         jobs = yaml.safe_load(workflow)["jobs"]
-        built = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
+        built = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
         n_gate = built + " }}"
-        rust_gate = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}"
-        cross_os = "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
+        rust_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}"
+        cross_os = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
         expected_if = {
             "changes": "${{ !github.event.pull_request.draft }}", "required_contexts": JUDGE_IF, "scripts": MIRROR_IF, "scripts_guards": MIRROR_IF, "scripts_census": MIRROR_IF, "scripts_contracts": MIRROR_IF,
             "scripts_contracts2": MIRROR_IF,
-            "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate, "test_evidence": MIRROR_IF,
-            "rust_scope": built + " && needs.rust_build.outputs.scope_workers != '[]' }}",
-            "rust_tests": (built + " && (needs.rust_scope.result == 'success' || "
+            "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate, "test_evidence": MIRROR_IF.replace(" != 'full'", " == ''"),
+            "test_non_lib": MIRROR_IF.replace(" != 'full'", " == ''").replace(" }}", " && needs.changes.outputs.rust_tests == 'true' }}"),
+            "rust_scope": built.replace(" != 'full'", " == ''") + " && needs.rust_build.outputs.scope_workers != '[]' }}",
+            "rust_tests": (built.replace(" != 'full'", " == ''") + " && (needs.rust_scope.result == 'success' || "
                            "(needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}"),
             "relay_authority_mutations": RUST_REQUIRED_IF,
-            "lint": _LINT_FILTER, "dashboard": "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}",
+            "lint": _LINT_FILTER, "dashboard": "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}",
             "check_fast_cross_os": cross_os, "check_fast_cross_os_targets": cross_os,
         }
         closure: set[str] = set()
@@ -1917,8 +1920,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for changed, message in (
             (re.sub(r"    runs-on: >-\n(?:      .*\n)+?(?=    \S)", "    runs-on: ubuntu-latest\n", job),
              "jobs.test_non_lib.runs-on violates repository hosted runner policy"),
-            (job.replace("    name: Main non-lib tests\n", "    name: Main non-lib tests\n    needs: lint\n"),
-             "job test_non_lib must not set needs"),
+            (job.replace("    needs: reuse_pr_sweep\n", "    needs: lint\n"),
+             "job test_non_lib must run when no PR sweep was reused"),
             (job.replace("      - name: Non-lib tests and doctests\n",
                          "      - name: Non-lib tests and doctests\n        continue-on-error: true\n"),
              "job test_non_lib step \"Non-lib tests and doctests\" must not set continue-on-error"),
@@ -2245,7 +2248,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             )
             (root / "scripts/ci").mkdir()
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb",
-                           "main_script_check_shards.rb", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
+                           "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
                            "preinstalled_tools_wiring.rb", "nextest_archives.py"):
                 (root / "scripts/ci" / helper).write_bytes((REPO_ROOT / "scripts/ci" / helper).read_bytes())
             # Workflow fixtures isolate wiring; the real checker has its own declaration tests.

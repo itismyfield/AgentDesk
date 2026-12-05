@@ -15,10 +15,10 @@ PHASES = {
     "lint": ["just lint"],
     "scripts": ["Run script checks"],
     "relay_authority_mutations": ["Require relay-authority mutations to be killed"],
+    "test_non_lib": ["Non-lib tests and doctests"],
 }
 NIGHTLY_RELAY = "relay_authority_mutations_full"
 TARGETS = {"ci-pr.yml": set(PHASES), "ci-main.yml": {"rust_build", "lint", "scripts", "test_non_lib"}, "ci-nightly.yml": {"rust_build", NIGHTLY_RELAY}}
-PHASES["test_non_lib"] = ["Non-lib tests and doctests"]
 PHASES[NIGHTLY_RELAY] = PHASES["relay_authority_mutations"]
 NAMES = ["Start runner memory sampler", "Begin runner memory step", "End runner memory step", "Summarize runner memory", "Upload runner memory"]
 COMMANDS = dict(zip(NAMES[:4], ["start", 'begin "$MEMORY_STEP"', "end", "finish"]))
