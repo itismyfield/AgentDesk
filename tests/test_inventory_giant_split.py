@@ -308,6 +308,36 @@ class ProdTestSplitTest(unittest.TestCase):
         self.assertLess(prod, GEN.GIANT_FILE_THRESHOLD)
         self.assertGreaterEqual(test, 1)
 
+    def test_openai_and_anthropic_share_rate_limit_header_parsers(self) -> None:
+        server = REPO_ROOT / "src" / "server"
+        parent = server / "mod.rs"
+        sync = server / "rate_limit_sync.rs"
+        shared = server / "rate_limit_headers.rs"
+        _, definitions = GEN.build_function_index(
+            [path for path in (parent, sync, shared) if path.is_file()]
+        )
+        header_readers = ("parse_header_i64", "parse_header_reset")
+        for parser in (
+            *header_readers, "parse_rate_limit_reset_value", "parse_rate_limit_duration_seconds"
+        ):
+            self.assertEqual([path for path, _ in definitions.get(parser, [])], [shared], parser)
+
+        self.assertRegex(GEN.read_text(parent), r"(?m)^mod\s+rate_limit_headers\s*;")
+        openai, _ = GEN.find_function_body(GEN.read_text(parent), "fetch_openai_rate_limits")
+        anthropic_source = GEN.read_text(sync)
+        anthropic, _ = GEN.find_function_body(anthropic_source, "anthropic_rate_limit_response")
+        for scope, qualifier, body in (
+            (openai, "self", openai),
+            (anthropic_source, "super", anthropic),
+        ):
+            self.assertRegex(
+                scope,
+                rf"\buse\s+{qualifier}\s*::\s*rate_limit_headers\s*::\s*\{{\s*"
+                r"parse_header_i64\s*,\s*parse_header_reset\s*,?\s*\}\s*;",
+            )
+            for reader in header_readers:
+                self.assertRegex(body, rf"\b{reader}\s*\(")
+
 
 class CharLiteralLengthTest(unittest.TestCase):
     """Regression coverage for #3028 escape handling (PR #3234 review).
