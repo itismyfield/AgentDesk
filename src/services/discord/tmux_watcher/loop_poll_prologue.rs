@@ -438,13 +438,16 @@ pub(super) async fn poll_watcher_output_or_continue(
             source_authority,
             data_start_offset..current_offset,
             post_terminal_state.restored_turn.as_ref().map_or(
-                (None, None, restored_injected_prompt_message_id),
-                |turn| {
-                    (
-                        turn.status_message_id,
-                        (turn.current_msg_id.get() != 0).then_some(turn.current_msg_id),
-                        restored_injected_prompt_message_id,
-                    )
+                ReacquireMessageAnchors {
+                    status_panel_msg_id: None,
+                    placeholder_msg_id: None,
+                    injected_prompt_message_id: restored_injected_prompt_message_id,
+                },
+                |turn| ReacquireMessageAnchors {
+                    status_panel_msg_id: turn.status_message_id,
+                    placeholder_msg_id: (turn.current_msg_id.get() != 0)
+                        .then_some(turn.current_msg_id),
+                    injected_prompt_message_id: restored_injected_prompt_message_id,
                 },
             ),
         );

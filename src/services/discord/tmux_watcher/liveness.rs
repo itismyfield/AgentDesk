@@ -441,7 +441,12 @@ impl ClaudeWatcherRead {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct ReacquireMessageAnchors {
+    pub(super) status_panel_msg_id: Option<serenity::MessageId>,
+    pub(super) placeholder_msg_id: Option<serenity::MessageId>,
+    pub(super) injected_prompt_message_id: Option<u64>,
+}
+
 pub(super) fn reacquire_from_claude_transcript(
     shared: &SharedData,
     channel: ChannelId,
@@ -449,11 +454,7 @@ pub(super) fn reacquire_from_claude_transcript(
     path: &str,
     source: WatcherSourceAuthority,
     range: std::ops::Range<u64>,
-    messages: (
-        Option<serenity::MessageId>,
-        Option<serenity::MessageId>,
-        Option<u64>,
-    ),
+    messages: ReacquireMessageAnchors,
 ) -> bool {
     let Some(read) = source.claude_read else {
         return false;
@@ -484,9 +485,7 @@ pub(super) fn reacquire_from_claude_transcript(
             session,
             path,
             range.start.max(floor),
-            messages.0,
-            messages.1,
-            messages.2,
+            messages,
             current,
         )
     })
@@ -512,23 +511,22 @@ pub fn reacquire_watcher_inflight_for_active_stream(
         tmux_session_name,
         output_path,
         start_offset,
-        status_panel_msg_id,
-        placeholder_msg_id,
-        injected_prompt_message_id,
+        ReacquireMessageAnchors {
+            status_panel_msg_id,
+            placeholder_msg_id,
+            injected_prompt_message_id,
+        },
         || true,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn save_reacquired_inflight(
     provider: &ProviderKind,
     channel_id: ChannelId,
     tmux_session_name: &str,
     output_path: &str,
     start_offset: u64,
-    status_panel_msg_id: Option<serenity::MessageId>,
-    placeholder_msg_id: Option<serenity::MessageId>,
-    injected_prompt_message_id: Option<u64>,
+    messages: ReacquireMessageAnchors,
     current: impl FnOnce() -> bool,
 ) -> bool {
     if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
@@ -541,8 +539,9 @@ fn save_reacquired_inflight(
     // The streaming-edit target is the placeholder/status-panel message still
     // owned by this watcher; pin it as `current_msg_id` so edits + the terminal
     // ack resolve a target instead of MissingTarget.
-    let current_msg_id = placeholder_msg_id
-        .or(status_panel_msg_id)
+    let current_msg_id = messages
+        .placeholder_msg_id
+        .or(messages.status_panel_msg_id)
         .map(serenity::MessageId::get)
         .unwrap_or(0);
     let mut state = crate::services::discord::inflight::InflightTurnState::new(
@@ -562,10 +561,10 @@ fn save_reacquired_inflight(
         start_offset,
     );
     state = build_watcher_reacquire_inflight_state(state);
-    if let Some(panel) = status_panel_msg_id {
+    if let Some(panel) = messages.status_panel_msg_id {
         state.status_message_id = Some(panel.get());
     }
-    state.injected_prompt_message_id = injected_prompt_message_id;
+    state.injected_prompt_message_id = messages.injected_prompt_message_id;
     // #3107 codex re-review (P1): atomic compare-and-set. The previous
     // implementation did a non-atomic `load_inflight_state(...).is_some()`
     // preflight here and then an unconditional `save_inflight_state`, leaving a

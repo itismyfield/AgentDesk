@@ -50,7 +50,11 @@ pub(super) fn reacquire_streaming(
         ctx.output_path,
         ctx.source_authority,
         turn.data_start_offset..turn.current_offset,
-        (panel, placeholder, turn.restored_injected_prompt_message_id),
+        ReacquireMessageAnchors {
+            status_panel_msg_id: panel,
+            placeholder_msg_id: placeholder,
+            injected_prompt_message_id: turn.restored_injected_prompt_message_id,
+        },
     );
     if reacquired && !*logged {
         tracing::warn!(channel = %ctx.channel_id, session = %ctx.tmux_session_name, "watcher re-acquired inflight from a current Claude transcript during streaming");
