@@ -230,7 +230,7 @@ exec {real} -L {socket} -f {config} "$@"
     /// `kill-server` returns before the server process exits; a client started in that gap
     /// fails with "server exited unexpectedly", so wait until the old server is gone.
     fn kill_server(&self) {
-        self.stop_server(&self.socket).unwrap();
+        self.teardown_tmux(&self.socket).unwrap();
     }
 
     pub fn attach(&self, session: &str) {
@@ -346,7 +346,7 @@ exec {real} -L {socket} -f {config} "$@"
         Ok(Some(FixtureServer { socket, pid, panes }))
     }
 
-    fn stop_server(&self, name: &str) -> Result<(), String> {
+    fn teardown_tmux(&self, name: &str) -> Result<(), String> {
         let server = self.server(name);
         if matches!(server, Ok(None)) {
             return Ok(());
@@ -383,7 +383,7 @@ impl Drop for Fixture {
             self.socket.clone(),
         ]
         .iter()
-        .filter_map(|name| self.stop_server(name).err())
+        .filter_map(|name| self.teardown_tmux(name).err())
         .collect();
         if !errors.is_empty() {
             if std::thread::panicking() {
