@@ -26,27 +26,15 @@ fn recover_poisoned_lock<T>(e: PoisonError<T>) -> T {
     e.into_inner()
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LoadedRoutineScript {
     pub name: String,
     pub script_ref: String,
     pub file: PathBuf,
+    pub(super) root: PathBuf,
     pub script_version: String,
     pub metadata: Value,
     source: String,
-}
-
-impl Clone for LoadedRoutineScript {
-    fn clone(&self) -> Self {
-        Self {
-            name: self.name.clone(),
-            script_ref: self.script_ref.clone(),
-            file: self.file.clone(),
-            script_version: self.script_version.clone(),
-            metadata: self.metadata.clone(),
-            source: self.source.clone(),
-        }
-    }
 }
 
 pub type RoutineScriptStore = Arc<Mutex<HashMap<String, LoadedRoutineScript>>>;
@@ -131,6 +119,8 @@ pub struct RoutineTickContext {
     pub run: RoutineTickRun,
     pub agent: Option<RoutineTickAgent>,
     pub checkpoint: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<Value>,
     pub now: chrono::DateTime<chrono::Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observations: Option<Vec<Value>>,
@@ -570,7 +560,15 @@ impl RoutineScriptLoader {
         let Some(script) = self.get_script(script_ref)? else {
             return Err(anyhow!("routine script {script_ref} is not loaded"));
         };
-        let action_json = evaluate_tick_action(&script, &tick_context)?;
+        self.execute_loaded_tick(&script, tick_context)
+    }
+
+    pub(super) fn execute_loaded_tick(
+        &self,
+        script: &LoadedRoutineScript,
+        tick_context: RoutineTickContext,
+    ) -> Result<super::RoutineAction> {
+        let action_json = evaluate_tick_action(script, &tick_context)?;
         crate::services::routines::RoutineAction::validate(action_json)
     }
 
@@ -678,6 +676,7 @@ fn load_single_routine_script_from_source(
         name,
         script_ref,
         file: path.to_path_buf(),
+        root: root.to_path_buf(),
         script_version,
         metadata,
         source,
