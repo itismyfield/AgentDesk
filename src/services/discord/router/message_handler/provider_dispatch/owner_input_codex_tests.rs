@@ -587,3 +587,100 @@ fn unsent_returns_its_capacity_at_once() {
     drop(next);
     rig.runtime.block_on(db.drop());
 }
+
+/// A pane or load failure before the first key holds the front on a timed readiness
+/// hold told at 30 s and 2 min; a modal waits untimed and is told nothing; a bad prompt is dropped.
+#[test]
+fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let ready =
+        include_str!("../../../../../../tests/fixtures/tui_input/codex-status-sol-80-idle.ansi");
+    let modal = format!("Approval required?\n1. Yes\n2. No\n{}", ready.trim_start());
+    for (offset, reason, timed) in [
+        (1, "PaneUnavailable", true),
+        (2, "LoadFailed", true),
+        (3, "Modal", false),
+        (4, "invalid_prompt", false),
+    ] {
+        let channel = 8_459_260 + offset;
+        let _switch =
+            crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel);
+        let rig = codex_rig_on(&format!("s1a-codex-{offset}"), channel, true);
+        if reason == "LoadFailed" {
+            rig.mark("fail-load", "");
+        }
+        if matches!(reason, "PaneUnavailable" | "Modal") {
+            let shim = rig.f.root.path().join("tmux");
+            let original = rig.f.root.path().join("tmux-pre-key");
+            let screen = rig.f.root.path().join("modal");
+            fs::write(&screen, &modal).unwrap();
+            fs::rename(&shim, &original).unwrap();
+            let capture = if reason == "Modal" {
+                format!("cat '{}'; exit 0", screen.display())
+            } else {
+                "exit 1".into()
+            };
+            fs::write(&shim, format!(
+                "#!/bin/sh\ncase \"$*\" in *capture-pane*) {capture} ;; esac\nexec '{}' \"$@\"\n",
+                original.display(),
+            )).unwrap();
+            fs::set_permissions(&shim, fs::metadata(&original).unwrap().permissions()).unwrap();
+        }
+        let front = rig.granted_front();
+        let claim = rig.claim(&front).unwrap();
+        let provider = ProviderKind::Codex;
+        let registration = rig.registration(
+            &provider,
+            target::Phase::Idle,
+            &rig.transcript(),
+            Execution::LocalTui,
+        );
+        let (settled, _) = tokio::sync::oneshot::channel();
+        let outcome = rig.with_turn(&provider, Some(&rig.name), |mut turn, sender| {
+            if reason == "invalid_prompt" {
+                turn.prompt = "\0invalid";
+            }
+            execute_front(turn, sender, claim, registration, settled)
+        });
+        assert!(
+            outcome.as_ref().is_err_and(|error| error.contains(reason)),
+            "{outcome:?}"
+        );
+        assert!(rig.events().is_empty());
+        let state = rig.snapshot();
+        assert!(state["head_injection"].is_null(), "{state}");
+        if reason == "invalid_prompt" {
+            assert_eq!(state["items"], serde_json::json!([]));
+        } else {
+            assert_eq!(state["items"][0]["message_id"], rig.original.message_id);
+            if timed {
+                assert_eq!(state["readiness_holds"][0]["started_at_ms"], 10_000);
+            } else {
+                assert!(state["readiness_holds"].is_null());
+            }
+            // The timed hold is told at 30 s and 2 min, once each, keeps the front to its 10 min
+            // cap and is retained past it; the modal's wait is told nothing and stays.
+            let told = rig.mailbox.v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let mut told = Vec::new();
+                for at in [40_000, 130_000, 670_000] {
+                    if let Some(claimed) = owner.claim_hold_notice(at)? {
+                        owner.finish_hold_notice(&claimed, Some(9_002))?;
+                        told.push(claimed.stage);
+                    }
+                }
+                owner.tick(600_000)?;
+                let capped = owner.front().is_some();
+                owner.tick(670_000)?;
+                Ok((told, capped, owner.front().is_some()))
+            });
+            let told = rig.runtime.block_on(told).unwrap();
+            let stages: &[u8] = if timed { &[1, 2] } else { &[] };
+            let at_11_min = (told.0.as_slice(), told.1, told.2);
+            assert_eq!(at_11_min, (stages, true, !timed), "{reason}");
+            let after = rig.snapshot();
+            let retained = after["retained_inputs"].as_array().map_or(0, Vec::len);
+            assert_eq!(retained, usize::from(timed), "{reason}: {after}");
+        }
+    }
+}
