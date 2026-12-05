@@ -22,6 +22,18 @@ fn build_prompt_with_optional_manifest_for(
     current_task: Option<&CurrentTaskContext<'_>>,
     dispatch_type: Option<&str>,
 ) -> BuiltSystemPrompt {
+    build_prompt_with_profiles(
+        current_task,
+        dispatch_type,
+        PromptProfiles::foreground(DispatchProfile::Full),
+    )
+}
+
+fn build_prompt_with_profiles(
+    current_task: Option<&CurrentTaskContext<'_>>,
+    dispatch_type: Option<&str>,
+    profiles: PromptProfiles,
+) -> BuiltSystemPrompt {
     build_system_prompt_with_manifest(
         "ctx",
         &[],
@@ -31,7 +43,7 @@ fn build_prompt_with_optional_manifest_for(
         "tok",
         None,
         false,
-        PromptProfiles::foreground(DispatchProfile::Full),
+        profiles,
         dispatch_type,
         current_task,
         None,
@@ -43,6 +55,48 @@ fn build_prompt_with_optional_manifest_for(
         None,
         Some("turn-current-task-test"),
     )
+}
+
+#[test]
+fn runtime_guide_is_reloaded_for_new_system_prompts() {
+    let root = tempfile::tempdir().unwrap();
+    let guide = root.path().join("prompts/agentdesk-runtime-guide.md");
+    std::fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    let build = || {
+        build_prompt_with_profiles(
+            None,
+            None,
+            PromptProfiles {
+                runtime_root: Some(root.path().to_path_buf()),
+                ..PromptProfiles::foreground(DispatchProfile::Full)
+            },
+        )
+        .system_prompt
+    };
+
+    let without_guide = build();
+    assert!(!without_guide.contains("[AgentDesk Runtime Guide]"));
+    assert!(without_guide.contains("agentdesk discord-sendfile <filepath> --channel 1 --key"));
+
+    let first = "Tool-result images are attached automatically.";
+    std::fs::write(&guide, first).unwrap();
+    let with_guide = build();
+    assert!(with_guide.contains(&format!("[AgentDesk Runtime Guide]\n{first}")));
+    assert!(!with_guide.contains("When your work produces a file"));
+
+    let updated = "Do not resend automatically attached images.";
+    let over_budget = format!(
+        "{updated}\n<!-- profile: full -->\nOVERSIZED SECTION {}\n<!-- /profile -->",
+        "가".repeat(12_000)
+    );
+    std::fs::write(&guide, over_budget).unwrap();
+    let reloaded = build();
+    assert!(reloaded.contains(updated));
+    assert!(!reloaded.contains(first));
+    assert!(!reloaded.contains("OVERSIZED SECTION"));
+
+    std::fs::remove_file(&guide).unwrap();
+    assert_eq!(build(), without_guide);
 }
 
 fn test_role_binding(role_id: &str) -> RoleBinding {

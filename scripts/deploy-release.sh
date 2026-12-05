@@ -156,6 +156,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=_defaults.sh
 . "$SCRIPT_DIR/_defaults.sh"
 . "$SCRIPT_DIR/_deploy_policy_generation.sh"
+. "$SCRIPT_DIR/lib/deploy_runtime_guide.sh"
 ADK_REL="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"
 POST_DEPLOY_SMOKE_SCOPE="${AGENTDESK_POST_DEPLOY_SMOKE_SCOPE:-full}"
 case "$POST_DEPLOY_SMOKE_SCOPE" in
@@ -2404,13 +2405,23 @@ if [ -z "${AGENTDESK_DEPLOY_ALL_NODES:-}" ] && [ "$DEPLOY_PEER_INVOCATION" != 1 
     unset configured_peers
 fi
 
-if _self_hosted_release_session; then
+if [ -z "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET:-}" ] && _self_hosted_release_session; then
     _spawn_detached_helper "$@"
     exit 0
 fi
 
 _acquire_release_deploy_lock "$@"
 DEPLOY_RUN_STARTED="$SECONDS"
+
+if [ "$DEPLOY_TEST_MODE" != 1 ]; then
+    guide_deploy_rc=0
+    _try_deploy_runtime_guide || guide_deploy_rc=$?
+    case "$guide_deploy_rc" in
+        0) echo "═══ Deploy Complete ═══"; exit 0 ;;
+        1) ;;
+        *) exit "$guide_deploy_rc" ;;
+    esac
+fi
 
 # #743: Zero-inflight gate for create-pr dispatches on the release runtime.
 # A restart during an in-flight create-pr dispatch leaves its completion
@@ -3642,6 +3653,10 @@ fi
 # to roll back with no .prev, and a hiccup in a non-critical step (lock, manifest)
 # must never tear down a healthy, health-confirmed binary.
 DEPLOY_OK=1
+if ! _install_runtime_guide "$REPO" "$ADK_REL" "$DEPLOY_TARGET_SHA"; then
+    echo "✗ Could not install the release runtime guide" >&2
+    exit 1
+fi
 echo "▸ [timing] phase=release-health seconds=$((SECONDS - HEALTH_PHASE_STARTED))"
 echo "▸ [timing] phase=release-activation seconds=$((SECONDS - ACTIVATION_PHASE_STARTED))"
 # #5147: ship the .dSYM next to the promoted binary. `sample` (which the

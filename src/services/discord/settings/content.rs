@@ -1,6 +1,7 @@
 use super::*;
 use crate::domain::memory::ResolvedMemorySettings;
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Debug)]
@@ -211,15 +212,13 @@ pub fn load_shared_prompt_for_profile(profile: &str) -> Option<String> {
 
 fn read_shared_prompt_for_profile(path: &Path, profile: &str) -> Option<String> {
     let raw = fs::read_to_string(path).ok()?;
-    let sections = matching_profile_sections(&raw, profile);
-    const MAX_CHARS: usize = 12_000;
-    let (filtered, truncated) = join_complete_sections_with_limit(&sections, MAX_CHARS);
+    let (filtered, truncated) = render_profile_prompt(&raw, profile);
     if truncated {
         tracing::warn!(
             target: "agentdesk.shared_prompt",
             path = %path.display(),
             profile,
-            max_chars = MAX_CHARS,
+            max_chars = PROFILE_PROMPT_MAX_CHARS,
             kept_chars = filtered.chars().count(),
             "shared prompt exceeded character budget; truncated at a complete section boundary"
         );
@@ -228,6 +227,42 @@ fn read_shared_prompt_for_profile(path: &Path, profile: &str) -> Option<String> 
         return None;
     }
     Some(filtered)
+}
+
+pub(in crate::services::discord) const RUNTIME_GUIDE_PATH: &str =
+    "prompts/agentdesk-runtime-guide.md";
+const PROFILE_PROMPT_MAX_CHARS: usize = 12_000;
+
+pub(in crate::services::discord) fn load_runtime_guide(
+    root: &Path,
+    profile: &str,
+) -> Option<String> {
+    const MAX_BYTES: u64 = 64 * 1024;
+    let path = root.join(RUNTIME_GUIDE_PATH);
+    if !fs::metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut raw = Vec::new();
+    fs::File::open(&path)
+        .ok()?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > MAX_BYTES {
+        tracing::warn!(path = %path.display(), max_bytes = MAX_BYTES, "runtime guide exceeded read limit");
+        return None;
+    }
+    let (rendered, truncated) = render_profile_prompt(std::str::from_utf8(&raw).ok()?, profile);
+    if truncated {
+        tracing::warn!(path = %path.display(), profile, max_chars = PROFILE_PROMPT_MAX_CHARS,
+            "runtime guide truncated at a complete section boundary");
+    }
+    (!rendered.is_empty()).then_some(rendered)
+}
+
+fn render_profile_prompt(raw: &str, profile: &str) -> (String, bool) {
+    let sections = matching_profile_sections(raw, profile);
+    join_complete_sections_with_limit(&sections, PROFILE_PROMPT_MAX_CHARS)
 }
 
 #[derive(Debug)]

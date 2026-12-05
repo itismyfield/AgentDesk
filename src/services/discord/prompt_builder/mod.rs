@@ -1,6 +1,6 @@
 use super::settings::{
-    load_review_tuning_guidance, load_role_prompt, load_shared_prompt_for_profile,
-    render_peer_agent_guidance,
+    RUNTIME_GUIDE_PATH, load_review_tuning_guidance, load_role_prompt, load_runtime_guide,
+    load_shared_prompt_for_profile, render_peer_agent_guidance,
 };
 use super::*;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest};
@@ -125,34 +125,36 @@ impl SharedPromptProfile {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptProfiles {
     dispatch: DispatchProfile,
     shared: SharedPromptProfile,
     inspection: bool,
+    runtime_root: Option<std::path::PathBuf>,
 }
 
 impl PromptProfiles {
-    const fn new(dispatch: DispatchProfile, shared: SharedPromptProfile) -> Self {
+    fn new(dispatch: DispatchProfile, shared: SharedPromptProfile) -> Self {
         Self {
             dispatch,
             shared,
             inspection: false,
+            runtime_root: crate::config::runtime_root(),
         }
     }
 
-    pub const fn foreground(dispatch: DispatchProfile) -> Self {
+    pub fn foreground(dispatch: DispatchProfile) -> Self {
         Self::new(dispatch, SharedPromptProfile::for_dispatch(dispatch))
     }
 
-    pub const fn inspection(dispatch: DispatchProfile) -> Self {
+    pub fn inspection(dispatch: DispatchProfile) -> Self {
         Self {
             inspection: true,
             ..Self::foreground(dispatch)
         }
     }
 
-    pub const fn headless(dispatch: DispatchProfile) -> Self {
+    pub fn headless(dispatch: DispatchProfile) -> Self {
         Self::new(dispatch, SharedPromptProfile::Headless)
     }
 }
@@ -228,6 +230,7 @@ pub fn build_system_prompt_with_manifest(
         dispatch: profile,
         shared: shared_prompt_profile,
         inspection,
+        runtime_root,
     } = profiles;
     let mut prompt_manifest_layers = Vec::new();
     // Issue #2659: track per-build appendages so identical large content
@@ -237,18 +240,29 @@ pub fn build_system_prompt_with_manifest(
     // routed through the tracker because they are unique by construction
     // and don't benefit from a hash check.
     let mut dedupe_tracker = section_dedupe::PromptSectionTracker::new();
+    let runtime_guide = runtime_root
+        .as_deref()
+        .and_then(|root| load_runtime_guide(root, shared_prompt_profile.as_str()));
+    let bot_key = discord_token_hash(token);
+    let file_delivery = if runtime_guide.is_some() {
+        format!("Discord file delivery options: `--channel {channel_id} --key {bot_key}`.")
+    } else {
+        format!(
+            "When your work produces a file the user would want (generated code, reports, images, archives, etc.),\n\
+         send it by running this bash command:\n\n\
+         agentdesk discord-sendfile <filepath> --channel {channel_id} --key {bot_key}\n\n\
+         This delivers the file directly to the user's Discord channel.\n\
+         Do NOT tell the user to use /down — use the command above instead.\n\n\
+         When referencing files in your text, include the specific path (e.g. \"mod.rs:2700\"). \
+         The user sees tool cards, not tool output; put needed results in your text."
+        )
+    };
     let mut system_prompt_owned = format!(
         "This session is also connected to a Discord channel; input can arrive from Discord or be typed directly into the provider TUI.\n\
          {}\n\
          {}\n\
          Current working directory: {}\n\n\
-         When your work produces a file the user would want (generated code, reports, images, archives, etc.),\n\
-         send it by running this bash command:\n\n\
-         agentdesk discord-sendfile <filepath> --channel {} --key {}\n\n\
-         This delivers the file directly to the user's Discord channel.\n\
-         Do NOT tell the user to use /down — use the command above instead.\n\n\
-         When referencing files in your text, include the specific path (e.g. \"mod.rs:2700\"). \
-         The user sees tool cards, not tool output; put needed results in your text.\n\n\
+         {file_delivery}\n\n\
          Discord formatting rules:\n\
          - Use inline `code` for short references. Reserve code blocks for actual code snippets.\n\
          - Keep messages concise and scannable on mobile. Prefer short paragraphs and bullet points.\n\
@@ -264,8 +278,6 @@ pub fn build_system_prompt_with_manifest(
         discord_context,
         render_channel_participants(discord_context, channel_participants),
         current_path,
-        channel_id.get(),
-        discord_token_hash(token),
     );
     if let Some(prefix) =
         crate::services::agent_recovery::fallback_prompt_prefix(&channel_id.get().to_string())
@@ -291,6 +303,18 @@ pub fn build_system_prompt_with_manifest(
         PromptContentVisibility::UserDerived,
         &system_prompt_owned,
     ));
+    if let Some(guide) = runtime_guide {
+        let section = format!("[AgentDesk Runtime Guide]\n{guide}");
+        system_prompt_owned.push_str("\n\n");
+        system_prompt_owned.push_str(&section);
+        prompt_manifest_layers.push(prompt_manifest_layer(
+            "runtime_guide",
+            RUNTIME_GUIDE_PATH,
+            Some(format!("profile={}", shared_prompt_profile.as_str())),
+            PromptContentVisibility::AdkProvided,
+            &section,
+        ));
+    }
     let tool_output_guidance = tool_output_efficiency_guidance();
     system_prompt_owned.push_str("\n\n");
     system_prompt_owned.push_str(tool_output_guidance);

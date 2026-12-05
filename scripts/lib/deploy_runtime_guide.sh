@@ -1,0 +1,107 @@
+# Shared by the release deploy and the standalone installer.
+RUNTIME_GUIDE_PATH="prompts/agentdesk-runtime-guide.md"
+
+_install_runtime_guide() (
+    local repo="$1" root="$2" revision="${3:-}" entry staged
+    local dest="$root/$RUNTIME_GUIDE_PATH"
+    if [ -n "$revision" ]; then
+        entry="$(git -C "$repo" ls-tree "$revision" -- "$RUNTIME_GUIDE_PATH")" || return 1
+        case "$entry" in
+            "") rm -f "$dest"; return ;;
+            "100644 blob "*|"100755 blob "*) ;;
+            *) echo "✗ Runtime guide must be a regular file: $revision:$RUNTIME_GUIDE_PATH" >&2; return 1 ;;
+        esac
+    elif [ ! -e "$repo/$RUNTIME_GUIDE_PATH" ]; then
+        rm -f "$dest"
+        return
+    elif [ ! -f "$repo/$RUNTIME_GUIDE_PATH" ]; then
+        return 1
+    fi
+
+    [ ! -d "$dest" ] || return 1
+    mkdir -p "${dest%/*}" || return 1
+    staged="$(mktemp "${dest%/*}/.runtime-guide.XXXXXX")" || return 1
+    trap 'rm -f "$staged"' EXIT
+    if [ -n "$revision" ]; then
+        git -C "$repo" cat-file blob "$revision:$RUNTIME_GUIDE_PATH" >"$staged" || return 1
+    else
+        cat "$repo/$RUNTIME_GUIDE_PATH" >"$staged" || return 1
+    fi
+    chmod 644 "$staged" && mv -f "$staged" "$dest"
+)
+
+_runtime_guide_changes() {
+    local target="$1" binary="$ADK_REL/bin/agentdesk" installed
+    [ -f "$binary.source.json" ] || return 1
+    installed="$(python3 "$SCRIPT_DIR/release_source.py" inspect "$binary.source.json" "$binary")" || return 1
+    installed="${installed%% *}"
+    [ -n "$installed" ] || return 1
+    git -C "$REPO" merge-base --is-ancestor "$installed" "$target" || return 1
+    # A binary built before guide support cannot use a just-installed copy.
+    git -C "$REPO" cat-file -e "$installed:scripts/lib/deploy_runtime_guide.sh" || return 1
+    git -C "$REPO" diff --no-ext-diff --no-renames --ignore-submodules=none --name-only "$installed" "$target" --
+}
+
+_deploy_runtime_guide_to_peer() {
+    local peer="$1" target="$2" command
+    if [ -n "${AGENTDESK_PEER_REPO_DIR:-}" ]; then
+        command="cd $(printf '%q' "$AGENTDESK_PEER_REPO_DIR")"
+    else
+        command='remote_root="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"; cd "${AGENTDESK_REPO_DIR:-$remote_root/workspaces/agentdesk}"'
+    fi
+    # A peer with an older checkout must fail before invoking a deploy script
+    # that would ignore the guide request and start its normal release path.
+    command="set -e
+$command
+test -f scripts/lib/deploy_runtime_guide.sh
+AGENTDESK_REPO_DIR=\"\$PWD\" AGENTDESK_DEPLOY_NO_DETACH=1 AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET=$target ./scripts/deploy-release.sh"
+    ssh -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$peer" "bash -lc $(printf '%q' "$command")"
+}
+
+_try_deploy_runtime_guide() {
+    # Status 1 means the normal deployment path applies. Any other failure
+    # after selecting the guide path must end the deploy.
+    local target="${AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET:-}" changes peers peer
+    if [ -n "$target" ]; then
+        [[ "$target" =~ ^[0-9a-f]{40}$ ]] &&
+            git -C "$REPO" fetch --quiet origin main &&
+            git -C "$REPO" merge-base --is-ancestor "$target" origin/main &&
+            changes="$(_runtime_guide_changes "$target")" &&
+            { [ -z "$changes" ] || [ "$changes" = "$RUNTIME_GUIDE_PATH" ]; } || {
+                echo "✗ Refusing runtime guide on peer: target $target is incompatible with its deployed release" >&2
+                return 2
+            }
+    else
+        [ "$DEPLOY_PEER_INVOCATION" != 1 ] && [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 1
+        target="$(git -C "$REPO" rev-parse HEAD)" || return 1
+        [ -z "$DEPLOY_TARGET_SHA" ] || [ "$target" = "$DEPLOY_TARGET_SHA" ] || return 1
+        changes="$(_runtime_guide_changes "$target")" || return 1
+        [ "$changes" = "$RUNTIME_GUIDE_PATH" ] || return 1
+        if ! git -C "$REPO" fetch --quiet origin main ||
+            ! git -C "$REPO" merge-base --is-ancestor "$target" origin/main; then
+            echo "✗ Runtime guide target $target could not be verified on origin/main" >&2
+            return 2
+        fi
+        if [ -z "$DEPLOY_TARGET_SHA" ] && [ "$target" != "$(git -C "$REPO" rev-parse origin/main)" ]; then
+            echo "✗ Runtime guide target $target is behind origin/main" >&2
+            return 2
+        fi
+        peers="$(_resolve_deploy_peers)" || return 2
+        if [ -z "$peers" ]; then
+            echo "✗ Runtime guide deployment requires a configured peer" >&2
+            return 2
+        fi
+        while IFS= read -r peer; do
+            _deploy_runtime_guide_to_peer "$peer" "$target" || {
+                echo "✗ [peer:$peer] Runtime guide update failed" >&2
+                return 2
+            }
+        done <<<"$peers"
+    fi
+
+    if ! _install_runtime_guide "$REPO" "$ADK_REL" "$target"; then
+        echo "✗ Could not install runtime guide from $target" >&2
+        return 2
+    fi
+    echo "✓ Runtime guide updated from $target without restarting the release"
+}
