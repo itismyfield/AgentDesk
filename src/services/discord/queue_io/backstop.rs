@@ -457,8 +457,11 @@ async fn run_single_slow_idle_queue_backstop(
     let timed_out = if wait_for_trigger {
         #[cfg(any(test, feature = "test-support"))]
         cancel_backstop_test_support::set_backstop_waiting(channel_id, true);
+        let timeout = tokio::time::sleep(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY);
+        #[cfg(any(test, feature = "test-support"))]
+        let timeout = cancel_backstop_test_support::backstop_timeout(channel_id, timeout);
         let timed_out = tokio::select! {
-            _ = tokio::time::sleep(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY) => true,
+            _ = timeout => true,
             _ = slot.wake.notified() => false,
         };
         #[cfg(any(test, feature = "test-support"))]

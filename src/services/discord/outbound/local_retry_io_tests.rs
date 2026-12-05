@@ -5,6 +5,7 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::ledger::LocalRetryMark;
 use crate::services::tui_o::store::ledger::PieceOutcome;
 use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
+use crate::services::tui_o::writer::confirm::with_fast_looks_for_test;
 use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
 use crate::services::tui_o::writer::local_retry;
 use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
@@ -15,7 +16,7 @@ use tokio::net::TcpStream;
 
 #[tokio::test]
 async fn local_retry_http_uses_the_ledger_payload_and_spends_only_one_additional_post() {
-    futures::future::join_all((0..7).map(|case| async move {
+    let cases = futures::future::join_all((0..7).map(|case| async move {
         let channel = 63_254_000 + case;
         let chatter = || ok(json!([message(channel, 6000, OTHER, "readable")]));
         let mut replies = vec![Reply::Drop];
@@ -160,6 +161,6 @@ async fn local_retry_http_uses_the_ledger_payload_and_spends_only_one_additional
             vec![Value::from(PAYLOAD); if case == 6 { 1 } else { 2 }],
             "row {case}"
         );
-    }))
-    .await;
+    }));
+    with_fast_looks_for_test(cases).await;
 }

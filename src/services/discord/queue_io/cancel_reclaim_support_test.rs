@@ -158,13 +158,17 @@ impl InstalledBarrier {
 impl Drop for InstalledBarrier {
     fn drop(&mut self) {
         self.release();
-        let mut barriers = BARRIERS.lock().unwrap_or_else(|e| e.into_inner());
-        if barriers
-            .get(&self.key)
-            .is_some_and(|barrier| Arc::ptr_eq(barrier, &self.barrier))
-        {
-            barriers.remove(&self.key);
-        }
+        remove_barrier(self.key, &self.barrier);
+    }
+}
+
+fn remove_barrier(key: BarrierKey, installed: &Arc<Barrier>) {
+    let mut barriers = BARRIERS.lock().unwrap_or_else(|e| e.into_inner());
+    if barriers
+        .get(&key)
+        .is_some_and(|barrier| Arc::ptr_eq(barrier, installed))
+    {
+        barriers.remove(&key);
     }
 }
 
@@ -182,26 +186,53 @@ impl ShutdownRace {
     }
 }
 
-async fn pause(site: &'static str, channel: ChannelId) {
-    let barrier = BARRIERS
+fn barrier_at(key: BarrierKey) -> Option<Arc<Barrier>> {
+    BARRIERS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&(site, channel))
-        .cloned();
-    if let Some(barrier) = barrier {
-        let resumed = barrier.resume.notified();
-        tokio::pin!(resumed);
-        resumed.as_mut().enable();
-        if barrier.released.load(Ordering::Acquire) {
-            return;
-        }
+        .get(&key)
+        .cloned()
+}
+
+async fn wait_for_release(barrier: &Barrier) {
+    let resumed = barrier.resume.notified();
+    tokio::pin!(resumed);
+    resumed.as_mut().enable();
+    if !barrier.released.load(Ordering::Acquire) {
         barrier.entered.notify_one();
         resumed.await;
     }
 }
 
 pub(super) async fn pause_before_shutdown(channel: ChannelId) {
-    pause("before_shutdown", channel).await;
+    if let Some(barrier) = barrier_at(("before_shutdown", channel)) {
+        wait_for_release(&barrier).await;
+    }
+}
+
+const BACKSTOP_TIMEOUT: &str = "backstop_timeout";
+
+pub struct BackstopTimeout(InstalledBarrier);
+
+impl BackstopTimeout {
+    pub fn install(channel: ChannelId) -> Self {
+        Self(InstalledBarrier::install(BACKSTOP_TIMEOUT, channel))
+    }
+
+    pub fn expire(&self) {
+        self.0.release();
+    }
+}
+
+pub(super) async fn backstop_timeout(channel: ChannelId, fallback: tokio::time::Sleep) {
+    let key = (BACKSTOP_TIMEOUT, channel);
+    if let Some(barrier) = barrier_at(key) {
+        wait_for_release(&barrier).await;
+        // Only a completed timeout consumes the override. A slot wake can cancel this wait.
+        remove_barrier(key, &barrier);
+    } else {
+        fallback.await;
+    }
 }
 
 #[derive(Default)]

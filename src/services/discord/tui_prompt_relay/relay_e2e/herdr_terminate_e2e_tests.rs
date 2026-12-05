@@ -19,7 +19,6 @@ use crate::services::discord::queue_io::cancel_backstop_test_support as observed
 use crate::services::provider::ProviderKind;
 
 const ORIGINAL: &str = "input arriving inside the settlement window [5340-m2a]";
-/// The event backstop that takes over a listener's no-start waits 60s; the start follows it.
 const START_WAIT: Duration = Duration::from_secs(120);
 
 fn recent_message_id(low: u64) -> MessageId {
@@ -63,6 +62,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     let database = database.expect("an isolated PostgreSQL database");
     let pool = harness.shared.pg_pool.clone().expect("PG-backed runtime");
     let (shared, channel) = (harness.shared.clone(), harness.channel_id);
+    let backstop_timeout = observed::BackstopTimeout::install(channel);
     harness.answer_placeholders_immediately();
     harness.cache_relay_transport();
     shared.restart.reconcile_done.store(true, Ordering::SeqCst);
@@ -208,6 +208,12 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     assert!(!token_a.cancelled.load(Ordering::Relaxed));
 
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+    assert!(
+        listener_first.load(Ordering::SeqCst),
+        "the listener took QueueEligible and handed the no-start to the event backstop before \
+         the transition was released"
+    );
+    backstop_timeout.expire();
     // The queue consumer starts the queued message on Herdr: one launch, one typed command.
     let started = wait_until(START_WAIT, || {
         let writes = rig.writes();
@@ -263,11 +269,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         harness.provider_starts(),
         0,
         "no other driver took the turn"
-    );
-    assert!(
-        listener_first.load(Ordering::SeqCst),
-        "the listener took QueueEligible and handed the no-start to the event backstop before \
-         the transition was released"
     );
     drop(harness);
     pool.close().await;

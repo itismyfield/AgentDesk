@@ -2,6 +2,42 @@ use super::*;
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use axum::{Json, Router, routing::get};
+use std::cell::Cell;
+
+thread_local! {
+    static KEEPALIVE_INTERVAL: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+pub(in super::super) fn keepalive_interval(default: Duration) -> Duration {
+    KEEPALIVE_INTERVAL.with(|interval| interval.get().unwrap_or(default))
+}
+
+pub(super) async fn fast_keepalive_fixture() -> (Fixture, impl Drop) {
+    struct Restore(Option<Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            KEEPALIVE_INTERVAL.with(|interval| interval.set(self.0));
+        }
+    }
+    let tick =
+        Restore(KEEPALIVE_INTERVAL.with(|interval| interval.replace(Some(Duration::from_secs(1)))));
+    (Fixture::new().await, tick)
+}
+
+pub(super) async fn observe_serving(fixture: &Fixture, running: &Running, before: usize) {
+    crate::test_support::wait::poll_within(
+        async || {
+            (running.events.messages.load(Ordering::SeqCst) > before)
+                .then_some(())
+                .ok_or_else(|| "no gateway message after suppression".to_owned())
+        },
+        WAIT_CAP,
+        "gateway dispatch while handback is suppressed",
+    )
+    .await
+    .unwrap();
+    fixture.ticks(2).await;
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Events {
