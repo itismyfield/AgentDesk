@@ -58,10 +58,7 @@ pub(super) fn provider_turn_interrupt_plan(
         ProviderKind::Claude => Some(ProviderTurnInterruptPlan { keys: &[] }),
         ProviderKind::Codex => Some(ProviderTurnInterruptPlan { keys: &["Escape"] }),
         ProviderKind::Qwen => Some(ProviderTurnInterruptPlan { keys: &["C-c"] }),
-        ProviderKind::Grok
-        | ProviderKind::Antigravity
-        | ProviderKind::OpenCode
-        | ProviderKind::Unsupported(_) => None,
+        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
     }
 }
 
@@ -128,10 +125,7 @@ pub(super) fn fallback_sigint_pid_for_provider(
         // Claude they get no confirmation re-probe, so never gate on
         // `ready_for_input` — always deliver when the PID is known (#1260).
         ProviderKind::Codex | ProviderKind::Qwen => provider_pid,
-        ProviderKind::Grok
-        | ProviderKind::Antigravity
-        | ProviderKind::OpenCode
-        | ProviderKind::Unsupported(_) => None,
+        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
     }
 }
 

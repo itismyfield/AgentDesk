@@ -130,11 +130,6 @@ pub struct Attribution {
 }
 
 impl Attribution {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn is_clear_for_test(&self) -> bool {
-        self.is_clear()
-    }
-
     /// Nothing seen could be this piece.
     pub(crate) fn is_clear(&self) -> bool {
         self.found.is_empty()
@@ -142,11 +137,6 @@ impl Attribution {
             && self.unattributed.is_empty()
             && self.damaged.is_empty()
             && self.unreadable.is_empty()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn distinct_ids_for_test(&self) -> usize {
-        self.distinct_ids()
     }
 
     /// Distinct ids known to be this piece's messages.
@@ -215,6 +205,17 @@ pub fn match_observations<'m>(
     seen: impl IntoIterator<Item = &'m ObservedMessage>,
     into: &mut Attribution,
 ) {
+    match_observations_with_fallback(scope, snapshot, seen, into, |_| false);
+}
+
+/// Skips content comparisons for messages attributed to a fallback delivery.
+pub fn match_observations_with_fallback<'m>(
+    scope: &EvidenceScope,
+    snapshot: &AttributionSnapshot,
+    seen: impl IntoIterator<Item = &'m ObservedMessage>,
+    into: &mut Attribution,
+    is_attributed_fallback: impl Fn(&ObservedMessage) -> bool,
+) {
     let own = marker(&scope.key);
     let nonce = RepostIds::for_piece(&own).map(|ids| ids.nonce().to_owned());
     let (receipts, rivals) = match snapshot {
@@ -237,8 +238,11 @@ pub fn match_observations<'m>(
             Some(_) => continue,
             None => {}
         }
+        if is_attributed_fallback(message) {
+            continue;
+        }
         let content_sha256 = payload_sha256(&message.content);
-        let exact = content_sha256 == scope.payload_sha256;
+        let exact = !message.content.is_empty() && content_sha256 == scope.payload_sha256;
         let own_nonce = message.nonce.is_some() && message.nonce == nonce;
         let found = |method, recovery, slot| ValidatedReceipt {
             receipt: Receipt {

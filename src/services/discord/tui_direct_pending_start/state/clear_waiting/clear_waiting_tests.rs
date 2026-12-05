@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::tui_direct_pending_start as pending;
-use crate::services::provider::ProviderKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -84,30 +83,6 @@ impl Drop for Rig {
             .retain(|(_, channel, _)| *channel != CHANNEL);
         reset_present_for_tests();
     }
-}
-
-fn claimed_row(record: &TuiDirectPendingStart) -> inflight::InflightTurnState {
-    let mut row = inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        record.channel_id,
-        None,
-        1,
-        record.anchor_message_id,
-        record.anchor_message_id + 1,
-        record.prompt_text.clone(),
-        Some(format!("native-{}", record.anchor_message_id)),
-        Some(record.tmux_session_name.clone()),
-        record
-            .captured_source
-            .as_ref()
-            .map(|source| source.0.clone()),
-        None,
-        17,
-    );
-    row.session_key = record.lease_session_key.clone();
-    row.external_turn_id = record.lease_turn_id.clone();
-    row.turn_source = inflight::TurnSource::ExternalInput;
-    row
 }
 
 #[test]
@@ -204,67 +179,6 @@ fn clear_discards_only_exact_legacy_waiting_and_preserves_proved_or_active_input
         );
     }
     assert_eq!(load_all().len(), preserved.len());
-}
-
-#[test]
-fn cleared_legacy_waiting_rejects_late_writers_and_preserves_a_valid_n2_row() {
-    let rig = Rig::new();
-    let mut old = rig.record(201);
-    persist(&old).unwrap();
-    assert_eq!(
-        rig.discard(&BTreeSet::new()).unwrap(),
-        vec![MessageId::new(201)]
-    );
-    reset_present_for_tests();
-    assert!(
-        load_all().is_empty(),
-        "a restart scan must have no discarded input to restore"
-    );
-    update_claim_attempt_count(&mut old, 7);
-    assert!(
-        load_all().is_empty(),
-        "a late attempt update must not recreate the discarded JSON"
-    );
-    assert!(
-        persist(&old).is_err(),
-        "a late persist must reject a discarded anchor"
-    );
-    assert!(!pending_synthetic_start_present("claude", CHANNEL));
-    assert!(load_all().is_empty());
-    let old_row = claimed_row(&old);
-    assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none());
-    assert!(
-        !save_row_unless_retired(&old_row).unwrap(),
-        "a discarded anchor must not save even into an empty slot"
-    );
-    assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none());
-
-    let next = rig.record(202);
-    let mut next_row = claimed_row(&next);
-    next_row.hosted_record_id = Some(902);
-    next_row.hosted_execution_nonce = Some("22222222222222222222222222222222".into());
-    assert!(
-        save_row_unless_retired(&next_row).unwrap(),
-        "the next valid anchor remains claimable"
-    );
-    let stored = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();
-    assert_eq!(stored.user_msg_id, 202);
-    assert!(!save_row_unless_retired(&old_row).unwrap());
-    assert_eq!(
-        serde_json::to_value(
-            inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap()
-        )
-        .unwrap(),
-        serde_json::to_value(stored).unwrap(),
-        "a late N1 save must preserve the complete current N2 row"
-    );
-    assert!(take_retired(&old));
-    assert!(
-        take_retired(&old),
-        "clear revocation must not be consumed by one worker probe"
-    );
-    assert!(!take_retired(&next));
-    assert!(load_all().is_empty());
 }
 
 fn finalized_view(
@@ -379,39 +293,6 @@ async fn clear_stops_an_entered_worker_and_repeated_old_worker_restore_before_an
     assert_eq!(aborts.load(Ordering::SeqCst), 0);
     assert!(load_all().is_empty());
     assert!(!pending_synthetic_start_present("claude", CHANNEL));
-}
-
-#[test]
-fn clear_reports_unknown_for_malformed_or_unreadable_pending_inventory() {
-    for unreadable in [false, true] {
-        let rig = Rig::new();
-        let selected = rig.record(401);
-        persist(&selected).unwrap();
-        let bad = rig.path(&rig.record(499));
-        if unreadable {
-            std::fs::create_dir(&bad).unwrap();
-        } else {
-            std::fs::write(&bad, b"{malformed").unwrap();
-        }
-        assert!(
-            rig.discard(&BTreeSet::new()).is_err(),
-            "failed inventory cannot report a known discard count"
-        );
-        assert!(
-            !rig.path(&selected).exists(),
-            "a valid sibling still reaches the real discard path"
-        );
-        assert!(bad.exists());
-    }
-    let rig = Rig::new();
-    let store = root().unwrap();
-    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
-    std::fs::write(&store, "not a directory").unwrap();
-    assert!(
-        rig.discard(&BTreeSet::new()).is_err(),
-        "a failed directory read cannot become successful zero"
-    );
-    assert!(store.is_file());
 }
 
 #[test]

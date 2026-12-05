@@ -2014,6 +2014,7 @@ mod tests {
         let provider = ProviderKind::Codex;
         let watcher_owner_x = ChannelId::new(4_564_100); // offset-authority / session owner
         let delivery_y = ChannelId::new(4_564_200); // where the answered user msg lives
+        let requester = 42_001;
         let unanswered_b: u64 = 88_000_001; // X's preserved, un-delivered turn
         let answered_a: u64 = 99_000_002; // Y's delivered turn
 
@@ -2022,7 +2023,7 @@ mod tests {
             provider.clone(),
             watcher_owner_x.get(),
             Some("adk-test".to_string()),
-            100_000_000_000_047_606, // fake requester
+            requester,
             unanswered_b,
             0,
             "미답변 메시지".to_string(),
@@ -2076,7 +2077,7 @@ mod tests {
         .expect("X row kept");
         assert_eq!(
             (x_row.user_msg_id, x_row.request_owner_user_id),
-            (unanswered_b, 100_000_000_000_047_606)
+            (unanswered_b, requester)
         );
     }
 
@@ -2096,15 +2097,14 @@ mod tests {
     /// settled-evidence source — so catch-up re-collected already-answered messages
     /// and re-submitted their prompts verbatim.
     ///
-    /// The `range`/`user_msg_id`/`channel_id` values below are the ones observed in
-    /// the reported incident (issue #5154 WARN line at 20:53:32.847Z, channel
-    /// 1479671298497183835, `range=(0, 42675) generation_mtime_ns=0`).
+    /// Reproduces `range=(0, 42675) generation_mtime_ns=0` on a synthetic channel
+    /// shared by the owner and delivery.
     #[test]
     fn unknown_generation_confirmed_delivery_settles_ledger_without_frontier_5154() {
         let _root = IsolatedRoot::new();
         let provider = ProviderKind::Claude;
-        let owner = ChannelId::new(1_479_671_298_497_183_835);
-        let delivery = ChannelId::new(1_479_671_298_497_183_835);
+        let owner = ChannelId::new(100_000_000_000_000_053);
+        let delivery = ChannelId::new(100_000_000_000_000_053);
         let tmux = "AgentDesk-claude-5154-unknown-incarnation";
         let pinned_user_msg_id = 1_534_665_637_186_765_043_u64;
 
@@ -2161,7 +2161,7 @@ mod tests {
         // JSONL incarnation. Collapsing the settlement append back into the frontier
         // guard's early return fails HERE, on this assertion.
         assert!(
-            completed_turn_ledger::settled_user_msg_ids(&provider, delivery.get())
+            completed_turn_ledger::settled_user_msg_ids(&provider, 100_000_000_000_000_053)
                 .contains(&pinned_user_msg_id),
             "#5154 MUTATION: the answered user message must remain settled evidence \
              even when the JSONL incarnation is unknown — otherwise catch-up \
