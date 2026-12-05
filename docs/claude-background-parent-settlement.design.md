@@ -6,7 +6,7 @@
 
 `src/services/discord/tmux_output_stream.rs:611`의 Stop 요약 후보는 레거시 watcher 판정이다. native 입력은 `src/services/discord/turn_finalizer/reconcile.rs:35`에서 일반 backstop의 정산 대상에서 제외된다. `src/services/tui_o/writer/rotation/owe.rs:690`에서 부모 소스의 native 증거를 제안하고 `src/services/discord/turn_finalizer/native_supply.rs:482`에서 해당 입력의 정산을 승인해야 inflight와 mailbox를 해제한다. 그전에는 `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:49`에서 `Busy` 소스에만 주입을 허용하므로 이미 `Idle`인 화면에서 B가 대기한다.
 
-초기 시험은 시작 확인 행에 형제 텍스트 블록을 넣어 foreign-prompt barrier를 재현했다. 운영 제보에서 이 블록은 확인되지 않았다. 기존 비동기 Agent 기록 fixture의 모양대로 최상위에 `tool_result`만 두면 `native::classify`에서 프롬프트 이벤트가 생성되지 않는다. 이 모양과 기준 판독기로 정산 경로를 다시 검증한다. 운영 원인을 확인하려면 시작 확인 행의 최상위 블록 종류와 해당 시각의 native receipt·offer 보류 사유가 필요하다.
+초기 시험은 시작 확인 행에 형제 텍스트 블록을 넣어 foreign-prompt barrier를 재현했다. 운영 제보에서 이 블록은 확인되지 않았다. 기존 비동기 Agent 기록 fixture의 모양대로 최상위에 `tool_result`만 두면 `native::classify`에서 프롬프트 이벤트가 생성되지 않는다. 기준 판독기로 실행한 GCP 대조 시험 `i8691-pure-control`에서도 첫 native 정산 poll에서 `Executed`와 `QueueEligible`이 확인됐다. 운영 원인은 미확정이다. 원인을 확인하려면 시작 확인 행의 최상위 블록 종류와 해당 시각의 native receipt·offer 보류 사유가 필요하다.
 
 ## 정산 신호
 

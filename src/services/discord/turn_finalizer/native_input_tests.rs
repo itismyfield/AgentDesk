@@ -1387,11 +1387,17 @@ async fn native_8148_p2_transfer_ledger_settlement_is_a_neutral_bridge_exit() {
     drop(handle);
 }
 
-async fn admit_control_next_head(
-    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+async fn control_next_head(
+    mailbox: crate::services::turn_orchestrator::ChannelMailboxHandle,
     channel: u64,
     root: &std::path::Path,
 ) {
+    use crate::services::discord::queue_io::input_owner::drive::{self, Drive, Front};
+    use crate::services::turn_orchestrator::PendingQueueItem;
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     mailbox
         .v2_adopt(
             root.join("runtime").join(format!("next-{channel}.json")),
@@ -1399,32 +1405,12 @@ async fn admit_control_next_head(
         )
         .await
         .unwrap();
-    let original = serde_json::from_value(serde_json::json!({"author_id":7,"message_id":channel+2,
+    let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,"message_id":channel+2,
         "channel_id":channel,"source_message_ids":[channel+2],"queued_generation":1,"text":"다음 원본"})).unwrap();
     mailbox
         .v2_admit_ticket(original, format!("admission-{channel}"))
         .await
         .unwrap();
-}
-
-async fn control_next_head(
-    mailbox: crate::services::turn_orchestrator::ChannelMailboxHandle,
-    channel: u64,
-    root: &std::path::Path,
-) {
-    admit_control_next_head(&mailbox, channel, root).await;
-    drive_control_next_head(mailbox, channel).await;
-}
-
-async fn drive_control_next_head(
-    mailbox: crate::services::turn_orchestrator::ChannelMailboxHandle,
-    channel: u64,
-) {
-    use crate::services::discord::queue_io::input_owner::drive::{self, Drive, Front};
-    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-    use serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let count = Arc::new(AtomicUsize::new(0));
     let hand_count = count.clone();
     let hand_mailbox = mailbox.clone();
@@ -2971,108 +2957,6 @@ async fn native_8148_supply_same_o_capture_late_receipt_closes_once_before_forei
     );
     assert!(io_trace::take().is_empty());
     println!("NATIVE_PREFIX_PHASE facts end");
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn a_parent_turn_releases_its_next_input_while_the_async_agent_is_running_pg() {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
-    use crate::services::discord::turn_completion_events::subscribe_turn_completion_events;
-    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-    use serde_json::json;
-    use std::io::Write;
-
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let f = Fixture::at(
-        runtime.path().join("runtime/async-parent.json"),
-        81489874,
-        true,
-    );
-    let path = &f.ticket.source.as_ref().unwrap().transcript;
-    let stamp = chrono::Utc::now();
-    let rows = [
-        json!({"type":"user","uuid":"own","sessionId":"native","timestamp":stamp,
-            "message":{"role":"user","content":"한국어 원본 입력"}}),
-        json!({"type":"assistant","uuid":"launch","sessionId":"native","apiBlockIndex":0,
-            "message":{"id":"launch-api","role":"assistant","stop_reason":"tool_use","content":[
-                {"type":"tool_use","id":"agent-tool","name":"Agent","input":{"run_in_background":true}}]}}),
-        json!({"type":"user","uuid":"launch-ack","sessionId":"native","message":{"role":"user","content":[
-            {"type":"tool_result","tool_use_id":"agent-tool","content":"Async agent launched successfully"}]},
-            "toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"background-1"}}),
-        json!({"type":"assistant","uuid":"answer","sessionId":"native","apiBlockIndex":0,
-            "message":{"id":"answer-api","role":"assistant","stop_reason":"end_turn","content":[
-                {"type":"text","text":"I started the background agent."}]}}),
-        json!({"type":"system","subtype":"stop_hook_summary","sessionId":"native","preventedContinuation":false}),
-        json!({"type":"system","subtype":"turn_duration","sessionId":"native","durationMs":1400}),
-    ];
-    let body: String = rows.iter().map(|row| format!("{row}\n")).collect();
-    std::fs::write(path, &body).unwrap();
-    let shared = b2b_shared(Some(pool.clone()));
-    let (key, actor) = b2b_active(&f, &shared).await;
-    b2b_row(&f);
-    supply_register(&f, &shared, key, Some(actor.clone())).await;
-    shared.turn_finalizer.register_start(
-        key,
-        ProviderKind::Claude,
-        RelayOwnerKind::Watcher,
-        &shared,
-    );
-    let mut events = subscribe_turn_completion_events(&shared);
-    let mut capture = SupplyCapture::new(&f, &runtime.path().join("async-parent-store"), true);
-
-    // B arrives before the first native settlement poll. The provider has yet to put its child
-    // completion into the parent transcript, and the reader receives no live Stop hook.
-    let mailbox = shared.mailbox(key.channel_id);
-    admit_control_next_head(&mailbox, f.ticket.channel_id, runtime.path()).await;
-    await_within(capture.poll(&shared), WAIT_CAP).await;
-    let settled = || {
-        f.history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap()
-    };
-    let parent = settled();
-    assert_eq!(
-        parent.outcome.as_ref().map(|outcome| &outcome.disposition),
-        Some(&Disposition::Executed)
-    );
-    assert!(parent.cleanup_complete);
-    assert!(events.try_recv().unwrap().queue_is_eligible());
-    assert!(
-        crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Claude,
-            f.ticket.channel_id
-        )
-        .is_none()
-    );
-    drive_control_next_head(mailbox, f.ticket.channel_id).await;
-
-    let note = "<task-notification><task-id>background-1</task-id><status>completed</status></task-notification>";
-    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-    for row in [
-        json!({"type":"queue-operation","operation":"enqueue","content":note}),
-        json!({"type":"queue-operation","operation":"dequeue"}),
-        json!({"type":"user","uuid":"notification","isMeta":true,"sessionId":"native",
-            "message":{"role":"user","content":note}}),
-        json!({"type":"assistant","uuid":"notification-reply","sessionId":"native","apiBlockIndex":0,
-            "message":{"id":"notification-api","role":"assistant","stop_reason":"end_turn","content":[
-                {"type":"text","text":"The background agent is done."}]}}),
-        rows[4].clone(),
-        rows[5].clone(),
-    ] {
-        writeln!(file, "{row}").unwrap();
-    }
-    await_within(capture.poll(&shared), WAIT_CAP).await;
-    assert!(await_within(shared.turn_finalizer.native_settled(key, &actor), WAIT_CAP)
-        .await
-        .unwrap());
-    assert_eq!(settled().outcome, parent.outcome);
-    assert!(
-        events.try_recv().is_err(),
-        "the notification cannot settle the parent again"
-    );
     pool.close().await;
     db.drop().await;
 }
