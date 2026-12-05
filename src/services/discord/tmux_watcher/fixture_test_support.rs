@@ -92,27 +92,6 @@ pub async fn plan(
     mirrored: bool,
     frame: impl Into<EvidenceFrame>,
 ) {
-    plan_with_evidence_budget(
-        f,
-        shared,
-        http,
-        before,
-        producer,
-        target,
-        (mirrored, frame, None),
-    )
-    .await;
-}
-
-pub async fn plan_with_evidence_budget(
-    f: &Fixture,
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::Http>,
-    before: Option<InflightTurnState>,
-    producer: Option<RelayProducer>,
-    target: &mut Option<SessionBoundRelayAckTarget>,
-    (mirrored, frame, budget): (bool, impl Into<EvidenceFrame>, Option<std::time::Duration>),
-) {
     let EvidenceFrame {
         turn_start,
         batch_start,
@@ -195,12 +174,7 @@ pub async fn plan_with_evidence_budget(
     let sends = f.sends.load(Ordering::SeqCst);
     let TerminalRelayPlanOutcome::Proceed(result) = bounded(
         "run_terminal_relay_plan",
-        run_terminal_relay_plan_with_evidence_budget(
-            &context,
-            locals,
-            &mut state,
-            budget.unwrap_or(TERMINAL_EVIDENCE_BUDGET),
-        ),
+        run_terminal_relay_plan(&context, locals, &mut state),
     )
     .await
     else {

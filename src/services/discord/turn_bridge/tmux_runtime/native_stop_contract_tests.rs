@@ -421,7 +421,7 @@ fn preserve_stop_failed_command_notice_once_and_reader_continues() {
             );
             append(
                 &path,
-                serde_json::json!({"type":"result","subtype":"success","is_error":false,"result":"NATIVE_READER_CONTINUES","session_id":"native-stop-fixture"}),
+                serde_json::json!({"type":"system", "subtype":"turn_duration"}),
             );
             mailbox_released(&shared, channel, &token, &reader, &fx, &path).await;
             assert!(
