@@ -536,7 +536,7 @@ tab 배치만 먼저 착지시키지 않는다. S2a·S2b는 기존 생산 소비
 
 | ID | 확정 계약 | 코드 대응 |
 |---|---|---|
-| C1 | 다음 정책·현재 실행·명령 대상은 구별한다. fresh plan은 현재 Bound 증거가 아니다. | thread_host.rs:63–164, turn_host.rs:157–187, host_decision.rs:183–205 |
+| C1 | 다음 정책·현재 실행·명령 대상은 구별한다. fresh plan은 현재 Bound 증거가 아니다. | thread_host.rs, turn_host.rs:157–187, host_decision.rs:183–205 |
 | C2 | Legacy의 live tmux 또는 selector가 있으면 Tmux 유지. FreshSubstitution으로 호스트를 바꾸지 않는다. | host_decision.rs:263–290, prepared.rs:119–151 |
 | C3 | ChildFresh는 기존 tmux 종료·native resume·handoff journal 신규 개시를 하지 않는다. | 두 claude_handoff 경로, Q2 좌표 — [w2-P1-2] 공통 `first_input` write의 예약 강제로 exact retry도 같은 경계를 지난다. |
 | C4 | 신규 자식 owner는 자식이며 배치는 검증된 부모 workspace의 tab이다. | herdr_launch.rs:224–235,548–603, launch_host.rs:594–655 |
@@ -569,8 +569,8 @@ E1~E31 — 판정·입력·생성
 | E1 | thread_host.rs:24 | 바꿈(공통). O와 독립된 확인 관계를 소비. children.rs·`cutover.rs` 소유 |
 | E2 | thread_host.rs:48 | 남김. 미확인 관계를 Herdr 이탈로 해석하지 않음 |
 | E3 | thread_host.rs:87–117 | 바꿈. 검증된 현재 실행 기록, boot seed·retire 무효화 — [w2-P1-8] 캐시·seed·무효화 키는 (channel, provider, 정규 owner). 해당 nonce 변경만 반영. |
-| E4 | thread_host.rs:137–159 | 바꿈. provider·selector·실행 증거에 따른 다음 호스트 |
-| E5 | thread_host.rs:163 | 남김. 현재 실행만 읽음. E3·boot gate 소비 |
+| E4 | thread_host.rs | 바꿈. provider·selector·실행 증거에 따른 다음 호스트 |
+| E5 | thread_host.rs | 남김. 현재 실행만 읽음. E3·boot gate 소비 |
 | E6 | turn_host.rs:157–187 | 바꿈. verified_bound와 다음 계획 구분 |
 | E7 | turn_host.rs:191 | 바꿈(공통). 동일 관측, 기록·허가 소비 없음 |
 | E8 | turn_host.rs:200–252 | 바꿈. Q1 상태표와 Pending 보류 |
