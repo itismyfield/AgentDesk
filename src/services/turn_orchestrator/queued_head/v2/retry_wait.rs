@@ -8,10 +8,6 @@ const FIRST_WAIT_MS: u64 = 30_000;
 #[cfg(unix)]
 const MAX_WAIT_MS: u64 = 300_000;
 #[cfg(unix)]
-fn backoff(attempts: u32) -> u64 {
-    (FIRST_WAIT_MS << attempts.min(8)).min(MAX_WAIT_MS)
-}
-#[cfg(unix)]
 pub(super) use super::super::v2_types::retry_wait::RetryCause;
 pub(super) use super::super::v2_types::retry_wait::RetryWait;
 
@@ -76,12 +72,13 @@ impl Owner {
             .map_or(0, |wait| wait.attempts);
         next.retry.seq += 1;
         let wait_seq = next.retry.seq;
+        let backoff = FIRST_WAIT_MS.saturating_mul(1u64 << attempts.min(8));
         next.retry.wait = Some(RetryWait {
             ticket: front.0.clone(),
             front: refused::refused_member(&front.1),
             wait_seq,
             cause,
-            due_at_ms: now.saturating_add(backoff(attempts)),
+            due_at_ms: now.saturating_add(backoff.min(MAX_WAIT_MS)),
             attempts,
             armed: true,
         });
@@ -129,8 +126,7 @@ impl Owner {
         self.snapshot.retry.wait.as_ref().is_some_and(|wait| {
             holds(wait, front)
                 && wait.attempts >= 1
-                && matches!(&wait.cause, RetryCause::PendingUnproven { nonce: n }
-                    | RetryCause::PendingUnstarted { nonce: n }
+                && matches!(&wait.cause, RetryCause::PendingUnstarted { nonce: n }
                     | RetryCause::OwnLaunchTimeout { nonce: n } if n == nonce)
         })
     }
@@ -139,30 +135,9 @@ impl Owner {
     /// its wait consumed a due on. A claim a later one replaced names none.
     #[cfg(unix)]
     pub fn never_started_close_claimed(&self, (front, number): (&Front, u64)) -> Option<String> {
-        self.never_started_close_cause((front, number))?
-            .nonce()
-            .map(str::to_owned)
-    }
-
-    #[cfg(unix)]
-    pub fn never_started_close_cause(&self, (front, number): (&Front, u64)) -> Option<&RetryCause> {
-        let cause = &self.snapshot.retry.wait.as_ref()?.cause;
+        let nonce = self.snapshot.retry.wait.as_ref()?.cause.nonce()?.to_owned();
         let current = number == self.claim_number && self.claimed(front.1.message_id, front);
-        (current && self.never_started_close_qualified(front, cause.nonce()?)).then_some(cause)
-    }
-
-    /// A claimed unproven wait has already consumed a due at the maximum delay.
-    #[cfg(unix)]
-    pub fn pending_unproven_notice_due(&self, claim: (&Front, u64)) -> bool {
-        matches!(
-            self.never_started_close_cause(claim),
-            Some(RetryCause::PendingUnproven { .. })
-        ) && self
-            .snapshot
-            .retry
-            .wait
-            .as_ref()
-            .is_some_and(|wait| backoff(wait.attempts.saturating_sub(1)) == MAX_WAIT_MS)
+        (current && self.never_started_close_qualified(front, &nonce)).then_some(nonce)
     }
 
     /// Drops the wait of `front` on execution `nonce` once that execution was closed and retired.

@@ -1,10 +1,6 @@
 //! The automatic end of a never-started Pending execution, asked by the front that waited a due
 //! on it: one close, no turn settled, the original and its claim kept for the turn that follows.
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HostedExecution, HostedOwner, HostedRecord,
-};
-use crate::services::claude::herdr_turn::{self, AttachRequest, HerdrTurn, HerdrTurnPorts};
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim, claim_turn};
 use crate::services::discord::queue_io::input_owner::pending_recovery::recover;
@@ -12,13 +8,8 @@ use crate::services::discord::router::message_handler::{
     OwnerTurn, install_root_recovery_launch, start_idle_for_test,
 };
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-    OwnerPort,
-};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::execution_closing;
-use crate::services::session_host::{EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events as events};
 use crate::services::turn_orchestrator::{
     PendingQueueItem, RetryWaitCause, assert_original_and_ticket_kept, v2_queue,
@@ -27,7 +18,6 @@ use futures::FutureExt;
 use herdr::HostedState::{Pending, Retired};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SESSION: &str = "4d8f6f0e-6a53-4f0b-9c55-1d2f3a4b5c6d";
 
@@ -94,14 +84,6 @@ async fn waited(node: &Node) {
     let own = binding_context::context_path("claude", herdr::EXECUTION).unwrap();
     std::fs::create_dir_all(own.parent().unwrap()).unwrap();
     std::fs::write(&own, serde_json::to_vec(&context).unwrap()).unwrap();
-    queue_original(node).await;
-    let cause = RetryWaitCause::PendingUnstarted {
-        nonce: herdr::EXECUTION.into(),
-    };
-    consume_wait(node, cause, 30_000).await;
-}
-
-async fn queue_original(node: &Node) {
     let mailbox = node.shared.mailbox(channel());
     let provider = ProviderKind::Claude;
     let persistence =
@@ -113,19 +95,14 @@ async fn queue_original(node: &Node) {
         "queued_generation":1,"text":"original input"}))
     .unwrap();
     let _ = admit(&mailbox, &original, AdmissionTicket::new()).await;
-}
-
-async fn consume_wait(node: &Node, cause: RetryWaitCause, due: u64) {
     let first = claim(node).await;
-    consume_claimed_wait(node, first, cause, due).await;
-}
-
-async fn consume_claimed_wait(node: &Node, first: FrontClaim, cause: RetryWaitCause, due: u64) {
-    let mailbox = node.shared.mailbox(channel());
     let entered = mailbox.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("no owner")?;
+        let cause = RetryWaitCause::PendingUnstarted {
+            nonce: herdr::EXECUTION.into(),
+        };
         owner.enter_retry_wait_claimed((first.front(), first.number()), cause, 0)?;
-        owner.tick(due)
+        owner.tick(30_000)
     });
     entered.await.unwrap();
 }
@@ -279,232 +256,4 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
         assert!(read.await.unwrap(), "the wait ended with the close");
         node.finish().await;
     });
-}
-
-#[derive(Default)]
-struct UnprovenLaunch(AtomicUsize);
-
-impl HerdrLaunchHost for UnprovenLaunch {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
-    }
-    fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        }
-    }
-    fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        HerdrCreateOutcome::Created {
-            pane_id: PANE.into(),
-        }
-    }
-    fn launch_evidence(&self, _: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
-        Err(EvidenceGap::NoneYet)
-    }
-}
-
-struct Ports(Arc<UnprovenLaunch>);
-impl HerdrTurnPorts for Ports {
-    fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
-        Some(self.0.clone())
-    }
-    fn hook_events(
-        &self,
-    ) -> tokio::sync::broadcast::Receiver<crate::services::claude_tui::hook_server::HookEvent> {
-        tokio::sync::broadcast::channel(1).1
-    }
-    fn attach(&self, _: &AttachRequest<'_>) -> Result<bool, String> {
-        panic!("no SessionStart")
-    }
-    fn confirm_bound(
-        &self,
-        _: &HostedOwner,
-        _: &HostedExecution,
-        _: &HerdrTarget,
-    ) -> Result<(), String> {
-        panic!("no Bound execution")
-    }
-    fn auth_overlay(
-        &self,
-        _: &str,
-    ) -> Result<crate::domain::provider_auth_profile::ProviderAuthOverlay, String> {
-        Ok(
-            crate::domain::provider_auth_profile::ProviderAuthOverlay::default_for(
-                ProviderKind::Claude,
-            ),
-        )
-    }
-    fn owner_port(&self) -> OwnerPort {
-        crate::services::discord::HERDR_OWNER_PORT
-    }
-}
-
-fn launch_unproven(
-    pool: &sqlx::PgPool,
-    record: &HostedExecution,
-    host: &Arc<UnprovenLaunch>,
-    text: &str,
-) -> String {
-    let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-    let cwd = crate::config::runtime_root().unwrap();
-    let turn = HerdrTurn {
-        pool,
-        owner: record.owner.clone(),
-        channel_id: CHANNEL,
-        endpoint: HerdrLaunchEndpoint {
-            execution_node: configured.execution_node,
-            config_key: configured.key,
-            socket_addr: configured.socket_path.display().to_string(),
-            herdr_session: configured.herdr_session,
-        },
-        row: None,
-        prompt: text,
-        working_dir: cwd.to_str().unwrap(),
-        session_id: None,
-        force_fresh: true,
-        system_prompt: None,
-        model: None,
-        hook_endpoint: Some("http://127.0.0.1:1".into()),
-        cancel: None,
-    };
-    let handle = tokio::runtime::Handle::current();
-    tokio::task::block_in_place(|| {
-        herdr_turn::launched_source_for_test(&turn, &handle, &Ports(host.clone()))
-    })
-    .err()
-    .expect("the launch has no provider evidence")
-}
-
-#[test]
-fn placed_unproven_pending_recovery_pg() {
-    use crate::services::discord::commands::control::clear_channel_session_state_with_session_key;
-    use std::os::unix::fs::PermissionsExt;
-    let Some((rig, _)) = rig_child("never_started_tests::placed_unproven_pending_recovery_pg")
-    else {
-        return;
-    };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    for (entry, live) in [("front", false), ("!clear", false), ("front", true)] {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let bin = root.path().join("claude");
-        std::fs::write(&bin, "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let _bin = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CLAUDE_PATH",
-            &bin,
-        );
-        let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "CLAUDE_CONFIG_DIR",
-            root.path(),
-        );
-        runtime.block_on(async {
-            let before = closes(&rig);
-            let node = Node::store(&rig, None, Stored::WithoutEvidence).await;
-            sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE session_key = $1")
-                .bind(&node.key)
-                .execute(&node.pool)
-                .await
-                .unwrap();
-            let record = rig.record(&node.shared.token_hash, &node.key);
-            let host = Arc::new(UnprovenLaunch::default());
-            let first = launch_unproven(&node.pool, &record, &host, "original input");
-            let hosted = crate::services::discord::herdr_terminate::load(&node.pool, &node.key)
-                .await
-                .unwrap();
-            let HostedRecord::Known(placed) = hosted.record else {
-                panic!("no placed row: {first}")
-            };
-            assert_eq!(
-                (
-                    placed.state,
-                    &placed.expected,
-                    placed.location.as_ref().unwrap().pane_id.as_str()
-                ),
-                (Pending, &None, PANE)
-            );
-            let nonce = placed.execution_nonce.clone();
-            rig.show_placed(&placed.owner.logical_key, &nonce, live);
-            queue_original(&node).await;
-            let cause = RetryWaitCause::PendingUnproven {
-                nonce: nonce.clone(),
-            };
-            consume_wait(&node, cause.clone(), 30_000).await;
-            let (proxy, gateway, _discord) =
-                discord_mock::start(discord_mock::DiscordMockState::new()).await;
-            let context = discord_mock::serenity_context(proxy, gateway).await;
-            let http = context.http.clone();
-            crate::services::discord::ready_gateway_for_test(&node.shared, context);
-            let (pool, launched, key) = (node.pool.clone(), host.clone(), node.key.clone());
-            let next = Box::new(move |owner: OwnerTurn, text: &str| {
-                assert_eq!((owner.front().1.message_id, text), (71, "original input"));
-                let handle = tokio::runtime::Handle::current();
-                let row = tokio::task::block_in_place(|| handle.block_on(herdr::row(&pool, &key)));
-                assert_eq!(row, Some((Retired, placed.execution_nonce.clone())));
-                let error = launch_unproven(&pool, &placed, &launched, text);
-                owner.defer_before_submit("fixture_stop");
-                Err(error)
-            });
-            let _launch = install_root_recovery_launch(channel(), next);
-            match (entry, live) {
-                ("!clear", _) => {
-                    let clear = clear_channel_session_state_with_session_key(
-                        &http,
-                        &node.shared,
-                        &ProviderKind::Claude,
-                        channel(),
-                        "!clear",
-                        Some(&node.key),
-                    )
-                    .await
-                    .unwrap();
-                    assert_eq!(clear.warning(), None);
-                    assert_eq!(node.row().await, Some((Retired, nonce.clone())));
-                }
-                (_, true) => {
-                    for due in [60_000, 120_000, 240_000, 300_000] {
-                        consume_wait(&node, cause.clone(), due).await;
-                    }
-                    let live_claim = claim(&node).await;
-                    recover(&node.shared, channel(), &live_claim).await;
-                    consume_claimed_wait(&node, live_claim, cause.clone(), 300_000).await;
-                    let live_claim = claim(&node).await;
-                    recover(&node.shared, channel(), &live_claim).await;
-                    assert_eq!(kept(&node, &live_claim).await, (true, true));
-                    assert_eq!(node.row().await, Some((Pending, nonce.clone())));
-                }
-                _ => {
-                    let front = grant(&node).await;
-                    let error = start_idle_for_test(node.shared.clone(), channel(), front)
-                        .await
-                        .unwrap_err();
-                    let (_, successor) = node.row().await.unwrap();
-                    assert_ne!(successor, nonce);
-                    assert_eq!(
-                        RetryWaitCause::from_refusal(&error),
-                        Some(RetryWaitCause::PendingUnproven { nonce: successor })
-                    );
-                }
-            }
-            assert_eq!(RetryWaitCause::from_refusal(&first), Some(cause));
-            assert_eq!(closes(&rig) - before, usize::from(!live));
-            assert_eq!(
-                host.0.load(Ordering::SeqCst),
-                1 + usize::from(entry == "front" && !live)
-            );
-            let notices: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM message_outbox WHERE reason_code = 'pending.unproven'",
-            )
-            .fetch_one(&node.pool)
-            .await
-            .unwrap();
-            assert_eq!(notices, i64::from(live));
-            node.finish().await;
-        });
-    }
 }
