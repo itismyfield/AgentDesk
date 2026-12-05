@@ -1,10 +1,8 @@
+pub(crate) use super::runtime_binding::claude_source::AFTER_CHECK;
 use super::*;
 
 // Probes that break whenever another test in the process touches STATE (resets or try_lock contention).
 const PRIVATE_REGISTRY_TESTS: &[&str] = &[
-    "services::tui_prompt_dedupe::shadow_peek::tests::existing_binding_peek_semantics_are_preserved",
-    "services::tui_prompt_dedupe::shadow_peek::tests::detailed_binding_peek_distinguishes_busy_without_mutating_state",
-    "services::tui_prompt_dedupe::shadow_peek::tests::detailed_binding_peek_recovers_poison_with_existing_optional_semantics",
     "services::tui_prompt_dedupe::tests::reconcile_holds_source_authority_across_read_decision_and_replacement",
 ];
 const PRIVATE_REGISTRY_CHILD: &str = "ADK_DEDUPE_PRIVATE_REGISTRY_TEST";

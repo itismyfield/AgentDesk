@@ -793,7 +793,8 @@ fn a_herdr_hold_follows_only_the_execution_it_names() {
 // no switch follows the refusal's return.
 #[test]
 fn a_herdr_refusal_waits_for_a_hook_already_past_its_check() {
-    use crate::services::tui_prompt_dedupe::{AFTER_CHECK, admit_herdr_execution};
+    use crate::services::tui_prompt_dedupe::admit_herdr_execution;
+    use crate::services::tui_prompt_dedupe::tests::AFTER_CHECK;
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::{Arc, Mutex};
     let env_guard = crate::config::test_env_lock::acquire_shared_test_env_lock();

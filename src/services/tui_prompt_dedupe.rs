@@ -401,7 +401,7 @@ pub use state::{expired_session_mapping_stamp_for_tests, with_tmux_entries_for_t
 #[cfg(test)]
 mod injected_steer_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
 mod test_clock {
