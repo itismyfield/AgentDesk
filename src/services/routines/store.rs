@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow};
 mod agent_start;
 mod execution_modes;
 mod recovery;
-include!("store/scheduled_claim.rs");
+mod scheduled_claim;
 mod session_interrupt;
 mod thread_choices;
 #[macro_use]

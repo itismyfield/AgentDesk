@@ -140,14 +140,14 @@ class InventoryTrackingContractTest(unittest.TestCase):
 
 
 class ScheduledClaimSplitTest(unittest.TestCase):
-    def test_claim_methods_are_included_in_the_routine_store_module(self) -> None:
+    def test_claim_methods_are_reachable_through_the_routine_store_module(self) -> None:
         from ci.rust_test_sources import walk
 
         routines = REPO_ROOT / "src/services/routines"
         store = routines / "store.rs"
         scheduled_claim = routines / "store/scheduled_claim.rs"
         inventory = walk(routines / "mod.rs", REPO_ROOT, production=True)
-        self.assertEqual(inventory.modules.get(scheduled_claim), {("store",)})
+        self.assertEqual(inventory.modules.get(scheduled_claim), {("store", "scheduled_claim")})
 
         methods = {"claim_due_runs", "seed_scheduled_due_times"}
         for path, expected in ((store, set()), (scheduled_claim, methods)):

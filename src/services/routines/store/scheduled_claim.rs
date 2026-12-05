@@ -1,3 +1,5 @@
+use super::*;
+
 impl RoutineStore {
     /// Claim due routines in a short transaction.
     ///
@@ -64,6 +66,7 @@ impl RoutineStore {
                     Ok(value) => value,
                     Err(error) => {
                         tracing::warn!(
+                            target: "adk_engine::services::routines::store",
                             routine_id,
                             schedule,
                             error = %error,
