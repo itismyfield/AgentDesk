@@ -28,6 +28,69 @@ pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> Ap
     }
 }
 
+#[tokio::test]
+async fn dispatch_status_patch_without_allowed_from_preserves_terminal_pg() {
+    use crate::dispatch::test_support::DispatchPostgresTestDb;
+
+    let db =
+        DispatchPostgresTestDb::create("agentdesk_terminal_patch", "terminal status PATCH").await;
+    let pool = db.connect_and_migrate().await;
+    let original_result = json!({"summary": "completed successfully"});
+    let times = "2026-12-01T01:02:03Z";
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, status, result, completed_at, updated_at)
+         VALUES ('dispatch-terminal', 'completed', $1, $2::text::timestamptz, $2::text::timestamptz)",
+    )
+    .bind(original_result.to_string())
+    .bind(times)
+    .execute(&pool)
+    .await
+    .expect("seed completed dispatch");
+
+    let state = pg_route_state(pool.clone(), None);
+    let mut receiver = state.broadcast_tx.subscribe();
+    let access = crate::server::dashboard_auth::DashboardAccess::new(&state.config);
+    let response = Router::new()
+        .nest(
+            "/api",
+            api_router_with_dashboard_access(state.clone(), access),
+        )
+        .oneshot(request(
+            "PATCH",
+            "/api/dispatches/dispatch-terminal",
+            "127.0.0.1:12345",
+            r#"{"status":"failed","result":{"error":"late failure"}}"#,
+        ))
+        .await
+        .expect("PATCH completed dispatch");
+
+    let (status, result, timestamps_preserved, events): (String, serde_json::Value, bool, i64) =
+        sqlx::query_as(
+            "SELECT status, result::jsonb,
+                    (completed_at = $1::text::timestamptz AND updated_at = $1::text::timestamptz) IS TRUE,
+                    (SELECT COUNT(*) FROM dispatch_events WHERE dispatch_id = d.id)
+             FROM task_dispatches d WHERE id = 'dispatch-terminal'",
+        )
+        .bind(times)
+        .fetch_one(&pool)
+        .await
+        .expect("load completed dispatch and its events");
+    let event = receiver.try_recv();
+
+    pool.close().await;
+    db.drop().await;
+
+    assert_eq!(status, "completed");
+    assert_eq!(result, original_result);
+    assert!(timestamps_preserved);
+    assert_eq!(events, 0);
+    assert!(matches!(
+        event,
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
 pub(super) fn pg_policy_engine(pool: sqlx::PgPool) -> PolicyEngine {
     let mut config = crate::config::Config::default();
     config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
