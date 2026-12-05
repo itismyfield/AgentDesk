@@ -82,6 +82,8 @@ TLC 1.7.4로 `InputDriveRecheck`와 `InputDriveLifecycle`의 14개 cfg를 실행
 | `InputDriveRecheckHoldOnce{Before,After}` | S3 RED `HoldSideEffectOnce` | GREEN |
 | `InputDriveRecheckExternal{Before,After}` | #8323 RED `NoDisposalDuringTurn` | GREEN |
 
+범주 ⑥ `InputDriveRecheckRetryWaitWithoutDueFairness.cfg`는 재판정 시계의 공정성을 유지한 채 기존 due의 공정성 가정만 뺀다. 호스트가 먼저 준비되면 외부 wake나 proof wake 없이도 전달 의무가 생긴다. 기존 식에서는 due를 영원히 소비하지 않는 실행에서도 속성이 통과해 회귀 설정이 실패했다. 수정한 식은 같은 실행에서 `QueueEventuallyDelivered` 반례를 검출한다. 기존 `InputDriveRecheckRetryWaitAfter.cfg`는 due 공정성을 포함하며 전달 속성을 통과한다.
+
 Lifecycle의 두 설정은 단일 타이머의 현재 actor 귀속, 빈 큐 종료, 이전 actor의 요청 차단도 확인한다. 10초는 코드의 단조 시계 재판정 간격이다. 화면과 키 전송 자체의 지연은 TLC의 시간 투영에 포함하지 않는다.
 
 범주 ② `held_front_rechecks_without_wake_or_arm`은 기존 retry due 뒤에도 가짜 호스트의 writer boot가 claim 뒤 미완료인 경로로 선두를 보류하고, wake나 probe 등록 없이 관측값만 바꾼다. 가상 시계에서 10초 안에 가짜 전송 1회, 큐 및 head 정산, drive 해제를 확인한다. 기존 외부 wake 시험은 fallback 전에 wake가 선두를 전달하는 경로를 검증한다.

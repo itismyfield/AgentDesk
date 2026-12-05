@@ -145,11 +145,14 @@ Next == HostReady \/ ReleaseOwnerGate \/ Wake \/ Rehold \/ Arm \/ ProbeWake \/ P
         \/ TerminalWake \/ GrantAfterIdle \/ MoveSource \/ SubmitExternalFront
 
 \* Time and a runnable drive advance. Wake or a successful probe is never owed.
-Spec == Init /\ [][Next]_drive /\ WF_drive(Look) /\ WF_drive(Second) /\ WF_drive(Due)
-        /\ SF_drive(ExactDue)
+SpecWithoutExactDueFairness ==
+    Init /\ [][Next]_drive /\ WF_drive(Look) /\ WF_drive(Second) /\ WF_drive(Due)
         /\ WF_drive(IdleWatchWake) /\ WF_drive(GrantAfterIdle) /\ WF_drive(SubmitExternalFront)
 
-QueueEventuallyDelivered == DeliveryAllowed ~> (drive.original = "delivered")
+Spec == SpecWithoutExactDueFairness /\ SF_drive(ExactDue)
+
+\* A ready host is owed delivery even while the drive still has to consume a retry due.
+QueueEventuallyDelivered == HostAllows ~> (drive.original = "delivered")
 EmptyHasNoWork == ~External /\ ~HasInput =>
     (drive.phase = "stopped" /\ ~drive.wake /\ ~drive.probe /\ drive.remaining = 0)
 OneDelivery == drive.sends \in 0..1
