@@ -1,3 +1,9 @@
+use sqlx::PgPool;
+
+use crate::services::git::GitCommand;
+
+use super::{TRACE_TARGET, load_card_issue_repo_pg, resolve_card_repo_dir_with_context_pg};
+
 /// Words that immediately precede a `#N` reference in a *back-reference*
 /// context — i.e. the commit subject is pointing AT issue N rather than
 /// claiming ownership of it. Matched case-insensitively against the token
@@ -108,7 +114,7 @@ fn preceded_by_back_reference_verb(subject: &str, pos: usize) -> bool {
 /// stricter canonical-position check only ran when a competing reference
 /// existed; this version distinguishes ownership descriptions from explicit
 /// back-references regardless of how many `#N` tokens are present.
-fn commit_subject_references_issue(subject: &str, issue_number: i64) -> bool {
+pub(super) fn commit_subject_references_issue(subject: &str, issue_number: i64) -> bool {
     let needle = format!("#{issue_number}");
     // Collect all delimiter-bounded `#<digits>` references in the subject
     // along with the byte offsets of every match of our needle so we can
@@ -266,6 +272,7 @@ pub async fn commit_belongs_to_card_issue_pg(
         Ok(Some(repo_dir)) => repo_dir,
         Ok(None) => {
             tracing::warn!(
+                target: TRACE_TARGET,
                 "[dispatch] commit_belongs_to_card_issue: repo dir unavailable for card {} — rejecting to fallback",
                 card_id
             );
@@ -273,6 +280,7 @@ pub async fn commit_belongs_to_card_issue_pg(
         }
         Err(err) => {
             tracing::warn!(
+                target: TRACE_TARGET,
                 "[dispatch] commit_belongs_to_card_issue: {} — rejecting to fallback",
                 err
             );
@@ -287,6 +295,7 @@ pub async fn commit_belongs_to_card_issue_pg(
         Ok(output) => output,
         Err(err) if err.status_code().is_some() => {
             tracing::warn!(
+                target: TRACE_TARGET,
                 "[dispatch] commit_belongs_to_card_issue: commit {} not reachable: {} — rejecting to fallback",
                 &commit_sha[..8.min(commit_sha.len())],
                 err
@@ -295,6 +304,7 @@ pub async fn commit_belongs_to_card_issue_pg(
         }
         Err(err) => {
             tracing::warn!(
+                target: TRACE_TARGET,
                 "[dispatch] commit_belongs_to_card_issue: git log failed: {} — rejecting to fallback",
                 err
             );
@@ -340,6 +350,7 @@ pub async fn commit_belongs_to_card_issue_pg_tri(
         Ok(Some(repo_dir)) => repo_dir,
         Ok(None) => {
             tracing::warn!(
+                target: TRACE_TARGET,
                 "[dispatch] commit_belongs_to_card_issue_tri: repo dir unavailable for card {} — Unknown",
                 card_id
             );
@@ -347,6 +358,7 @@ pub async fn commit_belongs_to_card_issue_pg_tri(
         }
         Err(err) => {
             tracing::warn!(
+                target: TRACE_TARGET,
                 "[dispatch] commit_belongs_to_card_issue_tri: {} — Unknown",
                 err
             );
@@ -361,6 +373,7 @@ pub async fn commit_belongs_to_card_issue_pg_tri(
         Ok(output) => output,
         Err(err) if err.status_code().is_some() => {
             tracing::warn!(
+                target: TRACE_TARGET,
                 "[dispatch] commit_belongs_to_card_issue_tri: commit {} not reachable: {} — Unknown",
                 &commit_sha[..8.min(commit_sha.len())],
                 err
@@ -369,6 +382,7 @@ pub async fn commit_belongs_to_card_issue_pg_tri(
         }
         Err(err) => {
             tracing::warn!(
+                target: TRACE_TARGET,
                 "[dispatch] commit_belongs_to_card_issue_tri: git log failed: {} — Unknown",
                 err
             );

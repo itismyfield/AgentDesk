@@ -2,16 +2,26 @@ use anyhow::Result;
 use serde_json::json;
 use sqlx::PgPool;
 
-use crate::db::agents::AgentChannelBindings;
 use crate::db::agents::load_agent_channel_bindings_pg;
 use crate::services::git::GitCommand;
-use crate::services::provider::ProviderKind;
 
-use super::dispatch_channel::provider_from_channel_suffix;
+mod issue_scope;
+mod session_policy;
+
+pub use issue_scope::{
+    ScopeCheck, commit_belongs_to_card_issue_pg, commit_belongs_to_card_issue_pg_tri,
+};
+use session_policy::apply_review_counter_model_provider_context;
+pub(super) use session_policy::dispatch_context_with_session_strategy;
+pub use session_policy::{
+    DispatchSessionStrategy, dispatch_session_strategy_from_context,
+    dispatch_type_force_new_session_default, dispatch_type_requires_fresh_worktree,
+    dispatch_type_session_strategy_default, dispatch_type_uses_thread_routing,
+};
+
+const TRACE_TARGET: &str = module_path!();
 
 // Keep these items in this module so their tracing targets and paths stay stable.
-include!("dispatch_context/session_policy.rs");
-include!("dispatch_context/issue_scope.rs");
 include!("dispatch_context/completed_work.rs");
 include!("dispatch_context/fallback_targets.rs");
 
@@ -1338,7 +1348,7 @@ mod review_target_context_tests {
 
 #[cfg(test)]
 mod issue_reference_tests {
-    use super::commit_subject_references_issue;
+    use super::issue_scope::commit_subject_references_issue;
 
     #[test]
     fn commit_subject_references_issue_accepts_squash_and_adk_prefix_forms() {
@@ -1552,9 +1562,16 @@ mod issue_reference_tests {
 
 #[cfg(test)]
 mod pg_rereview_tests {
-    use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
     use serde_json::json;
+    use sqlx::PgPool;
+
+    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::dispatch::dispatch_context::{
+        ReviewTargetTrust, TargetRepoSource, build_review_context,
+        latest_completed_dispatch_commit_for_card_pg, resolve_pr_tracking_review_target_pg,
+        resolve_repo_head_fallback_target_pg,
+    };
+    use crate::services::git::GitCommand;
 
     fn run_git(dir: &str, args: &[&str]) {
         GitCommand::new()
