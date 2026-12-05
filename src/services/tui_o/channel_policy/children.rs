@@ -515,7 +515,7 @@ impl BootChannels {
     }
 
     /// The channel whose boot policy governs `channel`: a child's parent, or the channel itself.
-    pub(super) fn writer_policy_channel(&self, channel: u64) -> u64 {
+    pub(in crate::services::tui_o) fn writer_policy_channel(&self, channel: u64) -> u64 {
         match self.child(channel) {
             Some(Ok(child)) => child.parent,
             _ => channel,
