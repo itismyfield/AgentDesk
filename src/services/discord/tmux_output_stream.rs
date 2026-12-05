@@ -1049,7 +1049,7 @@ mod tests {
             process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
         assert!(!outcome.soft_terminal_candidate && buffer.is_empty());
         assert_eq!(full_response, "relay survived");
-        assert!(tool_state.placeholder_events.is_empty());
+        assert!(tool_state.take_placeholder_events().is_empty());
     }
 
     #[test]
