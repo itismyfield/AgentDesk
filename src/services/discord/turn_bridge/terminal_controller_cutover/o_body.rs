@@ -131,9 +131,7 @@ mod first_admission_tests {
 #[cfg(unix)]
 mod routine_process_tests {
     use super::*;
-    use crate::services::agent_protocol::RuntimeHandoffKind::{
-        ClaudeTui, CodexTui, ProcessBackend,
-    };
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
     use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::channel_policy::{Adoption, Candidate};
@@ -173,9 +171,9 @@ mod routine_process_tests {
             None,
             0,
         );
-        row.runtime_kind = Some(ProcessBackend);
         row.turn_nonce = Some("routine-output-nonce".into());
         let mut wire = serde_json::to_value(row).unwrap();
+        wire["runtime_kind"] = json!("process_backend");
         wire["routine_presentation"] = json!({"process_thread": {
             "parent_channel_id": parent, "channel_id": channel, "provider": "claude",
             "turn_nonce": "routine-output-nonce"
@@ -232,13 +230,12 @@ mod routine_process_tests {
                 .as_object_mut()
                 .unwrap()
                 .remove("routine_presentation");
-            assert_eq!(
-                peek(channel, unproved.clone()),
-                Err(IdentityError::KindMismatch {
-                    expected: Some(ClaudeTui),
-                    actual: ProcessBackend,
-                }),
-            );
+            let decision = peek(channel, unproved.clone());
+            let Err(IdentityError::KindMismatch { expected, actual }) = decision else {
+                panic!("expected a kind mismatch, got {decision:?}");
+            };
+            assert_eq!(expected, Some(ClaudeTui));
+            assert_eq!(actual.as_str(), "process_backend");
             unproved["runtime_kind"] = json!("codex_tui");
             assert_eq!(
                 peek(channel, unproved.clone()),
