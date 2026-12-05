@@ -49,6 +49,35 @@ pub(in crate::services::discord) mod spy {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
 
+    type AfterEffects = Box<dyn FnMut()>;
+
+    thread_local! {
+        static AFTER_EFFECTS: std::cell::RefCell<Option<(u64, AfterEffects)>> = const {
+            std::cell::RefCell::new(None)
+        };
+    }
+
+    pub fn on_settle(channel: u64, callback: impl FnMut() + 'static) -> impl Drop {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                AFTER_EFFECTS.with(|slot| slot.borrow_mut().take());
+            }
+        }
+        AFTER_EFFECTS.with(|slot| {
+            assert!(slot.replace(Some((channel, Box::new(callback)))).is_none());
+        });
+        Reset
+    }
+
+    pub(in super::super) fn after_settle(channel: u64) {
+        AFTER_EFFECTS.with(|slot| {
+            if let Some((_, callback)) = slot.borrow_mut().as_mut().filter(|(id, _)| *id == channel) {
+                callback();
+            }
+        });
+    }
+
     static SEEN: LazyLock<Mutex<HashMap<u64, [usize; 2]>>> = LazyLock::new(Mutex::default);
 
     pub(super) fn note(channel: u64, effect: usize) {

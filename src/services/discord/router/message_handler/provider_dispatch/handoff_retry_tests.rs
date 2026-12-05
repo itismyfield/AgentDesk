@@ -645,8 +645,32 @@ mod held_once_tests {
 
     #[tokio::test]
     async fn re_judging_one_hold_reaches_its_notice_and_marker_once() {
+        check_hold_effects(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_new_writer_host_reaches_its_first_hold_notice_and_marker() {
+        check_hold_effects(true).await;
+    }
+
+    async fn check_hold_effects(switch_host: bool) {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let (channel, message) = (100_000_008_458_300, 100_000_008_458_301_u64);
+        let channel = 100_000_008_458_300 + 10 * u64::from(switch_host);
+        let message = channel + 1;
+        let readiness = crate::services::tui_o::writer::host::process_readiness();
+        let mut host = switch_host.then(|| readiness.claim_for_test(channel));
+        let mut passes = 0;
+        let _switch = switch_host.then(|| {
+            spy::on_settle(channel, move || {
+                passes += 1;
+                if passes == 2 {
+                    let old = readiness.hosted_by(channel).unwrap();
+                    drop(host.take());
+                    host = Some(readiness.claim_for_test(channel));
+                    assert_ne!(readiness.hosted_by(channel).unwrap(), old);
+                }
+            })
+        });
         // The owner's notice and marker read the channel through the runtime's own mailbox.
         let shared = crate::services::discord::make_shared_data_for_tests();
         let (requests, http) = failing_rest().await;
@@ -682,13 +706,14 @@ mod held_once_tests {
             "Modal",
             "Modal: /tmp/pane-f 6",
         ];
+        let holds = if switch_host { &HOLDS[..3] } else { &HOLDS[..] };
         let (looks, observed) = (Arc::new(AtomicUsize::new(0)), Arc::new(Notify::new()));
         let (seen, held, release) = (looks.clone(), mailbox.clone(), observed.clone());
         let idle: Handoff = Arc::new(move |front: Front| {
             let (look, held) = (seen.fetch_add(1, Ordering::SeqCst), held.clone());
             let release = release.clone();
             Box::pin(async move {
-                let Some(hold) = HOLDS.get(look) else {
+                let Some(hold) = holds.get(look) else {
                     release.notified().await;
                     let ctx = QueuePersistenceContext::new(&ProviderKind::Codex, "held", None);
                     let id = MessageId::new(front.1.message_id);
@@ -704,7 +729,7 @@ mod held_once_tests {
         let drive = owner_drive((mailbox.clone(), None), at, idle, Some(shared.clone()));
         // After each look settled: the queue file's inode and bytes, REST requests, reaction ops.
         let mut after = Vec::new();
-        for look in 1..=HOLDS.len() + 1 {
+        for look in 1..=holds.len() + 1 {
             drive::wake(drive.clone());
             let reached = async {
                 while looks.load(Ordering::SeqCst) < look {
@@ -712,6 +737,11 @@ mod held_once_tests {
                 }
             };
             await_within(reached, WAIT_CAP).await;
+            if switch_host {
+                let expected = [(0, 0), (1, 1), (1, 1), (2, 2)];
+                assert_eq!(spy::seen(channel), expected[look - 1], "before look {look}");
+                continue;
+            }
             let file = (
                 std::fs::metadata(&path).unwrap().ino(),
                 std::fs::read(&path).unwrap(),
@@ -723,6 +753,10 @@ mod held_once_tests {
                 .filter(|op| op.target.message_id.get() == message)
                 .count();
             after.push((file, rest, (ops.len(), marks)));
+        }
+        observed.notify_one();
+        if switch_host {
+            return;
         }
         assert_eq!(
             spy::seen(channel),
@@ -750,6 +784,5 @@ mod held_once_tests {
         }
         // The failed post is never retried by a later hold either: the claim stays spent.
         assert_eq!(posts(&after[8].1), 1, "{:?}", after[8].1);
-        observed.notify_one();
     }
 }

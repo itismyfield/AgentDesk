@@ -326,6 +326,8 @@ pub(in crate::services::discord) fn owner_drive(
             if !synthetic && let Some(shared) = &runtime {
                 let shared = (shared, &provider);
                 held_effects::settle(shared, &mailbox, channel, &original, &result).await;
+                #[cfg(test)]
+                held_effects::spy::after_settle(channel);
             }
             #[cfg(test)]
             tests::idle::observe_root_recovery_handoff(channel, original.1.message_id, &result);
