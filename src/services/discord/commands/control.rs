@@ -553,6 +553,27 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
     clear_source: &str,
     explicit_session_key: Option<&str>,
 ) -> anyhow::Result<ClearReport> {
+    clear_channel_session_state_with_audit(
+        http,
+        shared,
+        provider,
+        channel_id,
+        clear_source,
+        explicit_session_key,
+        None,
+    )
+    .await
+}
+
+async fn clear_channel_session_state_with_audit(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: serenity::ChannelId,
+    clear_source: &str,
+    explicit_session_key: Option<&str>,
+    mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
+) -> anyhow::Result<ClearReport> {
     let mut report = ClearReport::default();
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     // A pane effect holding the transition is waited out for the usual window, then overtaken.
@@ -588,11 +609,20 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
             channel_id,
             transition_guard.as_ref().ok(),
             &mut report,
+            audit.as_deref_mut(),
         )
-        .await
+        .await?
     {
         return Ok(report);
     }
+    let audited_session_key = if let Some(audit) = audit {
+        let resolved = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+        let key = choose_clear_session_key(explicit_session_key, resolved);
+        audit.checkpoint(key.as_deref()).await?;
+        Some(key)
+    } else {
+        None
+    };
     // The clear commits here, in memory: no write below can restore what it discarded.
     let cleared = clear_channel_discarding_catch_up_backlog(shared, provider, channel_id).await;
     if cleared.removed_token.is_some() {
@@ -620,9 +650,13 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
         report.stop_unconfirmed = true;
     }
 
-    let resolved_session_key =
-        resolve_session_key_for_clear(http, shared, channel_id, provider).await;
-    let session_key = choose_clear_session_key(explicit_session_key, resolved_session_key);
+    let session_key = match audited_session_key {
+        Some(key) => key,
+        None => {
+            let resolved = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+            choose_clear_session_key(explicit_session_key, resolved)
+        }
+    };
     match session_key.as_deref() {
         Some(session_key) => {
             clear_teardown::forget_selector(shared, session_key, &mut report).await;
@@ -663,7 +697,6 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
     .await;
 
     drop(first_pause);
-    report.session_key = session_key;
     Ok(report)
 }
 

@@ -2,6 +2,8 @@ use adk_engine::api_caller_observability::AuthStrength;
 use serde_json::json;
 use sqlx::PgPool;
 
+use crate::db::discord_audit::{self, Event};
+
 #[derive(Clone, Copy, Debug)]
 pub enum AnnounceActor {
     ServerAdmin,
@@ -70,16 +72,20 @@ pub(super) async fn record_post(
     if unauthenticated {
         detail["auth_strength"] = json!("none");
     }
-    if let Err(error) = sqlx::query(
-        "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail)
-         VALUES ('channel', $1, 'inject', $2, $3)",
-    )
-    .bind(&channel_id)
-    .bind(actor)
-    .bind(detail)
-    .execute(pool)
-    .await
-    {
-        tracing::warn!(channel_id, message_id, %error, "announce audit insert failed");
+    let key = format!("inject:{channel_id}:{message_id}");
+    let event = Event {
+        key: &key,
+        entity_type: "channel",
+        entity_id: &channel_id,
+        action: "inject",
+        actor: &actor,
+        detail,
+    };
+    if let Err(error) = discord_audit::stage(pool, event).await {
+        tracing::error!(channel_id, message_id, %error, "could not stage confirmed announce audit");
+        return;
+    }
+    if let Err(error) = discord_audit::publish_pending(pool, Some(&key)).await {
+        tracing::warn!(channel_id, message_id, %error, "announce audit publication deferred");
     }
 }

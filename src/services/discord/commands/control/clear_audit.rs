@@ -4,6 +4,7 @@ use poise::serenity_prelude::{ChannelId, Http, UserId};
 use sqlx::PgPool;
 
 use super::clear_report::{ClearReport, ExecutionCleanup};
+use crate::db::discord_audit::{self, Event};
 use crate::services::discord::Data;
 
 pub(in crate::services::discord::commands) enum ClearCommand {
@@ -24,55 +25,96 @@ impl ClearCommand {
             Self::Slash => "/clear",
             Self::Text => "!clear",
         };
-        let result = super::clear_channel_session_state(
+        let Some(pool) = data.shared.pg_pool.as_ref() else {
+            return super::clear_channel_session_state(
+                http,
+                &data.shared,
+                &data.provider,
+                channel,
+                command,
+            )
+            .await;
+        };
+        let mut audit = ClearAudit {
+            pool,
+            key: format!("reset:{}", uuid::Uuid::new_v4()),
+            channel: channel.get().to_string(),
+            actor: actor.get().to_string(),
+            command,
+            session_key: None,
+        };
+        let report = super::clear_channel_session_state_with_audit(
             http,
             &data.shared,
             &data.provider,
             channel,
             command,
+            None,
+            Some(&mut audit),
         )
-        .await;
-        if let Some(pool) = data.shared.pg_pool.as_ref() {
-            record(pool, channel, actor, command, &result).await;
-        }
-        result
+        .await?;
+        audit.finish(&report).await;
+        Ok(report)
     }
 }
 
-async fn record(
-    pool: &PgPool,
-    channel: ChannelId,
-    actor: UserId,
+pub(super) struct ClearAudit<'a> {
+    pool: &'a PgPool,
+    key: String,
+    channel: String,
+    actor: String,
     command: &'static str,
-    result: &anyhow::Result<ClearReport>,
-) {
-    let channel_id = channel.get().to_string();
-    let (session_key, hosted_session_id) = match result {
-        Ok(report) => (report.session_key.as_deref(), report.hosted_session_id),
-        Err(_) => (None, None),
-    };
-    let outcome = match result {
-        Err(_) => "failed",
-        Ok(report) if cleanup_unconfirmed(report) => "partial",
-        Ok(_) => "cleared",
-    };
-    let detail = serde_json::json!({ "command": command, "outcome": outcome });
-    if let Err(error) = sqlx::query(
-        "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail)
-         SELECT CASE WHEN session_key IS NULL THEN 'channel' ELSE 'session' END,
-                COALESCE(session_key, $3), 'reset', $4, $5
-         FROM (SELECT COALESCE($1, (SELECT session_key FROM sessions WHERE id = $2))
-                      AS session_key) AS target",
-    )
-    .bind(session_key)
-    .bind(hosted_session_id)
-    .bind(channel_id)
-    .bind(actor.get().to_string())
-    .bind(detail)
-    .execute(pool)
-    .await
-    {
-        tracing::warn!(channel_id = channel.get(), command, %error, "clear audit insert failed");
+    session_key: Option<String>,
+}
+
+impl ClearAudit<'_> {
+    /// Cleanup can be interrupted after this commit. Preserve the request and target with
+    /// a partial outcome until the clear confirms its result.
+    pub(super) async fn checkpoint(&mut self, session_key: Option<&str>) -> anyhow::Result<()> {
+        self.session_key = session_key.map(str::to_owned);
+        self.stage("partial").await?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn checkpoint_hosted(&mut self, session_id: i64) -> anyhow::Result<()> {
+        let key: Option<String> =
+            sqlx::query_scalar("SELECT session_key FROM sessions WHERE id = $1")
+                .bind(session_id)
+                .fetch_optional(self.pool)
+                .await?
+                .flatten();
+        self.checkpoint(key.as_deref()).await
+    }
+
+    async fn stage(&self, outcome: &'static str) -> Result<(), sqlx::Error> {
+        let (entity_type, entity_id) = self
+            .session_key
+            .as_deref()
+            .map_or(("channel", self.channel.as_str()), |key| ("session", key));
+        discord_audit::stage(
+            self.pool,
+            Event {
+                key: &self.key,
+                entity_type,
+                entity_id,
+                action: "reset",
+                actor: &self.actor,
+                detail: serde_json::json!({ "command": self.command, "outcome": outcome }),
+            },
+        )
+        .await
+    }
+
+    async fn finish(self, report: &ClearReport) {
+        if !cleanup_unconfirmed(report)
+            && let Err(error) = self.stage("cleared").await
+        {
+            tracing::error!(audit_key = self.key, %error, "could not finalize clear audit outcome");
+        }
+        if let Err(error) = discord_audit::publish_pending(self.pool, Some(&self.key)).await {
+            tracing::warn!(audit_key = self.key, %error, "clear audit publication deferred");
+        }
     }
 }
 

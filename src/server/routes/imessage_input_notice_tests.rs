@@ -308,6 +308,12 @@ async fn announce_audit_records_verified_actor_once_pg() {
                 .execute(&f.pool)
                 .await
                 .unwrap();
+            crate::db::discord_audit::publish_pending(&f.pool, None)
+                .await
+                .unwrap();
+            crate::db::discord_audit::publish_pending(&f.pool, None)
+                .await
+                .unwrap();
         }
         let rows: Vec<(String, String, Option<String>, Value)> = sqlx::query_as(
             "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id",

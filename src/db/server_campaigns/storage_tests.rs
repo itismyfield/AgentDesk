@@ -911,7 +911,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     }
     // Each later file leaves (or, with `!`, drops) at least one object of its own,
     // so a partial apply cannot pass.
-    let expected: [(i64, &[&str]); 44] = [
+    let expected: [(i64, &[&str]); 45] = [
         (
             163,
             &["table:channel_home_preferences", "constraint:chp_mode_home"],
@@ -1122,6 +1122,13 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "table:a2ui_unit_projection",
                 "table:discord_a2ui_cards",
                 "table:a2ui_fallback_parts",
+            ],
+        ),
+        (
+            210,
+            &[
+                "table:discord_audit_pending",
+                "column:audit_logs.discord_event_key",
             ],
         ),
     ];

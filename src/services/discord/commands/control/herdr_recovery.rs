@@ -6,6 +6,7 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 use tokio::sync::OwnedMutexGuard;
 
 use super::super::super::{SharedData, inflight};
+use super::clear_audit::ClearAudit;
 use super::clear_report::ExecutionCleanup;
 use super::{ClearReport, native};
 use crate::db::dispatched_session_canonical_identity::{
@@ -24,14 +25,15 @@ pub(super) async fn clear(
     channel: ChannelId,
     guard: Option<&OwnedMutexGuard<()>>,
     report: &mut ClearReport,
-) -> bool {
+    audit: Option<&mut ClearAudit<'_>>,
+) -> anyhow::Result<bool> {
     // A thread's execution runs on its parent's endpoint.
     use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
     if !matches!(parent_policy(channel.get()), PolicyHost::Herdr { .. }) {
-        return false;
+        return Ok(false);
     }
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return false;
+        return Ok(false);
     };
     let key = channel.get().to_string();
     let lookup = hosted_execution::load_hosted_execution_pg(
@@ -48,13 +50,13 @@ pub(super) async fn clear(
     .await;
     let row = match lookup {
         HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(_)) => row,
-        _ => return false,
+        _ => return Ok(false),
     };
     let HostedRecord::Known(record) = &row.record else {
         unreachable!()
     };
     if record.state == HostedState::Pending {
-        return false;
+        return Ok(false);
     }
     let logical = record.owner.logical_key.clone();
     let candidate = if record.state == HostedState::Retired {
@@ -63,20 +65,22 @@ pub(super) async fn clear(
         let prepared = crate::services::discord::recovery_engine::herdr_reader::prepare_root_replaced_candidate(&row);
         let observed = match prepared {
             Ok(probe) => tokio::task::spawn_blocking(move || probe.observe()).await,
-            Err(_) => return false,
+            Err(_) => return Ok(false),
         };
         match observed {
             Ok(Ok(Some(candidate))) => Some(candidate),
-            _ => return false,
+            _ => return Ok(false),
         }
     };
+    if let Some(audit) = audit {
+        audit.checkpoint_hosted(row.session_id()).await?;
+    }
     if let Some(candidate) = candidate.as_ref() {
         root_replaced::remember_candidate(candidate);
     }
     let (original, excluded) = original_execution(shared, provider, channel).await;
     let reason = original.err();
     discard_waiting(shared, provider, channel, Some(&logical), &excluded, report).await;
-    report.hosted_session_id = Some(row.session_id());
     let lease = guard
         .and_then(|guard| SessionTransitionLease::borrow(shared.as_ref(), channel, guard).ok());
     let result = if let Some(reason) = reason {
@@ -129,7 +133,7 @@ pub(super) async fn clear(
             report.execution = Some(ExecutionCleanup::Pending(
                 "execution changed after cleanup".into(),
             ));
-            return true;
+            return Ok(true);
         }
     }
     if result != Recovery::Retired {
@@ -185,7 +189,7 @@ pub(super) async fn clear(
         Recovery::RetiredCleanupPending(e) => ExecutionCleanup::Pending(e),
         Recovery::Retired => ExecutionCleanup::Retired,
     });
-    true
+    Ok(true)
 }
 
 async fn commit_conversation_reset(

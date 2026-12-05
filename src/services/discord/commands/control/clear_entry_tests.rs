@@ -525,10 +525,17 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
         .execute(&rig.pool)
         .await
         .unwrap();
+    rig.pool.close().await;
     let restarted =
         crate::db::postgres::connect_test_pool(&rig.db.database_url, "clear audit recovery")
             .await
             .unwrap();
+    crate::db::discord_audit::publish_pending(&restarted, None)
+        .await
+        .unwrap();
+    crate::db::discord_audit::publish_pending(&restarted, None)
+        .await
+        .unwrap();
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT entity_type, entity_id, actor FROM audit_logs WHERE action = 'reset'",
     )
