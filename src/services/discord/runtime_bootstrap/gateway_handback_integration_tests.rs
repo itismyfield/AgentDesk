@@ -434,11 +434,11 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
         "backend exit clears the heartbeat waiter"
     );
     let mut backup = fixture.backup().await;
-    fixture.ticks(2).await;
+    let observation = mock::observe_keepalives(&fixture, 2).await;
     assert!(!backup.backend.is_finished());
     let waiter = GatewayWaiterGuard::new("claude");
     assert!(fixture.publish_waiter().await);
-    fixture.unlock_observation().await;
+    mock::advance_to_handback(&fixture, observation).await;
     let home = try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
         .await
         .unwrap()
@@ -476,26 +476,16 @@ async fn cancelled_deferred_restart_keeps_the_serving_holders_lease_pg() {
     fixture.advertise(false).await;
     let backup = fixture.backup().await;
     fixture.ticks(1).await;
-    // What the deferred-restart poller publishes when a restart request appears.
-    backup.shared.restart.legacy_deferred_begin();
-    // Give the keepalive one full interval to react, however it reacts.
-    let observed = tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if fixture.holder().await.is_none() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
+    let pid = mock::observe_deferred_restart(&fixture, &backup).await;
     // The restart request is cancelled: the runtime stays up and must keep serving.
     backup.shared.restart.legacy_deferred_rollback();
     assert!(
         !backup.backend.is_finished(),
         "backend keeps serving across a cancelled restart"
     );
-    assert!(
-        observed.is_err() && fixture.holder().await.is_some(),
+    assert_eq!(
+        fixture.holder().await,
+        Some(pid),
         "a cancelled deferred restart must leave the serving gateway holding its lease"
     );
     fixture.ticks(1).await;
@@ -679,10 +669,10 @@ async fn deferred_rollback_racing_backend_exit_preserves_another_waiter_pg() {
 async fn normal_deferred_restart_holds_lease_until_backend_exit_pg() {
     let fixture = Fixture::new().await;
     let mut running = fixture.backup().await;
-    fixture.ticks(1).await;
+    mock::advance_lease_ticks(&fixture, &running, 1).await;
     let messages = running.events.messages.load(Ordering::SeqCst);
     assert!(super::deferred_restart::begin_deferred_restart(&running.shared).is_some());
-    fixture.ticks(2).await;
+    mock::advance_lease_ticks(&fixture, &running, 2).await;
     assert!(!running.backend.is_finished());
     assert!(running.events.messages.load(Ordering::SeqCst) > messages);
     assert!(
@@ -767,9 +757,9 @@ async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_
     let legacy =
         r#"{"pending":null,"empty":[1,2,3,4],"activations":[4],"suppress_until":0,"manual":true}"#;
     std::fs::write(&path, legacy).unwrap();
-    fixture.ticks(2).await;
     let expected =
         vec!["provider:claude:gateway_handback_breaker:manual:empty=4:activations=1".to_owned()];
+    mock::wait_for_handback_health(&registry, &expected).await;
     assert_eq!(handback_health(&registry).await, expected);
     let manual = serde_json::to_value(health::build_health_snapshot(&registry).await).unwrap();
     assert_eq!(manual["status"], "degraded");
@@ -789,7 +779,7 @@ async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_
         expected,
         "health reads the cached observation without disk I/O"
     );
-    fixture.ticks(2).await;
+    mock::wait_for_handback_health(&registry, &[]).await;
     assert!(handback_health(&registry).await.is_empty());
     let cleared = serde_json::to_value(health::build_health_snapshot(&registry).await).unwrap();
     assert_eq!(cleared["status"], "healthy", "{cleared}");
@@ -957,14 +947,14 @@ async fn idle_expired_holder_loses_the_lease_to_a_peer_and_self_fences_pg() {
     let before = fences().len();
     fixture.save_config(|config| config.cluster.gateway_lease_idle_expiry_secs = 2);
     let mut running = fixture.backup().await;
-    // The production keepalive ticks every 15s, so a 2s expiry ends the session between ticks.
     let mut peer = fixture
         .peer_takes_lease_within(Duration::from_secs(10))
         .await;
-    tokio::time::timeout(Duration::from_secs(25), async {
+    mock::advance_lease_keepalive().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
         while !running.backend.is_finished() {
             peer.keepalive().await.unwrap();
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await
@@ -1004,13 +994,13 @@ async fn gateway_holder_is_own_lease_session_pg() {
         Some(first),
         "boot adoption shows the lease session"
     );
-    sqlx::query("SELECT pg_terminate_backend($1)")
+    sqlx::query("SELECT 1 WHERE pg_terminate_backend($1, 5000)")
         .bind(first.0)
-        .execute(&fixture.pool)
+        .fetch_one(&fixture.pool)
         .await
-        .unwrap();
-    // The 15s keepalive notices the cut and re-acquires on a new session.
-    let second = tokio::time::timeout(Duration::from_secs(40), async {
+        .expect("PostgreSQL confirmed the old lease session exited");
+    mock::advance_lease_keepalive().await;
+    let second = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(now) = actual().await.filter(|now| now.0 != first.0)
                 && shown() == Some(now)

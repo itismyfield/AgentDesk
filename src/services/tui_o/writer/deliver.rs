@@ -35,6 +35,7 @@ mod notice_migration;
 #[path = "input_notices/retry.rs"]
 mod notice_retry;
 mod prepared;
+mod repost;
 mod usage_footer;
 // Test seams for the writer tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
@@ -335,22 +336,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         )
     }
 
-    /// One re-post turn, after this poll's owed pieces; nothing without a turn or once stopped.
-    pub(crate) async fn repost_turn(&mut self) {
-        let allowed = self.suspension.is_empty();
-        if !allowed {
-            return;
-        }
-        if self.is_stopped() {
-            return;
-        }
-        let Some(mut hook) = self.repost.take() else {
-            return;
-        };
-        hook.turn(self).await;
-        self.repost = Some(hook);
-    }
-
     pub fn store(&mut self) -> &mut ChannelStore {
         &mut self.store
     }
@@ -402,7 +387,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.alarms.reconcile_reader_count(self.channel, count);
     }
 
-    pub fn reconcile_retained_readers(&self, reading: usize, retained: &[String]) {
+    pub fn reconcile_retained_readers(&self, reading: usize, retained: &[super::RetainedReader]) {
         self.alarms
             .reconcile_retained_readers(self.channel, reading, retained);
     }
@@ -522,6 +507,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if let Some(step) = self.exclude_tool_result(&piece.unit_key) {
             return step;
         }
+        use super::reply_anchor::ReplyRef;
+        let progress = matches!(
+            piece.reply,
+            Some(ReplyRef::Thinking(..) | ReplyRef::Progress(_))
+        );
         let reply_to = match self.reply_for(piece).await {
             Ok(reply_to) => reply_to,
             Err(step) => return step,
@@ -587,8 +577,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                                 "[tui_o] operator approval consumed by Prepared");
                         }
                         let running = posts.take().map(Running::start);
-                        let thinking =
-                            matches!(piece.reply, Some(super::reply_anchor::ReplyRef::Thinking(..)));
                         let post: Request = match attachment {
                             Some(image) => Box::pin(port.post_unit_attachment(
                                 channel, piece.payload.clone(), piece.output_origin.clone(),
@@ -596,7 +584,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             )),
                             None => Box::pin(port.post_unit_reply(
                                 channel, piece.payload.clone(), piece.output_origin.clone(),
-                                piece.unit_key.kind, thinking, reply_to,
+                                piece.unit_key.kind, progress, reply_to,
                             )),
                         };
                         // `map` forwards each poll to the request; the count ends when it is ready or dropped.

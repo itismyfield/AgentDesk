@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CANARY_CHANNEL: u64 = 1_509_350_778_043_895_902;
+use crate::services::codex_tui::canary::CANARY_CHANNEL;
 const CANARY_TMUX: &str = "AgentDesk-codex-adk-codex-tui-e2e";
 
 const ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";

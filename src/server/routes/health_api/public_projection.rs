@@ -85,14 +85,20 @@ const PROVIDER_COUNTED_REASONS: &[&str] = &[
     "recovering_channels",
 ];
 
-/// Sanitize one `provider:<name>:<reason>` string for public exposure.
+/// Expose the fixed native boot refusal code for supported providers and discard error details.
+/// Parse probe suffixes from the right because operator-controlled names may contain `:`.
 ///
-/// `<name>` is operator-controlled and may contain `:`, so a first-colon split or a
-/// known-id prefix check leaks part of it. Anchor on the fixed reason vocabulary from the
-/// RIGHT instead: the name survives only if it is exactly a supported id (those never
-/// contain `:`), else it is replaced wholesale with `unsupported`. Only the reason keyword
-/// and an all-digits count can survive; any other shape fails closed to `provider:unsupported`.
+/// Keep exact supported IDs, known probe reasons, and their optional numeric counts.
+/// Unknown or malformed reasons fall back to `provider:unsupported`.
 fn sanitize_provider_reason(rest: &str, supported: &[&str]) -> String {
+    if let Some((name, reason)) = rest.split_once(':')
+        && supported.contains(&name)
+        && let Some(detail) = reason.strip_prefix("native_boot_refused:")
+        && !detail.is_empty()
+    {
+        return format!("provider:{name}:native_boot_refused");
+    }
+
     let segments: Vec<&str> = rest.split(':').collect();
     // Counted reason: `<name...> : <keyword> : <digits>`.
     if segments.len() >= 3 {
@@ -149,6 +155,20 @@ pub(super) fn sanitize_public_degraded_reasons(reasons: serde_json::Value) -> se
         })
         .collect();
     serde_json::Value::Array(sanitized)
+}
+
+fn e2e_cells_summary(cells: &serde_json::Value) -> serde_json::Value {
+    let mut alarm_kinds = std::collections::BTreeMap::new();
+    for alarm in cells["alarms"].as_array().into_iter().flatten() {
+        if let Some(kind) = alarm["kind"].as_str() {
+            *alarm_kinds.entry(kind).or_insert(0usize) += 1;
+        }
+    }
+    serde_json::json!({
+        "alarm_count": alarm_kinds.values().sum::<usize>(),
+        "alarm_kinds": alarm_kinds,
+        "gateway_only_channel_count": cells["gateway_only_channels"].as_array().map_or(0, Vec::len),
+    })
 }
 
 pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
@@ -244,6 +264,9 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     }
     if !tui_output_gateway_channels.is_empty() {
         public["tui_output_gateway_channels"] = tui_output_gateway_channels.into();
+    }
+    if let Some(cells) = json.get("e2e_cells") {
+        public["e2e_cells"] = e2e_cells_summary(cells);
     }
     for (field, value) in role_expected {
         public[field] = value;
