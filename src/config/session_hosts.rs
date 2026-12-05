@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Once, OnceLock};
 
 use anyhow::{Result, ensure};
@@ -200,9 +200,12 @@ fn validate_effective(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>>
     Ok(assignments.herdr)
 }
 
-/// The operator audit also requires a default when the explicit assignments leave TUI channels out.
-pub(crate) fn audit_default(config: &Config) -> Result<()> {
-    if config.session_hosts.herdr.default_endpoint.is_none() {
+/// An explicit audit requires either a default endpoint or explicit assignments for all TUI channels.
+pub fn load_config_file_for_audit(path: &Path) -> Result<Option<Config>> {
+    let loaded = super::config_path::load_config_file(path)?;
+    if let Some(config) = &loaded
+        && config.session_hosts.herdr.default_endpoint.is_none()
+    {
         let effective = normalized(config)?;
         let unassigned = explicit_channels(&effective.session_hosts)?.unassigned_tui(&effective);
         ensure!(
@@ -210,7 +213,7 @@ pub(crate) fn audit_default(config: &Config) -> Result<()> {
             "{DEFAULT_KEY} is required for unassigned Claude or Codex TUI channels: {unassigned:?}"
         );
     }
-    Ok(())
+    Ok(loaded)
 }
 
 /// A user_default endpoint this node may execute needs a loaded-image adapter here; an endpoint
@@ -377,6 +380,20 @@ impl BootMigration {
 
     pub fn candidate(&self) -> &BootSessionHosts {
         &self.candidate
+    }
+
+    pub fn candidate_channel_endpoints(&self) -> BTreeMap<u64, &str> {
+        self.candidate
+            .channels()
+            .iter()
+            .map(|(id, endpoint)| (*id, endpoint.key.as_str()))
+            .collect()
+    }
+
+    pub fn legacy_candidate_endpoint(&self, channel: u64) -> Option<&str> {
+        let key = &self.candidate.herdr_endpoint(channel)?.key;
+        let endpoint = self.candidate.config.herdr.endpoints.get(key)?;
+        (endpoint.mode == EndpointMode::LegacyDedicated).then_some(key.as_str())
     }
 
     pub fn migration(&self) -> Option<&migration::Diagnostic> {

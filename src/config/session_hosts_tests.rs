@@ -32,7 +32,6 @@ fn herdr(endpoints: &str, channels: &str) -> String {
 #[cfg(unix)]
 #[tokio::test]
 async fn session_hosts_boot_default_and_tmux_exceptions() {
-    use crate::config::config_path::load_config_file_for_audit;
     use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
     use approval_store::{ApprovalStore, FileApprovalStore, Loaded};
     use migration::{MigrationRow, NoHoldStore, RowSource, select};
@@ -155,6 +154,17 @@ async fn session_hosts_boot_default_and_tmux_exceptions() {
             let endpoint = |channel| hosts.herdr_endpoint(channel).map(|ep| ep.key.as_str());
             assert_eq!([endpoint(41), endpoint(42)], expected, "{case}");
             assert_eq!([endpoint(43), endpoint(44)], [None, None], "{case}");
+        }
+        if occupied {
+            let (_, metadata) = selection.into_parts_for_test();
+            assert_eq!(
+                metadata.migration().unwrap().reason,
+                "session_hosts_migration_refused"
+            );
+            assert_eq!(
+                metadata.candidate_channel_endpoints(),
+                BTreeMap::from([(41, "mini"), (42, "mini")])
+            );
         }
     }
 }

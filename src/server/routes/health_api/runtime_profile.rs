@@ -47,11 +47,15 @@ pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value 
                 "endpoints": endpoints,
                 "restart_required": metadata.map_or(boot.config() != &config.session_hosts, |m| m.restart_required(config)),
             });
-            if let Some(migration) = metadata.and_then(|m| m.migration()) {
+            if let Some(metadata) = metadata
+                && let Some(migration) = metadata.migration()
+            {
                 view["migration_refused"] =
                     (migration.reason == "session_hosts_migration_refused").into();
                 view["migration"] = serde_json::json!(migration);
-                view["candidate"] = serde_json::json!(metadata.map(|m| m.candidate().config()));
+                view["candidate"] = serde_json::json!(metadata.candidate().config());
+                view["candidate_channels"] =
+                    serde_json::json!(metadata.candidate_channel_endpoints());
                 view["applied"] = serde_json::json!(boot.config());
             }
             managed_herdr::summarize(&mut view);

@@ -126,6 +126,25 @@ pub fn binding_digest(hosts: &BootSessionHosts, channel: u64) -> Option<[u8; 32]
     Some(Sha256::digest(serde_json::to_vec(&bound).ok()?).into())
 }
 
+/// The installed binding can settle returned inputs only while the approval is durable.
+#[cfg(unix)]
+pub fn approved_binding_digest(channel: u64) -> Option<[u8; 32]> {
+    super::with_boot_migration(|metadata| {
+        let metadata = metadata?;
+        if metadata.admission_stopped()
+            || metadata.migration().is_some_and(|migration| {
+                !matches!(
+                    migration.reason,
+                    "session_hosts_migration_refused" | "session_hosts_migration_unverified"
+                )
+            })
+        {
+            return None;
+        }
+        super::with_boot(|boot| binding_digest(boot?, channel))
+    })
+}
+
 pub struct NoHoldStore;
 const HOLDS_NOT_INTRODUCED: &[u64] = &[];
 impl HoldSource for NoHoldStore {

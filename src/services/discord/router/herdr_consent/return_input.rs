@@ -2,7 +2,7 @@
 //! legacy channel it later closes the returns its custody no longer holds.
 
 use super::*;
-use crate::config::session_hosts::migration::binding_digest;
+use crate::config::session_hosts::migration::{approved_binding_digest, binding_digest};
 use consent::{IntentRef, settlement::Resolution};
 
 pub(super) async fn handle(
@@ -83,22 +83,10 @@ fn rollback_target(channel: u64) -> Result<([u8; 32], String), String> {
                 "부팅 뒤 session_hosts 설정이 바뀌었습니다. 재시작한 뒤 다시 실행하세요.".into(),
             );
         }
-        let candidate = metadata.candidate();
-        let key = candidate
-            .herdr_endpoint(channel)
-            .map(|mapped| &mapped.key)
-            .filter(|key| {
-                candidate
-                    .config()
-                    .herdr
-                    .endpoints
-                    .get(*key)
-                    .is_some_and(|endpoint| {
-                        endpoint.mode == session_hosts::EndpointMode::LegacyDedicated
-                    })
-            })
+        let key = metadata
+            .legacy_candidate_endpoint(channel)
             .ok_or("부팅 후보 설정이 이 채널을 legacy_dedicated endpoint로 매핑하지 않습니다.")?;
-        let target = binding_digest(candidate, channel)
+        let target = binding_digest(metadata.candidate(), channel)
             .ok_or("부팅 후보 설정의 이 채널 매핑을 읽지 못했습니다.")?;
         let row = format!("channel {channel} row ");
         let refused = metadata.migration().is_some_and(|migration| {
@@ -114,7 +102,7 @@ fn rollback_target(channel: u64) -> Result<([u8; 32], String), String> {
         if !refused {
             return Err("이번 부팅의 migration은 이 채널의 보류 입력만으로 거부되지 않았습니다(live row 또는 다른 사유). 상태를 바꾸지 않았습니다.".into());
         }
-        Ok((target, key.clone()))
+        Ok((target, key.to_owned()))
     })
 }
 
@@ -161,19 +149,7 @@ async fn reserve(data: &Data, channel: u64) -> Result<String, String> {
 
 /// Closes returns whose binding is the durable approval and whose custody no longer holds them.
 async fn close(data: &Data, channel: u64) -> Result<String, String> {
-    let approved = session_hosts::with_boot_migration(|metadata| {
-        let durable = metadata.is_some_and(|metadata| {
-            !metadata.admission_stopped()
-                && metadata.migration().is_none_or(|migration| {
-                    matches!(
-                        migration.reason,
-                        "session_hosts_migration_refused" | "session_hosts_migration_unverified"
-                    )
-                })
-        });
-        let approved = || session_hosts::with_boot(|boot| binding_digest(boot?, channel));
-        durable.then(approved).flatten()
-    });
+    let approved = approved_binding_digest(channel);
     let (mut closed, mut waiting, mut elsewhere) = (0, 0, 0);
     for (consent, intents) in held(data, channel).await? {
         let sink =

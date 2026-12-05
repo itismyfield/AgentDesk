@@ -137,7 +137,10 @@ pub fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
 }
 
 pub fn load_runtime_config_for_audit(root: &Path) -> Result<LoadedRuntimeConfig, String> {
-    load_runtime_config_with(root, crate::config::config_path::load_config_file_for_audit)
+    load_runtime_config_with(
+        root,
+        crate::config::session_hosts::load_config_file_for_audit,
+    )
 }
 
 fn load_runtime_config_with(

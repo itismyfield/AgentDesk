@@ -254,9 +254,10 @@ agents:
     keywords: ["e2e", "orchestrator", "전체"]
     department: devsecops
 
-# Optional TUI host selection. Replace the example IDs with your Discord channel IDs.
-# These settings take effect on restart. Existing Herdr channel mappings take precedence.
-# `agentdesk config audit` requires a default when TUI channels have no explicit assignment.
+# TUI host selection takes effect on restart. Replace the sample IDs with your Discord channel IDs.
+# For a tmux-only runtime, list every Claude/Codex TUI channel in tmux_channels.
+# For Herdr, set a default endpoint and list tmux exceptions. Per-channel Herdr mappings take precedence.
+# Enable runtime.herdr_turn_enabled for Claude and runtime.herdr_codex_turn_enabled for Codex on Herdr.
 # session_hosts:
 #   herdr:
 #     default_endpoint: example-local
