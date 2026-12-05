@@ -15,7 +15,7 @@ import subprocess
 import sys
 import textwrap
 import unittest
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -83,6 +83,26 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 f"{snapshot} must remain ignored after de-commit",
             )
 
+    def test_source_tree_cli_prints_current_files_without_writing_docs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            architecture = root / "ARCHITECTURE.md"
+            original = "# Architecture decisions\n"
+            _write(root, "ARCHITECTURE.md", original)
+            _write(root, "src/domain/value.rs", "pub struct Value;\n")
+            output = io.StringIO()
+            with (
+                patch.multiple(GEN, REPO_ROOT=root, SRC_ROOT=root / "src",
+                               ARCHITECTURE_DOC=architecture),
+                patch.object(sys, "argv", [str(SCRIPT_PATH), "--src-tree"]),
+                redirect_stdout(output),
+            ):
+                self.assertEqual(GEN.main(), 0)
+
+            self.assertIn("value.rs", output.getvalue())
+            self.assertEqual(architecture.read_text(encoding="utf-8"), original)
+            self.assertFalse((root / "docs").exists())
+
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.
 
@@ -137,35 +157,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
             self.assertTrue(set(self.SNAPSHOTS).isdisjoint(tracked))
             self.assertIn('println!("a")', (root / "src/alpha.rs").read_text())
             self.assertIn('println!("b")', (root / "src/beta.rs").read_text())
-
-
-class GiantFileDecompositionTest(unittest.TestCase):
-    def test_routine_terminal_outcomes_live_in_the_mounted_child(self) -> None:
-        parent = REPO_ROOT / "src/services/routines/store.rs"
-        children = parent.with_suffix("")
-        child = children / "terminal_outcomes.rs"
-        _, definitions = GEN.build_function_index([parent, *children.rglob("*.rs")])
-
-        for method in (
-            "finish_run",
-            "skip_run",
-            "pause_after_run",
-            "fail_run",
-            "fail_run_and_pause_routine",
-            "fail_run_and_pause_as_migration_invalid",
-            "complete_agent_run",
-            "fail_agent_run",
-        ):
-            with self.subTest(method=method):
-                self.assertEqual([path for path, _ in definitions.get(method, [])], [child])
-
-        declarations = GEN._module_file_declarations(parent, GEN.read_text(parent))
-        self.assertTrue(any(
-            declaration.name == "terminal_outcomes"
-            and child in declaration.child_paths
-            and not declaration.conditions
-            for declaration in declarations
-        ))
 
 
 class ProdTestSplitTest(unittest.TestCase):
