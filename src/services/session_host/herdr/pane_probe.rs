@@ -76,10 +76,6 @@ pub trait ProcessOs: Send + Sync {
     fn exists(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
         Err(RestoreUnverified::ProcessUnreadable)
     }
-    #[cfg(unix)]
-    fn has_children(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
-        Err(RestoreUnverified::ProcessUnreadable)
-    }
     fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified>;
     fn start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified>;
     fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified>;
@@ -145,10 +141,6 @@ fn started_before(stamp: &ProcessStamp, boot: StartIdentity) -> bool {
 pub(crate) struct HostOs;
 
 impl ProcessOs for HostOs {
-    #[cfg(unix)]
-    fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
-        crate::services::session_host::herdr_gate::placed_pending::has_children(pid)
-    }
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
         #[cfg(unix)]
         {
