@@ -61,6 +61,7 @@ src/
 │   │   │   ├── observation_tests.rs
 │   │   │   ├── optional_connector_checks.rs
 │   │   │   ├── provider_credentials.rs
+│   │   │   ├── qwen_checks.rs
 │   │   │   ├── repair_response.rs
 │   │   │   ├── report_display.rs
 │   │   │   ├── snapshot_reader_tests.rs
@@ -761,6 +762,9 @@ src/
 │   │   │   └── writer_readiness.rs
 │   │   ├── kanban/
 │   │   │   └── card_delete.rs
+│   │   ├── local_quotas/
+│   │   │   ├── ocx.rs
+│   │   │   └── overview.rs
 │   │   ├── prompt_audit/
 │   │   │   ├── anchors.rs
 │   │   │   ├── projection.rs
@@ -853,6 +857,7 @@ src/
 │   │   ├── kanban_list_view_tests.rs
 │   │   ├── kanban_repos.rs
 │   │   ├── kanban_snapshot_tests.rs
+│   │   ├── local_quotas.rs
 │   │   ├── maintenance.rs
 │   │   ├── memory_api.rs
 │   │   ├── message_outbox.rs
@@ -1175,6 +1180,7 @@ src/
 │   │   ├── session_handoff/
 │   │   │   └── pinned_tmux.rs
 │   │   ├── tui_session_launch/
+│   │   │   ├── first_writer_end.rs
 │   │   │   └── prepared.rs
 │   │   ├── active_usage.rs
 │   │   ├── backend_routing.rs
@@ -5089,6 +5095,7 @@ src/
 │   │   │   │   └── tests.rs
 │   │   │   ├── late_adopt/
 │   │   │   │   ├── claude/
+│   │   │   │   │   ├── first_successor.rs
 │   │   │   │   │   └── prefix.rs
 │   │   │   │   ├── codex/
 │   │   │   │   │   ├── buffered_tests.rs
@@ -5274,7 +5281,6 @@ src/
 │   │   ├── binding_context/
 │   │   │   ├── herdr_resume.rs
 │   │   │   ├── inventory.rs
-│   │   │   ├── inventory_tests.rs
 │   │   │   ├── registration.rs
 │   │   │   └── test_support.rs
 │   │   ├── binding_events/
@@ -5283,7 +5289,6 @@ src/
 │   │   │   │   │   └── resume_companions.rs
 │   │   │   │   ├── commit.rs
 │   │   │   │   ├── observation.rs
-│   │   │   │   ├── observation_tests.rs
 │   │   │   │   ├── settled.rs
 │   │   │   │   └── terminal.rs
 │   │   │   ├── admission_tests.rs
@@ -5303,7 +5308,6 @@ src/
 │   │   │   │   ├── refresh_check.rs
 │   │   │   │   └── refresh_check_test_support.rs
 │   │   │   ├── codex_hook/
-│   │   │   │   ├── herdr_resume_cause_tests.rs
 │   │   │   │   └── herdr_resume_tests.rs
 │   │   │   ├── codex_policy/
 │   │   │   │   ├── absent_open.rs
@@ -5313,9 +5317,7 @@ src/
 │   │   │   │   ├── disposition_cache_tests.rs
 │   │   │   │   ├── fresh_admission.rs
 │   │   │   │   ├── herdr_bootstrap.rs
-│   │   │   │   ├── hold_detail.rs
-│   │   │   │   ├── observation_tests.rs
-│   │   │   │   └── provenance_tests.rs
+│   │   │   │   └── hold_detail.rs
 │   │   │   ├── codex_verified/
 │   │   │   │   ├── provenance/
 │   │   │   │   │   ├── admission.rs
@@ -5326,28 +5328,23 @@ src/
 │   │   │   │   │   ├── dormant_tests.rs
 │   │   │   │   │   ├── live_grant.rs
 │   │   │   │   │   ├── live_grant_tests.rs
-│   │   │   │   │   ├── permission.rs
-│   │   │   │   │   └── permission_tests.rs
+│   │   │   │   │   └── permission.rs
 │   │   │   │   ├── observation.rs
 │   │   │   │   └── provenance.rs
 │   │   │   ├── pane_registration/
 │   │   │   │   └── codex_launch_cause.rs
 │   │   │   ├── adopt_skip.rs
 │   │   │   ├── binding_access.rs
-│   │   │   ├── binding_access_tests.rs
 │   │   │   ├── claude_source.rs
 │   │   │   ├── codex_cursor.rs
 │   │   │   ├── codex_hook.rs
-│   │   │   ├── codex_legacy_lock_tests.rs
 │   │   │   ├── codex_policy.rs
 │   │   │   ├── codex_verified.rs
 │   │   │   ├── codex_verified_executed_resume_tests.rs
-│   │   │   ├── codex_verified_hold_detail_tests.rs
 │   │   │   ├── codex_verified_resume_companion_tests.rs
 │   │   │   ├── codex_verified_tests.rs
 │   │   │   └── pane_registration.rs
 │   │   ├── binding_context.rs
-│   │   ├── binding_context_snapshot_tests.rs
 │   │   ├── binding_events.rs
 │   │   ├── claude_row_claim_tests.rs
 │   │   ├── extract.rs
@@ -5441,6 +5438,7 @@ src/
 │   │   │   │   ├── retry_wait_tests.rs
 │   │   │   │   ├── rotation.rs
 │   │   │   │   ├── routine_settlement.rs
+│   │   │   │   ├── scheduled_settlement.rs
 │   │   │   │   ├── source_admission.rs
 │   │   │   │   ├── sources.rs
 │   │   │   │   ├── start_failure.rs
