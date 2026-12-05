@@ -252,7 +252,7 @@ async fn auto_queue_run_status_constraint_rejects_new_rows_after_0184_upgrade_pg
         crate::db::postgres::connect_test_pool(&db.database_url, "auto-queue run status upgrade")
             .await
             .expect("connect to the empty test database");
-    let migrator = sqlx::migrate!("../../migrations/postgres");
+    let migrator = sqlx::migrate!("./migrations/postgres");
 
     migrator
         .run_to(183, &pool)
