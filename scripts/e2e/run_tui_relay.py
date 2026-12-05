@@ -5520,6 +5520,10 @@ def coverage_class_violations(results: list[dict[str, Any]]) -> list[dict[str, A
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["cell-release"]:
+        from tui_relay import cell_release
+
+        return cell_release.main(sys.argv[2:])
     args = parse_args()
     if getattr(args, "herdr_restart_observe_only", None):
         return herdr_restart.run(sys.modules[__name__], args)
