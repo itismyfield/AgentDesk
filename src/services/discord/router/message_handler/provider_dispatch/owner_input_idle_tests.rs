@@ -1222,6 +1222,7 @@ fn idle_observer_delivers_the_first_input_before_its_transcript_exists() {
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&rig.name).unwrap();
     binding.output_path = live_path.display().to_string();
     register_tmux_runtime_binding(&rig.name, binding);
+    crate::services::claude_tui::readiness::test_support::pre_source(&rig.name, &live_path);
     assert!(!live_path.exists());
 
     let mut answering = answers(&rig);
