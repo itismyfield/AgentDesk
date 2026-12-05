@@ -309,5 +309,16 @@ pub(super) async fn reject(
 }
 
 #[cfg(test)]
+impl super::OwnerTurn {
+    pub(in crate::services::discord) async fn start_wait_screen_for_test(
+        shared: &Shared,
+        channel: ChannelId,
+        context: &Value,
+    ) -> Option<Screen> {
+        observe(shared, channel, context).await.native()
+    }
+}
+
+#[cfg(test)]
 #[path = "owner_input_start_wait_tests.rs"]
 pub(super) mod tests;
