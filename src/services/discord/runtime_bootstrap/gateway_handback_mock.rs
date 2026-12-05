@@ -191,9 +191,16 @@ pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running
 
 // The current-thread tests can jump the lease clock. Keep the PG observations on real time.
 async fn advance_keepalive_clock() {
+    struct ResumeClock;
+    impl Drop for ResumeClock {
+        fn drop(&mut self) {
+            tokio::time::resume();
+        }
+    }
+
     tokio::time::pause();
+    let _resume = ResumeClock;
     tokio::time::advance(Duration::from_secs(15)).await;
-    tokio::time::resume();
 }
 
 pub(super) async fn observe_keepalives(fixture: &Fixture, count: usize) -> (i32, Instant) {

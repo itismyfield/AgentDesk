@@ -293,7 +293,11 @@ impl Failure {
                         return Err("failure row does not name the producer episode".into());
                     }
                 }
-                if opaque && owner.handoff_start_failed(&self.front, self.number, pin.clone())? {
+                if opaque
+                    && owner.handoff_start_failed(&self.front, self.number, pin.clone(), || {
+                        crate::services::discord::queue_io::input_owner::claude_handoff::retry_now_ms(channel)
+                    })?
+                {
                     return Ok(Some(false));
                 }
                 owner.start_failed(&self.front, self.number, &self.members, pin, kind, &detail)
