@@ -3014,7 +3014,7 @@ mod stall_watchdog_auto_heal_tests {
             .await;
         let channel = ChannelId::new(1_479_662_682_909_966_492);
         let user_msg = MessageId::new(1_504_813_049_431_724_053);
-        let tmux = "AgentDesk-codex-dm-343742347365974026";
+        let tmux = "AgentDesk-codex-dm-900000000004865321";
         let output = tempdir.path().join("genuinely-stalled.jsonl");
         std::fs::write(&output, "partial stale output\n").expect("write stale output fixture");
         let stale_unix = chrono::Utc::now().timestamp() - 5 * 60 * 60;
@@ -3035,7 +3035,7 @@ mod stall_watchdog_auto_heal_tests {
             .to_string();
         state.started_at = stale_at.clone();
         state.updated_at = stale_at;
-        state.request_owner_user_id = 343_742_347_365_974_026;
+        state.request_owner_user_id = 900_000_000_004_865_321;
         state.session_key = Some(
             crate::services::discord::adk_session::build_namespaced_session_key(
                 "test-token-hash",
@@ -3084,9 +3084,9 @@ mod stall_watchdog_auto_heal_tests {
         assert_eq!(row.1, "notify");
         assert_eq!(row.2, "stall_watchdog");
         assert_eq!(row.3, "stall_watchdog_suspected_stall");
-        assert!(row.5.contains("<@343742347365974026>"));
+        assert!(row.5.contains("<@900000000004865321>"));
         assert!(
-            row.6.contains("<@343742347365974026>") && !row.6.contains("‹@"),
+            row.6.contains("<@900000000004865321>") && !row.6.contains("‹@"),
             "genuine stall display must preserve the requester user mention without escaping"
         );
         let delivery_bot = delivery_bot_for_target_session(&row.0, &row.1, Some(&row.4));
