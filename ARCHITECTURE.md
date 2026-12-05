@@ -47,6 +47,7 @@ src/
 │   │   │   ├── config_dir_checks.rs
 │   │   │   ├── configuration_audit.rs
 │   │   │   ├── configuration_audit_tests.rs
+│   │   │   ├── db_checks.rs
 │   │   │   ├── disk_usage.rs
 │   │   │   ├── dispatch_outbox.rs
 │   │   │   ├── dispatch_outbox_tests.rs
@@ -60,6 +61,7 @@ src/
 │   │   │   ├── observation_checks.rs
 │   │   │   ├── observation_tests.rs
 │   │   │   ├── optional_connector_checks.rs
+│   │   │   ├── provider_bindings.rs
 │   │   │   ├── provider_credentials.rs
 │   │   │   ├── repair_response.rs
 │   │   │   ├── report_display.rs
@@ -159,6 +161,7 @@ src/
 │   ├── agent_memory.rs
 │   ├── channel_alias.rs
 │   ├── cluster_role.rs
+│   ├── cluster_types.rs
 │   ├── config_path.rs
 │   ├── daemon_snapshot_pg_tests.rs
 │   ├── decision_gate.rs
@@ -171,6 +174,7 @@ src/
 │   ├── readers_live_reload_tests.rs
 │   ├── reload_classes.rs
 │   ├── retired_providers.rs
+│   ├── routines_config.rs
 │   ├── runtime_profile.rs
 │   ├── runtime_root_guard.rs
 │   ├── runtime_root_tests.rs
@@ -909,11 +913,13 @@ src/
 │   ├── dashboard_auth.rs
 │   ├── dashboard_provision.rs
 │   ├── database_fixture_invariant_tests.rs
+│   ├── github_sync.rs
 │   ├── issue_specs.rs
 │   ├── mod.rs
 │   ├── multinode_regression.rs
 │   ├── outbox_actionable_delivery.rs
 │   ├── outbox_delivery_alert.rs
+│   ├── outbox_retry_policy.rs
 │   ├── outbox_worker.rs
 │   ├── policy_tick_logging.rs
 │   ├── rate_limit_profiles.rs
