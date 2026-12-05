@@ -4,6 +4,8 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
+use chrono::Utc;
+use chrono_tz::Asia::Seoul;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -13,7 +15,9 @@ use std::{
 };
 
 use super::{
-    AppState, skill_usage_analytics::collect_skill_usage_pg, skills_api::sync_skills_from_disk_pg,
+    AppState,
+    skill_usage_analytics::{collect_skill_usage_pg, query_skill_usage_matrix_pg},
+    skills_api::sync_skills_from_disk_pg,
 };
 use crate::server::dto::analytics::AnalyticsErrorResponse;
 use crate::services::analytics as analytics_service;
@@ -210,6 +214,7 @@ pub struct AuditLogsQuery {
 #[derive(Debug, Deserialize)]
 pub struct SkillsTrendQuery {
     days: Option<i64>,
+    group_by: Option<String>,
 }
 
 /// GET /api/analytics
@@ -393,14 +398,17 @@ pub async fn rate_limits(State(state): State<AppState>) -> (StatusCode, Json<Val
     )
 }
 
-/// GET /api/skills-trend?days=30
+/// GET /api/skills-trend?days=30[&group_by=skill]
 pub async fn skills_trend(
     State(state): State<AppState>,
     Query(params): Query<SkillsTrendQuery>,
     headers: HeaderMap,
 ) -> Response {
     let days = params.days.unwrap_or(30).clamp(1, 90);
-    let cache_key = format!("skills_trend|{}", days);
+    let by_skill = params.group_by.as_deref() == Some("skill");
+    let today = Utc::now().with_timezone(&Seoul).date_naive();
+    let mode = if by_skill { "skill" } else { "total" };
+    let cache_key = namespaced_key(&format!("skills_trend|{mode}|{days}|{today}"));
     if let Some(entry) = read_analytics_cache(&cache_key) {
         return build_analytics_response(&headers, &entry, "hit");
     }
@@ -411,6 +419,16 @@ pub async fn skills_trend(
             "postgres pool unavailable".to_string(),
         );
     };
+
+    if by_skill {
+        return match query_skill_usage_matrix_pg(pool, days, today).await {
+            Ok(body) => cache_miss_response(&headers, cache_key, body),
+            Err(error) => analytics_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("usage query failed: {error}"),
+            ),
+        };
+    }
 
     if let Err(error) = sync_skills_from_disk_pg(pool).await {
         return analytics_error(

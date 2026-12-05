@@ -3,6 +3,7 @@ use crate::services::discord::health::routine_ports::{
     build_routine_agent_executor, build_routine_discord_logger,
 };
 use crate::services::routines::run_diagnostics::{self, RunEntryPath};
+use crate::services::routines::DueTickOptions;
 use serde_json::json;
 
 const COMPLETE_SCRIPT: &str = "agentdesk.routines.register({name:'fixture',tick(ctx){return {action:'complete',result:{ok:true}};}});";
@@ -267,6 +268,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
     std::fs::write(&path, COMPLETE_SCRIPT).unwrap();
     let script = loader.load_script(root.path(), &path).unwrap();
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
+    let scheduled_instance = "fixture-scheduled-instance";
     for manual in [false, true] {
         let mut definition =
             new_routine(if manual { "manual" } else { "due" }, None, Some("8117999"));
@@ -283,7 +285,10 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
                     &[root.path().into()],
                     None,
                     Some(&logger),
-                    1,
+                    DueTickOptions {
+                        max_due_per_tick: 1,
+                        instance_id: Some(scheduled_instance),
+                    },
                     false
                 )
                 .await
@@ -302,6 +307,12 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
         assert_eq!(updates, 4, "each diagnostic section is stored once");
         let sections = runs[0].discord_log_sections.as_object().unwrap();
         assert_eq!(sections.len(), 4, "{sections:?}");
+        if !manual {
+            let started = sections["started"].as_str().unwrap();
+            assert!(started.contains("entry_path: scheduled"), "{started}");
+            assert!(started.contains(scheduled_instance), "{started}");
+            assert!(started.contains(&runs[0].id), "{started}");
+        }
         assert!(
             runs[0].discord_message_id.is_none(),
             "diagnostics have no Discord message"

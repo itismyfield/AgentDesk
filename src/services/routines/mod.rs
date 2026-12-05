@@ -65,3 +65,5 @@ mod tests {
         assert!(!fresh_context_guaranteed("persistent", true));
     }
 }
+
+mod trigger;
