@@ -4,7 +4,16 @@ use crate::services::tui_prompt_dedupe;
 #[cfg(unix)]
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events};
 use chrono::{DateTime, Utc};
+use std::io::ErrorKind;
 use std::path::Path;
+
+pub(super) fn transcript_missing(path: &Path, kind: ErrorKind) -> bool {
+    // Windows also reports NotFound for a lookup below a regular file.
+    kind == ErrorKind::NotFound
+        && path
+            .parent()
+            .is_some_and(|parent| parent.metadata().is_ok_and(|metadata| metadata.is_dir()))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Evidence {
