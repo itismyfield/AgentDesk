@@ -1301,12 +1301,16 @@ async fn restart_proof_child() {
 async fn held_gateway_yields_on_the_first_keepalive_after_the_timed_hold_ends_pg() {
     let fixture = Fixture::new().await;
     let expires = 25;
-    let (mut running, clock) = fixture.backup_during_hold(expires).await;
+    let (mut running, clock) = fixture.backup_with_clock(expires - 1).await;
     let cap = Duration::from_secs(10);
-    await_within(fixture.advertise(true), cap).await;
     let pid = await_within(fixture.holder(), cap).await.unwrap();
-    mock::advance_keepalive_clock().await;
-    await_within(fixture.ticks(1), cap).await;
+    assert!(
+        !fixture.handback_breaker_path().try_exists().unwrap(),
+        "the backup must acquire the lease before the hold is written"
+    );
+    fixture.hold_handbacks_until(expires);
+    await_within(fixture.advertise(true), cap).await;
+    mock::observe_keepalives(&fixture, 1).await;
     assert_eq!(await_within(fixture.holder(), cap).await, Some(pid));
     assert!(!running.backend.is_finished());
     clock.store(expires, Ordering::SeqCst);

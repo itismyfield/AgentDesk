@@ -216,11 +216,14 @@ impl Fixture {
         Running::start(shared, acquired, Some(breaker)).await
     }
 
-    pub(super) fn hold_handbacks_until(&self, until: u64) -> Vec<u8> {
-        let path = self
-            ._root
+    pub(super) fn handback_breaker_path(&self) -> std::path::PathBuf {
+        self._root
             .path()
-            .join("gateway_handback_breaker/claude-7465737467617465.json");
+            .join("gateway_handback_breaker/claude-7465737467617465.json")
+    }
+
+    pub(super) fn hold_handbacks_until(&self, until: u64) -> Vec<u8> {
+        let path = self.handback_breaker_path();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let state = json!({"pending": null, "empty": [], "activations": [], "suppress_until": until, "manual": false});
         let bytes = serde_json::to_vec(&state).unwrap();
@@ -228,14 +231,13 @@ impl Fixture {
         bytes
     }
 
-    pub(super) async fn backup_during_hold(
+    pub(super) async fn backup_with_clock(
         &self,
-        expires: u64,
+        now: u64,
     ) -> (Running, Arc<std::sync::atomic::AtomicU64>) {
-        let clock = Arc::new(std::sync::atomic::AtomicU64::new(expires - 1));
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(now));
         let breaker_clock = clock.clone();
         let config = self.config.cluster.gateway_handback_breaker.clone();
-        self.hold_handbacks_until(expires);
         let breaker = GatewayHandbackBreaker::with_sources(
             "claude",
             TOKEN,
