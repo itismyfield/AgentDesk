@@ -387,6 +387,78 @@ pub(super) async fn handle_model_picker_interaction(
 mod truthful_tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn herdr_saved_model_defers_once_and_keeps_the_current_session() {
+        use crate::services::discord::admin_host_guard::tests::Recorder;
+        use crate::services::discord::commands::reset_provider_session_if_pending;
+        use crate::services::provider::ProviderKind;
+
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let discord = Recorder::start().await;
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let channel = serenity::ChannelId::new(648615);
+        let provider = ProviderKind::Claude;
+        let local =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]);
+        crate::services::discord::host_defer_gate::tests::map_channel(
+            &shared,
+            channel,
+            "herdr-model",
+        )
+        .await;
+        shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get_mut(&channel)
+            .unwrap()
+            .session_id = Some("live-session".into());
+
+        let result = persist_model_picker_notice(
+            &shared,
+            "test-token",
+            channel,
+            &provider,
+            Some(Some("sonnet".into())),
+        )
+        .await;
+        let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
+        let pending_at_save = shared.overrides.session_reset_pending.contains(&channel);
+        for _ in 0..3 {
+            reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
+                .await;
+        }
+
+        let calls = discord.take();
+        assert!(
+            calls.is_empty(),
+            "the next three turns post no reset notice: {calls:?}"
+        );
+        assert_eq!(response["type"], 7, "{response}");
+        let content = response["data"]["content"].as_str().unwrap();
+        assert!(
+            content.contains("`sonnet`") && content.contains("새 세션"),
+            "{content}"
+        );
+        assert!(!pending_at_save);
+        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+        assert_eq!(
+            shared.core.lock().await.sessions[&channel]
+                .session_id
+                .as_deref(),
+            Some("live-session")
+        );
+        let saved = crate::services::discord::settings::load_bot_settings("test-token");
+        assert_eq!(
+            saved.channel_model_overrides[&channel.to_string()],
+            "sonnet"
+        );
+    }
+
     #[test]
     fn truthful_reset_notice_explicitly_warns_about_context_loss() {
         let notice = model_picker_submit_notice(Some("model-a"), true);
