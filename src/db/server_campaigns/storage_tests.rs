@@ -911,7 +911,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     }
     // Each later file leaves (or, with `!`, drops) at least one object of its own,
     // so a partial apply cannot pass.
-    let expected: [(i64, &[&str]); 45] = [
+    let expected: [(i64, &[&str]); 46] = [
         (
             163,
             &["table:channel_home_preferences", "constraint:chp_mode_home"],
@@ -1126,7 +1126,11 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         (209, &["table:decision_publications"]),
         (
             213,
-            &["validated_constraint:task_dispatches_replay_projection_check"],
+            &["validated_constraint:public.task_dispatches:task_dispatches_replay_projection_check"],
+        ),
+        (
+            216,
+            &["validated_constraint:public.intake_outbox:intake_outbox_dispatched_requires_clock"],
         ),
     ];
     assert_eq!(
@@ -1151,7 +1155,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 }
                 "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
                 "validated_constraint" => {
-                    "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1 AND convalidated)"
+                    "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass(split_part($1,':',1)) AND conname=split_part($1,':',2) AND convalidated)"
                 }
                 "function" => "SELECT EXISTS(SELECT 1 FROM pg_proc WHERE proname=$1)",
                 "index" => {
