@@ -340,7 +340,7 @@ async fn child_w10_tui_body_is_cut_on_direct_gateways() {
 /// The same split when the writer is explicitly off and the selection is empty.
 #[tokio::test]
 async fn explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_channels() {
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, ProcessBackend};
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, LegacyTmuxWrapper};
     if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
         "::explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_channels"
@@ -349,8 +349,8 @@ async fn explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_chann
     }
     let off = || serde_json::json!({"all_tui": false});
     assert_legacy(
-        "off, pipe",
-        &deliver(bound(false, off()), ProcessBackend).await,
+        "writer off, non-TUI",
+        &deliver(bound(false, off()), LegacyTmuxWrapper).await,
     );
     assert_held("off, tui", &deliver(bound(true, off()), ClaudeTui).await);
 }
