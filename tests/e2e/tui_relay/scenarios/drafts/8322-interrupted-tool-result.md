@@ -18,13 +18,23 @@ writer가 약 20초 간격으로 다시 멈췄다.
 ## 절차(제안)
 
 - 셀: Claude TUI O 채널 시험 셀(canary 셀 제외). `isolation: required`, `destructive: true`.
-- 1. Discord로 긴 Bash 호출을 시킨다: `python3 -c "import time; time.sleep(60); print('E8322_DONE')"`,
+- 1. Discord 입력에 `[E2E:E8322:{run_id}:START]`를 넣고 긴 Bash 호출을 시킨다: `python3 -c "import time; time.sleep(60); print('E8322_DONE')"`,
   끝나면 `[E2E:E8322:{run_id}:BODY]` 한 줄.
 - 2. Bash가 도는 동안 provider 세션을 끝낸다(Claude 프로세스 종료). 지금 러너에는 이 단계가 없다.
   `kill_tui_process`는 파괴 단계 목록에만 있고 실행기가 없으므로, 활성화 때 실행기를 먼저 만든다.
 - 3. 같은 세션을 재개시켜(같은 채널의 다음 Discord 입력) transcript에 실제 결과가 같은 `tool_use_id`로 붙게 한다.
   두 결과가 모두 기록됐는지 transcript에서 확인하지 못하면 UNEVALUABLE로 남긴다.
 - 4. 재개 뒤 짧은 턴 `[E2E:E8322:{run_id}:AFTER]`를 보낸다.
+
+전사 증거는 격리 시험 셀의 API와 채널을 지정해 확인한다.
+
+```bash
+python3 -m scripts.e2e.tui_relay.source_compare --interrupted-tool-result-witness \
+  --api-base "$E2E_BASE_URL" --channel-id "$CHANNEL_ID" --run-id "$RUN_ID"
+```
+
+`WITNESSED`(종료 코드 0)는 두 결과가 기록됐다는 전사 증거다. 출력에 1부터 시작하는 JSONL 행 번호를 남긴다.
+`UNEVALUABLE`의 종료 코드는 1이다. 시나리오 판정에는 아래 조건을 별도로 확인한다.
 
 ## 판정
 
