@@ -1,7 +1,7 @@
 //! Fresh local execution evidence. Heartbeats publish this snapshot without
 //! extending its lifetime; an online registry row is not execution readiness.
 use crate::services::provider::ProviderRuntimeExt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, RwLock};
 use std::time::Duration;
 
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::domain::provider_auth_profile::ProviderAuthProfileDef;
 use crate::services::{platform, provider::ProviderKind, provider_auth, provider_auth_profile};
 
 const PROBE_TTL_MS: i64 = 120_000;
@@ -80,13 +81,53 @@ pub(crate) fn evidence(node: &Value, now: i64) -> Result<ExecutionProbe, &'stati
     if probe.schema != 1 || probe.boot_id.is_empty() {
         return Err("execution_evidence_protocol");
     }
-    if probe.observed_at_ms > now.saturating_add(5_000)
-        || probe.expires_at_ms <= now
-        || probe.expires_at_ms.saturating_sub(probe.observed_at_ms) > PROBE_TTL_MS
-    {
+    if !probe_is_fresh(&probe, now) {
         return Err("execution_evidence_stale");
     }
     Ok(probe)
+}
+
+fn probe_is_fresh(probe: &ExecutionProbe, now: i64) -> bool {
+    probe.observed_at_ms <= now.saturating_add(5_000)
+        && probe.expires_at_ms > now
+        && probe.expires_at_ms.saturating_sub(probe.observed_at_ms) <= PROBE_TTL_MS
+}
+
+fn provider_reasons(provider: Option<&ProviderEvidence>, profile: &str) -> Vec<String> {
+    let Some(provider) = provider else {
+        return Vec::from(["provider_not_probed".into()]);
+    };
+    let mut reasons = Vec::new();
+    if !provider.cli_usable {
+        reasons.push("provider_cli_unavailable".into());
+    }
+    if provider.credential_profiles.get(profile) != Some(&true) {
+        reasons.push("provider_credentials_missing".into());
+    }
+    reasons
+}
+
+/// A gateway must be able to accept local execution before its intake poller starts.
+pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let profile = expected_auth_profile(provider.as_str(), "", "");
+    if let Some(reasons) = SNAPSHOT.read().ok().and_then(|snapshot| {
+        snapshot
+            .as_ref()
+            .filter(|p| probe_is_fresh(p, now))
+            .map(|p| provider_reasons(p.providers.get(provider.as_str()), &profile))
+    }) {
+        return reasons;
+    }
+
+    // Gateway startup can race the first registry probe. Check just this provider.
+    let provider = provider.clone();
+    tokio::task::spawn_blocking(move || {
+        let catalog = provider_auth_profile::queries::provider_auth_catalog();
+        provider_reasons(collect_provider(&provider, &catalog).as_ref(), &profile)
+    })
+    .await
+    .unwrap_or_else(|_| Vec::from(["execution_evidence_unavailable".into()]))
 }
 
 pub(crate) fn local_node() -> Value {
@@ -108,17 +149,10 @@ pub(crate) fn evaluate(
     }
     match evidence(node, now) {
         Err(reason) => reasons.push(reason.into()),
-        Ok(probe) => match probe.providers.get(provider) {
-            None => reasons.push("provider_not_probed".into()),
-            Some(p) => {
-                if !p.cli_usable {
-                    reasons.push("provider_cli_unavailable".into());
-                }
-                if p.credential_profiles.get(auth_profile) != Some(&true) {
-                    reasons.push("provider_credentials_missing".into());
-                }
-            }
-        },
+        Ok(probe) => reasons.extend(provider_reasons(
+            probe.providers.get(provider),
+            auth_profile,
+        )),
     }
     let poll = node
         .pointer("/capabilities/intake_poller")
@@ -270,47 +304,9 @@ fn collect(config: &Config) -> ExecutionProbe {
         let Some(kind) = ProviderKind::from_str(&id) else {
             continue;
         };
-        let Some(probe) = readiness_probe(&kind) else {
-            continue;
-        };
-        let mut profiles = BTreeMap::from([("default".into(), probe.credential_present)]);
-        if let Some(entry) = kind.registry_entry() {
-            for (profile_id, profile) in &catalog {
-                if profile.provider != id {
-                    continue;
-                }
-                let present = if id == "claude"
-                    && profile_id == "test-claude"
-                    && crate::config::test_instance::environment::claude_login_enabled()
-                {
-                    probe.credential_present
-                } else {
-                    provider_auth_profile::resolve(kind.clone(), Some(profile_id), None, &catalog)
-                        .ok()
-                        .is_some_and(|overlay| {
-                            provider_auth::detect_provider_credentials_with_overlay(
-                                &id,
-                                &entry.auth,
-                                Some(&overlay),
-                            )
-                            .credential_present
-                        })
-                };
-                profiles.insert(profile_id.clone(), present);
-            }
+        if let Some(provider) = collect_provider(&kind, &catalog) {
+            providers.insert(id, provider);
         }
-        providers.insert(
-            id,
-            ProviderEvidence {
-                cli_installed: probe.resolution.resolved_path.is_some(),
-                cli_usable: probe.version.is_some() && probe.probe_failure_kind.is_none(),
-                version: probe.version.map(|v| v.chars().take(256).collect()),
-                failure: probe.probe_failure_kind,
-                credential_profiles: profiles,
-                authentication_verified: false,
-                quota_verified: false,
-            },
-        );
     }
     let mut tool_names = vec!["git", "tmux"];
     if let Some(configured) = config
@@ -376,8 +372,53 @@ fn collect(config: &Config) -> ExecutionProbe {
     }
 }
 
-#[cfg(test)]
+fn collect_provider(
+    kind: &ProviderKind,
+    catalog: &HashMap<String, ProviderAuthProfileDef>,
+) -> Option<ProviderEvidence> {
+    let id = kind.as_str();
+    let probe = readiness_probe(kind)?;
+    let mut profiles = BTreeMap::from([("default".into(), probe.credential_present)]);
+    if let Some(entry) = kind.registry_entry() {
+        for (profile_id, profile) in catalog {
+            if profile.provider != id {
+                continue;
+            }
+            let present = if id == "claude"
+                && profile_id == "test-claude"
+                && crate::config::test_instance::environment::claude_login_enabled()
+            {
+                probe.credential_present
+            } else {
+                provider_auth_profile::resolve(kind.clone(), Some(profile_id), None, catalog)
+                    .ok()
+                    .is_some_and(|overlay| {
+                        provider_auth::detect_provider_credentials_with_overlay(
+                            id,
+                            &entry.auth,
+                            Some(&overlay),
+                        )
+                        .credential_present
+                    })
+            };
+            profiles.insert(profile_id.clone(), present);
+        }
+    }
+    Some(ProviderEvidence {
+        cli_installed: probe.resolution.resolved_path.is_some(),
+        cli_usable: probe.version.is_some() && probe.probe_failure_kind.is_none(),
+        version: probe.version.map(|v| v.chars().take(256).collect()),
+        failure: probe.probe_failure_kind,
+        credential_profiles: profiles,
+        authentication_verified: false,
+        quota_verified: false,
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
 mod tests;
+#[cfg(any(test, feature = "test-support"))]
+pub use tests::ScopedExecutionProbe;
 
 fn readiness_probe(kind: &ProviderKind) -> Option<crate::services::provider::ProviderRuntimeProbe> {
     if *kind != ProviderKind::Claude
