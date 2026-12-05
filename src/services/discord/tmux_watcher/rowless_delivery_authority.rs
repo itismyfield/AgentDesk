@@ -7,6 +7,30 @@
 use super::*;
 use crate::services::discord::LeaseSnapshot;
 
+/// The cleanup's covered native range can consume a late frame without running
+/// any delivery or finalization against the current row.
+pub(super) fn settled_frame_action(
+    coord: &TmuxRelayCoord,
+    settled: Option<&crate::services::discord::relay_coord::SettledTerminal>,
+    context: &super::TerminalRelayPlanContext<'_>,
+    range: (u64, u64),
+) -> Option<WatcherTerminalResendAction> {
+    let settled = settled?;
+    (context.tmux_session_name == &settled.session
+        && context.evidence_source == Some(settled.file)
+        && context.source_epoch == Some(settled.epoch)
+        && settled.range.0 <= range.0
+        && range.0 < range.1
+        && range.1 <= settled.range.1
+        && dr::current_generation_mtime_ns(context.tmux_session_name) == settled.epoch.0
+        && coord.frontier_token().reset_incarnation == settled.epoch.1
+        && std::fs::metadata(context.output_path).is_ok_and(|meta| {
+            meta.len() >= range.1
+                && crate::services::tui_o::shadow::capture::file_identity(&meta) == settled.file
+        }))
+    .then_some(WatcherTerminalResendAction::SkipAlreadyCommitted)
+}
+
 /// #5464 T5 C1: delivery authority for a terminal frame whose durable inflight
 /// row is GONE, read from the two sources T5 AC1 names — the ledger's output
 /// obligation and the delivery lease.

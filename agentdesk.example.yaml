@@ -71,6 +71,8 @@ cluster:
 discord:
   guild_id: "YOUR_GUILD_ID"
   owner_id: "YOUR_DISCORD_USER_ID"
+  # Optional positive channel or thread IDs for the message-read API. Defaults to [].
+  # message_read_channel_ids: [123456789012345678]
   # Optional recipients that every scheduled Discord push must mention.
   # Request-specific discordMentionUserIds are preserved and appended.
   # scheduled_message_required_mention_user_ids:
@@ -115,13 +117,11 @@ providers:
     tui_hosting: false
   gemini:
     tui_hosting: false
-  opencode:
-    tui_hosting: false
 
 shared_prompt: "~/.adk/release/config/agents/_shared.prompt.md"
 
 # 런타임 MCP 서버 카탈로그입니다. 기본값은 비어 있으며, MEMENTO_ACCESS_KEY가 있으면 memento가 자동 보강됩니다.
-# Codex/OpenCode/Qwen/Gemini MCP 설정 동기화와 Claude MCP 인자 생성에 필요할 때만 추가하세요.
+# Codex/Qwen/Gemini MCP 설정 동기화와 Claude MCP 인자 생성에 필요할 때만 추가하세요.
 # mcp_servers:
 #   example-server:
 #     url: "http://127.0.0.1:8765/mcp"
@@ -152,11 +152,6 @@ agents:
         name: "td-cdx"
         workspace: "~/.adk/release/workspaces/ch-td"
         prompt_file: "~/.adk/release/config/agents/ch-td.prompt.md"
-      opencode:
-        id: "323456789012345678"
-        name: "td-oc"
-        workspace: "~/.adk/release/workspaces/ch-td"
-        prompt_file: "~/.adk/release/config/agents/ch-td.prompt.md"
     keywords:
       - "아키텍처"
       - "코드"
@@ -167,6 +162,7 @@ agents:
   # the `ADK E2E` Discord category. Channel IDs below are placeholders —
   # `scripts/setup-multi-provider-e2e.sh` provisions the real category +
   # channels through the announce bot and emits the ids to paste in.
+  # e2e_cell separates TUI output alarms from operational health once a real channel ID is set.
   # The orchestrator drives fan-out by `send-to-agent` to each worker.
   - id: adk-claude-pipe-e2e
     peer_directory: false
@@ -176,6 +172,7 @@ agents:
     channels:
       claude:
         id: "PLACEHOLDER_ADK_CLAUDE_PIPE_E2E"
+        e2e_cell: true
         name: "adk-claude-pipe-e2e"
         workspace: "~/.adk/release/workspaces/adk-claude-pipe-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-claude-pipe-e2e.prompt.md"
@@ -191,6 +188,7 @@ agents:
     channels:
       claude:
         id: "PLACEHOLDER_ADK_CLAUDE_TUI_E2E"
+        e2e_cell: true
         name: "adk-claude-tui-e2e"
         workspace: "~/.adk/release/workspaces/adk-claude-tui-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-claude-tui-e2e.prompt.md"
@@ -208,6 +206,7 @@ agents:
     channels:
       claude:
         id: "PLACEHOLDER_ADK_CLAUDE_TUI_2_E2E"
+        e2e_cell: true
         name: "adk-claude-tui-2-e2e"
         workspace: "~/.adk/release/workspaces/adk-claude-tui-2-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-claude-tui-2-e2e.prompt.md"
@@ -223,6 +222,7 @@ agents:
     channels:
       codex:
         id: "PLACEHOLDER_ADK_CODEX_PIPE_E2E"
+        e2e_cell: true
         name: "adk-codex-pipe-e2e"
         workspace: "~/.adk/release/workspaces/adk-codex-pipe-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-codex-pipe-e2e.prompt.md"
@@ -238,6 +238,7 @@ agents:
     channels:
       codex:
         id: "PLACEHOLDER_ADK_CODEX_TUI_E2E"
+        e2e_cell: true
         name: "adk-codex-tui-e2e"
         workspace: "~/.adk/release/workspaces/adk-codex-tui-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-codex-tui-e2e.prompt.md"
@@ -404,7 +405,6 @@ onboarding:
     "-cc": claude
     "-cdx": codex
     "-gem": gemini
-    "-oc": opencode
     "-qw": qwen
     # "-gm": null # Uncomment to remove the registry's Gemini suffix.
   provider_options: []

@@ -5,6 +5,9 @@ use super::{NoticeOrigin, NoticeOwnership, observed_notice_attempt};
 use crate::services::discord::session_notice::input_notice;
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_o::shadow::{SourceId, UnitKind};
+use crate::services::tui_o::store::ledger::exclusion_reason::{
+    INPUT_NOTICE_CLEAR, INPUT_NOTICE_MIGRATION_FLOOR, INPUT_NOTICE_SOURCE,
+};
 use crate::services::tui_o::store::{ChannelStore, ledger::LedgerEntry};
 use crate::services::tui_prompt_dedupe::binding_events::{self as p5, BindingEvent, BindingTarget};
 use crate::services::{session_host, tmux_common as tc};
@@ -43,16 +46,6 @@ pub(crate) fn count_notice_refusal(piece: &PieceWork) {
 
 fn withheld(reason: impl Into<String>) -> NoticeRefusal {
     NoticeRefusal::Withheld(reason.into())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn admit_notice_for_test<R>(
-    piece: &PieceWork,
-    store: &mut ChannelStore,
-    owners: Option<&history::notice_owner::Batch>,
-    start: impl FnOnce(&mut ChannelStore) -> R,
-) -> Result<R, NoticeRefusal> {
-    admit_notice(piece, store, owners, start)
 }
 
 pub(crate) fn admit_notice<R>(
@@ -111,7 +104,7 @@ pub(crate) fn admit_notice<R>(
         .clone()
         .ok_or_else(|| withheld("input notice prompt missing"))?;
     if floored {
-        return exclude(piece, store, "input_notice_migration_floor");
+        return exclude(piece, store, INPUT_NOTICE_MIGRATION_FLOOR);
     }
     let absorbed = evidence.is_absorbed_remove();
     let command_row_uuid = evidence.command_row_uuid();
@@ -123,10 +116,10 @@ pub(crate) fn admit_notice<R>(
             .map_err(|error| withheld(error.to_string()))?
             .map_err(|error| withheld(format!("input notice binding log: {error:?}")))?;
         if cleared(&events, origin, store)? {
-            return exclude(piece, store, "input_notice_clear");
+            return exclude(piece, store, INPUT_NOTICE_CLEAR);
         }
         if input_notice::input_notice_content(&prompt).is_none() {
-            return exclude(piece, store, "input_notice_source");
+            return exclude(piece, store, INPUT_NOTICE_SOURCE);
         }
         match observed_notice_attempt(
             &origin.logical_session,
@@ -138,7 +131,7 @@ pub(crate) fn admit_notice<R>(
         .map_err(withheld)?
         {
             NoticeOwnership::Known | NoticeOwnership::KnownCommand => {
-                return exclude(piece, store, "input_notice_source");
+                return exclude(piece, store, INPUT_NOTICE_SOURCE);
             }
             NoticeOwnership::Pending if absorbed => {
                 if !owners.is_some_and(|owners| owners.absorbed_unowned(origin, &prompt)) {
@@ -148,7 +141,7 @@ pub(crate) fn admit_notice<R>(
             NoticeOwnership::Pending => {
                 match owners.map(|owners| owners.decision(origin, receipt_uuid, &prompt)) {
                     Some(history::notice_owner::Decision::Owned) => {
-                        return exclude(piece, store, "input_notice_source");
+                        return exclude(piece, store, INPUT_NOTICE_SOURCE);
                     }
                     Some(history::notice_owner::Decision::Unowned) => {}
                     Some(history::notice_owner::Decision::Pending(_)) | None => {

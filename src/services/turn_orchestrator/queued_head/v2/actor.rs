@@ -15,6 +15,20 @@ impl Message {
 }
 
 impl ChannelMailboxHandle {
+    /// Tests the live V2 owner and any candidate save it has yet to settle, without recovery.
+    pub async fn v2_holds_source(&self, message: u64) -> Result<bool, String> {
+        self.v2_request(move |slot| {
+            Ok(slot.as_ref().is_some_and(|owner| {
+                owner.snapshot.holds_source(message)
+                    || owner
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(_, next)| next.holds_source(message))
+            }))
+        })
+        .await
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn v2_adopt(&self, path: PathBuf, namespace: String) -> Result<(), String> {
         self.v2_request(move |slot| {

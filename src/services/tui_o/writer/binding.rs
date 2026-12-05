@@ -175,12 +175,6 @@ impl BindingEvents for ChannelBindingLog {
     }
 }
 
-#[cfg(test)]
-fn from_p5(event: p5::BindingEvent, reclaims: bool) -> Result<BindingEvent, String> {
-    let allowed = crate::services::tui_prompt_dedupe::codex_verified_events_allowed(&[&event]);
-    judged_from_p5(event, reclaims, allowed[0])
-}
-
 /// `event` as O reads it, where `source_allowed` is its Codex source policy verdict.
 fn judged_from_p5(
     event: p5::BindingEvent,
@@ -247,10 +241,6 @@ fn judged_from_p5(
     })
 }
 
-#[cfg(all(test, unix))]
-#[path = "binding/terminal_tests.rs"]
-pub(crate) mod terminal_tests;
-
 fn bound(event: &p5::BindingEvent, reclaims: bool, new: BindingTarget) -> BindingRecord {
     let cause = match event.cause {
         p5::BindingCause::Startup => BindingCause::Startup,
@@ -275,3 +265,7 @@ fn bound(event: &p5::BindingEvent, reclaims: bool, new: BindingTarget) -> Bindin
         evidence,
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "binding/terminal_tests.rs"]
+pub(crate) mod terminal_tests;

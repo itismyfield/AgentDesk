@@ -24,30 +24,26 @@ impl TurnViewReconciler {
     pub(super) fn finalize_target_locked(
         &self,
         target: TurnViewTarget,
-        finalized_generation: u64,
+        current: &AppliedTarget,
         source: &'static str,
         target_lock: &Arc<tokio::sync::Mutex<()>>,
     ) {
-        self.remember_recently_finalized(target, finalized_generation);
+        self.recently_finalized
+            .lock()
+            .expect("turn view recently finalized guard")
+            .remember(target, current.owner.generation, current.applied);
         self.finish_target_locked(target, source, target_lock, false);
     }
 
-    pub(super) fn recently_finalized_blocks_queued(
+    pub(super) fn recently_finalized_state(
         &self,
         target: TurnViewTarget,
         generation: u64,
-    ) -> bool {
+    ) -> Option<TurnViewState> {
         self.recently_finalized
             .lock()
             .expect("turn view recently finalized guard")
-            .blocks_queued(target, generation)
-    }
-
-    pub(super) fn remember_recently_finalized(&self, target: TurnViewTarget, generation: u64) {
-        self.recently_finalized
-            .lock()
-            .expect("turn view recently finalized guard")
-            .remember(target, generation);
+            .state(target, generation)
     }
 
     pub(super) fn finish_target_locked(

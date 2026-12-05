@@ -154,7 +154,11 @@ impl OwnerTurn {
         let registered = match registered {
             Ok(registered) => registered,
             Err(error) => {
-                if owner.mailbox.has_active_turn().await == Ok(false) {
+                // An unknown turn on a verified source already has a live execution.
+                // Its readiness watch can settle the front without attempting retirement.
+                if observation.held_reason() != Some("jsonl_unknown")
+                    && owner.mailbox.has_active_turn().await == Ok(false)
+                {
                     return owner
                         .recover_or_discard(
                             shared,

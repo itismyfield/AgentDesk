@@ -143,7 +143,8 @@ pub enum TurnBind {
     Settled(ExactTurn),
     /// Committed, but the owner no longer keeps a record of it; never re-issue.
     Unknown,
-    /// No committed admission under this ticket.
+    /// The owner has no receipt or other evidence for this ticket. An older committed admission
+    /// can reach this state after its cache entry and bind are gone.
     Absent,
 }
 
@@ -251,11 +252,10 @@ impl Custody {
     ) -> Result<Admitted, AdmitError> {
         let receipt = ticket.receipt(&self.original);
         let prefix = ticket.prefix();
-        let named = |receipts: &[String]| receipts.iter().find(|r| r.starts_with(&prefix)).cloned();
+        let named = |snapshot: &SnapshotV2| snapshot.ticket_receipt(&prefix).cloned();
         // Read before any recovery: a refusal leaves the snapshot and the candidate as they were.
-        let committed = named(&owner.snapshot.admission_receipts);
-        let candidate =
-            (owner.pending.as_ref()).and_then(|(_, next)| named(&next.admission_receipts));
+        let committed = named(&owner.snapshot);
+        let candidate = (owner.pending.as_ref()).and_then(|(_, next)| named(next));
         if [&committed, &candidate]
             .into_iter()
             .flatten()
@@ -269,7 +269,7 @@ impl Custody {
         if unsettled && owner.recover().is_err() && owner.pending.is_some() {
             return Err(AdmitError::Pending);
         }
-        if owner.snapshot.admission_receipts.contains(&receipt) {
+        if owner.snapshot.knows_receipt(&receipt) {
             self.state = State::Done;
             return Ok(owner.acknowledge(&receipt).unwrap_or(Admitted::Duplicate));
         }
@@ -339,8 +339,7 @@ impl Owner {
         let prefix = ticket.prefix();
         let candidate = self.pending.as_ref().map(|(_, next)| next);
         for snapshot in std::iter::once(&self.snapshot).chain(candidate) {
-            let receipts = snapshot.admission_receipts.iter();
-            let Some(receipt) = receipts.into_iter().find(|r| r.starts_with(&prefix)) else {
+            let Some(receipt) = snapshot.ticket_receipt(&prefix) else {
                 continue;
             };
             let inputs = snapshot.head_injection.iter();
@@ -359,10 +358,10 @@ impl Owner {
     /// Where `ticket` stands, read from the committed snapshot and the unconfirmed candidate only.
     pub(crate) fn admission_status(&self, ticket: &Ticket) -> TicketStatus {
         let prefix = ticket.prefix();
-        let names = |receipts: &[String]| receipts.iter().any(|r| r.starts_with(&prefix));
-        if names(&self.snapshot.admission_receipts) {
+        let names = |snapshot: &SnapshotV2| snapshot.ticket_receipt(&prefix).is_some();
+        if names(&self.snapshot) {
             TicketStatus::Committed
-        } else if (self.pending.as_ref()).is_some_and(|(_, next)| names(&next.admission_receipts)) {
+        } else if (self.pending.as_ref()).is_some_and(|(_, next)| names(next)) {
             TicketStatus::Pending
         } else {
             TicketStatus::Absent
@@ -377,7 +376,7 @@ impl Owner {
     ) -> Result<TurnBind, String> {
         let receipt = ticket.receipt(original);
         let prefix = ticket.prefix();
-        match (self.snapshot.admission_receipts.iter()).find(|r| r.starts_with(&prefix)) {
+        match self.snapshot.ticket_receipt(&prefix) {
             None => return Ok(TurnBind::Absent),
             Some(found) if *found != receipt => {
                 return Err("the ticket names another original".into());
@@ -541,6 +540,23 @@ impl SnapshotV2 {
 }
 
 impl SnapshotV2 {
+    /// Binds and withdrawal seals can still name a ticket after its cache entry expires.
+    fn known_receipts(&self) -> impl Iterator<Item = &String> {
+        self.admission_receipts
+            .iter()
+            .chain(self.admission_binds.iter().map(|bind| &bind.receipt))
+            .chain(self.routine_withdrawals.keys())
+    }
+
+    fn knows_receipt(&self, receipt: &str) -> bool {
+        self.known_receipts().any(|known| known == receipt)
+    }
+
+    fn ticket_receipt(&self, prefix: &str) -> Option<&String> {
+        self.known_receipts()
+            .find(|known| known.starts_with(prefix))
+    }
+
     /// After queue items moved, every ticket receipt whose original is queued binds to the first
     /// slot holding it again; the released unit's attempt binds go and a live head keeps its own.
     pub(super) fn rebind_queued(&mut self, released: &InputAttempt) {
@@ -548,6 +564,15 @@ impl SnapshotV2 {
         let live = self.head_injection.as_ref().and_then(|h| h.attempt.clone());
         let contexts: Vec<(String, AdmissionContext)> = (self.admission_binds.iter())
             .filter_map(|b| Some((b.receipt.clone(), b.context.clone()?)))
+            .collect();
+        let bound_receipts = self.admission_binds.iter().map(|bind| &bind.receipt);
+        let mut seen = std::collections::HashSet::new();
+        let mut free: Vec<String> = self
+            .admission_receipts
+            .iter()
+            .chain(bound_receipts)
+            .filter(|r| r.starts_with("tk:") && seen.insert(*r))
+            .cloned()
             .collect();
         self.admission_binds.retain(|b| match &b.at {
             BindAt::Queued { .. } => false,
@@ -558,14 +583,7 @@ impl SnapshotV2 {
             .filter(|b| !matches!(&b.at, BindAt::Attempt { attempt: a, .. } if Some(a) == live.as_ref()))
             .map(|b| &b.receipt)
             .collect();
-        let mut free: Vec<String> = (self.admission_receipts.iter())
-            .filter(|r| {
-                r.starts_with("tk:")
-                    && !bound.contains(r)
-                    && !self.routine_withdrawals.contains_key(*r)
-            })
-            .cloned()
-            .collect();
+        free.retain(|r| !bound.contains(&r) && !self.routine_withdrawals.contains_key(r));
         for index in 0..self.items.len() {
             let Some(item) = self.queued_digest(index) else {
                 continue;
@@ -940,27 +958,23 @@ impl Owner {
             execution: Some(execution),
         };
         // Refuse conflicting committed or unconfirmed originals before any recovery writes.
+        let prefix = ticket.prefix();
         for snapshot in
             std::iter::once(&self.snapshot).chain(self.pending.iter().map(|(_, next)| next))
         {
-            if snapshot
-                .admission_receipts
-                .iter()
-                .any(|r| r.starts_with(&ticket.prefix()))
+            if snapshot.ticket_receipt(&prefix).is_some()
+                && (!snapshot.knows_receipt(&receipt)
+                    || Self::context_in(snapshot, &receipt) != Some(&expected))
             {
-                if !snapshot.admission_receipts.contains(&receipt)
-                    || Self::context_in(snapshot, &receipt) != Some(&expected)
-                {
-                    return Err(AdmitError::Conflict(
-                        "ticket original or execution context differs".into(),
-                    ));
-                }
+                return Err(AdmitError::Conflict(
+                    "ticket original or execution context differs".into(),
+                ));
             }
         }
         if self.pending.is_some() && self.recover().is_err() && self.pending.is_some() {
             return Err(AdmitError::Pending);
         }
-        if self.snapshot.admission_receipts.contains(&receipt) {
+        if self.snapshot.knows_receipt(&receipt) {
             return Custody::with_ticket(original, ticket).advance(self);
         }
         let seed = ChannelMailboxHandle::restart_seed_input(expected.execution.as_ref());
