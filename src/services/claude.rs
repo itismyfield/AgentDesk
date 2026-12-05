@@ -2325,7 +2325,7 @@ fn execute_streaming_local_tmux(
     let args = if profile_matches {
         args
     } else {
-        fresh_args = process_session_launch::without_resume_arg(args);
+        fresh_args = crate::services::claude_command::without_resume_arg(args);
         &fresh_args
     };
     let output_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");

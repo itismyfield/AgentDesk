@@ -41,7 +41,7 @@ pub fn execute_streaming_local_process(
     let args = if profile_matches {
         args
     } else {
-        fresh_args = without_resume_arg(args);
+        fresh_args = crate::services::claude_command::without_resume_arg(args);
         &fresh_args
     };
 
@@ -180,21 +180,10 @@ pub fn execute_streaming_local_process(
     Ok(())
 }
 
-pub(super) fn without_resume_arg(args: &[String]) -> Vec<String> {
-    let mut fresh = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--resume" {
-            let _ = iter.next();
-        } else {
-            fresh.push(arg.clone());
-        }
-    }
-    fresh
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::services::claude_command::without_resume_arg;
+
     #[test]
     fn account_switch_drops_only_the_resume_argument_and_its_token() {
         let args = [
@@ -206,11 +195,11 @@ mod tests {
         ]
         .map(String::from);
         assert_eq!(
-            super::without_resume_arg(&args),
+            without_resume_arg(&args),
             ["--verbose", "--model", "sonnet"]
         );
         assert_eq!(
-            super::without_resume_arg(&["--resume".into()]),
+            without_resume_arg(&["--resume".into()]),
             Vec::<String>::new()
         );
     }
