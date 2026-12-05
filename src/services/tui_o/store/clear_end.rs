@@ -167,11 +167,11 @@ pub(crate) fn append_launch_absence(
         return Ok(Appended::Durable);
     }
     let entry = match process {
-        Some(process) if !process.gone() => LaunchEnd::Pending {
+        Some(process) => LaunchEnd::Pending {
             end: record,
             process,
         },
-        _ => LaunchEnd::Confirmed(record),
+        None => LaunchEnd::Confirmed(record),
     };
     push_bounded(&mut records, entry);
     write_in(&dir, channel, &records)
@@ -222,46 +222,51 @@ fn write_in<T: Serialize>(dir: &Path, channel: u64, records: &[T]) -> Result<App
 }
 
 #[cfg(unix)]
-fn confirm_pending(dir: &Path, channel: u64, host: Option<&str>) -> Result<Vec<LaunchEnd>, String> {
-    let _lock = launch_lock(dir)?;
-    let mut records: Vec<LaunchEnd> = read_in(dir, channel)?;
+pub(crate) fn confirm_pending_before_launch(
+    root: &Path,
+    channel: u64,
+    tmux: &str,
+    host: Option<&str>,
+    binding_fence: impl Fn(&ClearEnd) -> Option<u64>,
+) -> Result<(), String> {
+    let dir = root.join(ABSENT_DIR);
+    let eligible = |end: &ClearEnd| end.tmux_session == tmux && end.host.as_deref() == host;
+    let observed: Vec<LaunchEnd> = read_in(&dir, channel)?;
+    if !observed
+        .iter()
+        .any(|entry| matches!(entry, LaunchEnd::Pending { end, .. } if eligible(end)))
+    {
+        return Ok(());
+    }
+    let _lock = launch_lock(&dir)?;
+    let mut records: Vec<LaunchEnd> = read_in(&dir, channel)?;
     let mut changed = false;
     for entry in &mut records {
         if let LaunchEnd::Pending { end, process } = entry
-            && end.host.as_deref() == host
+            && eligible(end)
             && process.gone()
+            && let Some(binding_seq) = binding_fence(end)
+            && binding_seq >= end.binding_seq
         {
-            // Keep the binding fence and timestamp of the original tmux absence observation.
+            end.binding_seq = binding_seq;
+            end.ended_at = Utc::now();
             *entry = LaunchEnd::Confirmed(end.clone());
             changed = true;
         }
     }
     if changed {
-        write_in(dir, channel, &records)?;
+        write_in(&dir, channel, &records)?;
     }
-    Ok(records)
+    Ok(())
 }
 
 impl OStore {
-    pub(crate) fn first_claude_ends(
-        &self,
-        channel: u64,
-        _host: Option<&str>,
-    ) -> Result<Vec<ClearEnd>, String> {
+    pub(crate) fn first_claude_ends(&self, channel: u64) -> Result<Vec<ClearEnd>, String> {
         let root = self.root.parent().ok_or("the store has no runtime root")?;
         let mut records = read(root, channel)?;
         records.retain(|end| end.basis == "confirmed_clear");
         let dir = root.join(ABSENT_DIR);
         let launch_ends: Vec<LaunchEnd> = read_in(&dir, channel)?;
-        #[cfg(unix)]
-        let launch_ends = if launch_ends.iter().any(|entry| {
-            matches!(entry,
-            LaunchEnd::Pending { end, .. } if end.host.as_deref() == _host)
-        }) {
-            confirm_pending(&dir, channel, _host)?
-        } else {
-            launch_ends
-        };
         records.extend(launch_ends.into_iter().filter_map(|entry| match entry {
             LaunchEnd::Confirmed(end) if end.basis == LAUNCH_ABSENCE => Some(end),
             _ => None,

@@ -21,16 +21,16 @@ pub(crate) fn install_selection(read: fn(u64) -> bool) {
     let _ = SELECTION.set(read);
 }
 
-pub(in crate::services::claude) fn presence(
-    tmux: &str,
-    channel: Option<u64>,
-) -> Result<bool, String> {
+pub(crate) fn presence(tmux: &str, channel: Option<u64>) -> Result<bool, String> {
     let Some(channel) = channel.filter(|&channel| selected(channel)) else {
         return host_gate::session_exists(tmux);
     };
     // Hold the pane's source authority across the existing presence observation and its record.
     tmux_common::try_with_tmux_source_authority(tmux, |_| {
         let present = host_gate::session_exists(tmux)?;
+        if !present {
+            confirm_pending(tmux, channel);
+        }
         if !present
             && host_gate::tmux_marked(tmux)
             && let Some(end) = capture(tmux, Some(channel))
@@ -40,6 +40,38 @@ pub(in crate::services::claude) fn presence(
         Ok(present)
     })
     .unwrap_or_else(|| host_gate::session_exists(tmux))
+}
+
+fn confirm_pending(tmux: &str, channel: u64) {
+    let Some(root) = crate::config::runtime_root().filter(|root| no_channel_store(root, channel))
+    else {
+        return;
+    };
+    let host = binding_context::stable_host_identity();
+    if let Err(error) =
+        clear_end::confirm_pending_before_launch(&root, channel, tmux, host.as_deref(), |end| {
+            // Read the ledger after observing the exit. A successor already in the ledger closes this window.
+            let events = binding_events::records_strict(channel).ok()?.ok()?;
+            if events
+                .iter()
+                .filter(|event| event.seq > end.binding_seq)
+                .any(|event| {
+                    event.execution_nonce.as_deref() != Some(end.execution_nonce.as_str())
+                        || event.tmux_session != tmux
+                })
+            {
+                return None;
+            }
+            Some(events.last()?.seq)
+        })
+    {
+        super::warn_launch_evidence(
+            None,
+            Some(channel),
+            &error,
+            "Claude predecessor exit could not be confirmed before launch",
+        );
+    }
 }
 
 fn selected(channel: u64) -> bool {
@@ -145,7 +177,9 @@ pub(crate) fn kill(tmux: &str, close: impl FnOnce() -> bool) -> bool {
                 && tmux::session_presence(tmux) == SessionPresence::Missing
                 && crate::services::session_backend::process_session_pid(tmux).is_none()
             {
+                let channel = end.record.channel;
                 end.record(Some(process));
+                confirm_pending(tmux, channel);
             }
         });
     }

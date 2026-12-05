@@ -126,7 +126,7 @@ async fn late_claude_first_output_after_failed_first_session() {
             .spawn()
             .unwrap();
         fake.run_pane(pane.id());
-        let mut delayed_pane = if delayed_end {
+        let mut live_pane = if delayed_end {
             fake.keep_pane_alive();
             Some(pane)
         } else if before_start {
@@ -136,8 +136,7 @@ async fn late_claude_first_output_after_failed_first_session() {
             fake.mark_dead_pane();
             None
         } else {
-            std::thread::spawn(move || pane.wait());
-            None
+            Some(pane)
         };
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         PreparedIncarnation::create(BindingContext {
@@ -214,12 +213,15 @@ async fn late_claude_first_output_after_failed_first_session() {
             }
         };
         let publish_successor = || {
+            assert!(
+                !provider_teardown::test_support::claude_launch_presence(&tmux, CHANNEL).unwrap()
+            );
             let second = event(2, "successor", Some(old.clone()), new.clone());
             write_log(&[&first, &second]);
         };
         if before_start {
             end_predecessor();
-            if let Some(pane) = &mut delayed_pane {
+            if let Some(pane) = &mut live_pane {
                 let previous = f.start();
                 polls(3).await;
                 assert!(!f.harness.store.has_channel_dir(CHANNEL));
@@ -231,6 +233,12 @@ async fn late_claude_first_output_after_failed_first_session() {
                 }
                 pane.kill().unwrap();
                 pane.wait().unwrap();
+                if successor_first {
+                    assert!(
+                        !provider_teardown::test_support::claude_launch_presence(&tmux, CHANNEL)
+                            .unwrap()
+                    );
+                }
             }
             if !successor_first {
                 publish_successor();
@@ -242,6 +250,7 @@ async fn late_claude_first_output_after_failed_first_session() {
             assert_eq!(adoption(CHANNEL), Adoption::Deferred);
             assert!(!f.harness.store.has_channel_dir(CHANNEL));
             end_predecessor();
+            live_pane.as_mut().unwrap().wait().unwrap();
             if initialized {
                 f.harness
                     .store

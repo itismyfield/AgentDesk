@@ -103,20 +103,16 @@ impl Proof {
             return None;
         }
         let host = stable_host_identity();
-        let ended = store
-            .first_claude_ends(channel, host.as_deref())
-            .ok()?
-            .iter()
-            .any(|end| {
-                end.channel == channel
-                    && end.provider == "claude"
-                    && end.tmux_session == old.tmux_session
-                    && end.execution_nonce == old.execution_nonce
-                    && end.source == *old_source
-                    && end.host == host
-                    && (old.seq..launch.seq).contains(&end.binding_seq)
-                    && end.ended_at <= launch.committed_at
-            });
+        let ended = store.first_claude_ends(channel).ok()?.iter().any(|end| {
+            end.channel == channel
+                && end.provider == "claude"
+                && end.tmux_session == old.tmux_session
+                && end.execution_nonce == old.execution_nonce
+                && end.source == *old_source
+                && end.host == host
+                && (old.seq..launch.seq).contains(&end.binding_seq)
+                && end.ended_at <= launch.committed_at
+        });
         (ended && prefix::ended_without_output(old_source)).then(|| Self {
             old: old.clone(),
             next: next.clone(),

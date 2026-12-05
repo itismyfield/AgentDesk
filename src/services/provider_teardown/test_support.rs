@@ -1,6 +1,10 @@
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 
+pub fn claude_launch_presence(name: &str, channel: u64) -> Result<bool, String> {
+    crate::services::claude::tui_session_launch::first_writer_end::presence(name, Some(channel))
+}
+
 /// PATH-first fake tmux logging each call: sessions exist with live panes, only a new
 /// session fails, and a kill notes an exit reason already written. No CLI resolves.
 pub struct FakeTmux {
