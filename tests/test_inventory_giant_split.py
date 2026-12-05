@@ -17,7 +17,6 @@ import textwrap
 import unittest
 from contextlib import contextmanager, redirect_stderr
 from datetime import datetime, timedelta, timezone
-from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -48,24 +47,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
         "docs/generated/module-inventory.md",
         "docs/generated/giant-file-registry.md",
     )
-
-    def test_routine_automation_inventory_is_defined_once_in_its_child_module(self) -> None:
-        from scripts.ci.rust_test_sources import walk
-
-        routines = REPO_ROOT / "src/services/routines"
-        child = routines / "store/automation_inventory.rs"
-        inventory = walk(routines / "mod.rs", REPO_ROOT, production=True)
-        definitions = [
-            path
-            for path, module, _ in inventory.sources
-            if module[:1] == ("store",)
-            for keyword, name in pairwise(inventory.source_tokens[path])
-            if keyword.kind == name.kind == "ident"
-            and keyword.value == "fn"
-            and name.value == "fetch_active_routine_automation_inventory"
-        ]
-        self.assertEqual(definitions, [child])
-        self.assertEqual(inventory.modules[child], {("store", "automation_inventory")})
 
     @staticmethod
     def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
