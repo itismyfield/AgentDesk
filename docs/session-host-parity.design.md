@@ -492,17 +492,17 @@ src/services/discord/tmux_watcher/codex_replacement_tests.rs:13:use crate::servi
 src/services/discord/tmux_watcher/host_gate.rs:153:    let configured = crate::services::discord::admin_host_guard::configured_refusal;
 src/services/discord/tui_prompt_relay.rs:757:            if crate::config::session_hosts::herdr_endpoint(channel).is_some() =>
 src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests.rs:128:        crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).is_some(),
-src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).unwrap();
-src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).unwrap();
-src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e_tests.rs:use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
+src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests.rs:915:    let endpoint = crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).unwrap();
+src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests.rs:972:    let endpoint = crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).unwrap();
+src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e_tests.rs:11:use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
 src/services/discord/tui_prompt_relay/synthetic_start/admission_fence.rs:168:        let endpoint = crate::config::session_hosts::herdr_endpoint(self.channel.get());
 src/services/discord/tui_prompt_relay/synthetic_start/claim/admitted/transition_tests.rs:99:    assert!(crate::config::session_hosts::herdr_endpoint(strict_channel).is_some());
-src/services/discord/tui_prompt_relay/synthetic_start/claim/admitted/transition_tests.rs:    assert!(crate::config::session_hosts::herdr_endpoint(channel).is_some());
+src/services/discord/tui_prompt_relay/synthetic_start/claim/admitted/transition_tests.rs:259:    assert!(crate::config::session_hosts::herdr_endpoint(channel).is_some());
 src/services/discord/tui_prompt_relay/synthetic_start/claim/admitted/transition_tests.rs:        assert!(crate::config::session_hosts::herdr_endpoint(channel.get()).is_none());
 src/services/discord/tui_prompt_relay/tests.rs:    use crate::services::discord::admin_host_guard::tests::Recorder;
 src/services/discord/tui_prompt_relay/tests.rs:    use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs:        let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get()).unwrap();
-src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs:    assert!(crate::config::session_hosts::herdr_endpoint(SOURCE_CHANNEL).is_none());
+src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs:56:        let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get()).unwrap();
+src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs:878:    assert!(crate::config::session_hosts::herdr_endpoint(SOURCE_CHANNEL).is_none());
 src/services/discord/tui_prompt_relay/writer_notice_owner_tests.rs:44:    use crate::services::discord::admin_host_guard::tests::Recorder;
 src/services/discord/turn_bridge/before_start_stop_tests.rs:1315:        crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(answer))
 src/services/discord/turn_bridge/runtime_handoff_loop/codex_replacement_tests.rs:2:use crate::services::discord::admin_host_guard::tests::Recorder;
@@ -581,7 +581,7 @@ src/services/discord/router/message_handler/codex_resume_companion_queue_tests.r
 src/services/discord/router/message_handler/provider_dispatch_codex_t14_actual_tests.rs:107:    assert!(crate::config::session_hosts::with_boot(
 src/services/discord/router/message_handler/provider_dispatch_codex_t14_composed_tests.rs:96:        crate::config::session_hosts::with_boot(|boot| boot == Some(&expected)),
 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:57:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests/herdr_direct_roundtrip_tests.rs:        crate::config::session_hosts::with_boot(|boot| boot == Some(&disk_boot)),
+src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests/herdr_direct_roundtrip_tests.rs:461:        crate::config::session_hosts::with_boot(|boot| boot == Some(&disk_boot)),
 src/services/discord/turn_presence/activity/unbound/clear_owner_race_tests.rs:694:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/turn_presence/activity/unbound/collection_publication_tests.rs:37:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/turn_presence/activity/unbound/herdr_bound_tests.rs:117:        crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
@@ -597,7 +597,6 @@ src/services/session_host/herdr_gate/missing_marker_rig_tests.rs:107:           
 src/services/session_host/herdr_gate_tests.rs:763:        crate::config::session_hosts::with_boot(|boot| HerdrRegistry::build(boot.unwrap()))
 src/services/session_host/herdr_registry.rs:436:    crate::config::session_hosts::with_boot(|boot| match boot {
 ```
-<!-- doc-path-refs: removed src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e_tests.rs src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests/herdr_direct_roundtrip_tests.rs -->
 
 O 직접 channels() 5파일 (`logs/r2-o-direct-channels.txt`):
 
