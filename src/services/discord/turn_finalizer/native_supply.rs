@@ -33,8 +33,25 @@ enum Job {
     Boot(
         Box<super::super::native_prepare::RestoredInput>,
         Registry,
-        Option<(Outcome, String, Vec<u64>, SourceFence)>,
+        Option<BootProof>,
     ),
+}
+#[derive(Clone)]
+struct BootProof {
+    outcome: Outcome,
+    fingerprint: String,
+    devices: Vec<u64>,
+    fence: SourceFence,
+    /// The history revision at which this same proof was refused, and why; the refusal holds until
+    /// the history changes.
+    refused: Option<(u64, String)>,
+}
+impl BootProof {
+    fn same_record(&self, other: &Self) -> bool {
+        self.outcome == other.outcome
+            && self.fingerprint == other.fingerprint
+            && self.devices == other.devices
+    }
 }
 struct Port {
     channel: u64,
@@ -75,6 +92,11 @@ impl SourceFence {
             },
         )
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    pub static BOOT_RECORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn input_id(namespace: &str, ticket: &Ticket) -> Result<String, String> {
@@ -323,21 +345,39 @@ impl Port {
             }
             Job::Boot(input, history, proof) => {
                 let (namespace, ticket) = input.identity();
-                if let Some((outcome, fingerprint, devices, fence)) = proof
+                if let Some(proof) = proof
                     && history
                         .native_settlement(namespace, ticket)?
                         .outcome
                         .is_none()
                 {
+                    let revision = history.native_classification_revision()?;
+                    if let Some((seen, error)) = &proof.refused
+                        && *seen == revision
+                    {
+                        return Err(error.clone());
+                    }
                     Self::durable(history.clone(), namespace.into(), ticket.clone()).await?;
-                    fence.commit(|| {
-                        history.record_scoped_native_outcome_at_stamp(
-                            namespace,
-                            ticket,
-                            &outcome,
-                            (&fingerprint, &devices),
-                        )
-                    })?;
+                    let mut refused = None;
+                    proof
+                        .fence
+                        .commit(|| {
+                            #[cfg(any(test, feature = "test-support"))]
+                            BOOT_RECORDS.with(|n| n.set(n.get() + 1));
+                            history
+                                .record_scoped_native_outcome_at_stamp(
+                                    namespace,
+                                    ticket,
+                                    &proof.outcome,
+                                    (&proof.fingerprint, &proof.devices),
+                                )
+                                .inspect_err(|e| refused = Some(e.clone()))
+                        })
+                        .inspect_err(|_| {
+                            if let Some(error) = refused.take() {
+                                self.refuse(id, &proof, revision, error);
+                            }
+                        })?;
                 }
                 input.settle_saved(&self.shared).await?
             }
@@ -349,6 +389,20 @@ impl Port {
                 .remove(id);
         }
         Ok(done)
+    }
+    /// Keeps a refused record on its pending job so later cycles skip it until the history moves.
+    fn refuse(&self, id: &str, proof: &BootProof, revision: u64, error: String) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(Job::Boot(_, _, Some(kept))) = pending.get_mut(id) else {
+            return;
+        };
+        if !kept.same_record(proof) {
+            return;
+        }
+        if kept.refused.as_ref().is_none_or(|(_, e)| *e != error) {
+            tracing::info!(id, %error, "native boot record refused");
+        }
+        kept.refused = Some((revision, error));
     }
     async fn abstain(
         &self,
@@ -600,16 +654,23 @@ impl Port {
                     serde_json::to_value(&proof).map_err(|e| e.to_string())?,
                 )]),
             };
-            Job::Boot(
-                Box::new(input),
-                history,
-                Some((
-                    outcome,
-                    observed.registrations_fingerprint.clone(),
-                    observed.devices.clone(),
-                    self.fence(origin),
-                )),
-            )
+            let mut proof = BootProof {
+                outcome,
+                fingerprint: observed.registrations_fingerprint.clone(),
+                devices: observed.devices.clone(),
+                fence: self.fence(origin),
+                refused: None,
+            };
+            if let Some(Job::Boot(_, _, Some(kept))) = self
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&id)
+                && kept.same_record(&proof)
+            {
+                proof.refused = kept.refused.clone();
+            }
+            Job::Boot(Box::new(input), history, Some(proof))
         };
         self.pending
             .lock()
