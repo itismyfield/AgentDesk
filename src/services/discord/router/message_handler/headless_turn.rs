@@ -725,7 +725,6 @@ async fn start_reserved_headless_turn_admitted(
         memento_context_loaded,
     )
     .await;
-    let cli_was_just_spawned = cli_just_spawned_for_emit(tmux_session_name.as_deref());
     let recovery_message_count = session_retry_context
         .as_ref()
         .map(|ctx| ctx.recovery_message_count())
@@ -738,7 +737,7 @@ async fn start_reserved_headless_turn_admitted(
         None,
         session_id.as_deref(),
         session_strategy_reason,
-        cli_was_just_spawned,
+        (&provider, tmux_session_name.as_deref()),
         recovery_message_count,
     )
     .await;
