@@ -909,9 +909,8 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         assert!(row.2);
         assert_eq!(row.1.as_slice(), migration.checksum.as_ref());
     }
-    // Each later file leaves (or, with `!`, drops) at least one object of its own,
-    // so a partial apply cannot pass.
-    let expected: [(i64, &[&str]); 43] = [
+    // Each later file has a schema check, so a partial apply cannot pass.
+    let expected: [(i64, &[&str]); 45] = [
         (
             163,
             &["table:channel_home_preferences", "constraint:chp_mode_home"],
@@ -1123,6 +1122,11 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "table:a2ui_fallback_parts",
             ],
         ),
+        (
+            209,
+            &["validated_constraint:intake_outbox_admission_kind_check"],
+        ),
+        (210, &["index:idx_routine_runs_owned_tmux_session"]),
     ];
     assert_eq!(
         expected
@@ -1145,6 +1149,9 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                     "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=split_part($1,'.',1) AND column_name=split_part($1,'.',2))"
                 }
                 "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
+                "validated_constraint" => {
+                    "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1 AND convalidated)"
+                }
                 "function" => "SELECT EXISTS(SELECT 1 FROM pg_proc WHERE proname=$1)",
                 "index" => {
                     "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname=$1)"
