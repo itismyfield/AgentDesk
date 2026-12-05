@@ -4,6 +4,7 @@
 use super::*;
 pub(super) use crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
 use crate::services::tui_o::shadow::UnitKind;
+use crate::services::tui_o::store::ledger::PostConfirmation;
 use crate::services::tui_o::writer::reply_anchor::{Anchors, Reply, ReplyRef};
 
 /// Returning an error comes before the POST, so the serial's POST was never created.
@@ -27,7 +28,78 @@ pub(super) fn append_origins(
     Ok(())
 }
 
+pub(super) fn image_attempt(piece: &PieceWork) -> LedgerEntry {
+    LedgerEntry::Excluded {
+        unit_key: piece.unit_key.clone(),
+        reason: "image_attempted".into(),
+    }
+}
+
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
+    pub(super) async fn deliver_image(
+        &mut self,
+        piece: &PieceWork,
+        attachment: &ImageAttachment,
+        admission: Option<Admission<'_>>,
+    ) -> Step {
+        let ledger = self.store.ledger();
+        if ledger.excluded(&piece.unit_key).is_some() {
+            return Step::Done;
+        }
+        if ledger.image_attempted(&attachment.sha256) {
+            return self
+                .record(image_attempt(piece))
+                .map_or_else(|step| step, |()| Step::Done);
+        }
+        self.send_prepared(piece, admission, None, None, Some(attachment))
+            .await
+    }
+
+    pub(super) fn close_open_image(&mut self) -> Result<(), Step> {
+        let ledger = self.store.ledger();
+        if self.is_stopped() || ledger.violation().is_some() {
+            return Ok(());
+        }
+        if let Some((serial, piece)) = ledger.unresolved()
+            && piece.unit_key.kind == UnitKind::ToolImage
+        {
+            self.record(LedgerEntry::Unresolved {
+                serial,
+                reason: "image attempt open at boot; not re-posted".into(),
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn record_image_outcome(&mut self, serial: u64, outcome: PostOutcome) -> Step {
+        let bot_id = self.port.bot_id();
+        let reason = match outcome {
+            PostOutcome::Created(message) if message.author_id == bot_id => {
+                let confirmation = self
+                    .store
+                    .ledger()
+                    .piece(serial)
+                    .filter(|piece| message.id != 0 && piece.payload == message.content)
+                    .map(|piece| {
+                        Box::new(PostConfirmation::new(serial, piece, message.id, bot_id))
+                    });
+                let entry = LedgerEntry::Posted {
+                    serial,
+                    msg_id: message.id,
+                    confirmation,
+                };
+                return self.record(entry).map_or_else(|step| step, |()| Step::Done);
+            }
+            PostOutcome::Created(_) => "image_unconfirmed: different author".into(),
+            PostOutcome::Refused(status) => format!("image_refused:{status}"),
+            PostOutcome::Uncertain(detail) => format!("image_unconfirmed: {detail}"),
+            PostOutcome::Withheld(reason) => reason,
+        };
+        tracing::warn!(channel = self.channel, serial, %reason, "[tui_o] image upload unconfirmed");
+        self.record(LedgerEntry::Unresolved { serial, reason })
+            .map_or_else(|step| step, |()| Step::Done)
+    }
+
     /// Shares the native reader's anchors, after the bindings already durable are read back.
     pub(crate) fn attach_reply_anchors(&mut self, anchors: Anchors) {
         match self.store.anchor_bindings() {
@@ -42,7 +114,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     /// The anchor the piece replies to, durable before it is returned; `Err` keeps it owed.
     pub(super) async fn reply_for(&mut self, piece: &PieceWork) -> Result<Option<u64>, Step> {
         let (coord, can_reply) = match &piece.reply {
-            Some(ReplyRef::At(coord)) => (coord, true),
+            Some(ReplyRef::At(coord) | ReplyRef::Progress(Some(coord))) => (coord, true),
             Some(ReplyRef::Thinking(Some(coord), _)) => (coord, false),
             Some(ReplyRef::Fixed(anchor)) => return Ok(Some(*anchor)),
             _ => return Ok(None),
@@ -100,5 +172,77 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             ledger.output_origin(serial).cloned(),
             ledger.reply_to(serial),
         )
+    }
+
+    pub(super) async fn record_outcome(
+        &mut self,
+        serial: u64,
+        payload: &str,
+        outcome: PostOutcome,
+    ) -> Step {
+        let entry = match outcome {
+            PostOutcome::Created(message) if message.author_id == self.port.bot_id() => {
+                let content_matches = message.content.trim() == payload.trim();
+                if !content_matches {
+                    self.alarms
+                        .raise(self.channel, WriterAlarm::ContentTransform { serial });
+                }
+                LedgerEntry::Posted {
+                    serial,
+                    msg_id: message.id,
+                    confirmation: (message.id != 0 && content_matches)
+                        .then(|| {
+                            self.store
+                                .ledger()
+                                .piece(serial)
+                                .filter(|piece| piece.payload == payload)
+                                .map(|piece| {
+                                    Box::new(PostConfirmation::new(
+                                        serial,
+                                        piece,
+                                        message.id,
+                                        self.port.bot_id(),
+                                    ))
+                                })
+                        })
+                        .flatten(),
+                }
+            }
+            PostOutcome::Withheld(reason) => {
+                if let Err(step) = self.record(LedgerEntry::Unresolved {
+                    serial,
+                    reason: reason.clone(),
+                }) {
+                    return step;
+                }
+                return self.stop(WriterAlarm::Unresolved { serial, reason });
+            }
+            PostOutcome::Refused(status) => {
+                let reason = if self.store.ledger().piece(serial).is_some_and(|piece| {
+                    matches!(piece.local_retry, Some(LocalRetryMark::Attempt { .. }))
+                }) {
+                    "local retry budget exhausted"
+                } else {
+                    "blocked serial; fix the refusal and use /clear for a fresh session"
+                };
+                tracing::warn!(
+                    channel = self.channel,
+                    serial,
+                    status,
+                    "[tui_o] POST rejected; {reason}"
+                );
+                if let Err(step) = self.record(LedgerEntry::Rejected { serial, status }) {
+                    return step;
+                }
+                return self.stop(WriterAlarm::Blocked { status });
+            }
+            PostOutcome::Created(_) | PostOutcome::Uncertain(_) => {
+                return self
+                    .settle_open()
+                    .await
+                    .map_or_else(|step| step, |()| Step::Done);
+            }
+        };
+        self.record(entry).map_or_else(|step| step, |()| Step::Done)
     }
 }

@@ -591,12 +591,6 @@ impl OwnerTurn {
         self.claim.front()
     }
 
-    /// Whether this turn starts the greeting an authorized restart queued.
-    #[cfg(test)]
-    pub(in crate::services::discord) fn restart_seed(&self) -> bool {
-        self.origin == InputOrigin::RestartSeed
-    }
-
     /// No effect began: leave the original at the owner's front until another real wake.
     pub(in crate::services::discord) fn defer_before_submit(self, reason: &str) {
         let _ = self.settled.send(Err(effect::unsent(reason.into())));
@@ -1199,7 +1193,10 @@ pub(in crate::services::discord) async fn start_idle_for_test(
 }
 
 #[cfg(test)]
-pub(in crate::services::discord) use tests::idle::install_root_recovery_launch;
+pub(in crate::services::discord) use tests::idle::{
+    RootRecoveryDriveEvent, claimed_root_recovery_launch, install_root_recovery_drive_probe,
+    install_root_recovery_launch,
+};
 
 /// An owner front's turn, registered from this turn's own host and pane: a running Claude pane
 /// takes it through the busy entry, an idle pane's AI turn is read on this turn's sender.
@@ -1512,7 +1509,11 @@ fn take_owned(
     let idle = matches!(route, target::Route::ClaudeIdle | target::Route::CodexIdle);
     // An idle submit starts an AI turn only its provider's observer reads, so none is sent without it.
     let until_done = match (idle, registration.until_done.take()) {
-        (true, None) => return Some(Taken::Done(Err("NotSent(\"idle_unobserved\")".into()))),
+        (true, None) => {
+            return Some(Taken::Done(Err(
+                crate::domain::retry_wait::IDLE_UNOBSERVED.into()
+            )));
+        }
         (_, until_done) => until_done,
     };
     let capacity = match route {

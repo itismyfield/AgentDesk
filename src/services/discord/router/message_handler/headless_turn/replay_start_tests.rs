@@ -425,3 +425,55 @@ fn fresh_headless_start_keeps_the_session_when_its_boundary_does_not_land_pg() {
         host.close().await;
     });
 }
+
+impl Host {
+    fn stale_cli(&self, activity: Option<&str>) {
+        let before = match activity {
+            Some("text") => {
+                "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"partial headless answer\"}]}}'\n"
+            }
+            Some("tool") => {
+                "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}]}}'\n"
+            }
+            None => "",
+            _ => panic!("unknown activity"),
+        };
+        let script = format!(
+            "#!/bin/sh\nprintf 'start\\n' >> '{}'\ncat > '{}.prompt'\n{}if [ $(wc -l < '{}') -eq 1 ]; then\nprintf '%s' 'Error: No conversation found' >&2\nexit 1\nfi\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"fixture answer\",\"session_id\":\"73300000-0000-4000-8000-000000000004\"}}'\n",
+            self.calls.display(),
+            self.calls.display(),
+            before,
+            self.calls.display()
+        );
+        std::fs::write(self._workspace.path().join("claude"), script).unwrap();
+    }
+
+    async fn disposition(&self, expected: &str) -> serde_json::Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
+        loop {
+            crate::server::outbox_worker::drain_message_outbox_once(
+                &Arc::new(self.pool.clone()),
+                &self.registry,
+                "p5-disposition-fixture-drain",
+            )
+            .await;
+            let row: Option<(String, serde_json::Value)> = sqlx::query_as(
+                "SELECT replay_disposition, replay_preserved FROM intake_outbox WHERE replay_disposition IS NOT NULL ORDER BY id LIMIT 1")
+                .fetch_optional(&self.pool).await.unwrap();
+            if let Some((disposition, preserved)) = row
+                && disposition == expected
+            {
+                return preserved;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "never reached {expected}; native starts={}",
+                self.starts()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+#[path = "replay_start_origin_tests.rs"]
+mod origin_tests;

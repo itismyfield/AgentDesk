@@ -7,9 +7,23 @@ use crate::services::tui_o::cutover::test_override;
 const BODY: &str = "ADK-C1A-bridge-tick-body";
 
 /// One real bridge stream tick for a Codex TUI turn whose anchor already exists.
-async fn tick(channel: ChannelId, full_response: &str, gateway: Arc<CapturingGateway>, done: bool) {
+async fn tick(
+    channel: ChannelId,
+    full_response: &str,
+    gateway: Arc<CapturingGateway>,
+    done: bool,
+) -> InflightTurnState {
     let shared = crate::services::discord::make_shared_data_for_tests();
-    tick_with(shared, channel, full_response, gateway, done, false).await;
+    tick_with(
+        shared,
+        channel,
+        ("", full_response, 0),
+        gateway,
+        done,
+        false,
+    )
+    .await
+    .0
 }
 
 /// The same tick on `shared`, in footer mode or not; returns the turn's inflight state after it
@@ -17,7 +31,7 @@ async fn tick(channel: ChannelId, full_response: &str, gateway: Arc<CapturingGat
 async fn tick_with(
     shared: Arc<SharedData>,
     channel: ChannelId,
-    full_response: &str,
+    (row_body, full_response, sent): (&str, &str, usize),
     gateway: Arc<CapturingGateway>,
     done: bool,
     footer: bool,
@@ -26,7 +40,7 @@ async fn tick_with(
         ProviderKind::Codex,
         channel.get(),
         Some("adk-c1a".to_string()),
-        343_742_347_365_974_026,
+        7_750_011,
         77_010,
         18,
         "prompt".to_string(),
@@ -37,6 +51,7 @@ async fn tick_with(
         0,
     );
     inflight_state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+    inflight_state.full_response = row_body.to_string();
     crate::services::discord::inflight::save_inflight_state(&inflight_state).expect("seed row");
     let expected =
         crate::services::discord::inflight::InflightTurnIdentity::from_state(&inflight_state);
@@ -44,7 +59,7 @@ async fn tick_with(
     let mut expected_current_message = (18, 0);
     let gateway: Arc<dyn TurnGateway> = gateway;
     let mut current_msg_id = crate::services::discord::turn_bridge::current_message_anchor::detached_current_msg_id_from_durable(18);
-    let (mut full_response, mut sent, mut confirmed) = (full_response.to_string(), 0, 0);
+    let (mut full_response, mut sent, mut confirmed) = (full_response.to_string(), sent, 0);
     let now = tokio::time::Instant::now();
     let (mut dirty, mut panel_dirty, mut refresh, mut panel_edit, mut status_edit) = (
         false,
@@ -177,11 +192,12 @@ async fn only_a_tick_that_streams_a_body_ends_a_pending_adoption() {
     }
 
     let body = gateway();
-    tick(channel, BODY, body.clone(), false).await;
+    let state = tick(channel, BODY, body.clone(), false).await;
     check.assert_settled();
     let edits = body.edits.lock().unwrap().clone();
     let shown: Vec<_> = edits.iter().filter(|edit| edit.contains(BODY)).collect();
     assert_eq!(shown.len(), 1, "{edits:?}");
+    assert_eq!(state.request_owner_user_id, 7_750_011);
 }
 
 /// A footer-mode shared state whose live panel saw `Bash` start in `channel`.
@@ -196,6 +212,43 @@ fn panel_with_last_tool(channel: ChannelId) -> Arc<SharedData> {
         .placeholder_live_events
         .push_status_events(channel, events);
     shared
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn o_cut_persists_response_offset_on_a_utf8_boundary() {
+    let temp = tempfile::TempDir::new().expect("runtime root");
+    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    let _o = test_override::force_channels(&[
+        (42_593_311, RuntimeHandoffKind::CodexTui),
+        (42_593_312, RuntimeHandoffKind::CodexTui),
+    ]);
+    for (channel, detached_body, detached_offset) in
+        [(42_593_311, "é", "éx".len()), (42_593_312, "éx", 1)]
+    {
+        let channel = ChannelId::new(channel);
+        let gateway = Arc::new(CapturingGateway {
+            direct: true,
+            ..Default::default()
+        });
+        tick_with(
+            panel_with_last_tool(channel),
+            channel,
+            ("é", detached_body, detached_offset),
+            gateway,
+            false,
+            true,
+        )
+        .await;
+        let row = crate::services::discord::inflight::load_inflight_state(
+            &ProviderKind::Codex,
+            channel.get(),
+        )
+        .expect("row after stream tick");
+        assert_eq!(row.full_response, detached_body);
+        assert!(row.response_sent_offset <= row.full_response.len());
+        assert!(row.full_response.is_char_boundary(row.response_sent_offset));
+        assert_eq!(row.response_sent_offset, row.full_response.len());
+    }
 }
 
 /// O-owned body bytes leave the Legacy placeholder untouched after status retirement.
@@ -218,7 +271,15 @@ async fn o_channel_panel_shows_the_last_tool_in_place_even_below_o_posts() {
         });
         let shared = panel_with_last_tool(channel);
         let footer = crate::services::discord::turn_bridge::single_message_footer::bridge_single_message_panel_footer_enabled();
-        let (state, _) = tick_with(shared, channel, BODY, gateway.clone(), false, footer).await;
+        let (state, _) = tick_with(
+            shared,
+            channel,
+            ("", BODY, 0),
+            gateway.clone(),
+            false,
+            footer,
+        )
+        .await;
         let edits = gateway.edits.lock().unwrap().clone();
         assert!(
             edits.is_empty(),
@@ -248,7 +309,15 @@ async fn a_last_tick_tool_is_edited_into_the_panel_below_o_posts() {
     });
     let shared = panel_with_last_tool(channel);
     let footer = crate::services::discord::turn_bridge::single_message_footer::bridge_single_message_panel_footer_enabled();
-    let (state, _) = tick_with(shared, channel, BODY, gateway.clone(), true, footer).await;
+    let (state, _) = tick_with(
+        shared,
+        channel,
+        ("", BODY, 0),
+        gateway.clone(),
+        true,
+        footer,
+    )
+    .await;
     let edits = gateway.edits.lock().unwrap().clone();
     assert!(
         edits.is_empty(),
@@ -273,7 +342,7 @@ async fn legacy_channel_placeholder_is_never_moved() {
         ..Default::default()
     });
     let shared = panel_with_last_tool(channel);
-    let (state, _) = tick_with(shared, channel, "", gateway.clone(), false, true).await;
+    let (state, _) = tick_with(shared, channel, ("", "", 0), gateway.clone(), false, true).await;
     assert!(gateway.sends.lock().unwrap().is_empty() && gateway.deletes.lock().unwrap().is_empty());
     assert_eq!(state.current_msg_id, 18);
 }
@@ -292,7 +361,8 @@ async fn a_dirty_flush_that_finds_the_owned_row_gone_releases_the_writer() {
         ..Default::default()
     });
     let shared = panel_with_last_tool(channel);
-    let (_, released) = tick_with(shared, channel, BODY, gateway.clone(), false, true).await;
+    let (_, released) =
+        tick_with(shared, channel, ("", BODY, 0), gateway.clone(), false, true).await;
     assert!(
         !gateway.edits.lock().unwrap().is_empty(),
         "the O panel edit ran"

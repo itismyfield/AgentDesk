@@ -81,6 +81,20 @@ impl IntakeRig {
         .await
     }
 
+    /// A `turn/start` naming `origin` on a stored channel whose pane's transcript its observer finds.
+    async fn turn_start_stored(id: u64, pool: sqlx::PgPool, origin: &str) -> Self {
+        Self::build(
+            id,
+            true,
+            ProviderKind::Claude,
+            Some(pool),
+            Some(false),
+            Some(origin),
+            None,
+        )
+        .await
+    }
+
     async fn build(
         id: u64,
         busy: bool,

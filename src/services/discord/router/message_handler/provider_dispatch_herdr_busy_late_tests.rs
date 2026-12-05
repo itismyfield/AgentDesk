@@ -87,8 +87,12 @@ fn unknown_source(started: &Started) {
     let identity = std::fs::metadata(&started.path).unwrap();
     append(
         &started.path,
-        &[json!({"type":"permission-mode",
-        "permissionMode":"bypassPermissions","sessionId":started.session})],
+        &[
+            // The new marker has no completed assistant reply of its own.
+            json!({"type":"result","sessionId":started.session}),
+            json!({"type":"permission-mode",
+            "permissionMode":"bypassPermissions","sessionId":started.session}),
+        ],
     );
     let current = std::fs::metadata(&started.path).unwrap();
     assert_eq!(
@@ -107,6 +111,67 @@ fn unknown_source(started: &Started) {
         host::channel_accepts(CHANNEL),
         "the real O actor is still owned and resumed"
     );
+}
+
+async fn late_unknown(
+    fx: &Fixture,
+    intake: &Intake,
+    started: &Started,
+) -> (Arc<Drive>, Passes, PendingQueueItem) {
+    let before = dispatch::OwnerTurn::probes(CHANNEL);
+    let original = queued(intake).await;
+    let heads = write_on_enter(fx, intake, &started.session, &started.path, false);
+    let (drive, mut passes) = actual_drive(intake);
+    let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
+    wake(drive.clone());
+    if let Err(error) = entered.recv_timeout(LIMIT) {
+        let result = next_pass(&mut passes).await.expect("the real intake ran");
+        assert_eq!(result, Ok(()), "the baseline actual Idle caller completes");
+        let heads = heads.lock().unwrap();
+        assert_eq!(
+            heads.len(),
+            2,
+            "the baseline actual caller pasted and entered"
+        );
+        for head in heads.iter() {
+            assert_eq!(head["original"]["message_id"], original.message_id);
+            assert_eq!(
+                head["original"]["queued_generation"],
+                original.queued_generation
+            );
+        }
+        assert!(
+            dispatch::OwnerTurn::probes(CHANNEL).1 > before.1,
+            "actual execute_owned sent the original without entering its late source observation: {error}"
+        );
+        panic!("the late observation did not publish its requested pause: {error}");
+    }
+    unknown_source(started);
+    assert!(matches!(
+        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path),
+        crate::services::tui_turn_state::TuiTurnState::Unknown
+    ));
+    release.send(()).unwrap();
+    let result = next_pass(&mut passes)
+        .await
+        .expect("the first pass ran an actual intake");
+    assert!(
+        result
+            .as_ref()
+            .is_err_and(|error| error.starts_with("NotSent(")),
+        "the unreadable late source must hold before any key: {result:?}"
+    );
+    let after = dispatch::OwnerTurn::probes(CHANNEL);
+    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
+    let held = state(intake).await;
+    assert!(
+        host::channel_accepts(CHANNEL),
+        "the source hold is not an O ownership refusal"
+    );
+    assert_eq!(held["items"], json!([original]), "{held}");
+    assert!(held["head_injection"].is_null(), "{held}");
+    assert_eq!(held["retained_inputs"], json!([]), "{held}");
+    (drive, passes, original)
 }
 
 async fn awaited(fx: &Fixture, nonce: &str, session: &str) -> PathBuf {
@@ -231,6 +296,49 @@ async fn resolved_and_settled(
     })
     .await
     .expect("the production watch drive resolves and settles the same attempt")
+}
+
+#[test]
+fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
+    let fx = Fixture::new("busy-late-discard-entry", None);
+    let launcher = Arc::new(Launcher::default());
+    let (nonce, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::new(&fx, &started);
+    intake.runtime.block_on(async {
+        let (drive, mut passes, original) = late_unknown(&fx, &intake, &started).await;
+        let persistence = discord::queue_persistence_context(
+            &intake.shared,
+            &ProviderKind::Claude,
+            ChannelId::new(CHANNEL),
+        );
+        let cleared = intake.mailbox.clear(persistence).await;
+        assert!(
+            cleared
+                .discarded_message_ids
+                .contains(&MessageId::new(original.message_id))
+        );
+        let path = awaited(&fx, &nonce, &uuid()).await;
+        for _ in 0..2 {
+            wake(drive.clone());
+            assert_eq!(
+                next_pass(&mut passes).await,
+                None,
+                "there is no front to retry"
+            );
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), passes.recv())
+                .await
+                .is_err(),
+            "the obsolete held watch revives nothing"
+        );
+        assert!(!path.exists());
+        assert_eq!(fx.rig.sends().len(), before);
+        assert_eq!(state(&intake).await["items"], json!([]));
+    });
 }
 
 // Append inside busy_entry_tests::late_tests after applying the canonical retry observer proposal.

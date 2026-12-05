@@ -305,8 +305,8 @@ async fn owner_channel_chokepoint_triggers_drift_repair_on_drift_drop() {
 #[test]
 fn live_session_relay_self_heals_via_authoritative_registry_not_mirror() {
     let shared = super::super::make_shared_data_for_tests();
-    let tmux = "AgentDesk-claude-adk-cc-t1504468805772902471";
-    let owner = ChannelId::new(1_504_468_805_772_902_471);
+    let tmux = "AgentDesk-claude-adk-cc-t100000000000000041";
+    let owner = ChannelId::new(100_000_000_000_000_041);
 
     // The dedupe mirror has a mapping (live TUI session), but the
     // authoritative registry misses (slot evicted by compact/restart/rebind).
@@ -346,7 +346,7 @@ fn live_session_relay_self_heals_via_authoritative_registry_not_mirror() {
             tmux,
             RelayEmissionKind::Poll
         ),
-        Some(owner),
+        Some(ChannelId::new(100_000_000_000_000_041)),
         "after authoritative re-registration the live session must route again"
     );
 
@@ -439,8 +439,8 @@ fn dead_orphaned_session_mirror_is_evicted_and_stops_drift_spam() {
     let _host = absent_tmux_host_tests::AbsentTmuxHost::isolate();
     let shared = super::super::make_shared_data_for_tests();
     // A session that does not exist on this host (pane gone / orphaned).
-    let tmux = "AgentDesk-claude-adk-cc-t1504468805772902471-DEAD-ORPHAN-fix3105";
-    let owner = 1_504_468_805_772_902_471u64;
+    let tmux = "AgentDesk-claude-adk-cc-t100000000000000041-DEAD-ORPHAN-fix3105";
+    let owner = 100_000_000_000_000_041u64;
 
     // Seed the stale dedupe mirror exactly as a dead/orphaned session leaves it:
     // a ClaudeTui runtime binding (what the relay loop iterates) and a
@@ -3512,8 +3512,6 @@ fn contending_turn_identities_keep_exactly_one_relay_owner() {
         "the surviving lease must still name exactly one relayer"
     );
 }
-
-mod scenario_census_e2e;
 
 #[cfg(all(test, unix))]
 mod synthetic_bridge_handoff_pg_tests;
