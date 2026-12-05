@@ -93,7 +93,7 @@ fn session_metadata_never_uncovers_an_idle_or_submitted_turn() {
                 ],
                 &META,
             ],
-            TuiTurnState::Unknown,
+            TuiTurnState::Idle,
             true,
         ),
         (
@@ -266,6 +266,32 @@ fn a_tail_no_record_decides_is_read_further_back() {
     }
 }
 
+#[test]
+fn a_completed_reply_survives_metadata_across_the_deciding_window() {
+    let deciding_bytes = TURN_STATE_TAIL_BYTES * 4;
+    let snapshot = filler("file-history-snapshot", 70_000);
+    let last_mode = META[2];
+    let metadata_bytes =
+        PERMISSION_MODE.len() + snapshot.len() + filler("mode", 0).len() + last_mode.len() + 3;
+    let mode = filler(
+        "mode",
+        deciding_bytes as usize - metadata_bytes - END_TURN.len() / 2,
+    );
+    let file = transcript(&[&[END_TURN, PERMISSION_MODE, &snapshot, &mode, last_mode]]);
+
+    let first = read_recent_jsonl_window(file.path(), TURN_STATE_TAIL_BYTES).unwrap();
+    assert_eq!(first.lines, [last_mode]);
+    assert!(!decides(&first));
+    let deciding = read_recent_jsonl_window(file.path(), deciding_bytes).unwrap();
+    assert_eq!(
+        deciding.lines,
+        [PERMISSION_MODE, &snapshot, &mode, last_mode]
+    );
+    assert!(decides(&deciding));
+    assert_eq!(observe_running(file.path()), TuiTurnState::Unknown);
+    assert_eq!(observe(file.path()), TuiTurnState::Idle);
+}
+
 // A marker, an open compaction or a torn record stays the answer, and so does a 4 MiB cut.
 #[test]
 fn a_decided_or_unreachable_tail_stays_unknown() {
@@ -274,9 +300,12 @@ fn a_decided_or_unreachable_tail_stays_unknown() {
     let meta = filler("file-history-snapshot", 70_000);
     let boundary = r#"{"type":"system","subtype":"compact_boundary"}"#;
     let cases: [(&str, &[&str]); 7] = [
-        ("over 4 MiB back", &[TURN_DURATION, &far, META[0]]),
+        ("over 4 MiB back", &[END_TURN, &far, META[0]]),
         ("cut at 4 MiB", &[TURN_DURATION, &huge, META[0]]),
-        ("marker over a reply", &[END_TURN, &meta, PERMISSION_MODE]),
+        (
+            "local command over a reply",
+            &[END_TURN, LOCAL_COMMAND, &meta, PERMISSION_MODE],
+        ),
         (
             "marker further back",
             &[TURN_DURATION, PERMISSION_MODE, &meta, META[0]],
@@ -297,7 +326,7 @@ fn a_decided_or_unreachable_tail_stays_unknown() {
 // Claude writes its markers again after a large record; only a busy writer reads past them.
 #[test]
 fn a_busy_writer_reads_past_the_markers_to_the_turn_behind_a_large_record() {
-    use TuiTurnState::{Streaming, Unknown, UserSubmitted};
+    use TuiTurnState::{Idle, Streaming, Unknown, UserSubmitted};
     let large = TOOL_RESULT.replace("done", &"x".repeat(40_000));
     let rest = filler("api-request-shape", 30_000);
     let meta = filler("file-history-snapshot", 240_000);
@@ -305,13 +334,18 @@ fn a_busy_writer_reads_past_the_markers_to_the_turn_behind_a_large_record() {
         ("tool result", &[TOOL_USE, &large, &rest], UserSubmitted),
         ("prompt", &[TURN_DURATION, PROMPT, &meta], UserSubmitted),
         ("running tool", &[PROMPT, TOOL_USE, &meta], Streaming),
-        ("finished", &[END_TURN, TURN_DURATION, &meta], Unknown),
+        ("finished", &[END_TURN, TURN_DURATION, &meta], Idle),
         ("local command", &[RESULT, LOCAL_COMMAND, &meta], Unknown),
     ];
     for (name, records, running) in cases {
         let file = transcript(&[records, &META]);
         assert_eq!(observe_running(file.path()), running, "{name}");
-        assert_eq!(observe(file.path()), Unknown, "{name}");
+        let expected = if name == "finished" {
+            TuiTurnState::Idle
+        } else {
+            Unknown
+        };
+        assert_eq!(observe(file.path()), expected, "{name}");
     }
 }
 

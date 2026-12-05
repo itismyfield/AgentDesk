@@ -330,12 +330,12 @@ fn live_agentdesk_tmux_relay_dead_can_reattach_watcher_when_evidence_is_complete
 fn watcher_owned_live_relay_with_unread_bytes_and_zero_relay_offset_is_actionable() {
     let snapshot = RelayHealthSnapshot {
         provider: "claude".to_string(),
-        channel_id: 1509350393350459434,
+        channel_id: 100_000_000_000_000_073,
         active_turn: RelayActiveTurn::Foreground,
         tmux_session: Some("AgentDesk-claude-adk-claude-pipe-e2e".to_string()),
         tmux_alive: Some(true),
         watcher_attached: true,
-        watcher_owner_channel_id: Some(1509350393350459434),
+        watcher_owner_channel_id: Some(100_000_000_000_000_073),
         watcher_owns_live_relay: true,
         bridge_inflight_present: true,
         mailbox_has_cancel_token: true,
@@ -364,7 +364,7 @@ fn watcher_owned_live_relay_with_unread_bytes_and_zero_relay_offset_is_actionabl
         "relay-dead foreground turns must surface bounded recovery metadata"
     );
     assert_eq!(decision.provider, "claude");
-    assert_eq!(decision.channel_id, 1509350393350459434);
+    assert_eq!(decision.channel_id, 100_000_000_000_000_073);
     assert_eq!(
         decision.affected.tmux_session.as_deref(),
         Some("AgentDesk-claude-adk-claude-pipe-e2e")
@@ -374,13 +374,13 @@ fn watcher_owned_live_relay_with_unread_bytes_and_zero_relay_offset_is_actionabl
     assert_eq!(decision.evidence.last_relay_offset, 0);
     assert_eq!(
         decision.evidence.watcher_owner_channel_id,
-        Some(1509350393350459434)
+        Some(100_000_000_000_000_073)
     );
     assert!(decision.evidence.watcher_owns_live_relay);
     assert_eq!(decision.evidence.active_turn, RelayActiveTurn::Foreground);
     assert_eq!(
         relay_frontier_dead_reattach_owner(&decision),
-        Some(ChannelId::new(1509350393350459434))
+        Some(ChannelId::new(100_000_000_000_000_073))
     );
 }
 
@@ -388,12 +388,12 @@ fn watcher_owned_live_relay_with_unread_bytes_and_zero_relay_offset_is_actionabl
 fn watcher_owned_live_relay_with_relay_progress_is_not_destructive_cancel_candidate() {
     let snapshot = RelayHealthSnapshot {
         provider: "claude".to_string(),
-        channel_id: 1509350393350459434,
+        channel_id: 100_000_000_000_000_073,
         active_turn: RelayActiveTurn::Foreground,
         tmux_session: Some("AgentDesk-claude-adk-claude-pipe-e2e".to_string()),
         tmux_alive: Some(true),
         watcher_attached: true,
-        watcher_owner_channel_id: Some(1509350393350459434),
+        watcher_owner_channel_id: Some(100_000_000_000_000_073),
         watcher_owns_live_relay: true,
         bridge_inflight_present: true,
         mailbox_has_cancel_token: true,
