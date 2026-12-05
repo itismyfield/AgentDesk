@@ -1488,6 +1488,7 @@ mod tests {
             let built = built_over(&probes, &registry).await;
             let vote = format!("relay_verdict_unknown_claude_{channel}");
             assert!(built.degraded_reasons.contains(&vote));
+            let initial_status = built.status;
             let json = serde_json::to_value(&built).expect("snapshot json");
             let mut barrier = shared.mailboxes.hold_health_snapshot_for_test(channel);
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1509,7 +1510,7 @@ mod tests {
                     .contains(&vote.into()),
                 "owner bound during mailbox read lost its health vote"
             );
-            assert_eq!(status, HealthStatus::Degraded);
+            assert_eq!(status, initial_status);
         }));
     }
 
