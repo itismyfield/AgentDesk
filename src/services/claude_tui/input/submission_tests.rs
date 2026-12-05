@@ -310,6 +310,8 @@ if mode == 'fresh':
     (root/'composer-ready').write_text('ready')
 pending = b''
 held_queue = []
+answers = root/'answer-turns'
+answer_number = 0
 while True:
     chunk = os.read(0, 65536)
     with (root/'received').open('ab') as out: out.write(chunk)
@@ -376,6 +378,12 @@ while True:
         if (root/'draft-stash').exists(): (root/'draft-stash').rename(root/'draft-bytes')
         if (root/'draft-stash-chip').exists(): (root/'draft-stash-chip').rename(root/'draft-chip')
         render('after'); pending=b''
+        if answers.exists():
+            answer_number += 1
+            # Leave the renderer's evidence before publishing the rows to the observer.
+            event('answer-and-end')
+            with transcript().open('a') as out:
+                out.write(answers.read_text().replace('{n}', str(answer_number)))
 "#).unwrap();
     let command = format!("python3 {} {}", quote(&script), quote(&root));
     let pane = f.tmux(&[
