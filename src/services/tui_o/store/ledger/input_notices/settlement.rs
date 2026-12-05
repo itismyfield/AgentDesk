@@ -1,5 +1,8 @@
 //! Terminal evidence retains its original record and never withdraws a prepared send.
 use super::super::LedgerState;
+use super::super::exclusion_reason::{
+    ExclusionReason, INPUT_NOTICE_LEGACY_IMPORTED, INPUT_NOTICE_SOURCE,
+};
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,13 +184,15 @@ pub(crate) fn apply(
         return;
     }
     let reason = if terminal_update {
-        "input_notice_source"
+        INPUT_NOTICE_SOURCE
     } else {
-        "input_notice_legacy_imported"
+        INPUT_NOTICE_LEGACY_IMPORTED
     };
     match ledger.input_notices.apply(entry) {
         Ok(Some(key)) => {
-            ledger.excluded.insert(key, reason.into());
+            ledger
+                .excluded
+                .insert(key, ExclusionReason::from_static(reason));
         }
         Ok(None) => {}
         Err(reason) => ledger.violate(reason),
