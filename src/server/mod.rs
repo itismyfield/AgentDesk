@@ -11,8 +11,10 @@ pub(crate) mod maintenance;
 pub(crate) mod multinode_regression;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
+mod outbox_retry_policy;
 pub(crate) mod outbox_worker;
 mod policy_tick_logging;
+use outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
 use outbox_worker::message_outbox_loop;
 mod rate_limit_profiles;
 mod rate_limit_sync;
@@ -49,8 +51,6 @@ const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
 const MEMORY_HEALTH_FIVE_MIN_REASON: &str = "OnTick5min";
 const FIVE_MIN_POLICY_TICK_INTERVAL: u64 = 10;
 const MESSAGE_OUTBOX_CLAIM_STALE_SECS: i64 = 300;
-const MESSAGE_OUTBOX_MAX_RETRY_COUNT: i64 = 4;
-const MESSAGE_OUTBOX_RETRY_BACKOFF_SECS: [i64; 4] = [60, 300, 900, 3600];
 const POLICY_TICK_ADVISORY_LOCK_ID: i64 = 7_801_001;
 const POLICY_TICK_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 const CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT: Duration = Duration::from_secs(8);
@@ -1334,12 +1334,6 @@ struct PendingMessageOutboxRow {
     claimed_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MessageOutboxFailureAction {
-    Retry { retry_count: i64, backoff_secs: i64 },
-    Fail { retry_count: i64 },
-}
-
 // reason: callers branch on the variant only; the fields are kept for `Debug` diagnostics.
 #[allow(dead_code)]
 #[derive(Debug)]
@@ -1411,32 +1405,14 @@ async fn release_session_for_terminal_outbox_failure(
     Ok(result.rows_affected())
 }
 
-fn message_outbox_failure_action(retry_count: i64) -> MessageOutboxFailureAction {
-    let next_retry_count = retry_count.saturating_add(1);
-    if next_retry_count > MESSAGE_OUTBOX_MAX_RETRY_COUNT {
-        return MessageOutboxFailureAction::Fail {
-            retry_count: next_retry_count,
-        };
-    }
-
-    let backoff_idx = (next_retry_count - 1) as usize;
-    let backoff_secs = MESSAGE_OUTBOX_RETRY_BACKOFF_SECS
-        .get(backoff_idx)
-        .copied()
-        .unwrap_or(3600);
-    MessageOutboxFailureAction::Retry {
-        retry_count: next_retry_count,
-        backoff_secs,
-    }
-}
-
 #[cfg(test)]
 mod message_outbox_retry_tests {
     use super::outbox_delivery_alert::outbox_alert_snippet;
+    use super::outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
     use super::{
-        MessageOutboxFailureAction, MessageOutboxLeaseUpdateError, drain_message_outbox_batch_once,
+        MessageOutboxLeaseUpdateError, drain_message_outbox_batch_once,
         is_terminal_turn_delivery_outbox_source, mark_message_outbox_sent_pg,
-        message_outbox_failure_action, session_can_be_released_for_terminal_outbox_failure,
+        session_can_be_released_for_terminal_outbox_failure,
     };
     use sqlx::Row as _;
 
