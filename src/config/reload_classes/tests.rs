@@ -329,3 +329,58 @@ fn generated_doc_matches_the_table() {
          ADK_WRITE_RELOAD_CLASSES_DOC=1 cargo test --lib config::reload_classes::"
     );
 }
+
+#[test]
+fn memory_config_types_preserve_yaml_defaults() {
+    use std::any::type_name;
+
+    use crate::config::{
+        FileMemoryConfig, McpMemoryConfig, MemoryConfig, SharedKnowledgeInjection,
+    };
+
+    for name in [
+        type_name::<MemoryConfig>(),
+        type_name::<FileMemoryConfig>(),
+        type_name::<McpMemoryConfig>(),
+    ] {
+        let (module, _) = name.rsplit_once("::").unwrap();
+        assert!(
+            module.ends_with("::config::agent_memory"),
+            "unexpected declaration path: {name}"
+        );
+    }
+
+    let memory: MemoryConfig = serde_yaml::from_str("{}").unwrap();
+    let file: FileMemoryConfig = serde_yaml::from_str("{}").unwrap();
+    let mcp: McpMemoryConfig = serde_yaml::from_str("{}").unwrap();
+    assert_eq!(memory.backend, "auto");
+    assert_eq!(memory.file, file);
+    assert_eq!(
+        file.sak_path,
+        "memories/shared-agent-knowledge/shared_knowledge.md"
+    );
+    assert_eq!(file.sam_path, "memories/shared-agent-memory");
+    assert_eq!(file.ltm_root, "memories/long-term");
+    assert_eq!(
+        file.auto_memory_root,
+        "~/.claude/projects/*{workspace}*/memory/"
+    );
+    assert_eq!(memory.mcp, mcp);
+    assert!(mcp.endpoint.is_empty());
+    assert!(mcp.access_key_env.is_empty());
+    assert_eq!(
+        memory.shared_knowledge_injection,
+        SharedKnowledgeInjection::Auto
+    );
+
+    let yaml = serde_yaml::to_value(&memory).unwrap();
+    let fields = yaml.as_mapping().unwrap();
+    assert!(!fields.contains_key("shared_knowledge_injection"));
+    assert_eq!(
+        MemoryConfig::default(),
+        MemoryConfig {
+            backend: String::new(),
+            ..memory
+        }
+    );
+}
