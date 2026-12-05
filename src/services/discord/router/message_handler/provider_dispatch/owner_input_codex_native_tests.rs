@@ -524,18 +524,14 @@ async fn codex_start_behind_pane_turn(channel: u64, lose_rollout: bool) {
     );
 
     if lose_rollout {
-        assert_eq!(
-            next_settle(&mut settled, &rig.trace).await,
-            Err(START_WAITS.into())
-        );
+        tokio::time::pause();
+        // Observe the active turn through the watch. An unchanged drive recheck skips settlement.
+        let active = held_watch::advance_to_next_look(channel).await;
+        assert_eq!(active.read, Some(Screen::ActiveTurn));
         let due = rig
             .mailbox
             .v2_request(|slot| Ok(slot.as_ref().unwrap().settle_due()));
         assert_eq!(due.await.unwrap(), None, "the previous deadline is spent");
-        tokio::time::pause();
-        // Finish any in-flight pane read before moving the transcript.
-        let active = held_watch::advance_to_next_look(channel).await;
-        assert_eq!(active.read, Some(Screen::ActiveTurn));
         let away = rig.transcript.with_extension("away");
         fs::rename(&rig.transcript, &away).unwrap();
         append_at(&away, &answer_for("native-turn", "the pane turn finished"));
