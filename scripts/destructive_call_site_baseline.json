@@ -258,7 +258,7 @@
         "src/services/discord/inflight/clear_store/mod.rs": 7,
         "src/services/discord/inflight/rebind_reap.rs": 2,
         "src/services/discord/inflight/removal.rs": 1,
-        "src/services/discord/inflight/removal/boot_reaper.rs": 1,
+        "src/services/discord/inflight/removal/boot_reaper.rs": 2,
         "src/services/discord/inflight/removal/custody_notice/retention.rs": 1,
         "src/services/discord/queued_placeholders_store.rs": 3,
         "src/services/discord/recovery_engine/restore_inflight.rs": 1,

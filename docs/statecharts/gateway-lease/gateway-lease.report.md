@@ -59,6 +59,21 @@ states (1,351 generated) without an error. Removing the holder check at startup 
 Not modeled: the handback breaker (`gateway_handback_breaker.rs`). It suppresses the keepalive yield after dense empty handbacks; on 11-23 no handback happened, so the breaker was not involved.
 The preferred node's restart-pending standby (`gateway_lease.rs:304-311`) is not modeled either. That standby retries without advertising a waiter.
 
+## SIGTERM during a preferred lease wait (#8386)
+
+In `GatewayBootShutdownMultiStuckLease.cfg`, another provider handles SIGTERM
+while Claude waits for a gateway held elsewhere. The holder need not yield, so
+`BarrierEnds` fails in the original configuration. With
+`GatewayBootShutdownMultiStuckLeaseAfter.cfg`, the preferred waiter sees the
+process mark and gives up its slot. TLC passes both `BarrierEnds` and
+`MarkedLeaseStops`. The model's lease-failure configuration still exercises
+the separate failed-acquisition path.
+
+The Rust subprocess test keeps the PostgreSQL holder in the parent. The child
+observes the held attempt, receives one OS SIGTERM, verifies that Claude's
+local waiter is withdrawn and that it consumed one slot, then exits when the
+last provider handles the same mark.
+
 ## Foreign O intake (#8487)
 
 The model follows one original received on N while it holds the gateway. Discord
@@ -107,7 +122,7 @@ paths below.
 | Gateway boot, standby, handback and shutdown | `src/services/discord/runtime_bootstrap.rs:366` selects the boot lease path. `src/services/discord/runtime_bootstrap.rs:467` starts standby retry. `src/services/discord/runtime_bootstrap/gateway_lease.rs:730` requests release via the keepalive. `src/services/discord/runtime_bootstrap/gateway_lease.rs:752` owns the keepalive loop and `src/services/discord/runtime_bootstrap/shutdown.rs:5` owns signal shutdown. |
 | PG execution observation at boot and refresh | `src/services/discord/runtime_bootstrap.rs:274` prepares the observation. `src/services/discord/runtime_bootstrap/owner_cleanup.rs:98` refreshes it. `src/services/discord/runtime_bootstrap/owner_execution.rs:115` installs it at boot, `src/services/discord/runtime_bootstrap/owner_execution.rs:197` suspends on a remote observation and `src/services/discord/runtime_bootstrap/owner_execution.rs:202` and `src/services/discord/runtime_bootstrap/owner_execution.rs:238` resume or install the local view. |
 | Gateway live text and busy-inject | `src/services/discord/router/intake_gate/gate.rs:38` stops the remote input at the gateway. The early check also protects the busy branch at `src/services/discord/router/intake_gate.rs:993`. |
-| Gateway attachments and direct text dispatch | `src/services/discord/router/intake_gate.rs:639` handles attachment admission. `src/services/discord/router/intake_dispatch.rs:594` and `src/services/discord/router/intake_dispatch.rs:626` admit before moving the O checkpoint. `src/services/discord/router/intake_dispatch.rs:647` handles nonlocal attachments. `src/services/discord/router/intake_dispatch.rs:692` preserves the checkpoint on a writer block and `src/services/discord/router/intake_dispatch/notice.rs:33` returns silently for a remote O writer. |
+| Gateway attachments and direct text dispatch | `src/services/discord/router/intake_gate.rs:639` handles attachment admission. `src/services/discord/router/intake_dispatch.rs:594` and `src/services/discord/router/intake_dispatch.rs:626` admit before moving the O checkpoint. `src/services/discord/router/intake_dispatch.rs:647` handles nonlocal attachments. `src/services/discord/router/intake_dispatch.rs:304` preserves the checkpoint on a writer block and `src/services/discord/router/intake_dispatch/notice.rs:33` returns silently for a remote O writer. |
 | Boot history catch-up | `src/services/discord/runtime_bootstrap/recovery_flush.rs:43` runs the boot sweep through `src/services/discord/catch_up/tenure_gate.rs:14`. Provisional tenure schedules a retry at `src/services/discord/catch_up/tenure_gate.rs:30`. |
 | Periodic catch-up | `src/services/discord/runtime_bootstrap/framework_setup.rs:117` starts the periodic job, which calls catch-up at `src/services/discord/runtime_bootstrap/spawns.rs:578`. |
 | Queue-drain catch-up | `src/services/discord/runtime_bootstrap/shared_data.rs:5` wires the retry entry at `src/services/discord/catch_up.rs:416`. |

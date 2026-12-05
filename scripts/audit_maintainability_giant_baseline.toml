@@ -765,11 +765,10 @@
 "src/cli/direct.rs" = 1838
 "src/cli/doctor/orchestrator.rs" = 2799
 "src/cli/init.rs" = 1439
-"src/cli/migrate/apply.rs" = 3238
 "src/cli/migrate/plan.rs" = 1513
 "src/cli/migrate/source.rs" = 1612
 "src/cli/provider_cli/mod.rs" = 1039
-"src/config.rs" = 1939
+"src/config.rs" = 1937
 "src/db/auto_queue/entries.rs" = 1689
 "src/db/auto_queue/phase_gates.rs" = 1556
 "src/db/dispatched_sessions.rs" = 2152

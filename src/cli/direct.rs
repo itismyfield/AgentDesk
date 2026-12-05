@@ -373,6 +373,7 @@ pub(crate) async fn cmd_send_to_agent(
                 Some(expect_reply),
                 Some("cli:send-to-agent".to_string()),
                 None,
+                None,
             )
             .await
             .map_err(|error| error.one_line())?;
@@ -932,12 +933,10 @@ pub(crate) async fn cmd_discord_read(
         before: before.map(str::to_string),
         after: after.map(str::to_string),
     };
-    let (status, body) = crate::server::routes::discord::channel_messages(
-        Path(channel_id.to_string()),
-        Query(query),
-    )
-    .await
-    .map_err(|error| error.message().to_string())?;
+    let (status, body) =
+        crate::server::routes::discord::read_channel_messages_direct(channel_id, &query)
+            .await
+            .map_err(|error| error.message().to_string())?;
     let value = route_json(status, body)?;
     print_json(&value);
     Ok(())
