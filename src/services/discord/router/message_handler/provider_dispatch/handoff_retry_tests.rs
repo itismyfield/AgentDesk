@@ -708,10 +708,13 @@ mod held_once_tests {
         ];
         let holds = if switch_host { &HOLDS[..3] } else { &HOLDS[..] };
         let (looks, observed) = (Arc::new(AtomicUsize::new(0)), Arc::new(Notify::new()));
+        let advance = Arc::new(Notify::new());
         let (seen, held, release) = (looks.clone(), mailbox.clone(), observed.clone());
+        let next = advance.clone();
         let idle: Handoff = Arc::new(move |front: Front| {
             let (look, held) = (seen.fetch_add(1, Ordering::SeqCst), held.clone());
             let release = release.clone();
+            let next = next.clone();
             Box::pin(async move {
                 let Some(hold) = holds.get(look) else {
                     release.notified().await;
@@ -720,6 +723,9 @@ mod held_once_tests {
                     held.cancel_queued_primary_message(id, ctx).await;
                     return Ok(());
                 };
+                if switch_host {
+                    next.notified().await;
+                }
                 let held = held.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
                 held.await.unwrap();
                 Err(format!("NotSent({hold:?})"))
@@ -740,6 +746,7 @@ mod held_once_tests {
             if switch_host {
                 let expected = [(0, 0), (1, 1), (1, 1), (2, 2)];
                 assert_eq!(spy::seen(channel), expected[look - 1], "before look {look}");
+                advance.notify_one();
                 continue;
             }
             let file = (
