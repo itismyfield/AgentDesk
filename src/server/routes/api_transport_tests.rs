@@ -554,6 +554,63 @@ async fn get(
     )
 }
 
+#[tokio::test]
+async fn transcript_routes_expose_persisted_turn_tokens_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    sqlx::raw_sql(
+        "INSERT INTO agents (id, name) VALUES ('token-agent', 'Token Agent');
+         INSERT INTO kanban_cards (id, title) VALUES ('token-card', 'Token Card');
+         INSERT INTO task_dispatches (id, kanban_card_id, to_agent_id, status)
+         VALUES ('token-dispatch', 'token-card', 'token-agent', 'completed');
+         INSERT INTO turns (turn_id, channel_id, started_at, finished_at, input_tokens, output_tokens)
+         VALUES ('measured', '100', NOW(), NOW(), 123, 45),
+                ('unmeasured', '100', NOW(), NOW(), 0, 0);
+         INSERT INTO session_transcripts (turn_id, agent_id, dispatch_id)
+         VALUES ('legacy', 'token-agent', 'token-dispatch'),
+                ('unmeasured', 'token-agent', 'token-dispatch'),
+                ('measured', 'token-agent', 'token-dispatch');",
+    )
+    .execute(&pool)
+    .await
+    .expect("seed transcript token usage");
+
+    let app = app(root.path(), pool.clone(), None, "127.0.0.1");
+    for path in [
+        "/api/agents/token-agent/transcripts",
+        "/api/pipeline/cards/token-card/transcripts",
+    ] {
+        let (status, _, body) = await_within(get(&app, path, "identity", None), WAIT_CAP).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let response: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let transcripts = response["transcripts"].as_array().unwrap();
+        assert_eq!(transcripts.len(), 3, "{path}");
+        for (row, (turn_id, input_tokens, output_tokens)) in transcripts.iter().zip([
+            ("measured", json!(123), json!(45)),
+            ("unmeasured", json!(null), json!(null)),
+            ("legacy", json!(null), json!(null)),
+        ]) {
+            assert_eq!(row["turn_id"], turn_id, "{path}");
+            assert_eq!(
+                row.get("input_tokens"),
+                Some(&input_tokens),
+                "{path} {turn_id}"
+            );
+            assert_eq!(
+                row.get("output_tokens"),
+                Some(&output_tokens),
+                "{path} {turn_id}"
+            );
+        }
+    }
+    drop(app);
+    pool.close().await;
+    fixture.drop().await;
+}
+
 fn varies_encoding(headers: &HeaderMap) -> bool {
     headers.get_all(header::VARY).iter().any(|value| {
         value

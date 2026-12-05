@@ -73,6 +73,8 @@ pub struct TranscriptView {
     pub assistant_message: String,
     pub events: Value,
     pub duration_ms: Option<i64>,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
     pub created_at: String,
 }
 
@@ -172,6 +174,8 @@ pub fn transcript_json(
     assistant_message: String,
     events: Value,
     duration_ms: Option<i64>,
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
     created_at: String,
 ) -> Value {
     json!(TranscriptView {
@@ -190,6 +194,8 @@ pub fn transcript_json(
         assistant_message,
         events,
         duration_ms,
+        input_tokens,
+        output_tokens,
         created_at,
     })
 }
