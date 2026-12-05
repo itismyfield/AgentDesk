@@ -16,11 +16,13 @@ import run_tui_relay as driver  # noqa: E402
 
 
 class RetainedQueueIdle(unittest.TestCase):
+    CHANNEL = "900000000000000050"
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.target = self.root / "discord_pending_queue/codex/discord_7a14995f62164ef1/1509350778043895902.json"
+        self.target = self.root / f"discord_pending_queue/codex/discord_7a14995f62164ef1/{self.CHANNEL}.json"
         self.target.parent.mkdir(parents=True)
         self.retained = {
             "input": {
@@ -43,10 +45,10 @@ class RetainedQueueIdle(unittest.TestCase):
     def assert_busy(self, payload, busy):
         self.target.write_text(json.dumps(payload), encoding="utf-8")
         self.assertEqual(bool(driver._runtime_queue_violations(
-            runtime_root=self.root, provider="codex", channel_id="1509350778043895902")), busy)
+            runtime_root=self.root, provider="codex", channel_id=self.CHANNEL)), busy)
         with patch.object(driver, "_read_health_detail", return_value={"mailboxes": []}):
             self.assertEqual(bool(smoke.preflight_busy_reasons(
-                base_url="http://offline.invalid", cell="codex-tui", channel_id="1509350778043895902",
+                base_url="http://offline.invalid", cell="codex-tui", channel_id=self.CHANNEL,
                 runtime_root=self.root)), busy)
 
     def test_completed_resend_notice_only_is_idle(self):
@@ -71,6 +73,7 @@ class RetainedQueueIdle(unittest.TestCase):
         waiting = (("items", [{"message_id": 2}]), ("head_injection", self.retained["input"]),
                    ("admission_binds", [{"receipt": "r", "at": {"kind": "attempt"}}]),
                    ("retained_inputs", [self.retained, {**self.retained, "notice": {"enqueued": False}}]))
+        self.assertEqual(self.target.stem, self.CHANNEL)
         for key, value in waiting:
             with self.subTest(key=key):
                 self.assert_busy({**self.snapshot, key: value}, True)
