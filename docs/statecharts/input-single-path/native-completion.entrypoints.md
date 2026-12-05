@@ -127,7 +127,7 @@ The existing orphan sweep lists prior-generation waiting views with a matching e
 | `HoldRegistry` | The competing registry write is represented by the lock fixture in `src/services/discord/turn_finalizer/native_completion_hook_test_support.rs:8`. |
 | `ReleaseRegistry` | The held-lock test scope ends in `src/services/discord/turn_finalizer/native_completion.rs:41` and cleanup rechecks through `src/services/tui_input/human_frame/history/v2/native_control.rs:95`. |
 | `ListResidue` | `src/services/tui_input/human_frame/history/v2/native_delivery.rs:79`, `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:85` |
-| `ClearResidue` | `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:124`, `:199`, `:220`, `:256` |
+| `ClearResidue` | `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:124`, `:200`, `:232`, `:271`; a not-sent copy in the settled generation is skipped at `:324` |
 
 | Before suffix | Fixed suffix | Checked reaction rule |
 |---|---|---|
@@ -135,4 +135,5 @@ The existing orphan sweep lists prior-generation waiting views with a matching e
 | `InputReactionBootBefore` | `FixedBootEmptySessionMap` | Boot satisfies the same rule with an empty session map. |
 | `IntakeResidueBefore` | `FixedIntakeResidue` | The listed, settled first input eventually loses its waiting reactions. |
 | | `FixedHeldIntakeResidue`, `FixedUnreadableIntakeResidue` | Ownership or an unreadable V2 recheck preserves the waiting view. |
+| `NotSentCopyHoldsBefore` | `FixedNotSentCopyIntakeResidue` | A not-sent copy in the settled generation never acks cleanup, so it no longer holds the residue (#8487). |
 | | `FixedCancelled`, `FixedFollower`, `FixedClearBeforeRecord`, `FixedUnreadable`, `FixedForeignInputSource` | ✅ requires execution of the exact current first input. |
