@@ -9,6 +9,37 @@ const PERMISSION_MODE: &str =
     "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\"}\n";
 const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
 
+pub(super) async fn recover_and_wait_for_held_front(rig: &IntakeRig) {
+    use super::super::super::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
+    use crate::test_support::wait::{WAIT_CAP, recv_within};
+
+    let message_id = rig
+        .mailbox
+        .v2_request(|slot| {
+            let front = slot.as_ref().unwrap().front().ok_or("missing front")?;
+            Ok(front.1.message_id)
+        })
+        .await
+        .unwrap();
+    let (_probe, handoffs) = install_root_recovery_drive_probe(rig.channel, false);
+    discord::router::message_handler::owner_recover(&rig.shared, rig.channel).await;
+    let observed = tokio::task::block_in_place(|| recv_within(&handoffs, WAIT_CAP));
+    let RootRecoveryDriveEvent::Handoff(message, result) = observed else {
+        panic!("expected the queued start's handoff: {}", rig.trace.text());
+    };
+    let conflict = format!(
+        "another turn's durable inflight row holds channel {}",
+        rig.channel.get()
+    );
+    let held = Err(format!("NotSent({conflict:?})"));
+    assert_eq!(
+        (message, result),
+        (message_id, held),
+        "{}",
+        rig.trace.text()
+    );
+}
+
 /// The shim counts native source and liveness reads separately; only a third source lookup fails.
 /// A selected liveness read can wait for an explicit release.
 struct Shim {
@@ -250,7 +281,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             .v2_request(|slot| slot.as_ref().unwrap().front().ok_or("missing front".into()))
             .await
             .unwrap();
-        let (_probe, launches) = install_root_recovery_drive_probe(rig.channel);
+        let (_probe, launches) = install_root_recovery_drive_probe(rig.channel, true);
         let successor = if case == Read::CancelledBootFront {
             use discord::queue_io::input_owner::{ingress::Intake, routine, start};
             let text = "queued successor";
