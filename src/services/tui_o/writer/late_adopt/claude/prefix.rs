@@ -4,10 +4,9 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::super::codex::prefix::{Prefix, PrefixClass, Verdict, read, read_identity};
+use super::super::codex::prefix::{Prefix, PrefixClass, Verdict, read};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-use crate::services::tui_o::writer::adoption::quiet;
 
 /// Records Claude writes without a `sessionId` before any output.
 const SESSIONLESS: &[&str] = &["file-history-snapshot"];
@@ -50,25 +49,6 @@ pub(in crate::services::tui_o::writer::late_adopt) fn judge(source: &SourceId) -
         len: bytes.len() as u64,
         sha256: hex::encode(Sha256::digest(&bytes)),
         prompt_end,
-    })
-}
-
-/// The ended source can be empty. Every other byte must be a complete, non-output record.
-pub(super) fn ended_without_output(source: &SourceId) -> bool {
-    read_identity(source, true).is_ok_and(|bytes| {
-        if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
-            return false;
-        }
-        let mut start = 0;
-        bytes.split_inclusive(|b| *b == b'\n').all(|line| {
-            let checked = record(line, start, source);
-            start += line.len() as u64;
-            match checked {
-                Ok(Line::Blank | Line::Sessionless | Line::Prompt) => true,
-                Ok(Line::Meta) => serde_json::from_slice(line).is_ok_and(|row| quiet(&row)),
-                Err(_) => false,
-            }
-        })
     })
 }
 
