@@ -21,10 +21,13 @@ use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store};
 // #4278: descendant module owns orphan-`⏳` defense while retaining access to
 // the reconciler's private target store and persistence helpers.
 mod orphan_sweep;
+// The ⏳ an idle owner puts on an input at acceptance, and its settle.
+mod accept_pending;
 // #4554: mailbox-truth repair is isolated to keep this giant module net-zero.
 mod api;
 mod apply;
 mod injected;
+pub(in crate::services::discord) use accept_pending::AcceptSettle;
 pub use api::*;
 mod queue_repair;
 #[cfg(any(test, feature = "test-support"))]
@@ -343,6 +346,9 @@ struct PersistedTargetState {
     token_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start_attempt_id: Option<u64>,
+    /// The start attempt when it is still the early ⏳ an idle owner put on at acceptance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accept_attempt_id: Option<u64>,
 }
 
 #[derive(Default)]
@@ -351,6 +357,8 @@ pub struct TurnViewReconciler {
     targets: DashMap<TurnViewTarget, AppliedTarget>,
     target_locks: std::sync::Mutex<HashMap<TurnViewTarget, Arc<tokio::sync::Mutex<()>>>>,
     next_start_attempt: AtomicU64,
+    /// Early ⏳ attempts noted at owner acceptance that no start has taken over yet.
+    accept_pending: DashMap<TurnViewTarget, TurnStartAttempt>,
     // Bounded in-memory only. A restart loses this guard, and durable queue
     // replay remains the source of truth for messages still queued on disk.
     recently_finalized: std::sync::Mutex<RecentlyFinalizedTargets>,
