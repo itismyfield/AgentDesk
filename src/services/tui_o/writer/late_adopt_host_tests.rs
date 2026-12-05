@@ -105,12 +105,13 @@ async fn late_claude_first_output_after_failed_first_session() {
         stable_host_identity,
     };
 
-    for (before_start, initialized, outstanding, delayed_end) in [
-        (true, false, false, true),
-        (true, false, false, false),
-        (false, false, false, false),
-        (false, true, false, false),
-        (false, false, true, false),
+    for (before_start, initialized, outstanding, delayed_end, successor_first) in [
+        (true, false, false, true, false),
+        (true, false, false, true, true),
+        (true, false, false, false, false),
+        (false, false, false, false, false),
+        (false, true, false, false, false),
+        (false, false, true, false, false),
     ] {
         let f = Late::new();
         let runtime = f.harness._runtime.path();
@@ -225,10 +226,15 @@ async fn late_claude_first_output_after_failed_first_session() {
                 previous.keep_reservation();
                 previous.stop_and_join().await.unwrap();
                 assert!(pane.try_wait().unwrap().is_none());
+                if successor_first {
+                    publish_successor();
+                }
                 pane.kill().unwrap();
                 pane.wait().unwrap();
             }
-            publish_successor();
+            if !successor_first {
+                publish_successor();
+            }
         }
         let handle = f.start();
         if !before_start {
@@ -253,7 +259,14 @@ async fn late_claude_first_output_after_failed_first_session() {
             }
             publish_successor();
         }
-        if initialized || outstanding {
+        if successor_first {
+            polls(4).await;
+            assert!(
+                !f.harness.store.has_channel_dir(CHANNEL),
+                "accepted a successor bound while the predecessor was still live"
+            );
+            assert!(f.harness.port.posts().is_empty());
+        } else if initialized || outstanding {
             let init = f.harness.store.read_init(CHANNEL).unwrap();
             tokio::time::sleep(Duration::from_secs(15)).await;
             assert_eq!(adoption(CHANNEL), Adoption::Deferred);
