@@ -384,3 +384,35 @@ fn memory_config_types_preserve_yaml_defaults() {
         }
     );
 }
+
+#[test]
+fn kanban_review_values_preserve_public_contract() {
+    use crate::config::{KanbanConfig, ReviewConfig};
+
+    let config: Config = serde_yaml::from_str("server: {}\nkanban: {}\nreview: {}\n").unwrap();
+    assert_eq!(config.kanban, KanbanConfig::default());
+    assert_eq!(config.review, ReviewConfig::default());
+    let serialized = serde_yaml::to_value(&config).unwrap();
+    assert!(serialized.get("kanban").is_none());
+    assert!(serialized.get("review").is_none());
+
+    let config: Config =
+        serde_yaml::from_str("server: {}\nkanban: {}\nreview:\n  enabled: false\n").unwrap();
+    assert_eq!(config.review.enabled, Some(false));
+    let serialized = serde_yaml::to_value(&config).unwrap();
+    assert_eq!(
+        serialized
+            .get("review")
+            .and_then(|review| review.get("enabled")),
+        Some(&serde_yaml::Value::Bool(false)),
+    );
+
+    assert_eq!(
+        std::any::type_name::<KanbanConfig>(),
+        "adk_runtime::config::kanban_review::KanbanConfig",
+    );
+    assert_eq!(
+        std::any::type_name::<ReviewConfig>(),
+        "adk_runtime::config::kanban_review::ReviewConfig",
+    );
+}
