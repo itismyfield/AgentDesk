@@ -202,6 +202,7 @@ decision-request/NoDiscard.cfg	DecisionRequest	NoFailureQueue	-
 decision-request/NoIntakeGuard.cfg	DecisionRequest	NoIntakeLeak	-
 decision-request/NoJournal.cfg	DecisionRequest	JournalBeforeWrite	-
 decision-request/NoOfflineSettle.cfg	DecisionRequest	-	AbandonedEnds
+decision-request/NoPostJournal.cfg	DecisionRequest	OnePost	-
 decision-request/NoRecovery.cfg	DecisionRequest	-	EventuallySettled
 decision-request/NoSweep.cfg	DecisionRequest	-	ClosedLeavesNothing
 decision-request/NoSweepNotice.cfg	DecisionRequest	NoDecisionNotice	-
@@ -213,6 +214,7 @@ decision-request/PostFailure.cfg	DecisionRequest	-	-
 decision-request/PreserveCheck.cfg	DecisionRequest	PreservedNeedsApproval	-
 decision-request/PreservedReach.cfg	DecisionRequest	NeverPreserved	-
 decision-request/Provenance.cfg	DecisionRequest	PreservedNeedsApproval	-
+decision-request/Publication.cfg	DecisionRequest	-	-
 decision-request/RePost.cfg	DecisionRequest	OnePost	-
 decision-request/RetryClosed.cfg	DecisionRequest	NoRearmAfterClose	-
 decision-request/TempHolderId.cfg	DecisionRequest	LiveHolderKeeps	-
@@ -221,6 +223,7 @@ decision-request/WideSweep.cfg	DecisionRequest	OthersKept	-
 deploy-restart/PeerDeployRestart.cfg	PeerDeployRestart	-	-
 deploy-restart/PeerDeployRestartAnyProof.cfg	PeerDeployRestart	AckRequiresOwnProof	-
 deploy-restart/PeerDeployRestartMain.cfg	PeerDeployRestart	-	DeployConfirmed
+dispatch-status-patch/DispatchStatusPatch.cfg	DispatchStatusPatch	-	-
 e2e-run-lease/admission/admission-duplicate_child.cfg	InstanceAdmission	NoDualGateway	-
 e2e-run-lease/admission/admission-foreign_cleanup.cfg	InstanceAdmission	NoForeignCleanup	-
 e2e-run-lease/admission/admission-late_spawn.cfg	InstanceAdmission	NoSpawnAfterDeadline	-
@@ -322,11 +325,13 @@ execution-authority/ExecutionChildViewRest.cfg	ExecutionChildView	ChildRecordedN
 gateway-lease/GatewayBootShutdownMultiAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownMultiBefore.cfg	GatewayBootShutdown	NoStartAfterTerm	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiLeaseFail.cfg	GatewayBootShutdown	-	BarrierEnds
+gateway-lease/GatewayBootShutdownMultiLeaseFailAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownMultiLeaseFailBefore.cfg	GatewayBootShutdown	NoStartAfterTerm	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiNoExit.cfg	GatewayBootShutdown	-	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiNoHandoff.cfg	GatewayBootShutdown	-	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiNoMark.cfg	GatewayBootShutdown	NoStartAfterTerm	-
 gateway-lease/GatewayBootShutdownMultiStuckLease.cfg	GatewayBootShutdown	-	BarrierEnds
+gateway-lease/GatewayBootShutdownMultiStuckLeaseAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownSingleAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownSingleBefore.cfg	GatewayBootShutdown	-	BarrierEnds
 gateway-lease/GatewayLeaseAfter.cfg	GatewayLease	-	-
@@ -1691,6 +1696,8 @@ routine-run/RoutineSettlementHerdrIdleBefore.cfg	RoutineSettlement	-	EveryRunClo
 routine-run/RoutineSettlementHerdrIdleFixed.cfg	RoutineSettlement	-	-
 routine-run/RoutineSettlementRecoveryBefore.cfg	RoutineSettlement	CloseAfterOwner,WithdrawsBeforeKey	-
 routine-run/RoutineSettlementRecoveryFixed.cfg	RoutineSettlement	-	-
+routine-run/RoutineSettlementScheduledBefore.cfg	RoutineSettlement	-	EveryExactUnsentFireCloses
+routine-run/RoutineSettlementScheduledFixed.cfg	RoutineSettlement	-	-
 routine-run/RoutineSettlementUntriedBefore.cfg	RoutineSettlement	-	EveryRunCloses
 routine-run/RoutineSettlementUntriedFixed.cfg	RoutineSettlement	-	-
 session-activity/ActivityBackground.cfg	SessionActivity	-	-

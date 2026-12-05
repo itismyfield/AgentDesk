@@ -17,6 +17,7 @@ use crate::services::stream_json_cli::{
 };
 use crate::services::tui_o::store::agy_spool::{AgyReservation, AgySpool, ImessageSource};
 
+use super::super::provider_isolation::ROUTINE_EXECUTION_MODE;
 use super::StreamingTurn;
 
 #[derive(Clone)]
@@ -48,7 +49,10 @@ impl AgyForeground {
     ) {
         if let Some(claim) = agy_input::claimed() {
             state.agy_imessage_source_sha256 = Some(claim.source.digest().to_string());
-            state.input_origin_ids = vec![claim.guid];
+            state
+                .input_origin_ids
+                .retain(|id| crate::services::agents::origin_metadata::is_receipt_reference(id));
+            state.input_origin_ids.push(claim.guid);
             state.logical_channel_id = Some(claim.selection.logical_channel);
         }
     }
@@ -217,6 +221,13 @@ fn execute_request(
         && let Some(mut spool) = input.reserve(turn, &request)?
     {
         return agy::execute_recorded(request, sender, &mut spool);
+    }
+    if matches!(dialect, StreamJsonDialectId::Agy)
+        && crate::services::platform::active_provider_context(turn.provider.as_str()).is_some_and(
+            |context| context.execution_mode.as_deref() == Some(ROUTINE_EXECUTION_MODE),
+        )
+    {
+        return agy::execute_routine(request, sender);
     }
     execute_streaming(dialect, request, sender)
 }
