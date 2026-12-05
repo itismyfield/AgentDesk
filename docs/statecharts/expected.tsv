@@ -1683,6 +1683,8 @@ routine-run/RoutineSettlementHerdrIdleBefore.cfg	RoutineSettlement	-	EveryRunClo
 routine-run/RoutineSettlementHerdrIdleFixed.cfg	RoutineSettlement	-	-
 routine-run/RoutineSettlementRecoveryBefore.cfg	RoutineSettlement	CloseAfterOwner,WithdrawsBeforeKey	-
 routine-run/RoutineSettlementRecoveryFixed.cfg	RoutineSettlement	-	-
+routine-run/RoutineSettlementScheduledBefore.cfg	RoutineSettlement	-	EveryExactUnsentFireCloses
+routine-run/RoutineSettlementScheduledFixed.cfg	RoutineSettlement	-	-
 routine-run/RoutineSettlementUntriedBefore.cfg	RoutineSettlement	-	EveryRunCloses
 routine-run/RoutineSettlementUntriedFixed.cfg	RoutineSettlement	-	-
 session-activity/ActivityBackground.cfg	SessionActivity	-	-
