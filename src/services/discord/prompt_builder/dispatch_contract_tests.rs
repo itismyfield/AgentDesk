@@ -857,6 +857,14 @@ fn runtime_guide_uses_profile_budget_and_rereads_file() {
         }
         assert!(!guide.contains("OVERSIZED GUIDE START"));
         assert!(!guide.contains("OVERSIZED GUIDE END"));
+        let (body, _) = guide
+            .split_once("\n\n")
+            .expect("runtime guide section boundary");
+        let echoed = format!("{SECTION}{body}\n\nvisible answer");
+        assert_eq!(
+            super::super::response_sanitizer::sanitize_hidden_context(&echoed),
+            "visible answer"
+        );
         let manifest = built.manifest.expect("prompt manifest");
         let mut layers = manifest
             .layers

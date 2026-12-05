@@ -31,29 +31,25 @@ _install_runtime_guide() (
     chmod 644 "$staged" && mv -f "$staged" "$dest"
 )
 
-_runtime_guide_changes() {
-    local target="$1" binary="$ADK_REL/bin/agentdesk" installed
+_runtime_guide_source() {
+    local binary="$ADK_REL/bin/agentdesk" installed
     [ -f "$binary.source.json" ] || return 1
     installed="$(python3 "$SCRIPT_DIR/release_source.py" inspect "$binary.source.json" "$binary")" || return 1
     installed="${installed%% *}"
     [ -n "$installed" ] || return 1
-    git -C "$REPO" merge-base --is-ancestor "$installed" "$target" || return 1
     # A binary built before guide support cannot use a just-installed copy.
     git -C "$REPO" cat-file -e "$installed:scripts/lib/deploy_runtime_guide.sh" || return 1
-    git -C "$REPO" diff --no-ext-diff --no-renames --ignore-submodules=none --name-only "$installed" "$target" --
+    printf '%s\n' "$installed"
 }
 
 _install_release_runtime_guide() {
-    local target="${DEPLOY_TARGET_SHA:-$DEPLOY_BUILT_SOURCE_SHA}" changes
-    if [ -n "$target" ] && git -C "$REPO" merge-base --is-ancestor "$target" origin/main &&
-        changes="$(git -C "$REPO" diff --no-renames --name-only "$target" origin/main --)" &&
-        [ "$changes" = "$RUNTIME_GUIDE_PATH" ]; then
+    local target="${DEPLOY_TARGET_SHA:-$DEPLOY_BUILT_SOURCE_SHA}"
+    if [ -n "$target" ] && git -C "$REPO" merge-base --is-ancestor "$target" origin/main; then
+        # A pinned binary rollout must preserve a guide already synced from newer main.
         target=origin/main
     fi
-    _install_runtime_guide "$REPO" "$ADK_REL" "$target" || {
-        echo "✗ Could not install the release runtime guide" >&2
-        return 1
-    }
+    _install_runtime_guide "$REPO" "$ADK_REL" "$target" ||
+        echo "⚠ Could not install the release runtime guide; continuing the binary rollout" >&2
 }
 
 _runtime_guide_matches_target() {
@@ -89,13 +85,13 @@ AGENTDESK_REPO_DIR=\"\$PWD\" AGENTDESK_DEPLOY_NO_DETACH=1 AGENTDESK_DEPLOY_RUNTI
 _try_deploy_runtime_guide() {
     # Status 1 means the normal deployment path applies. Any other failure
     # after selecting the guide path must end the deploy.
-    local target="${AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET:-}" changes peers peer
+    local target="${AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET:-}" changes peers peer installed
+    local only="${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}"
     if [ -n "$target" ]; then
         [[ "$target" =~ ^[0-9a-f]{40}$ ]] &&
             git -C "$REPO" fetch --quiet origin main &&
             git -C "$REPO" merge-base --is-ancestor "$target" origin/main &&
-            changes="$(_runtime_guide_changes "$target")" &&
-            { [ -z "$changes" ] || [ "$changes" = "$RUNTIME_GUIDE_PATH" ]; } || {
+            _runtime_guide_source >/dev/null || {
                 echo "✗ Refusing runtime guide on peer: target $target is incompatible with its deployed release" >&2
                 return 2
             }
@@ -103,18 +99,22 @@ _try_deploy_runtime_guide() {
         [ "$DEPLOY_PEER_INVOCATION" != 1 ] && [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 1
         target="$(git -C "$REPO" rev-parse HEAD)" || return 1
         [ -z "$DEPLOY_TARGET_SHA" ] || [ "$target" = "$DEPLOY_TARGET_SHA" ] || return 1
-        changes="$(_runtime_guide_changes "$target")" || return 1
-        case "$changes" in
-            "$RUNTIME_GUIDE_PATH") ;;
-            "") if _runtime_guide_matches_target "$target"; then return 1; fi ;;
-            *) return 1 ;;
-        esac
+        installed="$(_runtime_guide_source)" || return 1
+        if [ "$only" != 1 ]; then
+            git -C "$REPO" merge-base --is-ancestor "$installed" "$target" || return 1
+            changes="$(git -C "$REPO" diff --no-ext-diff --no-renames --ignore-submodules=none --name-only "$installed" "$target" --)" || return 1
+            case "$changes" in
+                "$RUNTIME_GUIDE_PATH") ;;
+                "") if _runtime_guide_matches_target "$target"; then return 1; fi ;;
+                *) return 1 ;;
+            esac
+        fi
         if ! git -C "$REPO" fetch --quiet origin main ||
             ! git -C "$REPO" merge-base --is-ancestor "$target" origin/main; then
             echo "✗ Runtime guide target $target could not be verified on origin/main" >&2
             return 2
         fi
-        if [ "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}" = 1 ] &&
+        if [ "$only" = 1 ] &&
             ! git -C "$REPO" diff --quiet "$target" origin/main -- "$RUNTIME_GUIDE_PATH"; then
             echo "✓ Runtime guide target was superseded on origin/main"
             return 0

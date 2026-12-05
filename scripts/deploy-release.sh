@@ -3646,7 +3646,7 @@ fi
 # to roll back with no .prev, and a hiccup in a non-critical step (lock, manifest)
 # must never tear down a healthy, health-confirmed binary.
 DEPLOY_OK=1
-_install_release_runtime_guide || exit 1
+_install_release_runtime_guide
 echo "▸ [timing] phase=release-health seconds=$((SECONDS - HEALTH_PHASE_STARTED))"
 echo "▸ [timing] phase=release-activation seconds=$((SECONDS - ACTIVATION_PHASE_STARTED))"
 # #5147: ship the .dSYM next to the promoted binary. `sample` (which the

@@ -362,7 +362,7 @@ runtime_guide_deploy() (
     mkdir -p "$SEED/prompts" "$SEED/scripts/lib" "$TMP_ROOT/stubs"
     cp "$REPO_ROOT/scripts/"{_defaults.sh,_deploy_policy_generation.sh,build_token.py,build_token_win32.py,deploy-release.sh,release_source.py} "$SEED/scripts/"
     cp "$REPO_ROOT/scripts/lib/"{deploy_allow_degraded.sh,deploy_peer_verdict.sh,deploy_preexisting_degraded.sh,deploy_runtime_guide.sh} "$SEED/scripts/lib/"
-    printf 'original\n' >"$SEED/$guide"
+    cp "$REPO_ROOT/$guide" "$SEED/$guide"
     git -C "$SEED" add scripts "$guide"
     git -C "$SEED" commit --quiet -m 'release with guide support'
     release_sha="$(git -C "$SEED" rev-parse HEAD)"
@@ -397,8 +397,14 @@ SH
     export AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS=5
     unset AGENTDESK_DEPLOY_LOCK_HELD AGENTDESK_DEPLOY_TEST_MODE
 
+    printf 'not yet deployed\n' >"$SEED/pending-code"
+    git -C "$SEED" add pending-code
+    git -C "$SEED" commit --quiet -m 'unreleased code change'
     for body in updated original; do
-        printf '%s\n' "$body" >"$SEED/$guide"
+        case "$body" in
+            original) cp "$REPO_ROOT/$guide" "$SEED/$guide" ;;
+            *) printf '%s\n' "$body" >"$SEED/$guide" ;;
+        esac
         git -C "$SEED" commit --quiet -am "guide: $body"
         guide_target="$(git -C "$SEED" rev-parse HEAD)"
         git --git-dir="$ORIGIN" fetch --quiet "$SEED" main:main
