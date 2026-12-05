@@ -54,14 +54,14 @@ Before의 `IdleInputEventuallyResolves` 반례: 0 마지막 대화 보존 → 1 
 
 과잉 Idle mutant의 `NoRunningIdleDelegation`과 `IdleNeedsClosedReply` 최단 반례는 0–3이며 tool_use 턴에서 Idle 증명을 만든다. `NoIdlePasteOnRunningTurn`은 그 뒤 4 Wake → 5 Idle 경로 → 6 실제 붙여넣기까지의 반례다. 모델 반례의 실제 코드 replay는 아래 합성 fixture 시험에 연결한다. Rust 실행 성공·수정 전 RED 여부는 구현 보고서의 원시 결과로 판정하며 모델 결과로 대체하지 않는다.
 
-| 반례의 행동 | 실제 Rust replay 시험명 끝부분 |
+| 반례의 행동 | 구현 당시 Rust replay |
 |---|---|
 | 끝답변 → attachment/informational/메타 꼬리 | `tui_turn_state::idle_compaction_tests::idle_compaction_tail_preserves_the_completed_reply` |
 | tool/streaming/compact 장벽 뒤 메타 | `tui_turn_state::idle_compaction_tests::idle_compaction_metadata_does_not_finish_running_or_compacting_turns` |
 | 같은 정본을 사용한 readiness 증명 | `readiness::tests::idle_compaction_tests::idle_compaction_proves_readiness_without_a_later_stop_hook` |
-| 끝답변 뒤 새 activity를 readiness로 승격 금지 | `readiness::tests::idle_compaction_tests::idle_compaction_readiness_refuses_activity_after_the_completed_reply` |
+| 끝답변 뒤 새 activity를 readiness로 승격 금지 | 완료 답변 뒤 새 활동이 시작되면 readiness 증명 거절 |
 | 옛 terminal·unknown·torn 장벽 보존 | `tui_turn_state::idle_compaction_tests::idle_compaction_tail_does_not_cross_an_old_terminal_or_unknown_record` |
-| 기존 source snapshot의 실제 admits 재독 | `observation_tests::idle_compaction_tests::a_captured_busy_source_admits_after_idle_compaction_metadata` |
+| 기존 source snapshot의 실제 admits 재독 | 캡처한 busy source가 압축 메타데이터 뒤 입력을 허용하는지 재검사 |
 | 실제 held front → probe Ready → held_watch Wake → 전달 | `idle_compaction_tests::an_idle_compaction_tail_wakes_and_delivers_the_actual_held_front_pg` |
 
 ```mermaid
@@ -121,7 +121,7 @@ python3 scripts/ci/statechart_index.py
 - `StopFixed`: opener 전에는 Idle 증명을 거절한다. 표준 observer의 Streaming/Busy와 검증 source가 있으면 기존 Busy 프레이밍은 유지하며, Idle 붙여넣기는 후속 턴의 새 완료 뒤에만 허가한다. safety와 eventual resolution 모두 GREEN이다. 실제 Idle 제출 입구의 키0은 Rust 준비 시험으로 별도 검증한다.
 - `QuietStop`: 추가context가 없는 quiet 성공은 정상 Idle 전달하며 safety·liveness GREEN이다.
 
-최종 공식 checker **14/14 cfg 기대집합 일치, GREEN11 / expected RED3, 본검사39회·fairness14회, 오류·미검사0**. 기존 11cfg의 위반집합은 그대로다. 새 3cfg의 독립 statechart도 예상 exit1/exit0/exit0이다. Before 40states/59steps(차트12states/18arrows), Fixed21/29(차트9/9), Quiet7/7(차트7/6)이다. [Stop Before](herdr-idle-meta.stop-before.chart.mmd), [Stop Fixed](herdr-idle-meta.stop-fixed.chart.mmd), [Quiet Stop](herdr-idle-meta.quiet-stop.chart.mmd). 새 view도 null로 숨긴 action이 없으며 같은 표시 안의 opener 도착·완료·대기 변화는 내부로 접힌다. 실제 parser/준비 입구 재현은 `idle_compaction_safety_tests::stop_hook_context_before_its_user_record_holds_the_actual_preparation_path`에 연결한다. 큐·UPS·Stop fence·압축 prefix는 같은 모듈의 `queued_receipts_then_user_prompt_submit_fence_the_previous_idle_reply`, `continuing_stop_keeps_idle_metadata_and_late_terminals_fenced_until_a_new_reply`, `each_compaction_attachment_and_notice_preserves_only_an_already_completed_reply`가 다룬다. 해당 Rust 실행과 바뀐 Stop 분기 mutant RED는 구현 시험 증거로 별도 판정한다.
+최종 공식 checker **14/14 cfg 기대집합 일치, GREEN11 / expected RED3, 본검사39회·fairness14회, 오류·미검사0**. 기존 11cfg의 위반집합은 그대로다. 새 3cfg의 독립 statechart도 예상 exit1/exit0/exit0이다. Before 40states/59steps(차트12states/18arrows), Fixed21/29(차트9/9), Quiet7/7(차트7/6)이다. [Stop Before](herdr-idle-meta.stop-before.chart.mmd), [Stop Fixed](herdr-idle-meta.stop-fixed.chart.mmd), [Quiet Stop](herdr-idle-meta.quiet-stop.chart.mmd). 새 view도 null로 숨긴 action이 없으며 같은 표시 안의 opener 도착·완료·대기 변화는 내부로 접힌다. 구현 당시 Rust 재현은 user 레코드가 오기 전 Stop context가 준비를 보류하는 경로를 다뤘다. 큐 영수증 뒤 UserPromptSubmit, 후속 턴까지 유지되는 Stop fence, 완료된 답변만 보존하는 압축 attachment와 notice도 별도로 확인했다. 해당 Rust 실행과 바뀐 Stop 분기 mutant RED는 구현 시험 증거로 별도 판정한다.
 
 ```mermaid
 stateDiagram-v2
@@ -139,3 +139,74 @@ stateDiagram-v2
 ```
 
 새 원시 증거는 레그 로그 `statechart-stop/`의 checker.log/results.json 및 최종 `chart-*-r2/` 세 디렉터리다. 재현 명령은 앞 절과 같고 root에는 최종14cfg snapshot을 쓰며, Stop 차트의 view는 `herdr-idle-meta-stop.view.mjs`로 지정한다. expected.tsv 새3행을 추가하고 index.d 한 행을 수정한 뒤 공식 statechart_index.py를 다시 실행했다.
+
+## #8512 P2-1 첫 판정 창 밖의 완료 응답
+
+기준 `6ed2f5e760f6b5785c6c6f7bd992696e71ffb42a`. 256 KiB 창의 `permission-mode`가 표준 관측을 `Unknown`으로 확정할 때, 이제 창의 잘린 앞쪽까지 메타데이터만 이어졌으면 기존 `widen`으로 완료 행을 찾는다. 확장은 4 MiB까지이며 `completed_reply`와 `idle_metadata`로 유휴를 증명한다. 새 대화 행, 미완료 압축, 파싱할 수 없는 행, 상한은 완료 증명을 중단시킨다.
+
+`closed-beyond-window`는 표준 `Observed`만 `Held`에서 `Idle`로 바뀐다. `WriterObserved`는 `Held`(Rust `Unknown`)를 유지한다. 같은 메타데이터를 정상 개행으로 저장해도 Herdr readiness의 별도 256 KiB 판독에는 terminal이 없다. 모델은 이 경우에 `IdleVerified`와 첫 키를 보류한다. `CompletedTailEventuallyObserved`는 표준 관측의 진행성을 검증하고, `IdleInputEventuallyResolves`는 기존 시나리오에서 계속 검증한다. 운영 전달과 retained notice의 배포 후 실측은 이 모델의 범위 밖이다.
+
+### 모델 전이의 코드 좌표
+
+아래 상대 경로의 기준은 `src/services/`다. 기존 모델처럼 정상 source·pane·nonce와 같은 owner front를 가정한다.
+
+| 전이 | 코드 좌표와 투영 |
+|---|---|
+| `Init` | `claude_tui/host_input/busy/herdr/observation.rs:54`, `:59`, `:63`에서 동일 source를 읽을 수 있는 초기 조건을 잡는다. |
+| `AppendNeutralTail` | `tui_turn_state/claude_meta.rs:375`, `:382`의 완료 행과 메타데이터다. 긴 꼬리의 실제 배치는 `tui_turn_state/claude_meta_tests.rs:270`에 있다. |
+| `CompactOutput` | `tui_turn_state/claude_meta.rs:234`, `:294`의 `/compact` stdout이 수동 압축을 닫는다. |
+| `SessionStateBlock` | `tui_turn_state/claude_meta.rs:305`, `claude_tui/readiness/evidence.rs:220`의 mode와 뒤따르는 permission marker다. |
+| `AppendStopOutput` | `tui_turn_state/claude_meta.rs:410`에서 Stop stdout의 `additionalContext`를 판독한다. |
+| `ContinuationOpener` | `tui_turn_state/claude_meta.rs:346`의 `hook_additional_context`가 다음 턴을 연다. |
+| `ContinuationFinishes` | `tui_turn_state/claude_meta.rs:375`, `claude_tui/readiness/evidence.rs:197`에서 다음 완료 응답을 증명한다. |
+| `OwnerInput` | `discord/queue_io/input_owner/drive.rs:126`, `:146`에서 front를 handoff한다. |
+| `CheckAdmits` | 표준 관측은 `tui_turn_state/claude_meta.rs:9`, `:25`, `:128`과 `tool_open.rs:72`를 거친다. Herdr는 `claude_tui/host_input/busy/herdr/observation.rs:9`, `:62`에서 readiness와 running 관측을 읽고 `claude_tui/host_input/busy.rs:309`에서 source와 admission을 재검사한다. |
+| `HeldWatch` | `claude_tui/host_input/busy.rs:270`의 probe와 `discord/queue_io/input_owner/held_watch.rs:119`, `:214`의 동일 front `Keep`/`Wake`다. |
+| `OwnerRetry` | `discord/queue_io/input_owner/held_watch.rs:227`에서 drive를 깨우고 `discord/router/message_handler/intake_turn/owned_busy.rs:123`, `:135`에서 재관측 후 Idle 경로를 선택한다. |
+| `IdlePaste` | `claude/herdr_turn/composer.rs:183`, `:217`, `:249`, `:253`에서 proof 예약과 현재성 검사 뒤 보낸다. |
+| `BusyFrame` | `claude_tui/host_input/busy/herdr.rs:137`, `:148`, `:152`의 기존 프레임 전달이다. |
+| `RevalidateIdle` | `claude/herdr_turn/composer.rs:249`의 첫 키 전 예약 검사 실패다. |
+| `RevalidateBusy` | `claude_tui/host_input/busy/herdr.rs:96`, `:137`의 source 재검사 실패다. |
+| `Done` | `discord/queue_io/input_owner/effect.rs:182`의 정산 뒤 상태를 유지한다. |
+
+### 표준 관측·running 관측·readiness·busy 주입 진입점
+
+테스트 호출을 제외한 직접 호출과 표준 관측으로 이어지는 readiness/주입 어댑터를 포함한다. 표 안의 상대 경로 기준은 `src/services/`다.
+
+| 흐름 | 호출 위치 | 완료 판정의 사용 |
+|---|---|---|
+| 표준 관측 진입점 | `tui_turn_state.rs:356`, `:157`, `:153`, `:341`; `claude_tui/transcript_tail.rs:403` | Claude 직접·provider·probe·binding·transcript 래퍼가 표준 `observe()`로 이어진다. |
+| provider 표준 관측 소비자 | `dispatched_sessions.rs:561`; `tmux_turn_liveness.rs:145`; `discord/turn_presence/activity.rs:443`; `discord/tui_prompt_relay/rehydration.rs:465`; `discord/router/message_handler/tui_followup.rs:295` | 세션 상태, 턴 활성, rehydration, follow-up probe에서 사용한다. |
+| Claude 표준 직접 소비자 | `claude_tui/hosting/warm_followup.rs:239`; `tui_prompt_dedupe/binding_events/claude_fold.rs:648`; `discord/turn_bridge/tmux_runtime/claude_stop_delivery.rs:301`, `:406` | warm follow-up, binding 복구, Stop 전달 판정이다. Stop의 binding 경로는 같은 파일 `:398`, `:556`, `:704`에 있다. |
+| Claude transcript 래퍼 소비자 | `claude.rs:2090`; `claude_tui/hosting/followup_support.rs:86`, `:161`; `discord/turn_bridge/tmux_runtime/native_stop.rs:368`; `src/server/routes/agents.rs:557` | CLI 턴 상태·follow-up 사전 확인·draft 복구·Stop·세션 표시다. |
+| 공용 JSONL readiness | `tui_turn_state.rs:270`, `:320`; `provider/session_probe.rs:69`; `claude/host_gate.rs:161`; `tmux_turn_liveness.rs:391`; `session_activity.rs:85`; `discord/turn_bridge/tmux_runtime.rs:98`; `discord/destructive_cancel_gate/idle_tmux_readiness.rs:85`; `discord/recovery_engine/state_extractors.rs:70`; `discord/tmux_watcher/terminal_readiness.rs:577` | 소비 offset이 따라왔으면 표준 `Idle`을 `Ready`로 변환한다. 뒤처진 offset은 `tui_turn_state.rs:308`의 strict terminator 판독을 쓴다. Codex 전용 호출은 `codex/followup_reader.rs:55`, 전용 Stop은 `discord/turn_bridge/tmux_runtime/codex_stop_delivery.rs:799`다. |
+| Claude readiness proof | `claude_tui/readiness/mod.rs:135`, `:140`, `:145`, `:151`, `:179`, `:316`, `:404`; `claude_tui/readiness/evidence.rs:79`; `claude_tui/readiness/watched.rs:84`, `:201` | 표준 판정으로 `native_idle`과 만료 결과를 읽고, terminal·floor·stamp로 제출 증명을 확인한다. |
+| Claude readiness의 제출 소비자 | `claude_tui/input.rs:415`; `claude_tui/input/submission.rs:171`, `:175`; `claude/herdr_turn/composer.rs:183`, `:217`; `claude/herdr_turn/first_input.rs:344`, `:389` | 일반 제출과 Herdr composer의 예약·재확인 경로다. |
+| 표준 관측의 owner 준비와 wake | `discord/router/message_handler/provider_dispatch/owner_input.rs:910`, `:1335`; `claude_tui/input/submission.rs:267`, `:284` | native를 `Ready`/`ActiveTurn`/`Unknown`으로 읽고, running transcript와 draft wake를 판단한다. |
+| 표준 관측의 busy 주입 | `claude_tui/busy_inject.rs:558`; `discord/health/turn_deliver/inject.rs:309`; `discord/health/turn_deliver/inject/herdr.rs:172` | `BusyOnly`와 진단 주입은 표준 판정의 `is_busy()`를 조건으로 쓴다. |
+| Herdr running 관측과 재검사 | `tui_turn_state.rs:361`; `tui_turn_state/claude_meta.rs:446`; `claude_tui/host_input/busy/herdr/observation.rs:54`, `:62`, `:99`; `claude_tui/host_input/busy.rs:270`, `:309` | running 경로의 `Unknown`은 `jsonl_unknown` Held다. readiness 예약이 먼저 성공하면 Idle 위임, 실패하면 source와 running 관측으로 admission을 결정한다. |
+| Herdr busy 진입점 | `discord/queue_io/input_owner/claude_handoff.rs:581`; `discord/router/message_handler/intake_turn/owned_busy.rs:42`, `:123`, `:289`, `:335`; `discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs:151` | intake와 시작 대기에서 공용 busy 관측을 부르고, 기존 watch와 writer가 같은 관측을 재사용한다. |
+
+### 시험 결과
+
+| 시험 | 범주 | 결과 |
+|---|---|---|
+| `a_completed_reply_survives_metadata_across_the_deciding_window` | ① | 로컬 수정 전 `Unknown != Idle`로 실패. 수정 후 `Idle`, running `Unknown`. Claude 메타 관측 시험 9개 통과. 64 KiB 창이 비지 않도록 긴 mode 뒤에 짧은 mode를 두고 256 KiB 창의 기록을 직접 검사했다. |
+| `HerdrIdleMetaWideBefore.cfg` | ⑥ | `CompletedTailEventuallyObserved`만 RED. 완료 → 메타데이터 추가 → owner 입력 → 표준 `Unknown` → 같은 front 재관측 `Keep`이 최단 반례다. |
+| `HerdrIdleMetaWideFixed.cfg` | ⑥ | 진행성과 모든 안전 조건 GREEN. 표준 `Idle`을 확인한 뒤 독립 제출 증명을 기다린다. |
+| `HerdrIdleMetaWideLimit.cfg` | ⑥ | 4 MiB 밖 완료를 보류하며 모든 안전 조건 GREEN. |
+
+TLC 1.7.4 checker에서 31/31 cfg 기대집합 일치, 미완료 0건. `IdleNeedsClosedReply`와 `NoIdlePasteOnRunningTurn`은 새 세 cfg에서 모두 유지됐다. 별도 statechart에서 Before와 Fixed 각각 5상태·5전이를 탐색했다. 같은 표시 안에서 반복하는 관측은 아래 차트의 보류 상태로 접었다.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Reply: Claude 답변 완료
+    Reply --> Tail: 메타데이터가 첫 판정 창을 채움
+    Tail --> Queued: owner가 입력을 받음
+    Queued --> Held: 수정 전 표준 Unknown
+    Held --> Held: 같은 front 다시 보류
+    Queued --> Observed: 수정 후 확장 창에서 표준 Idle
+    Observed --> Observed: writer Unknown, 제출 증명 대기
+```
+
+레그 `statechart/`의 `checker.log`, `results.json`, `wide-before/`, `wide-fixed/`에 실행 결과를 보관했다. 위의 checker 재현 명령에서 `--root`에 `HerdrIdleMeta*.cfg`, 모듈, 해당 `expected.tsv` 행을 모은 snapshot을 지정한다. statechart를 다시 그릴 때는 각각 `HerdrIdleMetaWideBefore.cfg`와 `HerdrIdleMetaWideFixed.cfg`, 레그의 `wide.view.mjs`, 새 `--out` 디렉터리를 지정한다.

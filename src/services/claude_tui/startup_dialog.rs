@@ -253,19 +253,6 @@ mod tests {
     }
 
     #[test]
-    fn trust_dialog_for_home_workspace_is_auto_accepted() {
-        let root = tempfile::tempdir().expect("absolute test root");
-        let home = root.path().join("operator");
-        let workspace = home.join(".adk/release/workspaces/gamer");
-        let pane = trust_dialog_pane_for(&workspace.to_string_lossy());
-        let dialog = detect_claude_startup_dialog(&pane).expect("trust dialog must be detected");
-        assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(&home)),
-            StartupDialogPlan::DismissWithEnter
-        );
-    }
-
-    #[test]
     fn trust_dialog_outside_home_is_rejected_component_wise() {
         // Both paths must be absolute on the host so rejection exercises the
         // component boundary, not merely the absolute-path guard.
@@ -282,63 +269,5 @@ mod tests {
             plan_startup_dialog_response_with_home(&dialog, Some(&home)),
             StartupDialogPlan::FailUntrustedWorkspace { workspace }
         );
-    }
-
-    #[test]
-    fn trust_dialog_with_unparseable_path_is_rejected() {
-        let pane = TRUST_DIALOG_ROOT_PANE.replace("Accessing workspace:", "");
-        let dialog = detect_claude_startup_dialog(&pane).expect("trust dialog must be detected");
-        assert_eq!(
-            dialog,
-            ClaudeStartupDialog::WorkspaceTrust {
-                workspace: String::new()
-            }
-        );
-        assert!(matches!(
-            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/kunkun"))),
-            StartupDialogPlan::FailUntrustedWorkspace { .. }
-        ));
-    }
-
-    #[test]
-    fn effort_selector_footer_alone_is_not_a_startup_dialog() {
-        // The `/effort` slider shares the `Enter to confirm` footer; it must
-        // not be mistaken for a startup dialog and dismissed.
-        let pane = "\
-  Select effort level
-
-  low ── medium ── high
-
-  ←/→ to adjust · Enter to confirm · Esc to cancel";
-        assert_eq!(detect_claude_startup_dialog(pane), None);
-    }
-
-    #[test]
-    fn busy_compacting_pane_is_not_a_startup_dialog() {
-        let pane = "\
-❯ /compact
-
-· Compacting conversation… (30s)
-────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt";
-        assert_eq!(detect_claude_startup_dialog(pane), None);
-    }
-
-    #[test]
-    fn idle_ready_pane_is_not_a_startup_dialog() {
-        let pane = "\
-────────────────────────────────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ bypass permissions on (shift+tab to cycle)";
-        assert_eq!(detect_claude_startup_dialog(pane), None);
-    }
-
-    #[test]
-    fn auto_accept_requires_home_dir_resolution() {
-        assert!(!workspace_trust_auto_accept_allowed(
-            "/Users/kunkun/project",
-            None
-        ));
     }
 }

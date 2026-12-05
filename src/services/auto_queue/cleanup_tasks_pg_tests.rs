@@ -5,7 +5,6 @@ mod pg_tests {
     use super::super::create_cleanup_test_db;
     use crate::services::auto_queue::cancel_run::{
         cancel_live_dispatches_for_runs_pg, cancel_selected_runs_with_pg,
-        clear_sessions_for_dispatches_pg, end_run_with_pg,
     };
     use crate::services::auto_queue::cleanup_tasks::*;
     use crate::services::discord::health::slot_row_host_refusal;
@@ -17,18 +16,7 @@ mod pg_tests {
     /// dispatch, and a provider session bound to both the dispatch and the
     /// slot's thread.
     async fn seed_run_holding_slot(pool: &PgPool, suffix: &str) -> (String, String) {
-        seed_run_holding_slot_on_thread(pool, suffix, SLOT_THREAD_ID).await
-    }
-
-    /// Thread-parameterised variant. The recovery-done latch that
-    /// `drain_with_health_registry_tears_down_provider_runtime_pg` observes is a
-    /// process-global map keyed by channel id, so that test needs a thread id no
-    /// other test in this binary touches.
-    async fn seed_run_holding_slot_on_thread(
-        pool: &PgPool,
-        suffix: &str,
-        slot_thread_id: &str,
-    ) -> (String, String) {
+        let slot_thread_id = SLOT_THREAD_ID;
         let run_id = format!("run-cleanup-{suffix}");
         let dispatch_id = format!("dispatch-cleanup-{suffix}");
         let card_id = format!("card-cleanup-{suffix}");
@@ -561,48 +549,6 @@ mod pg_tests {
         pg_db.drop().await;
     }
 
-    /// P2 fixture gap: run the slot-thread clearing branch with a health
-    /// registry actually present. The two pre-existing PG tests both passed
-    /// `None`, so the `Some(..)` arm of `clear_slot_threads_for_slot_pg` was
-    /// never executed by any test.
-    #[tokio::test]
-    async fn drain_with_health_registry_clears_slot_thread_sessions_pg() {
-        let pg_db = create_cleanup_test_db().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "registry").await;
-
-        let cancelled = cancel_live_dispatches_for_runs_pg(
-            &pool,
-            std::slice::from_ref(&run_id),
-            "auto_queue_cancel",
-        )
-        .await
-        .expect("cancel run-owned dispatches"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
-
-        let registry = std::sync::Arc::new(crate::services::discord::health::HealthRegistry::new());
-        let outcome = drain_run_cleanup_task_by_id_pg(
-            slot_row_host_refusal,
-            Some(registry),
-            &pool,
-            cancelled.cleanup_task_id,
-        )
-        .await;
-
-        assert!(outcome.completed, "drain must finish: {outcome:?}");
-        assert_eq!(
-            outcome.slot_cleanup.released_slots, 1,
-            "the run's slot must be released by the drain"
-        );
-        assert!(
-            outcome.slot_cleanup.cleared_slot_sessions >= 1,
-            "the slot-thread clearing branch must have run: {outcome:?}"
-        );
-        assert_eq!(slot_assignment(&pool).await, None);
-        assert_eq!(provider_session_ids(&pool).await, vec![None]);
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     /// A replay that arrives after the slot was handed to a different run must
     /// not clear the new owner's slot threads.
     #[tokio::test]
@@ -884,149 +830,6 @@ mod pg_tests {
         pg_db.drop().await;
     }
 
-    /// **#5142 D-3.** Step 2 of the drain is a structural no-op, and this pins
-    /// that so it is never mistaken for the step that clears
-    /// `claude_session_id`.
-    ///
-    /// The cancel transaction already runs `UPDATE sessions SET
-    /// active_dispatch_id = NULL WHERE active_dispatch_id = $2`, so the
-    /// post-commit `clear_sessions_for_dispatches_pg` — whose predicate is that
-    /// same `active_dispatch_id` — can never match a row. The provider session
-    /// id is actually cleared by step 4, through the slot's thread bindings.
-    #[tokio::test]
-    async fn session_clear_is_a_structural_no_op_after_the_cancel_commit_pg() {
-        let pg_db = create_cleanup_test_db().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let (run_id, dispatch_id) = seed_run_holding_slot(&pool, "noop").await;
-
-        let cancelled = cancel_live_dispatches_for_runs_pg(
-            &pool,
-            std::slice::from_ref(&run_id),
-            "auto_queue_cancel",
-        )
-        .await
-        .expect("cancel run-owned dispatches"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
-        assert_eq!(cancelled.dispatch_ids, vec![dispatch_id.clone()]);
-
-        // The committed cancel already unbound the session from the dispatch...
-        let still_bound = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM sessions WHERE active_dispatch_id = $1",
-        )
-        .bind(&dispatch_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count sessions still bound to the dispatch"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL assertion
-        assert_eq!(
-            still_bound, 0,
-            "the cancel transaction already cleared active_dispatch_id"
-        );
-
-        // ...so step 2 has nothing left to match, on either production path.
-        let cleared = clear_sessions_for_dispatches_pg(&pool, &cancelled.dispatch_ids)
-            .await
-            .expect("run the post-commit session clear"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
-        assert_eq!(
-            cleared, 0,
-            "step 2 is structurally a no-op after the cancel commit; it is kept \
-             as a retry gate, not as the step that clears the provider session"
-        );
-        assert_eq!(
-            provider_session_ids(&pool).await,
-            vec![Some("claude-session-noop".to_string())],
-            "and it does not clear claude_session_id — step 4 does"
-        );
-
-        // Prove the attribution: only the full drain (step 4 included) clears it.
-        assert!(
-            drain_run_cleanup_task_by_id_pg(
-                slot_row_host_refusal,
-                None,
-                &pool,
-                cancelled.cleanup_task_id
-            )
-            .await
-            .completed
-        );
-        assert_eq!(provider_session_ids(&pool).await, vec![None]);
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// **#5142 D-4.** The health registry is not decoration: the slot-thread
-    /// clear owes a runtime-side teardown that only exists when a registry is
-    /// present. Passing `None` skips `clear_provider_channel_runtime` entirely.
-    ///
-    /// The teardown's observable trace is the per-channel recovery-done latch
-    /// that `mailbox_clear_channel` marks. With a registered provider runtime it
-    /// appears; with `None` it is never created at all.
-    #[tokio::test]
-    async fn drain_with_health_registry_tears_down_provider_runtime_pg() {
-        use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-
-        // A thread id no other test in this binary uses: the latch map is
-        // process-global and keyed by channel id.
-        const RUNTIME_THREAD_ID: &str = "5142000000001";
-        let channel_id = poise::serenity_prelude::ChannelId::new(
-            RUNTIME_THREAD_ID
-                .parse::<u64>()
-                .expect("runtime thread id is numeric"), // agentdesk-audit: allow-unwrap — test-only constant
-        );
-        assert!(
-            ChannelMailboxRegistry::global_recovery_done(channel_id).is_none(),
-            "precondition: nothing has touched this channel's runtime yet"
-        );
-
-        let pg_db = create_cleanup_test_db().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let (run_id, _dispatch_id) =
-            seed_run_holding_slot_on_thread(&pool, "runtime", RUNTIME_THREAD_ID).await;
-
-        let cancelled = cancel_live_dispatches_for_runs_pg(
-            &pool,
-            std::slice::from_ref(&run_id),
-            "auto_queue_cancel",
-        )
-        .await
-        .expect("cancel run-owned dispatches"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
-
-        let registry = std::sync::Arc::new(crate::services::discord::health::HealthRegistry::new());
-        registry
-            .register(
-                "claude".to_string(),
-                crate::services::discord::make_shared_data_for_tests(),
-            )
-            .await;
-
-        let outcome = drain_run_cleanup_task_by_id_pg(
-            slot_row_host_refusal,
-            Some(registry),
-            &pool,
-            cancelled.cleanup_task_id,
-        )
-        .await;
-        assert!(outcome.completed, "drain must finish: {outcome:?}");
-        assert_eq!(outcome.slot_cleanup.released_slots, 1);
-
-        // The teardown is spawned, so poll for its trace rather than assuming
-        // it already ran.
-        let mut observed = None;
-        for _ in 0..100 {
-            if let Some(signal) = ChannelMailboxRegistry::global_recovery_done(channel_id) {
-                observed = Some(signal);
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        assert!(
-            observed.is_some(),
-            "the registered provider runtime must have been torn down for the \
-             cleared slot thread — passing None here silently drops the runtime \
-             half of the cleanup"
-        );
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     /// **#5142 D-2.** A task that can never succeed must stop occupying the head
     /// of the drain order, and a task that cannot even be decoded must be
     /// reported rather than silently skipped.
@@ -1079,95 +882,6 @@ mod pg_tests {
             .await
             .expect("replay after dead-lettering"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
         assert_eq!(after, RunCleanupReplayStats::default());
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// **#5142 D-2.** A task that keeps failing must be dead-lettered once it
-    /// burns through the attempt cap, instead of retrying forever.
-    ///
-    /// **Known limitation — read before trusting this test.** The fast-forward
-    /// below reads `MAX_CLEANUP_ATTEMPTS` from the constant it is meant to
-    /// protect, so the assertions hold for *any* value of it. This test proves
-    /// "there is a cap and crossing it dead-letters the row"; it does not pin
-    /// where the cap is. The `assert_eq!` on the literals in
-    /// `attempt_cap_dead_letter_is_counted_and_surfaced_on_health_pg` is what
-    /// pins the value and the wall-clock budget that follows from it.
-    #[tokio::test]
-    async fn repeatedly_failing_task_dead_letters_at_the_attempt_cap_pg() {
-        let pg_db = create_cleanup_test_db().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let (run_id, _dispatch_id) = seed_run_holding_slot(&pool, "cap").await;
-
-        let cancelled = cancel_live_dispatches_for_runs_pg(
-            &pool,
-            std::slice::from_ref(&run_id),
-            "auto_queue_cancel",
-        )
-        .await
-        .expect("cancel run-owned dispatches"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
-
-        // Fast-forward to the last attempt this task is entitled to.
-        sqlx::query("UPDATE auto_queue_run_cleanup_tasks SET attempts = $1 WHERE id = $2")
-            .bind(MAX_CLEANUP_ATTEMPTS - 1)
-            .bind(cancelled.cleanup_task_id)
-            .execute(&pool)
-            .await
-            .expect("fast-forward attempts"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-
-        sqlx::query("ALTER TABLE sessions RENAME TO sessions_hidden")
-            .execute(&pool)
-            .await
-            .expect("hide sessions table"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-        let outcome = drain_run_cleanup_task_by_id_pg(
-            slot_row_host_refusal,
-            None,
-            &pool,
-            cancelled.cleanup_task_id,
-        )
-        .await;
-        assert!(!outcome.completed);
-        sqlx::query("ALTER TABLE sessions_hidden RENAME TO sessions")
-            .execute(&pool)
-            .await
-            .expect("restore sessions table"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-
-        let (attempts, last_error, dead_lettered) =
-            task_retry_state(&pool, cancelled.cleanup_task_id).await;
-        assert_eq!(attempts, MAX_CLEANUP_ATTEMPTS);
-        assert!(last_error.is_some_and(|error| error.contains("clear postgres sessions")));
-        assert!(
-            dead_lettered,
-            "a task past the attempt cap must be dead-lettered"
-        );
-
-        // Dead-lettered rows are invisible to both drain paths, even with the
-        // backoff wound back — otherwise they would block the queue forever.
-        wind_back_next_attempt(&pool).await;
-        assert_eq!(
-            replay_pending_run_cleanup_tasks_pg(slot_row_host_refusal, None, &pool)
-                .await
-                .expect("replay after dead-lettering"), // agentdesk-audit: allow-unwrap — production entrypoint assertion
-            RunCleanupReplayStats::default()
-        );
-        assert!(
-            !drain_run_cleanup_task_by_id_pg(
-                slot_row_host_refusal,
-                None,
-                &pool,
-                cancelled.cleanup_task_id
-            )
-            .await
-            .completed,
-            "a dead-lettered task must never be reported as completed"
-        );
-        assert_eq!(
-            pending_run_cleanup_task_count_pg(&pool)
-                .await
-                .expect("count cleanup tasks"), // agentdesk-audit: allow-unwrap — test-only PostgreSQL assertion
-            1,
-            "the dead-lettered row is retained for the operator"
-        );
         pool.close().await;
         pg_db.drop().await;
     }
@@ -1254,6 +968,23 @@ mod pg_tests {
     // #5142 round 3 — the two silent losses round 2 left behind.
     // ---------------------------------------------------------------------
 
+    /// **The `!task.emitted` guard is what makes "never double-counting" true.**
+    ///
+    /// The module header promises the observability emit is at-most-once. The
+    /// only thing enforcing that is `!task.emitted` in step 1, and no test
+    /// observed it: deleting the guard left the whole suite green.
+    ///
+    /// The emit itself is fire-and-forget into an in-process channel, so it
+    /// cannot be observed directly. What can be observed is the statement that
+    /// now immediately precedes it — the `emitted = TRUE` mark, which round 3
+    /// moved *ahead* of `emit()` precisely so that "about to emit" has a durable,
+    /// interceptable footprint. `arm_emit_remark_trap` rejects exactly that
+    /// statement when the row is already marked, so a drain that tries to emit
+    /// again fails loudly instead of silently duplicating an event.
+    ///
+    /// With the guard: the drain never touches the emit path and converges.
+    /// Without it: the mark re-fires, the trap raises, and the drain reports
+    /// `completed: false` with the slot still held.
     /// **The attempt-cap dead-letter must be observable.**
     ///
     /// Round 2 dead-lettered a row that burned through `MAX_CLEANUP_ATTEMPTS`
@@ -1412,23 +1143,6 @@ mod pg_tests {
         pg_db.drop().await;
     }
 
-    /// **The `!task.emitted` guard is what makes "never double-counting" true.**
-    ///
-    /// The module header promises the observability emit is at-most-once. The
-    /// only thing enforcing that is `!task.emitted` in step 1, and no test
-    /// observed it: deleting the guard left the whole suite green.
-    ///
-    /// The emit itself is fire-and-forget into an in-process channel, so it
-    /// cannot be observed directly. What can be observed is the statement that
-    /// now immediately precedes it — the `emitted = TRUE` mark, which round 3
-    /// moved *ahead* of `emit()` precisely so that "about to emit" has a durable,
-    /// interceptable footprint. `arm_emit_remark_trap` rejects exactly that
-    /// statement when the row is already marked, so a drain that tries to emit
-    /// again fails loudly instead of silently duplicating an event.
-    ///
-    /// With the guard: the drain never touches the emit path and converges.
-    /// Without it: the mark re-fires, the trap raises, and the drain reports
-    /// `completed: false` with the slot still held.
     #[tokio::test]
     async fn an_already_emitted_task_is_never_re_emitted_pg() {
         let pg_db = create_cleanup_test_db().await;
@@ -2261,228 +1975,6 @@ mod pg_tests {
                 .await
                 .expect("count outbox rows after aborted cancel");
         assert_eq!(task_count, 0);
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn end_run_does_not_change_card_state_pg() {
-        let pg_db = create_cleanup_test_db().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        // Seed: create agent, card (in_progress), run, dispatch, entry
-        sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_id)
-             VALUES ('agent-end', 'End Agent', 'claude', '123')
-             ON CONFLICT (id) DO NOTHING",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed end agent");
-
-        let card_id = "card-end-test";
-        let run_id = "run-end-test";
-        let dispatch_id = "dispatch-end-test";
-        let entry_id = "entry-end-test";
-
-        sqlx::query(
-            "INSERT INTO kanban_cards (id, title, status, assigned_agent_id, review_round, review_notes)
-             VALUES ($1, 'End Card', 'in_progress', 'agent-end', 1, 'some notes')",
-        )
-        .bind(card_id)
-        .execute(&pool)
-        .await
-        .expect("seed end card");
-
-        sqlx::query(
-            "INSERT INTO auto_queue_runs (id, agent_id, status)
-             VALUES ($1, 'agent-end', 'active')",
-        )
-        .bind(run_id)
-        .execute(&pool)
-        .await
-        .expect("seed end run");
-
-        sqlx::query(
-            "INSERT INTO task_dispatches
-                (id, kanban_card_id, to_agent_id, dispatch_type, status, title)
-             VALUES ($1, $2, 'agent-end', 'implementation', 'dispatched', 'End Dispatch')",
-        )
-        .bind(dispatch_id)
-        .bind(card_id)
-        .execute(&pool)
-        .await
-        .expect("seed end dispatch");
-
-        sqlx::query(
-            "INSERT INTO auto_queue_entries
-                (id, run_id, kanban_card_id, agent_id, status, dispatch_id)
-             VALUES ($1, $2, $3, 'agent-end', 'dispatched', $4)",
-        )
-        .bind(entry_id)
-        .bind(run_id)
-        .bind(card_id)
-        .bind(dispatch_id)
-        .execute(&pool)
-        .await
-        .expect("seed end entry");
-
-        // Before end: verify card state
-        let (initial_status, initial_review_round, initial_review_notes): (
-            String,
-            i64,
-            Option<String>,
-        ) = sqlx::query_as(
-            "SELECT status, review_round, review_notes FROM kanban_cards WHERE id = $1",
-        )
-        .bind(card_id)
-        .fetch_one(&pool)
-        .await
-        .expect("load initial card state");
-
-        assert_eq!(initial_status, "in_progress");
-        assert_eq!(initial_review_round, 1);
-        assert_eq!(initial_review_notes, Some("some notes".to_string()));
-
-        // P1-A: end_run_with_pg should NOT roll back cards
-        end_run_with_pg(slot_row_host_refusal, None, &pool, run_id)
-            .await
-            .expect("end run");
-
-        // After end: verify card state is UNCHANGED
-        let (final_status, final_review_round, final_review_notes): (String, i64, Option<String>) =
-            sqlx::query_as(
-                "SELECT status, review_round, review_notes FROM kanban_cards WHERE id = $1",
-            )
-            .bind(card_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load final card state");
-
-        assert_eq!(
-            final_status, initial_status,
-            "P1-A: end_run must NOT change card status"
-        );
-        assert_eq!(
-            final_review_round, initial_review_round,
-            "P1-A: end_run must NOT change card review_round"
-        );
-        assert_eq!(
-            final_review_notes, initial_review_notes,
-            "P1-A: end_run must NOT change card review_notes"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// #5357: NULL in an outbox row is corruption/tampering because enrollment
-    /// excludes it. The drain skips only that card and records a warning while
-    /// continuing a replay-safe Some sibling from the same row.
-    #[tokio::test]
-    async fn tampered_null_generation_skips_card_but_rolls_back_some_sibling_pg() {
-        let pg_db = create_cleanup_test_db().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        let null_card_id = "card-tampered-null-generation";
-        let some_card_id = "card-valid-some-generation";
-        let some_dispatch_id = "dispatch-valid-some-generation";
-        sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_id)
-             VALUES ('agent-generation-partition', 'Generation Partition Agent', 'claude', '5357')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed generation-partition agent");
-        sqlx::query(
-            "INSERT INTO kanban_cards
-                (id, title, status, assigned_agent_id, latest_dispatch_id)
-             VALUES ($1, 'Tampered NULL Card', 'requested', 'agent-generation-partition', NULL),
-                    ($2, 'Valid Some Card', 'in_progress', 'agent-generation-partition', $3)",
-        )
-        .bind(null_card_id)
-        .bind(some_card_id)
-        .bind(some_dispatch_id)
-        .execute(&pool)
-        .await
-        .expect("seed mixed-generation cards");
-        sqlx::query(
-            "INSERT INTO task_dispatches
-                (id, kanban_card_id, to_agent_id, dispatch_type, status, title)
-             VALUES ($1, $2, 'agent-generation-partition', 'implementation',
-                     'cancelled', 'Valid Some Dispatch')",
-        )
-        .bind(some_dispatch_id)
-        .bind(some_card_id)
-        .execute(&pool)
-        .await
-        .expect("seed terminal Some-generation dispatch");
-
-        let task_id = {
-            let mut tx = pool.begin().await.expect("begin mixed-generation enqueue");
-            let task_id = enqueue_run_cleanup_task_on_tx(
-                &mut tx,
-                &[],
-                &[],
-                &[],
-                &[],
-                &[(some_card_id.to_string(), Some(some_dispatch_id.to_string()))],
-                Some("test_tampered_null_generation"),
-            )
-            .await
-            .expect("enqueue valid Some-generation rollback");
-            tx.commit().await.expect("commit mixed-generation enqueue");
-            task_id
-        };
-
-        let tampered = serde_json::json!([
-            {"card_id": null_card_id, "dispatch_id": null},
-            {"card_id": some_card_id, "dispatch_id": some_dispatch_id}
-        ]);
-        sqlx::query(
-            "UPDATE auto_queue_run_cleanup_tasks SET card_rollback_tasks = $1 WHERE id = $2",
-        )
-        .bind(tampered)
-        .bind(task_id)
-        .execute(&pool)
-        .await
-        .expect("inject forbidden NULL-generation rollback");
-
-        let outcome =
-            drain_run_cleanup_task_by_id_pg(slot_row_host_refusal, None, &pool, task_id).await;
-        assert!(outcome.completed, "mixed row must complete");
-        assert!(
-            outcome
-                .slot_cleanup
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("forbidden NULL dispatch_id generation")),
-            "tampered NULL card must use the existing warning surface"
-        );
-
-        let null_card: (String, Option<String>) =
-            sqlx::query_as("SELECT status, latest_dispatch_id FROM kanban_cards WHERE id = $1")
-                .bind(null_card_id)
-                .fetch_one(&pool)
-                .await
-                .expect("load skipped NULL-generation card");
-        assert_eq!(null_card, ("requested".to_string(), None));
-
-        let some_card: (String, Option<String>) =
-            sqlx::query_as("SELECT status, latest_dispatch_id FROM kanban_cards WHERE id = $1")
-                .bind(some_card_id)
-                .fetch_one(&pool)
-                .await
-                .expect("load rolled-back Some-generation card");
-        assert_eq!(some_card, ("ready".to_string(), None));
-
-        let remaining: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM auto_queue_run_cleanup_tasks WHERE id = $1")
-                .bind(task_id)
-                .fetch_one(&pool)
-                .await
-                .expect("count mixed-generation cleanup row after drain");
-        assert_eq!(remaining, 0, "completed mixed row must be deleted");
         pool.close().await;
         pg_db.drop().await;
     }

@@ -114,11 +114,6 @@ impl Provenance {
             .is_some_and(|&frontier| serial >= frontier)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn intent_for_test(&self, serial: u64) -> Option<&Intent> {
-        self.intent(serial)
-    }
-
     pub(crate) fn intent(&self, serial: u64) -> Option<&Intent> {
         self.intents.get(&serial)
     }

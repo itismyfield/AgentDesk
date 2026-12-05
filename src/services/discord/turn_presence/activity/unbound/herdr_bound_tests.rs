@@ -1,3 +1,7 @@
+use crate::db::dispatched_session_canonical_identity::{
+    CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+};
+use crate::db::dispatched_sessions::HookSessionUpsert;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, test_support::record,
 };
@@ -6,6 +10,9 @@ use crate::services::discord::turn_presence::activity::tests::{
     bind_turn_mode_transcript, settled_reason,
 };
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
+use crate::services::discord::turn_presence::activity::unbound::live::marker_path;
+use crate::services::discord::turn_presence::activity::{Activity, reading_now};
+use crate::services::discord::turn_presence::supervisor::tests::NoticeProbe;
 use crate::services::discord::{mailbox_snapshot, mailbox_take_next_automatic_intervention};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{admit_herdr_execution, withhold_herdr_execution};
@@ -222,6 +229,103 @@ async fn restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_wat
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_channel_with_only_ended_session_evidence_drains_without_notice_pg() {
+    let provider = ProviderKind::Claude;
+    let mut results = Vec::new();
+    for (id, legacy) in [(71_340_300, true), (71_340_301, false)] {
+        let rig = Rig::new_on(
+            crate::services::discord::make_shared_data_for_tests_with_storage,
+            id,
+            legacy,
+            false,
+        )
+        .await;
+        let name = rig.name();
+        rig.shared.core.lock().await.sessions.remove(&rig.channel);
+        rig.history(&name);
+        if legacy {
+            let key =
+                adk_session::build_namespaced_session_key(&rig.shared.token_hash, &provider, &name);
+            let channel = id.to_string();
+            upsert_hook_session_with_identity_pg(
+                rig.shared.pg_pool.as_ref().unwrap(),
+                HookSessionUpsert {
+                    session_key: &key,
+                    instance_id: Some("test-node"),
+                    agent_id: None,
+                    provider: provider.as_str(),
+                    status: "disconnected",
+                    session_info: None,
+                    model: None,
+                    tokens: None,
+                    cwd: None,
+                    active_dispatch_id: None,
+                    thread_channel_id: None,
+                    channel_id: Some(&channel),
+                    claude_session_id: None,
+                    raw_provider_session_id: None,
+                    turn_start_nonce: None,
+                    dispatched_origin: false,
+                },
+                Some(CanonicalSessionIdentity {
+                    kind: SessionIdentityKind::DiscordChannel,
+                    discord_token_hash: &rig.shared.token_hash,
+                    channel_id: &channel,
+                }),
+            )
+            .await
+            .unwrap();
+        } else {
+            unname(&rig, id);
+            for (marker, value) in [
+                ("host_kind", "tmux"),
+                (
+                    crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
+                    "claude_tui",
+                ),
+                ("spawn_nonce", "old"),
+            ] {
+                let path = marker_path(&name, marker);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, value).unwrap();
+            }
+        }
+        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        let boot = reading_now(&rig.shared, &provider, rig.channel)
+            .await
+            .observed;
+        let (reason, taken) = settle_and_take(&rig, legacy).await;
+        let notice = NoticeProbe::new(id);
+        let now = tokio::time::Instant::now();
+        let grace = std::time::Duration::from_secs(61);
+        notice
+            .tick(
+                reading_now(&rig.shared, &provider, rig.channel).await,
+                now - grace,
+            )
+            .await;
+        notice
+            .tick(reading_now(&rig.shared, &provider, rig.channel).await, now)
+            .await;
+        results.push((
+            legacy,
+            boot.activity,
+            boot.reason,
+            reason,
+            taken,
+            notice.notice_count(),
+        ));
+    }
+    assert_eq!(
+        results,
+        [
+            (true, Activity::Idle, "no_session", "no_session", true, 0),
+            (false, Activity::Idle, "no_session", "no_session", true, 0),
+        ]
+    );
 }
 
 #[path = "herdr_chain_tests.rs"]

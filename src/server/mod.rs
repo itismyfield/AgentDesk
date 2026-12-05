@@ -725,9 +725,10 @@ async fn fire_tick_hook_by_name_with_pg(
         fire_tick_hook_by_name_with_timeout(engine, hook_name, label, POLICY_TICK_HOOK_TIMEOUT)
             .await;
     if let Some(pool) = pg_pool.or_else(|| engine.pg_pool()) {
-        record_tick_hook_execution_pg(pool, tick_logging, label, &execution).await;
+        policy_tick_logging::record_tick_hook_execution_pg(pool, tick_logging, label, &execution)
+            .await;
     }
-    crate::kanban::drain_hook_side_effects_with_backends(engine);
+    policy_tick_logging::observe_outer_drain(engine, hook_name, label, execution.outcome);
 }
 
 async fn fire_tick_hook_by_name_with_timeout(
@@ -805,80 +806,6 @@ async fn fire_tick_hook_by_name_with_timeout(
                 error: None,
             }
         }
-    }
-}
-
-async fn record_tick_hook_execution_pg(
-    pg_pool: &PgPool,
-    tick_logging: &mut policy_tick_logging::TickLogging,
-    label: &str,
-    execution: &PolicyTickHookExecution,
-) {
-    let now_ms = chrono::Utc::now().timestamp_millis().to_string();
-    let key_ms = format!("last_tick_{}_ms", label);
-    let key_status = format!("last_tick_{}_status", label);
-    let key_duration = format!("last_tick_{}_duration_ms", label);
-    let key_skip_ms = format!("last_tick_{}_skip_ms", label);
-    let status = execution.outcome.status();
-
-    tick_logging.record(label, execution);
-
-    let upsert_sql = "INSERT INTO kv_meta (key, value)
-                      VALUES ($1, $2)
-                      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value";
-    let skipped_inflight = matches!(execution.outcome, PolicyTickHookOutcome::SkippedInFlight);
-
-    sqlx::query(upsert_sql)
-        .bind(&key_status)
-        .bind(status)
-        .execute(pg_pool)
-        .await
-        .ok();
-    sqlx::query(upsert_sql)
-        .bind(&key_skip_ms)
-        .bind(&now_ms)
-        .execute(pg_pool)
-        .await
-        .ok();
-    sqlx::query(upsert_sql)
-        .bind("last_tick_skip_ms")
-        .bind(&now_ms)
-        .execute(pg_pool)
-        .await
-        .ok();
-    sqlx::query(upsert_sql)
-        .bind("last_tick_status")
-        .bind(status)
-        .execute(pg_pool)
-        .await
-        .ok();
-
-    if !skipped_inflight {
-        let elapsed_ms = execution.elapsed.as_millis().to_string();
-        sqlx::query(upsert_sql)
-            .bind(&key_ms)
-            .bind(&now_ms)
-            .execute(pg_pool)
-            .await
-            .ok();
-        sqlx::query(upsert_sql)
-            .bind(&key_duration)
-            .bind(&elapsed_ms)
-            .execute(pg_pool)
-            .await
-            .ok();
-        sqlx::query(upsert_sql)
-            .bind("last_tick_ms")
-            .bind(&now_ms)
-            .execute(pg_pool)
-            .await
-            .ok();
-        sqlx::query(upsert_sql)
-            .bind("last_tick_duration_ms")
-            .bind(&elapsed_ms)
-            .execute(pg_pool)
-            .await
-            .ok();
     }
 }
 
@@ -1865,7 +1792,7 @@ mod message_outbox_retry_tests {
         };
         let pool = pg_db.connect_and_migrate().await;
         let target = "channel:1479662682909966499";
-        let session_key = "codex/test/host:AgentDesk-codex-dm-343742347365974026";
+        let session_key = "codex/test/host:AgentDesk-codex-dm-900000000004865101";
         let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
             &pool,
             crate::services::message_outbox::OutboxMessage {

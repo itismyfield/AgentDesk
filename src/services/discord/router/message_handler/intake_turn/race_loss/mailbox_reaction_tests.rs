@@ -61,6 +61,76 @@ fn mailbox_add_count(shared: &SharedData, message_id: MessageId) -> usize {
     reaction_add_count(shared, message_id, '📬')
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn busy_result_warns_without_claiming_queue_reaction() {
+    use crate::services::discord::router::intake_gate::busy_inject::test_support::open_gate;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use tracing::instrument::WithSubscriber;
+
+    let _root = scoped_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(455_400_000_000_084);
+    let message = MessageId::new(455_400_000_000_085);
+    let generation = 71;
+    let original: crate::services::turn_orchestrator::PendingQueueItem =
+        serde_json::from_value(serde_json::json!({
+            "author_id": 7,
+            "message_id": message.get(),
+            "queued_generation": generation,
+            "text": "private queue input",
+        }))
+        .unwrap();
+    let originals = [original.clone(), original];
+    shared.mailboxes.insert_unreachable_for_test(channel);
+    crate::logging::test_capture::pin_callsite_interest();
+
+    for (_gate, error, reason) in [
+        (
+            Some(open_gate(channel.get())),
+            "NotSent(private busy error)",
+            "busy_inject_queue_lookup_failed",
+        ),
+        (None, "private busy error", "busy_inject_result_not_routed"),
+    ] {
+        let output = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(std::sync::Mutex::new(output.reopen().unwrap()))
+            .finish();
+        await_within(
+            super::super::super::busy_retry::note_busy_result(
+                &shared,
+                &ProviderKind::Claude,
+                channel,
+                &originals,
+                &[],
+                &Err(error.to_owned()),
+            )
+            .with_subscriber(subscriber),
+            WAIT_CAP,
+        )
+        .await;
+
+        assert!(!shared.turn_view_reconciler.ops().iter().any(|op| op.add));
+        let logs = std::fs::read_to_string(output.path()).unwrap();
+        assert_eq!(logs.lines().count(), 1, "{reason}: {logs:?}");
+        assert!(logs.trim_start().starts_with("WARN "), "{logs}");
+        for field in [
+            format!("reason=\"{reason}\""),
+            format!("channel_id={}", channel.get()),
+            format!("message_id={}", message.get()),
+            format!("queued_generation={generation}"),
+        ] {
+            assert!(logs.contains(&field), "missing {field}: {logs}");
+        }
+        assert!(!logs.contains("private queue input"), "{logs}");
+        assert!(!logs.contains("private busy error"), "{logs}");
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn busy_tui_wrapper_failure_uses_standalone_policy_and_exactly_one_fallback() {
     let _root = scoped_runtime_root();

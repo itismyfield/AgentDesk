@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::inflight::InflightTurnState;
+
 const DESTINATION: u64 = 41;
 const PARENT: u64 = 42;
 const MESSAGE: u64 = 43;
@@ -119,4 +120,96 @@ async fn http_claim_requires_a_saved_inflight_and_same_writer_seat() {
             }),
         )
         .await;
+}
+
+#[cfg(unix)]
+#[test]
+fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
+    use crate::services::provider_auth_profile::ProviderAuthOverlay;
+    use crate::services::stream_json_cli::policy::ToolPolicy;
+    use crate::services::turn_host::TurnHost;
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let mut config = crate::config::Config::default();
+    assert!(!config.agy_acp.enabled);
+    agy_acp::install(&config);
+    config.agy_acp.enabled = true;
+    crate::config_live_reload::install(config);
+
+    let workdir = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        runtime.path(),
+    );
+    let cancel = Arc::new(CancelToken::new());
+    let mut input = AgyForeground::from_claim(
+        Some(MessageId::new(MESSAGE)),
+        TurnKind::Foreground,
+        true,
+        &inflight(&cancel),
+        &cancel,
+        true,
+    )
+    .unwrap();
+    input.acp_launch = Some(agy_acp::lifecycle_tests::fake_launch(
+        workdir.path(),
+        "short",
+    ));
+    let turn = StreamingTurn {
+        pool: None,
+        registration_origin: Some(false),
+        agy_foreground: Some(input),
+        shared: None,
+        provider: &ProviderKind::Antigravity,
+        prompt: "hello",
+        session_id: None,
+        working_dir: workdir.path().to_str().unwrap(),
+        system_prompt: None,
+        allowed_tools: &[],
+        cancel: Arc::clone(&cancel),
+        codex_observation: None,
+        tmux_session_name: None,
+        teardown: None,
+        host: &TurnHost::Tmux,
+        channel_id: DESTINATION,
+        model: None,
+        native_fast_mode: None,
+        effort: None,
+        codex_goals: None,
+        compact_percent: None,
+        compact_lower_bound_tokens: 0,
+        compact_token_limit: None,
+        cache_ttl_minutes: None,
+        dispatch_type: None,
+        force_fresh: false,
+        submission: None,
+    };
+    let request = ProviderTurnRequest {
+        provider: ProviderKind::Antigravity,
+        prompt: "hello".into(),
+        system_prompt: None,
+        tool_policy: ConfiguredToolPolicy::Explicit(ToolPolicy::ReadOnly),
+        model: None,
+        reasoning_effort: None,
+        working_directory: workdir.path().into(),
+        session: None,
+        timeout: Duration::ZERO,
+        cancel: Some(cancel),
+        auth_overlay: ProviderAuthOverlay::default_for(ProviderKind::Antigravity),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let error = execute_request(StreamJsonDialectId::Agy, &turn, request, tx).unwrap_err();
+    assert_eq!(
+        error,
+        "UnsupportedToolPolicy: Antigravity restricted tool policy is not proven"
+    );
+    assert!(!workdir.path().join("short.log").exists());
+    assert!(
+        !rx.try_iter()
+            .any(|message| matches!(message, StreamMessage::Done { .. }))
+    );
+    assert!(runtime.path().read_dir().unwrap().next().is_none());
 }

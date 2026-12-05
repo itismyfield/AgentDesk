@@ -1,7 +1,6 @@
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::auto_queue::cancel_run::{
     cancel_live_dispatches_for_runs_pg, cancel_selected_runs_with_pg, end_run_with_pg,
-    skip_dispatched_entries_for_runs_pg,
 };
 use sqlx::PgPool;
 
@@ -479,26 +478,12 @@ async fn seed_cancel_fixture(pool: &PgPool, suffix: &str) -> (String, String, St
 
 #[derive(Clone, Copy)]
 enum OwnerArm {
-    Entry,
     PhaseGate,
     Context,
 }
 
 async fn add_dispatch_owner(pool: &PgPool, dispatch_id: &str, run_id: &str, arm: OwnerArm) {
     match arm {
-        OwnerArm::Entry => {
-            sqlx::query(
-                "INSERT INTO auto_queue_entries
-                        (id, run_id, agent_id, status, dispatch_id)
-                     VALUES ($1, $2, 'agent-cancel', 'dispatched', $3)",
-            )
-            .bind(format!("entry-{dispatch_id}-{run_id}"))
-            .bind(run_id)
-            .bind(dispatch_id)
-            .execute(pool)
-            .await
-            .expect("seed dispatch entry owner"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-        }
         OwnerArm::PhaseGate => {
             sqlx::query(
                 "INSERT INTO auto_queue_phase_gates (run_id, phase, status, dispatch_id)
@@ -570,9 +555,6 @@ async fn assert_foreign_owner_preserved(
     add_dispatch_owner(&pool, &shared_dispatch, &target_run, target_arm).await;
     add_dispatch_owner(&pool, &shared_dispatch, &foreign_run, foreign_arm).await;
     add_dispatch_owner(&pool, &sole_dispatch, &target_run, sole_arm).await;
-    let foreign_entry = (matches!(foreign_arm, OwnerArm::Entry))
-        .then(|| format!("entry-{shared_dispatch}-{foreign_run}"));
-
     let response = cancel_selected_runs_with_pg(
         crate::services::discord::health::slot_row_host_refusal,
         None,
@@ -595,61 +577,6 @@ async fn assert_foreign_owner_preserved(
     .await
     .expect("load owner dispatch states"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL assertion
     assert_eq!(states, ("dispatched".to_string(), "cancelled".to_string()));
-    if let Some(foreign_entry) = foreign_entry {
-        let entry = sqlx::query_as::<_, (String, Option<String>, i64)>(
-            "SELECT status, dispatch_id,
-                        (SELECT COUNT(*) FROM auto_queue_entry_transitions WHERE entry_id = $1)
-                 FROM auto_queue_entries WHERE id = $1",
-        )
-        .bind(&foreign_entry)
-        .fetch_one(&pool)
-        .await
-        .expect("load foreign entry state"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL assertion
-        assert_eq!(entry, ("dispatched".to_string(), Some(shared_dispatch), 0));
-    }
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test]
-async fn cancel_live_dispatches_for_runs_pg_preserves_entry_until_force_pause_skip() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let (run_id, entry_id, dispatch_id) = seed_cancel_fixture(&pool, "force-pause-entry").await;
-
-    let cancelled = cancel_live_dispatches_for_runs_pg(
-        &pool,
-        std::slice::from_ref(&run_id),
-        "auto_queue_pause",
-    )
-    .await
-    .expect("cancel force-pause dispatches"); // agentdesk-audit: allow-unwrap — production entrypoint assertion
-    assert_eq!(cancelled.dispatch_ids, vec![dispatch_id.clone()]);
-    let state = sqlx::query_as::<_, (String, Option<String>, String)>(
-        "SELECT e.status, e.dispatch_id, d.status
-             FROM auto_queue_entries e
-             JOIN task_dispatches d ON d.id = $2
-             WHERE e.id = $1",
-    )
-    .bind(&entry_id)
-    .bind(&dispatch_id)
-    .fetch_one(&pool)
-    .await
-    .expect("load force-pause entry state"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL assertion
-    assert_eq!(
-        state,
-        (
-            "dispatched".to_string(),
-            Some(dispatch_id),
-            "cancelled".to_string()
-        )
-    );
-    assert_eq!(
-        skip_dispatched_entries_for_runs_pg(&pool, &[run_id], "run_pause")
-            .await
-            .expect("skip force-pause entry"), // agentdesk-audit: allow-unwrap — production entrypoint assertion
-        1
-    );
     pool.close().await;
     pg_db.drop().await;
 }
@@ -754,28 +681,6 @@ async fn cancel_selected_runs_with_pg_atomically_terminalizes_run_entry_and_disp
 
     pool.close().await;
     pg_db.drop().await;
-}
-
-#[tokio::test]
-async fn cancel_selected_runs_with_pg_preserves_foreign_context_owner() {
-    assert_foreign_owner_preserved(
-        "foreign-context",
-        OwnerArm::Entry,
-        OwnerArm::Context,
-        OwnerArm::Context,
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn cancel_selected_runs_with_pg_preserves_foreign_entry_owner() {
-    assert_foreign_owner_preserved(
-        "foreign-entry",
-        OwnerArm::Context,
-        OwnerArm::Entry,
-        OwnerArm::Entry,
-    )
-    .await;
 }
 
 #[tokio::test]

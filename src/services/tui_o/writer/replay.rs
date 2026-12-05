@@ -19,7 +19,7 @@ pub(super) fn filter(
     #[cfg(any(test, feature = "test-support"))]
     let mut kept = Vec::new();
     let mut summary = ReplaySummary {
-        deferred: ledger.unresolved().is_some() || ledger.violation().is_some(),
+        deferred: ledger.unresolved_body().is_some() || ledger.violation().is_some(),
         ..ReplaySummary::default()
     };
     retain(&mut |derived| {
@@ -36,7 +36,9 @@ pub(super) fn filter(
             return true;
         }
         let excluded = match derived {
-            Derived::Piece(piece) => ledger.excluded(&piece.unit_key).is_some(),
+            Derived::Piece(piece) | Derived::Image(piece, _) => {
+                ledger.excluded(&piece.unit_key).is_some()
+            }
             Derived::Excluded { .. } => true,
             Derived::Blocked { .. } => false,
         };
@@ -57,16 +59,11 @@ pub(super) fn filter(
 }
 
 pub fn after_open(pending: &mut bool, ledger: &LedgerState) -> bool {
-    if !*pending || ledger.unresolved().is_some() || ledger.violation().is_some() {
+    if !*pending || ledger.unresolved_body().is_some() || ledger.violation().is_some() {
         return false;
     }
     *pending = false;
     true
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn after_open_for_test(pending: &mut bool, ledger: &LedgerState) -> bool {
-    after_open(pending, ledger)
 }
 
 pub(super) struct Budget {

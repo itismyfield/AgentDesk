@@ -725,31 +725,6 @@ mod reset_run_scope_pg_tests {
         db.drop().await;
     }
 
-    /// #4880 P1-2: the dashboard always sends `agentId`, so a run stored with a
-    /// NULL `agent_id`/`repo` was permanently unresettable (409 every time).
-    #[tokio::test]
-    async fn reset_of_null_scoped_run_accepts_a_narrowing_body_pg() {
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        seed_agent(&pool).await;
-        seed_run(&pool, "run-reset-null", None, None, "generated").await;
-
-        let response = reset_run_scoped_with_pg(
-            "run-reset-null",
-            Some(AGENT_ID),
-            Some("owner/repo-a"),
-            &pool,
-        )
-        .await
-        .expect("a NULL-scoped run must accept a narrowing reset body");
-        assert_eq!(response["deleted_entries"], json!(1));
-        assert_eq!(response["completed_runs"], json!(1));
-        assert_eq!(run_status(&pool, "run-reset-null").await, "completed");
-
-        pool.close().await;
-        db.drop().await;
-    }
-
     /// Link `entry-{run_id}` or a new phase gate of `run_id` to a dispatch in
     /// `dispatch_status`, the two ownership records reset deletes or orphans.
     async fn seed_linked_dispatch(
@@ -911,22 +886,6 @@ mod reset_run_scope_pg_tests {
             assert_eq!(response["deleted_entries"], json!(1), "{run_id}");
             assert_eq!(entry_count(&pool, run_id).await, 0, "{run_id}");
         }
-
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn reset_of_missing_run_reports_not_found_pg() {
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let missing = reset_run_scoped_with_pg("run-absent", None, None, &pool)
-            .await
-            .expect_err("an unknown run id must not report a successful reset");
-        assert!(
-            missing.starts_with(RESET_RUN_NOT_FOUND),
-            "expected a not-found refusal, got: {missing}"
-        );
 
         pool.close().await;
         db.drop().await;

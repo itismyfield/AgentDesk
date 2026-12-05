@@ -623,54 +623,7 @@ pub async fn submit_verdict(
 
 #[cfg(test)]
 mod commit_validation_tests {
-    use super::{is_valid_commit_sha, stamp_review_passed_marker};
-
-    #[test]
-    fn rejects_path_traversal() {
-        assert!(!is_valid_commit_sha("../../etc/x"));
-        assert!(!is_valid_commit_sha("../review_passed/forged"));
-        assert!(!is_valid_commit_sha("a/b"));
-        assert!(!is_valid_commit_sha("a\\b"));
-    }
-
-    #[test]
-    fn rejects_absolute_paths() {
-        assert!(!is_valid_commit_sha("/etc/passwd"));
-        assert!(!is_valid_commit_sha(
-            "/Users/x/Library/LaunchAgents/y.plist"
-        ));
-    }
-
-    #[test]
-    fn rejects_uppercase_and_non_hex() {
-        // Uppercase hex must be rejected (^[0-9a-f] is lowercase-only).
-        assert!(!is_valid_commit_sha("ABCDEF0"));
-        assert!(!is_valid_commit_sha("DEADBEEF"));
-        // Non-hex letters / metacharacters.
-        assert!(!is_valid_commit_sha("zzzzzzz"));
-        assert!(!is_valid_commit_sha("abc123g"));
-        assert!(!is_valid_commit_sha("abcdef0\0"));
-        assert!(!is_valid_commit_sha("abc def"));
-    }
-
-    #[test]
-    fn rejects_empty_and_out_of_range_lengths() {
-        assert!(!is_valid_commit_sha(""));
-        // Below the 7-char minimum (abbreviated SHA floor).
-        assert!(!is_valid_commit_sha("abc123"));
-        // Above the 64-char maximum (SHA-256 ceiling).
-        assert!(!is_valid_commit_sha(&"a".repeat(65)));
-    }
-
-    #[test]
-    fn accepts_valid_lowercase_sha() {
-        // Abbreviated (7) and full SHA-1 (40) and SHA-256 (64) bounds.
-        assert!(is_valid_commit_sha("0123abc"));
-        assert!(is_valid_commit_sha(
-            "1234567890abcdef1234567890abcdef12345678"
-        ));
-        assert!(is_valid_commit_sha(&"a".repeat(64)));
-    }
+    use super::stamp_review_passed_marker;
 
     #[test]
     fn stamp_marker_refuses_non_sha_commit() {

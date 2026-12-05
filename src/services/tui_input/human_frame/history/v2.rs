@@ -20,48 +20,6 @@ mod read_stamp;
 
 pub use crate::domain::human_input::native_source::Source;
 
-impl Source {
-    pub fn validate(&self, key: &Value) -> Result<(), String> {
-        let attempt = &key["attempt"];
-        let expected = &attempt["source"];
-        let meta = std::fs::metadata(&self.transcript).map_err(|e| e.to_string())?;
-        if attempt["provider"] != self.provider
-            || attempt["target"] != self.target
-            || self.session_id.is_empty()
-            || self.file == [0, 0]
-            || !native::same_file_at_path(file_id(&meta), self.file)
-            || meta.len() < self.offset
-            || self.target["execution_nonce"]
-                .as_str()
-                .is_none_or(str::is_empty)
-        {
-            return Err("source execution/file identity mismatch".into());
-        }
-        let matches = match expected["kind"].as_str() {
-            Some("existing") => {
-                expected["session_id"] == self.session_id
-                    && expected["transcript"] == self.transcript.display().to_string()
-                    && expected["file"] == json!(self.file)
-                    && expected["offset"] == self.offset
-            }
-            Some("pre_source") => [
-                (&expected["expected_session_id"], json!(self.session_id)),
-                (&expected["expected_transcript"], json!(self.transcript)),
-                (
-                    &expected["binding_watermark"],
-                    json!(self.binding_watermark),
-                ),
-            ]
-            .iter()
-            .all(|(wanted, actual)| wanted.is_null() || *wanted == actual),
-            _ => false,
-        };
-        matches
-            .then_some(())
-            .ok_or_else(|| "source expectation mismatch".into())
-    }
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 struct Frame {
     author: String,

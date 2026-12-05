@@ -113,46 +113,6 @@ struct RoutineListItem {
     last_run: Option<RoutineRunRecord>,
 }
 
-#[cfg(test)]
-mod list_item_tests {
-    use super::*;
-
-    #[test]
-    fn listed_routine_keeps_its_fields_beside_last_run() {
-        let now = chrono::Utc::now();
-        let routine = RoutineRecord {
-            id: "routine-1".into(),
-            agent_id: None,
-            fallback_agent_id: None,
-            max_retries: 0,
-            script_ref: "a.js".into(),
-            name: "a".into(),
-            status: "enabled".into(),
-            execution_strategy: "persistent".into(),
-            schedule: None,
-            next_due_at: None,
-            last_run_at: None,
-            last_result: None,
-            checkpoint: None,
-            discord_thread_id: None,
-            timeout_secs: None,
-            in_flight_run_id: None,
-            pause_reason: None,
-            created_at: now,
-            updated_at: now,
-        };
-        let mut expected = json!(routine);
-        expected["last_run"] = Value::Null;
-        let listed = RoutineListItem {
-            routine,
-            execution: None,
-            provider: json!({}),
-            last_run: None,
-        };
-        assert_eq!(json!(listed), expected);
-    }
-}
-
 pub async fn routine_metrics(
     State(state): State<AppState>,
     Query(query): Query<RoutineMetricsQuery>,

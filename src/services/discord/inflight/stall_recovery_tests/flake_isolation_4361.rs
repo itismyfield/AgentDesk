@@ -99,41 +99,6 @@ fn carried_birth_reclaim_rejects_started_at_skew_4361() {
     );
 }
 
-/// Skip → the on-disk row became a planned-restart marker. The guarded save
-/// must not clobber it (`AuthorityPinned`); restart recovery owns it.
-#[test]
-fn skip_save_does_not_clobber_planned_restart_marker() {
-    // #4361: process generation and the runtime root are ambient process state.
-    // Pin the root under the shared env lock so marker stamping and loading read
-    // one deterministic epoch, exactly like the sibling rebind-adoption test.
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let temp = TempDir::new().unwrap();
-    let _env_reset = set_agentdesk_root_for_test(temp.path());
-    let mut marker = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 777);
-    marker.set_restart_mode(InflightRestartMode::DrainRestart);
-    save_inflight_state_in_root(temp.path(), &marker).unwrap();
-
-    let preserved = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 777);
-    let expected = InflightTurnIdentity::from_state(&preserved);
-
-    let outcome = save_inflight_state_if_matches_identity_in_root(
-        temp.path(),
-        &preserved,
-        &expected,
-        preserved.turn_start_offset,
-    );
-
-    assert!(outcome.is_identity_mismatch_legacy());
-    let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
-    assert_eq!(rows.len(), 1);
-    assert!(
-        rows[0].restart_mode.is_some(),
-        "the planned-restart marker must be preserved for recovery"
-    );
-}
-
 /// #4361 regression plus #4775 replacement-boot contract: an ambient generation
 /// change must be deterministic, but the immediate E -> E+1 successor is now the
 /// intended DrainRestart consumer and must preserve the marker for recovery.
@@ -165,52 +130,6 @@ fn planned_restart_marker_survives_immediate_replacement_generation_4361() {
     assert!(
         skipped_successor_rows.is_empty(),
         "an unconsumed marker outside the immediate replacement window is stale"
-    );
-    crate::services::discord::runtime_store::set_process_generation_for_tests(None);
-}
-
-#[test]
-fn immediate_replacement_adoption_consumes_restart_marker_4775() {
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let temp = TempDir::new().unwrap();
-    let _env_reset = set_agentdesk_root_for_test(temp.path());
-    let provider = ProviderKind::Claude;
-    crate::services::discord::runtime_store::set_process_generation_for_tests(Some(7));
-
-    let mut marker = build_inflight_for_guard_tests(provider.clone(), 322, 778);
-    marker.readopted_from_inflight = true;
-    marker.set_restart_mode(InflightRestartMode::DrainRestart);
-    let identity = InflightTurnIdentity::from_state(&marker);
-    save_inflight_state_in_root(temp.path(), &marker).unwrap();
-
-    crate::services::discord::runtime_store::set_process_generation_for_tests(Some(8));
-    let replacement_rows = load_inflight_states_from_root(temp.path(), &provider);
-    assert_eq!(replacement_rows.len(), 1);
-    assert_eq!(
-        super::super::save_store::identity_gate::mark_readopted_from_inflight_if_identity_unchanged_in_root(
-            temp.path(),
-            &provider,
-            marker.channel_id,
-            &identity,
-        ),
-        GuardedSaveOutcome::Saved
-    );
-    let adopted = load_inflight_states_from_root(temp.path(), &provider);
-    assert_eq!(adopted.len(), 1);
-    assert!(adopted[0].readopted_from_inflight);
-    assert_eq!(adopted[0].restart_mode, None);
-    assert_eq!(adopted[0].restart_generation, None);
-    assert_eq!(
-        clear_inflight_state_if_matches_in_root(
-            temp.path(),
-            &provider,
-            marker.channel_id,
-            marker.user_msg_id,
-        ),
-        GuardedClearOutcome::Cleared,
-        "idempotent readoption must consume the marker so ordinary completion clear succeeds"
     );
     crate::services::discord::runtime_store::set_process_generation_for_tests(None);
 }

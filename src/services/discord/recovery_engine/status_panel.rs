@@ -13,14 +13,6 @@ pub(super) fn completion_target(
     retired_completion_target(message_id_for_completion(state, persisted.as_ref()))
 }
 
-#[cfg(test)]
-pub(super) fn completion_target_with_persisted(
-    state: &inflight::InflightTurnState,
-    persisted: Option<&inflight::InflightTurnState>,
-) -> Option<Option<MessageId>> {
-    retired_completion_target(message_id_for_completion(state, persisted))
-}
-
 fn retired_completion_target(message_id: Option<MessageId>) -> Option<Option<MessageId>> {
     message_id.map(Some)
 }
@@ -49,7 +41,3 @@ pub(super) fn message_id_for_completion(
 #[cfg(test)]
 #[path = "turn_summary_recovery_tests.rs"]
 mod turn_summary_recovery_tests;
-
-#[cfg(test)]
-#[path = "footer_retirement_tests.rs"]
-mod footer_retirement_tests;

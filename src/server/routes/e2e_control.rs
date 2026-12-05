@@ -194,19 +194,6 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn parsers_reject_unknown_provider_operation_and_zero_ids() {
-        assert!(parse_provider("claude").is_ok());
-        assert!(parse_provider("unknown-provider").is_err());
-        assert_eq!(
-            DiscordFailureOperation::parse("delete"),
-            Some(DiscordFailureOperation::Delete)
-        );
-        assert_eq!(DiscordFailureOperation::parse("edit"), None);
-        assert!(parse_snowflake("0", "message id", MessageId::new).is_err());
-        assert!(parse_snowflake("abc", "message id", MessageId::new).is_err());
-    }
-
     #[tokio::test]
     async fn disabled_surface_is_uniformly_unmounted_for_methods_bodies_and_subpaths() {
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();

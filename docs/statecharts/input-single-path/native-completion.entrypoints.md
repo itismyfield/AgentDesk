@@ -18,7 +18,7 @@ The table covers the completion entry points audited for this slice.
 | F9, C25 | `src/services/discord/turn_bridge/post_loop_finalize.rs::finalize_bridge_terminal` queue release | Existing native wake in `src/services/discord/turn_finalizer/terminal_handler.rs::NativeCleanup::drive`. |
 | F10, C4, C23 | `src/services/discord/turn_bridge/post_loop_finalize.rs:673` finalizer and inflight cleanup | Existing native mailbox, terminal receipt (`terminal_handler.rs::record_native_terminal`, committed before the row goes), row CAS and cleanup acknowledgement in `src/services/discord/turn_finalizer/terminal_handler.rs::NativeCleanup::drive` and `src/services/discord/turn_finalizer/native_restore.rs::RestoredInput::drive`. |
 | T1, T14 | `src/services/discord/outbound/delivery_record.rs` completion ledger | O publishing retains delivery custody. |
-| T2, T11, T12 | `src/services/discord/tmux_watcher.rs:2251` turn-view reactions | S2. `src/services/discord/turn_finalizer/cleanup.rs:425` has a finalizer reaction hook. Native reachability remains open. |
+| T2, T11, T12 | `src/services/discord/tmux_watcher.rs:2251` turn-view reactions | The Claude native recorder settles the first intake message at `src/services/discord/turn_finalizer/native_completion.rs:74`. The watcher and finalizer hooks continue to serve their own targets. |
 | T3, T4, T5 | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs` recovery and interruption branches | Native disposition and O notices retain custody. |
 | T6 | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs` delivery and lease | O writer owns native Discord delivery. |
 | T7 | `src/services/discord/tmux_watcher.rs:1445` scheduled outcome mirror | `src/services/discord/tmux_watcher/commit_decisions.rs:39` excludes native pins before the row mutation. C15 classifies the proven range independently. |
@@ -61,7 +61,7 @@ The table covers the completion entry points audited for this slice.
 
 | Entry | Coordinate | Completion boundary |
 |---|---|---|
-| Process startup, new restart generation | `src/services/discord/runtime_bootstrap.rs:299` calls `runtime_bootstrap/native_input.rs::prepare_native_boot`, then `turn_finalizer/native_restore.rs::BootInputs::restore` | The sessions map starts empty. Bulk restore registers custody and sends cleanup only for inputs whose durable result reached recording. |
+| Process startup, new restart generation | `src/services/discord/runtime_bootstrap.rs:312` calls `runtime_bootstrap/native_input.rs::prepare_native_boot`, then `turn_finalizer/native_restore.rs::BootInputs::restore` | The sessions map starts empty. Bulk restore registers custody and sends cleanup only for inputs whose durable result reached recording. |
 | Late boot result, restored source and incarnation retry | `src/services/discord/turn_finalizer/native_supply.rs::saved_live`, `Job::Boot`, and the boot offer | Saved live work re-enters `submit_native`. Boot work enters `RestoredInput::settle_saved` and shares `prepare_completion` with bulk restore. |
 | Ordinary channel identity | `src/services/discord/session_locator.rs::owns_completion_key` | A single PG read checks the Claude provider, bot token hash, Discord channel and primary key or same-session alias. A missing canonical row uses the legacy key resolver. Lookup failure or a different identity keeps the native turn isolated. |
 | Live prepare and contention | `src/services/discord/turn_finalizer/actor_state.rs::submit_native`, `terminal_handler.rs::NativeCleanup::prepare_notice` | The result may be recorded with the same verified settlement while another channel holds the registry lock. A failed prepare or cleanup verification returns an error with the row still pending. |
@@ -94,3 +94,45 @@ The original 27 configurations cover the reviewed S1 design. Four repair configu
 | `SingleDecisionBefore`, `EarlyRetryBefore` | `FixedFirstMissLateHit` | Work progress after a late lookup hit |
 
 `BaseFirstMissLateHit` confirms that the baseline completes work when its second lookup hits after the first miss.
+
+## First input reactions (#8487)
+
+The model starts with the first input's waiting reactions. The recording step can replace them with ✅ after a durable `Executed` result, an exact current inflight row, and a verified source read. Live and boot use the message ID and birth generation from that row. Boot registers the bot token before restore so the reconciler can reach Discord REST while the gateway is starting. Ordinary recording still runs on the same transcript, selector, scheduled-outcome and work-dispatch rules.
+
+The existing orphan sweep lists prior-generation waiting views with a matching executed and cleaned-up native primary. It logs all candidates before attempting removal. Under each target lock it rechecks the view, mailbox, inflight, pending start, queue and unsettled native custody. An unreadable history snapshot defers cleanup. A registration that fails validation is logged and skipped while the sweep processes the remaining records. It removes ⏳ and 📬 with the saved identity. Successful removal retires the view, and a transient failure keeps it for retry. The candidate and resolved events carry Discord channel and message IDs for the E-50 comparison.
+
+| First-input entry | Coordinate | Reaction effect |
+|---|---|---|
+| Intake applies waiting reactions | `src/services/discord/turn_view_reconciler/api.rs:11`, `src/services/discord/turn_view_reconciler/reaction_set.rs:3` | The pending or queued state owns the waiting reaction. |
+| Bridge yields native custody | `src/services/discord/turn_bridge/mod.rs:670` | The native-owned turn bypasses the bridge's completion reaction. |
+| Live native completion and durable live retry | `src/services/discord/turn_finalizer/native_supply.rs:312`, `src/services/discord/turn_finalizer/actor_state.rs:341` | The prepared settlement reaches the shared recorder before actor cleanup. |
+| Bulk boot restore | `src/services/discord/runtime_bootstrap.rs:307`, `src/services/discord/runtime_bootstrap.rs:312`, `src/services/discord/turn_finalizer/native_restore.rs:423` | REST is available before the restored settlement reaches the shared recorder. |
+| Late boot result and saved boot retry | `src/services/discord/turn_finalizer/native_supply.rs:331`, `src/services/discord/turn_finalizer/native_restore.rs:106`, `src/services/discord/turn_finalizer/native_restore.rs:215` | Both enter the same recording step. |
+| Shared native completion | `src/services/discord/turn_finalizer/native_completion.rs:22`, `:74`, `src/services/discord/outbound/completed_turn_ledger/o_pending.rs:136` | The durable proof and current row authorize ✅ on the original message. |
+| Bridge completion with O delivery | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:1027`, `src/services/discord/outbound/completed_turn_ledger/o_pending.rs:125` | The bridge still checks current O ownership before marking its input done. |
+| Historical cleanup from the periodic placeholder sweep | `src/services/discord/placeholder_sweeper/tick.rs:93`, `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:21`, `:158` | Removes the old waiting reactions after logging the candidates and rechecking custody under the target lock. |
+
+| TLA+ transition | Code coordinate |
+|---|---|
+| `Init` | `src/services/discord/turn_view_reconciler/api.rs:11`, `src/services/discord/turn_view_reconciler/reaction_set.rs:3` |
+| `Commit` | `src/services/discord/turn_finalizer/terminal_handler.rs:703`, `src/services/discord/turn_finalizer/native_supply.rs:341` |
+| `AdjacentClear` | `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:481` |
+| `WatcherClear` | `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:326` |
+| `WatcherCompleteWork` | `src/services/discord/tmux_watcher/path_b_record.rs:237` |
+| `Record` | `src/services/discord/turn_finalizer/actor_state.rs:348`, `src/services/discord/turn_finalizer/native_restore.rs:235`, `src/services/discord/turn_finalizer/native_completion.rs:74` |
+| `DeleteRow` | `src/services/discord/turn_finalizer/terminal_handler.rs:806`, `src/services/discord/turn_finalizer/native_restore.rs:339` |
+| `Ack` | `src/services/discord/turn_finalizer/terminal_handler.rs:819`, `src/services/discord/turn_finalizer/native_restore.rs:356` |
+| `Crash` | Process interruption at the durable boundary in `src/services/discord/turn_finalizer/terminal_handler.rs:703` or between the row CAS at `:806` and cleanup ack at `:819`. |
+| `Boot` | `src/services/discord/runtime_bootstrap.rs:312`, `src/services/discord/turn_finalizer/native_restore.rs:423` |
+| `HoldRegistry` | The competing registry write is represented by the lock fixture in `src/services/discord/turn_finalizer/native_completion_hook_test_support.rs:8`. |
+| `ReleaseRegistry` | The held-lock test scope ends in `src/services/discord/turn_finalizer/native_completion.rs:41` and cleanup rechecks through `src/services/tui_input/human_frame/history/v2/native_control.rs:95`. |
+| `ListResidue` | `src/services/tui_input/human_frame/history/v2/native_delivery.rs:79`, `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:85` |
+| `ClearResidue` | `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:124`, `:199`, `:220`, `:256` |
+
+| Before suffix | Fixed suffix | Checked reaction rule |
+|---|---|---|
+| `InputReactionLiveBefore` | `FixedNormal` | A proven first input eventually has ✅. |
+| `InputReactionBootBefore` | `FixedBootEmptySessionMap` | Boot satisfies the same rule with an empty session map. |
+| `IntakeResidueBefore` | `FixedIntakeResidue` | The listed, settled first input eventually loses its waiting reactions. |
+| | `FixedHeldIntakeResidue`, `FixedUnreadableIntakeResidue` | Ownership or an unreadable V2 recheck preserves the waiting view. |
+| | `FixedCancelled`, `FixedFollower`, `FixedClearBeforeRecord`, `FixedUnreadable`, `FixedForeignInputSource` | ✅ requires execution of the exact current first input. |
