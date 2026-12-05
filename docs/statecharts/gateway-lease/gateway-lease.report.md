@@ -66,8 +66,10 @@ while Claude waits for a gateway held elsewhere. The holder need not yield, so
 `BarrierEnds` fails in the original configuration. With
 `GatewayBootShutdownMultiStuckLeaseAfter.cfg`, the preferred waiter sees the
 process mark and gives up its slot. TLC passes both `BarrierEnds` and
-`MarkedLeaseStops`. The model's lease-failure configuration still exercises
-the separate failed-acquisition path.
+`MarkedLeaseStops`. `GatewayBootShutdownMultiLeaseFail.cfg` reproduces the
+separate failed-acquisition gap. `GatewayBootShutdownMultiLeaseFailAfter.cfg`
+checks that the last provider exits in either release order. A failed
+acquisition reads the mark after taking the last slot.
 
 The Rust subprocess test keeps the PostgreSQL holder in the parent. The child
 observes the held attempt, receives one OS SIGTERM, verifies that Claude's
