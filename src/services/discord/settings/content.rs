@@ -210,8 +210,19 @@ pub fn load_shared_prompt_for_profile(profile: &str) -> Option<String> {
 }
 
 fn read_shared_prompt_for_profile(path: &Path, profile: &str) -> Option<String> {
+    read_profile_prompt(path, profile, std::convert::identity)
+}
+
+pub(in crate::services::discord) fn read_profile_prompt(
+    path: &Path,
+    profile: &str,
+    render_section: impl Fn(String) -> String,
+) -> Option<String> {
     let raw = fs::read_to_string(path).ok()?;
-    let sections = matching_profile_sections(&raw, profile);
+    let sections: Vec<_> = matching_profile_sections(&raw, profile)
+        .into_iter()
+        .map(render_section)
+        .collect();
     const MAX_CHARS: usize = 12_000;
     let (filtered, truncated) = join_complete_sections_with_limit(&sections, MAX_CHARS);
     if truncated {
@@ -221,7 +232,7 @@ fn read_shared_prompt_for_profile(path: &Path, profile: &str) -> Option<String> 
             profile,
             max_chars = MAX_CHARS,
             kept_chars = filtered.chars().count(),
-            "shared prompt exceeded character budget; truncated at a complete section boundary"
+            "profile prompt exceeded character budget; truncated at a complete section boundary"
         );
     }
     if filtered.trim().is_empty() {

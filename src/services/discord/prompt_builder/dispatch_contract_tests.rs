@@ -869,7 +869,15 @@ fn runtime_guide_uses_profile_budget_and_rereads_file() {
             .filter(|layer| layer.layer_name == LAYER);
         let layer = layers.next().expect("runtime guide layer");
         assert!(layer.enabled);
-        assert!(layer.chars as usize <= SECTION.chars().count() + 12_000);
+        assert!(layer.chars <= SECTION.chars().count() as i64 + 12_000);
+        assert!(layer.full_content.is_none());
+        assert!(
+            !layer
+                .redacted_preview
+                .as_deref()
+                .unwrap()
+                .contains("discord_1a7674eb4ee78df7")
+        );
         assert!(layers.next().is_none());
     }
     assert!(!missing.system_prompt.contains("discord-sendfile"));
