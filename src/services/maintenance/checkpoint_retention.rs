@@ -1,5 +1,5 @@
-use crate::services::discord::runtime_store::checkpoint_lock::CheckpointLock;
-use crate::services::maintenance::runtime_retention;
+use super::runtime_retention;
+use adk_runtime::services::discord::runtime_store::checkpoint_lock::CheckpointLock;
 use std::{
     collections::HashSet,
     fs,
@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub(super) fn prune_stale_checkpoint_files(dir: &Path, max_checkpoint_age: Duration) -> usize {
+pub fn prune_stale_checkpoint_files(dir: &Path, max_checkpoint_age: Duration) -> usize {
     let now = SystemTime::now();
     let Some(cutoff) = runtime_retention::cutoff(now) else {
         return 0;

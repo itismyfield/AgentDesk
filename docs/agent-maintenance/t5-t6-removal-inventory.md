@@ -199,7 +199,7 @@ T6 착수 시 **이 구간부터 다시 대사한다.**
 양 노드 main `f41b2dc2c9` 배포 후 원래 adk-cdx의 실제 streaming을 native source 본문과
 직접 대조해 확인했다. 9월 14일 03:08 KST(9월 13일 18:08 UTC)의 첫 frame 불확실성은
 역사적 관측이며 이후 **첫 frame FAIL 해석은 철회**한다.
-봇 `<bot-id>`의 메시지 `<message-id>`(채널 `<channel-id>`)는
+봇 `<bot-id>`의 메시지 `1548761098407125013`는
 9월 14일 03:23:40.450 KST 생성·03:57:31.116 KST 편집됐고 현재 root commentary와 일치했다.
 직전 연속 chunk ID는 `<previous-message-id-1>`·`<previous-message-id-2>`·`<previous-message-id-3>`이다.
 watcher의 `tmux_alive_relay_dead`·`last_relay_offset=0` 표시는 이 실제 배달을 반영하지 못했다.
