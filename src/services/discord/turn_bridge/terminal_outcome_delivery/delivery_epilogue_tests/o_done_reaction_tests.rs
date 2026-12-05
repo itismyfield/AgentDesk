@@ -145,19 +145,7 @@ async fn confirmed_o_turn(consumed: bool, fail_completion: bool) -> Vec<(char, b
 async fn confirmed_o_turn_marks_done_once_without_removing_done() {
     let ops = confirmed_o_turn(false, false).await;
     println!("user message reaction ops: {ops:?}");
-    let first_done = ops
-        .iter()
-        .position(|op| *op == ('✅', true))
-        .expect("done is added");
-    assert!(ops[..first_done].contains(&('✅', false)), "{ops:?}");
-    assert_eq!(
-        ops[first_done + 1..]
-            .iter()
-            .filter(|op| **op == ('✅', false))
-            .count(),
-        0,
-        "{ops:?}"
-    );
+    assert!(!ops.contains(&('✅', false)), "{ops:?}");
     assert_eq!(
         ops.iter().filter(|op| **op == ('✅', true)).count(),
         1,

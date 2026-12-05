@@ -4,6 +4,7 @@ use crate::services::discord::inflight::{
     save_stream_tick_state_if_bridge_authority,
 };
 use crate::services::tui_prompt_dedupe as dedupe;
+use std::sync::atomic::AtomicUsize;
 
 const SESSION: &str = "AgentDesk-codex-5755-idempotency";
 const CHANNEL: u64 = 5755;
@@ -39,6 +40,101 @@ fn rollout(root: &Path, id: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn deferred_codex_pane_blocks_markerless_rollout_publication() {
+    fixture(|root| {
+        let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
+        let (deferred, admitted) = ("AgentDesk-codex-deferred", SESSION);
+        let cwd = root.join("repo");
+        let home = root.join("codex");
+        let sessions_dir = home.join("sessions");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "CODEX_HOME",
+            &home,
+        );
+        let rollout_of = |at| {
+            let id = uuid::Uuid::new_v4().to_string();
+            let path = sessions_dir.join(format!("rollout-2026-10-01T00-00-00-{id}.jsonl"));
+            let header = serde_json::json!({"type": "session_meta",
+                "payload": {"id": id, "cwd": cwd, "originator": "codex-tui", "source": "cli"}});
+            std::fs::write(&path, format!("{header}\n")).unwrap();
+            std::fs::File::open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+            path
+        };
+        let recent = std::time::SystemTime::now();
+        rollout_of(recent - Duration::from_secs(5));
+        let deferred_rollout = rollout_of(recent);
+        assert_eq!(
+            crate::services::codex_tui::rollout_tail::latest_unclaimed_rollout_for_cwd_since(
+                &cwd,
+                std::time::SystemTime::UNIX_EPOCH,
+                &sessions_dir,
+                &HashSet::new(),
+            ),
+            Some(deferred_rollout.clone()),
+        );
+        tmux.live(deferred);
+        tmux.live(admitted);
+        tmux.cwd(&cwd);
+        let names = [deferred.to_owned(), admitted.to_owned()];
+        for name in &names {
+            crate::services::tmux_common::write_tmux_runtime_kind_marker(
+                name,
+                RuntimeHandoffKind::CodexTui,
+            )
+            .unwrap();
+        }
+        let mut hosts = HashMap::from([
+            (
+                names[0].clone(),
+                super::super::super::host_defer_gate::MirrorHost::Deferred,
+            ),
+            (
+                names[1].clone(),
+                MirrorHost::Tmux(TmuxMirrorEpoch::capture(admitted).unwrap()),
+            ),
+        ]);
+        let plan = codex_tui_rehydrate_plan(&names, &mut hosts);
+        let published = rehydrate_codex_tui_binding_transaction(
+            (admitted, &TmuxMirrorEpoch::capture(admitted).unwrap()),
+            CHANNEL,
+            &HashSet::new(),
+            &plan.reserved_rollout_paths,
+            &plan.duplicate_marker_paths,
+            plan.markerless_fallback_allowed_sessions.contains(admitted),
+            || {},
+        );
+        let calls = tmux.take_calls();
+        assert!(
+            calls.iter().all(|call| !call.contains(deferred)),
+            "{calls:?}"
+        );
+        assert!(!plan.markerless_fallback_allowed_sessions.contains(admitted));
+        assert!(
+            published.is_none(),
+            "A's newest rollout must never become B's source"
+        );
+        assert!(dedupe::runtime_binding_for_tmux_session(admitted).is_none());
+
+        let control = rehydrate_codex_tui_binding_transaction(
+            (admitted, &TmuxMirrorEpoch::capture(admitted).unwrap()),
+            CHANNEL,
+            &HashSet::new(),
+            &plan.reserved_rollout_paths,
+            &plan.duplicate_marker_paths,
+            true,
+            || {},
+        )
+        .expect("the legacy fallback would otherwise publish A's rollout for B");
+        assert_eq!(Path::new(&control.output_path), deferred_rollout);
+    });
+}
+
 fn rehydrate(observe: impl FnOnce()) -> Option<dedupe::TuiRuntimeBinding> {
     rehydrate_codex_tui_binding_transaction(
         (SESSION, &TmuxMirrorEpoch::capture(SESSION).unwrap()),
@@ -49,6 +145,31 @@ fn rehydrate(observe: impl FnOnce()) -> Option<dedupe::TuiRuntimeBinding> {
         false,
         observe,
     )
+}
+
+#[test]
+fn codex_idle_scanner_requires_the_user_record_newline() {
+    fixture(|root| {
+        let path = rollout(root, "partial");
+        let boundary = std::fs::metadata(&path).unwrap().len();
+        let partial = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"next prompt\"}]}}";
+        let header = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{header}{partial}")).unwrap();
+        let scan =
+            super::super::idle_transcript_scan::scan_codex_idle_rollout_for_prompt(&path, boundary)
+                .unwrap();
+        assert!(
+            matches!(scan, CodexIdleRolloutScan::NoPrompt { offset, .. } if offset == boundary),
+            "unsealed prompt was admitted: {scan:?}"
+        );
+        std::fs::write(&path, format!("{header}{partial}\n")).unwrap();
+        let scan =
+            super::super::idle_transcript_scan::scan_codex_idle_rollout_for_prompt(&path, boundary)
+                .unwrap();
+        assert!(
+            matches!(scan, CodexIdleRolloutScan::Prompt { prompt, .. } if prompt == "next prompt")
+        );
+    });
 }
 
 #[test]
@@ -422,4 +543,68 @@ fn codex_append_cold_boot_without_parked_custody_joins_and_releases_same_frame()
             "replaying row-a must not publish or move it to B"
         );
     });
+}
+
+#[test]
+fn codex_append_cold_boot_keeps_external_and_obligation_message_ids_optional() {
+    use crate::services::tui_input::human_frame::{self, history::append};
+    use append::{Admission, Decision};
+
+    for source_kind in ["external", "reply-obligation"] {
+        fixture(|root| {
+            let path = rollout(root, source_kind);
+            let target = format!("{source_kind}-target");
+            let row = format!("{source_kind}-row");
+            let frame =
+                human_frame::plain_inject(source_kind, "7504", "ann", "cold-optional", "input");
+            let registration = std::fs::metadata(&path).unwrap().len();
+            append::register(
+                (SESSION, "cold-optional", "7504"),
+                &path,
+                registration,
+                &frame,
+                &target,
+                None,
+                false,
+            )
+            .unwrap();
+            assert!(dedupe::register_injected_steer(
+                "codex",
+                SESSION,
+                "cold-optional",
+                &target,
+                None
+            ));
+            append::mark("cold-optional", &path, Admission::Admitted).unwrap();
+            dedupe::reset_state_for_tests();
+            assert!(!dedupe::codex_restore_has_custody(SESSION).unwrap());
+            let mut rx = dedupe::subscribe_observed_prompts();
+            assert_eq!(
+                append_cold_boot_completion(&path, &row, &target, &frame),
+                registration
+            );
+
+            assert!(
+                super::codex_marker::bootstrap(SESSION, &path, Some(source_kind.into())).is_some()
+            );
+            let restored = append::projection("codex", SESSION, "cold-optional").unwrap();
+            assert_eq!(restored.id, "cold-optional");
+            assert_eq!(restored.target_turn, target);
+            assert_eq!(
+                restored.message_id, None,
+                "{source_kind} has no Discord message id"
+            );
+            assert!(restored.admitted && restored.bound);
+            assert_eq!(restored.row.as_deref(), Some(row.as_str()));
+            assert_eq!(restored.decision, Some(Decision::Joined));
+            assert_eq!(
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .filter(|event| event.tmux_session_name == SESSION)
+                    .count(),
+                0,
+                "{source_kind} restoration must not publish a new input"
+            );
+            assert!(!dedupe::codex_restore_has_custody(SESSION).unwrap());
+        });
+    }
 }
