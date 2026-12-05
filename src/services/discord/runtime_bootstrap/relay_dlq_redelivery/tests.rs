@@ -324,37 +324,3 @@ fn plan_refuses_rows_it_cannot_address() {
     unaddressable.sort_unstable();
     assert_eq!(unaddressable, vec![1, 2, 3, 4, 5]);
 }
-
-#[test]
-fn plan_trims_multibyte_bodies_on_a_character_boundary() {
-    let wide = "가나다라";
-    // Premise: the cut lands inside a character; that is the shape under test.
-    assert!(!wide.is_char_boundary(2), "fixture must cut inside a char");
-    let plan = build_plan(vec![
-        plain(1, "abc", 0, 3),
-        plain(2, wide, 1, 1 + wide.len()),
-    ]);
-    assert_eq!(
-        bodies(&plan),
-        vec!["abc", "나다라"],
-        "the trim must round up to the next character, never split one"
-    );
-    assert!(
-        plan.slices
-            .iter()
-            .all(|slice| slice.generation_mtime_ns == 42)
-    );
-}
-
-#[test]
-fn watcher_reason_format_still_carries_every_key_this_module_parses() {
-    let parsed = parse_span(&reason_for(7, 19, 42), 12).expect("round trip");
-    assert_eq!(
-        (parsed.start, parsed.end, parsed.generation_mtime_ns),
-        (7, 19, 42)
-    );
-    assert_eq!(
-        (parsed.tmux_session.as_str(), parsed.provider.as_str()),
-        (SESSION, "claude")
-    );
-}

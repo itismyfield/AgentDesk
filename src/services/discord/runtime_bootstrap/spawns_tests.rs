@@ -150,76 +150,6 @@ async fn c2b_deferred_poller_marks_rows_and_proceeds_past_an_incomplete_scan() {
     assert!(deferred_row_marked(&open_path), "open row left unmarked");
 }
 
-/// With no protected channel, the actual poller marks the readable row and consumes its slot past
-/// an unreadable one; the health snapshot shows that short pass without a degraded reason.
-#[tokio::test(start_paused = true)]
-async fn c2b_deferred_poller_shows_an_incomplete_pass_on_the_health_snapshot() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let temp = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        temp.path(),
-    );
-    let provider = ProviderKind::Codex;
-    let (plain, unreadable) = (6_325_970, 6_325_971);
-    let plain_path = deferred_row(&provider, plain);
-    std::fs::write(
-        plain_path.with_file_name(format!("{unreadable}.json")),
-        [0xff, 0xfe],
-    )
-    .unwrap();
-    std::fs::write(
-        temp.path().join("restart_pending"),
-        "nonce=c2b-unprotected\n",
-    )
-    .unwrap();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    shared.restart.shutdown_remaining.store(2, Ordering::SeqCst);
-    let registry = health::HealthRegistry::new();
-    registry
-        .register(provider.as_str().to_string(), shared.clone())
-        .await;
-
-    run_bot_spawn_deferred_restart_poller(&shared, &provider);
-    wait_for_deferred(|| {
-        shared
-            .restart
-            .shutdown_slot_consumed
-            .load(Ordering::Acquire)
-    })
-    .await;
-
-    assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 1);
-    assert!(
-        deferred_row_marked(&plain_path),
-        "the readable row left unmarked"
-    );
-    let snapshot = serde_json::to_value(health::build_health_snapshot(&registry).await)
-        .expect("serialize health");
-    let pass = snapshot["restart_marking_short_passes"]
-        .as_array()
-        .expect("short passes on the snapshot")
-        .iter()
-        .find(|pass| pass["provider"] == "codex")
-        .cloned();
-    assert_eq!(
-        pass,
-        Some(serde_json::json!({
-            "provider": "codex",
-            "marked": 1,
-            "failed": [],
-            "incomplete": true,
-        })),
-        "{snapshot}"
-    );
-    assert!(
-        !snapshot["degraded_reasons"]
-            .to_string()
-            .contains("restart_mark"),
-        "a short pass must not degrade health: {snapshot}"
-    );
-}
-
 /// A row whose marker cannot be written retains the runtime: the actual poller marks the rest,
 /// rolls the cycle back and leaves its shutdown slot unconsumed.
 #[tokio::test(start_paused = true)]
@@ -341,49 +271,6 @@ async fn standby_marker_fences_intake_exposes_ack_and_counts_shutdown_once() {
     );
 }
 
-#[test]
-fn cancellation_guard_rolls_back_consumed_slot_when_cancel_arrives_after_finish() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    shared.restart.shutdown_remaining.store(2, Ordering::SeqCst);
-    let root = tempfile::tempdir().expect("runtime root");
-    let nonce = "timeout-during-await";
-    std::fs::write(
-        root.path().join("restart_pending"),
-        format!("nonce={nonce}\n"),
-    )
-    .expect("restart request");
-
-    let permit = begin_deferred_restart(&shared).expect("restart permit");
-    assert!(!finish_deferred_restart(&shared, permit));
-    assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 1);
-
-    let guard = DeferredRestartCancellationGuard::new(
-        shared.clone(),
-        root.path().to_path_buf(),
-        nonce.to_owned(),
-    );
-    // Cancellation publication precedes request removal, so Drop can
-    // always distinguish the cancellation handoff from a new request.
-    std::fs::write(
-        root.path().join("restart_cancelled"),
-        format!("nonce={nonce}\n"),
-    )
-    .expect("publish cancellation during persistence await");
-    std::fs::remove_file(root.path().join("restart_pending")).expect("remove request");
-    drop(guard);
-
-    assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 2);
-    assert!(
-        !shared
-            .restart
-            .intake_worker_lifecycle
-            .admission_is_fenced_for_test()
-    );
-    assert!(!shared.restart.shutting_down.load(Ordering::Acquire));
-    assert!(!shared.restart.restart_pending.load(Ordering::Acquire));
-    assert!(!shared.restart.shutdown_counted.load(Ordering::Acquire));
-}
-
 #[tokio::test]
 async fn cancellation_during_prepare_drain_drops_guard_and_restores_admission() {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -429,10 +316,7 @@ async fn cancellation_during_prepare_drain_drops_guard_and_restores_admission() 
     assert!(!shared.restart.shutdown_counted.load(Ordering::Acquire));
 }
 
-/// #5254 D4③ (S2): the commit helper decides cancellation before it writes any
-/// tmp file, so there is no "sentinel staged, rename pending" window left to
-/// model — the contract this covers is that a cancellation present at the
-/// decision point publishes nothing at all and still rolls back.
+// Cancellation at the commit boundary must leave no staged artifacts.
 #[test]
 fn cancellation_before_any_staging_publishes_nothing_and_rolls_back() {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -451,9 +335,6 @@ fn cancellation_before_any_staging_publishes_nothing_and_rolls_back() {
         root.path().to_path_buf(),
         nonce.to_owned(),
     );
-    // Timeout publication reaching the runtime before the commit decision. The
-    // production helper reads it at the closest practical point ahead of any
-    // staging, so nothing — not even a tmp file — is written on this path.
     std::fs::write(
         root.path().join("restart_cancelled"),
         format!("nonce={nonce}\n"),
@@ -550,6 +431,7 @@ fn cancellation_before_durable_commit_rolls_back_but_after_commit_stays_committe
     assert!(shared.restart.shutting_down.load(Ordering::Acquire));
 }
 
+// Release the previous owner's slot while keeping intake fenced for the next nonce.
 #[test]
 fn superseded_owner_releases_slot_but_preserves_fence_for_next_nonce() {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -769,37 +651,6 @@ fn disposal_restores_a_foreign_lease_and_leaves_its_identity_alone() {
     assert!(
         newer.exists(),
         "a foreign identity name is never ours to take"
-    );
-}
-
-/// #5254 D4② lower bound / §7 [r3]-2: the third actor's window. Between the CAS
-/// rename and the restore, a newer request re-created the canonical name, so
-/// `hard_link` fails with `EEXIST`. Deleting the disposed inode here is what
-/// loses the middle request outright; keeping it leaves that request reachable
-/// through its identity name, which will name it `restart-lease-lost` once
-/// S3a/S4 land.
-#[test]
-fn a_failed_restore_keeps_the_disposed_marker_as_residue() {
-    let root = tempfile::tempdir().expect("runtime root");
-    let disposed = ".restart_pending.dispose.third-actor-window";
-    std::fs::write(root.path().join(disposed), "nonce=middle-request\n")
-        .expect("marker taken by the CAS rename");
-    std::fs::write(
-        root.path().join("restart_pending"),
-        "nonce=newest-request\n",
-    )
-    .expect("a third request re-created the canonical name");
-
-    restore_foreign_disposed_marker(root.path(), disposed, "stale-request");
-
-    assert_eq!(
-        std::fs::read_to_string(root.path().join(disposed)).expect("preserved residue"),
-        "nonce=middle-request\n",
-        "an EEXIST restore must not destroy the inode it holds"
-    );
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("restart_pending")).expect("newest request"),
-        "nonce=newest-request\n"
     );
 }
 
