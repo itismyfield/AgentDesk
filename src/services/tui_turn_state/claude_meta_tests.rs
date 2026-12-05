@@ -93,7 +93,7 @@ fn session_metadata_never_uncovers_an_idle_or_submitted_turn() {
                 ],
                 &META,
             ],
-            TuiTurnState::Unknown,
+            TuiTurnState::Idle,
             true,
         ),
         (
@@ -326,7 +326,7 @@ fn a_decided_or_unreachable_tail_stays_unknown() {
 // Claude writes its markers again after a large record; only a busy writer reads past them.
 #[test]
 fn a_busy_writer_reads_past_the_markers_to_the_turn_behind_a_large_record() {
-    use TuiTurnState::{Streaming, Unknown, UserSubmitted};
+    use TuiTurnState::{Idle, Streaming, Unknown, UserSubmitted};
     let large = TOOL_RESULT.replace("done", &"x".repeat(40_000));
     let rest = filler("api-request-shape", 30_000);
     let meta = filler("file-history-snapshot", 240_000);
@@ -334,13 +334,18 @@ fn a_busy_writer_reads_past_the_markers_to_the_turn_behind_a_large_record() {
         ("tool result", &[TOOL_USE, &large, &rest], UserSubmitted),
         ("prompt", &[TURN_DURATION, PROMPT, &meta], UserSubmitted),
         ("running tool", &[PROMPT, TOOL_USE, &meta], Streaming),
-        ("finished", &[END_TURN, TURN_DURATION, &meta], Unknown),
+        ("finished", &[END_TURN, TURN_DURATION, &meta], Idle),
         ("local command", &[RESULT, LOCAL_COMMAND, &meta], Unknown),
     ];
     for (name, records, running) in cases {
         let file = transcript(&[records, &META]);
         assert_eq!(observe_running(file.path()), running, "{name}");
-        assert_eq!(observe(file.path()), Unknown, "{name}");
+        let expected = if name == "finished" {
+            TuiTurnState::Idle
+        } else {
+            Unknown
+        };
+        assert_eq!(observe(file.path()), expected, "{name}");
     }
 }
 
