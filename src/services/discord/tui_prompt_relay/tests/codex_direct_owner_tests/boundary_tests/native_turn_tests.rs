@@ -2,6 +2,38 @@
 //! names no turns keeps the text search, and a steering input joins the turn it names.
 use super::*;
 
+pub(super) async fn rotate_parked_receipt(fx: &mut Fixture) {
+    use super::handoff_tests::{deliver_direct_terminal, native_receipts};
+    use crate::services::discord::outbound::delivery_record::record_historical_pinned_delivery;
+
+    let channel = fx.codex.channel.get();
+    let parked = native_receipts(channel)[0].clone();
+    // The synthetic historical receipts sit outside the fixture's rollout ranges.
+    for index in 0..31 {
+        let mut source = parked.source.clone();
+        let start = (1 << 40) + index;
+        source.range = (start, start + 1);
+        source.turn_nonce = format!("historical-fixture-{index}");
+        record_historical_pinned_delivery(&source, start).unwrap();
+    }
+    let full = native_receipts(channel);
+    assert_eq!(full.len(), 32);
+    assert_eq!(full[0], parked);
+
+    deliver_direct_terminal(fx, 131, true).await;
+
+    let rotated = native_receipts(channel);
+    assert_eq!(rotated.len(), 32);
+    assert!(
+        rotated
+            .iter()
+            .all(|receipt| receipt.source != parked.source),
+        "the parked receipt must be evicted"
+    );
+    assert_eq!(rotated[..31], full[1..]);
+    assert_eq!(fx.sent("DIRECT_6903_ANSWER_").len(), 1);
+}
+
 /// An answer and `task_complete` as a Codex that names no turns writes them.
 fn legacy_answer(text: &str) -> String {
     rollout_line(serde_json::json!({"type": "response_item", "payload": {

@@ -1,5 +1,6 @@
 use anyhow::{Result, anyhow};
 mod agent_start;
+mod definition_reads;
 mod execution_modes;
 mod recovery;
 mod retirement;
@@ -682,31 +683,6 @@ impl RoutineStore {
         Ok(())
     }
 
-    pub async fn list_routines(
-        &self,
-        agent_id: Option<&str>,
-        status: Option<&str>,
-    ) -> Result<Vec<RoutineRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT id, agent_id, script_ref, name, status, execution_strategy,
-                   schedule, next_due_at, last_run_at, last_result, checkpoint,
-                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
-                   created_at, updated_at
-            FROM routines
-            WHERE ($1::text IS NULL OR agent_id = $1)
-              AND ($2::text IS NULL OR status = $2)
-            ORDER BY created_at DESC, id ASC
-            "#,
-        )
-        .bind(agent_id)
-        .bind(status)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list routines: {e}"))
-    }
-
     /// Routines that have been stuck in `paused` since before `threshold`.
     ///
     /// A `paused` routine is excluded from claims, so `updated_at` stops moving
@@ -862,24 +838,6 @@ impl RoutineStore {
 
         tx.commit().await?;
         Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn get_routine(&self, routine_id: &str) -> Result<Option<RoutineRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT id, agent_id, script_ref, name, status, execution_strategy,
-                   schedule, next_due_at, last_run_at, last_result, checkpoint,
-                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
-                   created_at, updated_at
-            FROM routines
-            WHERE id = $1
-            "#,
-        )
-        .bind(routine_id)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("get routine {routine_id}: {e}"))
     }
 
     pub async fn list_runs(&self, routine_id: &str, limit: i64) -> Result<Vec<RoutineRunRecord>> {
@@ -2409,42 +2367,6 @@ impl RoutineStore {
         .execute(&*self.pool)
         .await
         .map_err(|e| anyhow!("schedule routine agent retry {run_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
-    /// Records the concrete tmux session a fresh-strategy run owns (#3022).
-    ///
-    /// Called once the headless agent turn has been started and its backing
-    /// session is up, so the run row carries positive, run-specific ownership
-    /// proof. Boot recovery uses this to reap the exact orphaned fresh session
-    /// after a dcserver restart, instead of guessing the "latest session in the
-    /// routine log thread" — which after a restart can no longer be attributed
-    /// to the run, or could match an unrelated session sharing the thread.
-    ///
-    /// Guarded on `status = 'running'` so a run that already finished (and was
-    /// torn down) is not re-stamped; the in-line completion path tears the
-    /// session down itself, so a late ownership stamp would only be a harmless
-    /// dangling name. Returns `true` when the running run row was updated.
-    pub async fn set_run_owned_tmux_session(
-        &self,
-        run_id: &str,
-        owned_tmux_session: &str,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET owned_tmux_session = $2,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status = 'running'
-            "#,
-        )
-        .bind(run_id)
-        .bind(owned_tmux_session)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("record routine run owned session {run_id}: {e}"))?;
 
         Ok(result.rows_affected() == 1)
     }
