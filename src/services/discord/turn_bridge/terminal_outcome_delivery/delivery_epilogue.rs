@@ -331,7 +331,7 @@ pub(super) async fn handle_delivery_epilogue(
             if ctx.provider_failure {
                 *state.input_marked = tv_fail(&shared_owned, channel_id, user_msg_id, inflight_generation, "fail").await;
             } else if input_confirmed {
-                *state.input_marked = tv_done(&shared_owned, channel_id, user_msg_id, inflight_generation, "done").await;
+                *state.input_marked = tv_done(&shared_owned, channel_id, user_msg_id, inflight_generation, "bridge_terminal_delivery").await;
             }
         }
 
