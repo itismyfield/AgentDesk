@@ -630,7 +630,7 @@ pub(crate) mod tests {
         );
     }
 
-    // #8468 review P1-3: a drain waiting in acquire must not stall the pool sample history.
+    // A drain waiting in acquire must not stall the pool sample history.
     #[tokio::test(flavor = "current_thread")]
     async fn census_samples_pool_while_drain_waits_for_a_connection() {
         let db = TestPostgresDb::create().await;
