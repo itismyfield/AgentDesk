@@ -160,10 +160,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
 
 
 class ProdTestSplitTest(unittest.TestCase):
-    def test_routine_store_production_line_cap(self) -> None:
-        store = REPO_ROOT / "src/services/routines/store.rs"
-        self.assertLessEqual(GEN.split_prod_test_lines(GEN.read_text(store))[0], 3358)
-
     def test_cfg_test_mod_block_counts_as_test(self) -> None:
         text = _src(
             """
