@@ -42,9 +42,45 @@ pub struct ClearEnd {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Records {
+struct Records<T> {
     schema: u32,
-    records: Vec<ClearEnd>,
+    records: T,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum LaunchEnd {
+    Pending { end: ClearEnd, process: PaneProcess },
+    Confirmed(ClearEnd),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PaneProcess {
+    pub pid: u32,
+    pub group: u32,
+    pub starttime: Option<u64>,
+    pub macos_lstart_hash: Option<u64>,
+}
+
+#[cfg(unix)]
+impl PaneProcess {
+    pub(crate) fn gone(&self) -> bool {
+        use crate::services::process::{
+            ProcessGroupProbe, ProcessIdentity, ProcessIdentityProbe, process_group_probe,
+        };
+
+        let valid = |id| (2..=i32::MAX as u32).contains(&id);
+        valid(self.pid)
+            && valid(self.group)
+            && ProcessIdentity::from_persisted(
+                self.starttime.map(u128::from),
+                self.macos_lstart_hash.map(u128::from),
+            )
+            .probe(self.pid)
+                == ProcessIdentityProbe::GoneOrReused
+            && process_group_probe(self.group) == ProcessGroupProbe::Gone
+    }
 }
 
 /// How an append left the record: durable, or published by its rename but with its directory
@@ -81,7 +117,7 @@ pub fn read(runtime_root: &Path, channel: u64) -> Result<Vec<ClearEnd>, String> 
     read_in(&runtime_root.join(DIR_NAME), channel)
 }
 
-fn read_in(dir: &Path, channel: u64) -> Result<Vec<ClearEnd>, String> {
+fn read_in<T: serde::de::DeserializeOwned>(dir: &Path, channel: u64) -> Result<Vec<T>, String> {
     let file = match fs::File::open(path(dir, channel)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -94,7 +130,8 @@ fn read_in(dir: &Path, channel: u64) -> Result<Vec<ClearEnd>, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("clear ends exceed their size limit".into());
     }
-    let records: Records = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let records: Records<Vec<T>> =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     if records.schema != SCHEMA {
         return Err(format!("clear ends schema {}", records.schema));
     }
@@ -103,26 +140,71 @@ fn read_in(dir: &Path, channel: u64) -> Result<Vec<ClearEnd>, String> {
 
 /// Adds `record`, dropping the oldest past `MAX_RECORDS`; an error means nothing was published.
 pub fn append(runtime_root: &Path, record: ClearEnd) -> Result<Appended, String> {
-    append_in(&runtime_root.join(DIR_NAME), record)
+    let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = runtime_root.join(DIR_NAME);
+    let channel = record.channel;
+    let appended = append_in(&dir, channel, record)?;
+    version_sender(channel).send_modify(|version| *version += 1);
+    super::wake::wake(channel);
+    Ok(appended)
 }
 
+#[cfg(unix)]
 pub(crate) fn append_launch_absence(
     runtime_root: &Path,
     record: ClearEnd,
+    process: Option<PaneProcess>,
 ) -> Result<Appended, String> {
-    append_in(&runtime_root.join(ABSENT_DIR), record)
+    let dir = runtime_root.join(ABSENT_DIR);
+    let channel = record.channel;
+    let _lock = launch_lock(&dir)?;
+    let mut records: Vec<LaunchEnd> = read_in(&dir, channel)?;
+    if records.iter().any(|entry| {
+        matches!(entry, LaunchEnd::Pending { end, .. }
+            if end.execution_nonce == record.execution_nonce && end.tmux_session == record.tmux_session)
+    }) {
+        // A later tmux absence probe cannot bypass the process check already owed.
+        return Ok(Appended::Durable);
+    }
+    let entry = match process {
+        Some(process) if !process.gone() => LaunchEnd::Pending {
+            end: record,
+            process,
+        },
+        _ => LaunchEnd::Confirmed(record),
+    };
+    push_bounded(&mut records, entry);
+    write_in(&dir, channel, &records)
 }
 
-fn append_in(dir: &Path, record: ClearEnd) -> Result<Appended, String> {
-    let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
-    let channel = record.channel;
-    let target = path(dir, channel);
+#[cfg(unix)]
+fn launch_lock(dir: &Path) -> Result<durable::LockedFile, String> {
     durable::ensure_dir(dir).map_err(|error| error.to_string())?;
-    durable::sweep_tmp(dir).map_err(|error| error.to_string())?;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("records.lock"))
+        .map_err(|error| error.to_string())?;
+    durable::LockedFile::lock(file).map_err(|error| error.to_string())
+}
+
+fn append_in(dir: &Path, channel: u64, record: ClearEnd) -> Result<Appended, String> {
+    durable::ensure_dir(dir).map_err(|error| error.to_string())?;
     let mut records = read_in(dir, channel).unwrap_or_default();
+    push_bounded(&mut records, record);
+    write_in(dir, channel, &records)
+}
+
+fn push_bounded<T>(records: &mut Vec<T>, record: T) {
     records.push(record);
     let excess = records.len().saturating_sub(MAX_RECORDS);
     records.drain(..excess);
+}
+
+fn write_in<T: Serialize>(dir: &Path, channel: u64, records: &[T]) -> Result<Appended, String> {
+    let target = path(dir, channel);
+    durable::sweep_tmp(dir).map_err(|error| error.to_string())?;
     let schema = SCHEMA;
     let bytes = serde_json::to_vec(&Records { schema, records }).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_BYTES {
@@ -136,23 +218,54 @@ fn append_in(dir: &Path, record: ClearEnd) -> Result<Appended, String> {
         }
         Err(error) => return Err(error.to_string()),
     };
-    if dir.ends_with(DIR_NAME) {
-        version_sender(channel).send_modify(|version| *version += 1);
-        super::wake::wake(channel);
-    }
     Ok(appended)
 }
 
+#[cfg(unix)]
+fn confirm_pending(dir: &Path, channel: u64, host: Option<&str>) -> Result<Vec<LaunchEnd>, String> {
+    let _lock = launch_lock(dir)?;
+    let mut records: Vec<LaunchEnd> = read_in(dir, channel)?;
+    let mut changed = false;
+    for entry in &mut records {
+        if let LaunchEnd::Pending { end, process } = entry
+            && end.host.as_deref() == host
+            && process.gone()
+        {
+            // Keep the binding fence and timestamp of the original tmux absence observation.
+            *entry = LaunchEnd::Confirmed(end.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        write_in(dir, channel, &records)?;
+    }
+    Ok(records)
+}
+
 impl OStore {
-    pub(crate) fn first_claude_ends(&self, channel: u64) -> Result<Vec<ClearEnd>, String> {
+    pub(crate) fn first_claude_ends(
+        &self,
+        channel: u64,
+        _host: Option<&str>,
+    ) -> Result<Vec<ClearEnd>, String> {
         let root = self.root.parent().ok_or("the store has no runtime root")?;
         let mut records = read(root, channel)?;
         records.retain(|end| end.basis == "confirmed_clear");
-        records.extend(
-            read_in(&root.join(ABSENT_DIR), channel)?
-                .into_iter()
-                .filter(|end| end.basis == LAUNCH_ABSENCE),
-        );
+        let dir = root.join(ABSENT_DIR);
+        let launch_ends: Vec<LaunchEnd> = read_in(&dir, channel)?;
+        #[cfg(unix)]
+        let launch_ends = if launch_ends.iter().any(|entry| {
+            matches!(entry,
+            LaunchEnd::Pending { end, .. } if end.host.as_deref() == _host)
+        }) {
+            confirm_pending(&dir, channel, _host)?
+        } else {
+            launch_ends
+        };
+        records.extend(launch_ends.into_iter().filter_map(|entry| match entry {
+            LaunchEnd::Confirmed(end) if end.basis == LAUNCH_ABSENCE => Some(end),
+            _ => None,
+        }));
         Ok(records)
     }
 }

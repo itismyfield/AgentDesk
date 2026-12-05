@@ -4,11 +4,12 @@ use std::sync::OnceLock;
 
 use crate::services::claude::host_gate;
 use crate::services::platform::tmux::{self, PaneLiveness, SessionPresence};
-use crate::services::process::{
-    ProcessGroupProbe, ProcessIdentity, ProcessIdentityProbe, process_group_probe,
-};
+use crate::services::process::{ProcessIdentity, ProcessIdentityProbe};
 use crate::services::tmux_common;
-use crate::services::tui_o::store::{clear_end, no_channel_store};
+use crate::services::tui_o::store::{
+    clear_end::{self, PaneProcess},
+    no_channel_store,
+};
 use crate::services::tui_prompt_dedupe::{
     binding_context::{self, SpawnNonceMarker},
     binding_events::{self, BindingTarget},
@@ -34,7 +35,7 @@ pub(in crate::services::claude) fn presence(
             && host_gate::tmux_marked(tmux)
             && let Some(end) = capture(tmux, Some(channel))
         {
-            end.record();
+            end.record(None);
         }
         Ok(present)
     })
@@ -95,10 +96,10 @@ fn capture(tmux: &str, expected_channel: Option<u64>) -> Option<End> {
 }
 
 impl End {
-    fn record(mut self) {
+    fn record(mut self, process: Option<PaneProcess>) {
         self.record.ended_at = chrono::Utc::now();
         let channel = self.record.channel;
-        if let Err(error) = clear_end::append_launch_absence(&self.root, self.record) {
+        if let Err(error) = clear_end::append_launch_absence(&self.root, self.record, process) {
             super::warn_launch_evidence(
                 None,
                 Some(channel),
@@ -117,7 +118,7 @@ pub(crate) fn before_missing_cleanup(tmux: &str) {
             && tmux::session_presence(tmux) == SessionPresence::Missing
             && crate::services::session_backend::process_session_pid(tmux).is_none()
         {
-            end.record();
+            end.record(None);
         }
     });
 }
@@ -129,16 +130,11 @@ pub(crate) fn kill(tmux: &str, close: impl FnOnce() -> bool) -> bool {
             return None;
         }
         let end = capture(tmux, None)?;
-        Some((end, PaneProcess::capture(tmux)?))
+        Some((end, capture_pane_process(tmux)?))
     })
     .flatten();
     let killed = close();
     if let Some((end, process)) = old {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        // tmux can return before the killed pane's process group has been reaped.
-        while !process.gone() && std::time::Instant::now() < deadline && killed {
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
         tmux_common::try_with_tmux_source_authority(tmux, |_| {
             let same = capture(tmux, Some(end.record.channel)).is_some_and(|current| {
                 current.record.binding_seq == end.record.binding_seq
@@ -146,49 +142,40 @@ pub(crate) fn kill(tmux: &str, close: impl FnOnce() -> bool) -> bool {
                     && current.record.source == end.record.source
             });
             if same
-                && process.gone()
                 && tmux::session_presence(tmux) == SessionPresence::Missing
                 && crate::services::session_backend::process_session_pid(tmux).is_none()
             {
-                end.record();
+                end.record(Some(process));
             }
         });
     }
     killed
 }
 
-struct PaneProcess {
-    pid: u32,
-    group: u32,
-    identity: ProcessIdentity,
-}
-
-impl PaneProcess {
-    fn capture(tmux: &str) -> Option<Self> {
-        let pid = tmux::pane_pid(tmux)?;
-        let identity = ProcessIdentity::capture(pid);
-        let process_id = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 1)?;
-        // SAFETY: getpgid only observes the process named by a validated positive PID.
-        let pgid = unsafe { libc::getpgid(process_id) };
-        let group = if pgid > 1 {
-            std::primitive::u32::try_from(pgid).ok()?
-        } else if identity.probe(pid) == ProcessIdentityProbe::GoneOrReused
-            && tmux::pane_liveness(tmux) == PaneLiveness::DeadOrAbsent
-        {
-            // A retained dead pane has lost its process. Its PTY leader used its PID as PGID.
-            pid
-        } else {
-            return None;
-        };
-        Some(Self {
-            pid,
-            group,
-            identity,
-        })
-    }
-
-    fn gone(&self) -> bool {
-        self.identity.probe(self.pid) == ProcessIdentityProbe::GoneOrReused
-            && process_group_probe(self.group) == ProcessGroupProbe::Gone
-    }
+fn capture_pane_process(tmux: &str) -> Option<PaneProcess> {
+    let pid = tmux::pane_pid(tmux)?;
+    let identity = ProcessIdentity::capture(pid);
+    let process_id = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 1)?;
+    // SAFETY: getpgid only observes the process named by a validated positive PID.
+    let pgid = unsafe { libc::getpgid(process_id) };
+    let group = if pgid > 1 {
+        std::primitive::u32::try_from(pgid).ok()?
+    } else if identity.probe(pid) == ProcessIdentityProbe::GoneOrReused
+        && tmux::pane_liveness(tmux) == PaneLiveness::DeadOrAbsent
+    {
+        // A retained dead pane has lost its process. Its PTY leader used its PID as PGID.
+        pid
+    } else {
+        return None;
+    };
+    Some(PaneProcess {
+        pid,
+        group,
+        starttime: identity
+            .persisted_starttime()
+            .and_then(|value| value.try_into().ok()),
+        macos_lstart_hash: identity
+            .persisted_macos_lstart_hash()
+            .and_then(|value| value.try_into().ok()),
+    })
 }
