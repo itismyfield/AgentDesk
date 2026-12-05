@@ -202,6 +202,7 @@ decision-request/NoDiscard.cfg	DecisionRequest	NoFailureQueue	-
 decision-request/NoIntakeGuard.cfg	DecisionRequest	NoIntakeLeak	-
 decision-request/NoJournal.cfg	DecisionRequest	JournalBeforeWrite	-
 decision-request/NoOfflineSettle.cfg	DecisionRequest	-	AbandonedEnds
+decision-request/NoPostJournal.cfg	DecisionRequest	OnePost	-
 decision-request/NoRecovery.cfg	DecisionRequest	-	EventuallySettled
 decision-request/NoSweep.cfg	DecisionRequest	-	ClosedLeavesNothing
 decision-request/NoSweepNotice.cfg	DecisionRequest	NoDecisionNotice	-
@@ -213,6 +214,7 @@ decision-request/PostFailure.cfg	DecisionRequest	-	-
 decision-request/PreserveCheck.cfg	DecisionRequest	PreservedNeedsApproval	-
 decision-request/PreservedReach.cfg	DecisionRequest	NeverPreserved	-
 decision-request/Provenance.cfg	DecisionRequest	PreservedNeedsApproval	-
+decision-request/Publication.cfg	DecisionRequest	-	-
 decision-request/RePost.cfg	DecisionRequest	OnePost	-
 decision-request/RetryClosed.cfg	DecisionRequest	NoRearmAfterClose	-
 decision-request/TempHolderId.cfg	DecisionRequest	LiveHolderKeeps	-
@@ -221,6 +223,7 @@ decision-request/WideSweep.cfg	DecisionRequest	OthersKept	-
 deploy-restart/PeerDeployRestart.cfg	PeerDeployRestart	-	-
 deploy-restart/PeerDeployRestartAnyProof.cfg	PeerDeployRestart	AckRequiresOwnProof	-
 deploy-restart/PeerDeployRestartMain.cfg	PeerDeployRestart	-	DeployConfirmed
+dispatch-status-patch/DispatchStatusPatch.cfg	DispatchStatusPatch	-	-
 e2e-run-lease/admission/admission-duplicate_child.cfg	InstanceAdmission	NoDualGateway	-
 e2e-run-lease/admission/admission-foreign_cleanup.cfg	InstanceAdmission	NoForeignCleanup	-
 e2e-run-lease/admission/admission-late_spawn.cfg	InstanceAdmission	NoSpawnAfterDeadline	-
@@ -327,6 +330,7 @@ gateway-lease/GatewayBootShutdownMultiNoExit.cfg	GatewayBootShutdown	-	BarrierEn
 gateway-lease/GatewayBootShutdownMultiNoHandoff.cfg	GatewayBootShutdown	-	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiNoMark.cfg	GatewayBootShutdown	NoStartAfterTerm	-
 gateway-lease/GatewayBootShutdownMultiStuckLease.cfg	GatewayBootShutdown	-	BarrierEnds
+gateway-lease/GatewayBootShutdownMultiStuckLeaseAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownSingleAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownSingleBefore.cfg	GatewayBootShutdown	-	BarrierEnds
 gateway-lease/GatewayLeaseAfter.cfg	GatewayLease	-	-
@@ -351,6 +355,8 @@ gateway-lease/GatewayTenureR3Handback.cfg	GatewayTenureQueue	NoHandledRequeue,No
 gateway-lease/GatewayTenureR3HandbackNoExec.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoUnsettledDrop,NoLeaselessRetryBlock	-
 gateway-lease/GatewayTenureSlice1Failover.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoDuplicateRun	-
 gateway-lease/GatewayTenureSlice1Handback.cfg	GatewayTenureQueue	-	-
+herdr-durable-lock/HerdrDurableLock.cfg	HerdrDurableLock	-	-
+herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate	-
 host-migration/HostMigration.cfg	HostMigration	NoDeadlock,RecordMatchesProcesses	-
 host-migration/HostMigrationClean.cfg	HostMigration	-	-
 host-migration/HostMigrationIdOnly.cfg	HostMigration	NoDeadlock	-
@@ -1185,6 +1191,7 @@ input-single-path/NativeCompletionRecordFixedHeldIntakeResidue.cfg	NativeComplet
 input-single-path/NativeCompletionRecordFixedIntakeResidue.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedNoDispatchId.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedNormal.cfg	NativeCompletionRecord	-	-
+input-single-path/NativeCompletionRecordFixedNotSentCopyIntakeResidue.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedPromptOnlyId.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedRegistryContended.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedUnreadable.cfg	NativeCompletionRecord	-	-
@@ -1197,6 +1204,7 @@ input-single-path/NativeCompletionRecordInputReactionBootBefore.cfg	NativeComple
 input-single-path/NativeCompletionRecordInputReactionLiveBefore.cfg	NativeCompletionRecord	-	InputEventuallyDone
 input-single-path/NativeCompletionRecordIntakeResidueBefore.cfg	NativeCompletionRecord	-	SettledIntakeResidueEventuallyClears
 input-single-path/NativeCompletionRecordNativeWithoutIdBefore.cfg	NativeCompletionRecord	WorkAtMostOnce	-
+input-single-path/NativeCompletionRecordNotSentCopyHoldsBefore.cfg	NativeCompletionRecord	-	SettledIntakeResidueEventuallyClears
 input-single-path/NativeCompletionRecordOrderingBefore.cfg	NativeCompletionRecord	NoCleanupBeforeRecordStage	ScheduledEventuallySettles,TranscriptEventuallyRecorded,WorkEventuallyCompleted
 input-single-path/NativeCompletionRecordRegistryContendedBefore.cfg	NativeCompletionRecord	-	ScheduledEventuallySettles,TranscriptEventuallyRecorded,WorkEventuallyCompleted
 input-single-path/NativeCompletionRecordSelectorBefore.cfg	NativeCompletionRecord	-	SelectorEventuallyStored
@@ -1554,6 +1562,7 @@ outbox-transaction/OutboxTransactionPreSource.cfg	OutboxTransaction	SourceDecisi
 outbox-transaction/OutboxTransactionPreobserve.cfg	OutboxTransaction	ProviderObservationPointPreserved,InsertUsesObservedDesignation	-
 outbox-transaction/OutboxTransactionService.cfg	OutboxTransaction	-	-
 outbox-transaction/OutboxTransactionSplitInsert.cfg	OutboxTransaction	AtomicCompletion,CommittedNoticeExactlyOnce,RollbackHasNoNewNotice,SameTransaction	-
+record-lock/RecordLock.cfg	RecordLock	-	-
 replay-evidence/CurrentLive.cfg	ReplayEvidence	-	-
 replay-evidence/CurrentRecovery.cfg	ReplayEvidence	-	-
 replay-evidence/Forge.cfg	ReplayEvidence	PrivateIssueOnly,ClassificationNeedsEvidence	-
@@ -1686,6 +1695,8 @@ routine-run/RoutineSettlementHerdrIdleBefore.cfg	RoutineSettlement	-	EveryRunClo
 routine-run/RoutineSettlementHerdrIdleFixed.cfg	RoutineSettlement	-	-
 routine-run/RoutineSettlementRecoveryBefore.cfg	RoutineSettlement	CloseAfterOwner,WithdrawsBeforeKey	-
 routine-run/RoutineSettlementRecoveryFixed.cfg	RoutineSettlement	-	-
+routine-run/RoutineSettlementScheduledBefore.cfg	RoutineSettlement	-	EveryExactUnsentFireCloses
+routine-run/RoutineSettlementScheduledFixed.cfg	RoutineSettlement	-	-
 routine-run/RoutineSettlementUntriedBefore.cfg	RoutineSettlement	-	EveryRunCloses
 routine-run/RoutineSettlementUntriedFixed.cfg	RoutineSettlement	-	-
 session-activity/ActivityBackground.cfg	SessionActivity	-	-

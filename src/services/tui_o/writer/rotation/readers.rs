@@ -83,10 +83,7 @@ impl<B: BindingEvents> Sources<B> {
             .filter(|cursor| self.resume_selected(&cursor.source))
             .cloned()
             .collect();
-        cursors.sort_by_key(|cursor| {
-            let seq = self.rotation.link(&cursor.source).map_or(0, |l| l.seq);
-            (predecessors(&self.rotation, &cursor.source), seq)
-        });
+        let _order_work = replay_order::sort(&self.rotation, &mut cursors);
         let now = Instant::now();
         let consumed: HashMap<String, (u64, String)> = (cursors.iter())
             .map(|cursor| {
@@ -294,6 +291,10 @@ impl<B: BindingEvents> Sources<B> {
         self.wake_resumed_proofs(writer)?;
         self.reconcile_boundary_pending(writer);
         self.replayed = owed.finish_replay(writer.store().ledger());
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.replayed.order_links_checked = _order_work.links_checked;
+        }
         writer.boot.replay(
             "resume_replay",
             records,

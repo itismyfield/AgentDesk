@@ -3,10 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::LedgerState;
+use super::exclusion_reason::{ExclusionReason, TOOL_CALL_CARD};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
 
 type Prefix = (u64, ShadowProvider, UnitKind);
-type NativeExclusions = BTreeMap<String, String>;
+type NativeExclusions = BTreeMap<String, ExclusionReason>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Exclusions {
@@ -14,7 +15,7 @@ pub(super) struct Exclusions {
 }
 
 impl Exclusions {
-    pub(super) fn record(&mut self, key: UnitKey, reason: String) {
+    pub(super) fn record(&mut self, key: UnitKey, reason: ExclusionReason) {
         self.groups
             .entry((key.channel_id, key.provider, key.kind))
             .or_default()
@@ -25,7 +26,7 @@ impl Exclusions {
         self.groups
             .get(&(key.channel_id, key.provider, key.kind))?
             .get(key.native_key.as_str())
-            .map(String::as_str)
+            .map(ExclusionReason::as_str)
     }
 
     fn iter(&self) -> impl Iterator<Item = (UnitKeyRef<'_>, &str)> {
@@ -49,8 +50,8 @@ impl Exclusions {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn is_empty(&self) -> bool {
-        self.groups.is_empty()
+    pub(super) fn len(&self) -> usize {
+        self.groups.values().map(BTreeMap::len).sum()
     }
 }
 
@@ -62,7 +63,7 @@ impl LedgerState {
             .filter(|(key, reason)| {
                 key.kind == UnitKind::Tool
                     && !key.native_key.contains('#')
-                    && *reason == "tool_call_card"
+                    && *reason == TOOL_CALL_CARD
             })
             .map(|(key, _)| key.into_owned())
             .collect()
@@ -73,7 +74,7 @@ impl LedgerState {
         let excluded = self
             .excluded
             .iter()
-            .filter(|(_, reason)| *reason != "tool_call_card")
+            .filter(|(_, reason)| *reason != TOOL_CALL_CARD)
             .map(|(key, _)| key);
         excluded
             .chain(self.latest.keys().map(|(key, _)| UnitKeyRef::from(key)))

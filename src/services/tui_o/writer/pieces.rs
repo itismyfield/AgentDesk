@@ -17,12 +17,9 @@ use crate::services::tui_o::shadow::{
     CapturedRecord, ShadowProvider, THINKING_LABEL_VERSION, UnitKey, UnitKind,
 };
 
-/// Ledger reason for a tool call left to Legacy's live panel.
-pub const TOOL_CALL_PANEL: &str = "tool_call_panel";
-pub const TOOL_CALL_CARD: &str = "tool_call_card";
-
-/// Raw tool output is internal, including a command's nonfatal failure.
-pub const TOOL_RESULT_INTERNAL: &str = "tool_result_internal";
+pub use crate::services::tui_o::store::ledger::exclusion_reason::{
+    TOOL_CALL_CARD, TOOL_CALL_PANEL, TOOL_RESULT_INTERNAL,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceWork {
@@ -154,7 +151,7 @@ impl UnitDeriver {
         };
         for item in &mut derived {
             if let Derived::Piece(piece) = item {
-                if let Some(ReplyRef::Thinking(at, _)) = &mut piece.reply {
+                if let Some(ReplyRef::Thinking(at, _) | ReplyRef::Progress(at)) = &mut piece.reply {
                     *at = Some(coord.clone());
                 } else {
                     piece.reply = Some(ReplyRef::At(coord.clone()));
@@ -482,7 +479,6 @@ impl UnitDeriver {
             });
             return out;
         }
-        let thinking = matches!(content, UnitContent::Thinking(_));
         let (pieces, labelled) = split_payload(&content, identity_version);
         let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
@@ -491,7 +487,13 @@ impl UnitDeriver {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
                 payload,
                 notice_origin: None,
-                reply: thinking.then_some(ReplyRef::Thinking(None, labelled && index == 0)),
+                reply: match &content {
+                    UnitContent::Thinking(_) => {
+                        Some(ReplyRef::Thinking(None, labelled && index == 0))
+                    }
+                    UnitContent::Progress(_) => Some(ReplyRef::Progress(None)),
+                    _ => None,
+                },
             })
         };
         out.extend(pieces.into_iter().enumerate().map(piece));

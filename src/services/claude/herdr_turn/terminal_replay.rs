@@ -1,6 +1,7 @@
 //! A Herdr Claude turn read back from its transcript: its own terminal, or why none can be named.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::sync::mpsc;
 
 use super::{HerdrTurnLines, SourceFileIdentity, is_turn_output, is_turn_prompt, start_offset};
 use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
@@ -34,8 +35,12 @@ pub fn replay_herdr_turn(
     submitted_at: chrono::DateTime<chrono::Utc>,
     len: u64,
 ) -> Option<(u64, NativeTerminalKind, u64)> {
-    let bytes = read_prefix(file, len).ok()?;
-    let terminal = turn_in(&records_to_end(&bytes).0, submitted_at, len).ok()??;
+    let mut replay = Replay::new(submitted_at);
+    read_records(file, len, true, |start, end, line| {
+        replay.observe(start, end, line, false);
+    })
+    .ok()?;
+    let terminal = replay.terminal?;
     Some((terminal.start, terminal.kind, terminal.end))
 }
 
@@ -58,12 +63,30 @@ pub fn closed_turn_read(
     submitted_at: Option<chrono::DateTime<chrono::Utc>>,
     len: u64,
 ) -> Option<Option<TurnRead>> {
-    let bytes = read_prefix(file, len).ok()?;
-    let records = complete_records(&bytes);
-    if !last_turn_closed(&bytes, &records) {
-        return None;
-    }
-    Some(submitted_at.map(|at| turn_read(&records, at, len)))
+    let mut replay = submitted_at.map(Replay::new);
+    let (mut last, mut closed) = (None::<HerdrTurnLines>, false);
+    let (tx, rx) = mpsc::channel();
+    let clean_tail = read_records(file, len, false, |start, end, line| {
+        if let Some(replay) = &mut replay {
+            replay.observe(start, end, line, true);
+        }
+        if is_turn_prompt(line) {
+            last = Some(HerdrTurnLines::default());
+            closed = false;
+        }
+        if let Some(turn) = &mut last {
+            turn.process(line, &tx);
+            rx.try_iter().for_each(drop);
+            if turn.terminal().is_some() {
+                closed = true;
+                last = None;
+            }
+        } else if closed && is_turn_output(line) {
+            closed = false;
+        }
+    })
+    .ok()?;
+    (clean_tail && closed).then(|| replay.map(Replay::finish))
 }
 
 /// The row end's E read once the writer is gone, as `ended_turn` reads the transcript.
@@ -72,21 +95,7 @@ pub fn ended_turn_read(
     submitted_at: chrono::DateTime<chrono::Utc>,
     len: u64,
 ) -> Result<TurnRead, Unobserved> {
-    let bytes = read_prefix(file, len)?;
-    let (records, _) = records_to_end(&bytes);
-    Ok(turn_read(&records, submitted_at, len))
-}
-
-fn turn_read(
-    records: &[(u64, &str)],
-    submitted_at: chrono::DateTime<chrono::Utc>,
-    len: u64,
-) -> TurnRead {
-    match turn_in(records, submitted_at, len) {
-        Ok(Some(terminal)) => TurnRead::Terminal(terminal),
-        Ok(None) => TurnRead::NoTerminal,
-        Err(Interleaved { after_prompt }) => TurnRead::Mixed { after_prompt },
-    }
+    read_ended(file, submitted_at, len, true)
 }
 
 /// What the row pass reads of a Herdr turn from its own start once its provider is gone.
@@ -105,111 +114,140 @@ pub fn ended_turn(
     submitted_at: chrono::DateTime<chrono::Utc>,
     len: u64,
 ) -> Result<EndedTurn, Unobserved> {
-    Ok(match ended_turn_read(file, submitted_at, len)? {
+    Ok(match read_ended(file, submitted_at, len, false)? {
         TurnRead::Terminal(_) => EndedTurn::Terminal,
         TurnRead::NoTerminal => EndedTurn::NoTerminal,
         TurnRead::Mixed { .. } => EndedTurn::Mixed,
     })
 }
 
-/// Another turn's records in the input's range: output before its prompt, or a second prompt.
-struct Interleaved {
-    after_prompt: bool,
-}
-
-/// `Ok(None)` while no record is stamped at or after the input, or no terminal follows it yet.
-fn turn_in(
-    records: &[(u64, &str)],
+fn read_ended(
+    file: &mut std::fs::File,
     submitted_at: chrono::DateTime<chrono::Utc>,
     len: u64,
-) -> Result<Option<Terminal>, Interleaved> {
-    let Some((start, at)) = records.iter().enumerate().find_map(|(at, (start, line))| {
-        start_offset::eligible(line, &submitted_at).then_some((*start, at))
-    }) else {
-        return Ok(None);
-    };
-    let (local, rx) = std::sync::mpsc::channel();
-    let (mut lines, mut output) = (HerdrTurnLines::default(), Vec::new());
-    let mut after_prompt = false;
-    for (record_start, line) in &records[at..] {
-        let (seen, mixed) = (lines.prompt_seen, lines.mixed);
-        lines.process(line, &local);
-        after_prompt |= !mixed && lines.mixed && seen;
-        output.extend(rx.try_iter().filter_map(|message| match message {
-            StreamMessage::Text { content } => Some(TurnOutput::Text(content)),
-            StreamMessage::ToolUse { .. } => Some(TurnOutput::Tool),
-            _ => None,
-        }));
-        if let Some(kind) = lines.terminal() {
-            // A final record without its newline ends where the file does.
-            let end = (record_start + line.len() as u64 + 1).min(len);
-            let (result, _) = lines.result();
-            return Ok(Some(Terminal {
+    keep_output: bool,
+) -> Result<TurnRead, Unobserved> {
+    let mut replay = Replay::new(submitted_at);
+    read_records(file, len, true, |start, end, line| {
+        replay.observe(start, end, line, keep_output);
+    })?;
+    Ok(replay.finish())
+}
+
+struct Replay {
+    submitted_at: chrono::DateTime<chrono::Utc>,
+    start: Option<u64>,
+    terminal: Option<Terminal>,
+    lines: HerdrTurnLines,
+    after_prompt: bool,
+    output: Vec<TurnOutput>,
+    tx: mpsc::Sender<StreamMessage>,
+    rx: mpsc::Receiver<StreamMessage>,
+}
+
+impl Replay {
+    fn new(submitted_at: chrono::DateTime<chrono::Utc>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            submitted_at,
+            start: None,
+            terminal: None,
+            lines: HerdrTurnLines::default(),
+            after_prompt: false,
+            output: Vec::new(),
+            tx,
+            rx,
+        }
+    }
+
+    fn observe(&mut self, offset: u64, end: u64, line: &str, keep_output: bool) {
+        if self.terminal.is_some() {
+            return;
+        }
+        if self.start.is_none() && start_offset::eligible(line, &self.submitted_at) {
+            self.start = Some(offset);
+        }
+        let Some(start) = self.start else { return };
+        let (seen, mixed) = (self.lines.prompt_seen, self.lines.mixed);
+        self.lines.process(line, &self.tx);
+        self.after_prompt |= !mixed && self.lines.mixed && seen;
+        for message in self.rx.try_iter() {
+            if keep_output {
+                match message {
+                    StreamMessage::Text { content } => self.output.push(TurnOutput::Text(content)),
+                    StreamMessage::ToolUse { .. } => self.output.push(TurnOutput::Tool),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(kind) = self.lines.terminal() {
+            self.terminal = Some(Terminal {
                 kind,
                 start,
                 end,
-                result,
-                output,
-            }));
+                result: if keep_output {
+                    self.lines.result().0
+                } else {
+                    String::new()
+                },
+                output: std::mem::take(&mut self.output),
+            });
         }
     }
-    if lines.mixed {
-        return Err(Interleaved { after_prompt });
-    }
-    Ok(None)
-}
 
-/// Whether the transcript's last prompt has its terminal and no turn output follows it; a torn
-/// tail is a record still being written, so it is never closed.
-fn last_turn_closed(bytes: &[u8], records: &[(u64, &str)]) -> bool {
-    let tail = bytes
-        .rsplit(|byte| *byte == b'\n')
-        .next()
-        .unwrap_or_default();
-    if !tail.trim_ascii().is_empty() {
-        return false;
-    }
-    let Some(last) = records.iter().rposition(|(_, line)| is_turn_prompt(line)) else {
-        return false;
-    };
-    let (local, _rx) = std::sync::mpsc::channel();
-    let mut lines = HerdrTurnLines::default();
-    for (at, (_, line)) in records.iter().enumerate().skip(last) {
-        lines.process(line, &local);
-        if lines.terminal().is_some() {
-            return !records[at + 1..].iter().any(|(_, l)| is_turn_output(l));
+    fn finish(self) -> TurnRead {
+        match self.terminal {
+            Some(terminal) => TurnRead::Terminal(terminal),
+            None if self.lines.mixed => TurnRead::Mixed {
+                after_prompt: self.after_prompt,
+            },
+            None => TurnRead::NoTerminal,
         }
     }
-    false
 }
 
-fn read_prefix(file: &mut std::fs::File, len: u64) -> Result<Vec<u8>, Unobserved> {
-    let mut bytes = Vec::new();
+/// Visits records within the sampled length and reports whether its tail is empty or whitespace.
+fn read_records(
+    file: &mut std::fs::File,
+    len: u64,
+    accept_final_json: bool,
+    mut visit: impl FnMut(u64, u64, &str),
+) -> Result<bool, Unobserved> {
     file.seek(SeekFrom::Start(0)).map_err(|_| Unobserved)?;
-    file.take(len)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Unobserved)?;
-    // A file cut after its length was read reads short, and a short read is no read.
-    if bytes.len() as u64 != len {
-        return Err(Unobserved);
+    let mut reader = BufReader::new(file.take(len));
+    let mut line = Vec::new();
+    let mut start = 0;
+    while start < len {
+        line.clear();
+        let read = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|_| Unobserved)?;
+        if read == 0 {
+            return Err(Unobserved);
+        }
+        let end = start + read as u64;
+        if line.last() == Some(&b'\n') {
+            line.pop();
+            if let Ok(text) = std::str::from_utf8(&line)
+                && !text.trim().is_empty()
+            {
+                visit(start, end, text);
+            }
+        } else {
+            if end != len {
+                return Err(Unobserved);
+            }
+            if accept_final_json
+                && let Ok(text) = std::str::from_utf8(&line)
+                && serde_json::from_str::<serde_json::Value>(text).is_ok()
+            {
+                visit(start, end, text);
+            }
+            return Ok(line.trim_ascii().is_empty());
+        }
+        start = end;
     }
-    Ok(bytes)
-}
-
-/// The complete records, then a final record without its newline when it parses whole; any other
-/// tail is returned as it is.
-fn records_to_end(bytes: &[u8]) -> (Vec<(u64, &str)>, &[u8]) {
-    let mut records = complete_records(bytes);
-    let cut = bytes
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |at| at + 1);
-    let tail = std::str::from_utf8(&bytes[cut..]).unwrap_or_default();
-    if serde_json::from_str::<serde_json::Value>(tail).is_err() {
-        return (records, &bytes[cut..]);
-    }
-    records.push((cut as u64, tail));
-    (records, &[])
+    Ok(true)
 }
 
 /// The final record from `from` once the provider is gone, when it lacks only its newline, parses
@@ -234,23 +272,4 @@ pub(crate) fn ended_tail(
     let gone = || target.provider_absent() == Ok(true) && !target.execution_alive();
     let mut ends = || ended_turn(&mut file, submitted_at, len) == Ok(EndedTurn::Terminal);
     (whole && gone() && ends()).then_some(tail)
-}
-
-/// Each newline-terminated record's start offset and trimmed text; a torn tail is not a record.
-fn complete_records(bytes: &[u8]) -> Vec<(u64, &str)> {
-    let mut records = Vec::new();
-    let mut offset = 0u64;
-    for raw in bytes.split_inclusive(|byte| *byte == b'\n') {
-        if raw.last() != Some(&b'\n') {
-            break;
-        }
-        let line = &raw[..raw.len() - 1];
-        if let Ok(text) = std::str::from_utf8(line)
-            && !text.trim().is_empty()
-        {
-            records.push((offset, text));
-        }
-        offset += raw.len() as u64;
-    }
-    records
 }
