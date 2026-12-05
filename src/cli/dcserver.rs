@@ -976,7 +976,6 @@ pub fn handle_dcserver(token: Option<String>) {
     println!("  ▸ Status : Connecting...");
 
     rt.block_on(async move {
-        crate::services::process_boot::schedule_memory_sample();
         println!();
 
         // ── AgentDesk HTTP server ──────────────────────────────────
