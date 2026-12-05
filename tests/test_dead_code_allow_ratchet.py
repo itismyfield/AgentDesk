@@ -2,16 +2,22 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 from scripts import check_dead_code_allow_ratchet as ratchet
-from scripts.check_dead_code_allow_ratchet import BASELINE, collect, count, problems
+from scripts.check_dead_code_allow_ratchet import collect, count, problems
 
 
 class DeadCodeRatchetTest(unittest.TestCase):
     def test_clean_repository(self):
-        self.assertEqual(problems(collect(), json.loads(BASELINE.read_text())), [])
+        result = subprocess.run(
+            [sys.executable, ratchet.__file__],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_new_and_relocated_suppressions_fail(self):
         self.assertTrue(problems({"src/new.rs": 1}, {}))
