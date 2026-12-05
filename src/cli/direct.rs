@@ -373,6 +373,7 @@ pub(crate) async fn cmd_send_to_agent(
                 Some(expect_reply),
                 Some("cli:send-to-agent".to_string()),
                 None,
+                None,
             )
             .await
             .map_err(|error| error.one_line())?;
