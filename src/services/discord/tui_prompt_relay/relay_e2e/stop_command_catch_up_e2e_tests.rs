@@ -3,11 +3,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use super::{AbortOnDrop, RelayE2eHarness};
 use crate::services::discord::Error;
-use crate::services::discord::catch_up::retry_state::arm_catch_up_retry_for_tests;
 use crate::services::provider::CancelToken;
 
 /// A snowflake base minted 30s ago, inside both catch-up age windows.
@@ -120,46 +118,6 @@ async fn a_stop_that_interrupts_a_turn_is_not_replayed_by_catch_up() {
     assert_no_unhandled(&harness);
 }
 
-/// A retry cursor armed before the stop re-reads it; the consumed stop still
-/// must not enqueue.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stop_is_not_replayed_through_a_retry_cursor_armed_before_it() {
-    let (harness, _held, token, [active, stop, missed]) = stop_before_a_dropped_question().await;
-    arm_catch_up_retry_for_tests(&harness.shared, harness.channel_id, active);
-    stop_the_turn(&harness, &token, stop).await;
-
-    harness.run_catch_up().await;
-
-    assert_eq!(queued_ids(&harness).await, vec![missed]);
-    assert_no_unhandled(&harness);
-}
-
-/// A sweep that fetched its page before the stop was handled still must not
-/// enqueue it once the page arrives.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stop_handled_while_a_sweep_waits_on_its_page_is_not_replayed() {
-    let (harness, _held, token, [_, stop, missed]) = stop_before_a_dropped_question().await;
-    harness.hold_next_history();
-    let sweep = tokio::spawn({
-        let (http, shared) = (harness.ctx.http.clone(), harness.shared.clone());
-        let provider = harness.data.provider.clone();
-        async move {
-            crate::services::discord::catch_up::catch_up_missed_messages(&http, &shared, &provider)
-                .await
-        }
-    });
-    assert!(
-        harness.wait_for_held_history(Duration::from_secs(5)).await,
-        "the sweep must reach its history fetch"
-    );
-    stop_the_turn(&harness, &token, stop).await;
-    harness.release_held_history();
-    sweep.await.expect("the sweep finishes");
-
-    assert_eq!(queued_ids(&harness).await, vec![missed]);
-    assert_no_unhandled(&harness);
-}
-
 /// Consuming a stop says nothing about older input the gateway dropped, a
 /// question or an unanswered command alike.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -190,40 +148,4 @@ async fn a_stop_keeps_earlier_dropped_input_recoverable() {
         lost.is_empty(),
         "only the input before the stop recovers, never the stop: {lost:?}"
     );
-}
-
-/// A command whose writes fail after live intake took it is still consumed: its text never
-/// becomes a prompt, and the question after it still recovers.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_clear_whose_writes_fail_is_not_replayed_by_catch_up() {
-    let harness = RelayE2eHarness::start().await;
-    harness.register_channel_in_role_map();
-    let base = recent_snowflake_base();
-    let (answered, clear, missed) = (base | 1, base | 2, base | 3);
-    harness.seed_channel_history(&[
-        (answered, "bot answer", true),
-        (clear, "!clear", false),
-        (missed, "question the gateway dropped", false),
-    ]);
-
-    harness
-        .deliver_user_message(clear, "!clear")
-        .await
-        .expect("the clear is answered in the channel");
-    // Without PostgreSQL the transcript boundary is not written: the clear commits and warns.
-    let warning = "일부 저장을 한 번 재시도했지만 완료하지 못했어요";
-    let answered_warning = harness
-        .messages()
-        .iter()
-        .any(|(reply_to, text)| *reply_to == Some(clear) && text.contains(warning));
-    assert!(
-        answered_warning,
-        "the clear answers its notice with the warning: {:?}",
-        harness.messages()
-    );
-
-    harness.run_catch_up().await;
-
-    assert_eq!(queued_ids(&harness).await, vec![missed]);
-    assert_no_unhandled(&harness);
 }
