@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 from .files import InstanceError, read_regular_text, safe_absolute
-from .profile import profile_spec
+from .profile import AGY_ACP_PROFILE, profile_spec
 
 HERDR_CONFIG = "[session]\nresume_agents_on_restore = false\n"
 
@@ -296,5 +296,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "socket_path": herdr["socket"], "herdr_home": herdr["home"],
             "herdr_session": herdr["session"],
         }}, "channels": {}}},
+        **({"agy_acp": {"enabled": True}} if profile["name"] == AGY_ACP_PROFILE else {}),
         "config_hot_reload": False,
     }
