@@ -1,4 +1,5 @@
 //! Source discovery runs even when Legacy body delivery cannot run.
+use super::super::host_defer_gate::with_mirror_timeout_summary;
 use super::*;
 use crate::services::discord::recovery_engine::herdr_row_end::row_end_pass;
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
@@ -35,7 +36,9 @@ pub(super) async fn claude_rehydrate_source_phase(
         // Pane probes block; keep the existing pass on the blocking pool.
         let shared_for_rehydrate = shared.clone();
         let rehydrate_result = tokio::task::spawn_blocking(move || {
-            rehydrate_existing_claude_tui_bindings(&shared_for_rehydrate);
+            with_mirror_timeout_summary(&ProviderKind::Claude, || {
+                rehydrate_existing_claude_tui_bindings(&shared_for_rehydrate);
+            });
         })
         .await;
         if let Err(error) = rehydrate_result {
@@ -112,6 +115,13 @@ pub(super) async fn claude_source_phase(
     candidates
 }
 
+pub(super) fn rehydrate_codex_source_bindings(shared: &Arc<SharedData>) {
+    crate::services::tui_prompt_dedupe::resolve_codex_claims();
+    with_mirror_timeout_summary(&ProviderKind::Codex, || {
+        rehydrate_existing_codex_tui_bindings(shared);
+    });
+}
+
 pub(super) async fn codex_source_phase(
     shared: &Arc<SharedData>,
     next_rehydrate: &mut tokio::time::Instant,
@@ -128,8 +138,7 @@ pub(super) async fn codex_source_phase(
                 super::codex_idle_rollout::RelayUse::Discovery,
                 &shared_for_rehydrate,
             );
-            crate::services::tui_prompt_dedupe::resolve_codex_claims();
-            rehydrate_existing_codex_tui_bindings(&shared_for_rehydrate);
+            rehydrate_codex_source_bindings(&shared_for_rehydrate);
             completed_for_task.store(true, Ordering::Release);
         })
         .await;

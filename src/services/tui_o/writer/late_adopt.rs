@@ -72,16 +72,6 @@ pub fn baseline(events: &[BindingEvent], boundary: u64) -> Option<(SourceId, u64
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn first_bound_for_test(events: &[BindingEvent]) -> Option<(SourceId, u64)> {
-    first_bound(events)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn baseline_for_test(events: &[BindingEvent], boundary: u64) -> Option<(SourceId, u64)> {
-    baseline(events, boundary)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn thread_plan_for_test(
     events: &[BindingEvent],
     parent: u64,
@@ -185,6 +175,10 @@ async fn attempt<I: HostIo>(
                 }
                 if let Ok(facts) = facts {
                     if let Some(detail) = facts.final_blocker() {
+                        candidate.observe_late_adoption_reason(claude::safe_reason(
+                            &detail,
+                            "Claude takeover blocked",
+                        ));
                         release(candidate, &alarms, channel, &detail);
                         return false;
                     }
@@ -201,6 +195,7 @@ async fn attempt<I: HostIo>(
             let events = match events {
                 Ok(events) => events,
                 Err(detail) => {
+                    candidate.observe_late_adoption_reason("binding log could not be read");
                     release(candidate, &alarms, channel, &detail);
                     return false;
                 }
@@ -232,6 +227,9 @@ async fn attempt<I: HostIo>(
                     claude::Look::Pass(format!("old source completion unproven: {detail}"))
                 }
             };
+            if let Some(reason) = looked.adoption_reason() {
+                candidate.observe_late_adoption_reason(reason);
+            }
             match looked {
                 claude::Look::Committed => {
                     tracing::info!(channel, ?floor, "[tui_o] Claude takeover committed");
@@ -319,6 +317,9 @@ async fn attempt<I: HostIo>(
                 Err(refused) if refused.hold == Hold::Binding => {}
                 Err(_) if no_bound_source => {}
                 Err(refused) => {
+                    candidate.observe_late_adoption_reason(
+                        "binding log did not prove an adoptable source",
+                    );
                     release(candidate, &alarms, channel, &refused.to_string());
                     return false;
                 }

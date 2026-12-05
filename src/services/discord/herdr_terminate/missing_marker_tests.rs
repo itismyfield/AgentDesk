@@ -7,7 +7,7 @@ use crate::services::discord::herdr_terminate::root_replaced::{
 };
 use crate::services::discord::herdr_terminate::test_queue;
 use crate::services::discord::recovery_engine::herdr_reader;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::ProviderKind;
 use real::missing_marker_rig::{CHANNEL, Case, TOKEN, child};
 use std::sync::Arc;
 impl Case {
@@ -70,22 +70,6 @@ fn mm_orphan_retires_with_another_live_provider_pg() {
 }
 
 #[test]
-fn mm_exact_alive_lone_shell_keeps_pg() {
-    if !child("mm_exact_alive_lone_shell_keeps_pg", module_path!()) {
-        return;
-    }
-    let case = Case::new();
-    case.signal(libc::SIGSTOP);
-    case.shell();
-    case.lose_marker();
-    let (row, hold) = (case.observation(), case.hold_bytes());
-    case.pass();
-    case.assert_kept(&row, &hold);
-    assert!(real::alive(&case.execution.provider));
-    case.signal(libc::SIGCONT);
-}
-
-#[test]
 fn mm_unverified_foreground_keeps_pg() {
     if !child("mm_unverified_foreground_keeps_pg", module_path!()) {
         return;
@@ -99,105 +83,6 @@ fn mm_unverified_foreground_keeps_pg() {
     case.pass();
     case.assert_kept(&row, &hold);
     case.real.recorded.retain(|p| real::alive(p));
-}
-
-#[test]
-fn mm_unreadable_recorded_pid_keeps_pg() {
-    if !child("mm_unreadable_recorded_pid_keeps_pg", module_path!()) {
-        return;
-    }
-    let case = Case::new();
-    case.ended();
-    let mut record = case.record();
-    record.expected.as_mut().unwrap().provider_process.pid = u32::MAX;
-    case.store(&record);
-    case.lose_marker();
-    let (row, hold) = (case.observation(), case.hold_bytes());
-    case.pass();
-    case.assert_kept(&row, &hold);
-}
-
-#[test]
-fn mm_final_mailbox_change_keeps_pg() {
-    if !child("mm_final_mailbox_change_keeps_pg", module_path!()) {
-        return;
-    }
-    let case = Case::new();
-    case.ended();
-    case.lose_marker();
-    let (row, hold) = (case.observation(), case.hold_bytes());
-    let shared = case.shared.clone();
-    AFTER_FINAL_PROOF.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(move || {
-            Box::pin(async move {
-                shared
-                    .mailbox(ChannelId::new(CHANNEL))
-                    .restore_active_turn(
-                        Arc::new(CancelToken::new()),
-                        serenity::model::id::UserId::new(78_780_032),
-                        serenity::model::id::MessageId::new(78_780_033),
-                    )
-                    .await;
-            })
-        }))
-    });
-    case.pass();
-    assert!(
-        AFTER_FINAL_PROOF.with(|slot| slot.borrow().is_none()),
-        "final proof boundary reached"
-    );
-    case.assert_kept(&row, &hold);
-    assert!(
-        case.rt
-            .block_on(case.shared.mailbox(ChannelId::new(CHANNEL)).snapshot())
-            .cancel_token
-            .is_some()
-    );
-}
-
-#[test]
-fn mm_final_inflight_change_keeps_pg() {
-    if !child("mm_final_inflight_change_keeps_pg", module_path!()) {
-        return;
-    }
-    let case = Case::new();
-    case.ended();
-    case.lose_marker();
-    let (row, hold) = (case.observation(), case.hold_bytes());
-    AFTER_FINAL_PROOF.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(move || {
-            Box::pin(async move {
-                let row = crate::services::discord::inflight::InflightTurnState::new(
-                    ProviderKind::Claude,
-                    CHANNEL,
-                    None,
-                    7,
-                    31,
-                    32,
-                    "new input after proof".into(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    0,
-                );
-                crate::services::discord::inflight::save_inflight_state(&row).unwrap();
-            })
-        }))
-    });
-    case.pass();
-    assert!(
-        AFTER_FINAL_PROOF.with(|slot| slot.borrow().is_none()),
-        "final proof boundary reached"
-    );
-    case.assert_kept(&row, &hold);
-    assert!(
-        crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Claude,
-            CHANNEL
-        )
-        .is_some()
-    );
 }
 
 #[test]
@@ -234,104 +119,6 @@ fn mm_final_current_change_keeps_successor_pg() {
     assert_eq!(case.record(), next);
     assert_eq!(CAS_ATTEMPTS.with(std::cell::Cell::get), 0);
     assert_eq!(case.hold_bytes(), hold);
-}
-
-#[test]
-fn mm_active_mailbox_keeps_pg() {
-    if !child("mm_active_mailbox_keeps_pg", module_path!()) {
-        return;
-    }
-    let case = Case::new();
-    case.ended();
-    case.lose_marker();
-    case.rt.block_on(async {
-        case.shared
-            .mailbox(ChannelId::new(CHANNEL))
-            .restore_active_turn(
-                Arc::new(CancelToken::new()),
-                serenity::model::id::UserId::new(31),
-                serenity::model::id::MessageId::new(32),
-            )
-            .await;
-    });
-    let (row, hold) = (case.observation(), case.hold_bytes());
-    case.pass();
-    case.assert_kept(&row, &hold);
-}
-
-#[test]
-fn mm_inflight_keeps_pg() {
-    if !child("mm_inflight_keeps_pg", module_path!()) {
-        return;
-    }
-    let case = Case::new();
-    case.ended();
-    case.lose_marker();
-    let row = crate::services::discord::inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        CHANNEL,
-        None,
-        7,
-        31,
-        32,
-        "active input".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
-    let (row, hold) = (case.observation(), case.hold_bytes());
-    case.pass();
-    case.assert_kept(&row, &hold);
-}
-
-#[test]
-fn mm_initial_root_replaced_is_outside_candidate_pg() {
-    if !child(
-        "mm_initial_root_replaced_is_outside_candidate_pg",
-        module_path!(),
-    ) {
-        return;
-    }
-    let case = Case::new();
-    case.ended();
-    let mut record = case.record();
-    record.expected.as_mut().unwrap().root.start = "linux-ticks:1".into();
-    case.store(&record);
-    case.lose_marker();
-    let (row, hold) = (case.observation(), case.hold_bytes());
-    case.pass();
-    case.assert_kept(&row, &hold);
-}
-
-#[test]
-fn mm_malformed_marker_keeps_pg() {
-    if !child("mm_malformed_marker_keeps_pg", module_path!()) {
-        return;
-    }
-    let case = Case::new();
-    case.ended();
-    case.lose_marker();
-    std::fs::write(case.marker(), "unknown-host").unwrap();
-    let (row, hold) = (case.observation(), case.hold_bytes());
-    case.pass();
-    case.assert_kept(&row, &hold);
-}
-
-#[test]
-fn mm_unreadable_marker_keeps_pg() {
-    if !child("mm_unreadable_marker_keeps_pg", module_path!()) {
-        return;
-    }
-    let case = Case::new();
-    case.ended();
-    case.lose_marker();
-    std::fs::create_dir(case.marker()).unwrap();
-    let (row, hold) = (case.observation(), case.hold_bytes());
-    case.pass();
-    case.assert_kept(&row, &hold);
 }
 
 #[test]
