@@ -143,6 +143,8 @@ export interface SessionTranscript {
   github_issue_number: number | null;
   user_message: string;
   assistant_message: string;
+  input_tokens?: number;
+  output_tokens?: number;
   events: SessionTranscriptEvent[];
   duration_ms: number | null;
   created_at: string;
