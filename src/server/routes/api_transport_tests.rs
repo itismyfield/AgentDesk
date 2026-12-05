@@ -818,6 +818,93 @@ async fn get(
     )
 }
 
+#[tokio::test]
+async fn skills_trend_groups_direct_calls_by_kst_day_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use chrono::{Days, TimeDelta, TimeZone, Utc};
+    use chrono_tz::Asia::Seoul;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    await_within(
+        async {
+            let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let pool = fixture.connect_and_migrate().await;
+            let today = Utc::now().with_timezone(&Seoul).date_naive();
+            let first_day = today - Days::new(3);
+            let midnight = |day: chrono::NaiveDate| {
+                Seoul
+                    .from_local_datetime(&day.and_hms_opt(0, 0, 0).unwrap())
+                    .single()
+                    .unwrap()
+                    .to_utc()
+            };
+            let boundary = midnight(first_day + Days::new(1));
+            sqlx::query(
+                "INSERT INTO skill_usage (skill_id, used_at) VALUES
+                    ('zeta', $1), ('zeta', $2), ('zeta', $3),
+                    ('alpha', $2), ('alpha', $2), ('beta', $3), ('beta', $3),
+                    ('outside', $4), ('outside', $5)",
+            )
+            .bind(boundary - TimeDelta::seconds(1))
+            .bind(boundary)
+            .bind(midnight(today))
+            .bind(midnight(first_day) - TimeDelta::seconds(1))
+            .bind(midnight(today + Days::new(1)))
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO skill_usage (skill_id, used_at)
+                 SELECT 'extra-' || LPAD(n::text, 2, '0'), $1
+                 FROM generate_series(1, 20) AS extras(n)",
+            )
+            .bind(midnight(first_day))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let app = app(root.path(), pool.clone(), None, "0.0.0.0");
+            let legacy_path = "/api/skills-trend?days=4";
+            let grouped_path = "/api/skills-trend?days=4&group_by=skill";
+            let (legacy_status, legacy_headers, legacy_body) =
+                get(&app, legacy_path, "identity", None).await;
+            let (status, headers, bytes) = get(&app, grouped_path, "identity", None).await;
+            assert_eq!(legacy_status, StatusCode::OK);
+            assert_eq!(status, StatusCode::OK);
+            let legacy: serde_json::Value = serde_json::from_slice(&legacy_body).unwrap();
+            assert!(legacy["trend"].is_array());
+            let matrix: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+
+            let dates: Vec<_> = (0..4).map(|offset| first_day + Days::new(offset)).collect();
+            let mut series = vec![
+                json!({"name": "zeta", "today_calls": 1, "total_calls": 3, "daily": [1, 1, 0, 1]}),
+                json!({"name": "alpha", "today_calls": 0, "total_calls": 2, "daily": [0, 2, 0, 0]}),
+                json!({"name": "beta", "today_calls": 2, "total_calls": 2, "daily": [0, 0, 0, 2]}),
+            ];
+            series.extend((1..=17).map(|n| {
+                json!({"name": format!("extra-{n:02}"), "today_calls": 0, "total_calls": 1, "daily": [1, 0, 0, 0]})
+            }));
+            assert_eq!(matrix, json!({"dates": dates, "series": series}));
+
+            let tag = headers[header::ETAG].to_str().unwrap();
+            assert_ne!(headers[header::ETAG], legacy_headers[header::ETAG]);
+            let (status, _, bytes) = get(&app, grouped_path, "identity", Some(tag)).await;
+            assert_eq!(status, StatusCode::NOT_MODIFIED);
+            assert!(bytes.is_empty());
+            let (status, headers, bytes) = get(&app, legacy_path, "identity", Some(tag)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[header::ETAG], legacy_headers[header::ETAG]);
+            assert_eq!(bytes, legacy_body);
+
+            drop(app);
+            pool.close().await;
+            fixture.drop().await;
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
 fn varies_encoding(headers: &HeaderMap) -> bool {
     headers.get_all(header::VARY).iter().any(|value| {
         value

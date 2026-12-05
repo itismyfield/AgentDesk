@@ -355,6 +355,8 @@ gateway-lease/GatewayTenureRepairFailover.cfg	GatewayTenureQueue	-	-
 gateway-lease/GatewayTenureSlice1Failover.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoDuplicateRun	-
 gateway-lease/GatewayTenureSlice1FailoverFrontGuard.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue	-
 gateway-lease/GatewayTenureSlice1Handback.cfg	GatewayTenureQueue	-	-
+herdr-durable-lock/HerdrDurableLock.cfg	HerdrDurableLock	-	-
+herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate	-
 host-migration/HostMigration.cfg	HostMigration	NoDeadlock,RecordMatchesProcesses	-
 host-migration/HostMigrationClean.cfg	HostMigration	-	-
 host-migration/HostMigrationIdOnly.cfg	HostMigration	NoDeadlock	-
@@ -1189,6 +1191,7 @@ input-single-path/NativeCompletionRecordFixedHeldIntakeResidue.cfg	NativeComplet
 input-single-path/NativeCompletionRecordFixedIntakeResidue.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedNoDispatchId.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedNormal.cfg	NativeCompletionRecord	-	-
+input-single-path/NativeCompletionRecordFixedNotSentCopyIntakeResidue.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedPromptOnlyId.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedRegistryContended.cfg	NativeCompletionRecord	-	-
 input-single-path/NativeCompletionRecordFixedUnreadable.cfg	NativeCompletionRecord	-	-
@@ -1201,6 +1204,7 @@ input-single-path/NativeCompletionRecordInputReactionBootBefore.cfg	NativeComple
 input-single-path/NativeCompletionRecordInputReactionLiveBefore.cfg	NativeCompletionRecord	-	InputEventuallyDone
 input-single-path/NativeCompletionRecordIntakeResidueBefore.cfg	NativeCompletionRecord	-	SettledIntakeResidueEventuallyClears
 input-single-path/NativeCompletionRecordNativeWithoutIdBefore.cfg	NativeCompletionRecord	WorkAtMostOnce	-
+input-single-path/NativeCompletionRecordNotSentCopyHoldsBefore.cfg	NativeCompletionRecord	-	SettledIntakeResidueEventuallyClears
 input-single-path/NativeCompletionRecordOrderingBefore.cfg	NativeCompletionRecord	NoCleanupBeforeRecordStage	ScheduledEventuallySettles,TranscriptEventuallyRecorded,WorkEventuallyCompleted
 input-single-path/NativeCompletionRecordRegistryContendedBefore.cfg	NativeCompletionRecord	-	ScheduledEventuallySettles,TranscriptEventuallyRecorded,WorkEventuallyCompleted
 input-single-path/NativeCompletionRecordSelectorBefore.cfg	NativeCompletionRecord	-	SelectorEventuallyStored
@@ -1558,6 +1562,7 @@ outbox-transaction/OutboxTransactionPreSource.cfg	OutboxTransaction	SourceDecisi
 outbox-transaction/OutboxTransactionPreobserve.cfg	OutboxTransaction	ProviderObservationPointPreserved,InsertUsesObservedDesignation	-
 outbox-transaction/OutboxTransactionService.cfg	OutboxTransaction	-	-
 outbox-transaction/OutboxTransactionSplitInsert.cfg	OutboxTransaction	AtomicCompletion,CommittedNoticeExactlyOnce,RollbackHasNoNewNotice,SameTransaction	-
+record-lock/RecordLock.cfg	RecordLock	-	-
 replay-evidence/CurrentLive.cfg	ReplayEvidence	-	-
 replay-evidence/CurrentRecovery.cfg	ReplayEvidence	-	-
 replay-evidence/Forge.cfg	ReplayEvidence	PrivateIssueOnly,ClassificationNeedsEvidence	-
