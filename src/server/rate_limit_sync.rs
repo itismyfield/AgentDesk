@@ -14,11 +14,11 @@ use crate::services::dispatch_gate;
 use crate::services::platform::apply_binary_resolution;
 
 pub(crate) mod backoff;
+use super::rate_limit_headers::{parse_header_i64, parse_header_reset};
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
     fetch_codex_oauth_usage, fetch_openai_rate_limits, parse_claude_oauth_usage_buckets,
-    parse_header_i64, parse_header_reset, refresh_dispatch_gate_snapshots,
-    upsert_rate_limit_cache_entry,
+    refresh_dispatch_gate_snapshots, upsert_rate_limit_cache_entry,
 };
 
 type Buckets = Vec<serde_json::Value>;

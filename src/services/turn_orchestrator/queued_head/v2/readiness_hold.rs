@@ -171,6 +171,17 @@ impl Owner {
             .map(drop)
     }
 
+    /// A pre-reserve refusal keeps the clock opened by its grant, if the episode is still active.
+    #[cfg(unix)]
+    pub fn keep_pre_reserve_episode(&mut self, front: &Front) -> Result<(), String> {
+        if let Some(started) = self.granted_start(&front.1)
+            && (self.claimed(front.1.message_id, front) || self.grant_number_of(front).is_some())
+        {
+            self.hold_readiness(front, FIRST_ATTEMPT, started)?;
+        }
+        Ok(())
+    }
+
     /// Ends the front's episode behind a live turn: its hold and granted start go, so a later
     /// unproven wait starts a new clock.
     #[cfg(unix)]
@@ -260,6 +271,7 @@ impl Owner {
             .cloned()
             .collect();
         let mut next = self.snapshot.clone();
+        let scheduled_receipts = next.scheduled_refusal_receipts(unit.iter(), None);
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
         for item in &unit {
             next.items.remove(0);
@@ -273,6 +285,7 @@ impl Owner {
                 identity: expected.identity.clone(),
             },
             members: unit.iter().map(refused::refused_member).collect(),
+            scheduled_receipts,
             reason: format!("readiness_deadline: {}", expected.cause),
             notice: NoticeIntent {
                 kind: refused::READINESS_UNPROVEN.into(),
@@ -313,7 +326,11 @@ impl Owner {
 
     /// At the cap, retains the uncapped front's unit unsent and owes one resend notice in one commit.
     /// Withdrawing its grant or claim prevents a late writer from reserving and sending a key.
-    fn retain_capped_front(&mut self, expected: &ReadinessHold, now: u64) -> Result<(), String> {
+    pub(super) fn retain_capped_front(
+        &mut self,
+        expected: &ReadinessHold,
+        now: u64,
+    ) -> Result<(), String> {
         let unit: Vec<PendingQueueItem> = std::iter::once(&self.snapshot.items[0])
             .chain(expected.matching_followers(self.snapshot.items.iter().skip(1)))
             .cloned()
