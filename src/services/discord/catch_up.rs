@@ -599,7 +599,7 @@ mod catch_up_recovery_tests {
 
     /// Satisfies the owner requirement without being any author, so fixtures
     /// stay authorized through `allow_all_users`.
-    const OTHER_OWNER_ID: u64 = 343_742_347_365_974_030;
+    const OTHER_OWNER_ID: u64 = 990_000_000_000_000_103;
 
     type CleanupHook =
         Arc<dyn Fn(&Arc<super::super::SharedData>, ChannelId, MessageId) + Send + Sync>;
@@ -1030,11 +1030,7 @@ mod catch_up_recovery_tests {
     async fn phase1_deferred_commit_arms_retry_and_stops_before_later_message() {
         let root = scoped_runtime_root();
         let shared = super::super::make_shared_data_for_tests();
-        // #6042: phase 1 now gates on `author_is_authorized`, and
-        // `user_is_authorized` is false for every id under default test
-        // settings. Without this the fresh human message classifies
-        // `NotAllowed` and the sweep never reaches the behaviour this test
-        // exists to pin.
+        // Default settings reject fresh messages before the sweep reaches queue persistence.
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(OTHER_OWNER_ID);
@@ -1086,7 +1082,11 @@ mod catch_up_recovery_tests {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
         std::fs::remove_file(&pending_queue_dir).expect("remove queue persistence blocker");
         std::fs::rename(&saved_dir, &pending_queue_dir).expect("restore committed queue directory");
-        assert_eq!(cleanup_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            cleanup_calls.load(Ordering::SeqCst) == 1
+                && shared.settings.read().await.owner_user_id == Some(990_000_000_000_000_103),
+            "expected one cleanup call with the synthetic non-author owner"
+        );
 
         let saved_checkpoint = *shared
             .last_message_ids
