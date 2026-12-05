@@ -117,6 +117,126 @@ fn second_rehydration_is_noop_and_preserves_stream_row_identity() {
     });
 }
 
+#[derive(Clone, Default)]
+struct LogSink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
+    type Writer = LogSink;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+fn capture_pass_logs(level: tracing::Level, pass: impl FnOnce()) -> String {
+    let sink = LogSink::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_ansi(false)
+        .without_time()
+        .with_writer(sink.clone())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    tracing::subscriber::with_default(subscriber, pass);
+    let bytes = std::mem::take(&mut *sink.0.lock().unwrap());
+    String::from_utf8(bytes).unwrap()
+}
+
+#[test]
+fn rehydrate_mirror_timeout_warns_once_per_pass_pg() {
+    use super::super::source_tick::rehydrate_codex_source_bindings;
+    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::services::discord::host_defer_gate::tests::ScriptedTmux;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    fixture(|root| {
+        let _tmux = ScriptedTmux::install();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let db = await_within(TestPostgresDb::create(), WAIT_CAP).await;
+            let pool = await_within(db.connect_and_migrate_with_max_connections(1), WAIT_CAP).await;
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
+            let names = [
+                "AgentDesk-codex-mirror-timeout-a",
+                "AgentDesk-codex-mirror-timeout-b",
+            ];
+            let binding = dedupe::TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::CodexTui,
+                output_path: root.join("unavailable.jsonl").display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: None,
+                last_offset: 0,
+                relay_last_offset: None,
+            };
+            let register = || {
+                for name in names {
+                    dedupe::register_tmux_runtime_binding(name, binding.clone());
+                }
+            };
+            let assert_mirrors = |expected| {
+                for name in names {
+                    assert_eq!(
+                        dedupe::runtime_binding_for_tmux_session(name).as_ref(),
+                        expected,
+                        "{name}"
+                    );
+                }
+            };
+            let tick = async || {
+                let shared = shared.clone();
+                let pass = tokio::task::spawn_blocking(move || {
+                    capture_pass_logs(tracing::Level::WARN, || {
+                        rehydrate_codex_source_bindings(&shared)
+                    })
+                });
+                await_within(pass, WAIT_CAP)
+                    .await
+                    .expect("rehydrate pass")
+                    .lines()
+                    .filter(|line| line.contains("host check timed out; mirror kept"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            let assert_summary = |warnings: Vec<String>| {
+                assert_eq!(warnings.len(), 1, "one warning per pass: {warnings:?}");
+                assert!(warnings[0].contains("timed_out_sessions=2"), "{warnings:?}");
+            };
+
+            register();
+            let held = await_within(pool.acquire(), WAIT_CAP).await.unwrap();
+            let first = tick().await;
+            assert_mirrors(Some(&binding));
+            assert_summary(first);
+            assert!(tick().await.is_empty(), "unchanged timeouts must settle");
+            assert_mirrors(Some(&binding));
+
+            drop(held);
+            assert!(tick().await.is_empty());
+            assert_mirrors(None); // A recovered lookup admits eviction of the dead pane.
+            register();
+            let held = await_within(pool.acquire(), WAIT_CAP).await.unwrap();
+            assert_summary(tick().await);
+            assert_mirrors(Some(&binding));
+            drop(held);
+            await_within(pool.close(), WAIT_CAP).await;
+            await_within(db.drop(), WAIT_CAP).await;
+        });
+    });
+}
+
 #[test]
 fn codex_6903_truncate_and_conflicting_custody_source_stay_pending() {
     fixture(|root| {

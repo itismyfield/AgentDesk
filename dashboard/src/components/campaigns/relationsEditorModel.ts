@@ -1,6 +1,8 @@
-import type { Campaign, CampaignNode } from "../../api/campaigns";
+import { z } from "zod";
+import { campaignSchema, type Campaign, type CampaignNode } from "../../api/campaigns";
 import { campaignGroup, campaignTaskNumber, campaignTaskTitle, safeCampaignLink } from "./campaignModel";
 import type { GraphViewSettings } from "./campaignGraphRouting";
+import { campaignSessionDrafts } from "./campaignSessionDrafts";
 
 /** What the editor draws: one group, or a task with its dependencies and dependents up to `depth` steps out. */
 export type EditScope = { kind: "group"; key: string } | { kind: "task"; id: string; depth: number };
@@ -209,16 +211,27 @@ export function adoptLatest(latest: Campaign, edits: Edits, conflicts: Conflict[
   return next;
 }
 
-export const warnBeforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+const edgeSchema = z.tuple([z.string(), z.string()]);
+const viewSchema = z.object({
+  showOriginal: z.boolean(),
+  ties: z.array(z.object({
+    id: z.string(), position: z.object({ x: z.number(), y: z.number() }), strandOrder: z.array(edgeSchema),
+  })),
+  routes: z.array(z.object({ edge: edgeSchema, via: z.array(z.string()) })),
+});
+const draftSchema = z.object({
+  base: z.lazy(() => campaignSchema),
+  edits: z.record(z.string(), z.strictObject({
+    dependencies: z.array(z.string()), title: z.string(), issue_url: z.string().nullable(),
+  }).partial()),
+  ties: z.record(z.string(), z.object({ base: viewSchema, view: viewSchema })),
+});
 
-/** Unsaved edits and ties kept for this tab's session when the editor goes away without a decision (palette, shortcut,
- * another page). They live only in memory, so while any is kept a reload or close asks first, whatever page the tab shows. */
-type KeptDraft = { base: Campaign; edits: Edits; ties: TieDrafts };
-const kept = new Map<string, KeptDraft>();
-// Its own listener, not the editor's: a listener is one per function, so sharing one would let either side's removal
-// drop the other's warning (a restored draft, or another campaign's editor saving while a draft is kept).
-const keptGuard = (event: BeforeUnloadEvent) => warnBeforeUnload(event);
-const guard = () => kept.size ? window.addEventListener("beforeunload", keptGuard) : window.removeEventListener("beforeunload", keptGuard);
-export const keepDraft = (draft: KeptDraft) => { kept.set(draft.base.id, draft); guard(); };
-export const keptDraft = (campaignId: string) => kept.get(campaignId) ?? null;
-export const dropKeptDraft = (campaignId: string) => { kept.delete(campaignId); guard(); };
+export type RelationsDraft = { base: Campaign; edits: Edits; ties: TieDrafts };
+export const relationsDrafts = campaignSessionDrafts<RelationsDraft>("relations", (value, id) => {
+  const { data } = draftSchema.safeParse(value);
+  if (!data || data.base.id !== id) return null;
+  const ids = new Set(data.base.nodes.map((node) => node.id));
+  return Object.keys(data.edits).every((node) => ids.has(node)) ? data : null;
+});
+export const keptDraft = relationsDrafts.read;

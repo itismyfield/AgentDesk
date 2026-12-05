@@ -33,6 +33,7 @@ MEM = dict(zip(M.MEMORY_KEYS, (16000, 9000, 4000, 3900)))
 META = {"run_id": "9001", "run_attempt": "1", "commit_sha": "c" * 40, "container": "agentdesk-postgres"}
 IDENTITY = ["--run-id", "9001", "--run-attempt", "1", "--commit-sha", "c" * 40]
 STATE = {"Status": "running", "ExitCode": 0, "OOMKilled": False, "Error": "", "scope": "postgres-container-only"}
+SENTINEL = "import threading; threading.Event().wait(600)"
 
 
 def valid_records(status=0):
@@ -106,7 +107,7 @@ def launch(script=None, *, enabled=True, mode="ok", broken=None, container="", c
                      ' hang) printf R >&"$CASE_CARGO_GATE"; read -r _ <&"$CASE_CARGO_GATE";;\nesac\n',
             "docker": '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CASE/docker"\n'
                       f'if [ "$BROKEN" = docker ]; then exec {shlex.quote(sys.executable)} '
-                      '-c "import threading; threading.Event().wait()"; fi\n'
+                      '-c "import threading; threading.Event().wait(600)"; fi\n'
                       'if [ "$BROKEN" = state ] && [ "$1" = inspect ]; then echo \'{"Status":"not-a-container-state","ExitCode":0,"OOMKilled":false,"Error":""}\'; exit 0; fi\n'
                       'if [ "$1" = inspect ]; then echo \'{"Status":"running","ExitCode":0,"OOMKilled":false,"Error":""}\'; '
                       'else echo "64MiB / 15.6GiB;0.40%"; fi\n',
@@ -272,7 +273,7 @@ class BoundaryRuntimeTests(unittest.TestCase):
     def test_group_signals_preserve_status_and_leave_no_sampler(self):
         for received, status in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
             with self.subTest(signal=received), launch_hung_cargo() as (p, d, _gate):
-                sentinel = subprocess.Popen([sys.executable, "-c", "import threading; threading.Event().wait()"])
+                sentinel = subprocess.Popen([sys.executable, "-c", SENTINEL])
                 try:
                     self.assertIn('"phase": "before"', (d / "stdout").read_text())
                     self.assertIsNone(p.poll())
@@ -287,6 +288,45 @@ class BoundaryRuntimeTests(unittest.TestCase):
                 finally:
                     sentinel.terminate()
                     sentinel.wait(timeout=30)
+
+    def test_blocking_fixture_exits_after_owner_sigkill(self, *, wait_override=0.01):
+        child = """
+import sys
+import threading
+
+original_wait = threading.Event.wait
+
+def observe_wait(event, timeout=None):
+    print(f"ready {timeout}", flush=True)
+    if sys.stdin.buffer.read(1) != b"R":
+        raise RuntimeError("fixture was not released")
+    return original_wait(event, float(sys.argv[2]) if sys.argv[2] else timeout)
+
+threading.Event.wait = observe_wait
+exec(sys.argv[1])
+print("exited", flush=True)
+"""
+        spawn = "import subprocess, sys; subprocess.Popen(sys.argv[1:]).wait(timeout=30)"
+        override = "" if wait_override is None else str(wait_override)
+        with subprocess.Popen(
+            [sys.executable, "-c", spawn, sys.executable, "-c", child, SENTINEL, override],
+            start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        ) as owner:
+            exited = False
+            try:
+                self.assertTrue(select.select([owner.stdout], [], [], 30)[0], "fixture did not enter wait")
+                ready = owner.stdout.readline()
+                self.assertTrue(ready.startswith(b"ready "), ready)
+                owner.kill()
+                self.assertEqual(owner.wait(timeout=30), -signal.SIGKILL)
+                output, _ = owner.communicate(input=b"R", timeout=630 if wait_override is None else 30)
+                self.assertEqual(output, b"exited\n")
+                exited = True
+                self.assertEqual(ready, b"ready 600\n")
+            finally:
+                if not exited:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(owner.pid, signal.SIGKILL)
 
     def test_owner_sigkill_leaves_incomplete_evidence(self):
         with launch_hung_cargo() as (p, d, _gate):
@@ -388,7 +428,7 @@ class BoundaryVerifierTests(unittest.TestCase):
 
 class BoundaryProbeTests(unittest.TestCase):
     def test_probe_hang_descendants_and_output_allocation_bound(self):
-        block = "import threading; threading.Event().wait()"
+        block = "import threading; threading.Event().wait(600)"
         child = (
             "import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
             "print('R', end='', flush=True); " + block
