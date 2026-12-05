@@ -785,7 +785,7 @@
 "src/pipeline.rs" = 1173
 "src/receipt.rs" = 1842
 "src/reconcile.rs" = 1616
-"src/server/mod.rs" = 2496
+"src/server/mod.rs" = 1973
 "src/server/routes/agents.rs" = 1141
 "src/server/routes/agents_crud.rs" = 1044
 "src/server/routes/agents_setup.rs" = 1357
