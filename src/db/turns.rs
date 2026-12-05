@@ -417,9 +417,8 @@ pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {
     Ok(!completed_turn_ids(pool, &[turn_id]).await?.is_empty())
 }
 
-/// The ids among `turn_ids` that a completed receipt ran, as its own turn or merged into another
-/// (named among its origins), including archived receipts. The row keeps its first terminal, so
-/// a same-id retry that completed after it is marked by a `<turn_id>#completed` origin.
+/// Find completed turns and their merged origins in live and archived receipts.
+/// A `<turn_id>#completed` origin records completion after a different first terminal.
 pub async fn completed_turn_ids(pool: &PgPool, turn_ids: &[&str]) -> Result<Vec<String>> {
     sqlx::query_scalar(
         "SELECT turn_id FROM turns WHERE turn_id = ANY($1) AND (terminal_outcome = 'completed'
