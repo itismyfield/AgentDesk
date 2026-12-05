@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use serde::de::{self, DeserializeOwned, Visitor};
 
 use super::*;
-use crate::config::Config;
+use crate::config::{Config, RoutinesConfig};
 
 /// Captures the serde field names a derived `Deserialize` asks for, without values.
 struct FieldProbe<'a>(&'a mut Option<&'static [&'static str]>);
@@ -265,6 +266,52 @@ fn render_markdown() -> String {
         ));
     }
     out
+}
+
+#[test]
+fn routines_config_values_preserve_public_contract() {
+    let defaults: RoutinesConfig = serde_yaml::from_str("{}").expect("empty routines YAML");
+    assert_eq!(
+        defaults,
+        RoutinesConfig {
+            enabled: false,
+            dir: PathBuf::from("./routines"),
+            additional_dirs: Vec::new(),
+            tick_interval_secs: 30,
+            max_due_per_tick: 10,
+            max_agent_polls_per_tick: 10,
+            default_timezone: "Asia/Seoul".into(),
+            agent_timeout_secs: 30 * 60,
+            headless_fresh_agents: false,
+            max_checkpoint_bytes: 256 * 1024,
+            hot_reload: true,
+            stale_paused_alert_secs: 0,
+            stale_paused_alert_ttl_secs: 24 * 60 * 60,
+            failure_pause_auto_resume_secs: 0,
+            startup_grace_secs: 120,
+            max_consecutive_failures: 3,
+        }
+    );
+    assert!(defaults.is_default());
+
+    let configured: RoutinesConfig = serde_yaml::from_str(
+        "additional_dirs:
+  - ./team-routines
+  - ./routines
+  - ./ops-routines
+  - ./team-routines",
+    )
+    .expect("routines YAML with additional directories");
+    assert_eq!(
+        configured.script_dirs(),
+        ["./routines", "./team-routines", "./ops-routines"].map(PathBuf::from)
+    );
+
+    let definition = std::any::type_name::<RoutinesConfig>();
+    assert!(
+        definition.ends_with("::config::routines_config::RoutinesConfig"),
+        "unexpected RoutinesConfig definition: {definition}"
+    );
 }
 
 #[test]
