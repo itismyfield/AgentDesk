@@ -3,9 +3,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::UnitKey;
 use super::identity::RecordFact;
 use super::unit_plan::UnitPlan;
+use super::{PieceDigest, UnitKey, estimate_map_bytes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SealOutcome {
@@ -23,6 +23,18 @@ pub struct SealRegistry {
 }
 
 impl SealRegistry {
+    pub(in crate::services::tui_o) fn sealed_bytes(&self) -> usize {
+        estimate_map_bytes(self.sealed.iter(), |(key, plan)| {
+            let pieces = match plan {
+                UnitPlan::Pieces(pieces) => pieces.as_slice(),
+                UnitPlan::Excluded(_) => &[],
+            };
+            // A plan uses hex SHA-256 digests of equal length throughout.
+            let digest_len = pieces.first().map_or(0, |piece| piece.sha256.len());
+            key.native_key.len() + pieces.len() * (size_of::<PieceDigest>() + digest_len)
+        })
+    }
+
     pub fn announce(&mut self, key: UnitKey) {
         if !self.sealed.contains_key(&key) {
             self.announced.insert(key);
