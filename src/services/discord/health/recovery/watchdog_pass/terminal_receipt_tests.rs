@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::o_stall_tests::watcher;
@@ -23,11 +23,12 @@ struct Fixture {
     row_path: PathBuf,
     user_msg_id: u64,
     o_task: tokio::task::JoinHandle<()>,
+    captured: Arc<AtomicU64>,
     _keep: Vec<Box<dyn std::any::Any>>,
 }
 
 impl Fixture {
-    async fn new(channel: u64, turn_mode: bool, origins: bool) -> Self {
+    async fn new(channel: u64, turn_mode: bool, origins: bool, answer: Option<&str>) -> Self {
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let source_root = tempfile::tempdir().unwrap();
         let binding = discord::health::BindingRoot::enter(source_root.path());
@@ -39,14 +40,17 @@ impl Fixture {
             .restart
             .current_generation = 6;
         let path = source_root.path().join(format!("{channel}.jsonl"));
-        std::fs::write(
-            &path,
-            concat!(
-                "{\"type\":\"user\",\"uuid\":\"receipt-input\",\"message\":{\"content\":\"input\"}}\n",
-                "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n"
-            ),
-        )
-        .unwrap();
+        let mut transcript =
+            "{\"type\":\"user\",\"uuid\":\"receipt-input\",\"message\":{\"content\":\"input\"}}\n"
+                .to_owned();
+        if let Some(answer) = answer {
+            let record = serde_json::json!({"type":"assistant","uuid":"receipt-answer",
+                "apiBlockIndex":0,"message":{"id":"answer","content":[{"type":"text","text":answer}]}});
+            transcript.push_str(&record.to_string());
+            transcript.push('\n');
+        }
+        transcript.push_str("{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n");
+        std::fs::write(&path, transcript).unwrap();
         let session = format!("AgentDesk-claude-7807-receipt-{channel}");
         let ready = discord::health::ReadyPane::mark(&session);
         let live = crate::services::tmux_diagnostics::PaneLivenessOverrideGuard::set(
@@ -96,6 +100,8 @@ impl Fixture {
         discord::health::settled_reason(&shared, &PROVIDER, channel).await;
 
         let owing = Owing::default();
+        let captured = Arc::new(AtomicU64::new(std::fs::metadata(&path).unwrap().len()));
+        let o_captured = captured.clone();
         crate::services::tui_o::writer::host::process_readiness().track_owed_for_test(
             channel,
             OwedView {
@@ -107,9 +113,14 @@ impl Fixture {
             async move {
                 loop {
                     if owing.demand.wanted() {
+                        let through = o_captured.load(Ordering::Relaxed);
                         owing.published.send_replace(Some(Undelivered {
                             asked: owing.demand.asked(),
-                            captured: vec![(path.clone(), std::fs::metadata(&path).unwrap().len())],
+                            captured: if through == u64::MAX {
+                                Vec::new()
+                            } else {
+                                vec![(path.clone(), through)]
+                            },
                             ..Undelivered::default()
                         }));
                     }
@@ -130,6 +141,7 @@ impl Fixture {
             row_path,
             user_msg_id,
             o_task,
+            captured,
             _keep: vec![
                 Box::new(db),
                 Box::new(owned),
@@ -221,7 +233,7 @@ impl Drop for Fixture {
 async fn failed_carried_receipt_survives_stale_orphan_health_and_settles_once_pg() {
     let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
     for (channel, origins) in [(7_807_701, false), (7_807_702, true)] {
-        let fx = Fixture::new(channel, true, origins).await;
+        let fx = Fixture::new(channel, true, origins, None).await;
         let options = fx.pool.connect_options().as_ref().clone();
         assert!(fx.row().unwrap().terminal_receipt.is_none());
         fx.pool.close().await;
@@ -281,21 +293,325 @@ async fn failed_carried_receipt_survives_stale_orphan_health_and_settles_once_pg
     }
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn unmarked_empty_orphan_still_clears_on_the_stale_health_pass_pg() {
     let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
-    let fx = Fixture::new(7_807_703, false, false).await;
-    assert!(!crate::services::tui_o::turn_mode::transcript_turns(
-        fx.channel.get()
-    ));
-    let aged = fx.age_row();
-    assert!(aged.terminal_receipt.is_none());
-    fx.assert_empty_orphan_candidate().await;
-    fx.pass().await;
-    assert!(fx.row().is_none(), "the ordinary empty orphan still clears");
-    assert_eq!(
-        fx.archive_count(),
-        0,
-        "the carried closer did not remove the control"
+    for (channel, o_owned) in [(7_807_703, false), (7_807_706, true)] {
+        let fx = Fixture::new(channel, false, false, None).await;
+        let _legacy =
+            (!o_owned).then(|| crate::services::tui_o::cutover::test_override::force_channels(&[]));
+        let _ = completed_row(&fx, "");
+        fx.captured.store(u64::MAX, Ordering::Relaxed);
+        let aged = fx.age_row();
+        assert!(aged.terminal_receipt.is_none());
+        fx.assert_empty_orphan_candidate().await;
+        fx.pass().await;
+        assert!(
+            fx.row().is_none(),
+            "the empty orphan still clears (O={o_owned})"
+        );
+        assert_eq!(fx.archive_count(), 0);
+    }
+}
+
+#[cfg(unix)]
+fn completed_row(fx: &Fixture, answer: &str) -> (InflightTurnState, i64) {
+    let mut row = fx.row().unwrap();
+    let generation = crate::services::tmux_common::spawn_markers::stamp_session_generation_marker(
+        row.tmux_session_name.as_deref().unwrap(),
+    )
+    .expect("a generation for the watched transcript");
+    let metadata = std::fs::metadata(row.output_path.as_deref().unwrap()).unwrap();
+    row.session_id = Some("parent".into());
+    row.last_offset = metadata.len();
+    row.tui_terminal_generation_mtime_ns = Some(generation);
+    row.tui_terminal_source_file_identity = Some(
+        crate::services::tui_o::shadow::capture::file_identity(&metadata),
     );
+    row.full_response = answer.into();
+    row.response_sent_offset = row.full_response.len();
+    inflight::save_inflight_state(&row).unwrap();
+    (row, generation)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn completed_idle_row_releases_front_after_terminal_delivery_pg() {
+    let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
+    completed_idle_row_releases_front(7_807_704, true).await;
+    completed_idle_row_releases_front(7_807_705, false).await;
+}
+
+#[cfg(unix)]
+async fn completed_idle_row_releases_front(channel: u64, o_owned: bool) {
+    use crate::services::discord::outbound::delivery_record::{
+        DeliveredCommit, write_delivered_frontier,
+    };
+    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::discord::queue_io::input_owner::{
+        admission::{self, Admission, AdmissionTicket},
+        drive::{self, Drive},
+        effect::{Completion, PreparedPayload},
+        pump,
+    };
+    use crate::services::turn_orchestrator::PendingQueueItem;
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use serde_json::json;
+
+    let answer = "the earlier answer";
+    let fx = Fixture::new(channel, false, true, Some(answer)).await;
+    let _legacy =
+        (!o_owned).then(|| crate::services::tui_o::cutover::test_override::force_channels(&[]));
+    let (completed, generation) = completed_row(&fx, answer);
+    let session = completed.tmux_session_name.clone().unwrap();
+    let path = completed.output_path.clone().unwrap();
+    let end = completed.last_offset;
+    let deliver_through = |offset| {
+        if o_owned {
+            fx.captured.store(offset, Ordering::Relaxed);
+        } else {
+            write_delivered_frontier(
+                &PROVIDER,
+                channel,
+                &session,
+                DeliveredCommit {
+                    range: (0, offset),
+                    generation_mtime_ns: generation,
+                    attempts: 0,
+                    panel_msg_id: Some(completed.current_msg_id),
+                    panel_channel_id: Some(channel),
+                },
+            )
+            .unwrap();
+        }
+    };
+    assert_eq!(
+        discord::health::settled_reason(&fx.shared, &PROVIDER, fx.channel.get()).await,
+        "closed"
+    );
+    let age = chrono::Utc::now().timestamp()
+        - inflight::parse_updated_at_unix(&completed.updated_at).unwrap();
+    assert!((0..600).contains(&age));
+
+    let channel = fx.channel;
+    let mailbox = fx.shared.mailbox(channel);
+    let persistence = discord::queue_dispatch::persistence_context(&fx.shared, &PROVIDER, channel);
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .unwrap();
+    let next = 1_578_293_910_663_340_056_u64;
+    let item: PendingQueueItem = serde_json::from_value(json!({
+        "author_id":7, "message_id":next, "channel_id":channel.get(),
+        "source_message_ids":[next], "queued_generation":6, "text":"next input"
+    }))
+    .unwrap();
+    let ticket = AdmissionTicket::new();
+    assert!(matches!(
+        admission::admit(&mailbox, &item, ticket).await,
+        Admission::Accepted(_)
+    ));
+    let (blocked, mut refusals) = tokio::sync::mpsc::unbounded_channel();
+    let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    let handoff_mailbox = mailbox.clone();
+    let successor_session = session.clone();
+    let successor_path = path.clone();
+    let drive = Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel: channel.get(),
+        notice: None,
+        settled: None,
+        handoff: Arc::new(move |front| {
+            let (mailbox, blocked, started) =
+                (handoff_mailbox.clone(), blocked.clone(), started.clone());
+            let (session, path) = (successor_session.clone(), successor_path.clone());
+            Box::pin(async move {
+                let mut successor = InflightTurnState::new(
+                    PROVIDER,
+                    channel.get(),
+                    None,
+                    7,
+                    front.1.message_id,
+                    0,
+                    front.1.text.clone(),
+                    Some("parent".into()),
+                    Some(session),
+                    Some(path),
+                    None,
+                    end,
+                );
+                successor.turn_nonce = Some("next-turn-nonce".into());
+                match inflight::save_inflight_state_create_new(&successor) {
+                    Err(inflight::CreateNewInflightError::AlreadyExists) => {
+                        let hold = mailbox
+                            .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
+                        hold.await?;
+                        blocked.send(()).unwrap();
+                        return Err("foreign inflight row".into());
+                    }
+                    other => other.unwrap(),
+                }
+                let claim = drive::claim_turn(&mailbox, next, &front)
+                    .await?
+                    .expect("woken queue head");
+                let prepared = PreparedPayload {
+                    frame: front.1.text.clone(),
+                    sources: vec![],
+                    attempt: json!({"nonce":"completed-idle-next","provider":"claude",
+                        "target":{"host":"tmux","owner":"completed-idle-fixture","root":"/fixture",
+                            "execution_nonce":"completed-idle-next"},
+                        "source":{"kind":"pre_source","expected_session_id":null,
+                            "expected_transcript":null,"binding_watermark":null}}),
+                };
+                let completion = pump::submit_front(
+                    &mailbox,
+                    Some(claim),
+                    prepared,
+                    Arc::new(|| 10_000),
+                    Box::new(|_| Ok(Completion::Submitted)),
+                )
+                .await?;
+                assert_eq!(completion, Completion::Submitted);
+                started.send(front.1.message_id).unwrap();
+                Ok(())
+            })
+        }),
+    });
+    let wake_drive = drive.clone();
+    assert!(
+        set_owner_wake_for_tests(
+            channel,
+            Some(Arc::new(move || drive::wake(wake_drive.clone())))
+        )
+        .is_none()
+    );
+    struct WakeHook(ChannelId);
+    impl Drop for WakeHook {
+        fn drop(&mut self) {
+            set_owner_wake_for_tests(self.0, None);
+        }
+    }
+    let _hook = WakeHook(channel);
+
+    deliver_through(end - 1);
+    drive::wake(drive);
+    await_within(refusals.recv(), WAIT_CAP)
+        .await
+        .expect("the durable row blocks the front");
+    await_within(fx.pass(), WAIT_CAP).await;
+    assert_eq!(fx.row().unwrap().user_msg_id, completed.user_msg_id);
+    let waiting = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert_eq!(waiting["items"][0]["message_id"], next);
+    assert!(starts.try_recv().is_err());
+
+    deliver_through(end);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    await_within(fx.pass(), WAIT_CAP).await;
+    let resumed = poll_within(
+        async || starts.try_recv().map_err(|error| error.to_string()),
+        deadline.saturating_duration_since(std::time::Instant::now()),
+        "the watchdog must start the same queue head within 60 seconds",
+    )
+    .await;
+    assert_eq!(resumed, Ok(next));
+    let successor = fx.row().expect("the successor owns the inflight row");
+    assert_eq!(successor.user_msg_id, next);
+    let queue = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert_eq!(queue["items"].as_array().unwrap().len(), 0);
+
+    use discord::tmux::tmux_watcher::terminal_relay_plan::{
+        TerminalRelayPlanContext, TerminalRelayPlanLocals, TerminalRelayPlanOutcome,
+        TerminalRelayPlanState, run_terminal_relay_plan,
+    };
+    use discord::tmux::tmux_watcher::turn_identity::watcher_soft_terminal_has_turn_authority;
+    let meta = std::fs::metadata(&path).unwrap();
+    let file = crate::services::tui_o::shadow::capture::file_identity(&meta);
+    let reset = fx.shared.relay_frontier_token(channel).reset_incarnation;
+    let http = Arc::new(serenity::Http::new("fixture-no-network"));
+    let before = Some(successor);
+    let context = TerminalRelayPlanContext {
+        evidence_source: Some(file),
+        source_epoch: Some((generation, reset)),
+        http: &http,
+        shared: &fx.shared,
+        channel_id: channel,
+        watcher_provider: &PROVIDER,
+        tmux_session_name: &session,
+        output_path: &path,
+        inflight_before_relay: &before,
+        cached_relay_producer: &None,
+        prompt_anchor_present_before_relay: false,
+        external_input_lease_before_relay: false,
+        session_bound_relay_turn_fully_mirrored: false,
+        session_bound_relay_turn_first_forwarded_sequence: None,
+        split_trailing_turn_follows: false,
+        startup_soft_terminal_authority: watcher_soft_terminal_has_turn_authority(
+            Some(&completed),
+            &session,
+            0,
+            completed.turn_nonce.as_deref(),
+        ),
+    };
+    let tail = String::new();
+    for _ in 0..2 {
+        let locals = TerminalRelayPlanLocals {
+            current_offset: end,
+            data_start_offset: 0,
+            turn_data_start_offset: 0,
+            all_data: &tail,
+            full_response: &completed.full_response,
+            restored_response_seed: &Default::default(),
+            response_sent_offset: 0,
+            has_assistant_response: true,
+            terminal_kind: Some(discord::tmux::WatcherTerminalKind::HardResult),
+            task_notification_kind: None,
+            assistant_text_seen: true,
+            fresh_assistant_text_seen: true,
+            tool_state: &discord::tmux::WatcherToolState::new(),
+            placeholder_msg_id: None,
+            status_panel_msg_id: None,
+        };
+        let mut state = TerminalRelayPlanState {
+            all_data_session_bound_relay_ack: &mut None,
+            monitor_auto_turn_claimed: &mut false,
+            monitor_auto_turn_finished: &mut false,
+            monitor_auto_turn_synthetic_msg_id: &mut None,
+            monitor_auto_turn_ledger_generation: &mut None,
+        };
+        assert!(
+            matches!(
+                await_within(
+                    run_terminal_relay_plan(&context, locals, &mut state),
+                    WAIT_CAP
+                )
+                .await,
+                TerminalRelayPlanOutcome::ContinueWatcherLoop
+            ),
+            "the covered frame must bypass all sending and finalization"
+        );
+    }
+    await_within(fx.pass(), WAIT_CAP).await;
+    assert!(starts.try_recv().is_err());
+    let kept = fx.row().unwrap();
+    assert_eq!(kept.user_msg_id, next);
+    assert_eq!(
+        kept.save_generation,
+        before.as_ref().unwrap().save_generation
+    );
+    assert!(kept.full_response.is_empty());
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM turns WHERE turn_id=$1 AND terminal_outcome='completed'",
+    )
+    .bind(format!("discord:{channel}:{}", completed.user_msg_id))
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
 }

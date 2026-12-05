@@ -455,7 +455,7 @@ async fn a_held_codex_start_is_retained_when_its_rollout_becomes_unreadable_afte
 }
 
 async fn codex_start_behind_pane_turn(channel: u64, lose_rollout: bool) {
-    use crate::services::discord::queue_io::input_owner::drive;
+    use crate::services::discord::queue_io::input_owner::{drive, held_watch};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let rig = IntakeRig::build(
@@ -532,20 +532,41 @@ async fn codex_start_behind_pane_turn(channel: u64, lose_rollout: bool) {
             .mailbox
             .v2_request(|slot| Ok(slot.as_ref().unwrap().settle_due()));
         assert_eq!(due.await.unwrap(), None, "the previous deadline is spent");
+        tokio::time::pause();
+        // Finish any in-flight pane read before moving the transcript.
+        let active = held_watch::advance_to_next_look(channel).await;
+        assert_eq!(active.read, Some(Screen::ActiveTurn));
         let away = rig.transcript.with_extension("away");
         fs::rename(&rig.transcript, &away).unwrap();
         append_at(&away, &answer_for("native-turn", "the pane turn finished"));
         // Two unreadable looks in a row reopen the clock.
-        tokio::time::sleep(Duration::from_secs(7)).await;
+        let first = held_watch::advance_to_next_look(channel).await;
+        let has_hold = rig
+            .mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().front_hold().is_some()))
+            .await
+            .unwrap();
+        assert!(!has_hold, "one unreadable look does not start a hold");
+        let second = held_watch::advance_to_next_look(channel).await;
+        for observation in [first, second] {
+            assert_eq!(observation.generation, active.generation);
+            assert_eq!(json!(observation.message), held["items"][0]["message_id"]);
+            assert_eq!(observation.read, Some(Screen::Unknown));
+            assert_eq!(observation.verdict, held_watch::Verdict::Keep);
+        }
 
         let unreadable = rig.state().await;
         let read_at = &unreadable["readiness_holds"][0]["started_at_ms"];
-        let started = read_at
+        let started_ms = read_at
             .as_u64()
-            .map_or_else(tokio::time::Instant::now, |ms| {
-                pinned + Duration::from_millis(ms - epoch)
-            });
-        tokio::time::pause();
+            .expect("two unreadable looks start a new hold");
+        assert!(
+            started_ms
+                > held["readiness_holds"][0]["started_at_ms"]
+                    .as_u64()
+                    .unwrap()
+        );
+        let started = pinned + Duration::from_millis(started_ms - epoch);
         let advance_to = |seconds| async move {
             let target = started + Duration::from_secs(seconds);
             tokio::time::advance(target.saturating_duration_since(tokio::time::Instant::now()))

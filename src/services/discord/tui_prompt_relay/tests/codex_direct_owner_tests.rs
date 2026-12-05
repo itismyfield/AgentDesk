@@ -397,6 +397,8 @@ fn codex_direct_answer_reaches_discord_once_beside_a_relay_jsonl_watcher() {
 }
 
 async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
+    use tokio::sync::broadcast::error::TryRecvError;
+
     super::super::codex_idle_rollout::TAIL_STARTS
         .lock()
         .unwrap()
@@ -690,19 +692,56 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
     assert!(!rebinding.claim(&shared, 5_704_303, &lease).await.claimed);
     append(&rebinding.rollout, &(user_line() + &answer_lines()));
 
-    // Several polls past every first delivery: no second tail, sink frame or rebind send.
-    tokio::time::sleep(Duration::from_secs(4)).await;
-    let mut finalized_turns = Vec::new();
-    while let Ok(inflight::InflightSignal::Completed { channel_id, .. }) = finalized.try_recv() {
-        finalized_turns.push(channel_id);
-    }
-    for (codex, anchor) in [
+    let settled_channels = [
         (&hook_first, 5_704_101),
         (&rollout_first, 5_704_201),
         (&claim_first, 5_704_401),
         (&parked, 5_704_501),
         (&repeat, 5_704_601),
-    ] {
+    ];
+    let mut finalized_turns = Vec::new();
+    crate::test_support::wait::await_within(
+        async {
+            while settled_channels
+                .iter()
+                .any(|(codex, _)| !finalized_turns.contains(&codex.channel.get()))
+            {
+                let inflight::InflightSignal::Completed { channel_id, .. } =
+                    finalized.recv().await.expect("completion evidence");
+                finalized_turns.push(channel_id);
+            }
+        },
+        Duration::from_secs(15),
+    )
+    .await;
+
+    let relay_tick = || super::super::codex_idle_rollout::RELAY_TICKS.load(Ordering::Acquire);
+    let settled_tick = relay_tick();
+    let rebind_visits = poll_notes(&rebinding.tmux, PollNote::Visit);
+    assert!(
+        wait_for(Duration::from_secs(10), || {
+            relay_tick() > settled_tick
+                && poll_notes(&rebinding.tmux, PollNote::Visit) > rebind_visits
+        })
+        .await,
+        "the relay did not sweep again and visit the rebinding channel"
+    );
+    // Visit is recorded before evaluation. Wait for the sweep to finish before checking duplicates.
+    let visited_tick = relay_tick();
+    assert!(
+        wait_for(Duration::from_secs(10), || relay_tick() > visited_tick).await,
+        "the relay sweep did not finish"
+    );
+    loop {
+        match finalized.try_recv() {
+            Ok(inflight::InflightSignal::Completed { channel_id, .. }) => {
+                finalized_turns.push(channel_id);
+            }
+            Err(TryRecvError::Empty) => break,
+            Err(error) => panic!("completion evidence was lost: {error:?}"),
+        }
+    }
+    for (codex, anchor) in settled_channels {
         assert_settled_answer(&requests, codex, anchor).await;
         let turns = finalized_turns
             .iter()
