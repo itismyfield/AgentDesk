@@ -1,13 +1,14 @@
 ------------------------- MODULE InputDriveLifecycle -------------------------
 EXTENDS Naturals
 
-CONSTANT Enabled
+CONSTANT Backoff
 VARIABLE lane
 
 Initial ==
     [actor |-> 1, pending |-> FALSE, adopted |-> TRUE, retired |-> FALSE,
      runner |-> 0, timer |-> 0, requested |-> 0, stale |-> 0,
-     ready |-> FALSE, delivered |-> 0, last |-> <<0, 0>>, rebooted |-> FALSE]
+     ready |-> FALSE, delivered |-> 0, last |-> <<0, 0>>, rebooted |-> FALSE,
+     hints |-> 2]
 
 Init == lane = Initial
 
@@ -18,7 +19,8 @@ Offer ==
 Restart ==
     /\ ~lane.rebooted /\ lane.pending /\ lane.actor < 2
     /\ lane' = [lane EXCEPT !.rebooted = TRUE, !.actor = @ + 1,
-                 !.adopted = FALSE, !.timer = 0, !.runner = 0, !.requested = 0]
+                 !.adopted = FALSE, !.timer = 0, !.stale = lane.runner, !.runner = 0,
+                 !.requested = 0]
 
 Adopt ==
     /\ ~lane.adopted
@@ -28,25 +30,31 @@ Adopt ==
 Start ==
     /\ lane.runner = 0 /\ lane.requested = lane.actor
     /\ lane.pending /\ lane.adopted /\ ~lane.retired
-    /\ lane' = [lane EXCEPT !.runner = lane.actor, !.requested = 0]
+    /\ lane' = [lane EXCEPT !.runner = lane.actor]
+
+Wake ==
+    /\ lane.hints > 0 /\ lane.pending /\ lane.adopted /\ ~lane.retired
+    /\ lane' = [lane EXCEPT !.requested = lane.actor, !.timer = 0, !.hints = @ - 1]
 
 Rearm ==
-    /\ lane.runner = lane.actor /\ lane.pending /\ ~lane.retired /\ lane.timer = 0
+    /\ Backoff /\ lane.runner = lane.actor /\ lane.pending /\ ~lane.retired
+    /\ lane.timer = 0 /\ lane.requested = 0
     /\ lane' = [lane EXCEPT !.timer = lane.runner]
 
 HostClears ==
     /\ lane.pending /\ ~lane.ready
     /\ lane' = [lane EXCEPT !.ready = TRUE]
 
-RecheckHeld ==
-    /\ lane.timer = lane.actor /\ lane.pending /\ ~lane.ready
-    /\ lane' = [lane EXCEPT !.timer = 0]
+Timer ==
+    /\ lane.timer = lane.actor
+    /\ lane' = [lane EXCEPT !.timer = 0, !.requested = lane.actor]
 
-Recheck ==
-    /\ lane.timer = lane.runner /\ lane.runner = lane.actor
-    /\ lane.pending /\ ~lane.retired /\ lane.ready
-    /\ lane' = [lane EXCEPT !.pending = FALSE, !.timer = 0,
-                 !.delivered = @ + 1, !.last = <<lane.runner, lane.actor>>]
+Look ==
+    /\ lane.runner = lane.actor /\ lane.requested = lane.actor /\ lane.pending
+    /\ lane' = IF lane.ready
+               THEN [lane EXCEPT !.pending = FALSE, !.requested = 0,
+                    !.delivered = @ + 1, !.last = <<lane.runner, lane.actor>>]
+               ELSE [lane EXCEPT !.requested = 0]
 
 Clear ==
     /\ lane.pending
@@ -69,15 +77,20 @@ Exit ==
 
 Late ==
     /\ lane.stale # 0
-    /\ lane' = [lane EXCEPT !.stale = 0]
+    /\ lane' = [lane EXCEPT !.stale = 0,
+                 !.requested = IF lane.stale = lane.actor /\ lane.pending /\ ~lane.retired
+                               THEN lane.stale ELSE @]
 
-UnchangedConfig == ~Enabled /\ lane = Initial
 NoTimerWithoutLiveWork == lane.timer # 0 =>
     (lane.pending /\ ~lane.retired /\ lane.runner = lane.actor /\ lane.timer = lane.runner)
 NoForeignEffect == lane.last[1] = lane.last[2]
+NoForeignRequest == lane.requested \in {0, lane.actor}
+EmptyEventuallyStops == (~lane.pending) ~> (lane.runner = 0 \/ lane.pending)
+ReadyEventuallyJudged ==
+    (lane.pending /\ lane.ready /\ lane.adopted) ~> (~lane.pending \/ ~lane.ready)
 
-Behavior == Offer \/ Restart \/ Adopt \/ Start \/ Rearm \/ HostClears \/ RecheckHeld \/ Recheck \/ Clear
-            \/ Retire \/ Successor \/ Exit \/ Late
-Next == Enabled /\ Behavior
-Spec == Init /\ [][Next]_lane
+Next == Offer \/ Restart \/ Adopt \/ Start \/ Wake \/ Rearm \/ HostClears \/ Timer \/ Look \/ Clear
+        \/ Retire \/ Successor \/ Exit \/ Late
+Spec == Init /\ [][Next]_lane /\ WF_lane(Adopt) /\ WF_lane(Start) /\ WF_lane(Rearm)
+        /\ WF_lane(Timer) /\ WF_lane(Look) /\ WF_lane(Exit)
 =============================================================================
