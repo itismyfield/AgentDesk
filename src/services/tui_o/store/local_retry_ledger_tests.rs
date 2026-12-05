@@ -1,6 +1,49 @@
 use super::*;
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKind};
 use crate::services::tui_o::writer::local_retry;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+// Count only deallocations from the thread dropping an owned exclusion index.
+thread_local! {
+    static FREED_BYTES: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+struct MeasuringAllocator;
+
+#[global_allocator]
+static ALLOCATOR: MeasuringAllocator = MeasuringAllocator;
+
+// SAFETY: All allocations, reallocations and frees use the same system allocator and layouts.
+unsafe impl GlobalAlloc for MeasuringAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        unsafe { System.realloc(ptr, layout, size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let _ = FREED_BYTES.try_with(|bytes| {
+            if let Some(total) = bytes.get() {
+                bytes.set(Some(total.saturating_add(layout.size())));
+            }
+        });
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+fn exclusion_storage_bytes(index: impl Sized) -> usize {
+    let inline = size_of_val(&index);
+    FREED_BYTES.set(Some(0));
+    drop(index);
+    inline + FREED_BYTES.take().unwrap()
+}
 
 fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
     LedgerEntry::Prepared {
@@ -165,20 +208,6 @@ fn exclusion_key_storage_preserves_replay() {
     use UnitKind::{Body, Tool, ToolImage, ToolResult};
     use std::hash::{DefaultHasher, Hash, Hasher};
 
-    // This method also measures the replayed map when the test runs against the flat layout.
-    trait ExclusionKeyBytes {
-        fn key_storage_bytes(&self) -> usize;
-    }
-    impl ExclusionKeyBytes for BTreeMap<UnitKey, String> {
-        fn key_storage_bytes(&self) -> usize {
-            size_of_val(self)
-                + self
-                    .keys()
-                    .map(|key| size_of_val(key) + key.native_key.capacity())
-                    .sum::<usize>()
-        }
-    }
-
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger.jsonl");
     File::create(&path).unwrap();
@@ -216,7 +245,8 @@ fn exclusion_key_storage_preserves_replay() {
         key(7, Claude, ToolImage, "img:turn:legacy"),
         "image_attempted",
     );
-    for index in 0..32 {
+    // Exercise a populated group while retaining the sparse groups for key separation.
+    for index in 0..512 {
         exclude(
             key(7, Claude, Body, &format!("body-{index:03}")),
             "body_excluded",
@@ -282,8 +312,9 @@ fn exclusion_key_storage_preserves_replay() {
         vec![(receipt, 101)]
     );
 
-    let legacy_bytes = legacy.key_storage_bytes();
-    let grouped_bytes = replay.excluded.key_storage_bytes();
+    let legacy_bytes = exclusion_storage_bytes(legacy);
+    let grouped_bytes = exclusion_storage_bytes(replay.excluded);
+    println!("exclusion index: {legacy_bytes} B flat, {grouped_bytes} B grouped");
     assert!(
         grouped_bytes < legacy_bytes,
         "exclusion keys: {legacy_bytes} B flat, {grouped_bytes} B grouped"

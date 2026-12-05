@@ -53,19 +53,6 @@ impl Exclusions {
     pub(super) fn is_empty(&self) -> bool {
         self.groups.is_empty()
     }
-
-    /// Occupied key bytes and map headers, excluding values and tree node overhead.
-    #[cfg(test)]
-    pub(super) fn key_storage_bytes(&self) -> usize {
-        size_of_val(self)
-            + self.groups.len() * size_of::<(Prefix, NativeExclusions)>()
-            + self
-                .groups
-                .values()
-                .flat_map(BTreeMap::keys)
-                .map(|key| size_of_val(key) + key.capacity())
-                .sum::<usize>()
-    }
 }
 
 impl LedgerState {
