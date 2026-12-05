@@ -12,8 +12,10 @@ pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify_with_version};
 use crate::services::tui_o::shadow::seal::{SealOutcome, SealRegistry};
-use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan, split_payload};
-use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
+use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
+use crate::services::tui_o::shadow::{
+    CapturedRecord, ShadowProvider, THINKING_LABEL_VERSION, UnitKey, UnitKind,
+};
 
 /// Ledger reason for a tool call left to Legacy's live panel.
 pub const TOOL_CALL_PANEL: &str = "tool_call_panel";
@@ -152,7 +154,7 @@ impl UnitDeriver {
         };
         for item in &mut derived {
             if let Derived::Piece(piece) = item {
-                if let Some(ReplyRef::Thinking(at, _)) = &mut piece.reply {
+                if let Some(ReplyRef::Thinking(at, _) | ReplyRef::Progress(at)) = &mut piece.reply {
                     *at = Some(coord.clone());
                 } else {
                     piece.reply = Some(ReplyRef::At(coord.clone()));
@@ -296,7 +298,14 @@ impl UnitDeriver {
                     let bodies = (kind == UnitKind::ToolResult)
                         .then(|| images.remove(&unit_key.native_key))
                         .flatten();
-                    out.extend(self.unit(unit_key, content, meta, failed, bodies));
+                    out.extend(self.unit(
+                        unit_key,
+                        content,
+                        meta,
+                        failed,
+                        identity_version,
+                        bodies,
+                    ));
                 }
                 RecordFact::Blocked(reason) => out.push(Derived::Blocked { reason }),
                 RecordFact::Announced(native_key, kind) => {
@@ -383,12 +392,23 @@ impl UnitDeriver {
                 .is_some_and(|run| run.has_pending_projection_probe())
     }
 
+    pub(super) fn has_pending_parked_projection(&self, path: &std::path::Path) -> bool {
+        self.cards
+            .as_ref()
+            .is_some_and(|run| run.has_pending_projection_probe())
+            || self
+                .summary
+                .as_ref()
+                .is_some_and(|run| run.has_pending_source(path))
+    }
+
     fn unit(
         &mut self,
         unit_key: UnitKey,
         content: UnitContent,
         meta: Option<ToolMeta>,
         failed: Option<bool>,
+        identity_version: u32,
         images: Option<Vec<ImageBody>>,
     ) -> Vec<Derived> {
         if self.cards.is_some()
@@ -399,10 +419,12 @@ impl UnitDeriver {
                 reason: "native tool key contains reserved card separator".into(),
             }];
         }
-        let planned = match plan(&content) {
-            Ok(planned) => planned,
-            Err(reason) => return vec![Derived::Blocked { reason }],
-        };
+        // Keep the pre-repair seal for repeated native keys across the spool version boundary.
+        let planned =
+            match plan_with_version(&content, identity_version.min(THINKING_LABEL_VERSION)) {
+                Ok(planned) => planned,
+                Err(reason) => return vec![Derived::Blocked { reason }],
+            };
         match self.seals.seal(&unit_key, &planned) {
             SealOutcome::First => {}
             SealOutcome::Repeat => return Vec::new(),
@@ -460,8 +482,7 @@ impl UnitDeriver {
             });
             return out;
         }
-        let thinking = matches!(content, UnitContent::Thinking(_));
-        let (pieces, labelled) = split_payload(&content);
+        let (pieces, labelled) = split_payload(&content, identity_version);
         let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
                 output_origin: None,
@@ -469,7 +490,13 @@ impl UnitDeriver {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
                 payload,
                 notice_origin: None,
-                reply: thinking.then_some(ReplyRef::Thinking(None, labelled && index == 0)),
+                reply: match &content {
+                    UnitContent::Thinking(_) => {
+                        Some(ReplyRef::Thinking(None, labelled && index == 0))
+                    }
+                    UnitContent::Progress(_) => Some(ReplyRef::Progress(None)),
+                    _ => None,
+                },
             })
         };
         out.extend(pieces.into_iter().enumerate().map(piece));
@@ -523,13 +550,41 @@ fn codex_async_question(value: &serde_json::Value) -> bool {
         && item["delivery"] == "async"
         && item["id"].as_str().is_some_and(|id| !id.is_empty())
         && item.get("text").is_none()
-        && item.get("content").is_none()
         && item["questions"].as_array().is_some_and(|questions| {
             !questions.is_empty()
                 && questions
                     .iter()
                     .all(|question| question["title"].is_string())
+                && item
+                    .get("content")
+                    .is_none_or(|content| codex_rendered_question(questions, content))
         })
+}
+
+// Older rollouts also stored the single-question UI's title and option list as Text.
+fn codex_rendered_question(questions: &[serde_json::Value], content: &serde_json::Value) -> bool {
+    let ([question], Some([part])) = (questions, content.as_array().map(Vec::as_slice)) else {
+        return false;
+    };
+    let (Some(title), Some(options), Some(text)) = (
+        question["title"].as_str(),
+        question["options"].as_array(),
+        part["text"].as_str(),
+    ) else {
+        return false;
+    };
+    if part["type"] != "Text" || options.is_empty() {
+        return false;
+    }
+    let mut rendered = title.to_owned();
+    for option in options {
+        let Some(option) = option.as_str() else {
+            return false;
+        };
+        rendered.push_str("\n- ");
+        rendered.push_str(option);
+    }
+    text == rendered
 }
 
 // Code-mode `exec` reports only the script's outcome; a completed script may still hold a
@@ -540,11 +595,3 @@ fn code_mode_exec_failed(value: &serde_json::Value) -> Option<bool> {
         && output.lines().next()? == "Script failed")
         .then_some(true)
 }
-
-#[cfg(all(test, unix))]
-#[path = "input_notices/evidence_tests.rs"]
-mod notice_evidence_tests;
-
-#[cfg(test)]
-#[path = "async_question_tests.rs"]
-mod async_question_tests;

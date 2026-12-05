@@ -56,7 +56,7 @@ pub(super) async fn check(
     allow_duplicate: bool,
 ) -> DuplicateCheck {
     check_with_fetch(gate, repo, title, background, allow_duplicate, || {
-        fetch_candidates(repo)
+        fetch_candidates(repo, FETCH_TIMEOUT)
     })
     .await
 }
@@ -145,7 +145,7 @@ where
     }
 }
 
-async fn fetch_candidates(repo: &str) -> Result<Vec<OpenIssue>, FetchError> {
+async fn fetch_candidates(repo: &str, timeout: Duration) -> Result<Vec<OpenIssue>, FetchError> {
     let args = [
         "issue",
         "list",
@@ -163,7 +163,7 @@ async fn fetch_candidates(repo: &str) -> Result<Vec<OpenIssue>, FetchError> {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let output = crate::github::run_async(args, FETCH_TIMEOUT, FETCH_TIMEOUT_REASON.into())
+    let output = crate::github::run_async(args, timeout, FETCH_TIMEOUT_REASON.into())
         .await
         .map_err(|error| {
             if error == FETCH_TIMEOUT_REASON {
