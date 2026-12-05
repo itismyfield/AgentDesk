@@ -129,7 +129,9 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         job = yaml.safe_load(
             (WORKFLOW_DIR / "ci-main.yml").read_text(encoding="utf-8")
         )["jobs"]["rust_build"]
-        _, heading, rest = GATES_DOC.read_text(encoding="utf-8").partition(ALWAYS_ON)
+        doc = GATES_DOC.read_text(encoding="utf-8")
+        self.assertEqual(doc.splitlines().count(ALWAYS_ON), 1, "release-gates.md needs a single Always-on section")
+        _, heading, rest = doc.partition(ALWAYS_ON)
         self.assertTrue(heading, f"release-gates.md: `{ALWAYS_ON}` section is gone")
         self.assertEqual(
             job["needs"] == "reuse_pr_sweep" and "needs.changes" not in job["if"],

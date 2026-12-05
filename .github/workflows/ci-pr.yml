@@ -47,7 +47,9 @@ jobs:
       rust_or_policy: ${{ steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_lint_skip == 'true' && 'false' || steps.filter.outputs.rust_or_policy }}
       # Include readers retain the compile and library lanes. CI metadata keeps the build and plan.
       rust_build: ${{ steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_tests_skip == 'true' && 'false' || steps.filter.outputs.rust_or_policy }}
-      rust_tests: ${{ steps.comment_only.outcome == 'success' && (steps.comment_only.outputs.ci_metadata_only == 'true' || (steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_tests_skip == 'true')) && 'false' || steps.filter.outputs.rust_or_policy }}
+      rust_tests: ${{ steps.sweep_policy.outputs.rust_tests }}
+      single_wave: ${{ steps.sweep_policy.outputs.single_wave }}
+      sweep_proof: ${{ steps.sweep_policy.outputs.sweep_proof }}
       rust_compile: ${{ steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_lint_skip == 'true' && 'false' || steps.filter.outputs.rust_compile }}
       # True when a relay-state-contract anchor file, the contract doc, or the
       # sync gate itself changed. Used to run the compile-existence half
@@ -527,6 +529,25 @@ jobs:
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml
           python3 scripts/ci/comment_only_gate.py
+      - name: Select sweep and evidence policy
+        id: sweep_policy
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          RUST_TESTS: ${{ steps.comment_only.outcome == 'success' && (steps.comment_only.outputs.ci_metadata_only == 'true' || (steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_tests_skip == 'true')) && 'false' || steps.filter.outputs.rust_or_policy }}
+        run: |
+          single_wave=0
+          sweep_proof=false
+          if [[ "$BASE_REF" == main || "$HEAD_REF" == land/* ]]; then
+            single_wave=1
+            if [[ "$RUN_ATTEMPT" == 1 && "$SAME_REPO" == true && "$RUST_TESTS" == true ]]; then
+              sweep_proof=true
+            fi
+          fi
+          printf 'rust_tests=%s\nsingle_wave=%s\nsweep_proof=%s\n' "$RUST_TESTS" "$single_wave" "$sweep_proof" >> "$GITHUB_OUTPUT"
   # The required `Dashboard (Node 22)` context is published by dashboard_required_context.
   dashboard:
     name: Dashboard (Node 22) runner
@@ -815,7 +836,7 @@ jobs:
           BASH_ENV: /dev/null
           GH_TOKEN: ${{ github.token }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_FULL_SWEEP: ${{ (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && '1' || '0' }}
+          PR_FULL_SWEEP: ${{ needs.changes.outputs.single_wave }}
         run: |
           set -euo pipefail
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
@@ -1155,10 +1176,15 @@ jobs:
 
       - name: Bind reusable evidence to the checkout
         id: sweep_proof
-        if: steps.audit.outcome == 'success' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/'))
+        if: steps.audit.outcome == 'success' && needs.changes.outputs.sweep_proof == 'true'
+        continue-on-error: true
+        env:
+          FULL_SCRIPT_CHECKS: ${{ needs.changes.outputs.sweep_proof }}
         run: python3 scripts/ci/reuse_pr_sweep.py record
       - name: Upload reusable sweep evidence
+        id: sweep_upload
         if: steps.sweep_proof.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: nextest-reuse-${{ steps.sweep_proof.outputs.tree }}
@@ -1167,6 +1193,9 @@ jobs:
             ${{ runner.temp }}/nextest-results
           if-no-files-found: error
           retention-days: 7
+      - name: Confirm reusable sweep publication
+        if: steps.sweep_upload.outcome == 'success'
+        run: echo 'Reusable sweep evidence published'
 
   # The one branch-protection check: every context nextest_required.py judges over these needs.
   # always(): a failed or cancelled need fails it; under success() it would skip, and a skip passes.
@@ -1221,7 +1250,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 1048a2297425daee411c8283bfa0841e5903789a66582e35ab8a3047d88d65ce
-          pin scripts/check-ci-runner-hardening.sh a328e4dc3db35921ac9e80a06e44610a163fb046cfb5fc9c0d986cd9344b4caf
+          pin scripts/check-ci-runner-hardening.sh 9dc47be9ecd6b642fd13d273690c763c0818aaebe2b1388d9360942ff445bd75
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1738,7 +1767,7 @@ jobs:
           # synthetic merge first parent is the exact immutable base snapshot.
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: cargo
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
@@ -1858,7 +1887,7 @@ jobs:
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: guards
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   scripts_census:
@@ -1897,7 +1926,7 @@ jobs:
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: census
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   scripts_contracts:
@@ -1937,7 +1966,7 @@ jobs:
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
       - name: Upload statechart index
@@ -1992,7 +2021,7 @@ jobs:
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts2
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   relay_authority_mutations:

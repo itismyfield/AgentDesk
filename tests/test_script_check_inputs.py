@@ -194,7 +194,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
             run = next(step for step in job["steps"] if step.get("name") == "Run script checks")
             self.assertNotIn("if", run)
-            self.assertEqual(run["env"]["SCRIPT_CHECK_CHANGES_RESULT"], "${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}")
+            self.assertEqual(run["env"]["SCRIPT_CHECK_CHANGES_RESULT"], "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}")
             self.assertEqual(run["env"]["SCRIPT_CHECK_CHANGED_FILES"],
                              "${{ needs.changes.outputs.script_check_files }}")
             self.assertNotIn("SCRIPT_CHECK_SELF_TESTS_ONLY", run["env"])

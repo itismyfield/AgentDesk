@@ -70,7 +70,10 @@ successful publication with the build skipped for a CI Main hit. Report
 the hit counts over eligible first attempts in each workflow.
 
 The stacked rebase and a matching-tree CI Main hit each target green
-within five minutes. The five-PR average must stay within ten minutes of
-the 36m 46s pre-rollout average. Compare merge-to-deploy intervals with
-the prior five landings and report the removed CI Main waiting time
-separately from deployment queue time.
+within five minutes. The average CI PR duration from workflow start to
+completion across the five landing PRs must be at most 46m 46s,
+ten minutes above the 36m 46s pre-rollout average. For deployments
+triggered by those landings, the median merge-to-`DEPLOY_BEGIN` interval
+must fall by at least 30 minutes against the previous five deployed
+landings. Report the CI waiting time and deployment queue time separately,
+alongside the count of landings with a matching deployment.

@@ -401,8 +401,8 @@ expected_closure_if = {
 %w[lint scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
   expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
 end
-cache_steps = Array(jobs.dig("changes", "steps")).select { |step| %w[sweep_cache reused_cap].include?(step["id"]) }
-cache_wiring = [jobs.dig("changes", "outputs", "sweep_cache"), cache_steps]
+cache_steps = Array(jobs.dig("changes", "steps")).select { |step| %w[sweep_cache reused_cap sweep_policy].include?(step["id"]) }
+cache_wiring = [jobs.fetch("changes").fetch("outputs").slice(*%w[sweep_cache rust_tests single_wave sweep_proof]), cache_steps]
 unless Digest::SHA256.hexdigest(JSON.generate(canonical_yaml(cache_wiring))) == PrNextestWiring::CACHE_LOOKUP_SHA
   warn "#{path}: changed-paths cache verification must remain exact"
   exit 1
@@ -584,7 +584,7 @@ expected_script_check_execution = {
     "GFP_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",
     "TEST_LANE_BASELINE_REF" => "HEAD^1",
     "SCRIPT_CHECK_SHARD" => "cargo",
-    "SCRIPT_CHECK_CHANGES_RESULT" => "${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}",
+    "SCRIPT_CHECK_CHANGES_RESULT" => "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}",
     "SCRIPT_CHECK_CHANGED_FILES" => "${{ needs.changes.outputs.script_check_files }}",
     "ADK_LIB_TEST_ARTIFACT" => "${{ runner.temp }}/lib-test-artifact",
     "CARGO_PROFILE_DEV_DEBUG" => "0",
@@ -603,7 +603,7 @@ expected_script_check_execution = {
     "GFP_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",
     "TEST_LANE_BASELINE_REF" => "HEAD^1",
     "SCRIPT_CHECK_SHARD" => "cargo",
-    "SCRIPT_CHECK_CHANGES_RESULT" => "${{ needs.changes.result == 'success' && !(github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && (github.base_ref == 'main' || startsWith(github.head_ref, 'land/')) && needs.changes.outputs.rust_tests == 'true') && 'success' || '' }}",
+    "SCRIPT_CHECK_CHANGES_RESULT" => "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}",
     "SCRIPT_CHECK_CHANGED_FILES" => "${{ needs.changes.outputs.script_check_files }}",
     "ADK_LIB_TEST_ARTIFACT" => "${{ runner.temp }}/lib-test-artifact",
     "CARGO_PROFILE_DEV_DEBUG" => "0",
@@ -760,7 +760,7 @@ expected_uploads = {
   "scripts_contracts" => GeneratedArtifactSteps.uploads("pr"),
   "test_evidence" => [{"name" => "Upload PR scope observation", "if" => "${{ !cancelled() }}", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-pr-scope-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/scope-observation.json", "if-no-files-found" => "error", "retention-days" => 14}},
     {"name" => "Upload census execution evidence", "if" => "${{ steps.audit.outputs.census_evidence_dir != '' }}", "continue-on-error" => true, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "legacy-body-census-test-evidence-${{ github.run_attempt }}", "path" => "${{ steps.audit.outputs.census_evidence_dir }}", "if-no-files-found" => "warn", "retention-days" => 7}},
-    {"name" => "Upload reusable sweep evidence", "if" => "steps.sweep_proof.outcome == 'success'", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-reuse-${{ steps.sweep_proof.outputs.tree }}", "path" => "${{ runner.temp }}/nextest/plan/plan.json\n${{ runner.temp }}/nextest-results\n", "if-no-files-found" => "error", "retention-days" => 7}}],
+    {"name" => "Upload reusable sweep evidence", "id" => "sweep_upload", "continue-on-error" => true, "if" => "steps.sweep_proof.outcome == 'success'", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-reuse-${{ steps.sweep_proof.outputs.tree }}", "path" => "${{ runner.temp }}/nextest/plan/plan.json\n${{ runner.temp }}/nextest-results\n", "if-no-files-found" => "error", "retention-days" => 7}}],
   "rust_build" => [{"name" => "Upload nextest plan", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-plan", "path" => "${{ runner.temp }}/nextest", "if-no-files-found" => "error", "retention-days" => 1}}],
   "rust_tests" => [{"name" => "Upload worker results", "if" => "always()", "timeout-minutes" => 10, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/nextest-result", "if-no-files-found" => "warn", "retention-days" => 7}}],
   "rust_scope" => [{"name" => "Upload worker results", "if" => "always()", "timeout-minutes" => 10, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/nextest-result", "if-no-files-found" => "warn", "retention-days" => 7}}],
@@ -1004,9 +1004,9 @@ warm_workflow=".github/workflows/ci-windows-cache-warm.yml"
 nightly_workflow=".github/workflows/ci-nightly.yml"
 sccache_action=".github/actions/sccache-or-nothing/action.yml"
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 61d0a46213b059dfd3706e6ea67fd0ffb8992f0f31a09c14ba9b1348f647d820 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py 032b521078b66ea9a3aa5fd610e64dc20ffe62d383b8d951f85a464f11dcd01e || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb fa993b46f502357ef45fd1938c5bbef8d41d5a9fbf099edb252768f828b08667 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 115a199fb71664cd5bbb3881273d1215fc9b25b22f7e8106874ef4537bcfb838 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 7f3f0732a00a8a2bd7aaaa8e51f9690dd5b4417589bf64635626137f1b71b412 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 8b8732b867a26406a5802cee2e455f6281c54121e7fbceefeead4559c291504e || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml eb2bed4b88d18e067175c1e4055471116da4b9fceb849a16e267dc5fe4686965 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 386d3beee4a400a3460e3d7ff5b6035c4dd946c6a7a8537125f7ca06ace83f0b || exit 1

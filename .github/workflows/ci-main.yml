@@ -387,6 +387,7 @@ jobs:
         if: github.run_attempt == 1 && github.ref == 'refs/heads/main'
         run: python3 scripts/ci/reuse_pr_sweep.py record
       - name: Upload reusable sweep evidence
+        id: sweep_upload
         continue-on-error: true
         if: steps.sweep_proof.outcome == 'success'
         uses: actions/upload-artifact@v4
@@ -397,6 +398,9 @@ jobs:
             ${{ runner.temp }}/nextest-results
           if-no-files-found: error
           retention-days: 7
+      - name: Confirm reusable sweep publication
+        if: steps.sweep_upload.outcome == 'success'
+        run: echo 'Reusable sweep evidence published'
 
   lint:
     needs: reuse_pr_sweep

@@ -67,7 +67,7 @@ unless evidence == [["scripts", {"name" => "Upload giant-file progress evidence"
 end
 clippy_upload = {"name" => "Upload Clippy observation", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "clippy-observation-${{ github.sha }}", "path" => "target/clippy-observation/", "if-no-files-found" => "error"}}
 census_upload = {"name" => "Upload census execution evidence", "if" => "${{ steps.audit.outputs.census_evidence_dir != '' }}", "continue-on-error" => true, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "legacy-body-census-test-evidence-${{ github.run_attempt }}", "path" => "${{ steps.audit.outputs.census_evidence_dir }}", "if-no-files-found" => "warn", "retention-days" => 7}}
-reuse_upload = {"name" => "Upload reusable sweep evidence", "if" => "steps.sweep_proof.outcome == 'success'",
+reuse_upload = {"name" => "Upload reusable sweep evidence", "id" => "sweep_upload", "if" => "steps.sweep_proof.outcome == 'success'",
                 "continue-on-error" => true, "uses" => "actions/upload-artifact@v4",
                 "with" => {"name" => "nextest-reuse-${{ steps.sweep_proof.outputs.tree }}",
                            "path" => "${{ runner.temp }}/nextest/plan/plan.json\n${{ runner.temp }}/nextest-results\n",

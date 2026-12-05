@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -15,11 +16,61 @@ from zipfile import ZipFile
 from tests import test_comment_only_ci_gate as workflow_fixtures
 from tests import test_nextest_ci as fixtures
 from tests import test_nextest_timings as timing_fixtures
+from tests import test_pr_nextest as plan_fixtures
 
-from scripts.ci import reuse_pr_sweep
+from scripts.ci import reuse_pr_sweep, script_check_inputs
 
 
 class PrCacheGate(unittest.TestCase):
+    def test_pr_sweep_policy_drives_the_plan_script_checks_and_proof_together(self):
+        jobs = workflow_fixtures.WorkflowSimulation(workflow_fixtures.HEAVY_RAW, "false").jobs
+        policy = next(step for step in jobs["changes"]["steps"] if step.get("id") == "sweep_policy")
+        record = next(step for step in jobs["test_evidence"]["steps"] if step.get("id") == "sweep_proof")
+        confirm = next(step for step in jobs["test_evidence"]["steps"]
+                       if step.get("name") == "Confirm reusable sweep publication")
+        plan_step = next(step for step in jobs["rust_build"]["steps"] if step.get("id") == "plan")
+        render = workflow_fixtures.render
+        evaluate = workflow_fixtures.evaluate
+        planner = plan_fixtures.PrNextestTest()
+        planner.setUp()
+        self.addCleanup(planner.doCleanups)
+
+        for base, head, attempt, same_repo, rust, full, proof in (
+            ("main", "topic", "1", "true", "true", True, True),
+            ("lower", "land/upper", "1", "true", "true", True, True),
+            ("lower", "topic", "1", "true", "true", False, False),
+            ("main", "topic", "2", "true", "true", True, False),
+            ("main", "topic", "1", "false", "true", True, False),
+            ("main", "topic", "1", "true", "false", True, False),
+        ):
+            with self.subTest(base=base, head=head, attempt=attempt, same_repo=same_repo, rust=rust):
+                with tempfile.TemporaryDirectory() as directory:
+                    output = Path(directory) / "output"
+                    subprocess.run(["bash", "-e", "-c", policy["run"]], check=True, env={
+                        **os.environ, "GITHUB_OUTPUT": str(output), "BASE_REF": base, "HEAD_REF": head,
+                        "RUN_ATTEMPT": attempt, "SAME_REPO": same_repo, "RUST_TESTS": rust,
+                    })
+                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                lookup = {"needs.changes.result": "success", "steps.audit.outcome": "success",
+                          **{f"needs.changes.outputs.{key}": value for key, value in outputs.items()}}.get
+                self.assertEqual(evaluate(record["if"], lookup), proof)
+                self.assertFalse(evaluate(confirm["if"], {"steps.sweep_upload.outcome": "failure"}.get))
+                for name in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2"):
+                    step = next(step for step in jobs[name]["steps"] if step.get("name") == "Run script checks")
+                    checks = script_check_inputs.skipped_checks({
+                        "GITHUB_EVENT_NAME": "pull_request",
+                        "SCRIPT_CHECK_CHANGES_RESULT": render(step["env"]["SCRIPT_CHECK_CHANGES_RESULT"], lookup),
+                        "SCRIPT_CHECK_CHANGED_FILES": '["src/config.rs"]',
+                    })
+                    self.assertEqual("Shell test suites (tests/*.sh)" not in checks, proof)
+                wave = render(plan_step["env"]["PR_FULL_SWEEP"], lookup)
+                with patch.dict(os.environ, {"PR_FULL_SWEEP": wave, "GITHUB_HEAD_REF": head}):
+                    plan = planner.pr_plan([*plan_fixtures.NAMES, *(f"m::t{i}" for i in range(20))], workers=12)
+                self.assertEqual(plan["pr_scope"]["scope_workers"] == 0, full)
+                self.assertEqual(plan["universe_count"], 24)
+                if full:
+                    self.assertEqual(len(plan["workers"]), 12)
+
     def test_reuse_preserves_current_pr_cap_and_main_only_sources_leave_pr_checks_required(self):
         simulate = workflow_fixtures.WorkflowSimulation
         paths = workflow_fixtures.HEAVY_RAW
@@ -83,7 +134,7 @@ class ReusePrSweep(fixtures.Fixture):
         )]
         next(j for j in self.jobs if j["name"] == "Rust tests evidence")["steps"] = [
             {"name": name, "conclusion": "success"}
-            for name in ("Audit worker results", "Upload reusable sweep evidence")
+            for name in ("Audit worker results", "Confirm reusable sweep publication")
         ]
 
     def git(self, *args):
@@ -101,7 +152,7 @@ class ReusePrSweep(fixtures.Fixture):
         producer_output = self.dir / "producer-output"
         with chdir(self.checkout), patch.dict(os.environ, {
             "GITHUB_EVENT_PATH": str(producer_event), "GITHUB_OUTPUT": str(producer_output),
-            "RUNNER_TEMP": str(self.dir),
+            "RUNNER_TEMP": str(self.dir), "FULL_SCRIPT_CHECKS": "true",
         }):
             reuse_pr_sweep.main("record")
         self.assertEqual(producer_output.read_text().splitlines()[-1], f"tree={self.git('rev-parse', 'HEAD^{tree}')}")
@@ -169,6 +220,9 @@ class ReusePrSweep(fixtures.Fixture):
 
     def test_only_complete_first_attempt_from_the_base_repository_can_be_reused(self):
         non_lib = next(job for job in self.jobs if job["name"] == "Non-lib tests")
+        evidence = next(job for job in self.jobs if job["name"] == "Rust tests evidence")
+        confirmation = next(step for step in evidence["steps"]
+                            if step["name"] == "Confirm reusable sweep publication")
         for target, changes, options in (
             (self.pull, {"head": {**self.head, "repo": {"full_name": "fork/repo"}}}, {}),
             (self.run, {"run_attempt": 2}, {}),
@@ -178,6 +232,7 @@ class ReusePrSweep(fixtures.Fixture):
             ({}, {}, {"full_scripts": False}),
             ({}, {}, {"omitted": ("worker-0", "junit.xml")}),
             (non_lib, {"conclusion": "skipped"}, {}),
+            (confirmation, {"conclusion": "skipped"}, {}),
         ):
             with self.subTest(changes=changes, options=options), patch.dict(target, changes):
                 self.assertIn("will run the full sweep", self.invoke(**options))

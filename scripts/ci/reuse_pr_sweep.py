@@ -113,7 +113,7 @@ def verify_source(repo, run, proof, tree, work, *, before=None, base_tree=None):
     require(all(actual[name] == 1 for name in required), "GitHub does not show a complete successful sweep")
     evidence = next(job for job in jobs if job["name"] == "Rust tests evidence" and job["conclusion"] == "success")
     steps = {step["name"]: step["conclusion"] for step in evidence["steps"]}
-    require(steps.get("Audit worker results") == steps.get("Upload reusable sweep evidence") == "success",
+    require(steps.get("Audit worker results") == steps.get("Confirm reusable sweep publication") == "success",
             "GitHub does not show a successful audit and evidence upload")
     require(nextest.audit(plan, results)["verdict"] == "pass", "PR worker evidence did not pass the main audit")
     latest = json.loads(api(repo, f"actions/runs/{run_id}"))
@@ -215,7 +215,10 @@ def prepare(destination):
 
 def record_proof():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    context = {"pr": event["number"], "script_checks": "full"} if "pull_request" in event else {}
+    context = {}
+    if "pull_request" in event:
+        require(os.environ.get("FULL_SCRIPT_CHECKS") == "true", "PR proof requires full script checks")
+        context = {"pr": event["number"], "script_checks": "full"}
     results = Path(os.environ["RUNNER_TEMP"]) / "nextest-results"
     (results / "sweep-context.json").write_text(json.dumps(context))
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:

@@ -723,6 +723,8 @@ class WorkflowSimulation:
             _steps, step, _outputs, key = parts
             return steps[step].get(key, "")
 
+        policy = next(step for step in self.jobs["changes"]["steps"] if step.get("id") == "sweep_policy")
+        steps["sweep_policy"] = {"rust_tests": render(policy["env"]["RUST_TESTS"], step_lookup)}
         self.changes = {key: render(value, step_lookup) for key, value in self.jobs["changes"]["outputs"].items()}
         self.results = {"changes": "success"}
         forced = forced or {}
