@@ -31,7 +31,7 @@ Base `9d60fd0b33ef`, Refs #8591 #8328. The restart configuration models the two 
 
 | Entry point at base | Evidence entering the model |
 |---|---|
-| Boot and turn-mode reconfirmation (`runtime_bootstrap.rs:311`, `runtime_bootstrap/o_writer_host.rs:435`, `recovery_engine/herdr_before_start_restart.rs:28`, `router/intake_dispatch.rs:954`) | The supervisor observes the registered provider and channel after confirmation. |
+| Boot and turn-mode reconfirmation (`runtime_bootstrap.rs:311`, `runtime_bootstrap/o_writer_host.rs:435`, `recovery_engine/herdr_before_start_restart.rs:28`, `router/intake_dispatch.rs`) | The supervisor observes the registered provider and channel after confirmation. |
 | Queued and inflight restore (`runtime_bootstrap/recovery_flush.rs:43`, `runtime_bootstrap/queued_recovery.rs:190`) | An inflight owner holds absence even when a historical candidate is missing from inventory. |
 | Watcher restore and retry after source rediscovery (`watchers/lifecycle/restore.rs:17`, `watchers/lifecycle/restore_retry.rs:83,166`) | A live session or watcher claim blocks absence. |
 | Claude and Codex source discovery and Herdr reconnect (`tui_prompt_relay/source_tick.rs:27,115`, `recovery_engine/herdr_reader.rs:162`, `tui_prompt_relay/herdr_source.rs:296`) | The same admitted execution reaches transcript reading. |

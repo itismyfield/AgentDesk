@@ -51,6 +51,7 @@ pub async fn run_due_tick(
             agent_executor,
             run,
             pause_on_terminal_failure,
+            None,
         )
         .await
         {
