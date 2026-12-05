@@ -29,6 +29,9 @@ pub(super) enum ExecutionCleanup {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(in crate::services::discord) struct ClearReport {
+    pub(super) session_key: Option<String>,
+    /// Identifies the hosted row for audit when clear returns before resolving a key.
+    pub(super) hosted_session_id: Option<i64>,
     pub(super) execution: Option<ExecutionCleanup>,
     /// The durable next-launch fence was stored, independently of the old process cleanup.
     pub(super) conversation_reset: bool,
