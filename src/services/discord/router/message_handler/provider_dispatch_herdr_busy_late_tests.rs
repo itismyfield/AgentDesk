@@ -102,8 +102,12 @@ fn unknown_source(started: &Started) {
     let identity = std::fs::metadata(&started.path).unwrap();
     append(
         &started.path,
-        &[json!({"type":"permission-mode",
-        "permissionMode":"bypassPermissions","sessionId":started.session})],
+        &[
+            // The new marker has no completed assistant reply of its own.
+            json!({"type":"result","sessionId":started.session}),
+            json!({"type":"permission-mode",
+            "permissionMode":"bypassPermissions","sessionId":started.session}),
+        ],
     );
     let current = std::fs::metadata(&started.path).unwrap();
     assert_eq!(
