@@ -1,5 +1,6 @@
 use super::{
-    HookRelayFailureMarker, failure_marker_subdir, is_failure_marker_path, unlink_failure_marker,
+    FAILURE_MARKER_TTL_SECS, HookRelayFailureMarker, failure_marker_subdir, is_failure_marker_path,
+    marker_is_stale, unlink_failure_marker,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::BTreeMap;
@@ -34,15 +35,14 @@ fn sweep_failure_markers(root: &Path, provider: &str, now: DateTime<Utc>) -> usi
         let Ok(marker) = serde_json::from_slice::<HookRelayFailureMarker>(&bytes) else {
             let modified = entry.metadata().and_then(|meta| meta.modified());
             if modified.is_ok_and(|at| {
-                now.signed_duration_since(DateTime::<Utc>::from(at)) > TimeDelta::minutes(10)
+                now.signed_duration_since(DateTime::<Utc>::from(at))
+                    > TimeDelta::seconds(FAILURE_MARKER_TTL_SECS)
             }) {
                 aged.push(path);
             }
             continue;
         };
-        if marker.provider == provider
-            && now.signed_duration_since(marker.recorded_at) > TimeDelta::minutes(10)
-        {
+        if marker.provider == provider && marker_is_stale(&marker, now) {
             aged.push(path);
         }
     }
