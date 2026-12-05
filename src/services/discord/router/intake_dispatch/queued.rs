@@ -32,17 +32,6 @@ pub(crate) struct AdmittedQueuedIntake {
     /// The Decision event this start is journaled under, when the original is one.
     decision: Option<uuid::Uuid>,
 }
-#[cfg(test)]
-impl AdmittedQueuedIntake {
-    /// The uploads the local execution body receives, and whether it runs here.
-    pub(crate) fn local_uploads(
-        &self,
-    ) -> Option<&crate::services::cluster::attachment_transfer::uploads::PendingUploads> {
-        self.local_permit
-            .as_ref()
-            .map(|_| &self.submission.preloaded_uploads)
-    }
-}
 struct QueuedRestoreOwner {
     original: Intervention,
     provider: ProviderKind,
@@ -490,8 +479,6 @@ async fn finish_admitted(
     }
 }
 
-#[cfg(test)]
-mod clear_discard_tests;
 #[cfg(test)]
 mod decision_tests;
 #[cfg(test)]

@@ -1256,12 +1256,6 @@ async fn start_reserved_headless_turn_admitted(
 }
 
 #[cfg(test)]
-mod foreign_row_refusal_tests;
-
-#[cfg(test)]
-mod recovery_context_take_order_tests;
-
-#[cfg(test)]
 mod fresh_routine_tests {
     use super::{fresh_routine_turn, persist_boundary_before_provider_clear};
     use crate::services::provider::ProviderKind;

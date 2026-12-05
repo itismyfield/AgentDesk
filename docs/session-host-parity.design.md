@@ -396,9 +396,7 @@ src/services/discord/relay_recovery/tests/host_deferred.rs:17:use crate::service
 src/services/discord/router/herdr_consent.rs:34:        let mapped = boot.herdr_endpoint(channel)?;
 src/services/discord/router/herdr_consent/return_input.rs:14:    let Some(mapped) = session_hosts::herdr_endpoint(channel.get()) else {
 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/intake_dispatch/tests/owner_ingress_tests.rs:527:    assert!(crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(channel.get())));
 src/services/discord/router/intake_gate/busy_inject.rs:86:    let herdr = crate::services::herdr_launch::herdr_configured_for_tui_launch;
-src/services/discord/router/intake_gate/live_entry_tests.rs:429:    if !crate::services::discord::admin_host_guard::tests::api_child(&qualified) {
 src/services/discord/router/intake_gate/stale_turn.rs:191:    let refusal = crate::services::discord::admin_host_guard::turn_release_refusal;
 src/services/discord/router/intake_gate/stale_turn_host_tests.rs:9:use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
 src/services/discord/router/message_handler/attachments.rs:261:        use crate::services::discord::admin_host_guard::tests::Recorder;
@@ -407,21 +405,20 @@ src/services/discord/router/message_handler/headless_turn/replay_start_tests.rs:
 src/services/discord/router/message_handler/intake_turn.rs:883:                let restore = super::super::super::admin_host_guard::return_intake_input;
 src/services/discord/router/message_handler/intake_turn.rs:1110:            && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
 src/services/discord/router/message_handler/intake_turn.rs:1754:                    && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none())
-src/services/discord/router/message_handler/intake_turn/first_key_gate_paths_tests.rs:82:    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
 src/services/discord/router/message_handler/intake_turn/host_refusal.rs:37:        let restore = super::super::super::super::admin_host_guard::return_intake_input;
 src/services/discord/router/message_handler/intake_turn/host_refusal.rs:60:    let restore = super::super::super::super::admin_host_guard::return_intake_input;
 src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:9:use crate::services::discord::admin_host_guard::tests::{Recorder, api_child};
 src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:522:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:678:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:818:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:1398:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:1443:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:1485:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:1540:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:1578:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:1628:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:1666:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:1725:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
+src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
+src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(
+src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
+src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
+src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(
+src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
+src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
+src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
+src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
+src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
 src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
 src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
 src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
@@ -430,41 +427,32 @@ src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs:17:
 src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
 src/services/discord/router/message_handler/intake_turn/start_placeholder_tests.rs:6:use crate::services::discord::admin_host_guard::tests::api_child;
 system_prompt_tests (시험 정리로 삭제됨):    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
-src/services/discord/router/message_handler/intake_turn/worker_entry/dispatch_guard_pg_tests.rs:6:use crate::services::discord::admin_host_guard::tests::api_child;
 src/services/discord/router/message_handler/intake_turn/worker_entry/goal_fresh_pg_tests.rs:21:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
 src/services/discord/router/message_handler/intake_turn/worker_entry/preserve_cancel_tests.rs:5:use crate::services::discord::admin_host_guard::tests::api_child;
 src/services/discord/router/message_handler/provider_dispatch.rs:1087:            "herdr turn refused: executor_not_wired"
 src/services/discord/router/message_handler/provider_dispatch/owner_input_codex_tests.rs:    crate::services::discord::admin_host_guard::tests::api_child(test)
 src/services/discord/router/message_handler/provider_dispatch/owner_input_rollback_tests.rs:54:    _api: discord::admin_host_guard::tests::Recorder,
 src/services/discord/router/message_handler/provider_dispatch/owner_input_rollback_tests.rs:183:        let api = discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/router/message_handler/provider_dispatch/owner_input_turn_mode_tests.rs:132:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/router/message_handler/provider_dispatch/owner_input_turn_mode_tests.rs:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
 owner_provenance_tests (시험 정리로 삭제됨):use crate::services::discord::admin_host_guard::tests::{ModeTmux, Tmux, api_child};
-src/services/discord/router/message_handler/provider_dispatch/owner_start_failure_tests.rs:84:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+src/services/discord/router/message_handler/provider_dispatch/owner_start_failure_tests.rs:155:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
 src/services/discord/router/message_handler/provider_dispatch_herdr_tests.rs:    let refused = Err("herdr turn refused: executor_not_wired".to_string());
-src/services/discord/router/message_handler/provider_dispatch_live_end_tests.rs:201:                discord::admin_host_guard::turn_release_refusal(shared, provider, channel);
 src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:55:    api: &'a crate::services::discord::admin_host_guard::tests::Recorder,
-src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:223:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:375:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:386:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:397:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:408:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:558:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
+src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
+src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
+src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
+src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
 src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs:    crate::services::discord::admin_host_guard::tests::api_child(test)
 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:162:        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:201:        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:216:        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:270:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:530:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-src/services/discord/router/message_handler/root_replaced_recovery_tests/clear_tests.rs:21:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 legacy_clear_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL);
 legacy_clear_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 legacy_clear_tests (시험 정리로 삭제됨):    assert!(crate::config::session_hosts::herdr_endpoint(CHANNEL).is_none());
-src/services/discord/router/message_handler/root_replaced_recovery_tests/policy_tests.rs:97:        let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs:108:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 recheck_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-src/services/discord/router/message_handler/root_replaced_recovery_tests/wake_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 src/services/discord/router/message_handler/s1_entry_tests.rs:206:    if !discord::admin_host_guard::tests::api_child(concat!(
 src/services/discord/router/message_handler/s1_entry_tests.rs:222:    let api = discord::admin_host_guard::tests::Recorder::start().await;
 src/services/discord/router/message_handler/s1_entry_tests.rs:299:    if !discord::admin_host_guard::tests::api_child(concat!(
@@ -578,8 +566,6 @@ src/services/discord/router/herdr_consent/return_input.rs:171:        let approv
 src/services/discord/router/herdr_consent/return_input_tests.rs:272:    let hosts = session_hosts::with_boot(|boot| boot.unwrap().clone());
 src/services/discord/router/herdr_consent/startup.rs:27:    session_hosts::with_boot(|boot| {
 src/services/discord/router/message_handler/codex_resume_companion_queue_tests.rs:65:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/router/message_handler/provider_dispatch_codex_t14_actual_tests.rs:107:    assert!(crate::config::session_hosts::with_boot(
-src/services/discord/router/message_handler/provider_dispatch_codex_t14_composed_tests.rs:96:        crate::config::session_hosts::with_boot(|boot| boot == Some(&expected)),
 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:57:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests/herdr_direct_roundtrip_tests.rs:461:        crate::config::session_hosts::with_boot(|boot| boot == Some(&disk_boot)),
 src/services/discord/turn_presence/activity/unbound/clear_owner_race_tests.rs:694:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());

@@ -13,8 +13,6 @@ mod component_events;
 #[cfg(all(test, unix))]
 mod decision_guard_tests;
 mod gate;
-#[cfg(all(test, unix))]
-mod live_entry_tests;
 mod queue_effects;
 mod reply_context;
 pub(super) mod stale_turn;

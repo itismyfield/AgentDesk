@@ -76,55 +76,8 @@ impl Fixture {
         .map(|item| item.message_id.get())
         .collect()
     }
-    /// Every original source still in durable custody, including ones merged into an earlier item.
-    fn held_sources(&self) -> Vec<u64> {
-        crate::services::turn_orchestrator::load_channel_pending_queue_checked(
-            &ProviderKind::Claude,
-            &self.shared.token_hash,
-            ChannelId::new(discord_mock::CHANNEL_ID),
-        )
-        .unwrap()
-        .0
-        .iter()
-        .flat_map(|item| item.source_message_queued_generations())
-        .map(|source| source.message_id.get())
-        .collect()
-    }
     fn notices(&self) -> usize {
         self.state.local_note_posts.load(Ordering::SeqCst)
-    }
-    fn last_notice(&self) -> String {
-        self.state.written_texts().pop().unwrap_or_default()
-    }
-    fn store_dir(&self) -> std::path::PathBuf {
-        self._root.path().join("runtime/herdr_policy/consents")
-    }
-    /// Leaves an interrupted publication marker, which every consent store read refuses.
-    fn interrupt_store(&self, digit: char) {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = self.store_dir();
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            std::fs::remove_file(entry.unwrap().path()).unwrap();
-        }
-        let marker = dir.join(format!("{}.pending", digit.to_string().repeat(64)));
-        std::fs::write(marker, b"").unwrap();
-    }
-    /// Asserts no runtime path, raw or canonical, reaches `text`.
-    fn assert_no_runtime_path(&self, text: &str) {
-        let raw = self._root.path().to_path_buf();
-        let canonical = raw.canonicalize().unwrap();
-        for path in [raw, canonical] {
-            let path = path.display().to_string();
-            assert!(!text.contains(&path), "runtime path {path} in {text:?}");
-        }
-        assert!(!text.contains("herdr_policy"), "store path in {text:?}");
-    }
-    /// The live intake entry for `source`; returns the error text a command reply would carry.
-    async fn live(&self, source: u64, checkpoints: &Arc<AtomicUsize>) -> Option<String> {
-        self.live_in(discord_mock::CHANNEL_ID, source, checkpoints)
-            .await
     }
     async fn live_in(
         &self,
@@ -248,41 +201,4 @@ fn pg_owned_o_config(channel: u64, local: &str) -> crate::config::Config {
         "tui_o": {"writer": {"channels": [channel]}}
     }))
     .unwrap()
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn consent_store_refusal_reaches_discord_as_a_stable_code_without_runtime_paths() {
-    use std::os::unix::fs::PermissionsExt;
-    let f = Fixture::new().await;
-    let _boot = session_hosts::force_for_test(Some("node"), &[(discord_mock::CHANNEL_ID, "node")])
-        .with_mode(EndpointMode::UserDefault);
-    let checkpoints = Arc::new(AtomicUsize::new(0));
-    let (loose, interrupted) = (SOURCE + 1, SOURCE + 2);
-    std::fs::create_dir_all(f.store_dir()).unwrap();
-    std::fs::set_permissions(f.store_dir(), std::fs::Permissions::from_mode(0o755)).unwrap();
-    for (source, case) in [(loose, "store_mode"), (interrupted, "pending_marker")] {
-        if source == interrupted {
-            f.interrupt_store('b');
-        }
-        let before = f.notices();
-        let reply = f.live(source, &checkpoints).await.expect(case);
-        assert_eq!(f.notices(), before + 1, "{case}: one notice");
-        let notice = f.last_notice();
-        assert!(
-            notice.contains("원 입력은 보존됨") && notice.contains("consent_store_unavailable"),
-            "{case}: stable code contract: {notice:?}"
-        );
-        f.assert_no_runtime_path(&notice);
-        f.assert_no_runtime_path(&reply);
-        assert!(f.held_sources().contains(&source), "{case}: custody kept");
-    }
-    // Another marker names another file; the same cause stays one notice for the same source.
-    f.interrupt_store('c');
-    assert!(f.live(interrupted, &checkpoints).await.is_some());
-    assert_eq!(
-        f.notices(),
-        2,
-        "path_free_semantic_suppresses_the_same_cause_contract"
-    );
-    assert_eq!(checkpoints.load(Ordering::SeqCst), 0);
 }

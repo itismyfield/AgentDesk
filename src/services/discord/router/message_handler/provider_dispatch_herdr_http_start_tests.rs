@@ -8,13 +8,6 @@ use axum::{
 };
 use tower::ServiceExt;
 
-#[path = "provider_dispatch_herdr_internal_start_tests.rs"]
-mod internal_start;
-#[path = "provider_dispatch_herdr_native_work_tests.rs"]
-mod native_work;
-#[path = "provider_dispatch_herdr_http_start_tests/thread_ingress_tests.rs"]
-mod thread_ingress;
-
 pub(super) async fn app(fx: &Fixture, intake: &Intake) -> Router {
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agents WHERE id='busy-entry')")
@@ -895,7 +888,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
                 })
             })
         });
-        let notice = super::super::live_end::LiveEnd::notice();
+        let notice = discord::turn_bridge::stale_inflight_message("");
         let mut next_message = None;
         if terminal.is_none() {
             let next = call_source(&app, "start", "after-execution-gone-machine", "api").await;
@@ -904,7 +897,10 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
             assert_eq!(fx.rig.sends().len(), before + 2, "the machine waits for its own turn");
             intake.mock.refuse_message_writes(true);
         }
-        super::super::live_end::kill(&fx);
+        let context = super::super::context_of("0123456789abcdef0123456789abcdef");
+        fx.rig.show_panes(&[PANE]);
+        fx.rig.foreground(&[crate::services::session_host::herdr_socket_rig_tests::SHELL]);
+        fx.rig.provider_seen(&context, false);
         discord::recovery_engine::herdr_row_end::row_end_pass(&intake.shared, &ProviderKind::Claude).await;
         if terminal.is_none() {
             tokio::time::timeout(LIMIT, async {

@@ -65,7 +65,7 @@
 | 빈 큐에 timer/작업 없음 | 초기 empty, 성공, 외부 cancel/clear, exact head settlement와 actor 종료에서 timer/watch task 종료. 가상 시간 진행 후 관측·handoff 호출 수 고정. 마지막 empty와 새 수락의 경합에서 lost wake와 parallel grant 0. |
 | 동일 보류 로그·안내 반복 없음 | 같은 typed reason으로 다섯 번 timer/wake 뒤 로그 1, notice claim/게시 최대 1, marker·write·arm 횟수 고정. A→B→A, 원본 세대 교체, 실패한 outbox retry 및 stale watch도 검사한다. |
 | 상태 차트 RED/GREEN | 바뀐 cfg 8건에서 `QueueEventuallyDelivered` 확인. 구현의 timer→판정 전이만 끈 뮤턴트는 runtime RED를 내야 한다. 이후 원복 바이트 확인. |
-| #8422·#8323 회귀 | #8422 m2의 `owner_input_start_wait_tests.rs`, `provider_dispatch_herdr_dead_bound_tests.rs`, `provider_dispatch_herdr_missing_input_tests.rs`, `provider_dispatch_herdr_missing_success_tests.rs`. #8323의 tmux busy 및 직접/백그라운드 turn 종료 fixture와 #8324 E-68을 실제 선택해 검증한다. |
+| #8422·#8323 회귀 | #8422 m2의 `owner_input_start_wait_tests.rs`, `provider_dispatch_herdr_dead_bound_tests.rs` (removed), `provider_dispatch_herdr_missing_input_tests.rs`, `provider_dispatch_herdr_missing_success_tests.rs`. #8323의 tmux busy 및 직접/백그라운드 turn 종료 fixture와 #8324 E-68을 실제 선택해 검증한다. |
 | 배포 관측 | 배포 뒤 집계로 tick에서 회복한 pending과 hold age/재판정 수, 동일 hold 로그·notice 수를 확인한다. 이 레그는 운영 실행을 포함하지 않는다. |
 | 호스트 중립 | 가짜 HC에서 idle·working·unknown, conditional mismatch, reconnect, 제출 불확실을 검사한다. 자동 판정 화면 probe 0, 불확실 뒤 resend 0, 기존 TUI watch fast path를 별도 검증한다. |
 

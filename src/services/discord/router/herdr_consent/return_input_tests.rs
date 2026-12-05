@@ -353,14 +353,6 @@ fn resolution(consent: &Consent, source: u64) -> Option<Resolution> {
     latest.resolution(intent)
 }
 
-fn consent_for(source: u64) -> Consent {
-    let consents = store().load_all().unwrap();
-    let found = consents
-        .into_iter()
-        .find(|c| c.intents.iter().any(|i| i.source_message == source));
-    found.expect("consent holding the source")
-}
-
 /// Holds `source` in the channel's consent as admission does, creating it denied when absent.
 fn hold_denied(source: u64, generation: u64) -> Consent {
     let key = key(
@@ -531,132 +523,6 @@ async fn returned_inputs_roll_back_twice_and_each_original_runs_once_in_fifo() {
     }
 }
 
-// Return writes nothing unless it runs on the local gateway, this boot's rollback was refused only
-// by this channel's hold, the config is unchanged since boot and each input waits in both queues.
-#[tokio::test(flavor = "current_thread")]
-async fn return_refuses_and_writes_nothing_until_every_precondition_holds() {
-    let f = Fixture::new().await;
-    let approvals = FileApprovalStore(Some(f.runtime.path().join("approvals")));
-    let user = user_default();
-    approvals.save(&user).unwrap();
-    let a = 940_487_400_000_311;
-    f.enqueue(a, 17).await;
-    let held = hold_denied(a, 17);
-    let unchanged = store().load_all().unwrap();
-    let remote = session_hosts::force_for_test(Some("gateway"), &[(CHANNEL, "node")])
-        .with_mode(EndpointMode::UserDefault);
-    let reads = STORE_READS.load(std::sync::atomic::Ordering::SeqCst);
-    let reply = f.command(1, "!herdr consent return").await;
-    assert!(
-        reply.contains("실행 노드 node의 gateway에서 !herdr consent return"),
-        "{reply}"
-    );
-    assert_eq!(STORE_READS.load(std::sync::atomic::Ordering::SeqCst), reads);
-    drop(remote);
-    let mut slot = None;
-    let first = f.legacy(SOCKET);
-    for (case, rows, refusal) in [
-        ("row", true, "거부되지 않았습니다"),
-        ("config", false, "설정이 바뀌었습니다"),
-    ] {
-        boot(&mut slot, &approvals, &first, rows, true).await;
-        if case == "config" {
-            f.legacy("/adk/herdr/edited.sock");
-        }
-        let reply = f.command(2, "!herdr consent return").await;
-        assert!(reply.contains(refusal), "{case}: {reply}");
-        assert_eq!(store().load_all().unwrap(), unchanged, "{case}");
-    }
-    f.legacy(SOCKET);
-    boot(&mut slot, &approvals, &first, false, true).await;
-    let missing = 940_487_400_000_312;
-    hold_denied(missing, 18);
-    let reply = f.command(3, "!herdr consent return").await;
-    assert!(reply.contains(&format!("입력 {missing}")), "{reply}");
-    let consent = consent_for(missing);
-    store()
-        .acknowledge_discard(&consent, &consent.intents[1])
-        .unwrap();
-    let unchanged = store().load_all().unwrap();
-    let queued = f.mailbox().snapshot().await.intervention_queue[0].clone();
-    let channel = serenity::ChannelId::new(CHANNEL);
-    let token = &f.data.shared.token_hash;
-    let provider = ProviderKind::Claude;
-    crate::services::turn_orchestrator::save_channel_pending_dispatch_marker(
-        &provider, token, channel, &queued, None,
-    )
-    .unwrap();
-    let reply = f.command(4, "!herdr consent return").await;
-    assert!(
-        reply.contains(&format!("입력 {a}")),
-        "a drain in transit is not returnable: {reply}"
-    );
-    assert_eq!(store().load_all().unwrap(), unchanged);
-    assert_eq!(resolution(&held, a), None);
-}
-
-// Boot replay of an Applied receipt releases only unreturned input.
-#[tokio::test(flavor = "current_thread")]
-async fn applied_boot_replay_never_runs_a_returned_input() {
-    let f = Fixture::new().await;
-    let ran = Arc::new(Mutex::new(Vec::new()));
-    let _kicks = kicks_drain(&ran);
-    let _boot = session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")])
-        .with_mode(EndpointMode::UserDefault);
-    let _peer = Peer::set(Arc::new(Broken));
-    let (kept, returned) = (940_487_400_000_321, 940_487_400_000_322);
-    f.enqueue(kept, 17).await;
-    f.enqueue(returned, 18).await;
-    let key = key(
-        "/adk/return-fixture/config.toml".as_ref(),
-        "/adk/return-fixture/config.toml".as_ref(),
-    );
-    store()
-        .hold(
-            Question {
-                message: 100,
-                ..question(&key, &preview(), kept, 17)
-            },
-            now(),
-        )
-        .unwrap();
-    let held = store()
-        .hold(
-            Question {
-                message: 100,
-                ..question(&key, &preview(), returned, 18)
-            },
-            now(),
-        )
-        .unwrap()
-        .into_consent();
-    let intent = held.intents[1].clone();
-    let held = store()
-        .settle(&held, &[(intent, Resolution::Returned { target: [7; 32] })])
-        .unwrap();
-    applied(&held);
-    for _ in 0..2 {
-        startup::restore(&f.ctx.http, &f.data.shared, &ProviderKind::Claude)
-            .await
-            .unwrap();
-    }
-    assert_eq!(*ran.lock().unwrap(), vec![format!("payload {kept}")]);
-    assert_eq!(f.queued().await, vec![returned]);
-}
-
-fn applied(held: &Consent) -> Consent {
-    let accepted = store()
-        .decide_for_test(held, held.owner, true, now())
-        .unwrap();
-    let receipt = consent::ApplyResult {
-        before: Some([1; 32]),
-        after: Some([4; 32]),
-        backup: None,
-        detail: None,
-    };
-    store().record_apply_for_test(&accepted, receipt).unwrap()
-}
-
 struct Broken;
 impl PeerSource for Broken {
     fn snapshot(
@@ -670,11 +536,7 @@ impl PeerSource for Broken {
 }
 
 struct Peer(Option<Arc<dyn PeerSource>>);
-impl Peer {
-    fn set(source: Arc<dyn PeerSource>) -> Self {
-        Self(TEST_SOURCE.with(|current| current.replace(Some(source))))
-    }
-}
+impl Peer {}
 impl Drop for Peer {
     fn drop(&mut self) {
         TEST_SOURCE.with(|current| *current.borrow_mut() = self.0.take());

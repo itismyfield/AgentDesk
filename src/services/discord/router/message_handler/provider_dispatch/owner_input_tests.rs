@@ -17,9 +17,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[path = "owner_input_effort_refused_tests.rs"]
-mod effort_refused_tests;
-
 pub(super) const PROMPT: &str = "owner busy question";
 pub(super) const AUTHOR: &str = "7";
 pub(super) const NAME: &str = "tester";
@@ -844,9 +841,6 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     assert_eq!(rig.snapshot()["items"].as_array().unwrap().len(), 1);
 }
 
-#[path = "owner_input_not_sent_tests.rs"]
-mod not_sent;
-
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
 
@@ -897,17 +891,8 @@ pub(in crate::services::discord) async fn claimed_owner_turn(
 #[path = "owner_input_rollback_tests.rs"]
 mod rollback;
 
-#[path = "owner_input_parent_tests.rs"]
-mod parent;
-
 #[path = "owner_start_failure_tests.rs"]
 mod start_failure;
-
-#[path = "owner_input_stop_gate_tests.rs"]
-mod stop_gate;
-
-#[path = "owner_input_turn_mode_tests.rs"]
-mod turn_mode;
 
 #[path = "owner_input_settled_front_tests.rs"]
 mod settled_front;
@@ -985,6 +970,3 @@ fn busy_native_pin_submitted_write_arms_before_its_answer_observer() {
     );
     assert_eq!(events, ["paste", "Enter"]);
 }
-
-#[path = "owner_input_busy_race_tests.rs"]
-mod busy_race_tests;

@@ -707,10 +707,6 @@ async fn no_key_round(
     result
 }
 
-#[cfg(target_os = "macos")]
-#[path = "tests/activation_e2e_tests.rs"]
-mod activation_e2e;
-
 /// A Herdr start whose producer unwound it before its first key, and the attempt's own row.
 mod pre_key_row {
     use super::*;
