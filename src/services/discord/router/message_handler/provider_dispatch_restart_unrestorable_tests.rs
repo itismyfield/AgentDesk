@@ -17,6 +17,10 @@ fn restored(fx: &Fixture, started: &Started, idle: bool) {
         &started.path,
         &std::iter::once(end).chain(records).collect::<Vec<_>>(),
     );
+    forget_readiness(fx, idle);
+}
+
+fn forget_readiness(fx: &Fixture, idle: bool) {
     let screen = std::fs::read_to_string(
         std::path::Path::new(crate::runtime_layout::REPO_ROOT)
             .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
@@ -36,6 +40,56 @@ fn restored(fx: &Fixture, started: &Started, idle: bool) {
 /// the Idle start: the original is pasted and entered once, nothing is requeued or refused.
 #[test]
 fn a_restored_reply_with_no_active_turn_delivers_the_original_once_pg() {
+    front_delivers_once(|fx, started| restored(fx, started, true));
+}
+
+#[test]
+fn a_restored_photo_post_delivers_the_next_input_once_pg() {
+    front_delivers_once(|fx, started| {
+        photo_completion(started);
+        forget_readiness(fx, true);
+    });
+}
+
+#[test]
+fn a_live_photo_post_delivers_the_next_input_once_pg() {
+    front_delivers_once(|fx, started| {
+        missing_input::append_terminal(started, "before-photo");
+        let proof =
+            readiness::observe(fx.logical(), Some(&started.path)).expect("prior turn ended");
+        let reservation = readiness::reserve(proof).expect("start the photo turn");
+        assert!(reservation.current_for_test());
+        photo_completion(started);
+        show_idle_screen(fx);
+    });
+}
+
+fn photo_completion(started: &Started) {
+    let session = &started.session;
+    let now = chrono::Utc::now().to_rfc3339();
+    append(
+        &started.path,
+        &[
+            json!({"type":"assistant","uuid":uuid(),"sessionId":session,"timestamp":now,
+                    "message":{"role":"assistant","stop_reason":"tool_use","content":[
+                        {"type":"tool_use","id":"post-photo","name":"mcp__discord__send_file",
+                         "input":{"filename":"photo.jpg"}}]}}),
+            json!({"type":"user","uuid":uuid(),"sessionId":session,"timestamp":now,
+                    "message":{"role":"user","content":[{"type":"tool_result",
+                        "tool_use_id":"post-photo","content":[{"type":"text",
+                            "text":"Posted photo.jpg"}]}]}}),
+            json!({"type":"assistant","uuid":uuid(),"sessionId":session,"timestamp":now,
+                    "message":{"role":"assistant","stop_reason":"end_turn","content":[
+                        {"type":"text","text":"사진을 올렸어요."}]}}),
+            json!({"type":"system","subtype":"turn_duration","sessionId":session,
+                    "durationMs":9254}),
+            json!({"type":"permission-mode","sessionId":session,
+                    "permissionMode":"bypassPermissions"}),
+        ],
+    );
+}
+
+fn front_delivers_once(restore: impl FnOnce(&Fixture, &Started)) {
     let fx = Fixture::with_root(
         "restart-no-holder-ready",
         None,
@@ -50,8 +104,7 @@ fn a_restored_reply_with_no_active_turn_delivers_the_original_once_pg() {
         CHANNEL,
     );
     let intake = Intake::new(&fx, &started);
-    restored(&fx, &started, true);
-    assert!(readiness::observe(fx.logical(), Some(&started.path)).is_none());
+    restore(&fx, &started);
     let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
     intake.runtime.block_on(async {
         let front = intake.front().await;
@@ -158,7 +211,7 @@ fn identity_unresolved_idle_front(name: &str, resolves: bool) {
     intake.runtime.block_on(async {
         let original = front_is_held(&fx, &intake, before, &heads).await;
         if !resolves {
-            settles_at_due(&fx, &intake, &original, before, &heads).await;
+            settles_at_due(&fx, &intake, &original, before, &heads, true).await;
             return;
         }
         // A terminal-direct turn ends in the pane; observing it brings the binding back.
@@ -193,6 +246,35 @@ fn an_idle_pane_with_unresolved_identity_after_restart_is_delivered_once_after_a
 #[test]
 fn an_idle_pane_whose_identity_never_resolves_is_settled_unsent_at_its_due_pg() {
     identity_unresolved_idle_front("restart-identity-idle-unresolved", false);
+}
+
+/// A live pinned provider with no conclusive turn record has a readiness deadline.
+#[test]
+fn a_live_pane_with_unknown_jsonl_settles_unsent_at_its_due_pg() {
+    let fx = Fixture::with_root(
+        "live-unknown-jsonl",
+        None,
+        crate::config::TestRuntimeRootGuard::new(),
+    );
+    let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
+    let intake = Intake::new(&fx, &started);
+    append(
+        &started.path,
+        &[
+            json!({"type":"result","sessionId":started.session}),
+            json!({"type":"permission-mode","sessionId":started.session}),
+        ],
+    );
+    show_idle_screen(&fx);
+    let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
+    intake.runtime.block_on(async {
+        let original = front_is_held(&fx, &intake, before, &heads).await;
+        settles_at_due(&fx, &intake, &original, before, &heads, false).await;
+    });
 }
 
 /// Starts the restored front: it is held with no key, no notice and a watch.
@@ -232,7 +314,7 @@ async fn front_is_held(
     original
 }
 
-/// Pulls the held original's identity due forward: it settles unsent with one reason notice,
+/// Pulls the held original's due forward: it settles unsent with one reason notice,
 /// no direct discard notice, no key and no body left in the queue.
 async fn settles_at_due(
     fx: &Fixture,
@@ -240,18 +322,23 @@ async fn settles_at_due(
     original: &PendingQueueItem,
     before: usize,
     heads: &Arc<Mutex<Vec<Value>>>,
+    identity: bool,
 ) {
-    let due = intake
+    let (held, due, wait_ms) = intake
         .mailbox
-        .v2_request(|slot| {
+        .v2_request(move |slot| {
             let hold = slot.as_ref().ok_or("no owner")?.front_hold();
-            let hold = hold.ok_or("the identity hold has no due")?;
-            assert!(hold.identity_held_at_ms.is_some());
-            assert_eq!(hold.due_at_ms - hold.started_at_ms, 10_000);
-            Ok(hold.due_at_ms)
+            let hold = hold.ok_or("the hold has no due")?;
+            Ok((
+                hold.identity_held_at_ms.is_some(),
+                hold.due_at_ms,
+                hold.due_at_ms - hold.started_at_ms,
+            ))
         })
         .await
         .unwrap();
+    assert_eq!(held, identity);
+    assert_eq!(wait_ms, 10_000);
     let ticked = intake
         .mailbox
         .v2_request(move |slot| slot.as_mut().ok_or("no owner")?.tick(due));
@@ -273,10 +360,12 @@ async fn settles_at_due(
     let snapshot = settled.await.unwrap();
     let entry = &snapshot["refused_fronts"][0];
     assert_eq!(entry["input"]["identity"]["primary"], original.message_id);
-    assert_eq!(
-        entry["reason"], "readiness_deadline: busy_identity_unproven",
-        "{snapshot}"
-    );
+    let reason = if identity {
+        "readiness_deadline: busy_identity_unproven"
+    } else {
+        "readiness_deadline: busy_readiness_unproven"
+    };
+    assert_eq!(entry["reason"], reason, "{snapshot}");
     assert_eq!(snapshot["items"], json!([]), "{snapshot}");
     assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
     assert!(snapshot["head_injection"].is_null() && !snapshot.to_string().contains(INPUT));
