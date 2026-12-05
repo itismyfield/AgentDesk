@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Admission, BOT, Harness, Io, Runner, Step, TestPostgresDb, TurnWriter, admitted, dispatch,
+    evidence, piece, run_scope,
+};
 use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::writer::pieces::Derived;
 use crate::services::tui_o::writer::reply_anchor::ReplyRef;
@@ -16,7 +19,7 @@ async fn repost_replies_to_the_original_anchor_pg() {
     harness.gate.acquired();
     let mut writer = harness.writer();
     let Derived::Piece(mut original) = piece("reply-repost", "piece") else {
-        unreachable!("a body piece")
+        panic!("a body piece")
     };
     original.reply = Some(ReplyRef::Fixed(ANCHOR));
     assert_eq!(writer.deliver(&Derived::Piece(original)).await, Step::Done);

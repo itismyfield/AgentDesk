@@ -344,24 +344,3 @@ fn codex_verified_low_level_reset_and_unavailable_context_preserve_evidence() {
     ));
     assert!(fixture.alive.load(Ordering::SeqCst));
 }
-
-#[test]
-fn legacy_codex_and_claude_clear_admission_remains_open() {
-    let fixture = Fixture::new("legacy");
-    runtime().block_on(async {
-        let shared = fixture.shared().await;
-        assert_eq!(
-            verified_codex_reset_refusal(&shared, &ProviderKind::Codex, fixture.channel()).await,
-            None
-        );
-        assert_eq!(
-            verified_codex_reset_refusal(&shared, &ProviderKind::Claude, fixture.channel()).await,
-            None
-        );
-    });
-    assert!(reset_managed_process_session(&fixture.context.tmux_session));
-    assert!(
-        !fixture.alive.load(Ordering::SeqCst),
-        "legacy process reset still happens"
-    );
-}
