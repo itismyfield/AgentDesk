@@ -802,7 +802,7 @@ jobs:
           python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
           python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
             --json-out "$NEXTEST_DIR/compare.json"
-          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings" 6)
+          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")
           python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \
             "${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \
             --rust-version 1.94.1 --nextest-version "$(${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}cargo nextest --version | awk 'NR==1 {print $2}')" \
@@ -1181,7 +1181,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 848002627c31b8d665a0b1488a436ba1c7df2eedbcfd3a67cd3f14f6105a8000
-          pin scripts/check-ci-runner-hardening.sh 7af4a068bfef9dd5cfbf8b84d5032eb1540313611c2b634a487a24b8982170ca
+          pin scripts/check-ci-runner-hardening.sh d53b9d8c46aef8d3fcbecf108f4731950982ce87bb6e0fd242effc83998e87d7
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
