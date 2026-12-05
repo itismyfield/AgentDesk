@@ -1,4 +1,4 @@
-//! A held native job is submitted again only once what it read has changed (#8385).
+//! A held native job is submitted again only once what it read has changed.
 use super::*;
 use crate::services::provider::{CancelToken, ProviderKind};
 use std::time::{Duration, Instant, SystemTime};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 static DB_FAILURES: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// User decision 12-04: only database-failure holds retry on a doubling backoff; none else expires.
+/// Database-failure holds retry on a doubling backoff. Other holds stay until their state changes.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
