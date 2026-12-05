@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::{LedgerState, PieceOutcome};
-use crate::services::tui_o::shadow::{SourceId, UnitKey, UnitKeyRef, UnitKind};
+use crate::services::tui_o::shadow::{SourceId, UnitKey, UnitKind};
 
 impl LedgerState {
     /// A result already committed by the writer may have been committed before uploads existed.
@@ -14,7 +14,7 @@ impl LedgerState {
         self.excluded
             .keys()
             .filter(|key| key.kind == UnitKind::ToolResult)
-            .map(|key| key.native_key.to_owned())
+            .map(|key| key.native_key.clone())
             .collect()
     }
 
@@ -27,12 +27,12 @@ impl LedgerState {
     pub(crate) fn image_attempted(&self, sha256: &str) -> bool {
         self.excluded
             .keys()
-            .chain(self.latest.keys().map(|(key, _)| UnitKeyRef::from(key)))
+            .chain(self.latest.keys().map(|(key, _)| key))
             .any(|key| {
                 if key.kind != UnitKind::ToolImage {
                     return false;
                 }
-                let key = key.native_key;
+                let key = &key.native_key;
                 key.strip_prefix("image:") == Some(sha256)
                     || key
                         .strip_prefix("img:")

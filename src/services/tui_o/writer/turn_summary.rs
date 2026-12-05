@@ -1,6 +1,7 @@
 //! Transcript-only turn summaries; durable opening marks distinguish replay from backfill.
 
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -8,7 +9,7 @@ use serde_json::Value;
 
 use super::pieces::{Derived, PieceWork};
 use crate::services::codex_tui::rollout_index::summary_context;
-use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
+use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
 use crate::services::turn_summary_line::{Footer, Model, Outcome, quota, render};
 
 pub const TURN_SUMMARY_OPEN: &str = "turn_summary_open";
@@ -18,6 +19,12 @@ pub struct SummaryInputs {
     pub turn_marks: BTreeSet<String>,
     pub disposed: BTreeSet<u64>,
     pub context_window: Option<u64>,
+}
+
+pub(crate) fn unit_hash(key: &UnitKey) -> u64 {
+    let mut hash = DefaultHasher::new();
+    key.hash(&mut hash);
+    hash.finish()
 }
 
 pub(super) struct TurnSummaryRun {
@@ -247,10 +254,7 @@ impl TurnSummaryRun {
         let mut mark = key.clone();
         mark.kind = UnitKind::Tool;
         mark.native_key.push_str("#turn");
-        turn.eligible = !self
-            .inputs
-            .disposed
-            .contains(&UnitKeyRef::from(key).unit_hash())
+        turn.eligible = !self.inputs.disposed.contains(&unit_hash(key))
             || self.inputs.turn_marks.contains(&mark.native_key);
         turn.first = Some(key.clone());
         if !turn.eligible {

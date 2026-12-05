@@ -183,7 +183,7 @@ pub(crate) fn apply(
     };
     match ledger.input_notices.apply(entry) {
         Ok(Some(key)) => {
-            ledger.excluded.record(key, reason.into());
+            ledger.excluded.insert(key, reason.into());
         }
         Ok(None) => {}
         Err(reason) => ledger.violate(reason),
