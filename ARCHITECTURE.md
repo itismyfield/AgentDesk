@@ -47,6 +47,7 @@ src/
 │   │   │   ├── config_dir_checks.rs
 │   │   │   ├── configuration_audit.rs
 │   │   │   ├── configuration_audit_tests.rs
+│   │   │   ├── db_checks.rs
 │   │   │   ├── disk_usage.rs
 │   │   │   ├── dispatch_outbox.rs
 │   │   │   ├── dispatch_outbox_tests.rs
@@ -60,6 +61,7 @@ src/
 │   │   │   ├── observation_checks.rs
 │   │   │   ├── observation_tests.rs
 │   │   │   ├── optional_connector_checks.rs
+│   │   │   ├── provider_bindings.rs
 │   │   │   ├── provider_credentials.rs
 │   │   │   ├── repair_response.rs
 │   │   │   ├── report_display.rs
@@ -159,6 +161,7 @@ src/
 │   ├── agent_memory.rs
 │   ├── channel_alias.rs
 │   ├── cluster_role.rs
+│   ├── cluster_types.rs
 │   ├── config_path.rs
 │   ├── daemon_snapshot_pg_tests.rs
 │   ├── decision_gate.rs
@@ -171,6 +174,7 @@ src/
 │   ├── readers_live_reload_tests.rs
 │   ├── reload_classes.rs
 │   ├── retired_providers.rs
+│   ├── routines_config.rs
 │   ├── runtime_profile.rs
 │   ├── runtime_root_guard.rs
 │   ├── runtime_root_tests.rs
@@ -417,6 +421,11 @@ src/
 │   ├── transcript_rotation_requests.rs
 │   └── turns.rs
 ├── dispatch/
+│   ├── dispatch_context/
+│   │   ├── completed_work.rs
+│   │   ├── fallback_targets.rs
+│   │   ├── issue_scope.rs
+│   │   └── session_policy.rs
 │   ├── dispatch_status/
 │   │   ├── auto_queue_terminal_sync_policy_tests/
 │   │   │   └── migration_value_pg_tests.rs
@@ -909,13 +918,17 @@ src/
 │   ├── dashboard_auth.rs
 │   ├── dashboard_provision.rs
 │   ├── database_fixture_invariant_tests.rs
+│   ├── github_sync.rs
 │   ├── issue_specs.rs
 │   ├── mod.rs
 │   ├── multinode_regression.rs
 │   ├── outbox_actionable_delivery.rs
 │   ├── outbox_delivery_alert.rs
+│   ├── outbox_retry_policy.rs
 │   ├── outbox_worker.rs
+│   ├── policy_tick.rs
 │   ├── policy_tick_logging.rs
+│   ├── rate_limit_headers.rs
 │   ├── rate_limit_profiles.rs
 │   ├── rate_limit_sync.rs
 │   ├── resource_locks.rs
@@ -1631,7 +1644,6 @@ src/
 │   │   │   ├── classification_order_tests.rs
 │   │   │   ├── clock.rs
 │   │   │   ├── consumed_commands.rs
-│   │   │   ├── consumed_commands_tests.rs
 │   │   │   ├── deps.rs
 │   │   │   ├── duplicate_race_tests.rs
 │   │   │   ├── frontier_evidence.rs
@@ -3788,7 +3800,6 @@ src/
 │   │   │   │   │   ├── inflight_bound_tests.rs
 │   │   │   │   │   ├── inflight_diagnostics.rs
 │   │   │   │   │   ├── inflight_identity.rs
-│   │   │   │   │   ├── inflight_identity_tests.rs
 │   │   │   │   │   ├── legacy_divergence.rs
 │   │   │   │   │   ├── legacy_divergence_entry_tests.rs
 │   │   │   │   │   ├── legacy_divergence_tests.rs
@@ -3823,7 +3834,6 @@ src/
 │   │   │   │   ├── claude_activity_tests.rs
 │   │   │   │   ├── closed_boundary.rs
 │   │   │   │   ├── effect_reads.rs
-│   │   │   │   ├── effect_reads_tests.rs
 │   │   │   │   ├── effort_restart.rs
 │   │   │   │   ├── effort_restart_baseline_tests.rs
 │   │   │   │   ├── effort_restart_tests.rs
@@ -3831,7 +3841,6 @@ src/
 │   │   │   │   ├── notice_identity.rs
 │   │   │   │   ├── tail.rs
 │   │   │   │   ├── tail_switch_tests.rs
-│   │   │   │   ├── tail_tests.rs
 │   │   │   │   └── unbound.rs
 │   │   │   ├── activity_tests/
 │   │   │   │   ├── effect_tests.rs
@@ -4547,9 +4556,11 @@ src/
 │   │   │   └── test_support.rs
 │   │   ├── store/
 │   │   │   ├── agent_start.rs
+│   │   │   ├── definition_reads.rs
 │   │   │   ├── execution_modes.rs
 │   │   │   ├── failure_escalation.rs
 │   │   │   ├── recovery.rs
+│   │   │   ├── retirement.rs
 │   │   │   ├── session_interrupt.rs
 │   │   │   └── thread_choices.rs
 │   │   ├── action.rs
