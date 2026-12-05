@@ -146,7 +146,7 @@ def declared_manifest(base, instance_id, worktree, head, profile, api_port, pg_p
     applied = validate_profile(profile)
     root = instance_root(base, instance_id)
     agy = profile_spec(profile)["providers"] == ("antigravity",)
-    # agy-headless always runs agy from its dedicated login home; tui-live never does.
+    # Both Antigravity profiles use the dedicated login home.
     if agy != (agy_login is not None) or (agy and claude_login is not None):
         raise InstanceError("login declaration differs from the profile")
     agy_login = validate_agy_login(agy_login, root) if agy else None
