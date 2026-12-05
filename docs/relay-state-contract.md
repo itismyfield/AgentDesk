@@ -988,7 +988,7 @@ past. I19 governs the resume point itself.
   `nudge_watcher_handle_for_backlog`. The offset requested is unchanged from I12
   (`last_relay_offset.max(committed_offset)`); I19 decides what a ZERO means.
 - Direction is not consulted, and that is the load-bearing half: a resume point
-  behind the read head is the ordinary healthy shape (channel 1479671298497183835,
+  behind the read head is the ordinary healthy shape (channel `<adk-cc channel>`,
   2026-09-16 12:42..13:53: eight such redrives). Refusing rewinds as a class
   would convert this invariant into the loss it prevents.
 - What is refused: a zero that a durable delivery contradicts. Both I12 readings
