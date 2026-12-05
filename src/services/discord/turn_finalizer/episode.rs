@@ -389,6 +389,7 @@ mod tests {
         let finalizer = TurnFinalizer {
             tx,
             guarded_finish_residues: Default::default(),
+            native_boot_held: Default::default(),
         };
         let mut source_nonce = "episode-a".to_string();
         let request = finalizer.submit_terminal_with_episode_nonce(
