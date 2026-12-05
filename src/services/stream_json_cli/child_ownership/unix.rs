@@ -31,9 +31,12 @@ done
 #[derive(Clone, Serialize, Deserialize)]
 struct Generation {
     node: String,
+    #[serde(default)]
+    machine: Option<String>,
     root: PathBuf,
     boot: Uuid,
     #[cfg(target_os = "linux")]
+    #[serde(default)]
     pid_namespace: u64,
     generation: Uuid,
 }
@@ -79,6 +82,7 @@ impl Runtime {
         fsync_parent_dir(&records)?;
         let owner = Generation {
             node: command_output("/bin/hostname", &[])?.trim().to_owned(),
+            machine: Some(machine_id()?),
             root,
             boot: boot_id()?,
             #[cfg(target_os = "linux")]
@@ -122,6 +126,26 @@ fn boot_id() -> io::Result<Uuid> {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let value = String::new();
     Uuid::parse_str(value.trim()).map_err(io::Error::other)
+}
+
+fn machine_id() -> io::Result<String> {
+    #[cfg(target_os = "linux")]
+    let value = fs::read_to_string("/etc/machine-id")?;
+    #[cfg(target_os = "macos")]
+    let value = command_output("/usr/sbin/ioreg", &["-rd1", "-c", "IOPlatformExpertDevice"])?
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.trim().split_once(" = ")?;
+            (key == "\"IOPlatformUUID\"").then(|| value.trim_matches('"').to_owned())
+        })
+        .ok_or_else(|| io::Error::other("missing IOPlatformUUID"))?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let value = String::new();
+    let id = Uuid::parse_str(value.trim()).map_err(io::Error::other)?;
+    if id.is_nil() {
+        return Err(io::Error::other("agy --print machine identity is empty"));
+    }
+    Ok(id.to_string())
 }
 
 /// The caller can observe a numeric PGID, but only the FIFO reader can signal its group.
@@ -208,10 +232,15 @@ fn recover(records: &Path, owner: &Generation) -> io::Result<bool> {
         }
         let result = (|| {
             let record = read_record(&path)?;
-            if record.owner.node != owner.node || record.owner.root != owner.root {
+            if record.owner.root != owner.root {
                 return Ok(false);
             }
             if record.owner.boot == owner.boot {
+                if record.owner.machine.is_some() && record.owner.machine != owner.machine {
+                    return Err(io::Error::other(
+                        "agy --print machine identity changed within this boot",
+                    ));
+                }
                 #[cfg(target_os = "linux")]
                 if record.owner.pid_namespace != owner.pid_namespace {
                     return Err(io::Error::other(
@@ -223,6 +252,16 @@ fn recover(records: &Path, owner: &Generation) -> io::Result<bool> {
                     return Ok(false);
                 }
                 stop_group(&path, &record)?;
+            } else {
+                match &record.owner.machine {
+                    Some(_) if record.owner.machine != owner.machine => return Ok(false),
+                    Some(_) => {}
+                    None => {
+                        return Err(io::Error::other(
+                            "agy --print legacy record belongs to an unknown boot and machine",
+                        ));
+                    }
+                }
             }
             retire(&path)?;
             tracing::info!(previous = %record.owner.generation, run = %record.nonce, "agy --print group retired");
@@ -330,11 +369,14 @@ impl Group {
         File::open(stage.path())?.sync_all()?;
         let path = runtime.records().join(nonce.to_string());
         fs::rename(stage.path(), &path)?;
-        fsync_parent_dir(&path)?;
-        writeln!(
-            guardian.stdin.take().expect("guardian activation pipe"),
-            "start"
-        )?;
+        (|| {
+            fsync_parent_dir(&path)?;
+            writeln!(
+                guardian.stdin.take().expect("guardian activation pipe"),
+                "start"
+            )
+        })()
+        .inspect_err(|_| runtime.blocked.store(true, Ordering::Release))?;
         Ok(Self {
             path: Some(path),
             record,
@@ -378,9 +420,7 @@ pub(super) fn launch(
         if crate::services::provider::cancel_requested(cancel) {
             return Err(io::Error::other("agy --print turn cancelled before launch"));
         }
-        let group = Group::prepare(runtime).inspect_err(|_| {
-            runtime.blocked.store(true, Ordering::Release);
-        })?;
+        let group = Group::prepare(runtime)?;
         let child = command.process_group(group.record.pgid).spawn_reaping()?;
         Ok((child, group))
     })())
