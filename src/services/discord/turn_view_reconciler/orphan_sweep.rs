@@ -754,6 +754,7 @@ mod tests {
     async fn intake_sweep_cleans_other_views_when_a_native_transcript_is_missing() {
         use crate::services::discord::{inflight, test_fixtures::age_file};
         use crate::services::tui_input::human_frame::history::v2::{
+            Registry,
             native::{Disposition, registrations_fingerprint},
             native_support::Fixture,
         };
@@ -805,6 +806,9 @@ mod tests {
         let archived = expired
             .history
             .native_boot_record(ns, &expired.ticket)
+            .unwrap();
+        Registry::at(history_path.clone())
+            .adopt_native_records(std::slice::from_ref(&archived))
             .unwrap();
         await_within(
             inflight::persist_native_boot_record_off_worker(runtime.clone(), archived),
@@ -860,6 +864,16 @@ mod tests {
             views.push((message.get(), path));
         }
         fs::rename(transcript, root.path().join("expired-transcript.jsonl")).unwrap();
+        let missing_transcript = fs::metadata(transcript).unwrap_err().to_string();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish(),
+        );
 
         let cleared = await_within(
             sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
@@ -877,6 +891,26 @@ mod tests {
             assert!(!path.exists());
             assert!(hourglass_removed(reconciler, *message));
         }
+        assert_eq!(
+            await_within(
+                sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
+                WAIT_CAP,
+            )
+            .await,
+            0
+        );
+        drop(capture);
+        let logs = fs::read_to_string(log.path()).unwrap();
+        let deferred: Vec<_> = logs
+            .lines()
+            .filter(|line| line.contains("intake reaction cleanup deferred"))
+            .collect();
+        assert_eq!(deferred.len(), 1, "{logs}");
+        assert!(
+            deferred[0].contains("native_custody_channel_refused"),
+            "{logs}"
+        );
+        assert!(deferred[0].contains(&missing_transcript), "{logs}");
     }
 
     #[tokio::test]

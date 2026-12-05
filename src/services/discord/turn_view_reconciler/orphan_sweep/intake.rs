@@ -10,6 +10,8 @@ use crate::services::turn_orchestrator::{
 use std::path::{Path, PathBuf};
 
 const NATIVE_RESIDUE: &str = "native_first_input_residue";
+const DEFERRAL_LOG_INTERVAL: Duration = Duration::from_secs(300);
+type Deferral = (&'static str, Option<String>);
 
 struct Candidate {
     path: PathBuf,
@@ -21,7 +23,7 @@ pub(super) async fn sweep(
     reconciler: &TurnViewReconciler,
     shared: &SharedData,
     now: SystemTime,
-    removal_hold_reason: &(dyn Fn(u64, u64) -> Option<&'static str> + Send + Sync),
+    owner_hold: &(dyn Fn(u64, u64) -> Option<&'static str> + Send + Sync),
 ) -> usize {
     let Some(cutoff) = runtime_retention::cutoff(now) else {
         return 0;
@@ -92,9 +94,14 @@ pub(super) async fn sweep(
             );
         }
     }
+    reconciler
+        .intake_deferral_logs
+        .lock()
+        .expect("intake deferral logs")
+        .retain(|_, (_, logged_at)| logged_at.elapsed() < DEFERRAL_LOG_INTERVAL);
     let mut swept = 0;
     for candidate in candidates {
-        if clear(reconciler, shared, &candidate, cutoff, removal_hold_reason).await {
+        if clear(reconciler, shared, &candidate, cutoff, owner_hold).await {
             swept += 1;
         }
     }
@@ -118,30 +125,34 @@ async fn clear(
     shared: &SharedData,
     candidate: &Candidate,
     cutoff: SystemTime,
-    removal_hold_reason: &(dyn Fn(u64, u64) -> Option<&'static str> + Send + Sync),
+    owner_hold: &(dyn Fn(u64, u64) -> Option<&'static str> + Send + Sync),
 ) -> bool {
     let lock = reconciler.target_lock(candidate.target);
     let guard = lock.lock().await;
-    let result = clear_locked(
-        reconciler,
-        shared,
-        candidate,
-        cutoff,
-        removal_hold_reason,
-        &lock,
-    )
-    .await;
+    let result = clear_locked(reconciler, shared, candidate, cutoff, owner_hold, &lock).await;
     drop(guard);
     drop(lock);
     reconciler.prune_target_lock_if_idle(candidate.target);
-    if let Err(reason) = result {
-        tracing::info!(
-            channel_id = candidate.target.channel_id.get(),
-            message_id = candidate.target.message_id.get(),
-            native_residue = candidate.native_generation.is_some(),
-            reason,
-            "intake reaction cleanup deferred"
-        );
+    if let Err((reason, ref error)) = result {
+        let mut logs = reconciler
+            .intake_deferral_logs
+            .lock()
+            .expect("intake deferral logs");
+        if logs
+            .get(&candidate.target)
+            .is_none_or(|(last, _)| *last != reason)
+        {
+            logs.insert(candidate.target, (reason, time::Instant::now()));
+            drop(logs);
+            tracing::info!(
+                channel_id = candidate.target.channel_id.get(),
+                message_id = candidate.target.message_id.get(),
+                native_residue = candidate.native_generation.is_some(),
+                reason,
+                error = error.as_deref(),
+                "intake reaction cleanup deferred"
+            );
+        }
     }
     result.is_ok()
 }
@@ -176,9 +187,9 @@ async fn clear_locked(
     shared: &SharedData,
     candidate: &Candidate,
     cutoff: SystemTime,
-    removal_hold_reason: &(dyn Fn(u64, u64) -> Option<&'static str> + Send + Sync),
+    owner_hold: &(dyn Fn(u64, u64) -> Option<&'static str> + Send + Sync),
     lock: &Arc<tokio::sync::Mutex<()>>,
-) -> Result<(), &'static str> {
+) -> Result<(), Deferral> {
     let Candidate {
         path,
         target,
@@ -186,10 +197,10 @@ async fn clear_locked(
     } = candidate;
     let target = *target;
     let Some(modified) = runtime_retention::regular_file_modified(path) else {
-        return Err("intake_metadata_unavailable");
+        return Err(("intake_metadata_unavailable", None));
     };
     let Some(record) = read_target(path) else {
-        return Err("intake_record_unreadable");
+        return Err(("intake_record_unreadable", None));
     };
     if record.provider != shared.provider.as_str()
         || record.kind != target.kind.as_str()
@@ -203,26 +214,26 @@ async fn clear_locked(
                 | LIVE_QUEUED_MARKER_STATE_VERSION
         )
     {
-        return Err("intake_record_mismatch");
+        return Err(("intake_record_mismatch", None));
     }
     let native = native_generation.is_some_and(|generation| {
         record.owner_generation == generation && is_native_residue(shared, &record, target)
     });
     if !native && (native_generation.is_some() || modified > cutoff) {
-        return Err("intake_candidate_changed");
+        return Err(("intake_candidate_changed", None));
     }
     let terminal = TurnViewState::from_str(&record.applied).is_some_and(TurnViewState::terminal);
     if mailbox_holds(shared, target).await {
-        return Err("mailbox_holds_input");
+        return Err(("mailbox_holds_input", None));
     }
     if !terminal && let Some(reason) = native_hold_reason(shared, target).await {
         return Err(reason);
     }
     if disk_holds(shared, target, record.token_hash.as_deref()) {
-        return Err("disk_queue_held_or_unreadable");
+        return Err(("disk_queue_held_or_unreadable", None));
     }
-    if let Some(reason) = removal_hold_reason(record.channel_id, record.message_id) {
-        return Err(reason);
+    if let Some(reason) = owner_hold(record.channel_id, record.message_id) {
+        return Err((reason, None));
     }
     if native
         && !matches!(
@@ -234,10 +245,10 @@ async fn clear_locked(
             Ok(false)
         )
     {
-        return Err("native_pending_start_held_or_unreadable");
+        return Err(("native_pending_start_held_or_unreadable", None));
     }
     if runtime_retention::regular_file_modified(path) != Some(modified) {
-        return Err("intake_modified_during_recheck");
+        return Err(("intake_modified_during_recheck", None));
     }
     let source = if native {
         NATIVE_RESIDUE
@@ -245,7 +256,7 @@ async fn clear_locked(
         INTAKE_RETENTION_SOURCE
     };
     let Some(current) = reconciler.load_persisted_target(target, shared, source) else {
-        return Err("persisted_target_unavailable");
+        return Err(("persisted_target_unavailable", None));
     };
     let delivery = if native {
         reconciler
@@ -268,12 +279,12 @@ async fn clear_locked(
         TurnViewDelivery::Delivered
     };
     if delivery == TurnViewDelivery::Failed {
-        return Err("reaction_delivery_failed");
+        return Err(("reaction_delivery_failed", None));
     }
     reconciler.discard_target_locked(target, source, lock);
     if !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
     {
-        return Err("intake_delete_unconfirmed");
+        return Err(("intake_delete_unconfirmed", None));
     }
     if native {
         tracing::info!(
@@ -286,25 +297,27 @@ async fn clear_locked(
     Ok(())
 }
 
-async fn native_hold_reason(shared: &SharedData, target: TurnViewTarget) -> Option<&'static str> {
+async fn native_hold_reason(shared: &SharedData, target: TurnViewTarget) -> Option<Deferral> {
     if shared.provider != ProviderKind::Claude {
         return None;
     }
     #[cfg(unix)]
     {
         let Some(root) = crate::services::discord::runtime_store::runtime_root() else {
-            return Some("native_runtime_root_unavailable");
+            return Some(("native_runtime_root_unavailable", None));
         };
         return tokio::task::spawn_blocking(move || {
             let history = Registry::at(root.join("injected_frames.json"));
-            let Ok((records, held)) = crate::services::discord::inflight::native_boot_records_held(
-                &root,
-                &ProviderKind::Claude,
-            ) else {
-                return Some("native_custody_unreadable");
-            };
-            if held.contains_key(&target.channel_id.get()) {
-                return Some("native_custody_channel_refused");
+            let (records, mut held) =
+                match crate::services::discord::inflight::native_boot_records_held(
+                    &root,
+                    &ProviderKind::Claude,
+                ) {
+                    Ok(evidence) => evidence,
+                    Err(error) => return Some(("native_custody_unreadable", Some(error))),
+                };
+            if let Some(error) = held.remove(&target.channel_id.get()) {
+                return Some(("native_custody_channel_refused", Some(error)));
             }
             records
                 .iter()
@@ -323,10 +336,10 @@ async fn native_hold_reason(shared: &SharedData, target: TurnViewTarget) -> Opti
                             .try_native_settlement(&record.namespace, ticket)
                             .is_ok_and(|current| current.cleanup_complete)
                 })
-                .then_some("native_input_owned")
+                .then_some(("native_input_owned", None))
         })
         .await
-        .unwrap_or(Some("native_custody_probe_failed"));
+        .unwrap_or_else(|error| Some(("native_custody_probe_failed", Some(error.to_string()))));
     }
     #[cfg(not(unix))]
     None
