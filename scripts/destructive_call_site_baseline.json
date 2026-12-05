@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "98ad65a9fec418a5196ecd694665cd38bd82fbdb",
+  "measured_at_sha": "4e03e39c96f32e8236e8bb27f7d6ead83aacce01",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -72,7 +72,7 @@
     "tmux_command_args_outside_adapter": {
       "files": {
         "src/cli/dcserver.rs": 1,
-        "src/cli/doctor/orchestrator.rs": 1,
+        "src/cli/doctor/orchestrator/service_manager.rs": 1,
         "src/services/claude/session_handoff/pinned_tmux.rs": 1,
         "src/services/claude_tui/busy_inject.rs": 5,
         "src/services/claude_tui/input.rs": 1,
