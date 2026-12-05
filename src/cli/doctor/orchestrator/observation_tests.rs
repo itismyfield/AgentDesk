@@ -2,6 +2,73 @@ use super::*;
 use CheckStatus::{Fail, Pass, Warn};
 use stale_mailbox_repair::apply_stale_mailbox_fixes_with_post;
 
+#[test]
+fn optional_connector_checks_keep_doctor_contract() {
+    use super::optional_connector_checks::optional_connector_check;
+    use crate::services::operator_connectors::{OptionalConnectorState, OptionalConnectorStatus};
+
+    let prompts_setup = "Set AGENTDESK_OBSIDIAN_AGENTS_SRC to an existing directory.";
+    let missing_config = optional_connector_check(OptionalConnectorStatus {
+        id: "obsidian_agent_prompts",
+        name: "Obsidian agent prompts",
+        state: OptionalConnectorState::MissingConfig,
+        optional: true,
+        env_var: "AGENTDESK_OBSIDIAN_AGENTS_SRC",
+        source: None,
+        reason: Some("home_unavailable"),
+        detail: "state=missing_config reason=home_unavailable".into(),
+        setup_actions: vec![prompts_setup.into()],
+        capabilities: vec!["obsidian_agent_prompts"],
+    });
+    let evidence = json!({
+        "connector": "obsidian_agent_prompts",
+        "state": "missing_config",
+        "source": null,
+        "reason": "home_unavailable",
+        "optional": true,
+        "env_var": "AGENTDESK_OBSIDIAN_AGENTS_SRC",
+        "capabilities": ["obsidian_agent_prompts"],
+        "setup_actions": [prompts_setup],
+    });
+    assert_eq!(missing_config.status, Pass);
+    assert_eq!(missing_config.id, "optional_obsidian_agents");
+    assert_eq!(missing_config.evidence, Some(evidence));
+    assert!(missing_config.guidance.is_none());
+    assert!(missing_config.next_steps.is_empty());
+
+    let path = "/missing/obsidian-skills";
+    let skills_setup = "Create the configured directory: /missing/obsidian-skills";
+    let missing_path = optional_connector_check(OptionalConnectorStatus {
+        id: "obsidian_skill_root",
+        name: "Obsidian skill root",
+        state: OptionalConnectorState::MissingPath,
+        optional: true,
+        env_var: "AGENTDESK_OBSIDIAN_SKILL_ROOT",
+        source: Some(path.into()),
+        reason: Some("missing_path"),
+        detail: "state=missing_path reason=missing_path".into(),
+        setup_actions: vec![skills_setup.into()],
+        capabilities: vec!["obsidian_skill_root"],
+    });
+    let evidence = json!({
+        "connector": "obsidian_skill_root",
+        "state": "missing_path",
+        "source": path,
+        "reason": "missing_path",
+        "optional": true,
+        "env_var": "AGENTDESK_OBSIDIAN_SKILL_ROOT",
+        "capabilities": ["obsidian_skill_root"],
+        "setup_actions": [skills_setup],
+    });
+    let guidance = "AGENTDESK_OBSIDIAN_SKILL_ROOT is not ready (state=missing_path). Core runtime can continue, but connector-backed routines stay disabled until setup is fixed.";
+    assert_eq!(missing_path.status, Warn);
+    assert_eq!(missing_path.id, "optional_obsidian_skill_root");
+    assert_eq!(missing_path.path.as_deref(), Some(path));
+    assert_eq!(missing_path.evidence, Some(evidence));
+    assert_eq!(missing_path.guidance.as_deref(), Some(guidance));
+    assert_eq!(missing_path.next_steps, [skills_setup]);
+}
+
 fn fixture() -> Value {
     json!({"status":"healthy", "degraded_reasons":[], "global_active":0,
         "providers":[{"name":"discord", "connected":true}], "mailboxes":[{
@@ -17,6 +84,36 @@ fn snapshot(body: Value) -> HealthSnapshot {
         body: Some(body),
         error: None,
     }
+}
+
+#[test]
+fn provider_bindings_module_preserves_health_evidence() {
+    let cfg = config::Config::default();
+    let health = snapshot(json!({
+        "providers": [
+            {"name": "slack", "connected": false},
+            {"name": "discord", "connected": true},
+            {"name": "slack", "connected": false},
+            {"name": "discord", "connected": false},
+        ]
+    }));
+
+    let check = super::provider_bindings::check_provider_bindings(&cfg, &health);
+
+    assert_eq!(check.id, "provider_bindings");
+    assert_eq!(check.status, Warn);
+    assert_eq!(check.severity, Severity::Warning);
+    assert_eq!(
+        check.evidence,
+        Some(json!({
+            "bindings": [],
+            "duplicate_providers": ["discordx2", "slackx2"],
+            "disconnected_providers": ["discord", "slack"],
+            "missing_channels": [],
+            "missing_runtime_providers": [],
+            "missing_auth_hints": [],
+        }))
+    );
 }
 
 fn replace(body: &mut Value, key: &str, value: Option<Value>) {

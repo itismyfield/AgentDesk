@@ -17,7 +17,8 @@ mod legacy_body_census_entry_tests;
 #[path = "services/session_forwarding/probe/tests.rs"]
 mod session_forwarding_probe;
 
-/// A hook relay worker handoff is served before argument parsing: each worker's own error returns.
+/// A hook relay worker handoff is served before argument parsing with the codex absence reader
+/// already installed: each worker's own error returns.
 /// Each handoff runs in a child of this test, so the env change never reaches the test process.
 #[test]
 fn run_from_args_serves_a_hook_relay_worker_handoff_before_parsing_arguments() {
@@ -44,6 +45,10 @@ fn run_from_args_serves_a_hook_relay_worker_handoff_before_parsing_arguments() {
         let error = crate::run_from_args().expect_err("an unreadable handoff fails in the worker");
         let error = error.to_string();
         assert!(error.starts_with(parse_error), "{worker}: {error}");
+        assert!(
+            crate::services::discord::codex_absence::row::installed_for_test(),
+            "{worker}: the codex absence reader is installed before the earliest entry branch"
+        );
         return;
     }
     // A regression that reaches the server path must not find the real runtime root or config.

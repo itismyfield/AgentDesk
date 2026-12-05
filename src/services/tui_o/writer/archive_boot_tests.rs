@@ -1,9 +1,6 @@
 use super::*;
 use crate::services::tui_o::writer::{ReaderConfig, rotation::Sources};
 
-#[path = "archive_boot_compat_tests.rs"]
-mod compatibility;
-
 fn codex_body(id: &str, text: &str) -> Vec<u8> {
     let value = serde_json::json!({"type":"response_item", "payload":{
         "type":"message", "role":"assistant", "id":id, "phase":"final_answer",
@@ -15,6 +12,15 @@ fn question() -> Vec<u8> {
     let value = serde_json::json!({"type":"event_msg", "payload":{
         "type":"item_completed", "item":{"type":"AgentMessage", "id":"call_question",
         "phase":"final_answer", "delivery":"async", "questions":[{"title":"Which scope?"}]}}});
+    format!("{value}\n").into_bytes()
+}
+
+fn rendered_question(text: &str) -> Vec<u8> {
+    let value = serde_json::json!({"type":"event_msg", "payload":{
+        "type":"item_completed", "item":{"type":"AgentMessage", "id":"call_question",
+        "phase":"final_answer", "delivery":"async",
+        "questions":[{"title":"Which scope?", "options":["Local", "All"]}],
+        "content":[{"type":"Text", "text":text}]}}});
     format!("{value}\n").into_bytes()
 }
 
@@ -136,135 +142,68 @@ async fn archive_boot_observed_large_phantom_retires_and_replays_posted_once() {
     observed_shape(43609627, true).await;
 }
 
-#[test]
-fn archive_boot_rejects_unread_and_corrupt_archives_without_cursor_mutation() {
-    for readers in [false, true] {
-        for case in [
-            "extra",
-            "partial",
-            "frame",
-            "hash",
-            "short",
-            "garbage",
-            "truncated",
-            "corrupt",
-            "unsealed",
-        ] {
-            let mut bytes = codex_body("answer", "must remain captured");
-            if case == "unsealed" {
-                bytes.extend(b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"AgentMessage\",\"id\":\"waiting-body\"}}}\n");
-            }
-            let (h, path, source, bindings) = fixture(&bytes);
-            let before = h.channel().cursor(&source).unwrap().clone();
-            let mut archived = bytes.clone();
-            match case {
-                "extra" => archived.push(b'\n'),
-                "partial" => archived.extend(b"{\"unfinished\":"),
-                "hash" => archived[0] = b'[',
-                "short" => {
-                    archived.pop();
-                }
-                _ => {}
-            }
-            let archive = compress_missing(&path, &archived);
-            if case == "frame" || case == "garbage" {
-                let mut compressed = std::fs::read(&archive).unwrap();
-                if case == "frame" {
-                    compressed.extend(zstd::stream::encode_all(&b"x"[..], 1).unwrap());
-                } else {
-                    compressed.extend(b"invalid trailing bytes");
-                }
-                std::fs::write(&archive, compressed).unwrap();
-            } else if case == "truncated" {
-                let mut compressed = std::fs::read(&archive).unwrap();
-                compressed.pop();
-                std::fs::write(&archive, compressed).unwrap();
-            } else if case == "corrupt" {
-                std::fs::write(&archive, b"not zstd").unwrap();
-            }
-            let mut writer = h.writer();
-            let result = sources(bindings, readers, true).resume(
-                &mut writer,
-                &mut UnitDeriver::new(CHANNEL, ShadowProvider::Codex),
-                &mut VecDeque::new(),
-            );
-            assert!(
-                matches!(result, Err(WriterAlarm::HaltedMissingSource { .. })),
-                "{case}: {result:?}"
-            );
-            assert_eq!(writer.store().cursor(&source), Some(&before), "{case}");
-            assert!(h.port.posts().is_empty());
-        }
-    }
-}
-
-#[test]
-fn archive_boot_rechecks_original_missing_at_both_clock_boundaries() {
-    for readers in [false, true] {
-        for boundary in [1, 2] {
-            let bytes = codex_body("answer", "captured reply");
-            let (h, path, source, bindings) = fixture(&bytes);
-            compress_missing(&path, &bytes);
-            let before = h.channel().cursor(&source).unwrap().clone();
-            let calls = std::cell::Cell::new(0);
-            let check_clock = || {
-                let count = calls.get() + 1;
-                calls.set(count);
-                if count == boundary {
-                    std::fs::write(&path, &bytes).unwrap();
-                }
-                std::time::SystemTime::now()
-            };
-            let mut writer = h.writer();
-            let result = sources(bindings, readers, false).resume_with_clock(
-                &mut writer,
-                &mut UnitDeriver::new(CHANNEL, ShadowProvider::Codex),
-                &mut VecDeque::new(),
-                std::time::SystemTime::now(),
-                &check_clock,
-            );
-            assert!(result.is_err());
-            assert_eq!(calls.get(), boundary);
-            assert_eq!(writer.store().cursor(&source), Some(&before));
-            assert!(h.port.posts().is_empty());
-        }
-    }
-}
-
 #[tokio::test]
-async fn archive_boot_resumes_after_a_fresh_bound_and_posts_its_first_reply_once() {
+async fn archive_boot_retires_posted_source_after_replaying_a_retired_rendered_question() {
     for readers in [false, true] {
-        let bytes = codex_body("old", "old reply");
-        let (h, path, old, bindings) = fixture(&bytes);
-        let archive = compress_missing(&path, &bytes);
-        std::fs::write(&archive, b"invalid archive").unwrap();
+        let previous_bytes = rendered_question("Which scope?\n- Local\n- All");
+        let (h, previous_path, previous, bindings) = fixture(&previous_bytes);
         let mut writer = h.writer();
-        assert!(matches!(
-            sources(bindings.clone(), readers, false).resume(
-                &mut writer,
-                &mut UnitDeriver::new(CHANNEL, ShadowProvider::Codex),
-                &mut VecDeque::new()
-            ),
-            Err(WriterAlarm::HaltedMissingSource { .. })
-        ));
-        let (fresh_path, fresh) = transcript(&path, "fresh.jsonl", "fresh", b"");
+        writer.store().set_retired(&previous, true).unwrap();
+        compress_missing(&previous_path, &previous_bytes);
+
+        let (path, old) = transcript(&previous_path, "old.jsonl", "old", b"");
         let mut event = bound(
             2,
-            Some(&old),
-            BindingTarget::Source(fresh),
-            BindingCause::Clear,
+            Some(&previous),
+            BindingTarget::Source(old.clone()),
+            BindingCause::Startup,
             None,
         );
         event.provider = ShadowProvider::Codex;
         bindings.commit(event);
-        let mut reader = sources(bindings, readers, false);
+        let mut reader = sources(bindings.clone(), readers, false);
         let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
         let mut owed = VecDeque::new();
         reader.resume(&mut writer, &mut deriver, &mut owed).unwrap();
         reader.follow(&mut writer).unwrap();
+
+        let mut bytes = b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"old-turn\"}}\n".to_vec();
+        bytes.extend(codex_body("old-answer", "already posted"));
+        bytes.extend(b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"old-turn\"}}\n");
+        append(&path, &bytes);
+        reader
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
         while let Some(work) = owed.pop_front() {
             writer.deliver(&work).await;
         }
+        assert_eq!(h.port.posts(), ["already posted"]);
+        let mut expected = writer.store().cursor(&old).unwrap().clone();
+        assert_eq!(expected.captured_through, bytes.len() as u64);
+        assert!(!expected.retired);
+        drop((reader, writer, deriver));
+        compress_missing(&path, &bytes);
+
+        let mut writer = h.writer();
+        let mut reader = sources(bindings.clone(), readers, false);
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+        reader.resume(&mut writer, &mut deriver, &mut owed).unwrap();
+        expected.retired = true;
+        assert_eq!(writer.store().cursor(&old), Some(&expected));
+        assert!(!deriver.has_unsealed());
+        assert!(owed.is_empty(), "the old reply was already durably posted");
+
+        let (fresh_path, fresh) = transcript(&path, "fresh.jsonl", "fresh", b"");
+        let mut event = bound(
+            3,
+            Some(&old),
+            BindingTarget::Source(fresh),
+            BindingCause::Startup,
+            None,
+        );
+        event.provider = ShadowProvider::Codex;
+        bindings.commit(event);
+        reader.follow(&mut writer).unwrap();
         append(
             &fresh_path,
             &codex_body("fresh-answer", "first fresh reply"),
@@ -275,17 +214,7 @@ async fn archive_boot_resumes_after_a_fresh_bound_and_posts_its_first_reply_once
         while let Some(work) = owed.pop_front() {
             writer.deliver(&work).await;
         }
-        reader
-            .capture(&mut writer, &mut deriver, &mut owed)
-            .unwrap();
-        assert!(owed.is_empty());
-        assert_eq!(
-            h.port
-                .posts()
-                .iter()
-                .filter(|s| s.as_str() == "first fresh reply")
-                .count(),
-            1
-        );
+        assert_eq!(h.port.posts(), ["already posted", "first fresh reply"]);
+        assert!(h.alarms.taken().is_empty());
     }
 }

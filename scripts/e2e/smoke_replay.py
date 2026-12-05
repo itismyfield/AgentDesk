@@ -12,6 +12,13 @@ KST = dt.timezone(dt.timedelta(hours=9))
 CUTOFF = '20261105T150000Z'
 STAMP = re.compile(r'post-deploy-smoke(?:-turns)?-(\d{8}T\d{6}Z-\d+)')
 RESULT = re.compile(r'relay (E-5[01]) cell=(\S+) result=(\S+)')
+SKIP_REASON_DISCORD_ID = re.compile(
+    r'(?P<prefix>'
+    r'\bpending_queue:[^:;\r\n)]*?/(?=[0-9]+\.json(?=[:;,\s)]|$))'
+    r'|\bmailbox [^:\s]+:'
+    r'|(?P<callback>\bpending_discord_callback_msg_id=)'
+    r')(?P<id>[0-9]+)\b'
+)
 
 
 def digest(path):
@@ -119,6 +126,21 @@ def count(rows):
     return dict(sorted(collections.Counter(f"{r['deploy_host']}/{r['scenario']}/{r['result']}" for r in rows).items()))
 
 
+def redact_skip_reasons(rows):
+    """Assign separate channel and message aliases in sorted report order."""
+    aliases = {'channel': {}, 'message': {}}
+
+    def replace(match):
+        kind = 'message' if match['callback'] else 'channel'
+        ids = aliases[kind]
+        alias = ids.setdefault(match['id'], f'{kind}-{len(ids) + 1}')
+        return match['prefix'] + alias
+
+    for row in rows:
+        if row['skip_reason'] is not None:
+            row['skip_reason'] = SKIP_REASON_DISCORD_ID.sub(replace, row['skip_reason'])
+
+
 def build(root):
     rows, inventories, no_smoke = [], [], []
     report_inventory = root/'report-inventory.mac-book.json'
@@ -143,6 +165,7 @@ def build(root):
         raise ValueError('duplicate host/run/scenario; refusing silent deduplication')
     for row in rows:
         augment(row, root)
+    redact_skip_reasons(rows)
     boundary_reports = [dict(path=str(p), sha256=digest(p), started_local=r.get('started_at'), completed_local=r.get('completed_at')) for p in (root/'reports/mac-book').glob('*20261105T135229Z-31815*json') for r in json.loads(p.read_text()).get('scenarios', [])]
     original = [r for r in rows if '20261106T000000Z' <= r['run_id'][:16] <= '20261112T035835Z']
     return dict(schema_version=1, cutoff_kst='2026-11-06T00:00:00+09:00', inventory=inventories, report_inventory=dict(path=str(report_inventory), sha256=digest(report_inventory)), time_basis='smoke_run_start_stamp_utc_rendered_kst', boundary_audit=dict(last_prior_book_smoke_kst='2026-11-05T22:52:29+09:00', last_prior_book_report_completed_local=max(r['completed_local'] for r in boundary_reports), reports=boundary_reports, last_prior_mini_smoke_kst='2026-11-05T22:57:21+09:00', note='Prior book report completed before cutoff; mini skipped both scenarios. Report local timestamps have no timezone.'), counts=count(rows), inferred_original_window=dict(status='match_not_identity', start='2026-11-06T09:00:00+09:00', end_smoke_start='2026-11-12T12:58:35+09:00', counts=count(original), reason='Original run list unavailable; both supplied aggregate counts match this UTC-stamp window.'), no_smoke_timestamp_recent_mtime=no_smoke, records=rows)
