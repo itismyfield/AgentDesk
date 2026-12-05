@@ -133,22 +133,8 @@ impl LegacyBotEntry {
 }
 
 pub fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
-    load_runtime_config_with(root, crate::config::config_path::load_config_file)
-}
-
-pub fn load_runtime_config_for_audit(root: &Path) -> Result<LoadedRuntimeConfig, String> {
-    load_runtime_config_with(
-        root,
-        crate::config::session_hosts::load_config_file_for_audit,
-    )
-}
-
-fn load_runtime_config_with(
-    root: &Path,
-    load: fn(&Path) -> anyhow::Result<Option<Config>>,
-) -> Result<LoadedRuntimeConfig, String> {
     let path = crate::config::config_path::config_path_in(root);
-    let loaded = load(&path)
+    let loaded = crate::config::config_path::load_config_file(&path)
         .map_err(|err| format!("Failed to load config '{}': {err:#}", path.display()))?;
     let existed = loaded.is_some();
     let config = loaded.unwrap_or_default();
@@ -158,6 +144,17 @@ fn load_runtime_config_with(
         path,
         existed,
     })
+}
+
+/// The explicit CLI audit requires coverage of all TUI channels before reconciliation.
+pub fn audit_runtime_config(
+    root: &Path,
+    loaded: LoadedRuntimeConfig,
+    dry_run: bool,
+) -> Result<AuditRunOutcome, String> {
+    crate::config::session_hosts::audit_tui_hosts(&loaded.config)
+        .map_err(|err| format!("Invalid config '{}': {err:#}", loaded.path.display()))?;
+    audit_and_reconcile_config_only(root, loaded.config, loaded.path, loaded.existed, dry_run)
 }
 
 pub fn audit_and_reconcile_config_only(

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Once, OnceLock};
 
 use anyhow::{Result, ensure};
@@ -192,7 +192,10 @@ fn validate_effective(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>>
         bound_as_tui(config, CHANNELS_KEY, channel, &["claude", "codex"])?;
     }
     if let Some(endpoint) = &assignments.default {
-        for channel in assignments.unassigned_tui(config) {
+        let unassigned = unassigned_tui(config, |id| {
+            assignments.herdr.contains_key(id) || assignments.tmux.contains(id)
+        });
+        for channel in unassigned {
             bound_as_tui(config, DEFAULT_KEY, channel, &["claude", "codex"])?;
             assignments.herdr.insert(channel, endpoint.clone());
         }
@@ -201,19 +204,28 @@ fn validate_effective(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>>
 }
 
 /// An explicit audit requires either a default endpoint or explicit assignments for all TUI channels.
-pub fn load_config_file_for_audit(path: &Path) -> Result<Option<Config>> {
-    let loaded = super::config_path::load_config_file(path)?;
-    if let Some(config) = &loaded
-        && config.session_hosts.herdr.default_endpoint.is_none()
-    {
-        let effective = normalized(config)?;
-        let unassigned = explicit_channels(&effective.session_hosts)?.unassigned_tui(&effective);
+pub fn audit_tui_hosts(config: &Config) -> Result<()> {
+    let hosts = &config.session_hosts;
+    if hosts.herdr.default_endpoint.is_none() {
+        let assigned: BTreeSet<u64> = hosts
+            .herdr
+            .channels
+            .keys()
+            .map(|id| parse_channel_id(id, CHANNELS_KEY))
+            .chain(
+                hosts
+                    .tmux_channels
+                    .iter()
+                    .map(|id| parse_channel_id(id, TMUX_KEY)),
+            )
+            .collect::<Result<_>>()?;
+        let unassigned = unassigned_tui(config, |id| assigned.contains(id));
         ensure!(
             unassigned.is_empty(),
             "{DEFAULT_KEY} is required for unassigned Claude or Codex TUI channels: {unassigned:?}"
         );
     }
-    Ok(loaded)
+    Ok(())
 }
 
 /// A user_default endpoint this node may execute needs a loaded-image adapter here; an endpoint
@@ -243,13 +255,11 @@ struct ExplicitChannels {
     default: Option<ChannelEndpoint>,
 }
 
-impl ExplicitChannels {
-    fn unassigned_tui(&self, config: &Config) -> BTreeSet<u64> {
-        tui_binding_ids(config)
-            .flatten()
-            .filter(|id| !self.herdr.contains_key(id) && !self.tmux.contains(id))
-            .collect()
-    }
+fn unassigned_tui(config: &Config, assigned: impl Fn(&u64) -> bool) -> BTreeSet<u64> {
+    tui_binding_ids(config)
+        .flatten()
+        .filter(|id| !assigned(id))
+        .collect()
 }
 
 fn parse_channel_id(raw: &str, at: &str) -> Result<u64> {

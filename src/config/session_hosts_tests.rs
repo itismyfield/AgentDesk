@@ -129,15 +129,15 @@ async fn session_hosts_boot_default_and_tmux_exceptions() {
             .unwrap();
 
         let loaded = load(&case_root, &section(rules));
-        let audit = {
-            let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-            load_config_file_for_audit(&case_root.join("agentdesk.yaml"))
-        };
+        let audit = loaded
+            .as_ref()
+            .map_err(|error| format!("{error:#}"))
+            .and_then(|config| audit_tui_hosts(config).map_err(|error| format!("{error:#}")));
         if let Some(message) = audit_error {
-            let error = format!("{:#}", audit.expect_err(case));
+            let error = audit.expect_err(case);
             assert!(error.contains(message), "{case}: {error}");
         } else {
-            assert!(audit.expect(case).is_some(), "{case}");
+            audit.expect(case);
         }
 
         let Some(expected) = boot else {
