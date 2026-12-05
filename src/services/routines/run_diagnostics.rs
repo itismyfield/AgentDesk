@@ -40,14 +40,15 @@ pub async fn inputs(
     observations: usize,
     inventory: usize,
     checkpoint: Option<&Value>,
+    trigger: Option<&Value>,
 ) {
-    record(
-        store,
-        &claimed.run_id,
-        "js_inputs",
-        &run_js_inputs_section(claimed, observations, inventory, checkpoint),
-    )
-    .await
+    let mut inputs = run_js_inputs_section(claimed, observations, inventory, checkpoint);
+    if let Some(trigger) = trigger {
+        let source = trigger["source"].as_str().unwrap_or_default();
+        let status = trigger["status"].as_str().unwrap_or("received");
+        inputs.push_str(&format!("\ntrigger: {source} ({status})"));
+    }
+    record(store, &claimed.run_id, "js_inputs", &inputs).await
 }
 
 pub async fn action(
