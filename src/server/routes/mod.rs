@@ -106,6 +106,7 @@ use std::sync::Arc;
 use crate::engine::PolicyEngine;
 use crate::error::{AppError, ErrorCode};
 use crate::services::discord::health::HealthRegistry;
+use crate::utils::loopback_url::is_loopback_host;
 
 /// Shared application state passed to all route handlers.
 ///
@@ -138,41 +139,6 @@ pub const EXPLICIT_AUTH_MUTATION_ROUTES: &[ExplicitAuthMutationRoute] = &[
 /// configured. These routes are still useful in the boot audit because they
 /// explain why an endpoint may reject all callers on auth-less installs.
 pub const FAIL_CLOSED_OPERATOR_MUTATION_ROUTES: &[&str] = &[];
-
-/// Returns true when `host` resolves to a loopback interface (so the bound
-/// control-plane is only reachable from the same machine). Accepts:
-/// - the literal `localhost`, case-insensitively and tolerating the
-///   trailing-dot FQDN form (`localhost.`, `LOCALHOST` — DNS-equivalent);
-/// - bracketed/unbracketed IPv4 / IPv6 literals whose `is_loopback()` holds
-///   (`127.0.0.0/8`, `::1`);
-/// - IPv4-mapped IPv6 loopback (`::ffff:127.0.0.0/104`, i.e. the mapped
-///   `127.0.0.0/8`), which `Ipv6Addr::is_loopback()` alone does NOT cover.
-///
-/// Anything else — `0.0.0.0`, `::` (all-interfaces), a LAN address, or an
-/// unparseable string — is treated as non-loopback (fail-safe: unknown hosts
-/// are assumed LAN-exposed, so the guard fires). (#3870)
-pub fn is_loopback_host(host: &str) -> bool {
-    let host = host.trim();
-    // Hostname path: tolerate case and the DNS trailing-dot (`localhost.`).
-    let hostname = host.strip_suffix('.').unwrap_or(host);
-    if hostname.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    // IP-literal path: strip optional brackets around an IPv6 literal.
-    let stripped = host
-        .strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(']'))
-        .unwrap_or(host);
-    match stripped.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
-        // `Ipv6Addr::is_loopback()` is only `::1`; also accept an IPv4-mapped
-        // loopback (`::ffff:127.0.0.0/8`) by checking the embedded IPv4.
-        Ok(std::net::IpAddr::V6(v6)) => {
-            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        }
-        Err(_) => false,
-    }
-}
 
 /// Startup bind-security decision (#3870). The control-plane auth middleware is
 /// fail-open when `server.auth_token` is unset (`auth.rs` — no token means
