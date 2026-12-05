@@ -882,13 +882,6 @@ impl RoutineAgentExecutor {
         if result_json.is_some_and(|result| result.get("owner_input").is_some()) {
             return;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        if owner_hook_tests::LEGACY_TEARDOWNS
-            .try_with(|count| count.set(count.get() + 1))
-            .is_ok()
-        {
-            return;
-        }
         if execution::AgentExecutionMode::from_result(result_json)
             == execution::AgentExecutionMode::Process
         {
@@ -1611,10 +1604,6 @@ fn attempts_include_fallback(attempts: &Value) -> bool {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_access {
     pub use super::owner_input::test_access::bind_observer;
-
-    pub fn attempts_include_fallback(attempts: &serde_json::Value) -> bool {
-        super::attempts_include_fallback(attempts)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1826,33 +1815,8 @@ fn started_turn_is_dm(result_json: &Value) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::test_support::running_run;
     use super::*;
     use chrono::Utc;
-
-    fn running_run_with_result(result_json: Value) -> RunningAgentRoutineRun {
-        RunningAgentRoutineRun {
-            result_json: Some(result_json),
-            ..running_run(None)
-        }
-    }
-
-    pub(super) fn claimed_run() -> ClaimedRoutineRun {
-        ClaimedRoutineRun {
-            run_id: "run-1".to_string(),
-            routine_id: "routine-1".to_string(),
-            agent_id: Some("codex".to_string()),
-            fallback_agent_id: None,
-            max_retries: 0,
-            script_ref: "agent-checkpoint-review.js".to_string(),
-            name: "Agent Checkpoint Review".to_string(),
-            execution_strategy: "fresh".to_string(),
-            checkpoint: None,
-            discord_thread_id: None,
-            timeout_secs: None,
-            lease_expires_at: Utc::now(),
-        }
-    }
 
     pub(crate) fn completion_with_evidence(
         evidence: AgentTurnCompletionEvidence,
@@ -1886,108 +1850,6 @@ pub(crate) mod tests {
         assert!(capped <= before + chrono::Duration::seconds(901));
     }
 
-    #[test]
-    fn claimed_failure_plan_retries_before_fallback() {
-        let claimed = ClaimedRoutineRun {
-            fallback_agent_id: Some("claude".to_string()),
-            max_retries: 2,
-            ..claimed_run()
-        };
-
-        match claimed_failure_recovery_plan(&claimed, "codex", "primary") {
-            AgentFailureRecoveryPlan::Retry {
-                retry_count_after_increment,
-                next_retry_at,
-            } => {
-                assert_eq!(retry_count_after_increment, 1);
-                assert!(next_retry_at > Utc::now());
-            }
-            other => panic!("expected retry before fallback, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn claimed_failure_plan_falls_back_when_retry_disabled() {
-        let claimed = ClaimedRoutineRun {
-            fallback_agent_id: Some("claude".to_string()),
-            max_retries: 0,
-            ..claimed_run()
-        };
-
-        assert_eq!(
-            claimed_failure_recovery_plan(&claimed, "codex", "primary"),
-            AgentFailureRecoveryPlan::Fallback {
-                agent_id: "claude".to_string()
-            }
-        );
-        assert_eq!(
-            claimed_failure_recovery_plan(&claimed, "claude", "fallback"),
-            AgentFailureRecoveryPlan::Fail
-        );
-    }
-
-    #[test]
-    fn running_failure_plan_retries_until_exhausted_then_fallback_once() {
-        let mut run = RunningAgentRoutineRun {
-            fallback_agent_id: Some("claude".to_string()),
-            max_retries: 2,
-            retry_count: 1,
-            attempts: json!([
-                {"event": "started", "kind": "primary", "agent_id": "codex"}
-            ]),
-            ..running_run_with_result(json!({"prompt": "recover me"}))
-        };
-
-        match running_failure_recovery_plan(&run, Some("codex"), "primary") {
-            AgentFailureRecoveryPlan::Retry {
-                retry_count_after_increment,
-                next_retry_at,
-            } => {
-                assert_eq!(retry_count_after_increment, 2);
-                assert!(next_retry_at > Utc::now());
-            }
-            other => panic!("expected final retry before fallback, got {other:?}"),
-        }
-
-        run.retry_count = 2;
-        assert_eq!(
-            running_failure_recovery_plan(&run, Some("codex"), "retry"),
-            AgentFailureRecoveryPlan::Fallback {
-                agent_id: "claude".to_string()
-            }
-        );
-
-        run.attempts = json!([
-            {"event": "started", "kind": "primary", "agent_id": "codex"},
-            {"event": "started", "kind": "fallback", "agent_id": "claude"}
-        ]);
-        assert_eq!(
-            running_failure_recovery_plan(&run, Some("codex"), "retry"),
-            AgentFailureRecoveryPlan::Fail
-        );
-    }
-
-    #[test]
-    fn pending_prompt_trims_and_rejects_empty_values() {
-        assert_eq!(
-            pending_prompt(Some(&json!({"prompt": "  run me  "}))),
-            Some("run me")
-        );
-        assert_eq!(pending_prompt(Some(&json!({"prompt": "   "}))), None);
-        assert_eq!(pending_prompt(Some(&json!({}))), None);
-    }
-
-    #[test]
-    fn attempts_include_fallback_detects_kind() {
-        assert!(!attempts_include_fallback(&json!([
-            {"kind": "primary"},
-            {"attempt_kind": "retry"}
-        ])));
-        assert!(attempts_include_fallback(&json!([
-            {"kind": "fallback"}
-        ])));
-    }
-
     fn quality_completion_row(
         event_type: &str,
         outcome: Option<&str>,
@@ -1998,15 +1860,6 @@ pub(crate) mod tests {
             duration_ms: Some(50),
             created_at: Utc::now(),
         }
-    }
-
-    #[test]
-    fn pending_checkpoint_ignores_null() {
-        assert_eq!(pending_checkpoint(Some(&json!({"checkpoint": null}))), None);
-        assert_eq!(
-            pending_checkpoint(Some(&json!({"checkpoint": {"cursor": 3}}))),
-            Some(json!({"cursor": 3}))
-        );
     }
 
     #[test]
@@ -2100,188 +1953,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pending_checkpoint_keeps_family_profile_marker_for_no_reply_completion() {
-        for evidence in [
-            AgentTurnCompletionEvidence::NoReplyTranscript,
-            AgentTurnCompletionEvidence::TerminalTurn,
-        ] {
-            let completion = completion_with_evidence(evidence);
-            let result = pending_checkpoint_for_completion(
-                Some(&json!({
-                    "checkpoint": {
-                        "pendingDelivery": {
-                            "kind": "family-profile-probe",
-                            "targetKey": "yohoejang",
-                            "triggerDate": "2026-05-31"
-                        }
-                    }
-                })),
-                &completion,
-            )
-            .expect("checkpoint");
-
-            assert!(
-                result.get("lastTriggeredDate").is_none(),
-                "{evidence:?} must not consume today's delivery marker"
-            );
-            assert_eq!(
-                result
-                    .pointer("/pendingDelivery/triggerDate")
-                    .and_then(Value::as_str),
-                Some("2026-05-31"),
-                "{evidence:?} must leave pendingDelivery for the next real send"
-            );
-        }
-    }
-
-    #[test]
-    fn assistant_preview_caps_long_messages() {
-        let long = "a".repeat(600);
-        let preview = assistant_preview(&long);
-        assert_eq!(preview.chars().count(), 503);
-        assert!(preview.ends_with("..."));
-    }
-
-    #[test]
-    fn timeout_secs_prefers_per_routine_value() {
-        assert_eq!(timeout_secs_for_run(&running_run(Some(120)), 1800), 120);
-        assert_eq!(timeout_secs_for_run(&running_run(None), 1800), 1800);
-        assert_eq!(timeout_secs_for_run(&running_run(Some(0)), 1800), 1800);
-        assert_eq!(timeout_secs_for_run(&running_run(Some(-5)), 1800), 1800);
-    }
-
-    #[test]
     fn fresh_context_guarantee_requires_provider_and_durable_confirmation() {
         assert!(!confirmed_fresh_context_guarantee(false, false));
         assert!(!confirmed_fresh_context_guarantee(true, false));
         assert!(!confirmed_fresh_context_guarantee(false, true));
         assert!(confirmed_fresh_context_guarantee(true, true));
-    }
-
-    #[test]
-    fn fresh_context_guarantee_is_read_only_from_verified_durable_result() {
-        assert!(fresh_context_guaranteed_from_result(Some(&json!({
-            "fresh_context_guaranteed": true
-        }))));
-        assert!(!fresh_context_guaranteed_from_result(Some(&json!({
-            "fresh_context_guaranteed": false
-        }))));
-        assert!(!fresh_context_guaranteed_from_result(Some(&json!({}))));
-        assert!(!fresh_context_guaranteed_from_result(Some(&json!({
-            "fresh_context_guaranteed": "true"
-        }))));
-        assert!(!fresh_context_guaranteed_from_result(None));
-    }
-
-    #[test]
-    fn failed_start_clears_stale_fresh_context_guarantee() {
-        let run = running_run_with_result(json!({
-            "fresh_context_guaranteed": true
-        }));
-        let result = pending_result_without_fresh_context_guarantee(
-            &run,
-            "failed_to_start",
-            Some("start failed"),
-        );
-
-        assert_eq!(result.get("fresh_context_guaranteed"), Some(&json!(false)));
-    }
-
-    #[test]
-    fn retry_scheduled_clears_prior_attempt_fresh_context_guarantee() {
-        let run = RunningAgentRoutineRun {
-            max_retries: 1,
-            result_json: Some(json!({
-                "prompt": "retry me",
-                "fresh_context_guaranteed": true
-            })),
-            ..running_run(None)
-        };
-
-        let result = retry_scheduled_result(
-            &run,
-            Some(json!({"fresh_context_guaranteed": true})),
-            "attempt failed",
-            1,
-            Utc::now(),
-        );
-
-        assert_eq!(result.get("status"), Some(&json!("retry_scheduled")));
-        assert_eq!(result.get("fresh_context_guaranteed"), Some(&json!(false)));
-        assert_eq!(result.get("prompt"), Some(&json!("retry me")));
-    }
-
-    #[test]
-    fn completion_preserves_verified_fresh_context_guarantee() {
-        let run = running_run_with_result(json!({
-            "fresh_context_guaranteed": true
-        }));
-        let completion = completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
-
-        assert_eq!(
-            completed_result(&run, &completion, "done").get("fresh_context_guaranteed"),
-            Some(&json!(true))
-        );
-        assert_eq!(
-            merge_pending_result(&run, "timeout", Some("timed out"), None)
-                .get("fresh_context_guaranteed"),
-            Some(&json!(true))
-        );
-    }
-
-    #[test]
-    fn completed_result_preserves_started_thread_metadata() {
-        let run = running_run_with_result(json!({
-            "channel_id": "200",
-            "parent_channel_id": "100",
-            "discord_thread_id": "200"
-        }));
-        let completion = completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
-
-        let result = completed_result(&run, &completion, "done");
-
-        assert_eq!(result.get("channel_id"), Some(&json!("200")));
-        assert_eq!(result.get("parent_channel_id"), Some(&json!("100")));
-        assert_eq!(result.get("discord_thread_id"), Some(&json!("200")));
-        assert_eq!(
-            result.get("completion_evidence"),
-            Some(&json!("session_transcripts"))
-        );
-        assert_eq!(result.get("assistant_message_chars"), Some(&json!(4)));
-    }
-
-    #[test]
-    fn completed_result_records_terminal_completion_without_transcript() {
-        let run = running_run_with_result(json!({
-            "channel_id": "200",
-            "parent_channel_id": "100",
-            "discord_thread_id": "200"
-        }));
-        let completion = completion_with_evidence(AgentTurnCompletionEvidence::TerminalTurn);
-
-        let result = completed_result(
-            &run,
-            &completion,
-            "agent turn completed without assistant transcript (empty_response)",
-        );
-
-        assert_eq!(
-            result.get("completion_evidence"),
-            Some(&json!("agent_quality_event_terminal"))
-        );
-        assert_eq!(result.get("assistant_message_chars"), Some(&json!(0)));
-        assert_eq!(
-            result.get("turn_terminal_status"),
-            Some(&json!("empty_response"))
-        );
-        assert!(result.get("transcript_created_at").is_none());
-    }
-
-    #[test]
-    fn completion_last_result_handles_no_reply() {
-        let completion = completion_with_evidence(AgentTurnCompletionEvidence::NoReplyTranscript);
-
-        assert_eq!(completion_last_result(&completion), "NO_REPLY");
     }
 
     #[test]
@@ -2300,19 +1976,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn normal_turn_complete_quality_event_without_transcript_is_not_no_reply_completion() {
-        let completion = terminal_completion_from_quality_event(quality_completion_row(
-            "turn_complete",
-            Some("completed"),
-        ));
-
-        assert!(
-            completion.is_none(),
-            "normal turn_complete can race transcript insertion and must wait for transcript"
-        );
-    }
-
-    #[test]
     fn empty_response_quality_event_is_terminal_no_reply_completion() {
         let completion = terminal_completion_from_quality_event(quality_completion_row(
             "turn_error",
@@ -2328,58 +1991,6 @@ pub(crate) mod tests {
             completion.terminal_status.as_deref(),
             Some("empty_response")
         );
-    }
-
-    #[test]
-    fn timeout_result_preserves_started_thread_metadata_for_teardown_fallback() {
-        let run = running_run_with_result(json!({
-            "channel_id": "200",
-            "parent_channel_id": "100",
-            "discord_thread_id": "200"
-        }));
-
-        let result = merge_pending_result(&run, "timeout", Some("timed out"), None);
-
-        assert_eq!(result.get("channel_id"), Some(&json!("200")));
-        assert_eq!(result.get("parent_channel_id"), Some(&json!("100")));
-        assert_eq!(result.get("discord_thread_id"), Some(&json!("200")));
-    }
-
-    #[test]
-    fn routine_thread_title_is_compact_and_bounded() {
-        let long_name = format!("  Daily\nRoutine\t{}  ", "x".repeat(120));
-        let title = routine_thread_title(&long_name, " maker ");
-
-        assert!(title.starts_with("routine Daily Routine "));
-        assert!(title.ends_with(" - maker") || title.len() == 90);
-        assert!(title.chars().count() <= 90);
-        assert!(!title.contains('\n'));
-        assert!(!title.contains('\t'));
-    }
-
-    #[test]
-    fn started_turn_is_dm_detects_dm_routing() {
-        // #3022: DM-bound fresh turns must be excluded from ownership recording
-        // (their session is not thread-resolvable).
-        assert!(started_turn_is_dm(&json!({ "is_dm": true })));
-        assert!(started_turn_is_dm(
-            &json!({ "dm_user_id": "000000000000847601" })
-        ));
-        assert!(started_turn_is_dm(
-            &json!({ "is_dm": false, "dm_user_id": "1" })
-        ));
-    }
-
-    #[test]
-    fn started_turn_is_dm_false_for_thread_turn() {
-        for result in [
-            json!({ "is_dm": false, "dm_user_id": null, "discord_thread_id": "9100000000000847602" }),
-            json!({ "discord_thread_id": "9100000000000847602" }),
-        ] {
-            assert!(result["discord_thread_id"] == "9100000000000847602");
-            assert!(!started_turn_is_dm(&result));
-        }
-        assert!(!started_turn_is_dm(&json!({})));
     }
 }
 

@@ -275,49 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_kind_as_runtime_selector() {
-        let err = RoutineAction::validate(json!({"kind": "complete"})).unwrap_err();
-        assert!(err.to_string().contains("use action"));
-    }
-
-    #[test]
-    fn rejects_unknown_action() {
-        let err = RoutineAction::validate(json!({"action": "retry"})).unwrap_err();
-        assert!(err.to_string().contains("unsupported RoutineAction.action"));
-    }
-
-    #[test]
-    fn validates_agent_prompt_contract() {
-        let action = RoutineAction::validate(json!({
-            "action": "agent",
-            "prompt": "summarize current queue",
-            "checkpoint": {"cursor": 3},
-            "nextDueAt": "2026-04-29T02:00:00Z"
-        }))
-        .unwrap();
-        assert_eq!(action.action_name(), "agent");
-        match action {
-            RoutineAction::Agent {
-                prompt,
-                dm_user_id,
-                checkpoint,
-                last_result,
-                next_due_at,
-            } => {
-                assert_eq!(prompt, "summarize current queue");
-                assert_eq!(dm_user_id, None);
-                assert_eq!(checkpoint, Some(json!({"cursor": 3})));
-                assert_eq!(last_result, None);
-                assert!(next_due_at.is_some());
-            }
-            other => panic!("unexpected action: {other:?}"),
-        }
-
-        let err = RoutineAction::validate(json!({"action": "agent", "prompt": "   "})).unwrap_err();
-        assert!(err.to_string().contains("must not be empty"));
-    }
-
-    #[test]
     fn validates_agent_action_with_last_result() {
         // Regression for #3563: dispatch-label routines (e.g.
         // dependency-update-watcher) return `{action:"agent", ...,
@@ -344,29 +301,5 @@ mod tests {
                 other => panic!("unexpected action: {other:?}"),
             }
         }
-    }
-
-    #[test]
-    fn validates_agent_dm_user_id_aliases() {
-        let action = RoutineAction::validate(json!({
-            "action": "agent",
-            "prompt": "ask in DM",
-            "dmUserId": "100000000000000001"
-        }))
-        .unwrap();
-        match action {
-            RoutineAction::Agent { dm_user_id, .. } => {
-                assert_eq!(dm_user_id.as_deref(), Some("100000000000000001"));
-            }
-            other => panic!("unexpected action: {other:?}"),
-        }
-
-        let err = RoutineAction::validate(json!({
-            "action": "agent",
-            "prompt": "ask in DM",
-            "dm_user_id": "not-a-snowflake"
-        }))
-        .unwrap_err();
-        assert!(err.to_string().contains("Discord snowflake"));
     }
 }

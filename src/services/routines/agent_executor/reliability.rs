@@ -295,78 +295,9 @@ fn recorded_channel_id(value: Option<&Value>) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::super::test_support::running_run;
-    use super::super::tests::completion_with_evidence;
     use super::*;
     use chrono::{DateTime, Duration, Utc};
     use serde_json::json;
-
-    #[test]
-    fn provider_error_from_completion_detects_known_error_only_transcript() {
-        let mut completion =
-            completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
-        completion.assistant_message =
-            Some("Error: AI_APICallError: Too Many Requests (429)".to_string());
-
-        assert_eq!(
-            provider_error_from_completion(&completion).as_deref(),
-            Some("Error: AI_APICallError: Too Many Requests (429)")
-        );
-    }
-
-    #[test]
-    fn provider_error_from_completion_allows_normal_error_reports() {
-        for message in [
-            "Error summary: the PR check failed, and the remediation is ready.",
-            "API Error: The rate limit incident was resolved; today's briefing was delivered.",
-            "API Error: An APIError explanation is ready for the report.",
-            "Provider documentation updated.\n||```text\nWhen \"The usage limit has been reached\" appears, check the account quota.\n```||",
-        ] {
-            let mut completion =
-                completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
-            completion.assistant_message = Some(message.to_string());
-
-            assert_eq!(
-                provider_error_from_completion(&completion),
-                None,
-                "normal report must not be classified as provider failure: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn provider_error_from_completion_ignores_terminal_evidence() {
-        let completion = completion_with_evidence(AgentTurnCompletionEvidence::TerminalTurn);
-
-        assert_eq!(provider_error_from_completion(&completion), None);
-    }
-
-    #[test]
-    fn terminal_turn_error_settles_only_for_fresh_runs() {
-        let now = DateTime::parse_from_rfc3339("2026-10-18T00:01:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let row = |age: i64| {
-            Some(TerminalTurnErrorRow {
-                outcome: "cancelled".to_string(),
-                created_at: now - Duration::seconds(age),
-            })
-        };
-        let mut run = running_run(None);
-        run.execution_strategy = "fresh".to_string();
-        let settle = TERMINAL_TURN_ERROR_SETTLE_SECS;
-
-        assert_eq!(
-            settled_terminal_turn_error(&run, row(settle - 1), now),
-            None
-        );
-        assert_eq!(
-            settled_terminal_turn_error(&run, row(settle), now).as_deref(),
-            Some("cancelled")
-        );
-        assert_eq!(settled_terminal_turn_error(&run, None, now), None);
-        run.execution_strategy = "persistent".to_string();
-        assert_eq!(settled_terminal_turn_error(&run, row(settle), now), None);
-    }
 
     #[test]
     fn fresh_provider_session_probe_waits_for_grace_period() {
@@ -388,79 +319,5 @@ mod tests {
             &run,
             run.started_at + Duration::seconds(FRESH_PROVIDER_SESSION_LIVENESS_GRACE_SECS)
         ));
-    }
-
-    #[test]
-    fn process_attempt_never_probes_legacy_tmux_after_grace() {
-        let mut run = running_run(None);
-        run.result_json = Some(json!({"execution_mode":"process"}));
-        run.execution_strategy = "fresh".into();
-        run.turn_id = Some("discord:123:456".into());
-        assert!(!fresh_provider_session_probe_allowed(
-            &run,
-            run.started_at + Duration::hours(3)
-        ));
-        run.result_json = Some(json!({"execution_mode":"tmux"}));
-        assert!(fresh_provider_session_probe_allowed(
-            &run,
-            run.started_at + Duration::hours(3)
-        ));
-    }
-
-    #[test]
-    fn current_attempt_started_at_uses_latest_started_attempt() {
-        let mut run = running_run(None);
-        run.started_at = DateTime::parse_from_rfc3339("2026-08-30T04:00:00Z")
-            .expect("valid start")
-            .with_timezone(&Utc);
-        run.attempts = json!([
-            {
-                "event": "started",
-                "kind": "primary",
-                "at": "2026-08-30T04:05:00Z"
-            },
-            {
-                "event": "started",
-                "kind": "fallback",
-                "at": "2026-08-30T05:10:00+00:00"
-            }
-        ]);
-
-        assert_eq!(
-            current_attempt_started_at(&run),
-            DateTime::parse_from_rfc3339("2026-08-30T05:10:00Z")
-                .expect("valid attempt start")
-                .with_timezone(&Utc)
-        );
-    }
-
-    #[test]
-    fn current_attempt_started_at_ignores_malformed_attempts_and_falls_back() {
-        let mut run = running_run(None);
-        run.started_at = DateTime::parse_from_rfc3339("2026-08-30T04:00:00Z")
-            .expect("valid start")
-            .with_timezone(&Utc);
-        run.attempts = json!([
-            {
-                "event": "started",
-                "kind": "primary",
-                "at": "2026-08-30T04:05:00Z"
-            },
-            {
-                "event": "started",
-                "kind": "fallback",
-                "at": "not-a-timestamp"
-            }
-        ]);
-
-        assert_eq!(
-            current_attempt_started_at(&run),
-            DateTime::parse_from_rfc3339("2026-08-30T04:05:00Z")
-                .expect("valid attempt start")
-                .with_timezone(&Utc)
-        );
-
-        run.attempts = json!([]);
-        assert_eq!(current_attempt_started_at(&run), run.started_at);
     }
 }

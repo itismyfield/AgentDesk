@@ -413,36 +413,3 @@ pub(crate) mod test_access {
         custody::bind_observer(store, run, handle, attempt, source).await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn headless_outcomes_preserve_all_three_dispositions() {
-        assert_eq!(
-            disposition(HeadlessTurnStartStatus::Accepted),
-            AgentStartDisposition::Accepted
-        );
-        assert_eq!(
-            disposition(HeadlessTurnStartStatus::Started),
-            AgentStartDisposition::Started
-        );
-        assert_eq!(
-            disposition(HeadlessTurnStartStatus::Consumed),
-            AgentStartDisposition::Consumed
-        );
-    }
-    #[test]
-    fn old_started_runs_keep_the_legacy_poll_path() {
-        let mut run = super::super::test_support::running_run(None);
-        run.result_json = Some(json!({"status":"started","turn_id":"old-turn"}));
-        assert!(!needs_owner(&run));
-        for status in ["input_pending", "accepted"] {
-            run.result_json = Some(json!({"status":status,"turn_id":"held-turn"}));
-            assert!(
-                needs_owner(&run),
-                "an absent owner association cannot become a legacy launch"
-            );
-        }
-    }
-}

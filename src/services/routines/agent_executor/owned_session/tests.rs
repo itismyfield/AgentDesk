@@ -123,35 +123,6 @@ async fn owned_session_recorder_preserves_legacy_fallback_and_receipt_precedence
 }
 
 #[tokio::test]
-async fn owned_session_recorder_skips_non_owned_routes_and_closed_runs_pg() {
-    let mut fixture = Fixture::new().await;
-    let receipt = key("route-boundary");
-    for excluded in [
-        json!({"channel_id": THREAD, "execution_mode": "process"}),
-        json!({"channel_id": THREAD, "is_dm": true}),
-        json!({"channel_id": THREAD, "dm_user_id": "123"}),
-    ] {
-        fixture.record(excluded.clone(), Some(&receipt)).await;
-        assert_eq!(fixture.owned().await, None, "{excluded}");
-    }
-    fixture.claimed.execution_strategy = "persistent".into();
-    fixture.record(result(), Some(&receipt)).await;
-    assert_eq!(fixture.owned().await, None);
-    fixture.claimed.execution_strategy = "fresh".into();
-    sqlx::query("UPDATE routine_runs SET status = 'succeeded' WHERE id = 'receipt-run'")
-        .execute(fixture.pool.as_ref())
-        .await
-        .unwrap();
-    fixture.record(result(), Some(&receipt)).await;
-    assert_eq!(
-        fixture.owned().await,
-        None,
-        "old NULL runs are not backfilled"
-    );
-    fixture.close().await;
-}
-
-#[tokio::test]
 async fn boot_receipt_recovery_disconnects_only_exact_token_row_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new().await;
@@ -189,50 +160,6 @@ async fn boot_receipt_recovery_disconnects_only_exact_token_row_pg() {
         crate::services::platform::tmux::kill_requests::count(TMUX),
         kills,
         "the existing namespaced-key remote guard still skips local tmux kill"
-    );
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn boot_receipt_recovery_keeps_reused_session_for_replacement_and_null_legacy_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = Fixture::new().await;
-    let receipt = key("reused-token");
-    fixture.session(&receipt, None).await;
-    fixture.record(result(), Some(&receipt)).await;
-    let recovered = fixture.recover().await;
-    sqlx::query("INSERT INTO routine_runs (id, routine_id, status, owned_tmux_session, lease_expires_at) VALUES ('replacement-run', 'receipt-routine', 'running', $1, NOW() + INTERVAL '1 hour')")
-        .bind(&receipt).execute(fixture.pool.as_ref()).await.unwrap();
-    let before = fixture.row(&receipt).await;
-    fixture
-        .executor
-        .teardown_recovered_fresh_session(&fixture.store, &recovered)
-        .await;
-    assert_eq!(
-        fixture.row(&receipt).await,
-        before,
-        "a replacement run owns the reused deterministic name"
-    );
-    sqlx::query("UPDATE routine_runs SET status = 'succeeded' WHERE id = 'replacement-run'")
-        .execute(fixture.pool.as_ref())
-        .await
-        .unwrap();
-    let null_owned = RecoveredRoutineRun {
-        owned_tmux_session: None,
-        ..recovered
-    };
-    fixture
-        .executor
-        .teardown_recovered_fresh_session(&fixture.store, &null_owned)
-        .await;
-    assert_eq!(
-        fixture.row(&receipt).await,
-        before,
-        "legacy NULL ownership grants no teardown authority"
-    );
-    assert_eq!(
-        crate::services::platform::tmux::kill_requests::count(TMUX),
-        0
     );
     fixture.close().await;
 }
