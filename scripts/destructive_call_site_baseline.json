@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "a51f0ae92042ad863c846302822add6862138fe1",
+  "measured_at_sha": "5fa04ff1dd88ee6065124e4b63c265f17a9bc6a7",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -259,7 +259,7 @@
         "src/services/discord/inflight/clear_store/mod.rs": 7,
         "src/services/discord/inflight/rebind_reap.rs": 2,
         "src/services/discord/inflight/removal.rs": 1,
-        "src/services/discord/inflight/removal/boot_reaper.rs": 1,
+        "src/services/discord/inflight/removal/boot_reaper.rs": 2,
         "src/services/discord/inflight/removal/custody_notice/retention.rs": 1,
         "src/services/discord/queued_placeholders_store.rs": 3,
         "src/services/discord/recovery_engine/restore_inflight.rs": 1,

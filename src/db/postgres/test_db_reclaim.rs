@@ -1275,10 +1275,6 @@ mod tests {
         );
     }
 
-    fn require_pg() -> bool {
-        std::env::var("AGENTDESK_REQUIRE_PG").ok().as_deref() == Some("1")
-    }
-
     fn postgres_bin_dir() -> Option<PathBuf> {
         let has_initdb = |dir: &Path| dir.join("initdb").is_file();
         if let Some(found) = std::env::var_os("PATH")
@@ -1328,15 +1324,10 @@ mod tests {
     }
 
     impl OwnCluster {
-        fn start() -> Option<Self> {
-            let Some(bin) = postgres_bin_dir() else {
-                assert!(
-                    !require_pg(),
-                    "AGENTDESK_REQUIRE_PG=1 but initdb is not installed"
-                );
-                println!("NOT_RUN: initdb not found; own-cluster reclaim test did nothing");
-                return None;
-            };
+        fn start() -> Self {
+            let bin = postgres_bin_dir().expect(
+                "required fixture missing: initdb not found on PATH, pg_config --bindir, or /usr/lib/postgresql/*/bin",
+            );
             let dir = std::env::temp_dir()
                 .join("agentdesk-pg-reclaim-test")
                 .join(format!(
@@ -1388,7 +1379,7 @@ mod tests {
                     "start",
                 ],
             );
-            Some(cluster)
+            cluster
         }
     }
 
@@ -1428,8 +1419,8 @@ mod tests {
         cluster: OwnCluster,
     }
 
-    async fn own_env() -> Option<Env> {
-        let cluster = OwnCluster::start()?;
+    async fn own_env() -> Env {
+        let cluster = OwnCluster::start();
         let previous = crate::db::postgres::FIXTURE_BASE_OVERRIDE
             .with(|slot| slot.replace(Some(Some(cluster.base.clone()))));
         let base = BaseOverride(previous);
@@ -1437,11 +1428,11 @@ mod tests {
             crate::db::postgres::connect_test_pool(&format!("{}/postgres", cluster.base), LABEL)
                 .await
                 .expect("connect own cluster");
-        Some(Env {
+        Env {
             admin,
             _base: base,
             cluster,
-        })
+        }
     }
 
     impl Env {
@@ -1616,7 +1607,7 @@ mod tests {
 
     #[tokio::test]
     async fn pg_reclaim_never_targets_unmarked_databases() {
-        let Some(env) = own_env().await else { return };
+        let env = own_env().await;
         let plain = fresh_name("plain");
         let foreign = fresh_name("foreign");
         let v1 = fresh_name("v1");
@@ -1667,7 +1658,7 @@ mod tests {
 
     #[tokio::test]
     async fn pg_reclaim_dead_owner_young_database_is_reclaimed_immediately() {
-        let Some(env) = own_env().await else { return };
+        let env = own_env().await;
         let mut child = ChildRun::spawn(&env.cluster, "hold", &[]);
         let child_pid = child.child.id();
         let name = child.line("RECLAIM_CHILD READY ");
@@ -1726,7 +1717,7 @@ mod tests {
 
     #[tokio::test]
     async fn pg_reclaim_live_owner_old_database_is_kept() {
-        let Some(env) = own_env().await else { return };
+        let env = own_env().await;
         let mut child = ChildRun::spawn(&env.cluster, "hold_old", &[]);
         let name = child.line("RECLAIM_CHILD READY ");
         let row = env.row(&name).await.expect("fixture listed");
@@ -1757,7 +1748,7 @@ mod tests {
 
     #[tokio::test]
     async fn pg_reclaim_create_boundaries_protect_live_owner() {
-        let Some(env) = own_env().await else { return };
+        let env = own_env().await;
         for (stage, after_kill) in [
             ("after_create", Verdict::OwnerUnproven),
             ("after_comment", Verdict::OwnerDead),
@@ -1782,7 +1773,7 @@ mod tests {
     /// The sweep inside the real `create_test_database` of a fresh process, refusal by refusal.
     #[tokio::test]
     async fn pg_reclaim_entrypoint_gate_wiring() {
-        let Some(env) = own_env().await else { return };
+        let env = own_env().await;
         let orphan = env.orphan().await;
         let sysid = env.sysid().await;
         let directory = env.cluster.dir.to_str().expect("utf-8 dir").to_string();
@@ -1838,7 +1829,7 @@ mod tests {
 
     #[tokio::test]
     async fn pg_reclaim_same_name_recreated_after_scan_is_kept() {
-        let Some(env) = own_env().await else { return };
+        let env = own_env().await;
         let orphan = env.orphan().await;
         let classified = classify(&env.rows().await, local_host(), &probe_owner).expect("classify");
         let (plan, _) = plan_drops(&classified);
@@ -1874,7 +1865,7 @@ mod tests {
 
     #[tokio::test]
     async fn pg_reclaim_skips_database_with_active_session() {
-        let Some(env) = own_env().await else { return };
+        let env = own_env().await;
         let orphan = env.orphan().await;
         let session = crate::db::postgres::connect_test_pool(
             &format!("{}/{orphan}", env.cluster.base),
