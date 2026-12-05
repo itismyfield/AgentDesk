@@ -20,12 +20,12 @@ use crate::services::tui_input::human_frame::history::{self, ObservedAttempt};
 use crate::services::tui_o::shadow::{
     CapturedRecord, ShadowProvider, SourceRange, UnitKey, UnitKind,
 };
+use crate::services::tui_o::store::ledger::input_notices::RecordId;
 use crate::services::tui_prompt_dedupe;
 pub(crate) use crate::services::tui_prompt_dedupe::ClaudeWriterInput as NativeInput;
 
 // Entries deduplicate logs. Only an active ownership wait has a start time.
-pub(super) type NoticePending =
-    HashMap<(SourceId, u64, u64), (String, Option<tokio::time::Instant>)>;
+pub(super) type NoticePending = HashMap<RecordId, (String, Option<tokio::time::Instant>)>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeOrigin {
