@@ -15,10 +15,12 @@
 
 use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
 use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
-use super::super::reachability::composite::RowlessTurn;
+use super::super::reachability::composite::{RelayVerdictReport, RowlessTurn};
+use super::super::reachability::idle_unobserved;
 use super::super::reachability::ledger::{ledger_file_exists, ledger_path};
-use super::super::session_enrichment::ExecutorWitness;
+use super::super::session_enrichment::{ExecutorWitness, SessionEnrichment};
 
 pub(super) struct RelayVerdictProbeOperands {
     pub(super) pane_idle_confirmed: bool,
@@ -64,6 +66,24 @@ pub(super) fn relay_verdict_probe_operands(
         placeholder_present: relay_health.pending_discord_callback_msg_id.is_some(),
         now_epoch_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
         process_started_at_epoch_ms: process_started_at_unix.max(0).saturating_mul(1_000) as u64,
+    }
+}
+
+impl super::ChannelRelayVerdict {
+    pub(super) fn report(&self) -> RelayVerdictReport {
+        idle_unobserved::report(&self.verdict, self.governs, self.idle)
+    }
+
+    /// Whether these operands would withdraw this verdict's vote; one that does not vote has none.
+    pub(super) fn withdraws(
+        &self,
+        session: &SessionEnrichment,
+        mailbox: &ChannelMailboxSnapshot,
+        executor: ExecutorWitness,
+        relay_health: &RelayHealthSnapshot,
+    ) -> bool {
+        let idle = idle_unobserved::quiescent(session, mailbox, executor, relay_health);
+        self.governs && idle_unobserved::withdraws(&self.verdict, idle)
     }
 }
 
