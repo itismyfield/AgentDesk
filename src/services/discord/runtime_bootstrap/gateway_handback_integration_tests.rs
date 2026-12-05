@@ -965,14 +965,14 @@ async fn idle_expired_holder_loses_the_lease_to_a_peer_and_self_fences_pg() {
     let before = fences().len();
     fixture.save_config(|config| config.cluster.gateway_lease_idle_expiry_secs = 2);
     let mut running = fixture.backup().await;
-    // The production keepalive ticks every 15s, so a 2s expiry ends the session between ticks.
     let mut peer = fixture
         .peer_takes_lease_within(Duration::from_secs(10))
         .await;
-    tokio::time::timeout(Duration::from_secs(25), async {
+    mock::advance_lease_keepalive().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
         while !running.backend.is_finished() {
             peer.keepalive().await.unwrap();
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await
@@ -1012,13 +1012,13 @@ async fn gateway_holder_is_own_lease_session_pg() {
         Some(first),
         "boot adoption shows the lease session"
     );
-    sqlx::query("SELECT pg_terminate_backend($1)")
+    sqlx::query("SELECT 1 WHERE pg_terminate_backend($1, 5000)")
         .bind(first.0)
-        .execute(&fixture.pool)
+        .fetch_one(&fixture.pool)
         .await
-        .unwrap();
-    // The 15s keepalive notices the cut and re-acquires on a new session.
-    let second = tokio::time::timeout(Duration::from_secs(40), async {
+        .expect("PostgreSQL confirmed the old lease session exited");
+    mock::advance_lease_keepalive().await;
+    let second = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(now) = actual().await.filter(|now| now.0 != first.0)
                 && shown() == Some(now)

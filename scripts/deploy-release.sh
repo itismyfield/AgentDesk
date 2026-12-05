@@ -12,6 +12,8 @@ Usage: deploy-release.sh [--all-nodes|--cluster] [--peer <alias>] [--fast] [--st
 A populated peers file enables cluster deployment by default when building from source. The initiating node sends the signed binary to peers.
 AGENTDESK_DEPLOY_ALL_NODES=0 selects a single-node deploy.
 AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=1 explicitly enables peer source builds.
+AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=1 requires a two-node guide update.
+AGENTDESK_DEPLOY_FORCE_FULL=1 selects a full binary deployment for recovery.
 EOF
     exit 0
 done
@@ -2339,6 +2341,8 @@ export AGENTDESK_DEPLOY_FAST=$(printf '%q' "${AGENTDESK_DEPLOY_FAST:-0}")
 export AGENTDESK_DEPLOY_SKIP_FRESHNESS=$(printf '%q' "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}")
 export AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=$(printf '%q' "${AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS:-0}")
 export AGENTDESK_DEPLOY_TARGET_SHA=$(printf '%q' "${AGENTDESK_DEPLOY_TARGET_SHA:-}")
+export AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=$(printf '%q' "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}")
+export AGENTDESK_DEPLOY_FORCE_FULL=$(printf '%q' "${AGENTDESK_DEPLOY_FORCE_FULL:-0}")
 export AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=$(printf '%q' "${AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS:-0}")
 export AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=$(printf '%q' "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}")
 export AGENTDESK_DEPLOY_BUILD_ANYWHERE=$(printf '%q' "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-0}")
@@ -2411,6 +2415,7 @@ fi
 
 _acquire_release_deploy_lock "$@"
 DEPLOY_RUN_STARTED="$SECONDS"
+. "$SCRIPT_DIR/lib/deploy_runtime_guide.sh" && _dispatch_runtime_guide_deploy || exit 1
 
 # #743: Zero-inflight gate for create-pr dispatches on the release runtime.
 # A restart during an in-flight create-pr dispatch leaves its completion
@@ -2813,6 +2818,7 @@ DEPLOY_PEER_BINARY_SOURCE="$STAGED_BINARY"
 echo "▸ [timing] phase=release-staging seconds=$((SECONDS - STAGING_PHASE_STARTED))"
 ACTIVATION_PHASE_STARTED="$SECONDS"
 _clean_release_build_cache_after_staging
+_prepare_release_runtime_guide || exit 1
 
 # ── Fail-closed PostgreSQL tunnel migration (#4378) ───────────────────────────
 # Prove the new remote Unix-socket route on an alternate local port, then replace
@@ -3642,6 +3648,7 @@ fi
 # to roll back with no .prev, and a hiccup in a non-critical step (lock, manifest)
 # must never tear down a healthy, health-confirmed binary.
 DEPLOY_OK=1
+_publish_release_runtime_guide
 echo "▸ [timing] phase=release-health seconds=$((SECONDS - HEALTH_PHASE_STARTED))"
 echo "▸ [timing] phase=release-activation seconds=$((SECONDS - ACTIVATION_PHASE_STARTED))"
 # #5147: ship the .dSYM next to the promoted binary. `sample` (which the
@@ -4413,7 +4420,7 @@ _post_deploy_smoke_run_turn_scenario() {
     # Same idle proof as E-1, read fresh: an earlier phase may have left the cell busy.
     if idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
-        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" 2>&1); then :; else
+        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:5}" 2>&1); then :; else
         rc=$?; if [ "$rc" -eq 4 ]; then "${streak_cmd[@]}" evaluated >/dev/null 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || true; _post_deploy_smoke_fail "relay ${scenario} cell=${cell} result=FAIL ${idle}" || true; POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=FAIL"; return 1; fi
         if [[ "$idle" == "skipped: blocked by E-1 FAIL"* ]]; then
             _post_deploy_smoke_note "relay ${scenario}=${idle}" || return 1
@@ -4492,7 +4499,7 @@ _post_deploy_smoke_check_turn_scenarios() {
     case "$POST_DEPLOY_SMOKE_RELAY_CELL" in
         claude-*)
             _post_deploy_smoke_run_turn_scenario E-50 "$POST_DEPLOY_SMOKE_RELAY_CELL" \
-                "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" "$POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S" \
+                "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" "$POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S" --require-writer-ready \
                 || failed=1
             ;;
         *)
