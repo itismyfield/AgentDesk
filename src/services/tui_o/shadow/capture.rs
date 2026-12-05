@@ -251,6 +251,18 @@ impl SourceCapture {
         Self::opened(source, file, &meta, start_offset)
     }
 
+    /// Starts at zero on an open file that still matches the selected snapshot.
+    pub(crate) fn from_snapshot(source: SourceId, file: File, end: u64) -> io::Result<Self> {
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || file_match(&source, file_identity(&meta)) != FileMatch::Exact
+            || meta.len() < end
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Self::opened(source, file, &meta, 0)
+    }
+
     /// Reopens a stored source at its cursor. A renumbered dev is accepted like an exact one, as
     /// the bytes before `through` must hash to `prefix_hash` either way (`InvalidData` if not).
     pub fn reopen(source: SourceId, through: u64, prefix_hash: &str) -> io::Result<Self> {
