@@ -21,7 +21,7 @@ use work_deadline::{encode_query_rows, run_pg, work_error_json};
 // We use a JSON-string bridge: Rust receives (sql, params_json_string)
 // and returns a json_string. A thin JS wrapper does JSON.parse/stringify.
 
-const POLICY_DB_WARN_THRESHOLD: Duration = Duration::from_millis(100);
+pub(super) const POLICY_DB_WARN_THRESHOLD: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy)]
 enum JsonColumnMode {
@@ -73,7 +73,7 @@ fn db_query_raw_with_json_mode(
     sql: &str,
     params_json: &str,
     json_column_mode: JsonColumnMode,
-    origin: &str,
+    origin: &'static str,
     reserve: Duration,
 ) -> String {
     let started = std::time::Instant::now();
@@ -111,7 +111,7 @@ fn db_query_raw_pg_with_json_mode(
     params: &[serde_json::Value],
     started: std::time::Instant,
     json_column_mode: JsonColumnMode,
-    origin: &str,
+    origin: &'static str,
     reserve: Duration,
 ) -> String {
     let prepared_sql = match prepare_policy_sql_for_pg(sql, params) {
@@ -147,15 +147,7 @@ fn db_query_raw_pg_with_json_mode(
     };
 
     let elapsed = started.elapsed();
-    if elapsed >= POLICY_DB_WARN_THRESHOLD {
-        tracing::warn!(
-            elapsed_ms = elapsed.as_millis(),
-            row_count,
-            sql = %compact_sql(sql),
-            translated_sql = %compact_sql(&prepared_sql.sql),
-            "policy db query slow"
-        );
-    }
+    super::db_query_observation::observe(origin, sql, &prepared_sql.sql, elapsed, row_count);
 
     body
 }
@@ -1300,7 +1292,7 @@ fn parse_raw_db_marker(sql: &str) -> RawDbMarker {
     marker
 }
 
-fn compact_sql(sql: &str) -> String {
+pub(super) fn compact_sql(sql: &str) -> String {
     const MAX_SQL_CONTEXT_LEN: usize = 120;
     use crate::utils::format::safe_prefix;
     let compact = sql.split_whitespace().collect::<Vec<_>>().join(" ");
