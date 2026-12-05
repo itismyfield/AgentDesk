@@ -240,7 +240,7 @@ class LibTestArtifactTests(unittest.TestCase):
         self.assertEqual(call.call_args.args[0], [str(self.directory / "lib-tests")])
 
     def test_archive_args_use_lf_on_windows(self):
-        out = self.root / "nightly archives"
+        out = self.root / "nightly archives" / "nextest"
         upper = self.root / "crates/adk-upper-fixture"
         upper.mkdir(parents=True)
         (upper / "Cargo.toml").write_text('[package]\nname = "adk-upper-fixture"\n')
@@ -264,14 +264,28 @@ class LibTestArtifactTests(unittest.TestCase):
             self.assertEqual(nextest_ci.main(["archive", "--output", str(out),
                                               "--workspace-remap", str(self.root)]), 0)
 
-        # Like Bash read -r, consume LF without translating CRLF or splitting spaces.
-        with (out / "archive-args").open(encoding="utf-8", newline="\n") as stream:
-            archive_args = [line.removesuffix("\n") for line in stream if line.endswith("\n")]
+        # Keep the real Bash reader and capture the arguments at the plan boundary.
+        script = Path(SPEC.origin).with_name("nextest-native.sh")
+        native = subprocess.run(
+            ["bash", "-c", r"""
+                git() { printf '%s\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; }
+                cargo() { printf 'cargo-nextest 0.9.149\n'; }
+                rustc() { printf 'host: x86_64-pc-windows-msvc\n'; }
+                python3() {
+                    if [[ $1 == scripts/ci/nextest_ci.py && $2 == plan ]]; then
+                        shift 2
+                        printf '%s\0' "$@"
+                    fi
+                }
+                source "$1" windows windows-lib pg-classifier prepare
+            """, "nextest-native", str(script)],
+            cwd=self.root, env={"RUNNER_TEMP": str(out.parent), "GITHUB_WORKSPACE": str(self.root)},
+            capture_output=True, timeout=10,
+        )
+        self.assertEqual(native.returncode, 0, native.stderr.decode())
+        plan_args = native.stdout.decode().split("\0")[:-1]
         with patch.object(nextest_ci, "cmd_plan", return_value=0) as plan:
-            self.assertEqual(nextest_ci.main([
-                "plan", "--universe", str(out / "universe.json"), *archive_args,
-                "--workers", "1", "--sha", "a" * 40, "--output", str(out / "plan"),
-            ]), 0)
+            self.assertEqual(nextest_ci.main(["plan", *plan_args]), 0)
         self.assertEqual(plan.call_args.args[0].archive, [
             str(out / "lib-tests.tar.zst"),
             str(out / "lib-tests-adk-upper-fixture.tar.zst"),
