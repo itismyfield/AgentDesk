@@ -329,6 +329,7 @@ async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
             .unwrap()
             .to_utc();
         let class = policy::outbox_class(&stored_source, reason.as_deref());
+        let nonce = row_id.to_string();
         let send = policy::pinned(
             &config,
             at,
@@ -340,7 +341,7 @@ async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
                     ChannelId::new(target),
                     &content,
                     None,
-                    &row_id.to_string(),
+                    &nonce,
                     false,
                 ),
             ),
