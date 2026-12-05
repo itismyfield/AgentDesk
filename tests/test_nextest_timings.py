@@ -83,6 +83,7 @@ def created(days_ago):
 
 def main_run(run_id, days_ago=0.1, event="push", branch="main", workflow="ci-main.yml"):
     return {"databaseId": run_id, "event": event, "createdAt": created(days_ago), "headBranch": branch,
+            "status": "completed", "conclusion": "success",
             "workflow": workflow}
 
 
