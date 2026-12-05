@@ -723,16 +723,22 @@ async fn recovery_unprojected_lookup_failure_retains_bytes_until_authority_retur
 
 #[tokio::test]
 async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "i7441b_restore",
+        "O marker recovery",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
     for mode in 0..3 {
         for variant in 0..5 {
-            let root = tempfile::tempdir().unwrap();
-            let _root = crate::config::set_agentdesk_root_for_test(root.path());
-            let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-                "i7441b_restore",
-                "O marker recovery",
-            )
-            .await;
-            let pool = db.connect_and_migrate().await;
+            // Cases share the migrated database and use distinct channels and filesystem roots.
+            let root = tempfile::tempdir_in(root.path()).unwrap();
+            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                root.path(),
+            );
             let covered = variant == 0;
             let f = Fixture::new(
                 744140 + mode * 10 + variant,
@@ -835,8 +841,8 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 );
                 crate::services::discord::catch_up::classification_order_tests::i7441_tests::assert_aged_o_unsettled(root.path(),&shared,ChannelId::new(row.channel_id),MessageId::new(row.user_msg_id)).await;
             }
-            pool.close().await;
-            db.drop().await;
         }
     }
+    pool.close().await;
+    db.drop().await;
 }
