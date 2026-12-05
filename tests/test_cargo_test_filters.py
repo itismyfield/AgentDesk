@@ -29,7 +29,7 @@ class CargoTestFilters(unittest.TestCase):
 
     def test_checked_in_workflows_run_whole_targets(self) -> None:
         self.assertEqual(F.findings(ROOT), [])
-        # PyYAML's SafeLoader rejects a tab after "name:"; libyaml's CSafeLoader accepted it (#8475).
+        # SafeLoader rejects tabs used as whitespace after a mapping key.
         with self.assertRaises(yaml.YAMLError):
             self.findings(".github/workflows/ci-main.yml", "name: CI Main\n", "name:\tCI Main\n")
 

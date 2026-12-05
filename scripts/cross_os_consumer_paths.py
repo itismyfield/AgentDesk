@@ -29,7 +29,7 @@ PATH_ATTR = re.compile(r"#\[path[ \t]*=[ \t]*\"([^\"]+)\"\]")
 PLATFORM_CFG = re.compile(r"cfg(?:_attr)?!?[ \t]*\([^)]*\b(?:unix|windows|target_os|target_family)\b")
 NON_WINDOWS = re.compile(r"\bunix\b|not[ \t]*\([ \t]*windows")
 NOT_UNIX = re.compile(r"not[ \t]*\([ \t]*unix")
-# `name::` path heads; one pass per file, then a set lookup per head (#8475).
+# Match path heads in one pass per file.
 PATH_HEAD = re.compile(r"\b([A-Za-z_]\w*)[ \t]*::")
 DEFAULT_SCOPE = "src/services/discord"
 
