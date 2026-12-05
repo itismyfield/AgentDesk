@@ -1,6 +1,7 @@
 //! Offline replay of Claude transcripts through the writer's parser and seals.
 
 use std::fmt;
+use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -31,8 +32,9 @@ impl fmt::Display for NightlyReplaySummary {
     }
 }
 
-/// Scans caller-supplied Claude transcript paths with mtimes in the seven days ending at `as_of`,
-/// inclusive. Missing or unreadable candidates count as read failures even if their age is unknown.
+/// Scans regular transcript files updated at most seven days before `as_of`, including files
+/// updated after `as_of` while the scan is running. Skips non-files and dangling symlinks.
+/// Missing or unreadable transcript candidates count as read failures when their age is unknown.
 pub fn scan_claude_transcripts(
     candidates: impl IntoIterator<Item = impl AsRef<Path>>,
     as_of: SystemTime,
@@ -51,16 +53,19 @@ pub fn scan_claude_transcripts(
     summary
 }
 
-/// `None` means the candidate is outside the time window. A verdict requires a stable source.
+/// `None` means the candidate was skipped. A verdict requires a stable source.
 fn replay_candidate(path: &Path, as_of: SystemTime) -> io::Result<Option<bool>> {
-    let meta = std::fs::metadata(path)?;
-    if !meta.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    if !as_of
-        .duration_since(meta.modified()?)
-        .is_ok_and(|age| age <= LOOKBACK)
-    {
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && fs::symlink_metadata(path).is_ok_and(|entry| entry.is_symlink()) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    if !meta.is_file() || as_of.duration_since(meta.modified()?).unwrap_or_default() > LOOKBACK {
         return Ok(None);
     }
     let end = meta.len();
@@ -71,7 +76,17 @@ fn replay_candidate(path: &Path, as_of: SystemTime) -> io::Result<Option<bool>> 
         dev,
         ino,
     };
-    let mut capture = SourceCapture::open_snapshot(source, end)?;
+    let mut options = File::options();
+    options.read(true);
+    // A replacement FIFO must fail the regular-file check without waiting for a writer.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    let capture = SourceCapture::from_snapshot(source, file, end)?;
+    replay_snapshot(capture, end).map(Some)
+}
+
+pub(super) fn replay_snapshot(mut capture: SourceCapture, end: u64) -> io::Result<bool> {
     let mut deriver = UnitDeriver::new(0, ShadowProvider::Claude);
     let mut blocked = false;
     while !blocked && capture.read_through() < end {
@@ -93,5 +108,5 @@ fn replay_candidate(path: &Path, as_of: SystemTime) -> io::Result<Option<bool>> 
     if capture.file_len()? < end || matches!(capture.poll(0), CaptureOutcome::Anomaly(_)) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(Some(blocked))
+    Ok(blocked)
 }

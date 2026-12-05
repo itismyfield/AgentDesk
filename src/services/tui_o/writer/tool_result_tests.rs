@@ -113,18 +113,38 @@ async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_ac
 
 #[test]
 fn nightly_replay_counts_blocked_claude_transcripts() {
+    use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::SourceCapture};
     use crate::services::tui_o::writer::nightly_replay::{
-        NightlyReplaySummary, scan_claude_transcripts,
+        NightlyReplaySummary, replay_snapshot, scan_claude_transcripts,
     };
-    use std::fs::File;
+    use std::fs::{self, File};
     use std::io::Write;
+    use std::os::unix::fs::symlink;
     use std::path::Path;
     use std::time::{Duration, SystemTime};
 
     let dir = tempfile::tempdir().unwrap();
-    let paths = ["healthy", "broken", "missing", "old", "future", "later"]
-        .map(|name| dir.path().join(format!("{name}.jsonl")));
-    let [healthy, broken, _, old, future, later] = &paths;
+    let paths = [
+        "healthy",
+        "broken",
+        "missing",
+        "old",
+        "active",
+        "directory",
+        "dangling",
+        "later",
+    ]
+    .map(|name| dir.path().join(format!("{name}.jsonl")));
+    let [
+        healthy,
+        broken,
+        missing,
+        old,
+        active,
+        directory,
+        dangling,
+        later,
+    ] = &paths;
     let as_of = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let week = Duration::from_secs(7 * 24 * 60 * 60);
     let assistant = |text: &str| {
@@ -152,21 +172,38 @@ fn nightly_replay_counts_blocked_claude_transcripts() {
     write(broken, &[], b"{broken\n{also broken\n", as_of);
     let second = Duration::from_secs(1);
     write(old, &[], b"{broken\n", as_of - week - second);
-    write(future, &[], b"{broken\n", as_of + second);
+    write(active, &[], b"{broken\n", as_of + second);
+    fs::create_dir(directory).unwrap();
+    symlink(missing, dangling).unwrap();
     write(later, &[assistant("later transcript")], b"", as_of - week);
 
     let summary = scan_claude_transcripts(&paths, as_of);
     assert_eq!(
         summary,
         NightlyReplaySummary {
-            scanned: 3,
-            blocked: 1,
+            scanned: 4,
+            blocked: 2,
             read_failed: 1,
         }
     );
     assert_eq!(
         summary.to_string(),
-        "claude_transcript_replay scanned=3 blocked=1/3 read_failed=1"
+        "claude_transcript_replay scanned=4 blocked=2/4 read_failed=1"
+    );
+
+    // An empty snapshot goes straight to final validation. The open FD still holds the old file.
+    let path = dir.path().join("replaced.jsonl");
+    fs::write(&path, b"").unwrap();
+    let source = source_id_for("", &path).unwrap();
+    let file = File::open(&path).unwrap();
+    let capture = SourceCapture::from_snapshot(source.clone(), file, 0).unwrap();
+    fs::rename(&path, dir.path().join("retained.jsonl")).unwrap();
+    fs::write(&path, b"").unwrap();
+    let replacement = File::open(&path).unwrap();
+    assert!(SourceCapture::from_snapshot(source, replacement, 0).is_err());
+    assert_eq!(
+        replay_snapshot(capture, 0).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
     );
 }
 

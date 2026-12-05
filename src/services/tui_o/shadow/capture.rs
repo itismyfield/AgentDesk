@@ -251,14 +251,8 @@ impl SourceCapture {
         Self::opened(source, file, &meta, start_offset)
     }
 
-    /// Opens the selected regular file at zero and checks that it still covers the snapshot end.
-    pub(crate) fn open_snapshot(source: SourceId, end: u64) -> io::Result<Self> {
-        let mut options = File::options();
-        options.read(true);
-        // A replacement FIFO must fail the regular-file check without waiting for a writer.
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-        let file = options.open(&source.path)?;
+    /// Starts at zero on an open file that still matches the selected snapshot.
+    pub(crate) fn from_snapshot(source: SourceId, file: File, end: u64) -> io::Result<Self> {
         let meta = file.metadata()?;
         if !meta.is_file()
             || file_match(&source, file_identity(&meta)) != FileMatch::Exact
