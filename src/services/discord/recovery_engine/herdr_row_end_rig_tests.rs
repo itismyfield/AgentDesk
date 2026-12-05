@@ -184,6 +184,21 @@ where
     F: FnOnce(herdr::P11TerminationRig) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    runtime.worker_threads(4);
+    child_with_runtime(channel, provider, owner, runtime, scenario);
+}
+
+fn child_with_runtime<F, Fut>(
+    channel: u64,
+    provider: ProviderKind,
+    owner: Owner,
+    mut runtime: tokio::runtime::Builder,
+    scenario: F,
+) where
+    F: FnOnce(herdr::P11TerminationRig) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let rig = herdr::P11TerminationRig::boot_with(channel, owner == Owner::Alive);
     let fixture = rig.thread_installer();
     let codex = provider == ProviderKind::Codex;
@@ -212,8 +227,7 @@ where
     });
     install();
     let each = install.clone();
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
+    runtime
         .enable_all()
         .on_thread_start(move || each())
         .build()
@@ -831,15 +845,21 @@ const R3: u64 = 1_479_671_399_000_103;
 /// idle ends it.
 #[test]
 fn r3_a_turn_busy_at_boot_ends_on_a_later_pass_pg() {
+    use crate::services::discord::tui_prompt_relay::CLAUDE_RECOVERY_PERIOD_FOR_TEST;
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+
     let path = concat!(
         module_path!(),
         "::r3_a_turn_busy_at_boot_ends_on_a_later_pass_pg"
     );
-    in_child(
-        path,
+    if !herdr::in_child(path, R3) {
+        return;
+    }
+    child_with_runtime(
         R3,
         ProviderKind::Claude,
         Owner::Legacy,
+        tokio::runtime::Builder::new_current_thread(),
         |rig| async move {
             let run = Run::start(
                 &rig,
@@ -852,9 +872,20 @@ fn r3_a_turn_busy_at_boot_ends_on_a_later_pass_pg() {
             .await;
             run.relay.set(|pane| pane.screen = Some(BUSY.into()));
             let (taken, _reset) = run.sentinel().await;
+            let (finished, mut passes) = tokio::sync::mpsc::unbounded_channel();
+            let observed = row_end_hook_tests::on_pass_finished(R3, finished);
             run.boot().await;
-            // Two source ticks at least.
-            tokio::time::sleep(Duration::from_secs(11)).await;
+            await_within(passes.recv(), WAIT_CAP)
+                .await
+                .expect("first busy pass");
+            // Keep PG and socket I/O on real time between the virtual recovery ticks.
+            tokio::time::pause();
+            tokio::time::advance(CLAUDE_RECOVERY_PERIOD_FOR_TEST).await;
+            tokio::time::resume();
+            await_within(passes.recv(), WAIT_CAP)
+                .await
+                .expect("second busy pass");
+            drop(observed);
             assert_kept(&run, &run.row, "busy").await;
             append(&run.source, &terminal(&ProviderKind::Claude, &run.row));
             run.relay.set(|pane| pane.screen = Some(READY.into()));

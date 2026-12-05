@@ -45,8 +45,11 @@ pub(super) use output_paths::detect_live_tmux_output_path;
 mod replay_hold;
 #[path = "restore_inflight/routine_presentation.rs"]
 mod routine_presentation;
+#[path = "restore_inflight/runtime_kind_skip.rs"]
+mod runtime_kind_skip;
 pub(super) use routine_presentation::adopt_quiet_drain_restart;
 pub use routine_presentation::settle_routine_no_visible;
+use runtime_kind_skip::SkipReason;
 
 #[path = "restore_inflight/replay_decision.rs"]
 mod replay_decision;
@@ -218,12 +221,12 @@ pub async fn restore_inflight_states(
             continue;
         }
 
-        // #2235: silent-skip rows whose on-disk `runtime_kind` was a
+        // Skip rows whose on-disk `runtime_kind` was a
         // present-but-unknown variant string. `load_inflight_states_from_root`
         // distinguishes this from "field absent" (legacy v7 rows) via the
         // transient `runtime_kind_unknown_on_disk` flag, so the existing
         // heuristic recovery path still runs for absent-field legacy rows.
-        // Belt-and-suspenders: also silent-skip when a row's persisted
+        // Also skip when a row's persisted
         // `version` is ahead of this binary and `runtime_kind` is missing —
         // forward-marked rows authored by a newer binary should not be
         // guessed at.
@@ -231,21 +234,7 @@ pub async fn restore_inflight_states(
             || (state.runtime_kind.is_none()
                 && state.version > super::inflight::inflight_state_version());
         if runtime_kind_skew_detected {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::debug!(
-                "  [{ts}] ↩ inflight recovery silent-skip for channel {}: runtime_kind unknown/forward-marked (version={}, local={}, unknown_on_disk={})",
-                state.channel_id,
-                state.version,
-                super::inflight::inflight_state_version(),
-                state.runtime_kind_unknown_on_disk
-            );
-            finish_recovered_turn_mailbox(
-                shared,
-                provider,
-                channel_id,
-                "recovery_runtime_kind_unknown_skip",
-            )
-            .await;
+            runtime_kind_skip::settle(shared, provider, &state, SkipReason::Unknown).await;
             super::inflight::clear_inflight_state_for_reconcile(provider, &state);
             continue;
         }
@@ -1703,26 +1692,15 @@ pub async fn restore_inflight_states(
                 // `runtime_kind_for_recovery` had to guess. If the guess
                 // requires a FIFO that the row never carried, surfacing a
                 // user-visible "input fifo path missing" notice misleads the
-                // operator — the right thing is to skip recovery silently and
-                // let the next turn re-establish state from scratch.
+                // operator. Skip with a runtime-format notice and let the next
+                // turn re-establish state from scratch.
                 let runtime_kind_was_inferred = state.runtime_kind.is_none();
-                let ts = chrono::Local::now().format("%H:%M:%S");
                 if runtime_kind_was_inferred {
-                    tracing::debug!(
-                        "  [{ts}] ↩ inflight recovery silent-skip for channel {}: runtime_kind unknown/missing on-disk, inferred {} requires FIFO but row carries none",
-                        state.channel_id,
-                        runtime_kind.as_str()
-                    );
-                    finish_recovered_turn_mailbox(
-                        shared,
-                        provider,
-                        channel_id,
-                        "recovery_runtime_kind_missing_skip",
-                    )
-                    .await;
+                    runtime_kind_skip::settle(shared, provider, &state, SkipReason::Missing).await;
                     super::inflight::clear_inflight_state_for_reconcile(provider, &state);
                     continue;
                 }
+                let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] ⚠ clearing inflight turn for channel {}: input fifo path missing (runtime={})",
                     state.channel_id,
@@ -2469,11 +2447,12 @@ mod tests {
         let shared = super::super::make_shared_data_for_tests_with_storage(None);
         let provider = ProviderKind::Claude;
         let channel_id = 4_259_703;
+        let requester = 3_900_000_000_000_047_613;
         let mut state = InflightTurnState::new(
             provider.clone(),
             channel_id,
             Some("adk-4259-generic-recovery".to_string()),
-            343_742_347_365_974_026,
+            requester,
             4_259_713,
             4_259_714,
             "generic recovery runtime handoff".to_string(),
@@ -2486,7 +2465,6 @@ mod tests {
         state.set_restart_mode(InflightRestartMode::DrainRestart);
         inflight::save_inflight_state(&state).expect("seed planned-restart row");
         let expected = InflightTurnIdentity::from_state(&state);
-
         let mut runtime_state = state.clone();
         runtime_state.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
         runtime_state.output_path = Some("/runtime/recovered-transcript.jsonl".to_string());
@@ -2512,7 +2490,6 @@ mod tests {
             GuardedSaveOutcome::Saved,
             "runtime stamp must succeed only after generic recovery consumes restart authority"
         );
-
         let persisted = inflight::load_inflight_state(&provider, channel_id)
             .expect("runtime-stamped recovery row");
         assert!(persisted.readopted_from_inflight);
@@ -2525,6 +2502,7 @@ mod tests {
         );
         assert_eq!(persisted.last_offset, 4_096);
         assert_eq!(persisted.watcher_owner_channel_id, Some(channel_id));
+        assert!(persisted.request_owner_user_id == requester);
         assert_eq!(
             persisted.effective_relay_owner_kind(),
             RelayOwnerKind::Watcher

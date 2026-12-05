@@ -31,6 +31,9 @@ pub struct Plan {
     pub footer: Piece,
 }
 
+/// The footer after a completed body; it reports progress, not the reply.
+pub const DONE_FOOTER: &str = "-# 완료";
+
 pub struct Piece {
     pub source: Range<usize>,
     pub payload: String,
@@ -64,7 +67,7 @@ impl Plan {
                 fingerprint.update([1]);
                 fingerprint.update(conversation.as_bytes());
                 fingerprint.update(sha256);
-                (split_with_source_ranges(&body), "-# 완료")
+                (split_with_source_ranges(&body), DONE_FOOTER)
             }
             Terminal::Done { .. } => return Err("invalid or unsupported agy Done"),
             Terminal::Failed => (Vec::new(), "-# Antigravity 실행 실패"),

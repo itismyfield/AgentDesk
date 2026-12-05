@@ -17,6 +17,7 @@ fn eligible(message: OutboxMessage<'_>) -> bool {
                 "lifecycle.monitor_auto_turn"
                     | "lifecycle.monitor_auto_turn.deferred"
                     | "lifecycle.session_resume_failed"
+                    | "lifecycle.recovery_runtime_kind_skipped"
                     | "lifecycle.context_compacted"
                     | "lifecycle.mcp_credential_change"
                     | "codex_goal_clear_active_turn"
