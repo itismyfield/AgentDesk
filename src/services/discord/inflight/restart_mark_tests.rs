@@ -217,11 +217,17 @@ fn agy_print_restart_reaps_only_the_previous_local_generation() {
 
     const CASE: &str = "I8621_SUBPROCESS";
     const FIXTURE: &str = r#"#!/bin/sh
+case "$AGY_FIXTURE" in
+    */retry)
+        printf 'started\n' > "$AGY_FIXTURE"
+        printf '%s\n' '{"event":"result","status":"SUCCESS","response":"agy retry response"}'
+        exit 0
+        ;;
+esac
 sleep 180 &
 printf '%s %s\n' "$$" "$!" > "$AGY_FIXTURE.tmp"
 mv "$AGY_FIXTURE.tmp" "$AGY_FIXTURE"
 printf '%s\n' '{"event":"result","status":"SUCCESS","response":"partial agy response"}'
-case "$AGY_FIXTURE" in */retry) exit 0 ;; esac
 wait
 "#;
 
