@@ -3890,7 +3890,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
 
     def test_restart_health_wait_takes_assert_health_allowlist(self):
         # A fully recovered restart can keep only the bulk baseline degraded reasons.
-        baseline = ["tui_o:released:1474933804887179286", "tui_o:too_many_readers:99"]
+        baseline = ["tui_o:released:900000000008476341", "tui_o:too_many_readers:99"]
         allow = {"require_status": ["healthy", "degraded"], "allowed_degraded_reasons": baseline}
         for options, after, missing in ((allow, self.degraded(baseline), None),
                                         (allow, self.degraded(baseline + ["tui_o:unexpected:7"]), "tui_o:unexpected:7"),
