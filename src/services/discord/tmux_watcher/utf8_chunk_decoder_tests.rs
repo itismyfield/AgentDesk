@@ -21,7 +21,6 @@ fn same_opened_source_keeps_split_utf8_provenance_across_decoder_calls() {
         generation_mtime_ns: 77,
         reset_incarnation: 4,
         source_stamp: None,
-        claude_read: None,
     };
     let mut decoder = Utf8ChunkDecoder::default();
     assert!(
@@ -139,7 +138,6 @@ fn utf8_decoder_drops_the_abandoned_tail_only_when_refilling_an_empty_buffer() {
         generation_mtime_ns: 0,
         reset_incarnation: 0,
         source_stamp: None,
-        claude_read: None,
     };
     let line = "{\"type\":\"assistant\"}\n안\n";
     let bytes = line.as_bytes();

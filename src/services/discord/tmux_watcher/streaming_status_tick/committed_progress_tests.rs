@@ -79,7 +79,7 @@ async fn run_tick_body(
         tmux_session_name: &fx.tmux, output_path: &fx.output_path,
         source_authority: WatcherSourceAuthority {
             source_file: crate::services::cluster::stream_relay::SourceFileIdentity::from_open_file(&std::fs::File::open(&fx.output_path).unwrap()),
-            generation_mtime_ns: 1, reset_incarnation: 0, source_stamp: None, claude_read: None,
+            generation_mtime_ns: 1, reset_incarnation: 0, source_stamp: None,
         },
         turn_identity: Some(&fx.identity),
         turn_nonce: fx.nonce.as_deref(),

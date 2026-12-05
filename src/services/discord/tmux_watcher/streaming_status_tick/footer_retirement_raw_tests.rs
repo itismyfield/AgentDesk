@@ -448,7 +448,6 @@ async fn run_tick_with_tools(
             generation_mtime_ns: 1,
             reset_incarnation: 0,
             source_stamp: None,
-            claude_read: None,
         },
         turn_delivered: &delivered_flag,
         host: &HostSnapshot::new(WatchHost::Legacy),

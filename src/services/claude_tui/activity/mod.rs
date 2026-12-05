@@ -176,22 +176,6 @@ impl Snapshot {
 
     /// Watch holders must not wait on authority or a collector that is waiting on authority.
     pub fn try_current(&self) -> bool {
-        self.try_current_with(|_| true)
-    }
-
-    pub fn try_current_for_watcher(
-        &self,
-        matches_read: impl FnOnce(&crate::services::tmux_common::TmuxSourceAuthority<'_>) -> bool,
-    ) -> bool {
-        self.try_current_with(|authority| {
-            matches_read(authority) && self.expires.is_some_and(|until| Utc::now() < until)
-        })
-    }
-
-    fn try_current_with(
-        &self,
-        matches_read: impl FnOnce(&crate::services::tmux_common::TmuxSourceAuthority<'_>) -> bool,
-    ) -> bool {
         let Some(source) = &self.source else {
             return false;
         };
@@ -199,7 +183,6 @@ impl Snapshot {
             if self.expires.is_some_and(|until| Utc::now() >= until)
                 || Source::current_under(authority).as_ref() != Some(source)
                 || source.stamp() != self.stamp
-                || !matches_read(authority)
             {
                 return false;
             }
@@ -214,34 +197,6 @@ impl Snapshot {
                 .is_some_and(|entry| entry.revision == self.revision && entry.turn == self.turn)
         })
         .unwrap_or(false)
-    }
-
-    pub fn watcher_turn_floor(
-        &self,
-        channel: u64,
-        path: &std::path::Path,
-        file: crate::services::cluster::stream_relay::SourceFileIdentity,
-        range: &std::ops::Range<u64>,
-    ) -> Option<u64> {
-        let source = self.source.as_ref()?;
-        let turn = self.turn.as_ref()?;
-        #[cfg(unix)]
-        let pinned_file = crate::services::cluster::stream_relay::SourceFileIdentity::Unix {
-            dev: source.file.0,
-            ino: source.file.1,
-        };
-        #[cfg(not(unix))]
-        let pinned_file = crate::services::cluster::stream_relay::SourceFileIdentity::Unavailable;
-        (matches!(self.foreground, Foreground::Generating | Foreground::Tool)
-            && file != crate::services::cluster::stream_relay::SourceFileIdentity::Unavailable
-            && file == pinned_file
-            && source.channel == channel
-            && source.path.as_path() == path
-            && turn.at >= source.visit
-            && range.start < range.end
-            && turn.floor < range.end
-            && range.end <= self.stamp.as_ref()?.len)
-            .then_some(turn.floor)
     }
 }
 pub fn observe(session: &str) -> Snapshot {
