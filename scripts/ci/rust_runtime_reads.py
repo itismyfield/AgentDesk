@@ -12,10 +12,11 @@ import posixpath
 from dataclasses import dataclass
 
 from rust_include_reads import CODE, LITERAL, decode, git_bytes, group_end, pieces, read_blobs, tokens, tree_sites
+from runtime_guide_gate import guide_scan_source
 
 READ_NAMES = frozenset({
     "read", "read_to_string", "read_to_end", "read_dir", "open", "exists", "try_exists",
-    "is_file", "is_dir", "metadata", "symlink_metadata", "canonicalize", "copy", "File",
+    "is_file", "is_dir", "metadata", "symlink_metadata", "canonicalize", "copy", "File", "read_profile_prompt",
 })
 SCENARIO_READER = "src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs"
 
@@ -159,7 +160,7 @@ def scan(path: str, text: str, changed: set[str], path_changes: set[str] | None 
 
 
 def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[str],
-                    path_changes: set[str] | None = None) -> list[str]:
+                    path_changes: set[str] | None = None, *, guide_only: bool = False) -> list[str]:
     """Blocking readers; git/lexer failures propagate so callers must fail closed.
 
     ``yaml_inplace`` must contain only M YAML paths already proven token-identical
@@ -171,7 +172,7 @@ def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[st
     changed = changed | path_changes
     if not changed:
         return []
-    splices = {site for site in tree_sites(root, rev) if site.macro == "include"}
+    splices = {site for site in tree_sites(root, rev, repo_root_known=guide_only) if site.macro == "include"}
     unresolved = sorted(site.describe() for site in splices if site.target is None)
     if unresolved:
         return [f"{site}: unresolved Rust splice may contain runtime readers" for site in unresolved]
@@ -189,6 +190,8 @@ def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[st
         paths.update(item.decode() for item in present.split(b"\0") if item)
     blockers = []
     for path, text in read_blobs(root, rev, sorted(paths)).items():
+        if guide_only:
+            text = guide_scan_source(path, text)
         candidates = changed
         if pin := PARSE_ONLY_READERS.get(path):
             scoped = {name for name in changed if name.startswith(pin.directory + "/")}

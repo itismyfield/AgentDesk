@@ -227,9 +227,12 @@ def evaluate(base, head, raw_filters, merge_base, entries) -> tuple[bool, list[s
         return False, reasons, judge_log, False, [], False
     try:
         from rust_include_reads import tree_sites
+        from runtime_guide_gate import guide_content_edit
 
         changed = {path for _status, old_path, new_path in entries for path in (old_path, new_path)}
-        sites = tree_sites(str(REPO_ROOT), base) | tree_sites(str(REPO_ROOT), head)
+        guide_only = guide_content_edit(str(REPO_ROOT), merge_base, head, entries)
+        revisions = {base, head, merge_base} if guide_only else {base, head}
+        sites = set().union(*(tree_sites(str(REPO_ROOT), rev, repo_root_known=guide_only) for rev in revisions))
         readers = include_readers(changed, sites)
         notes = [*readers, f"scanned {len(sites)} include calls in the base and head trees"]
     except Exception as error:  # a scan that cannot finish falls back to the full run
@@ -244,7 +247,8 @@ def evaluate(base, head, raw_filters, merge_base, entries) -> tuple[bool, list[s
         path_changes = {path for status, old, new in entries if status in {"A", "D", "R", "C"}
                         for path in (old, new) if path in data_paths}
         runtime = sorted({reason for rev in {base, merge_base, head}
-                          for reason in runtime_readers(str(REPO_ROOT), rev, data_paths, yaml_inplace, path_changes)})
+                          for reason in runtime_readers(str(REPO_ROOT), rev, data_paths, yaml_inplace, path_changes,
+                                                        guide_only=guide_only)})
         if runtime:
             return False, runtime, judge_log, False, notes, False
     except Exception as error:
