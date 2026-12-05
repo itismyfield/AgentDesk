@@ -501,6 +501,22 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
     let rig = Rig::start().await;
     let (channel, _) = rig.channel(41, Fault::Clean).await;
     let session_key = rig.key(channel).await;
+    sqlx::raw_sql(
+        "CREATE SEQUENCE clear_final_attempt;
+         CREATE FUNCTION reject_first_clear_finalization() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.action = 'reset' AND NEW.detail->>'outcome' = 'cleared'
+                 AND nextval('clear_final_attempt') = 1 THEN
+                 RAISE EXCEPTION 'first clear pending finalization failed';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER reject_first_clear_finalization BEFORE UPDATE ON discord_audit_pending
+             FOR EACH ROW EXECUTE FUNCTION reject_first_clear_finalization();",
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
     sqlx::query(
         "ALTER TABLE audit_logs ADD CONSTRAINT reject_reset CHECK (action <> 'reset') NOT VALID",
     )
@@ -536,8 +552,8 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
     crate::db::discord_audit::publish_pending(&restarted, None)
         .await
         .unwrap();
-    let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT entity_type, entity_id, actor FROM audit_logs WHERE action = 'reset'",
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT entity_type, entity_id, actor, detail->>'outcome' FROM audit_logs WHERE action = 'reset'",
     )
     .fetch_all(&restarted)
     .await
@@ -550,7 +566,15 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
     assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
     rig.finish().await;
 
-    assert_eq!(rows, [("session".into(), session_key, OWNER.to_string())]);
+    assert_eq!(
+        rows,
+        [(
+            "session".into(),
+            session_key,
+            OWNER.to_string(),
+            "cleared".into()
+        )],
+    );
 }
 
 fn v2_snapshot(channel: ChannelId) -> Value {

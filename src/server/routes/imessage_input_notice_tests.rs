@@ -266,6 +266,21 @@ async fn announce_audit_records_verified_actor_once_pg() {
         }]),
     );
     let f = Fixture::with_server_token(CHANNEL, false, Some(TOKEN)).await;
+    sqlx::raw_sql(
+        "CREATE SEQUENCE inject_stage_attempt;
+         CREATE FUNCTION reject_first_inject_stage() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.action = 'inject' AND nextval('inject_stage_attempt') = 1 THEN
+                 RAISE EXCEPTION 'first inject pending insert failed';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER reject_first_inject_stage BEFORE INSERT ON discord_audit_pending
+             FOR EACH ROW EXECUTE FUNCTION reject_first_inject_stage();",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
 
     for (index, (path, body)) in [
         (
@@ -308,9 +323,8 @@ async fn announce_audit_records_verified_actor_once_pg() {
                 .execute(&f.pool)
                 .await
                 .unwrap();
-            crate::db::discord_audit::publish_pending(&f.pool, None)
-                .await
-                .unwrap();
+        }
+        for _ in 0..2 {
             crate::db::discord_audit::publish_pending(&f.pool, None)
                 .await
                 .unwrap();
