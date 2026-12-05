@@ -1,6 +1,6 @@
 //! Immutable source-to-body manifests. A query never borrows the current inflight row.
 
-use crate::services::tui_o::shadow::identity::UnitContent::{Payload, Thinking};
+use crate::services::tui_o::shadow::identity::UnitContent::{Payload, Progress, Thinking};
 use crate::services::tui_o::writer::reply_anchor::ReplyRef;
 use crate::services::{
     provider::ProviderKind,
@@ -8,7 +8,7 @@ use crate::services::{
         shadow::capture::FileMatch,
         shadow::identity::{self, RecordFact, THINKING_LABEL},
         shadow::{self, CapturedRecord, ShadowProvider, SourceId, UnitKey, UnitKind},
-        store::delivery_evidence,
+        store::{delivery_evidence, spool},
         writer::pieces::{Derived, UnitDeriver},
     },
 };
@@ -52,7 +52,7 @@ pub struct Manifest {
     pub input: Option<String>,
 }
 
-pub(super) struct Query<'a> {
+pub(in crate::services::discord) struct Query<'a> {
     pub provider: &'a ProviderKind,
     pub channel: u64,
     pub path: &'a Path,
@@ -83,6 +83,16 @@ pub(super) fn build_from_spool(
     deadline: Instant,
 ) -> Option<Manifest> {
     build_with_fallback(root, query, None, deadline)
+}
+
+/// Cover the entire retained slice using the single layout selected from its spool.
+pub(in crate::services::discord) fn build_replay(
+    query: Query<'_>,
+    cursor: spool::Cursor,
+    version: u32,
+    deadline: Instant,
+) -> Option<Manifest> {
+    build_for_source(query, cursor, version, deadline, true)
 }
 
 /// Frame and fixed guards are read afresh; receipt readback proves the delivered body.
@@ -224,7 +234,11 @@ impl BodyComposer {
         let mut wrote = false;
         if self.producer == BodyProducer::Watcher {
             for fact in identity::classify(self.kind, value) {
-                let RecordFact::Unit(_, UnitKind::Body, Payload(text) | Thinking(text)) = fact
+                let RecordFact::Unit(
+                    _,
+                    UnitKind::Body,
+                    Payload(text) | Progress(text) | Thinking(text),
+                ) = fact
                 else {
                     continue;
                 };
@@ -366,11 +380,6 @@ fn build_with_fallback(
     unspooled_version: Option<u32>,
     deadline: Instant,
 ) -> Option<Manifest> {
-    let prefix_limit = PREFIX_CAP as u64;
-    let (start, end) = query.range;
-    if start >= end || end - start > SOURCE_CAP as u64 {
-        return None;
-    }
     let (cursor, version) = delivery_evidence::source_for_turn(
         root,
         query.channel,
@@ -380,6 +389,21 @@ fn build_with_fallback(
         unspooled_version,
         deadline,
     )?;
+    build_for_source(query, cursor, version, deadline, false)
+}
+
+fn build_for_source(
+    query: Query<'_>,
+    cursor: spool::Cursor,
+    version: u32,
+    deadline: Instant,
+    through_frame_end: bool,
+) -> Option<Manifest> {
+    let prefix_limit = PREFIX_CAP as u64;
+    let (start, end) = query.range;
+    if start >= end || end - start > SOURCE_CAP as u64 {
+        return None;
+    }
     let mut file = File::open(query.path).ok()?;
     // A reboot may renumber the volume's dev; the stored source's path and inode still name the
     // file, and the cursor's prefix hash below proves its bytes.
@@ -455,7 +479,7 @@ fn build_with_fallback(
             .split_inclusive(|byte| *byte == b'\n')
             .map(|line| Some(line.to_vec())),
         deadline,
-        false,
+        through_frame_end,
     )
 }
 
@@ -521,7 +545,11 @@ fn derive_lines(
                     manifest.input = Some(text.clone());
                 }
                 RecordFact::Blocked(_) => return None,
-                RecordFact::Unit(native, UnitKind::Body, Payload(text) | Thinking(text)) => {
+                RecordFact::Unit(
+                    native,
+                    UnitKind::Body,
+                    Payload(text) | Progress(text) | Thinking(text),
+                ) => {
                     if !manifest.body.is_empty()
                         && super::super::semantic_boundaries::semantic_chunk_separator_needed(
                             &manifest.body,
