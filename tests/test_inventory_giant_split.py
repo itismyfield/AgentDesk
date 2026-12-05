@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import textwrap
@@ -47,6 +48,16 @@ class InventoryTrackingContractTest(unittest.TestCase):
         "docs/generated/module-inventory.md",
         "docs/generated/giant-file-registry.md",
     )
+
+    def test_routine_definition_reads_live_in_child_module(self) -> None:
+        routines = REPO_ROOT / "src/services/routines"
+        definition_read = re.compile(r"\bfn\s+(list_routines|get_routine)\s*\(")
+
+        store_code, _ = GEN.RustSource.read(routines / "store.rs").active_views
+        self.assertEqual(definition_read.findall(store_code), [])
+
+        child_code, _ = GEN.RustSource.read(routines / "store/definition_reads.rs").active_views
+        self.assertCountEqual(definition_read.findall(child_code), ["list_routines", "get_routine"])
 
     @staticmethod
     def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
