@@ -16,9 +16,13 @@ resolved = c._SKIP_PIN._INVENTORY.test_only_module_files(
     all_files=all_files,
     parsed_sources=parsed,
 )
-skips = basename | resolved
-sources = {p.relative_to(root).as_posix(): c._production_text(p, parsed=parsed[p]) for p in all_files}
-errors = b.audit(sources, skips={p.relative_to(root).as_posix() for p in skips})
+skips = {p.relative_to(root).as_posix() for p in basename | resolved}
+pinned = b.ENTRIES.keys() | b.PROTECTED.keys()
+sources = {}
+for path in all_files:
+    name = path.relative_to(root).as_posix()
+    sources[name] = c._production_text(path, parsed=parsed[path]) if name not in skips or name in pinned else ''
+errors = b.audit(sources, skips=skips)
 assert not errors, errors
 removed = re.compile(r'\b(?:restore_retired_o_watchers|RetiredOWatcherRestore|install_mapped_retired_o_watcher|o_only_restore|o_only_retry|record_retired_o_install_outcome|retired_o_install_due|o_install_reason|install_retired_o_watcher|claim_retired_o_watcher_for_host|o_only_install|OOnlyInstall(?:Request|Outcome|Reason))\b')
 for path in all_files:
