@@ -2798,8 +2798,8 @@ mod profile_filter_tests {
     use super::db_checks::{checksum_mismatch_evidence, format_checksum_mismatches};
     use super::report_assembly::build_json_report;
     use super::{
-        Check, CheckGroup, DoctorOptions, HealthSnapshot,
-        check_group_from_report, check_mailbox_consistency, doctor_profile_includes_check,
+        Check, CheckGroup, DoctorOptions, HealthSnapshot, check_group_from_report,
+        check_mailbox_consistency, doctor_profile_includes_check,
     };
     use crate::cli::doctor::contract::{DoctorProfile, RunContext};
     use serde_json::json;
