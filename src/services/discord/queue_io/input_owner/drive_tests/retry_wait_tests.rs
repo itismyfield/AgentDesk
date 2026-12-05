@@ -198,23 +198,12 @@ async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
         settled: None,
         notice: None,
     }));
-    let mut attempts = Vec::new();
-    let until = async {
-        while let Some(message) = seen.recv().await {
-            attempts.push(message);
-            if message == next.message_id {
-                break;
-            }
-        }
-    };
-    await_within(until, Duration::from_secs(120)).await;
-    assert_eq!(
-        attempts,
-        [original(channel, 0).message_id; 3]
-            .into_iter()
-            .chain([next.message_id])
-            .collect::<Vec<_>>()
-    );
+    let expected = [original(channel, 0).message_id; 3];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    for message in expected.into_iter().chain([next.message_id]) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert_eq!(await_within(seen.recv(), remaining).await, Some(message));
+    }
     let after = await_within(snapshot(&mailbox), WAIT_CAP).await;
     assert_eq!(after["items"].as_array().unwrap().len(), 1);
     let retained = &after["retained_inputs"][0];
