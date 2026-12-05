@@ -85,6 +85,36 @@ async fn first_terminal_wins_origins_accumulate_and_replays_are_idempotent_pg() 
     db.drop().await;
 }
 
+#[tokio::test]
+async fn merged_discord_completion_follows_the_successful_attempt_pg() {
+    let (db, pool) = database("discord_completion_attempt").await;
+    let mut completed_followers = Vec::new();
+    for (turn, follower, attempts) in [
+        (
+            "discord:7340:11",
+            "discord:7340:12",
+            [TerminalOutcome::Completed, TerminalOutcome::Cancelled],
+        ),
+        (
+            "discord:7340:21",
+            "discord:7340:22",
+            [TerminalOutcome::Cancelled, TerminalOutcome::Completed],
+        ),
+    ] {
+        let merged = origins(&[follower]);
+        for (outcome, ids) in attempts.into_iter().zip([&[][..], merged.as_slice()]) {
+            record_turn_receipt(&pool, &receipt(turn, ids, outcome, now_us()))
+                .await
+                .unwrap();
+        }
+        assert!(turn_completed(&pool, turn).await.unwrap());
+        completed_followers.push(turn_completed(&pool, follower).await.unwrap());
+    }
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(completed_followers, [false, true]);
+}
+
 /// Two producers ending one execution at once leave exactly one outcome, the one whose instant
 /// is stored with it, and both origins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
