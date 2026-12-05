@@ -1091,6 +1091,27 @@ mod claude_oauth_usage_tests {
     }
 }
 
+#[cfg(test)]
+mod codex_oauth_usage_tests {
+    use super::rate_limit_sync::parse_codex_oauth_usage_buckets;
+    use serde_json::json;
+
+    #[test]
+    fn quota_contract_preserves_measured_zero_and_unknown_usage() {
+        let buckets = parse_codex_oauth_usage_buckets(&json!({"rate_limit": {
+            "primary_window": {"limit_window_seconds": 18000, "used_percent": 0, "reset_at": 1796342400},
+            "secondary_window": {"limit_window_seconds": 604800, "reset_at": 0}
+        }}));
+        assert_eq!(
+            buckets,
+            vec![
+                json!({"name":"5h", "limit":100, "used":0, "remaining":100, "reset":1796342400}),
+                json!({"name":"7d", "limit":100, "used":null, "remaining":null, "reset":null}),
+            ]
+        );
+    }
+}
+
 /// A `message_outbox` row claimed (up to 10 per batch) for in-process Discord delivery.
 #[derive(Clone, Debug)]
 struct PendingMessageOutboxRow {

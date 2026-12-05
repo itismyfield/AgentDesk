@@ -25,7 +25,7 @@ fn measured_quota_percent(value: Option<f64>) -> Option<f64> {
     value.filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-pub(super) fn parse_codex_oauth_usage_buckets(data: &serde_json::Value) -> Vec<serde_json::Value> {
+pub(in crate::server) fn parse_codex_oauth_usage_buckets(data: &serde_json::Value) -> Vec<serde_json::Value> {
     let mut buckets = Vec::new();
 
     if let Some(rl) = data.get("rate_limit") {

@@ -18,6 +18,8 @@ mod codex_usage;
 mod openai_usage;
 
 pub(super) use codex_usage::fetch_codex_oauth_usage;
+#[cfg(test)]
+pub(super) use codex_usage::parse_codex_oauth_usage_buckets;
 use openai_usage::fetch_openai_rate_limits;
 
 use super::rate_limit_fetch;
@@ -479,24 +481,6 @@ mod tests {
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
-    }
-
-    #[test]
-    fn quota_contract_preserves_measured_zero_and_unknown_usage() {
-        use super::codex_usage::parse_codex_oauth_usage_buckets;
-        use serde_json::json;
-
-        let buckets = parse_codex_oauth_usage_buckets(&json!({"rate_limit": {
-            "primary_window": {"limit_window_seconds": 18000, "used_percent": 0, "reset_at": 1796342400},
-            "secondary_window": {"limit_window_seconds": 604800, "reset_at": 0}
-        }}));
-        assert_eq!(
-            buckets,
-            vec![
-                json!({"name":"5h", "limit":100, "used":0, "remaining":100, "reset":1796342400}),
-                json!({"name":"7d", "limit":100, "used":null, "remaining":null, "reset":null}),
-            ]
-        );
     }
 
     #[test]
