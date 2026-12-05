@@ -531,7 +531,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
     def test_unreadable_or_mismatched_config_fails_the_verdict(self):
         report = self.saved(SAVED_PASS)
         self.config.write_text(self.config.read_text(encoding="utf-8").replace(
-            f"id: '{SAVED_CHANNEL}'", "id: '1509350490461180105'"), encoding="utf-8")
+            f"id: '{SAVED_CHANNEL}'", "id: '100000000000000074'"), encoding="utf-8")
         self.config.rename(self.root / "mismatched.yaml")
         for case in ("missing", "mismatched", "replaced agent only"):
             if case == "mismatched":
