@@ -2,7 +2,6 @@ use super::catch_up::tenure_gate::boot_catch_up;
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
-#[cfg(unix)]
 mod boot_sigterm;
 mod deferred_restart;
 mod framework_setup;
@@ -396,13 +395,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             // Keep the shutdown slot: its poller or SIGTERM handler consumes it exactly once.
             return;
         }
-        GatewayLeaseOutcome::Failed => {
-            unreachable!("failed lease outcomes return before provider runtime startup")
-        }
-        #[cfg(unix)]
-        GatewayLeaseOutcome::Stopped => {
-            unreachable!("stopped lease outcomes return before provider runtime startup")
-        }
+        _ => unreachable!("lease outcomes without a runtime have already released their slot"),
     };
 
     // Register and fence the gateway runtime before it can admit intake-worker

@@ -1828,13 +1828,13 @@ class ControlFlowPrimitives(unittest.TestCase):
                 Path(tmp)
                 / "discord_inflight"
                 / "claude"
-                / "1509350490461180105.json"
+                / "74021.json"
             )
             path.parent.mkdir(parents=True)
             path.write_text(
                 json.dumps(
                     {
-                        "channel_id": 1509350490461180105,
+                        "channel_id": 74021,
                         "user_msg_id": 9100000000000000123,
                         "full_response": "[E2E:E18:OK]\n\n",
                         "any_tool_used": True,
@@ -1848,9 +1848,9 @@ class ControlFlowPrimitives(unittest.TestCase):
             result = self.wait_for_provider_hold(
                 runtime_root=tmp,
                 provider="claude",
-                channel_id="1509350490461180105",
+                channel_id="74021",
                 expected_identity={
-                    "channel_id": "1509350490461180105",
+                    "channel_id": "74021",
                     "user_msg_id": "9100000000000000123",
                 },
                 ok_marker="[E2E:E18:OK]",

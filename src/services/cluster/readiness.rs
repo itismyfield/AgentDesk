@@ -468,11 +468,11 @@ fn collect_provider(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
-pub mod fixture;
+pub use tests::ScopedExecutionProbe;
 
 fn readiness_probe(kind: &ProviderKind) -> Option<crate::services::provider::ProviderRuntimeProbe> {
     if *kind != ProviderKind::Claude

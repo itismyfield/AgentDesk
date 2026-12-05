@@ -45,6 +45,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rquickjs",
+ "same-file",
  "serde",
  "serde_json",
  "serde_yaml",

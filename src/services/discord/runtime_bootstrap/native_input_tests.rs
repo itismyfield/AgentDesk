@@ -296,8 +296,8 @@ fn sigterm_child(dir: std::path::PathBuf, mode: Child) {
         };
         match mode {
             Child::AloneLeaseFailed => {
-                // run_bot's failed-lease return (runtime_bootstrap.rs:367-371).
-                claude.restart.shutdown_remaining.fetch_sub(1, Ordering::AcqRel);
+                super::super::super::gateway_lease::GatewayLeaseOutcome::Failed
+                    .release_boot_slot(&claude);
                 println!("LEASE_FAILED remaining={}", slots.load(Ordering::SeqCst));
             }
             Child::AlonePreferred => {
@@ -415,6 +415,55 @@ fn assert_ended(test: &str, marker: &str, default: bool) -> Vec<String> {
 
 fn child_mode() -> Option<std::path::PathBuf> {
     std::env::var(CHILD_DIR).ok().map(Into::into)
+}
+
+#[tokio::test]
+async fn real_sigterm_ends_process_after_lease_failure_in_either_release_order() {
+    use super::super::super::gateway_lease::GatewayLeaseOutcome;
+    use super::super::super::shutdown::run_bot_spawn_sigterm_handler;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    const TEST: &str = "real_sigterm_ends_process_after_lease_failure_in_either_release_order";
+    if let Some(dir) = child_mode() {
+        let claude = barrier(2);
+        let codex = crate::services::discord::make_shared_data_for_tests_with_barrier(
+            None,
+            claude.restart.shutdown_remaining.clone(),
+        );
+        let handler = run_bot_spawn_sigterm_handler(&codex, ProviderKind::Codex);
+        if dir.join("peer-first").exists() {
+            println!("PEER_ARMED");
+            await_within(handler, WAIT_CAP).await.unwrap();
+            assert_eq!(remaining(&claude), 1);
+            println!("PEER_RELEASED");
+            GatewayLeaseOutcome::Failed.release_boot_slot(&claude);
+            std::future::pending::<()>().await;
+        } else {
+            GatewayLeaseOutcome::Failed.release_boot_slot(&claude);
+            assert_eq!(remaining(&claude), 1);
+            println!("CLAUDE_RELEASED");
+            await_within(handler, WAIT_CAP).await.unwrap();
+            panic!("peer handler returned without exiting");
+        }
+        return;
+    }
+
+    for (peer_first, ready, first_release) in [
+        (true, "PEER_ARMED", "PEER_RELEASED"),
+        (false, "CLAUDE_RELEASED", "CLAUDE_RELEASED"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        if peer_first {
+            std::fs::write(dir.path().join("peer-first"), "").unwrap();
+        }
+        let (status, seen) = run_sigterm_child_in(TEST, ready, dir.path());
+        assert!(
+            seen.iter().any(|line| line.contains(first_release)),
+            "{seen:?}"
+        );
+        let status = status.unwrap_or_else(|| panic!("SIGTERM timed out: {seen:?}"));
+        assert_eq!(status.code(), Some(0), "{status:?} {seen:?}");
+    }
 }
 
 /// (나) Codex already serves: Claude in its retry wait starts nothing, both slots go, exit 0.
@@ -542,10 +591,12 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
     use crate::services::cluster::intake_worker_capabilities::{
         capabilities_with_runtime_state, node_awaits_gateway,
     };
+    use crate::services::cluster::readiness::ScopedExecutionProbe;
     use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
     use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
     let (_guards, instance) = configure_preferred_node(dir);
+    let _readiness = ScopedExecutionProbe::install(&[("claude", true)]);
     let database = std::fs::read_to_string(dir.join("test-database")).unwrap();
     let base = crate::db::postgres::postgres_test_database_url_base().unwrap();
     let pool = crate::db::postgres::connect_test_pool_with_max_connections(

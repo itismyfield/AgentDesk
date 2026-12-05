@@ -4,7 +4,7 @@ use super::gateway_lease::{
 };
 use super::*;
 use crate::db::postgres;
-use crate::services::cluster::readiness::fixture::ScopedExecutionProbe;
+use crate::services::cluster::readiness::ScopedExecutionProbe;
 use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -17,6 +17,7 @@ use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
 
+pub(in crate::services::tui_o) mod exclusion_reason;
 pub mod input_notices;
 mod piece;
 pub use piece::PieceRecord;
@@ -234,7 +235,7 @@ pub struct LedgerState {
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     reply_tos: BTreeMap<u64, u64>,
     latest: HashMap<(UnitKey, u32), u64>,
-    excluded: BTreeMap<UnitKey, String>,
+    excluded: BTreeMap<UnitKey, exclusion_reason::ExclusionReason>,
     gc: HashMap<SourceId, Vec<(u64, u64)>>,
     resolved: HashMap<SourceId, (u64, Option<Box<BoundaryEvidence>>)>,
     violation: Option<String>,
@@ -312,7 +313,9 @@ impl LedgerState {
     }
 
     pub fn excluded(&self, unit_key: &UnitKey) -> Option<&str> {
-        self.excluded.get(unit_key).map(String::as_str)
+        self.excluded
+            .get(unit_key)
+            .map(exclusion_reason::ExclusionReason::as_str)
     }
 
     /// Native tools whose recorded disposition must survive a runtime switch change.
@@ -322,7 +325,7 @@ impl LedgerState {
             .filter(|(key, reason)| {
                 key.kind == super::super::shadow::UnitKind::Tool
                     && !key.native_key.contains('#')
-                    && reason.as_str() == "tool_call_card"
+                    && reason.as_str() == exclusion_reason::TOOL_CALL_CARD
             })
             .map(|(key, _)| key.clone())
             .collect()
@@ -333,7 +336,7 @@ impl LedgerState {
         let excluded = self
             .excluded
             .iter()
-            .filter(|(_, reason)| reason.as_str() != "tool_call_card")
+            .filter(|(_, reason)| reason.as_str() != exclusion_reason::TOOL_CALL_CARD)
             .map(|(key, _)| key);
         excluded
             .chain(self.latest.keys().map(|(key, _)| key))
@@ -640,7 +643,10 @@ impl LedgerState {
                 self.resolve(serial, PieceOutcome::Unresolved(reason), at)
             }
             LedgerEntry::Excluded { unit_key, reason } => {
-                self.excluded.insert(unit_key, reason);
+                self.excluded.insert(
+                    unit_key,
+                    exclusion_reason::ExclusionReason::from_owned(reason),
+                );
             }
             LedgerEntry::SpoolGc {
                 source,
