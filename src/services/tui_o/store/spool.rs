@@ -645,6 +645,14 @@ impl ChannelStore {
         source: &SourceId,
         mut visit: impl FnMut(SpoolFrame, u32),
     ) -> Result<(), StoreError> {
+        self.for_each_frame_with_ledger(source, |frame, version, _| visit(frame, version))
+    }
+
+    pub(in crate::services::tui_o) fn for_each_frame_with_ledger(
+        &mut self,
+        source: &SourceId,
+        mut visit: impl FnMut(SpoolFrame, u32, &LedgerState),
+    ) -> Result<(), StoreError> {
         self.mutate(|store| {
             let spool = store
                 .sources
@@ -654,7 +662,7 @@ impl ChannelStore {
             for segment in &spool.segments {
                 scan_segment(&segment.path, |frame| {
                     if frame.end() <= through {
-                        visit(frame, segment.identity_version);
+                        visit(frame, segment.identity_version, &store.ledger);
                     }
                 })?;
             }

@@ -1314,9 +1314,9 @@ mod active_bridge_turn_guard_tests {
 
         let mut state = InflightTurnState::new(
             ProviderKind::Codex,
-            4_000_000_000_008_477_400,
+            900_000_000_008_476_101,
             Some("adk-cdx".to_string()),
-            900_000_000_008_476_100,
+            900_000_000_008_476_102,
             1_520_972_895_491_325_952,
             1_520_975_526_431_424_663,
             "deploy release".to_string(),
