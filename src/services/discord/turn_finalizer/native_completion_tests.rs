@@ -401,9 +401,12 @@ async fn native_claude_tool_offsets_persist_pg() {
 }
 
 #[tokio::test]
-async fn native_completion_settles_the_input_hourglass_pg() {
+async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::discord::turn_view_reconciler::TurnViewTarget;
+    use crate::services::discord::turn_view_reconciler::{
+        TurnViewTarget, note_intake_turn_cleared, note_intake_turn_completed,
+        sweep_orphan_tui_anchor_reactions,
+    };
     use crate::services::tui_o::cutover::test_override::force_channels;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use poise::serenity_prelude::MessageId;
@@ -444,13 +447,55 @@ async fn native_completion_settles_the_input_hourglass_pg() {
     await_within(fixture.restore(&shared), WAIT_CAP).await;
 
     let cleared = on_disk(row.channel_id).is_none() && cleanup_complete(&f);
+    let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
+    for _ in 0..3 {
+        await_within(
+            sweep_orphan_tui_anchor_reactions(&shared, &ProviderKind::Claude),
+            WAIT_CAP,
+        )
+        .await;
+        // A late watcher commit can carry the captured turn after the native row is gone.
+        assert!(
+            await_within(
+                note_intake_turn_completed(
+                    &shared,
+                    &http,
+                    target.channel_id,
+                    target.message_id,
+                    row.born_generation,
+                    "tmux_watcher_terminal_commit",
+                ),
+                WAIT_CAP,
+            )
+            .await
+        );
+    }
+    assert!(
+        await_within(
+            note_intake_turn_cleared(
+                &shared,
+                &http,
+                target.channel_id,
+                target.message_id,
+                row.born_generation,
+                "clear",
+            ),
+            WAIT_CAP,
+        )
+        .await
+    );
+
     let mut visible = BTreeSet::from(['⏳', '📬']);
+    let mut checkmark_ops = Vec::new();
     for op in shared
         .turn_view_reconciler
         .ops()
         .into_iter()
         .filter(|op| op.target == target)
     {
+        if op.emoji == '✅' {
+            checkmark_ops.push(op.add);
+        }
         if op.add {
             visible.insert(op.emoji);
         } else {
@@ -461,6 +506,11 @@ async fn native_completion_settles_the_input_hourglass_pg() {
     assert!(
         cleared,
         "the restored turn completed and released its inflight row"
+    );
+    assert_eq!(
+        checkmark_ops,
+        [true],
+        "the completed input's checkmark flickered"
     );
     assert_eq!(
         visible,

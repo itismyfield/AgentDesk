@@ -97,6 +97,9 @@ pub struct AgentChannelConfig {
     pub provider: Option<String>,
     #[serde(default, alias = "tuiHosting", skip_serializing_if = "Option::is_none")]
     pub tui_hosting: Option<bool>,
+    /// Keep this channel's TUI output alarms separate from operational health.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e2e_cell: Option<bool>,
     /// Per-channel runtime override, using the provider runtime vocabulary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
@@ -148,6 +151,7 @@ impl Default for AgentChannelConfig {
             workspace: None,
             provider: None,
             tui_hosting: None,
+            e2e_cell: None,
             runtime: None,
             model: None,
             reasoning_effort: None,

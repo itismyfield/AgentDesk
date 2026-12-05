@@ -73,7 +73,13 @@ pub async fn record(
                 && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
                 && saved.range == Some([evidence.range.0, evidence.range.1])
             {
-                o_pending::mark_done(shared, &row, MessageId::new(row.user_msg_id)).await;
+                o_pending::mark_done(
+                    shared,
+                    &row,
+                    MessageId::new(row.user_msg_id),
+                    "native_input_turn_done",
+                )
+                .await;
             }
             write(shared, &row, &source.session_id, &body, &events, actor).await;
         }
