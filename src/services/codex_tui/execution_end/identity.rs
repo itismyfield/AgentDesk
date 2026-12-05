@@ -138,8 +138,11 @@ fn fresh_source_evidence(
     if context.launch_mode != "fresh" || context.expected_native_session_id.is_some() {
         return Err("source is not a fresh execution".into());
     }
-    if context.source_policy.as_deref() != policy {
-        return Err("fresh source policy differs from the launch contract".into());
+    let actual_policy = context.source_policy.as_deref();
+    if actual_policy != policy {
+        let actual = actual_policy.unwrap_or("absent");
+        let contract = policy.unwrap_or("Herdr");
+        return Err(format!("fresh policy {actual} outside {contract} contract"));
     }
     if !source
         .created_at
