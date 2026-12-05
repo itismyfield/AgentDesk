@@ -995,6 +995,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         (203, &["table:transcript_rotation_requests"]),
         (204, &["column:message_outbox.custody_notice_validated"]),
         (205, &["table:release_notes"]),
+        (206, &["column:audit_logs.detail"]),
         (207, &["index:idx_session_transcripts_dispatch_id"]),
         (
             208,
