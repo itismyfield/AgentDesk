@@ -126,7 +126,7 @@ async fn filter(State(filter): State<PeerFilter>, req: Request, next: Next) -> R
             peer_ip = %peer,
             peer_class = %class.as_str(),
             method = %req.method(),
-            path = req.uri().path(),
+            path = super::redact_hook_path(req.uri().path()),
             mode = filter.mode.as_str(),
             flagged_total = total,
             "peer filter: request from outside loopback/Tailscale"
