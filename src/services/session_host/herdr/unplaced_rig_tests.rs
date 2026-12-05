@@ -864,6 +864,8 @@ async fn a_resolver_that_holds_the_lease_excludes_the_next_until_it_retires_pg()
     let rig = Rig::new().await;
     let host = rig.host();
     let n = rig.lost_create(&host).await;
+    let residue = rig.state().workspaces[0].panes[0].clone();
+    let user = rig.state().workspace(KEY);
     let (reached, paused) = mpsc::channel();
     let (resume, resumed) = mpsc::channel();
     let paused_host: Arc<dyn HerdrLaunchHost> = Arc::new(Paused {
@@ -926,18 +928,22 @@ async fn a_resolver_that_holds_the_lease_excludes_the_next_until_it_retires_pg()
         (current.state, current.execution_nonce.as_str()),
         (HostedState::Pending, m.as_str())
     );
-    assert_eq!(rig.state().labels(), [KEY, KEY]);
-    assert_eq!(
-        rig.state().removed.len(),
-        0,
-        "the lost create's shell has no launch token"
-    );
     {
         let herdr = rig.state();
-        let pane = &current.location.unwrap().pane_id;
+        let pane = current.location.unwrap().pane_id;
+        assert_eq!(
+            herdr.removed,
+            [residue],
+            "remove only the lost create's shell"
+        );
+        assert_eq!(herdr.labels(), [KEY, KEY]);
+        assert_eq!(herdr.workspaces[0].panes, [user]);
+        assert_eq!(herdr.workspaces[1].panes, [pane.clone()]);
+        assert_eq!(herdr.workspaces[1].tokens, json!({"adk_launch": m}));
+        assert_eq!(herdr.inputs, 1);
         assert!(
             herdr
-                .foreground(pane)
+                .foreground(&pane)
                 .iter()
                 .all(|pid| herdr.procs[pid].alive),
             "M lives"
