@@ -80,19 +80,19 @@ mod tests {
     fn recipient_ids_are_trimmed_ordered_and_unique() {
         assert_eq!(
             normalize_discord_recipient_ids(&[
-                " 1469509284508340276 ".to_string(),
+                " 900000000000084765 ".to_string(),
                 "1469509284508340277".to_string(),
             ])
             .unwrap(),
             vec![
-                "1469509284508340276".to_string(),
+                "900000000000084765".to_string(),
                 "1469509284508340277".to_string(),
             ]
         );
         assert_eq!(
             normalize_discord_recipient_ids(&[
-                "1469509284508340276".to_string(),
-                "1469509284508340276".to_string(),
+                "900000000000084765".to_string(),
+                "900000000000084765".to_string(),
             ]),
             Err(DiscordRecipientIdListError::InvalidOrDuplicate)
         );

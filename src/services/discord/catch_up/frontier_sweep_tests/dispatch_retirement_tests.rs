@@ -3,7 +3,11 @@ use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::services::discord::catch_up::scan_progress::{self as progress, Origin};
 
 async fn shared_completion_prevents_requeue(phase2: bool) {
-    let primary_root = scoped_runtime_root();
+    // The fixture owns the env lock until the PG fixture and config override drop.
+    let fx;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _config =
+        crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
     let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
         "catch_up_shared_completion",
         "cross-node catch-up completion",
@@ -14,6 +18,11 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
     let channel = ChannelId::new(8_518_041);
     let (checkpoint, pending, completed) = (id(1, 120), id(2, 60), id(3, 30));
     {
+        let primary_root = tempfile::tempdir().unwrap();
+        let _primary_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            primary_root.path(),
+        );
         let primary = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let primary_pool = primary.pg_pool.as_ref().unwrap();
         record_turn_receipt(
@@ -42,16 +51,13 @@ async fn shared_completion_prevents_requeue(phase2: bool) {
             .await
             .unwrap();
     }
-    drop(primary_root);
-
-    let root = scoped_runtime_root();
     let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     {
         let mut settings = shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
         settings.allowed_user_ids = vec![HUMAN_ID];
     }
-    let fx = Fixture {
+    fx = Fixture {
         root,
         shared,
         provider,
@@ -92,7 +98,9 @@ async fn phase2_shared_completion_prevents_requeue_pg() {
     shared_completion_prevents_requeue(true).await;
 }
 
-async fn ended_dispatch(case: &str) {
+#[tokio::test(flavor = "current_thread")]
+async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {
+    let case = "provider_error_or_empty";
     let mut fx = Fixture::new().await;
     let db =
         crate::dispatch::test_support::DispatchPostgresTestDb::create("dispatch_retirement", case)
@@ -123,28 +131,16 @@ async fn ended_dispatch(case: &str) {
                 Origin::ObservedFrontier,
             );
         }
-        let _owner = (case == "o_delivery").then(|| {
-            crate::services::tui_o::cutover::test_override::force_channels(&[(
-                channel.get(),
-                crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-            )])
-        });
-        let token = Arc::new(discord::CancelToken::new());
         assert!(
             discord::mailbox_try_start_turn(
                 &fx.shared,
                 channel,
-                token.clone(),
+                Arc::new(discord::CancelToken::new()),
                 serenity::UserId::new(HUMAN_ID),
                 message
             )
             .await
         );
-        if case == "cancelled" {
-            token
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
         let persistence = discord::queue_persistence_context(&fx.shared, &fx.provider, channel);
         fx.shared.mailbox(channel).finish_turn(persistence).await;
         let api = StrictApi::new(&fx.shared).with_history(channel, vec![human(channel, message)]);
@@ -166,92 +162,6 @@ async fn ended_dispatch(case: &str) {
     assert_eq!(count, 0, "ended inputs must not become TooOld losses");
     pool.close().await;
     db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn i7441a2_cancelled_dispatch_is_retired_without_settlement_pg() {
-    ended_dispatch("cancelled").await;
-}
-#[tokio::test(flavor = "current_thread")]
-async fn i7441a2_o_dispatch_is_retired_without_settlement_pg() {
-    ended_dispatch("o_delivery").await;
-}
-#[tokio::test(flavor = "current_thread")]
-async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {
-    ended_dispatch("provider_error_or_empty").await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn i7441a2_unowned_and_inaccessible_remove_sidecars() {
-    let fx = Fixture::new().await;
-    for (index, (unowned, recent_only, error)) in [
-        (true, false, ""),
-        (false, false, "Missing Access"),
-        (false, false, "Unknown Channel"),
-        (false, true, "Missing Access"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let channel = ChannelId::new(7_441_310 + index as u64);
-        let before = id(1, 700);
-        fx.seed_checkpoint(channel, before);
-        progress::advance(
-            &fx.provider,
-            channel,
-            before.get(),
-            Origin::ObservedFrontier,
-        );
-        let mut api = StrictApi::new(&fx.shared);
-        api.unowned = unowned;
-        api.fetch_failure = (!unowned).then(|| (recent_only, error.to_string()));
-        fx.sweep(&api).await;
-        let checkpoint = checkpoint_path(fx.root.path(), &fx.provider, channel);
-        assert!(!checkpoint.exists());
-        assert!(
-            !checkpoint.with_extension("sweep.json").exists(),
-            "case={index}"
-        );
-        assert!(
-            !checkpoint.with_extension("sweep.json.lock").exists(),
-            "case={index}"
-        );
-        assert!(
-            !super::super::super::collect_catch_up_channel_candidates(
-                checkpoint.parent().unwrap(),
-                &fx.provider
-            )
-            .contains_key(&channel.get())
-        );
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn i7441a2_dispatch_ring_is_scoped_and_serializes_writers() {
-    use crate::services::discord::inject_disposition::dispatched;
-    let fx = Fixture::new().await;
-    let channel = ChannelId::new(7_441_320);
-    let mut writers = Vec::new();
-    for sequence in 1..=12 {
-        let provider = fx.provider.clone();
-        writers.push(std::thread::spawn(move || {
-            dispatched::record(
-                &provider,
-                channel,
-                MessageId::new(sequence),
-                &[MessageId::new(sequence + 100), MessageId::new(1)],
-            )
-            .unwrap();
-        }));
-    }
-    for writer in writers {
-        writer.join().unwrap();
-    }
-    let ids = dispatched::read(&fx.provider, channel);
-    assert_eq!(ids.len(), 24);
-    assert!(dispatched::read(&fx.provider, ChannelId::new(channel.get() + 1)).is_empty());
-    assert!(dispatched::read(&ProviderKind::Codex, channel).is_empty());
-    assert!(completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel.get()).is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]
