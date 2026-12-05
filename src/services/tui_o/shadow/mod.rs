@@ -10,6 +10,7 @@ pub mod unit_plan;
 
 pub mod tap;
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,43 @@ pub struct UnitKey {
     pub provider: ShadowProvider,
     pub native_key: String,
     pub kind: UnitKind,
+}
+
+/// A borrowed unit identity with the same field order for hashing as `UnitKey`.
+#[derive(Clone, Copy, Hash)]
+pub(super) struct UnitKeyRef<'a> {
+    pub channel_id: u64,
+    pub provider: ShadowProvider,
+    pub native_key: &'a str,
+    pub kind: UnitKind,
+}
+
+impl<'a> From<&'a UnitKey> for UnitKeyRef<'a> {
+    fn from(key: &'a UnitKey) -> Self {
+        Self {
+            channel_id: key.channel_id,
+            provider: key.provider,
+            native_key: &key.native_key,
+            kind: key.kind,
+        }
+    }
+}
+
+impl UnitKeyRef<'_> {
+    pub(super) fn unit_hash(self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        self.hash(&mut hash);
+        hash.finish()
+    }
+
+    pub(super) fn into_owned(self) -> UnitKey {
+        UnitKey {
+            channel_id: self.channel_id,
+            provider: self.provider,
+            native_key: self.native_key.to_owned(),
+            kind: self.kind,
+        }
+    }
 }
 
 /// Transcript identity: a path is the same source only while dev/ino stay equal.
