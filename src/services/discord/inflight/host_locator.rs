@@ -168,6 +168,7 @@ impl InflightTurnState {
 
 #[cfg(test)]
 mod tests {
+    use super::super::parse_inflight_state_content;
     use super::*;
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::provider::ProviderKind;
@@ -195,38 +196,42 @@ mod tests {
 
     #[test]
     fn rows_without_a_locator_keep_their_exact_bytes_for_every_runtime_kind() {
-        let kinds = [
-            RuntimeHandoffKind::LegacyTmuxWrapper,
-            RuntimeHandoffKind::ClaudeTui,
-            RuntimeHandoffKind::CodexTui,
-            RuntimeHandoffKind::ProcessBackend,
-        ];
-        let literals = [
-            "legacy_tmux_wrapper",
-            "claude_tui",
-            "codex_tui",
-            "process_backend",
-        ];
-        for (kind, literal) in kinds
-            .into_iter()
-            .map(Some)
-            .zip(literals.map(Some))
-            .chain([(None, None)])
+        let without_runtime = serde_json::to_string_pretty(&row(None)).unwrap();
+        let process_backend = without_runtime.replacen(
+            r#""runtime_kind": null"#,
+            r#""runtime_kind": "process_backend""#,
+            1,
+        );
+        for (literal, written) in [
+            (RuntimeHandoffKind::LegacyTmuxWrapper, "legacy_tmux_wrapper"),
+            (RuntimeHandoffKind::ClaudeTui, "claude_tui"),
+            (RuntimeHandoffKind::CodexTui, "codex_tui"),
+        ]
+        .map(|(kind, literal)| {
+            (
+                Some(literal),
+                serde_json::to_string_pretty(&row(Some(kind))).unwrap(),
+            )
+        })
+        .into_iter()
+        .chain([
+            (Some("process_backend"), process_backend),
+            (None, without_runtime),
+        ])
         {
-            let written = serde_json::to_string_pretty(&row(kind)).unwrap();
             if let Some(literal) = literal {
                 assert!(written.contains(&format!("\"runtime_kind\": \"{literal}\"")));
             }
             assert!(
                 !written.contains("host_locator"),
-                "{kind:?}: a row without a locator must not gain the key"
+                "{literal:?}: a row without a locator must not gain the key"
             );
-            let restored: InflightTurnState = serde_json::from_str(&written).unwrap();
-            assert_eq!(restored.host_locator, None, "{kind:?}");
+            let restored = parse_inflight_state_content(&written).unwrap();
+            assert_eq!(restored.host_locator, None, "{literal:?}");
             assert_eq!(
                 serde_json::to_string_pretty(&restored).unwrap(),
                 written,
-                "{kind:?}: an old row must re-serialize byte-identically"
+                "{literal:?}: an old row must re-serialize byte-identically"
             );
         }
     }
