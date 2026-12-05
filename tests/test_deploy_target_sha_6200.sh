@@ -400,7 +400,7 @@ SH
     printf 'not yet deployed\n' >"$SEED/pending-code"
     git -C "$SEED" add pending-code
     git -C "$SEED" commit --quiet -m 'unreleased code change'
-    for body in updated original; do
+    for body in updated original 'updated again'; do
         case "$body" in
             original) cp "$REPO_ROOT/$guide" "$SEED/$guide" ;;
             *) printf '%s\n' "$body" >"$SEED/$guide" ;;
@@ -425,6 +425,19 @@ SH
         done
         git -C "$LEADER" restore -- "$guide"
     done
+    (
+        . "$REPO_ROOT/scripts/lib/deploy_runtime_guide.sh"
+        REPO="$LEADER"
+        ADK_REL="$LEADER.release"
+        DEPLOY_TARGET_SHA="$release_sha"
+        printf 'old guide\n' >"$ADK_REL/$guide"
+        _install_release_runtime_guide
+        cmp "$ADK_REL/$guide" "$SEED/$guide"
+        rm "$ADK_REL/$guide"
+        mkdir "$ADK_REL/$guide"
+        out="$(_install_release_runtime_guide 2>&1)"
+        grep -q 'continuing the binary rollout' <<<"$out"
+    ) || return 1
     [ ! -e "$GUIDE_UNEXPECTED_CALLS" ]
 )
 runtime_guide_deploy || fail_test "guide-only releases must update both copies without a build or restart"

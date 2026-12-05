@@ -915,6 +915,14 @@ fn runtime_guide_uses_profile_budget_and_rereads_file() {
     let restored = build(DispatchProfile::Full, SharedPromptProfile::Full);
     assert!(restored.system_prompt.contains("REWRITTEN GUIDE"));
 
+    let shipped_guide = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../prompts/agentdesk-runtime-guide.md");
+    std::fs::copy(shipped_guide, &guide_path).expect("install checked-in runtime guide");
+    let shipped = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(shipped.system_prompt.contains(
+        "agentdesk discord-sendfile \"<filepath>\" --channel 1 --key discord_1a7674eb4ee78df7"
+    ));
+
     let shared_path = crate::runtime_layout::shared_prompt_path(root.path());
     std::fs::create_dir_all(shared_path.parent().unwrap()).unwrap();
     std::fs::write(
