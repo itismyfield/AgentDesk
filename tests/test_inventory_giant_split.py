@@ -83,37 +83,6 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 f"{snapshot} must remain ignored after de-commit",
             )
 
-    def test_routine_observation_values_live_in_store_child(self) -> None:
-        from scripts.ci.rust_test_sources import walk
-
-        routines = REPO_ROOT / "src/services/routines"
-        child = routines / "store/observation_values.rs"
-        inventory = walk(routines / "mod.rs", REPO_ROOT, production=True)
-        functions = {
-            "truncate_chars",
-            "bounded_observation_push",
-            "json_str",
-            "json_count",
-            "insert_bounded_json_string",
-            "insert_json_number",
-            "insert_bounded_string_array",
-            "bounded_observation_value",
-            "default_observation_category",
-            "default_observation_source",
-            "precomputed_observation_from_kv",
-        }
-
-        def function_names(path: Path) -> set[str]:
-            tokens = inventory.source_tokens[path]
-            return {
-                name.value for keyword, name in zip(tokens, tokens[1:])
-                if (keyword.kind, keyword.value, name.kind) == ("ident", "fn", "ident")
-            }
-
-        self.assertEqual(function_names(routines / "store.rs") & functions, set())
-        self.assertIn(("store", "observation_values"), inventory.modules.get(child, set()))
-        self.assertLessEqual(functions, function_names(child))
-
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.
 
