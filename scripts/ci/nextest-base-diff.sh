@@ -50,7 +50,9 @@ fetch_main_baseline() {
     [ -n "$run_id" ] || continue
     # gh refuses to overwrite files, so an earlier candidate's partial download must not remain.
     rm -rf "$work/main"
-    if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name nextest-baseline --dir "$work/main"; then
+    if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name nextest-baseline --dir "$work/main" ||
+      { [ "$state" = completed/success ] && rm -rf "$work/main" &&
+        gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name nextest-reused --dir "$work/main"; }; then
       echo "CI Main nextest-baseline for $sha from run $run_id ($state)" | tee -a "$summary"
       return 0
     fi
