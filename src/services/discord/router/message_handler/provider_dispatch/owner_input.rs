@@ -1014,15 +1014,9 @@ async fn start_idle(
         refusal: refusal.clone(),
     };
     let now = (std::time::SystemTime::now(), std::time::Instant::now());
-    let restore = crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-    let mut intervention = restore(front.1, now.0, now.1);
-    // The merged originals start as one input, joined as the legacy queue joins them.
-    for item in owner.claim.followers() {
-        intervention.text = format!("{}\n{}", intervention.text, item.text);
-        intervention
-            .pending_uploads
-            .extend(item.pending_uploads.iter().cloned());
-    }
+    let join = crate::services::turn_orchestrator::pending_queue_persistence::joined_intervention;
+    // The merged originals start as one input naming all their sources.
+    let intervention = join(front.1, owner.claim.followers(), now);
     #[cfg(test)]
     let owner = match tests::idle::root_recovery_launch(channel, owner, &intervention.text) {
         Ok(owner) => owner,
