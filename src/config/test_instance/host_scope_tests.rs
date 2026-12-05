@@ -283,6 +283,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
     let residue = Residue {
         pane_id: "foreign-pane".into(),
         label: "foreign-workspace".into(),
+        token: None,
         root: crate::db::dispatched_sessions::hosted_execution::ProcessStamp {
             pid: 42,
             start: "darwin:1000.0".into(),
