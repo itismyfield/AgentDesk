@@ -78,6 +78,9 @@ class GiantFileProgressTest(unittest.TestCase):
             self.assertIn("WARNING: giant growth: src/fixture.rs: +1 raw lines", err.getvalue())
             self.assertIn("src/fixture.rs: +1 raw lines", summary.read_text())
 
+    def test_deleted_cli_migrate_apply_has_no_baseline_pin(self):
+        self.assertNotIn("src/cli/migrate/apply.rs", P.base_pins(ROOT))
+
     def test_invalid_pin_authority_and_loader_exception_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

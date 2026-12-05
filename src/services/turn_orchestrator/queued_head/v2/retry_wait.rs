@@ -8,6 +8,7 @@ const FIRST_WAIT_MS: u64 = 30_000;
 #[cfg(unix)]
 const MAX_WAIT_MS: u64 = 300_000;
 #[cfg(unix)]
+const IDLE_OBSERVER_RETRIES: u32 = 2;
 pub(super) use super::super::v2_types::retry_wait::RetryCause;
 pub(super) use super::super::v2_types::retry_wait::RetryWait;
 
@@ -20,7 +21,39 @@ impl Owner {
     /// Whether `front` sits in an armed wait, which its grant waits out.
     pub fn retry_waiting(&self, front: &Front) -> bool {
         let wait = self.snapshot.retry.wait.as_ref();
-        wait.is_some_and(|wait| wait.armed && holds(wait, front))
+        wait.is_some_and(|wait| {
+            wait.armed && wait.cause != RetryCause::IdleUnobserved && holds(wait, front)
+        })
+    }
+
+    /// Retry a missing observer even without an attachment wake. Under the staged policy the
+    /// original's readiness deadline settles it after the automatic retries stop.
+    #[cfg(unix)]
+    pub fn retry_idle_observer(
+        &mut self,
+        front: &Front,
+        now: u64,
+        staged: bool,
+    ) -> Result<bool, String> {
+        if !self.claimed(front.1.message_id, front) {
+            return Ok(false);
+        }
+        let exhausted = self.snapshot.retry.wait.as_ref().is_some_and(|wait| {
+            holds(wait, front)
+                && wait.cause == RetryCause::IdleUnobserved
+                && wait.attempts >= IDLE_OBSERVER_RETRIES
+        });
+        if !exhausted {
+            self.enter_retry_wait(front, RetryCause::IdleUnobserved, now)?;
+            return Ok(true);
+        }
+        if staged {
+            self.disarm(|wait| holds(wait, front) && wait.cause == RetryCause::IdleUnobserved)?;
+        } else {
+            let hold = self.hold_readiness(front, "idle_unobserved", now)?;
+            self.retain_capped_front(&hold, now)?;
+        }
+        Ok(false)
     }
 
     /// The grant `grant` of `front`, refused before any claim, waits as `cause`; it is spent.
@@ -68,11 +101,18 @@ impl Owner {
         let mut next = self.snapshot.clone();
         // The same execution keeps its consumed dues; another one starts over.
         let attempts = (next.retry.wait.as_ref())
-            .filter(|wait| holds(wait, front) && wait.cause.nonce() == cause.nonce())
+            .filter(|wait| {
+                holds(wait, front)
+                    && match cause.nonce() {
+                        Some(nonce) => wait.cause.nonce() == Some(nonce),
+                        None => wait.cause == cause,
+                    }
+            })
             .map_or(0, |wait| wait.attempts);
         next.retry.seq += 1;
         let wait_seq = next.retry.seq;
         let backoff = FIRST_WAIT_MS.saturating_mul(1u64 << attempts.min(8));
+        let attempts = attempts.saturating_add(u32::from(cause == RetryCause::IdleUnobserved));
         next.retry.wait = Some(RetryWait {
             ticket: front.0.clone(),
             front: refused::refused_member(&front.1),
@@ -179,7 +219,9 @@ impl SnapshotV2 {
     pub(super) fn consume_retry_due(&mut self, now: u64) {
         let due = self.retry.wait.as_mut();
         if let Some(wait) = due.filter(|wait| wait.armed && now >= wait.due_at_ms) {
-            wait.attempts = wait.attempts.saturating_add(1);
+            if wait.cause != RetryCause::IdleUnobserved {
+                wait.attempts = wait.attempts.saturating_add(1);
+            }
             wait.armed = false;
         }
     }
