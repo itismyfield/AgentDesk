@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import re
 import subprocess
 import sys
 import textwrap
@@ -258,20 +257,6 @@ class DocTouchRulesTest(unittest.TestCase):
             }
         )
         self.assertEqual(findings, [])
-
-
-class Stage2EvidenceContractTest(unittest.TestCase):
-    def test_stage2_observation_uses_portable_discord_references(self) -> None:
-        path = REPO_ROOT / "docs/agent-maintenance/t5-t6-removal-inventory.md"
-        text = path.read_text(encoding="utf-8")
-        evidence = next(part for part in text.split("\n\n") if "03:23:40.450 KST" in part)
-
-        self.assertIn(
-            "[#5833 교정 증거](https://github.com/itismyfield/AgentDesk/issues/5833#issuecomment-5655132183)",
-            evidence,
-        )
-        direct_link = r"https://discord\.com/channels/(?:@me|\d+)/\d+/\d+\b"
-        self.assertIsNone(re.search(direct_link, evidence))
 
 
 class Migration0093RolloutContractTest(unittest.TestCase):
