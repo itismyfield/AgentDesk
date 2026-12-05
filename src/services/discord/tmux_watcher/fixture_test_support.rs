@@ -121,6 +121,7 @@ pub async fn plan(
         &output,
     );
     let context = TerminalRelayPlanContext {
+        source_epoch: None,
         evidence_source: Some(file.unwrap_or((f.source.dev, f.source.ino))),
         http,
         shared,
