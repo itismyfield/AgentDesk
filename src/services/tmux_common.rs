@@ -3228,11 +3228,11 @@ assistant output
         // misclassified this as no-draft (idle ghost), so the recovery net never
         // fired and the turn was killed at 120s. It must now read as a DRAFT.
         let capture = "\
-❯ [User: 0hbujang (ID: 343742347365974026)] previous prompt
+❯ [User: 0hbujang (ID: 900000000004865321)] previous prompt
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   🤖 Opus(H) │ █░░░░░░░░░ │ 7%
   CLAUDE.md: 1, MCP: 2 │ Tools: 4 done
@@ -3329,7 +3329,7 @@ assistant output
         let capture = "\
 ✻ Crunched for 32s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] earlier follow-up
+❯ [User: 0hbujang (ID: 900000000004865321)] earlier follow-up
 ⏺ handled it
 ✻ Baked for 2s
 ─────────────────────────────────────────────────────────────────────────────

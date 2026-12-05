@@ -797,21 +797,21 @@ QUEUE_V2_SETTLED = FIXTURES / "saved/pending-queue-v2-settled-20261102T0952.json
 
 class RuntimeQueueWaitingInputs(unittest.TestCase):
     """A V2 queue file is busy only while it holds a queued, head or retained input."""
+    CHANNEL = "900000000008476294"  # synthetic; the file name and the lookup must name one channel
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.target = self.root / "discord_pending_queue/claude/discord_c2adc5461e12b989/1559670200419352696.json"
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.target = self.root / f"discord_pending_queue/claude/discord_c2adc5461e12b989/{self.CHANNEL}.json"
         self.target.parent.mkdir(parents=True)
         self.snapshot = json.loads(QUEUE_V2_SETTLED.read_text(encoding="utf-8"))
 
     def violations(self, payload):
         self.target.write_text(json.dumps(payload), encoding="utf-8")
         return driver._runtime_queue_violations(  # noqa: SLF001
-            runtime_root=self.root, provider="claude", channel_id="1559670200419352696")
+            runtime_root=self.root, provider="claude", channel_id=self.CHANNEL)
 
     def test_drained_v2_file_with_settled_metadata_is_not_waiting(self):
+        self.assertTrue(self.target.stem == self.CHANNEL, "queue file stem is not the synthetic channel")
         self.assertEqual(self.violations(self.snapshot), [])
 
     def test_each_waiting_input_kind_is_still_nonempty(self):
