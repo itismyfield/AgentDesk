@@ -200,6 +200,15 @@ class GiantFileRatchetCheck(unittest.TestCase):
     # The admission audit reads this; without it every run adds a metadata error.
     _HISTORY = {"scripts/ratchet_admission_history.toml": "schema_version = 1\nadmission = []\n"}
 
+    def test_postgres_and_health_api_stay_within_lowered_baselines(self) -> None:
+        baseline = giant_file_ratchet.load_giant_baseline(REPO_ROOT / self._BASELINE)
+        for path in ("src/db/postgres.rs", "src/server/routes/health_api.rs"):
+            with self.subTest(path=path):
+                source = (REPO_ROOT / path).read_text(encoding="utf-8")
+                production_lines, _ = giant_files._INVENTORY.split_prod_test_lines(source)
+                self.assertLessEqual(production_lines, baseline[path])
+                self.assertLessEqual(baseline[path], 1500)
+
     def test_real_pin_overrun_and_threshold_controls_reach_check_exit_code(self) -> None:
         path = "src/pinned.rs"
         cases = ((1000, 1000, False), (1001, 1000, True), (999, 500, False))
