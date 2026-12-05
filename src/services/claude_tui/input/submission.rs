@@ -1,7 +1,5 @@
 //! The one Claude TUI submission: a readiness wait where the entry needs one, one pre-paste read,
 //! an optional C-s, a bracketed paste, a fixed settle and one Enter. No pane is read after a key.
-#[cfg(unix)]
-use super::compact::TmuxControl;
 use super::*;
 #[cfg(unix)]
 use crate::services::claude_tui::busy_inject::{self, Outcome, Timing, screen, stash};
@@ -15,24 +13,12 @@ use crate::services::tui_input::submission::Refusal;
 use crate::services::tui_input::submission_tmux::SubmissionTmux;
 #[cfg(unix)]
 use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
-#[cfg(not(unix))]
-type TmuxControl<'a> = &'a ();
 
 pub(super) fn send(
     session: &str,
     prompt: &str,
     readiness: PromptReadinessKind,
     cancel: Option<&CancelToken>,
-) -> Result<(), SubmissionError> {
-    send_inner(session, prompt, readiness, cancel, None)
-}
-
-pub(super) fn send_inner(
-    session: &str,
-    prompt: &str,
-    readiness: PromptReadinessKind,
-    cancel: Option<&CancelToken>,
-    control: Option<&TmuxControl<'_>>,
 ) -> Result<(), SubmissionError> {
     guarded_outcome::capture_preparation(|| {
         // An invalid prompt fails here, before any readiness wait or key.
@@ -48,7 +34,7 @@ pub(super) fn send_inner(
         }
         wait_for_prompt_ready(session, readiness, cancel)
             .map_err(|error| preparation_hold::readiness_failure(session, error))?;
-        submit(session, prompt, &text, readiness, cancel, control)
+        submit(session, prompt, &text, readiness, cancel)
     })
 }
 
@@ -75,7 +61,6 @@ fn submit(
     text: &str,
     readiness: PromptReadinessKind,
     cancel: Option<&CancelToken>,
-    control: Option<&TmuxControl<'_>>,
 ) -> Result<(), SubmissionError> {
     let scope = submission_fence::idle_stash_scope();
     let request = Request {
@@ -86,7 +71,6 @@ fn submit(
         timing: &busy_inject::TIMING,
         warm: readiness == PromptReadinessKind::ProvenWarmFollowup,
         channel: scope.as_ref().map(|(_, context)| context.channel),
-        control,
     };
     let modal = std::cell::Cell::new(false);
     let result = match scope {
@@ -94,8 +78,8 @@ fn submit(
             InputRun::Refused(InputRefusal::IdentityMismatch)
         }
         Some((fence, context)) => {
-            let stash = control.is_none()
-                && (fence.stash_any_channel() || busy_inject::stash_enabled(Some(context.channel)));
+            let stash =
+                fence.stash_any_channel() || busy_inject::stash_enabled(Some(context.channel));
             let authority = ManagedAuthority {
                 fence,
                 session: session.into(),
@@ -125,7 +109,6 @@ fn submit(
     _text: &str,
     _readiness: PromptReadinessKind,
     _cancel: Option<&CancelToken>,
-    _control: Option<&TmuxControl<'_>>,
 ) -> Result<(), SubmissionError> {
     Err("claude tui input needs a unix tmux pane".to_string().into())
 }
@@ -147,7 +130,6 @@ struct Request<'a> {
     timing: &'a Timing,
     warm: bool,
     channel: Option<u64>,
-    control: Option<&'a TmuxControl<'a>>,
 }
 
 #[cfg(unix)]
@@ -164,7 +146,7 @@ fn run(
 ) -> InputRun {
     let session = request.session;
     composer_lock::try_with_composer_mutation_lock(session, || {
-        if !authority.admits(session) || request.control.is_some_and(|control| !control.current()) {
+        if !authority.admits(session) {
             return InputRun::Refused(InputRefusal::IdentityMismatch);
         }
         guarded_outcome::receipt(session, request.prompt);
@@ -174,13 +156,6 @@ fn run(
         let Ok(pane) = busy_inject::Pane::with_program(session, "tmux".into()) else {
             return InputRun::Refused(InputRefusal::IdentityMismatch);
         };
-        if request.control.is_some()
-            && !super::super::host_input::observe_draft(session)
-                .as_deref()
-                .is_some_and(super::super::readiness::empty_draft)
-        {
-            return refused(Refusal::NotReady);
-        }
         let park = match super::super::readiness::idle::before_paste(&pane, stash_allowed) {
             Ok(park) => park,
             Err(veto) => {
@@ -227,13 +202,7 @@ fn run(
             request.prompt,
         );
         let nonce = busy_inject::fresh_nonce();
-        let submit = match request.control {
-            Some(control) => {
-                stash::submit_control(&pane, &nonce, request.text, request.timing, control)
-            }
-            None => stash::submit(&pane, &nonce, request.text, request.timing, park),
-        };
-        match submit {
+        match stash::submit(&pane, &nonce, request.text, request.timing, park) {
             Outcome::Injected => {
                 reservation.sent();
                 InputRun::Applied

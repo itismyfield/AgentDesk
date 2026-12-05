@@ -8,8 +8,6 @@ use super::{
     host_input,
 };
 
-#[cfg(unix)]
-pub mod compact;
 mod literal_chunks;
 mod preparation_hold;
 pub mod submission;
@@ -47,7 +45,6 @@ pub enum PromptReadinessKind {
     FreshTurn,
     Followup,
     ProvenWarmFollowup,
-    LocalControl,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -92,16 +89,14 @@ impl PromptReadinessKind {
     fn timeout(self) -> Duration {
         match self {
             Self::FreshTurn => fresh_prompt_ready_timeout(),
-            Self::Followup | Self::ProvenWarmFollowup | Self::LocalControl => {
-                followup_prompt_ready_timeout()
-            }
+            Self::Followup | Self::ProvenWarmFollowup => followup_prompt_ready_timeout(),
         }
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::FreshTurn => "fresh",
-            Self::Followup | Self::ProvenWarmFollowup | Self::LocalControl => "follow-up",
+            Self::Followup | Self::ProvenWarmFollowup => "follow-up",
         }
     }
 
@@ -402,7 +397,6 @@ fn wait_for_prompt_ready_inner(
     match prepared {
         Ok(_) => Ok(()),
         Err(stop) if !is_prompt_ready_timeout_error(&stop.error) => Err(stop.error),
-        Err(stop) if readiness == PromptReadinessKind::LocalControl => Err(stop.error),
         Err(stop) => {
             let error = format!("{}; readiness={}", stop.error, readiness.label());
             if readiness == PromptReadinessKind::ProvenWarmFollowup {

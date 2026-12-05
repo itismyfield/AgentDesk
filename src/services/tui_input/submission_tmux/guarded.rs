@@ -172,13 +172,6 @@ pub mod transport_tests;
 
 #[cfg(unix)]
 impl PaneIdentity {
-    pub(crate) fn control_condition(&self) -> (String, String) {
-        let live = "#{&&:#{==:#{pane_dead},0},#{==:#{pane_in_mode},0}}";
-        let condition =
-            crate::services::tui_input::target_epoch::tmux_condition(&self.epoch_fields(), live);
-        (self.pane.clone(), condition)
-    }
-
     pub(crate) fn epoch_fields(&self) -> [String; 5] {
         [
             self.server_pid.clone(),

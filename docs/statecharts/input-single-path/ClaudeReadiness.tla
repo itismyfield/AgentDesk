@@ -107,8 +107,7 @@ Suppressed == Mode \in {"ready-suppressed-stop", "ready-no-latch",
                         "ready-idle-restart-continuing", "ready-idle-restart-terminal-only"}
 NoLatch == Mode \in {"ready-no-latch", "ready-no-latch-compact"}
 CompactCompletion == Mode \in {"ready-compact-completion", "ready-compact-no-completion"}
-DiscordCompact == Mode = "ready-discord-compact"
-Compact == DiscordCompact \/ CompactCompletion \/ Mode \in {"ready-compact", "ready-busy-compact",
+Compact == CompactCompletion \/ Mode \in {"ready-compact", "ready-busy-compact",
                      "ready-suppressed-compact", "ready-no-latch-compact"}
 Initial ==
     [phase |-> IF Fresh THEN "Booting" ELSE "Running",
@@ -142,10 +141,6 @@ Initial ==
      restored |-> "no", notices |-> [i \in Ids |-> 0], badExpire |-> FALSE,
      compactPending |-> Compact, compacts |-> 0,
      compactFence |-> FALSE, compactEvidence |-> FALSE, compactReady |-> FALSE,
-     compactEpoch |-> IF DiscordCompact THEN 0 ELSE 1,
-     compactHost |-> "none",
-     compactKeys |-> 0, compactKeyEpoch |-> 0, compactResult |-> "pending",
-     compactPreservesTurn |-> TRUE,
      stashRoundTrips |-> 0,
      badIdleRunning |-> FALSE, badDraft |-> FALSE, badEarly |-> FALSE,
      dialog |-> IF Dialog THEN "Boot" ELSE "None", dialogKeys |-> 0,
@@ -477,68 +472,22 @@ RestartClaimed ==
 Replay(i) ==
     /\ Mode = "ready-replay" /\ r.q[i] = "done" /\ r.effects[i] = 1
     /\ r' = [r EXCEPT !.q[i] = "queued", !.awake = TRUE]
-RecordCompactStep(next) ==
-    [next EXCEPT !.compactPreservesTurn = @ /\
-        <<next.turn, next.inflight, next.q>> = <<r.turn, r.inflight, r.q>>]
-CompactApprove ==
-    /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = 0
-    /\ \E host \in {"tmux", "herdr"} :
-        r' = RecordCompactStep([r EXCEPT !.compactEpoch = r.epoch, !.compactHost = host])
-CompactReplaceExecution ==
-    /\ DiscordCompact /\ ~r.compactEvidence /\ r.compactEpoch = r.epoch
-    /\ r' = RecordCompactStep([r EXCEPT !.epoch = @ + 1])
-CompactRefuse ==
-    /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch # r.epoch
-    /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE,
-                     !.compactResult = IF r.compactKeys = 0 THEN "refused" ELSE "unknown"])
-CompactComposerReady ==
-    /\ r.draft = "Empty"
-    /\ IF r.compactHost = "herdr"
-          THEN ScreenIdle /\ ~r.modalOpen
-          ELSE Ready /\ r.head = 0
-CompactWriteText ==
-    /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = r.epoch
-    /\ CompactComposerReady /\ r.compactKeys = 0
-    /\ r' = RecordCompactStep([r EXCEPT !.compactKeys = 1, !.compactKeyEpoch = r.epoch])
-CompactResultUnknown ==
-    /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = r.epoch
-    /\ r.compactKeys = 1 \/ CompactComposerReady
-    /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE, !.compactResult = "unknown",
-                     !.compactKeys = @ + 1, !.compactKeyEpoch = r.epoch])
-CompactReadinessTimeout ==
-    /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = r.epoch
-    /\ r.compactKeys = 0 /\ ~CompactComposerReady
-    /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE, !.compactResult = "timeout"])
-AutoCompactSubmit ==
-    /\ r.head = 0 /\ r.draft = "Empty"
+CompactSubmit ==
+    /\ r.compactPending /\ r.head = 0 /\ r.draft = "Empty"
     /\ (Ready /\ r.terminal = r.turn /\ r.turn > 0) \/ Mode = "ready-busy-compact"
     /\ r' = [r EXCEPT !.compactPending = FALSE, !.compacts = @ + 1,
                      !.compactFence = CompactCompletion, !.compactReady = FALSE,
                      !.phase = "Running", !.turn = @ + 1, !.tail = "assistant", !.awake = FALSE,
                      !.badCompact = @ \/ r.phase # "Idle" \/ r.terminal # r.turn,
                      !.badContinuation = @ \/ (Suppressed /\ r.softStage < 5)]
-CompactSubmit ==
-    /\ r.compactPending /\ r.compactEpoch = r.epoch
-    /\ IF DiscordCompact
-          THEN /\ r.compactKeys = 1
-               /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE, !.compacts = 1,
-                                 !.compactKeys = 2, !.compactKeyEpoch = r.epoch,
-                                 !.compactResult = "sent"])
-          ELSE AutoCompactSubmit
 \* A local command finishes without a native assistant/turn-duration record.
 CompactCompletionEvidence ==
-    /\ ~r.compactEvidence /\ r.compactEpoch = r.epoch
-    /\ IF DiscordCompact
-          THEN /\ r.compactKeys = 2 /\ r.compactResult \in {"sent", "unknown"}
-               /\ r' = RecordCompactStep([r EXCEPT !.compactEvidence = TRUE])
-          ELSE /\ CompactCompletion /\ r.compactFence
-               /\ r' = [r EXCEPT !.compactEvidence = TRUE, !.phase = "Idle", !.tail = "local-output"]
+    /\ CompactCompletion /\ r.compactFence /\ ~r.compactEvidence
+    /\ r' = [r EXCEPT !.compactEvidence = TRUE, !.phase = "Idle", !.tail = "local-output"]
 FinishSelfCompactFence ==
-    /\ r.compactFence /\ r.compactEvidence /\ r.compactEpoch = r.epoch
-    /\ Mode # "ready-compact-no-completion"
+    /\ r.compactFence /\ r.compactEvidence /\ Mode # "ready-compact-no-completion"
     /\ r' = [r EXCEPT !.compactFence = FALSE, !.compactReady = TRUE, !.awake = TRUE]
 Next == AdoptAwaitedClear \/ RefuseAwaitedClear \/ RepairClearCertificate \/ InvalidateObservedCertificate \/ RestartClaimed \/ ClearRetire \/ CloseModal \/ WatchModal \/ WatchHeld \/ ChangeClearPending \/ PublishClearFile \/ CompactCompletionEvidence \/ FinishSelfCompactFence \/ PollDialog \/ PermissionRecord \/ SessionStart \/ Finish \/ Observe \/ Stop \/ OldStop \/ RecoverDraft \/ HumanClears \/
-        CompactApprove \/ CompactReplaceExecution \/ CompactRefuse \/ CompactWriteText \/ CompactResultUnknown \/ CompactReadinessTimeout \/
         SuppressStop \/ SoftSummary \/ LateAssistant \/
         NativeStart \/ Revoke \/ Submit \/ Restart \/ CompactSubmit \/ IdleWake \/ PersonTurn \/ PermissionMarker \/
         PreRestartSend \/ PersonLateSubmit \/ LateRecord \/ LostStart \/ RowEnd \/
@@ -572,13 +521,6 @@ ManagedDraftPreserved == ManagedStash =>
 NoEarlyInput == ~r.badEarly
 NoClearAuthorityViolation == ~r.badClear
 CompactAfterStopIdle == ~r.badCompact
-CompactKeysUseApprovedExecution == r.compactKeys > 0 => r.compactKeyEpoch = r.compactEpoch
-CompactAtMostOnce == r.compacts <= 1 /\ r.compactKeys <= 2
-CompactUnverifiedNoKey == r.compactEpoch = 0 => r.compactKeys = 0
-CompactRefusalNoKey == r.compactResult \in {"refused", "timeout"} => r.compactKeys = 0
-CompactCompletedOnApprovedExecution == DiscordCompact /\ r.compactEvidence =>
-    (r.compactKeys = 2 /\ r.compactEpoch = r.epoch)
-CompactNoSyntheticTurn == r.compactPreservesTurn
 NoContinuationEarlyInput == ~r.badContinuation
 BusyKeyPlanPreserved == \A i \in Ids : r.busyWrites[i] > 0 =>
     (r.route[i] = "busy" /\ r.busyWrites[i] = 1 /\ r.busyKeys[i] = "paste,Enter")
