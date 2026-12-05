@@ -6,6 +6,38 @@ use crate::services::routines::execution_mode::ProviderChoice;
 use crate::services::routines::execution_mode::{ClaimDefinitionRow, StoredExecutionDefinition};
 
 impl RoutineStore {
+    pub(super) async fn insert_scheduled_run(
+        tx: &mut Transaction<'_, Postgres>,
+        candidate: RoutineClaimCandidate,
+    ) -> Result<ClaimedRoutineRun> {
+        let run = Self::insert_running_run(tx, candidate).await?;
+        sqlx::query("UPDATE routine_runs SET run_spec = jsonb_set(run_spec, '{scheduled_start}', 'true') WHERE id = $1")
+            .bind(&run.run_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| anyhow!("pin scheduled start for routine run {}: {e}", run.run_id))?;
+        Ok(run)
+    }
+
+    /// Checks the scheduler's claim against the actual turn ID assigned at launch.
+    pub async fn owns_scheduled_turn(
+        pool: &PgPool,
+        routine_id: &str,
+        run_id: &str,
+        turn_id: &str,
+    ) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM routine_runs
+             WHERE id = $1 AND routine_id = $2 AND turn_id = $3
+               AND run_spec -> 'scheduled_start' = 'true'::jsonb)",
+        )
+        .bind(run_id)
+        .bind(routine_id)
+        .bind(turn_id)
+        .fetch_one(pool)
+        .await
+    }
+
     /// Pins the definition the claiming transaction already locked onto the new run.
     pub(super) async fn pin_run_spec(
         tx: &mut Transaction<'_, Postgres>,

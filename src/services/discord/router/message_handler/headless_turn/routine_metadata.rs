@@ -3,6 +3,21 @@ use super::*;
 use crate::db::dispatched_session_canonical_identity::resolve_session_key_pg;
 use crate::services::discord::adk_session::legacy_session_key_from_namespaced;
 
+pub(super) async fn pin_scheduled_start(
+    state: &mut InflightTurnState,
+    shared: &SharedData,
+    metadata: Option<&serde_json::Value>,
+) {
+    let turn_id = crate::services::discord::router::turn_start::discord_turn_id(
+        ChannelId::new(state.channel_id),
+        MessageId::new(state.user_msg_id),
+    );
+    state
+        .routine_presentation
+        .pin_scheduled_start(shared.pg_pool.as_ref(), metadata, &turn_id)
+        .await;
+}
+
 pub(super) fn valid_routine_metadata(
     metadata: Option<&serde_json::Value>,
 ) -> Option<&serde_json::Value> {
