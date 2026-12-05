@@ -146,7 +146,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            100_000_000_000_000_051,
             0,
             77_000,
             "recover this".to_string(),

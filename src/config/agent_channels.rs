@@ -97,6 +97,9 @@ pub struct AgentChannelConfig {
     pub provider: Option<String>,
     #[serde(default, alias = "tuiHosting", skip_serializing_if = "Option::is_none")]
     pub tui_hosting: Option<bool>,
+    /// Keep this channel's TUI output alarms separate from operational health.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e2e_cell: Option<bool>,
     /// Per-channel runtime override, using the provider runtime vocabulary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
@@ -109,6 +112,8 @@ pub struct AgentChannelConfig {
     /// Whether threads inherit this channel's role and placement policy.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub thread_inherit: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub a2ui_enabled: bool,
     #[serde(
         default,
         alias = "dispatchProfile",
@@ -146,6 +151,7 @@ impl Default for AgentChannelConfig {
             workspace: None,
             provider: None,
             tui_hosting: None,
+            e2e_cell: None,
             runtime: None,
             model: None,
             reasoning_effort: None,
@@ -155,6 +161,7 @@ impl Default for AgentChannelConfig {
             cache_ttl_minutes: None,
             aliases: Vec::new(),
             thread_inherit: true,
+            a2ui_enabled: false,
         }
     }
 }
