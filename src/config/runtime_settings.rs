@@ -187,3 +187,30 @@ mod herdr_terminate_tests {
         }
     }
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ProviderConfig {
+    #[serde(default, alias = "tuiHosting", skip_serializing_if = "Option::is_none")]
+    pub tui_hosting: Option<bool>,
+    /// `pipe` or `tui` overrides `tui_hosting`; unknown values use legacy derivation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// Extra Claude config homes that `/resume` may copy a transcript from into the active home.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transcript_homes: Vec<String>,
+}
+
+pub fn default_provider_tui_hosting(provider: &str) -> bool {
+    matches!(provider.trim().to_ascii_lowercase().as_str(), "claude")
+}
+
+impl Config {
+    pub fn provider_tui_hosting_enabled(&self, provider: &str) -> bool {
+        let key = provider.trim().to_ascii_lowercase();
+        self.providers
+            .get(&key)
+            .and_then(|config| config.tui_hosting)
+            .unwrap_or_else(|| default_provider_tui_hosting(&key))
+    }
+}
