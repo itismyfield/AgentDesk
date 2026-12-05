@@ -8,13 +8,17 @@ pub mod decision_gate;
 pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
-pub use runtime_settings::RuntimeSettingsConfig;
+pub use runtime_settings::{
+    ExecutionIdentityMode, PublicationPermitMode, RelayVerdictSource, RuntimeSettingsConfig,
+};
 /// Runtime-validation fixtures for the tests mounted in the root test host.
 #[cfg(any(test, feature = "test-support"))]
 pub use runtime_validation::test_support as runtime_validation_fixtures;
 
 mod agent_memory;
-pub use agent_memory::{AgentDef, SharedKnowledgeInjection};
+pub use agent_memory::{
+    AgentDef, FileMemoryConfig, McpMemoryConfig, MemoryConfig, SharedKnowledgeInjection,
+};
 mod agent_channels;
 pub use agent_channels::{AgentChannelConfig, AgentChannels};
 use agent_channels::{
@@ -27,6 +31,8 @@ pub mod test_instance;
 pub use runtime_profile::{ClusterConfig, ClusterIntakeRoutingConfig, RuntimeProfile};
 mod cluster_role;
 pub use cluster_role::ClusterRole;
+mod cluster_types;
+pub use cluster_types::*;
 pub mod session_hosts;
 pub use session_hosts::SessionHostsConfig;
 pub mod config_path;
@@ -35,6 +41,7 @@ pub mod disk_write;
 mod peer_filter;
 pub mod reload_classes;
 pub mod retired_providers;
+mod routines_config;
 mod server_surface;
 mod tool_activity_display;
 pub mod transcript_homes;
@@ -43,8 +50,9 @@ pub use database_values::DatabaseConfig;
 pub use disk_write::render_config_for_path;
 pub use disk_write::save_to_path;
 pub use peer_filter::PeerFilterMode;
+pub use routines_config::RoutinesConfig;
 pub use server_surface::BrowserGuardMode;
-pub use tool_activity_display::ToolActivityDisplay;
+pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
 
 /// The last validated daemon config; absent until boot installs it.
 /// This read never loads a file or installs fallback defaults.
@@ -582,101 +590,6 @@ pub struct DataConfig {
     pub db_name: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ClusterNodeConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_concurrent_dispatches: Option<u32>,
-    /// Operator-owned exact origin used for authenticated session forwarding to
-    /// this node. Registry advertisements must match this value; they never
-    /// become a fallback trust root when it is absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trusted_forward_origin: Option<String>,
-    /// Permit RFC1918, unique-local, or Tailscale CGNAT addresses for this
-    /// operator-configured origin. Loopback, link-local, multicast, unspecified,
-    /// and metadata addresses remain prohibited.
-    #[serde(default)]
-    pub allow_private_forwarding: bool,
-    /// Permit cleartext HTTP only when every validated target address belongs to
-    /// an explicitly allowed private forwarding range. This is independent from
-    /// private-address consent and therefore requires both flags.
-    #[serde(default)]
-    pub allow_insecure_http_forwarding: bool,
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ClusterBlackoutWindowConfig {
-    pub start: String,
-    pub end: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ClusterDispatchRoutingConfig {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub default_preferred_labels: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub opt_out_dispatch_types: Vec<String>,
-    #[serde(
-        default = "default_dispatch_routing_constraints",
-        skip_serializing_if = "is_default_dispatch_routing_constraints"
-    )]
-    pub constraints: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wait_timeout_secs: Option<u64>,
-    #[serde(
-        default = "default_dispatch_routing_wake_interval_secs",
-        skip_serializing_if = "is_default_dispatch_routing_wake_interval_secs"
-    )]
-    pub wake_interval_secs: u64,
-}
-
-impl Default for ClusterDispatchRoutingConfig {
-    fn default() -> Self {
-        Self {
-            default_preferred_labels: Vec::new(),
-            opt_out_dispatch_types: Vec::new(),
-            constraints: default_dispatch_routing_constraints(),
-            wait_timeout_secs: None,
-            wake_interval_secs: default_dispatch_routing_wake_interval_secs(),
-        }
-    }
-}
-
-impl ClusterDispatchRoutingConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
-    pub fn is_opted_out(&self, dispatch_type: &str) -> bool {
-        self.opt_out_dispatch_types
-            .iter()
-            .any(|value| value == dispatch_type)
-    }
-}
-
-/// The routing constraint that admits every candidate; the default constraint list holds only it.
-pub const NOOP_CONSTRAINT_NAME: &str = "noop";
-
-fn default_dispatch_routing_constraints() -> Vec<String> {
-    vec![NOOP_CONSTRAINT_NAME.to_string()]
-}
-
-fn is_default_dispatch_routing_constraints(values: &[String]) -> bool {
-    values == default_dispatch_routing_constraints().as_slice()
-}
-
-fn default_dispatch_routing_wake_interval_secs() -> u64 {
-    30
-}
-
-fn is_default_dispatch_routing_wake_interval_secs(value: &u64) -> bool {
-    *value == default_dispatch_routing_wake_interval_secs()
-}
-
 impl ClusterIntakeRoutingConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
@@ -972,30 +885,6 @@ impl ReviewConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct PlaceholderConfig {
-    pub tool_activity_display: ToolActivityDisplay,
-    /// Restart-required rollout gate for the two-message panel model (default OFF).
-    #[serde(default)]
-    pub two_message_panel_enabled: bool,
-}
-
-impl Default for PlaceholderConfig {
-    fn default() -> Self {
-        Self {
-            tool_activity_display: ToolActivityDisplay::default(),
-            two_message_panel_enabled: false,
-        }
-    }
-}
-
-impl PlaceholderConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 /// Retention + per-layer size cap for `prompt_manifest_layers` (#1699).
 ///
 /// Storage growth bound: rows older than `full_content_days` get their
@@ -1073,155 +962,6 @@ fn default_prompt_max_bytes_adk_provided() -> u64 {
 
 fn default_prompt_max_bytes_user_derived() -> u64 {
     16 * 1024
-}
-
-/// Rollout stage for the #5071 T3 execution-identity fence.
-///
-/// The read model behind this switch
-/// (`services::discord::tmux::execution_identity::SessionIncarnationRef`) only reads
-/// the per-spawn `.spawn_nonce` marker that provider spawns already write; no
-/// mode introduces a durable row, a new marker, or a new file format. T3-A0
-/// landed that model with no destructive consumer; T3-A1 converted the call
-/// sites, so the modes are no longer behaviourally identical — `Enforce` now
-/// refuses at the two automatic watcher-registry CAS removals described on that
-/// variant.
-///
-/// This switch does not restore anything T3-A1 deleted. The two #5067 in-flight
-/// emission fences are gone in every mode; only a revert of that PR brings them
-/// back.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecutionIdentityMode {
-    /// Never consult the spawn nonce for a deny decision and do not count
-    /// observations — and, since #5399, never read the marker either. Both
-    /// reads a fenced call site would make are skipped here: the up-front
-    /// `WatcherIdentityFence` capture and the re-read inside the registry lock.
-    /// So this mode reproduces the pre-A1 destructive outcome at the pre-A1
-    /// marker-file I/O cost, which is none. The pre-existing `(session,
-    /// output_path, cancel pointer)` registry CAS is untouched.
-    #[default]
-    Legacy,
-    /// Legacy behaviour plus captured-vs-current nonce counters and logs, and a
-    /// log whenever the pinned owner channel or output path no longer equals the
-    /// live one. Still never denies.
-    Observe,
-    /// Refuse the two automatic watcher-registry removals T3-A1 converted — the
-    /// relay-recovery dead-frontier cancel and the TUI stale-FOREIGN demote —
-    /// unless every pinned VALUE still equals the live one (owner channel,
-    /// session name, output path, and `Arc::ptr_eq` on the cancel pointer) AND
-    /// the captured `Some(nonce)` equals the marker re-read inside the registry
-    /// lock. Absent and mismatched nonces are both a deny, so on a platform with
-    /// no tmux marker store at all this mode refuses both paths unconditionally.
-    ///
-    /// Equal values are all this establishes. The registry keeps no incarnation
-    /// counter, so this mode cannot tell a row that never moved from one that was
-    /// replaced and then re-admitted with every pinned value restored; see
-    /// `services::discord::tmux_watcher_registry::WatcherIdentityFence` for that
-    /// declared limit.
-    ///
-    /// Nothing else changes: operator/CLI resets, tmux and process kills, and
-    /// every registry removal T3 did not convert are out of scope, and refusing
-    /// is the only thing this mode does.
-    Enforce,
-}
-
-impl ExecutionIdentityMode {
-    /// Both post-`Legacy` modes count the comparison outcome; counting is not a
-    /// decision, so `Enforce` shares the observation path rather than replacing
-    /// it.
-    pub const fn records_identity_observations(self) -> bool {
-        matches!(self, Self::Observe | Self::Enforce)
-    }
-
-    /// Only `Enforce` may turn a non-matching observation into a refusal, and
-    /// only at the call sites T3-A1 converted. Two consumers read this: the
-    /// nonce deny predicate `destruction_permitted_under_identity` in
-    /// `services::discord::tmux::execution_identity` (with a shim of the same name in
-    /// `tmux_watcher_registry` for platforms that host no tmux marker), and the
-    /// pinned-binding conjunct on `tmux_watcher_registry`'s identity-fenced
-    /// registry view.
-    pub const fn denies_on_incarnation_mismatch(self) -> bool {
-        matches!(self, Self::Enforce)
-    }
-
-    /// Whether the `.spawn_nonce` marker is worth reading at all: a mode that
-    /// neither counts the comparison nor refuses on it has nothing to do with
-    /// the answer, so #5399 skips the read instead of discarding its result.
-    ///
-    /// Derived from the two predicates above rather than matching `Legacy`, so
-    /// a future mode that starts consuming the comparison keeps its read
-    /// without editing this.
-    pub const fn consults_spawn_nonce(self) -> bool {
-        self.records_identity_observations() || self.denies_on_incarnation_mismatch()
-    }
-}
-
-fn is_legacy_execution_identity_mode(mode: &ExecutionIdentityMode) -> bool {
-    *mode == ExecutionIdentityMode::Legacy
-}
-
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PublicationPermitMode {
-    #[default]
-    Legacy,
-    /// The retired `enforce` name only ever recorded telemetry, so it still loads as Observe.
-    #[serde(alias = "enforce")]
-    Observe,
-}
-
-impl PublicationPermitMode {
-    pub const fn records_publication_observations(self) -> bool {
-        matches!(self, Self::Observe)
-    }
-}
-
-fn is_legacy_publication_permit_mode(mode: &PublicationPermitMode) -> bool {
-    *mode == PublicationPermitMode::Legacy
-}
-
-/// Which verdict the relay health surface treats as authoritative — #5071 T4-B6
-/// (4987 §5.1).
-///
-/// The composed verdict `worst(ReachabilityVerdict, ExternalRelayVerdict)` is
-/// produced in both modes; this switch only decides whether it is allowed to
-/// change the reported health polarity. Rolling back to `Structural` therefore
-/// stops the composition from being consulted for polarity, but does not
-/// un-land the composition, the sidecar reader, or the durable ledger.
-///
-/// No mode gives the reachability tier a destructive capability: 4987 §7.1 /
-/// I15 keeps turn cancel, tmux/process kill, registry removal, and mailbox
-/// force-clean out of every reachability-derived path in both modes. See
-/// `services::discord::relay_recovery::destructive_warrant_bind`.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RelayVerdictSource {
-    /// Only the pre-existing structural signals set the health polarity. The
-    /// composed verdict is still computed and published on the detail surface,
-    /// where it can be compared against the structural answer before the
-    /// switch is moved.
-    #[default]
-    Structural,
-    /// The composed verdict sets the polarity too: a composed verdict other
-    /// than `Reachable` denies GREEN for that channel's detail entry, on the
-    /// 4987 §4.1 rule that an unobservable or uncovered relay is not a healthy
-    /// one. It adds a degraded reason and worsens the reported status; it does
-    /// not lift a status the structural signals already worsened, and it does
-    /// not reach `Unhealthy` on its own.
-    Composite,
-}
-
-impl RelayVerdictSource {
-    /// Whether the composed verdict may change the reported health polarity.
-    /// `Structural` publishes the same composed value without letting it
-    /// decide anything.
-    pub const fn governs_health_polarity(self) -> bool {
-        matches!(self, Self::Composite)
-    }
-}
-
-fn is_structural_relay_verdict_source(source: &RelayVerdictSource) -> bool {
-    *source == RelayVerdictSource::Structural
 }
 
 /// A conservative bound that stays within chrono's duration and UTC datetime
@@ -1590,48 +1330,6 @@ fn normalize_suffix_key(raw: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct MemoryConfig {
-    #[serde(default = "default_memory_backend")]
-    pub backend: String,
-    pub file: FileMemoryConfig,
-    pub mcp: McpMemoryConfig,
-    #[serde(skip_serializing_if = "SharedKnowledgeInjection::is_auto")]
-    pub shared_knowledge_injection: SharedKnowledgeInjection,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct FileMemoryConfig {
-    #[serde(default = "default_sak_path")]
-    pub sak_path: String,
-    #[serde(default = "default_sam_path")]
-    pub sam_path: String,
-    #[serde(default = "default_ltm_root")]
-    pub ltm_root: String,
-    #[serde(default = "default_auto_memory_root")]
-    pub auto_memory_root: String,
-}
-
-impl Default for FileMemoryConfig {
-    fn default() -> Self {
-        Self {
-            sak_path: default_sak_path(),
-            sam_path: default_sam_path(),
-            ltm_root: default_ltm_root(),
-            auto_memory_root: default_auto_memory_root(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct McpMemoryConfig {
-    pub endpoint: String,
-    pub access_key_env: String,
-}
-
 /// Compile-time defaults loaded from the project-root `defaults.json`.
 /// This is the single source of truth for port/host values shared across
 /// Rust, Vite, and shell scripts.
@@ -1702,21 +1400,6 @@ fn default_cluster_lease_ttl_secs() -> u64 {
 fn default_gateway_yield_grace_secs() -> u64 {
     90
 }
-fn default_memory_backend() -> String {
-    "auto".into()
-}
-fn default_sak_path() -> String {
-    "memories/shared-agent-knowledge/shared_knowledge.md".into()
-}
-fn default_sam_path() -> String {
-    "memories/shared-agent-memory".into()
-}
-fn default_ltm_root() -> String {
-    "memories/long-term".into()
-}
-fn default_auto_memory_root() -> String {
-    "~/.claude/projects/*{workspace}*/memory/".into()
-}
 
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -1776,153 +1459,6 @@ impl Default for PoliciesConfig {
             hook_timeout_ms: default_policy_hook_timeout_ms(),
         }
     }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-pub struct RoutinesConfig {
-    /// Master on/off switch. Defaults to false; requires the PostgreSQL control plane.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Release-managed bundled *.js routine directory. Defaults to `./routines`.
-    #[serde(default = "default_routines_dir")]
-    pub dir: PathBuf,
-    /// Operator-managed directories loaded after `dir`; matching relative paths
-    /// override bundled scripts without copying them into the release directory.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub additional_dirs: Vec<PathBuf>,
-    /// How often the due-scan tick runs, in seconds. Defaults to 30.
-    #[serde(default = "default_routines_tick_interval_secs")]
-    pub tick_interval_secs: u64,
-    /// Maximum routines to claim per tick. Defaults to 10.
-    #[serde(default = "default_routines_max_due_per_tick")]
-    pub max_due_per_tick: u32,
-    /// Maximum running agent-backed routine runs to poll per tick. Defaults to 10.
-    #[serde(default = "default_routines_max_agent_polls_per_tick")]
-    pub max_agent_polls_per_tick: u32,
-    /// IANA timezone name used when no per-routine timezone is set.
-    #[serde(default = "default_routines_timezone")]
-    pub default_timezone: String,
-    /// Default maximum wait for agent-backed routine completion, in seconds.
-    #[serde(default = "default_routines_agent_timeout_secs")]
-    pub agent_timeout_secs: u64,
-    /// Opt in to headless fresh agent runs. Defaults to false; requires restart.
-    #[serde(default)]
-    pub headless_fresh_agents: bool,
-    /// Maximum serialized checkpoint payload accepted from a routine run.
-    #[serde(default = "default_routines_max_checkpoint_bytes")]
-    pub max_checkpoint_bytes: usize,
-    /// Watch `dir` for script changes and reload without restart.
-    #[serde(default = "default_true")]
-    pub hot_reload: bool,
-    /// Alert the operator (Discord) when a routine has been `paused` for at
-    /// least this many seconds. A routine that fails/times out can become stuck
-    /// in `paused` indefinitely (it is excluded from claims), so this surfaces
-    /// the stall instead of letting it silently never run again (#3564).
-    /// Defaults to 0, which disables the alert and preserves prior behavior.
-    #[serde(default)]
-    pub stale_paused_alert_secs: u64,
-    /// Dedupe window for the stale-paused alert, in seconds. The tick fires
-    /// every `tick_interval_secs`, so without a long dedupe TTL the alert would
-    /// re-fire every tick for every stuck routine. Defaults to 86400 (once per
-    /// day per routine).
-    #[serde(default = "default_routines_stale_paused_alert_ttl_secs")]
-    pub stale_paused_alert_ttl_secs: u64,
-    /// Opt-in auto-resume: automatically re-enable routines whose
-    /// `pause_reason = 'failure'` and that have been paused for at least this
-    /// many seconds (backoff window). Routines with `pause_reason = 'manual'`,
-    /// `'migration_invalid'`, or `NULL` (pre-existing rows) are NEVER touched.
-    /// The `ResumeRequiresNextDueAt` guard also applies: schedule-less routines
-    /// with no `next_due_at` are skipped.
-    /// Defaults to 0 (disabled). Set to e.g. 3600 (1 hour) to enable.
-    #[serde(default)]
-    pub failure_pause_auto_resume_secs: u64,
-    /// Seconds after routine-runtime boot during which due routines are not claimed, so
-    /// provider runtimes can register first; slots missed meanwhile run once afterwards.
-    #[serde(default = "default_routines_startup_grace_secs")]
-    pub startup_grace_secs: u64,
-    /// Alert once when a routine's consecutive failed runs reach this count. Independent of
-    /// the pause and stale-paused knobs; 0 disables the alert.
-    #[serde(default = "default_routines_max_consecutive_failures")]
-    pub max_consecutive_failures: u32,
-}
-
-impl Default for RoutinesConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            dir: default_routines_dir(),
-            additional_dirs: Vec::new(),
-            tick_interval_secs: default_routines_tick_interval_secs(),
-            max_due_per_tick: default_routines_max_due_per_tick(),
-            max_agent_polls_per_tick: default_routines_max_agent_polls_per_tick(),
-            default_timezone: default_routines_timezone(),
-            agent_timeout_secs: default_routines_agent_timeout_secs(),
-            headless_fresh_agents: false,
-            max_checkpoint_bytes: default_routines_max_checkpoint_bytes(),
-            hot_reload: true,
-            stale_paused_alert_secs: 0,
-            stale_paused_alert_ttl_secs: default_routines_stale_paused_alert_ttl_secs(),
-            failure_pause_auto_resume_secs: 0,
-            startup_grace_secs: default_routines_startup_grace_secs(),
-            max_consecutive_failures: default_routines_max_consecutive_failures(),
-        }
-    }
-}
-
-impl RoutinesConfig {
-    pub fn is_default(&self) -> bool {
-        *self == RoutinesConfig::default()
-    }
-
-    pub fn script_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs = Vec::with_capacity(1 + self.additional_dirs.len());
-        for dir in std::iter::once(&self.dir).chain(self.additional_dirs.iter()) {
-            if !dirs.contains(dir) {
-                dirs.push(dir.clone());
-            }
-        }
-        dirs
-    }
-}
-
-fn default_routines_dir() -> PathBuf {
-    PathBuf::from("./routines")
-}
-
-fn default_routines_tick_interval_secs() -> u64 {
-    30
-}
-
-fn default_routines_max_due_per_tick() -> u32 {
-    10
-}
-
-fn default_routines_max_agent_polls_per_tick() -> u32 {
-    10
-}
-
-fn default_routines_timezone() -> String {
-    "Asia/Seoul".to_string()
-}
-
-fn default_routines_agent_timeout_secs() -> u64 {
-    30 * 60
-}
-
-fn default_routines_max_checkpoint_bytes() -> usize {
-    256 * 1024
-}
-
-fn default_routines_stale_paused_alert_ttl_secs() -> u64 {
-    24 * 60 * 60
-}
-
-fn default_routines_startup_grace_secs() -> u64 {
-    120
-}
-
-fn default_routines_max_consecutive_failures() -> u32 {
-    3
 }
 
 #[cfg(test)]
@@ -2465,60 +2001,9 @@ pub mod test_env_lock {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_env;
 #[cfg(any(test, feature = "test-support"))]
+pub use test_env::{PinnedRuntimeHost, pin_runtime_host_for_test};
+#[cfg(any(test, feature = "test-support"))]
 pub use test_env::{TestEnvVarGuard, TestRuntimeRootGuard, set_agentdesk_root_for_test};
-
-/// Runtime root plus both provider homes, each pinned to a fresh empty tempdir.
-///
-/// Added for #5452 PR-A, where a path's verdict depends on all three: a test that
-/// inherited the host's `CLAUDE_CONFIG_DIR` / `CODEX_HOME` would flip an
-/// owned-or-unknown case to foreign if that home happened to contain the fixture,
-/// and would let a foreign case pass for the wrong reason if it did not.
-///
-/// Field order is drop order, and here it is what keeps the three overrides a
-/// single atom. The shared env mutex lives in its own field declared last, so it
-/// is released last: the tempdirs are removed and all three vars are restored
-/// while this thread still holds it. Parking the mutex inside one of the
-/// `TestEnvVarGuard`s instead — which is what `set_path` does — releases it when
-/// that one guard drops, and the remaining restores then run unlocked; a sibling
-/// test that takes the mutex in that gap sees a half-restored environment, and
-/// the vars still to be restored name tempdirs this value has already deleted.
-#[cfg(any(test, feature = "test-support"))]
-pub struct PinnedRuntimeHost {
-    pub root: tempfile::TempDir,
-    pub claude_home: tempfile::TempDir,
-    pub(crate) codex_home: tempfile::TempDir,
-    _guards: [TestEnvVarGuard; 3],
-    _env_lock: test_env_lock::SharedTestEnvLockGuard,
-}
-
-/// The mutex is taken once, up front, and every var is then set through the
-/// after-lock constructor. `set_agentdesk_root_for_test` cannot be used for the
-/// runtime root here because it takes that mutex itself, and re-acquiring it on
-/// one thread panics by design — which is why the root's env key is spelled out
-/// below rather than reached through that helper.
-#[cfg(any(test, feature = "test-support"))]
-#[track_caller]
-pub fn pin_runtime_host_for_test() -> PinnedRuntimeHost {
-    let env_lock = test_env_lock::acquire_shared_test_env_lock();
-    let root = tempfile::tempdir().expect("tempdir");
-    let claude_home = tempfile::tempdir().expect("tempdir");
-    let codex_home = tempfile::tempdir().expect("tempdir");
-    let guards = [
-        TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path()),
-        TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "CLAUDE_CONFIG_DIR",
-            claude_home.path(),
-        ),
-        TestEnvVarGuard::set_path_after_shared_test_env_lock("CODEX_HOME", codex_home.path()),
-    ];
-    PinnedRuntimeHost {
-        root,
-        claude_home,
-        codex_home,
-        _guards: guards,
-        _env_lock: env_lock,
-    }
-}
 
 #[cfg(test)]
 mod shared_test_env_lock_tests {
