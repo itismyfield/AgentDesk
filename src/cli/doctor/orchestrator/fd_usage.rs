@@ -1,4 +1,4 @@
-use super::{FD_HEADROOM_WARN_PERCENT, FD_HEADROOM_WARN_REMAINING};
+use super::fd_headroom::{FD_HEADROOM_WARN_PERCENT, FD_HEADROOM_WARN_REMAINING};
 
 pub(super) fn fd_usage_percent(open_files: u64, soft_limit: u64) -> u64 {
     if soft_limit == 0 {

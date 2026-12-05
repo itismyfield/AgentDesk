@@ -28,7 +28,8 @@
     "tmux_observe_outside_adapter": {
       "files": {
         "src/cli/dcserver.rs": 2,
-        "src/cli/doctor/orchestrator.rs": 2,
+        "src/cli/doctor/orchestrator.rs": 1,
+        "src/cli/doctor/orchestrator/fd_headroom.rs": 1,
         "src/server/routes/provider_auth_profiles.rs": 2,
         "src/services/agents/turn.rs": 1,
         "src/services/claude.rs": 1,
