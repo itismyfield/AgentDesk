@@ -634,6 +634,14 @@ fn followup(
     let plan = plan_prompt_submit(turn.prompt)?;
     let target = gate(record)?;
     ports.confirm_bound(&turn.owner, record, &target)?;
+    #[cfg(unix)]
+    if clear_epoch::current().is_some_and(|scope| scope.check_epoch().is_ok()) {
+        crate::services::codex_tui::execution_end::herdr::retry_successor(
+            turn.channel_id,
+            &turn.owner,
+            nonce,
+        );
+    }
     let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(logical)
         .filter(|binding| binding.runtime_kind == RuntimeHandoffKind::CodexTui)
         .filter(|binding| !binding.output_path.is_empty());

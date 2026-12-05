@@ -86,6 +86,26 @@ pub fn forget_ticket(channel: u64, execution: &HostedExecution) {
     }
 }
 
+pub fn clear_retired(channel: u64, execution: &HostedExecution) -> Result<(), String> {
+    forget_ticket(channel, execution);
+    Ok(())
+}
+
+pub(crate) fn observe_successor(
+    channel: u64,
+    owner: &HostedOwner,
+    endpoint: &HerdrLaunchEndpoint,
+    predecessor: Option<&HostedRecord>,
+    context: &BindingContext,
+    source: &SourceId,
+) {
+    if let Some(claim) = Claim::take(channel, owner, endpoint, predecessor) {
+        claim.seal(context, source);
+    }
+}
+
+pub(crate) fn retry_successor(_channel: u64, _owner: &HostedOwner, _nonce: &str) {}
+
 pub(crate) struct Claim {
     attempt: attempt::AttemptId,
     end: CodexEnd,

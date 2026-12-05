@@ -198,7 +198,11 @@ async fn end_herdr(
                 Some((id, record.execution_nonce))
             }
             (id, HostedRecord::Known(record)) => {
-                crate::services::codex_tui::execution_end::herdr::forget_ticket(channel, &record);
+                if let Err(reason) = crate::services::codex_tui::execution_end::herdr::clear_retired(
+                    channel, &record,
+                ) {
+                    report.fail("codex_retirement_capture", &reason);
+                }
                 drop(transition.take());
                 let cleared = clear_retired_selector_pg(pool, id, &record).await;
                 note_retired_selector(cleared, report);

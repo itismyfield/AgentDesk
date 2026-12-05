@@ -207,6 +207,29 @@ fn codex_hop(
 
 #[tokio::test(start_paused = true)]
 async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
+    herdr_clear_with_store_fault(None).await;
+}
+
+#[derive(Clone, Copy)]
+enum EndFault {
+    Append,
+    ReadEnd,
+    WriteSeal,
+}
+
+#[tokio::test(start_paused = true)]
+async fn herdr_codex_clear_retries_the_retired_executions_end_after_a_store_error() {
+    herdr_clear_with_store_fault(Some(EndFault::Append)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn herdr_codex_clear_only_the_first_bound_successor_retries_its_seal() {
+    for fault in [EndFault::ReadEnd, EndFault::WriteSeal] {
+        herdr_clear_with_store_fault(Some(fault)).await;
+    }
+}
+
+async fn herdr_clear_with_store_fault(fault: Option<EndFault>) {
     use crate::config::TestEnvVarGuard;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, SourceRef,
@@ -216,6 +239,7 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
         CodexHookSourceClaim, CodexRolloutSource, verify_codex_hook_source,
     };
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::tui_o::store::fault::{self as store_fault, Step};
     use crate::services::tui_o::writer::binding::BindingLog;
     use crate::services::tui_prompt_dedupe::binding_events::{self, HookSignal};
 
@@ -292,20 +316,70 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
         named_session: endpoint.herdr_session.clone(),
         pane_id: "pane-test".into(),
     });
-    herdr::record_clear(CHANNEL, &execution).unwrap();
+    let end_dir = root.join(codex_end::DIR_NAME);
+    let end_path = end_dir.join(format!("{CHANNEL}.json"));
+    let fail_append = matches!(fault, Some(EndFault::Append));
+    let write_error = fail_append
+        .then(|| store_fault::plant(&end_dir, Step::Write, std::io::ErrorKind::Other, Some(1)));
+    let end = herdr::record_clear(CHANNEL, &execution);
+    drop(write_error);
     execution.state = HostedState::Retired;
-    let _attempt = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
-    let claim = herdr::Claim::take(
+    if fail_append {
+        assert!(end.is_err());
+        let mut unrelated = execution.clone();
+        unrelated.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
+        herdr::clear_retired(CHANNEL, &unrelated).unwrap();
+        assert!(codex_end::read_durable(root, CHANNEL).unwrap().is_empty());
+        herdr::clear_retired(CHANNEL, &execution).unwrap();
+    } else {
+        end.unwrap();
+    }
+    assert_eq!(codex_end::read_durable(root, CHANNEL).unwrap().len(), 1);
+    let first_attempt = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
+    let new_context = launched_with_policy(root, None);
+    let (_, new) = native(root, "new", &answer("new", "new first"));
+    bind(&new_context, &new);
+
+    let saved = end_path.with_extension("saved");
+    let fail_read = matches!(fault, Some(EndFault::ReadEnd));
+    if fail_read {
+        std::fs::rename(&end_path, &saved).unwrap();
+        std::fs::create_dir(&end_path).unwrap();
+    }
+    let fail_seal = matches!(fault, Some(EndFault::WriteSeal));
+    let write_error = fail_seal
+        .then(|| store_fault::plant(&end_dir, Step::Write, std::io::ErrorKind::Other, Some(1)));
+    herdr::observe_successor(
         CHANNEL,
         &owner,
         &endpoint,
         Some(&HostedRecord::Known(execution)),
-    )
-    .expect("the first attempt claims the exact clear");
-    let new_context = launched_with_policy(root, None);
-    let (_, new) = native(root, "new", &answer("new", "new first"));
-    bind(&new_context, &new);
-    claim.seal(&new_context, &new);
+        &new_context,
+        &new,
+    );
+    drop(write_error);
+    drop(first_attempt);
+    if fail_read {
+        std::fs::remove_dir(&end_path).unwrap();
+        std::fs::rename(saved, &end_path).unwrap();
+    }
+    if fail_read || fail_seal {
+        let _followup = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
+        let unrelated = uuid::Uuid::new_v4().simple().to_string();
+        herdr::retry_successor(CHANNEL, &owner, &unrelated);
+        assert!(
+            codex_end::read_durable(root, CHANNEL).unwrap()[0]
+                .successor
+                .is_none()
+        );
+        herdr::retry_successor(CHANNEL, &owner, &new_context.execution_nonce);
+    }
+    let ends = codex_end::read_durable(root, CHANNEL).unwrap();
+    let seal = ends[0]
+        .successor
+        .as_ref()
+        .expect("the first successor was durably sealed");
+    assert_eq!(seal.execution_nonce, new_context.execution_nonce);
 
     let now = SystemTime::now();
     let mut sources = Sources::new(CHANNEL, ShadowProvider::Codex, Arc::new(BindingLog));
