@@ -1637,6 +1637,7 @@ trap '_handle_cleanup_signal 130' INT
 trap '_handle_cleanup_signal 143' TERM
 
 _self_hosted_release_session() {
+    [ -z "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET:-}" ] || return 1
     [ "$DEPLOY_DETACHED_CHILD" != "1" ] || return 1
     [ -n "${TMUX:-}" ] || return 1
     [ -n "$REPORT_CHANNEL_ID" ] || return 1
@@ -2405,7 +2406,7 @@ if [ -z "${AGENTDESK_DEPLOY_ALL_NODES:-}" ] && [ "$DEPLOY_PEER_INVOCATION" != 1 
     unset configured_peers
 fi
 
-if [ -z "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET:-}" ] && _self_hosted_release_session; then
+if _self_hosted_release_session; then
     _spawn_detached_helper "$@"
     exit 0
 fi
@@ -2413,7 +2414,10 @@ fi
 _acquire_release_deploy_lock "$@"
 DEPLOY_RUN_STARTED="$SECONDS"
 
-if [ "$DEPLOY_TEST_MODE" != 1 ]; then
+if [ "$DEPLOY_TEST_MODE" = 1 ] && [ -n "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET:-}" ]; then
+    echo "✗ Cannot update a peer runtime guide in test mode" >&2
+    exit 2
+elif [ "$DEPLOY_TEST_MODE" != 1 ]; then
     guide_deploy_rc=0
     _try_deploy_runtime_guide || guide_deploy_rc=$?
     case "$guide_deploy_rc" in

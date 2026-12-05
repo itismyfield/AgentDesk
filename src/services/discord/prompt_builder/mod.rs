@@ -243,14 +243,15 @@ pub fn build_system_prompt_with_manifest(
     let runtime_guide = runtime_root
         .as_deref()
         .and_then(|root| load_runtime_guide(root, shared_prompt_profile.as_str()));
+    let channel = channel_id.get();
     let bot_key = discord_token_hash(token);
     let file_delivery = if runtime_guide.is_some() {
-        format!("Discord file delivery options: `--channel {channel_id} --key {bot_key}`.")
+        format!("Discord file delivery options: `--channel {channel} --key {bot_key}`.")
     } else {
         format!(
             "When your work produces a file the user would want (generated code, reports, images, archives, etc.),\n\
          send it by running this bash command:\n\n\
-         agentdesk discord-sendfile <filepath> --channel {channel_id} --key {bot_key}\n\n\
+         agentdesk discord-sendfile <filepath> --channel {channel} --key {bot_key}\n\n\
          This delivers the file directly to the user's Discord channel.\n\
          Do NOT tell the user to use /down — use the command above instead.\n\n\
          When referencing files in your text, include the specific path (e.g. \"mod.rs:2700\"). \

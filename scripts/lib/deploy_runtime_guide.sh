@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Shared by the release deploy and the standalone installer.
 RUNTIME_GUIDE_PATH="prompts/agentdesk-runtime-guide.md"
 
@@ -42,8 +43,18 @@ _runtime_guide_changes() {
     git -C "$REPO" diff --no-ext-diff --no-renames --ignore-submodules=none --name-only "$installed" "$target" --
 }
 
+_runtime_guide_matches_target() {
+    local target="$1" dest="$ADK_REL/$RUNTIME_GUIDE_PATH" entry
+    entry="$(git -C "$REPO" ls-tree "$target" -- "$RUNTIME_GUIDE_PATH")" || return 1
+    if [ -z "$entry" ]; then
+        [ ! -e "$dest" ] && [ ! -L "$dest" ]
+    else
+        [ -f "$dest" ] && git -C "$REPO" cat-file blob "$target:$RUNTIME_GUIDE_PATH" | cmp -s "$dest" -
+    fi
+}
+
 _deploy_runtime_guide_to_peer() {
-    local peer="$1" target="$2" command
+    local peer="$1" target="$2" command output status=0
     if [ -n "${AGENTDESK_PEER_REPO_DIR:-}" ]; then
         command="cd $(printf '%q' "$AGENTDESK_PEER_REPO_DIR")"
     else
@@ -54,8 +65,12 @@ _deploy_runtime_guide_to_peer() {
     command="set -e
 $command
 test -f scripts/lib/deploy_runtime_guide.sh
+unset AGENTDESK_DEPLOY_LOCK_HELD
 AGENTDESK_REPO_DIR=\"\$PWD\" AGENTDESK_DEPLOY_NO_DETACH=1 AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET=$target ./scripts/deploy-release.sh"
-    ssh -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$peer" "bash -lc $(printf '%q' "$command")"
+    output="$(ssh -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$peer" "bash -lc $(printf '%q' "$command")" 2>&1)" || status=$?
+    # The leader prints its terminal marker after its own file is published.
+    printf '%s\n' "$output" | sed 's/^/  /'
+    return "$status"
 }
 
 _try_deploy_runtime_guide() {
@@ -76,7 +91,11 @@ _try_deploy_runtime_guide() {
         target="$(git -C "$REPO" rev-parse HEAD)" || return 1
         [ -z "$DEPLOY_TARGET_SHA" ] || [ "$target" = "$DEPLOY_TARGET_SHA" ] || return 1
         changes="$(_runtime_guide_changes "$target")" || return 1
-        [ "$changes" = "$RUNTIME_GUIDE_PATH" ] || return 1
+        case "$changes" in
+            "$RUNTIME_GUIDE_PATH") ;;
+            "") if _runtime_guide_matches_target "$target"; then return 1; fi ;;
+            *) return 1 ;;
+        esac
         if ! git -C "$REPO" fetch --quiet origin main ||
             ! git -C "$REPO" merge-base --is-ancestor "$target" origin/main; then
             echo "✗ Runtime guide target $target could not be verified on origin/main" >&2
