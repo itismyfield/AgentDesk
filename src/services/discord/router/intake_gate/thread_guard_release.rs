@@ -48,6 +48,24 @@ impl ThreadGuardStaleWitness {
             parents,
         })
     }
+
+    /// A witness of the episode `row` names, filed under `thread`, as tests stage it.
+    #[cfg(test)]
+    pub(in crate::services::discord) fn for_test(
+        thread: serenity::ChannelId,
+        row: &crate::services::discord::inflight::InflightTurnState,
+        observed_before: std::time::Instant,
+        parents: Vec<serenity::ChannelId>,
+    ) -> Self {
+        Self {
+            thread,
+            anchor: serenity::MessageId::new(row.user_msg_id),
+            nonce: row.turn_nonce.clone().expect("a nonce"),
+            observed_before,
+            row: InflightTurnIdentity::from_state(row),
+            parents,
+        }
+    }
 }
 
 /// Drops the witnessed parents still pointing at the thread; a route mapped since, remapped to

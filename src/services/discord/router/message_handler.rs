@@ -9,8 +9,7 @@ use super::dispatch_trigger::{
 };
 use super::response_format::{
     build_headless_trigger_context, build_memory_injection_plan, build_race_requeued_intervention,
-    build_system_discord_context, dispatch_profile_label, merge_reply_contexts,
-    wrap_user_prompt_with_author,
+    build_system_discord_context, dispatch_profile_label, wrap_user_prompt_with_author,
 };
 pub(in crate::services::discord) use super::turn_start::reserve_headless_turn;
 pub(crate) use super::turn_start::{

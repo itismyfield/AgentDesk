@@ -5,21 +5,11 @@ use super::super::provider_dispatch::{
 };
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::db::replay_disposition::write::{self, BeginFrom, CanonicalInput, EffectProjection};
 use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::replay_policy::activation::test_activation as policy_activation;
-use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 use std::time::Duration;
 
 const STALE: &str = "stale-resume";
-
-mod kickoff_tests {
-    //! Exercises late start, durable handback and queue views through actual kickoff.
-
-    use super::*;
-    use crate::services::discord::queue_dispatch;
-    use crate::services::turn_orchestrator;
-}
 
 mod worker_entry_tests {
     //! Exercises worker admission and delivery custody through the actual executor.

@@ -420,6 +420,16 @@ async fn owned_front_on_a_busy_pane_is_pasted_once_without_completion() {
     drop(drive);
 }
 
+/// The turn receipts that name `origin`, by outcome.
+async fn origin_receipts(pool: &sqlx::PgPool, origin: &str) -> Vec<String> {
+    let sql = "SELECT terminal_outcome FROM turns
+               WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[] AND terminal_outcome IS NOT NULL";
+    let rows = sqlx::query_scalar::<_, String>(sql)
+        .bind(origin)
+        .fetch_all(pool);
+    rows.await.unwrap()
+}
+
 async fn next_settle(
     settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
     trace: &Trace,

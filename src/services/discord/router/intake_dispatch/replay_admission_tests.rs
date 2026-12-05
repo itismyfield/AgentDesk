@@ -1,6 +1,6 @@
 use super::replay_admission::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::db::replay_disposition::write::{self, CanonicalInput, WriteError};
+use crate::db::replay_disposition::write::{CanonicalInput, WriteError};
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use sqlx::PgPool;
 

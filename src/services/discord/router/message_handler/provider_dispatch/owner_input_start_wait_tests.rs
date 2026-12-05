@@ -78,8 +78,36 @@ impl Orphan {
         }
     }
 
+    /// A live Bound execution holds an unsettled input in this already running owner.
+    pub(crate) async fn install_bound(
+        shared: &Shared,
+        channel: ChannelId,
+        host: herdr::HerdrRig,
+    ) -> (Self, InjectedPresenceGuard) {
+        let root = crate::services::discord::runtime_store::runtime_root().unwrap();
+        let mut orphan =
+            Self::with_host(&root, channel.get(), shared.pg_pool.as_ref().unwrap(), host);
+        let (token, nonce) = (shared.token_hash.clone(), orphan.nonce.clone());
+        orphan.leave(&root, ("herdr", &token, &nonce));
+        orphan.seed(&MATCH).await;
+        orphan.mark("spawn_nonce", &nonce);
+        let session = InjectedPresenceGuard::set(HostSessionRef::tmux(&orphan.owner), Missing);
+        native_prepare::BootInputs::prepare_off_worker(root, shared.restart.current_generation)
+            .await
+            .unwrap()
+            .restore(shared)
+            .await
+            .unwrap();
+        assert!(!native_prepare::boot_ready(shared, channel).await);
+        (orphan, session)
+    }
+
     pub(crate) fn lose_pane(&self) {
         self.rig.show_panes(&[]);
+    }
+
+    pub(crate) fn exit_provider(&self) {
+        self.rig.exists(herdr::PROVIDER, false);
     }
 
     pub(crate) async fn assert_bound(&self) {

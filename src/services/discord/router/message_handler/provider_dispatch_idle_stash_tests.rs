@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::claude_tui::input::submission::tests::{PROMPT, events, renderer, view, wait};
+use crate::services::claude_tui::input::submission::tests::{events, renderer, view};
 use crate::services::claude_tui::{
     busy_inject::StashChannelGuard, guarded_outcome, input, submission_fence,
 };
