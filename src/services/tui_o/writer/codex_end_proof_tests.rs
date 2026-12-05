@@ -210,8 +210,14 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     herdr_clear_with_store_fault(None).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn herdr_codex_repeated_successful_clear_revokes_the_first_clear_ticket() {
+    herdr_clear_with_store_fault(Some(EndFault::RepeatedClear)).await;
+}
+
 #[derive(Clone, Copy)]
 enum EndFault {
+    RepeatedClear,
     Append,
     ReadEnd,
     WriteSeal,
@@ -256,6 +262,14 @@ async fn herdr_clear_with_store_fault(fault: Option<EndFault>) {
     let _runtime = TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root);
     let _binding_root = RestoreBindingRoot(binding_events::test_root());
     binding_events::set_test_root(Some(root));
+
+    let fill_attempt_registry = || {
+        // Sequential inactive channels exceed the registry's 64-scope capacity.
+        for channel in 10_000..10_128 {
+            let pane = format!("unrelated-{channel}");
+            let _attempt = attempt::begin(Some(channel), Some(&pane));
+        }
+    };
 
     let old_context = launched_with_policy(root, None);
     append(&old.path, &answer("late", "old final"));
@@ -326,6 +340,7 @@ async fn herdr_clear_with_store_fault(fault: Option<EndFault>) {
     execution.state = HostedState::Retired;
     if fail_append {
         assert!(end.is_err());
+        fill_attempt_registry();
         let mut unrelated = execution.clone();
         unrelated.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
         herdr::clear_retired(CHANNEL, &unrelated).unwrap();
@@ -333,6 +348,10 @@ async fn herdr_clear_with_store_fault(fault: Option<EndFault>) {
         herdr::clear_retired(CHANNEL, &execution).unwrap();
     } else {
         end.unwrap();
+    }
+    let repeated_clear = matches!(fault, Some(EndFault::RepeatedClear));
+    if repeated_clear {
+        herdr::clear_retired(CHANNEL, &execution).unwrap();
     }
     assert_eq!(codex_end::read_durable(root, CHANNEL).unwrap().len(), 1);
     let first_attempt = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
@@ -364,6 +383,7 @@ async fn herdr_clear_with_store_fault(fault: Option<EndFault>) {
         std::fs::rename(saved, &end_path).unwrap();
     }
     if fail_read || fail_seal {
+        fill_attempt_registry();
         let _followup = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
         let unrelated = uuid::Uuid::new_v4().simple().to_string();
         herdr::retry_successor(CHANNEL, &owner, &unrelated);
@@ -375,6 +395,13 @@ async fn herdr_clear_with_store_fault(fault: Option<EndFault>) {
         herdr::retry_successor(CHANNEL, &owner, &new_context.execution_nonce);
     }
     let ends = codex_end::read_durable(root, CHANNEL).unwrap();
+    if repeated_clear {
+        assert!(
+            ends[0].successor.is_none(),
+            "the second clear revoked the first ticket"
+        );
+        return;
+    }
     let seal = ends[0]
         .successor
         .as_ref()
