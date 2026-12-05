@@ -66,6 +66,11 @@ impl Intent {
 }
 
 impl Registry {
+    /// A nonblocking control operation can be tried again when the contended lock is free.
+    pub fn is_native_control_busy(error: &str) -> bool {
+        matches!(error, CACHE_BUSY | HISTORY_BUSY | PUBLICATION_BUSY)
+    }
+
     pub fn same_control_registry(&self, other: &Self) -> bool {
         self.path == other.path
     }
@@ -189,7 +194,7 @@ impl Registry {
         loop {
             match self.try_native_not_sent(namespace, ticket) {
                 Err(error)
-                    if [CACHE_BUSY, HISTORY_BUSY, PUBLICATION_BUSY].contains(&error.as_str())
+                    if Self::is_native_control_busy(&error)
                         && tokio::time::Instant::now() < deadline =>
                 {
                     tokio::time::sleep(std::time::Duration::from_millis(25)).await;

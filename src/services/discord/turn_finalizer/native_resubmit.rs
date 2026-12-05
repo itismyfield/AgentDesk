@@ -1,4 +1,4 @@
-//! A held native job is submitted again only once what it read has changed.
+//! Held native jobs retry when their inputs change or a transient failure backoff expires.
 use super::*;
 use crate::services::provider::{CancelToken, ProviderKind};
 use std::time::{Duration, SystemTime};
@@ -9,7 +9,7 @@ use tokio::time::Instant;
 static DB_FAILURES: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// Database-failure holds retry on a doubling backoff. Other holds stay until their state changes.
+/// Database failures and nonblocking registry contention retry on a doubling backoff.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
@@ -119,7 +119,7 @@ impl Seen {
     }
 
     /// A finished job is forgotten. Any other result waits for its stamp to change; one that
-    /// met a database failure since `failures` also retries once its backoff runs out.
+    /// met a database failure or a busy registry lock also retries once its backoff runs out.
     pub fn record(
         &self,
         (id, channel): (String, u64),
@@ -136,7 +136,11 @@ impl Seen {
             memo.tried.remove(&id);
             return;
         }
-        let backoff = (db_failures(channel) != failures).then(|| {
+        let retry = db_failures(channel) != failures
+            || result
+                .as_ref()
+                .is_err_and(|error| Registry::is_native_control_busy(error));
+        let backoff = retry.then(|| {
             let wait = match memo.tried.get(&id) {
                 Some(tried) if tried.pool == stamp.pool && tried.offer == stamp.offer => {
                     tried.backoff.map_or(FIRST_WAIT, |(_, wait)| wait * 2)

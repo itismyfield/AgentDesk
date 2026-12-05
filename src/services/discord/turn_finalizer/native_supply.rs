@@ -826,7 +826,7 @@ impl EvidencePort for Port {
                     None => Ok(false),
                 };
                 if let Err(error) = &result {
-                    tracing::debug!(%error,"native acknowledgement remains pending");
+                    tracing::debug!(channel_id = self.channel, %error, "native acknowledgement remains pending");
                 }
                 if let Some(stamp) = &stamp {
                     let id = (id, self.channel);
