@@ -225,16 +225,16 @@ mod tests {
             "provider": "codex",
             "status": "idle",
             "active_dispatch_id": null,
-            "thread_channel_id": "1485506232256168011",
-            "channel_id": "1485506232256168011",
+            "thread_channel_id": "100000000000000073",
+            "channel_id": "100000000000000073",
         });
         let fresh = json!({
             "agent_id": "project-agentdesk",
             "provider": "claude",
             "status": "working",
             "active_dispatch_id": "dispatch-1",
-            "thread_channel_id": "1485506232256168011",
-            "channel_id": "1485506232256168011",
+            "thread_channel_id": "100000000000000073",
+            "channel_id": "100000000000000073",
         });
 
         let result = dedup_dispatched_sessions(vec![stale, fresh]);
