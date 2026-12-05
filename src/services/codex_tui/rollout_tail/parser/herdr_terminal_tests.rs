@@ -2,7 +2,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::codex_tui::rollout_tail::{
     RolloutTailOptions,
-    following_source::{TailClock, tail_with_clock},
+    following_source::{TailClock, tests::tail_with_clock},
     tail_rollout_file_from_offset,
 };
 use crate::services::provider::{CancelToken, ProviderKind, ReadOutputResult};
