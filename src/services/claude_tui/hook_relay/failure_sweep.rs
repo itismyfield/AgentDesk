@@ -1,5 +1,6 @@
 use super::{
-    HookRelayFailureMarker, failure_marker_subdir, is_failure_marker_path, unlink_failure_marker,
+    FAILURE_MARKER_TTL_SECS, HookRelayFailureMarker, failure_marker_subdir, is_failure_marker_path,
+    marker_is_stale, unlink_failure_marker,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::BTreeMap;
@@ -30,12 +31,18 @@ fn sweep_failure_markers(root: &Path, provider: &str, now: DateTime<Utc>) -> usi
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
+        // Unparseable markers cannot be drained. Expire them by file modification time.
         let Ok(marker) = serde_json::from_slice::<HookRelayFailureMarker>(&bytes) else {
+            let modified = entry.metadata().and_then(|meta| meta.modified());
+            if modified.is_ok_and(|at| {
+                now.signed_duration_since(DateTime::<Utc>::from(at))
+                    > TimeDelta::seconds(FAILURE_MARKER_TTL_SECS)
+            }) {
+                aged.push(path);
+            }
             continue;
         };
-        if marker.provider == provider
-            && now.signed_duration_since(marker.recorded_at) > TimeDelta::minutes(10)
-        {
+        if marker.provider == provider && marker_is_stale(&marker, now) {
             aged.push(path);
         }
     }
@@ -89,6 +96,17 @@ pub(super) fn forget_logged(path: &Path, marker: Option<&HookRelayFailureMarker>
         session_id = marker.map(|marker| marker.session_id.as_str()),
         why,
         "discarding tui hook relay failure marker"
+    );
+    remove_reported_marker(path);
+}
+
+pub(super) fn remove_drained_marker(path: &Path, marker: &HookRelayFailureMarker) {
+    tracing::info!(
+        filename = ?path.file_name().unwrap_or(path.as_os_str()),
+        provider = %marker.provider,
+        event = %marker.event,
+        session_id = %marker.session_id,
+        "draining tui hook relay failure marker"
     );
     remove_reported_marker(path);
 }

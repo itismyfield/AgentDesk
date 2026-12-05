@@ -188,7 +188,7 @@ jobs:
         shell: bash
         run: sccache --show-stats || true
 
-  # The same nextest build, workers and audit as ci-pr.yml and ci-main.yml; hardening keeps the jobs equal.
+  # The nightly Linux sweep uses six hosted workers and the strict retry policy.
   rust_build:
     name: Rust tests build and plan
     runs-on: ubuntu-latest
@@ -254,15 +254,15 @@ jobs:
           set -euo pipefail
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
           mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"
-          cargo nextest archive --lib --workspace --archive-file "$NEXTEST_DIR/lib-tests.tar.zst"
-          cargo nextest list --archive-file "$NEXTEST_DIR/lib-tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" \
-            --extract-to "$RUNNER_TEMP/nextest-census" --ignore-default-filter --message-format json > "$NEXTEST_DIR/universe.json"
+          python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
+            --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"
+          mapfile -t archives < "$NEXTEST_DIR/archive-args"
           python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
           python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
             --json-out "$NEXTEST_DIR/compare.json"
-          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings" 6)
+          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")
           python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \
-            --archive "$NEXTEST_DIR/lib-tests.tar.zst" --workers 6 --sha "$GITHUB_SHA" --scope linux-lib \
+            "${archives[@]}" --workers 6 --sha "$GITHUB_SHA" --scope linux-lib \
             --rust-version 1.94.1 --nextest-version "$(cargo nextest --version | awk 'NR==1 {print $2}')" \
             --target x86_64-unknown-linux-gnu --build-option CARGO_PROFILE_DEV_DEBUG=0 \
             --build-option CARGO_PROFILE_TEST_DEBUG=0 --retry-mode policy --output "$NEXTEST_DIR/plan" "${timings[@]}"
@@ -404,15 +404,9 @@ jobs:
           set +e
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
           RESULT_DIR="$RUNNER_TEMP/nextest-result"
-          mkdir -p "$RUNNER_TEMP/nextest-extract"
-          cargo nextest run --archive-file "$NEXTEST_DIR/lib-tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" \
-            --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite \
-            --config-file "$NEXTEST_DIR/plan/worker-${{ matrix.worker }}.toml" --profile ci --no-tests fail
-          code=$?
-          echo "$code" > "$RESULT_DIR/exit-code"
-          junit="$(find "$RUNNER_TEMP/nextest-extract" "$GITHUB_WORKSPACE/target" -path '*/nextest/ci/junit.xml' 2>/dev/null | head -n 1)"
-          [ -n "$junit" ] && cp "$junit" "$RESULT_DIR/junit.xml"
-          exit "$code"
+          python3 scripts/ci/nextest_ci.py run-worker --plan "$NEXTEST_DIR/plan/plan.json" \
+            --config "$NEXTEST_DIR/plan/worker-${{ matrix.worker }}.toml" --record "$RESULT_DIR" \
+            --extract-to "$RUNNER_TEMP/nextest-extract"
       - name: Stop PostgreSQL service
         if: always()
         run: ./scripts/ci/postgres-service.sh stop

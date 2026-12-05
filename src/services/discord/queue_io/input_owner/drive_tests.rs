@@ -10,11 +10,11 @@ use crate::services::discord::queue_io::input_owner::pump;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
-
 #[path = "drive_tests/claimed_followers_tests.rs"]
 mod claimed_followers_tests;
 #[path = "drive_tests/retry_wait_tests.rs"]
 mod retry_wait_tests;
+const NOTICE_START: u64 = 1_800_000_000_000;
 
 fn original(channel: u64, n: u64) -> PendingQueueItem {
     let id = 8_000_000_000_000_006_000 + channel % 100 * 10 + n;
@@ -997,4 +997,82 @@ async fn the_due_is_judged_before_c_s_and_never_after_an_approved_first_key() {
     }
 }
 
-const NOTICE_START: u64 = 1_800_000_000_000;
+#[test]
+fn idle_observer_and_transition_refusals_keep_the_cap_across_restart() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    for (channel, refusal) in [
+        (7_272_801, "NotSent(\"idle_unobserved\")"),
+        (7_272_802, "NotSent(\"queued intake transition busy\")"),
+    ] {
+        let _staged = owner_input::force_pre_key_hold_for_test(channel);
+        for (elapsed, initially_queued) in [(0, 1), (300_000, 0)] {
+            // Dropping the old runtime drops the drive's timer and all in-memory grants.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                test_clock::pin(channel, NOTICE_START + elapsed);
+                let registry = ChannelMailboxRegistry::default();
+                let mailbox =
+                    await_within(owner(&registry, channel, initially_queued), WAIT_CAP).await;
+                await_within(
+                    mailbox.v2_request(move |slot| {
+                        slot.as_mut().unwrap().boot_tick(NOTICE_START + elapsed)
+                    }),
+                    WAIT_CAP,
+                )
+                .await
+                .unwrap();
+                let claimed = mailbox.clone();
+                let handoff: Handoff = Arc::new(move |front| {
+                    let mailbox = claimed.clone();
+                    Box::pin(async move {
+                        let claim = claim_turn(&mailbox, front.1.message_id, &front);
+                        assert!(await_within(claim, WAIT_CAP).await?.is_some());
+                        Err(refusal.into())
+                    })
+                });
+                let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
+                wake(Arc::new(Drive {
+                    mailbox: mailbox.clone(),
+                    channel,
+                    handoff,
+                    settled: Some(Arc::new(move || {
+                        let _ = pass.send(());
+                        Box::pin(async {})
+                    })),
+                    notice: None,
+                }));
+                await_within(passes.recv(), WAIT_CAP).await.unwrap();
+                if initially_queued != 0 {
+                    return;
+                }
+                let before_cap = Duration::from_millis(599_999 - elapsed);
+                tokio::time::sleep(before_cap).await;
+                let before = await_within(snapshot(&mailbox), WAIT_CAP).await;
+                assert_eq!(
+                    before["items"].as_array().unwrap().len(),
+                    1,
+                    "{refusal}: {before}"
+                );
+                // Discard earlier retry passes. The cap must wake the drive on its own.
+                while passes.try_recv().is_ok() {}
+                await_within(passes.recv(), Duration::from_millis(100))
+                    .await
+                    .unwrap();
+                let after = await_within(snapshot(&mailbox), WAIT_CAP).await;
+                assert_eq!(after["items"], json!([]), "{refusal}: {after}");
+                let retained = after["retained_inputs"].as_array().unwrap();
+                assert_eq!(retained.len(), 1, "{after}");
+                assert_eq!(retained[0]["disposition"], "known_not_sent", "{after}");
+                assert_eq!(
+                    retained[0]["notice"]["kind"], "retained_retry_required",
+                    "{after}"
+                );
+            });
+        }
+    }
+}

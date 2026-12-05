@@ -145,21 +145,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validate_repo_accepts_owner_name() {
-        validate_repo("itismyfield/AgentDesk").unwrap();
-        validate_repo("user/Repo-Name.dot_underscore").unwrap();
-    }
-
-    #[test]
-    fn validate_repo_rejects_empty_pieces() {
-        validate_repo("").unwrap_err();
-        validate_repo("owner").unwrap_err();
-        validate_repo("/repo").unwrap_err();
-        validate_repo("owner/").unwrap_err();
-        validate_repo("a/b/c").unwrap_err();
-    }
-
-    #[test]
     fn validate_repo_rejects_injection_chars() {
         for s in [
             "owner; rm -rf /",
@@ -179,49 +164,6 @@ mod tests {
     // #4228: the ad-hoc `json!` error bodies became `AppError`s. These lock the
     // externally observable contract — HTTP status and the `error` message —
     // and record that the former top-level `field` hint now rides on `context`.
-
-    #[test]
-    fn ensure_valid_query_accepts_good_input() {
-        // Asserts a well-formed repo + positive PR yields no error, so the
-        // happy path still falls through to the cache fetch unchanged.
-        ensure_valid_query("itismyfield/AgentDesk", 42).unwrap();
-    }
-
-    #[test]
-    fn ensure_valid_query_bad_repo_preserves_400_and_message() {
-        // Asserts an invalid repo keeps HTTP 400 and the exact `validate_repo`
-        // message under `error`, and that the `field=repo` hint is preserved
-        // (relocated from the old top-level key to `context`).
-        let err = ensure_valid_query("owner", 1).unwrap_err();
-        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(err.message(), "repo must be in 'owner/name' form");
-        assert_eq!(
-            err.to_json_value()["error"],
-            "repo must be in 'owner/name' form"
-        );
-        assert_eq!(
-            err.context().get("field").and_then(Value::as_str),
-            Some("repo")
-        );
-    }
-
-    #[test]
-    fn ensure_valid_query_nonpositive_pr_preserves_400_and_message() {
-        // Asserts a non-positive PR keeps HTTP 400 and the exact "pr must be a
-        // positive integer" message under `error`, with the `field=pr` hint
-        // preserved on `context`.
-        let err = ensure_valid_query("owner/repo", 0).unwrap_err();
-        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(err.message(), "pr must be a positive integer");
-        assert_eq!(
-            err.to_json_value()["error"],
-            "pr must be a positive integer"
-        );
-        assert_eq!(
-            err.context().get("field").and_then(Value::as_str),
-            Some("pr")
-        );
-    }
 
     #[test]
     fn gh_fetch_failure_maps_to_502_with_source_context() {

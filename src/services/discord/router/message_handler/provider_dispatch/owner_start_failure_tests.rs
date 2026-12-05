@@ -9,6 +9,74 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 
+/// Repaint the composer after the startup key, then refuse the prompt's buffer load.
+fn fail_prompt_load_after_startup(rig: &Rig) {
+    fs::write(rig.renderer.join("body"), "").unwrap();
+    // A menu confirmation is not a native user turn; keep its renderer record off the transcript.
+    fs::write(
+        rig.renderer.join("record-path"),
+        rig.renderer.join("startup-ui.jsonl").display().to_string(),
+    )
+    .unwrap();
+    fs::write(rig.renderer.join("after"), view("", false)).unwrap();
+    let pane = rig.f.tmux(&[
+        "display-message",
+        "-p",
+        "-t",
+        &format!("={}:0", rig.name),
+        "#{pane_id}",
+    ]);
+    let tmux = format!(
+        "'{}' -L '{}' -f /dev/null",
+        rig.f.real.display(),
+        rig.f.socket
+    );
+    let repaint = format!(
+        "tries=0\nwhile [ \"$tries\" -lt 200 ]; do\n\
+        shown=$({tmux} capture-pane -p -t '{pane}')\n\
+        case \"$shown\" in *'Resume from summary'*) ;;\n\
+        *) {tmux} clear-history -t '{pane}'; exit $? ;; esac\n\
+        tries=$((tries+1)); sleep 0.01\ndone\nexit 1\n"
+    );
+    rig.mark("after-Enter", &repaint);
+    rig.mark("fail-load", "");
+}
+
+pub(super) fn run_keyed_load_refusal(rig: &Rig, owner: &Path) -> Result<(), String> {
+    use crate::services::claude_tui::{input::FRESH_TIMEOUT_FOR_TESTS, readiness::test_support};
+
+    struct RestoreTimeout(Option<Duration>);
+    impl Drop for RestoreTimeout {
+        fn drop(&mut self) {
+            FRESH_TIMEOUT_FOR_TESTS.with(|timeout| timeout.set(self.0));
+        }
+    }
+
+    fail_prompt_load_after_startup(rig);
+    test_support::pre_source(&rig.name, &rig.transcript());
+    let _timeout = RestoreTimeout(
+        FRESH_TIMEOUT_FOR_TESTS.with(|timeout| timeout.replace(Some(Duration::from_secs(5)))),
+    );
+    let result = rig.fresh_owned(owner, None);
+
+    let trace =
+        fs::read_to_string(rig.f.root.path().join(format!("{}-owner/trace", rig.name))).unwrap();
+    let mut calls = trace.lines();
+    assert!(
+        calls.any(|call| {
+            call.split_whitespace()
+                .skip_while(|arg| *arg != "send-keys")
+                .any(|arg| arg == "Enter")
+        }) && calls.any(|call| call.split_whitespace().any(|arg| arg == "load-buffer")),
+        "the startup Enter must precede the refused buffer load: {trace}"
+    );
+    assert!(
+        !trace.split_whitespace().any(|arg| arg == "paste-buffer"),
+        "a refused buffer load must never paste: {trace}"
+    );
+    result
+}
+
 const BUDGET: Duration = Duration::from_secs(30);
 const A: u64 = 7_787_001;
 const B: u64 = 7_787_002;

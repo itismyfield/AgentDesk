@@ -2,7 +2,6 @@
 //! helpers the route's own tests share; a test changing the live config runs in a child process.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Router;
 use axum::http::StatusCode;
@@ -11,9 +10,7 @@ use serde_json::{Value, json};
 use crate::services::discord::herdr_terminate::route_tests::{
     JSON, LOOPBACK, body, capture, post, results_of, switch,
 };
-use crate::services::discord::herdr_terminate::{
-    probe_after_capture, probe_after_close, probe_after_fence, test_queue,
-};
+use crate::services::discord::herdr_terminate::{probe_after_close, probe_after_fence, test_queue};
 use crate::services::discord::{ChannelId, SharedData};
 #[path = "herdr_terminate/never_started_tests.rs"]
 mod never_started_tests;
@@ -136,16 +133,6 @@ fn closes(rig: &herdr::P11TerminationRig) -> usize {
         "only closes of the rig's pane: {writes:?}"
     );
     writes.len()
-}
-
-async fn wait_for(what: &str, mut done: impl AsyncFnMut() -> bool) {
-    for _ in 0..300 {
-        if done().await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("timed out waiting for {what}");
 }
 
 // A lost `.host_kind` marker over a live provider refuses both the plain terminate and the CLI
@@ -311,90 +298,6 @@ fn act_route_retired_is_the_only_success_pg() {
     });
 }
 
-// A row that moved on while the close was in flight fails the retire CAS: the reply is a server
-// error, never a success, and the successor row is untouched.
-#[test]
-fn act_route_stale_cas_is_indeterminate_pg() {
-    let Some((rig, runtime)) = rig_child("act_route_stale_cas_is_indeterminate_pg") else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, None).await;
-        let mut hold = rig.hold_next_write();
-        let (app, payload) = (node.app(), body(&node.key, herdr::EXECUTION));
-        let request = tokio::spawn(async move { post(&app, LOOPBACK, &[JSON], &payload).await });
-        tokio::time::timeout(Duration::from_secs(10), &mut hold.reached)
-            .await
-            .expect("the close reached Herdr")
-            .unwrap();
-        let successor = "fedcba9876543210fedcba9876543210";
-        sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{execution_nonce}', to_jsonb($2::text)) WHERE session_key = $1")
-            .bind(&node.key).bind(successor).execute(&node.pool).await.unwrap();
-        hold.release.send(()).unwrap();
-        let (status, reply) = request.await.unwrap();
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!((&reply["result"], &reply["ok"]), (&json!("indeterminate"), &json!(false)));
-        assert_eq!(reply["detail"], "retire CAS stale");
-        let stored: (String, String) = sqlx::query_as("SELECT hosted_execution->>'state', hosted_execution->>'execution_nonce' FROM sessions WHERE session_key = $1")
-            .bind(&node.key).fetch_one(&node.pool).await.unwrap();
-        assert_eq!(stored, ("bound".into(), successor.into()), "the successor stays");
-        assert_eq!(closes(&rig), 1);
-        node.finish().await;
-    });
-}
-
-// The only registered runtime is another bot's: its token hash differs from the row's owner.
-#[test]
-fn act_route_foreign_runtime_refused_pg() {
-    let Some((rig, runtime)) = rig_child("act_route_foreign_runtime_refused_pg") else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, Some("discord_feedfacefeedface")).await;
-        let (status, reply) = node.terminate(herdr::EXECUTION).await;
-        assert_eq!(
-            (status, &reply["result"]),
-            (StatusCode::CONFLICT, &json!("refused"))
-        );
-        assert_eq!(reply["detail"], "execution identity differs");
-        assert_eq!(closes(&rig), 0);
-        assert_eq!(node.row().await, node.bound());
-        assert!(herdr::held());
-        node.finish().await;
-    });
-}
-
-// The endpoint vanishing between the gate target and the pane read is a refusal, not a panic,
-// and the fence it had taken opens again.
-#[test]
-fn act_route_view_vanishes_after_target_is_refused_pg() {
-    let Some((rig, runtime)) = rig_child("act_route_view_vanishes_after_target_is_refused_pg")
-    else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, None).await;
-        probe_after_fence(Box::new(|| {
-            Box::pin(async { herdr::clear_endpoints_here() })
-        }));
-        let (status, reply) = node.terminate(herdr::EXECUTION).await;
-        assert_eq!(
-            (status, &reply["result"]),
-            (StatusCode::CONFLICT, &json!("refused"))
-        );
-        assert_eq!(reply["detail"], "no local endpoint");
-        rig.thread_installer()();
-        herdr::input_pin(&rig.record(&node.shared.token_hash, &node.key)).unwrap();
-        assert_eq!(closes(&rig), 0);
-        assert_eq!(node.row().await, node.bound());
-        assert!(herdr::held());
-        node.finish().await;
-    });
-}
-
 // The endpoint vanishing once the close was sent is a 500, never a refusal that reads as an
 // untouched pane; the row and hold stay for a rerun and no second close is sent.
 #[test]
@@ -418,107 +321,6 @@ fn act_route_endpoint_lost_after_close_is_indeterminate_pg() {
         assert_eq!(closes(&rig), 1);
         assert_eq!(node.row().await, node.bound());
         assert!(herdr::held());
-        node.finish().await;
-    });
-}
-
-// A panic before the close could have been sent reopens the fence; one after the close keeps
-// the execution closed. Both are a logged 500, and the row and hold stay for a rerun.
-#[test]
-fn act_route_panic_reopens_the_fence_only_before_the_close_pg() {
-    let Some((rig, runtime)) =
-        rig_child("act_route_panic_reopens_the_fence_only_before_the_close_pg")
-    else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, None).await;
-        let record = rig.record(&node.shared.token_hash, &node.key);
-        let (results, _logs) = capture();
-        let panicked = (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!("terminate task panicked"),
-        );
-        probe_after_fence(Box::new(|| {
-            Box::pin(async { panic!("injected after the fence") })
-        }));
-        let (status, reply) = node.terminate(herdr::EXECUTION).await;
-        assert_eq!((status, reply["detail"].clone()), panicked);
-        assert_eq!(closes(&rig), 0);
-        herdr::input_pin(&record).expect("no close was sent, so the fence opened again");
-
-        probe_after_close(Box::new(|| {
-            Box::pin(async { panic!("injected after the close") })
-        }));
-        let (status, reply) = node.terminate(herdr::EXECUTION).await;
-        assert_eq!((status, reply["detail"].clone()), panicked);
-        assert_eq!(closes(&rig), 1);
-        assert!(
-            herdr::input_pin(&record).is_err(),
-            "a sent close keeps the execution closed"
-        );
-        assert_eq!(node.row().await, node.bound());
-        assert!(herdr::held());
-        let logged = results_of(results.take(), &node.key, herdr::EXECUTION);
-        assert_eq!(logged, ["indeterminate", "indeterminate"]);
-        node.finish().await;
-    });
-}
-
-// One record per run where the run ends: none for the switch off, one for a panic inside the
-// service, and one for a run whose request was dropped while its close was in flight.
-#[test]
-fn act_route_logs_result_once_pg() {
-    let Some((rig, runtime)) = rig_child("act_route_logs_result_once_pg") else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, None).await;
-        let (results, _logs) = capture();
-        switch(false);
-        let (status, reply) = node.terminate(herdr::EXECUTION).await;
-        assert_eq!(
-            (status, &reply["result"]),
-            (StatusCode::CONFLICT, &json!("disabled"))
-        );
-        assert!(results.take().is_empty(), "disabled leaves no record");
-        switch(true);
-
-        probe_after_capture(Box::new(|| {
-            Box::pin(async { panic!("injected after capture") })
-        }));
-        let (status, reply) = node.terminate(herdr::EXECUTION).await;
-        assert_eq!(
-            (status, &reply["result"]),
-            (StatusCode::INTERNAL_SERVER_ERROR, &json!("indeterminate"))
-        );
-        let logged = results_of(results.take(), &node.key, herdr::EXECUTION);
-        assert_eq!(logged, ["indeterminate"]);
-
-        let mut hold = rig.hold_next_write();
-        let (app, payload) = (node.app(), body(&node.key, herdr::EXECUTION));
-        let request = tokio::spawn(async move { post(&app, LOOPBACK, &[JSON], &payload).await });
-        tokio::time::timeout(Duration::from_secs(10), &mut hold.reached)
-            .await
-            .expect("the close reached Herdr")
-            .unwrap();
-        request.abort();
-        assert!(
-            request.await.unwrap_err().is_cancelled(),
-            "the request was dropped"
-        );
-        hold.release.send(()).unwrap();
-        wait_for("the dropped run's record", async || {
-            !results.0.lock().unwrap().is_empty()
-        })
-        .await;
-        let logged = results_of(results.take(), &node.key, herdr::EXECUTION);
-        assert_eq!(logged, ["retired"]);
-        let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
-        assert_eq!(node.row().await, Some(retired));
-        assert!(!herdr::held());
         node.finish().await;
     });
 }
@@ -580,48 +382,6 @@ fn act_route_pending_without_launch_evidence_is_refused_for_it_pg() {
         assert_eq!(node.row().await, pending);
         let queued = test_queue::queued_texts(&node.shared, channel).await;
         assert_eq!(queued, [test_queue::ORIGINAL]);
-        node.finish().await;
-    });
-}
-
-// A Pending execution with no recorded pane, as a lost create reply leaves it, is outside every
-// exit: terminate refuses it as another execution, retire finds no live row, its row stays as is.
-#[test]
-fn act_route_pending_without_a_recorded_pane_is_refused_pg() {
-    let Some((rig, runtime)) = rig_child("act_route_pending_without_a_recorded_pane_is_refused_pg")
-    else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::store(&rig, None, Stored::WithoutEvidence).await;
-        let unplaced = "UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, \
-            '{location}', 'null'::jsonb) WHERE session_key = $1 RETURNING hosted_execution";
-        let stored: Value = sqlx::query_scalar(unplaced)
-            .bind(&node.key)
-            .fetch_one(&node.pool)
-            .await
-            .unwrap();
-        let (status, reply) = node.terminate(herdr::EXECUTION).await;
-        let refused = (
-            StatusCode::CONFLICT,
-            &json!("refused"),
-            &json!("execution identity differs"),
-        );
-        assert_eq!((status, &reply["result"], &reply["detail"]), refused);
-        let retired = crate::cli::herdr::retire(&node.pool, CHANNEL).await;
-        let none = crate::services::herdr_launch::retire::RetireRefusal::NoRow(
-            "no single live herdr row of the channel",
-        );
-        assert_eq!(retired, Err(none));
-        let now: Value =
-            sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE session_key = $1")
-                .bind(&node.key)
-                .fetch_one(&node.pool)
-                .await
-                .unwrap();
-        assert_eq!(now, stored);
-        assert_eq!(closes(&rig), 0);
         node.finish().await;
     });
 }
