@@ -94,7 +94,7 @@ async fn commit_terminal(
 pub(in crate::services::discord) fn receipt_origins(state: &InflightTurnState) -> Vec<String> {
     let merged = (state.source_message_ids.iter())
         .filter(|&&id| id != 0 && id != state.user_msg_id)
-        .map(|&id| crate::db::turns::discord_turn_id(state.channel_id, id));
+        .map(|&id| crate::db::turns::discord_receipt_origin(state.channel_id, id));
     let origins = state.input_origin_ids.iter().cloned();
     origins.chain(merged).collect()
 }

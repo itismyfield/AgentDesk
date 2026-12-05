@@ -300,7 +300,7 @@ pub async fn record_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Re
             $8::TEXT[] || CASE WHEN $9 = 'completed' THEN ARRAY(
                 SELECT DISTINCT origin || '#completed'
                 FROM unnest($8::TEXT[]) AS origin
-                WHERE origin ~ '^discord:[0-9]+:[0-9]+$'
+                WHERE origin ~ '^dlg:discord:[0-9]+:[0-9]+$'
             ) ELSE '{}' END, $9, $7)
          ON CONFLICT(turn_id) DO UPDATE SET
             consumed_origin_ids = ARRAY(
@@ -308,7 +308,7 @@ pub async fn record_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Re
                 FROM unnest(turns.consumed_origin_ids || EXCLUDED.consumed_origin_ids
                     || CASE WHEN EXCLUDED.terminal_outcome = 'completed'
                              AND turns.terminal_outcome <> 'completed'
-                        THEN ARRAY[turns.turn_id || '#completed'] ELSE '{}' END) AS origin
+                        THEN ARRAY['dlg:' || turns.turn_id || '#completed'] ELSE '{}' END) AS origin
                 ORDER BY origin
             ),
             terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
@@ -427,16 +427,18 @@ pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {
 pub async fn completed_turn_ids(pool: &PgPool, turn_ids: &[&str]) -> Result<Vec<String>> {
     sqlx::query_scalar(
         "WITH markers AS (
-            SELECT ARRAY(SELECT id || '#completed' FROM unnest($1::TEXT[]) AS id) AS ids
+            SELECT ARRAY(SELECT 'dlg:' || id || '#completed' FROM unnest($1::TEXT[]) AS id) AS ids
          )
          SELECT turn_id FROM turns WHERE turn_id = ANY($1) AND terminal_outcome = 'completed'
          UNION
          SELECT turn_id FROM turns_archive WHERE turn_id = ANY($1) AND terminal_outcome = 'completed'
          UNION
-         SELECT left(origin, -length('#completed')) FROM turns, markers, unnest(consumed_origin_ids) origin
+         SELECT left(substr(origin, length('dlg:') + 1), -length('#completed'))
+           FROM turns, markers, unnest(consumed_origin_ids) origin
           WHERE consumed_origin_ids && markers.ids AND origin = ANY(markers.ids)
          UNION
-         SELECT left(origin, -length('#completed')) FROM turns_archive, markers, unnest(consumed_origin_ids) origin
+         SELECT left(substr(origin, length('dlg:') + 1), -length('#completed'))
+           FROM turns_archive, markers, unnest(consumed_origin_ids) origin
           WHERE consumed_origin_ids && markers.ids AND origin = ANY(markers.ids)",
     )
     .bind(turn_ids)
@@ -447,6 +449,11 @@ pub async fn completed_turn_ids(pool: &PgPool, turn_ids: &[&str]) -> Result<Vec<
 
 pub fn discord_turn_id(channel_id: u64, message_id: u64) -> String {
     format!("discord:{channel_id}:{message_id}")
+}
+
+/// The `dlg:` prefix is reserved for server-minted origins at public ingress.
+pub fn discord_receipt_origin(channel_id: u64, message_id: u64) -> String {
+    format!("dlg:{}", discord_turn_id(channel_id, message_id))
 }
 
 fn normalized_opt(value: Option<&str>) -> Option<String> {

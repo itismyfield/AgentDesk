@@ -89,20 +89,27 @@ async fn first_terminal_wins_origins_accumulate_and_replays_are_idempotent_pg() 
 async fn merged_discord_completion_follows_the_successful_attempt_pg() {
     let (db, pool) = database("discord_completion_attempt").await;
     let mut completed_followers = Vec::new();
-    for (turn, follower, attempts) in [
+    for (turn, follower, message_id, attempts) in [
         (
             "discord:7340:11",
             "discord:7340:12",
+            12,
             [TerminalOutcome::Completed, TerminalOutcome::Cancelled],
         ),
         (
             "discord:7340:21",
             "discord:7340:22",
+            22,
             [TerminalOutcome::Cancelled, TerminalOutcome::Completed],
         ),
     ] {
-        let merged = origins(&[follower]);
-        for (outcome, ids) in attempts.into_iter().zip([&[][..], merged.as_slice()]) {
+        let caller_origins = origins(&[follower, &format!("{follower}#completed")]);
+        let mut merged = caller_origins.clone();
+        merged.push(discord_receipt_origin(7340, message_id));
+        for (outcome, ids) in attempts
+            .into_iter()
+            .zip([caller_origins.as_slice(), merged.as_slice()])
+        {
             record_turn_receipt(&pool, &receipt(turn, ids, outcome, now_us()))
                 .await
                 .unwrap();
@@ -140,7 +147,7 @@ async fn concurrent_terminals_keep_one_outcome_with_its_own_instant_pg() {
         let (ids, outcome, at) = stored(&pool, "turns", &turn).await;
         let mut expected_ids = origins(&["G-left", "G-right"]);
         if outcome.as_deref() == Some("failed") {
-            expected_ids.push(format!("{turn}#completed"));
+            expected_ids.push(format!("dlg:{turn}#completed"));
         }
         assert_eq!(ids, expected_ids, "round {round}");
         let pair = (outcome.as_deref(), at);
@@ -276,7 +283,7 @@ async fn retention_keeps_receipt_columns_and_the_origin_lookup_reads_the_archive
         .await
         .unwrap();
     let follower = "discord:7340:92";
-    let merged = origins(&[follower]);
+    let merged = [discord_receipt_origin(7340, 92)];
     record_turn_receipt(
         &pool,
         &receipt(turn, &merged, TerminalOutcome::Completed, aged),
