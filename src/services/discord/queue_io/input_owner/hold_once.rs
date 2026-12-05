@@ -1,6 +1,7 @@
 //! A hold (same original, typed reason, mailbox actor, writer claim) logs, notices and arms once;
 //! A→B→A or a new original is a new hold, and this in-memory record resets on restart.
 #![cfg(unix)]
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
@@ -38,6 +39,7 @@ pub struct Episode {
     reason: Reason,
     actor: Weak<RecoveryDoneSignal>,
     host: Option<u64>,
+    effects_judged: bool,
 }
 
 impl PartialEq for Episode {
@@ -60,6 +62,7 @@ impl Episode {
             reason: Reason::of(error),
             actor: Arc::downgrade(mailbox.recovery_done()),
             host: crate::services::tui_o::writer::host::process_readiness().hosted_by(channel),
+            effects_judged: false,
         }
     }
 }
@@ -69,9 +72,28 @@ fn recent() -> std::sync::MutexGuard<'static, HashMap<u64, Episode>> {
     RECENT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether `episode` is the hold the channel's last pass already ended in; its effects are done.
-pub fn repeats(channel: u64, episode: &Episode) -> bool {
-    recent().get(&channel) == Some(episode)
+tokio::task_local! {
+    static EFFECTS_EPISODE: Cell<Option<Episode>>;
+}
+
+/// Runs one handoff and returns the identity it used to judge effects, if it reached them.
+pub(super) async fn capture_effects<T>(handoff: impl Future<Output = T>) -> (T, Option<Episode>) {
+    EFFECTS_EPISODE
+        .scope(Cell::new(None), async {
+            let result = handoff.await;
+            (result, EFFECTS_EPISODE.with(Cell::take))
+        })
+        .await
+}
+
+/// Saves the identity for the drive and reports whether this hold's effects were already judged.
+pub fn judge_effects(channel: u64, mut episode: Episode) -> bool {
+    let repeated = recent()
+        .get(&channel)
+        .is_some_and(|last| last.effects_judged && *last == episode);
+    episode.effects_judged = true;
+    let _ = EFFECTS_EPISODE.try_with(|captured| captured.set(Some(episode)));
+    repeated
 }
 
 /// Records how the channel's pass ended: a hold, or `None` for anything else, which ends it.
@@ -82,7 +104,11 @@ pub fn record(channel: u64, episode: Option<Episode>) -> Change {
         return Change::First;
     };
     let mut last = recent.remove(&channel);
+    let effects_judged = episode.effects_judged;
     let change = observation::record(&mut last, episode);
+    if effects_judged && let Some(last) = &mut last {
+        last.effects_judged = true;
+    }
     if let Some(last) = last {
         recent.insert(channel, last);
     }

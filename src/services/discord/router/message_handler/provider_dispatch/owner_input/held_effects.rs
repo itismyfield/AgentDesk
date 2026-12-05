@@ -22,7 +22,7 @@ pub(super) async fn settle(
         return;
     };
     let episode = hold_once::Episode::of(mailbox, channel, original, error);
-    if hold_once::repeats(channel, &episode) {
+    if hold_once::judge_effects(channel, episode) {
         return;
     }
     let id = ChannelId::new(channel);
