@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import textwrap
 import unittest
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -42,11 +43,34 @@ def _write(root: Path, rel: str, body: str) -> None:
     target.write_text(body, encoding="utf-8")
 
 
+class RoutineStoreSplitTest(unittest.TestCase):
+    def test_owned_session_recording_is_defined_once_in_agent_start(self) -> None:
+        parent = REPO_ROOT / "src/services/routines/store.rs"
+        children = parent.with_suffix("")
+        definition = re.compile(r"\bfn\s+set_run_owned_tmux_session\s*\(")
+        definitions = [
+            path.relative_to(REPO_ROOT)
+            for path in (parent, *sorted(children.rglob("*.rs")))
+            for _ in definition.finditer(path.read_text(encoding="utf-8"))
+        ]
+        self.assertEqual(definitions, [Path("src/services/routines/store/agent_start.rs")])
+
+
 class InventoryTrackingContractTest(unittest.TestCase):
     SNAPSHOTS = (
         "docs/generated/module-inventory.md",
         "docs/generated/giant-file-registry.md",
     )
+
+    def test_routine_definition_reads_live_in_child_module(self) -> None:
+        routines = REPO_ROOT / "src/services/routines"
+        definition_read = re.compile(r"\bfn\s+(list_routines|get_routine)\s*\(")
+
+        store_code, _ = GEN.RustSource.read(routines / "store.rs").active_views
+        self.assertEqual(definition_read.findall(store_code), [])
+
+        child_code, _ = GEN.RustSource.read(routines / "store/definition_reads.rs").active_views
+        self.assertCountEqual(definition_read.findall(child_code), ["list_routines", "get_routine"])
 
     @staticmethod
     def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -82,6 +106,26 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 0,
                 f"{snapshot} must remain ignored after de-commit",
             )
+
+    def test_source_tree_cli_prints_current_files_without_writing_docs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            architecture = root / "ARCHITECTURE.md"
+            original = "# Architecture decisions\n"
+            _write(root, "ARCHITECTURE.md", original)
+            _write(root, "src/domain/value.rs", "pub struct Value;\n")
+            output = io.StringIO()
+            with (
+                patch.multiple(GEN, REPO_ROOT=root, SRC_ROOT=root / "src",
+                               ARCHITECTURE_DOC=architecture),
+                patch.object(sys, "argv", [str(SCRIPT_PATH), "--src-tree"]),
+                redirect_stdout(output),
+            ):
+                self.assertEqual(GEN.main(), 0)
+
+            self.assertIn("value.rs", output.getvalue())
+            self.assertEqual(architecture.read_text(encoding="utf-8"), original)
+            self.assertFalse((root / "docs").exists())
 
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.
@@ -158,7 +202,47 @@ class InventoryTrackingContractTest(unittest.TestCase):
         )
 
 
+class RuntimeSettingsContractTest(unittest.TestCase):
+    def test_runtime_modes_are_public_through_config(self) -> None:
+        config, _ = GEN._active_views((REPO_ROOT / "src/config.rs").read_text(encoding="utf-8"))
+        settings, _ = GEN._active_views(
+            (REPO_ROOT / "src/config/runtime_settings.rs").read_text(encoding="utf-8")
+        )
+        exports = {
+            name.strip()
+            for use_tree in re.findall(
+                r"(?m)^pub\s+use\s+(?:self\s*::\s*)?runtime_settings\s*::\s*([^;]+);", config
+            )
+            for name in use_tree.strip().removeprefix("{").removesuffix("}").split(",")
+        }
+        for mode in ("ExecutionIdentityMode", "PublicationPermitMode", "RelayVerdictSource"):
+            with self.subTest(mode=mode):
+                self.assertTrue(re.search(rf"(?m)^pub\s+enum\s+{mode}\b", settings), mode)
+                self.assertIn(mode, exports)
+
+
 class ProdTestSplitTest(unittest.TestCase):
+    def test_routine_runtime_leader_calls_dedicated_module(self) -> None:
+        server = REPO_ROOT / "src/server"
+        runtime = server / "routine_runtime.rs"
+        self.assertTrue(runtime.is_file(), "the routine loop needs a dedicated module")
+
+        parent, _ = GEN._active_views((server / "mod.rs").read_text(encoding="utf-8"))
+        self.assertRegex(parent, r"\bmod\s+routine_runtime\s*;")
+        self.assertNotRegex(parent, r"\bfn\s+routine_runtime_loop\s*\(")
+        child, _ = GEN._active_views(runtime.read_text(encoding="utf-8"))
+        self.assertRegex(child, r"\basync\s+fn\s+routine_runtime_loop\s*\(")
+
+        registry = server / "worker_registry/registry.rs"
+        code, _ = GEN._active_views(registry.read_text(encoding="utf-8"))
+        worker_arm = re.search(r"\bServerWorkerId\s*::\s*RoutineRuntime\s*=>\s*\{", code)
+        self.assertIsNotNone(worker_arm, "the routine worker must stay registered")
+        arm, _ = GEN.scan_balanced(code, worker_arm.end() - 1, "{", "}")
+        leader = re.search(r"\bself\s*\.\s*register_leader_tokio\s*\(", arm)
+        self.assertIsNotNone(leader, "the routine worker must still register as a leader")
+        registration, _ = GEN.scan_balanced(arm, leader.end() - 1)
+        self.assertRegex(registration, r"\broutine_runtime\s*::\s*routine_runtime_loop\s*\(")
+
     def test_cfg_test_mod_block_counts_as_test(self) -> None:
         text = _src(
             """
@@ -293,6 +377,36 @@ class ProdTestSplitTest(unittest.TestCase):
         prod, test = GEN.split_prod_test_lines(text)
         self.assertLess(prod, GEN.GIANT_FILE_THRESHOLD)
         self.assertGreaterEqual(test, 1)
+
+    def test_openai_and_anthropic_share_rate_limit_header_parsers(self) -> None:
+        server = REPO_ROOT / "src" / "server"
+        parent = server / "mod.rs"
+        sync = server / "rate_limit_sync.rs"
+        shared = server / "rate_limit_headers.rs"
+        _, definitions = GEN.build_function_index(
+            [path for path in (parent, sync, shared) if path.is_file()]
+        )
+        header_readers = ("parse_header_i64", "parse_header_reset")
+        for parser in (
+            *header_readers, "parse_rate_limit_reset_value", "parse_rate_limit_duration_seconds"
+        ):
+            self.assertEqual([path for path, _ in definitions.get(parser, [])], [shared], parser)
+
+        self.assertRegex(GEN.read_text(parent), r"(?m)^mod\s+rate_limit_headers\s*;")
+        openai, _ = GEN.find_function_body(GEN.read_text(parent), "fetch_openai_rate_limits")
+        anthropic_source = GEN.read_text(sync)
+        anthropic, _ = GEN.find_function_body(anthropic_source, "anthropic_rate_limit_response")
+        for scope, qualifier, body in (
+            (openai, "self", openai),
+            (anthropic_source, "super", anthropic),
+        ):
+            self.assertRegex(
+                scope,
+                rf"\buse\s+{qualifier}\s*::\s*rate_limit_headers\s*::\s*\{{\s*"
+                r"parse_header_i64\s*,\s*parse_header_reset\s*,?\s*\}\s*;",
+            )
+            for reader in header_readers:
+                self.assertRegex(body, rf"\b{reader}\s*\(")
 
 
 class CharLiteralLengthTest(unittest.TestCase):

@@ -46,10 +46,6 @@ pub(crate) fn initialize() -> Result<BootstrapState> {
     if let Err(error) = crate::services::mcp_config::sync_qwen_mcp_servers(&config) {
         tracing::warn!("  [mcp] Failed to sync Qwen MCP servers: {error}");
     }
-    if let Err(error) = crate::services::mcp_config::retired_gemini_sync(&config) {
-        tracing::warn!("  [mcp] Failed to clean retired Gemini MCP settings: {error}");
-    }
-
     if let Err(error) = crate::services::mcp_config::sync_antigravity_mcp_servers(&config) {
         tracing::warn!("  [mcp] Failed to sync Antigravity MCP servers: {error}");
     }
