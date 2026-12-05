@@ -2020,7 +2020,7 @@ pub(crate) mod tests {
                     "pendingDelivery": {
                         "kind": "family-profile-probe",
                         "targetKey": "obujang",
-                        "target": "343742347365974026",
+                        "target": "000000000000847601",
                         "triggerDate": "2026-05-30",
                         "triggeredAt": "2026-05-30T12:00:00+09:00",
                         "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
@@ -2065,7 +2065,7 @@ pub(crate) mod tests {
                 "provider": "codex",
                 "channel_id": "500",
                 "parent_channel_id": "100",
-                "dm_user_id": "343742347365974026",
+                "dm_user_id": "000000000000847601",
                 "is_dm": true,
                 "routine_id": "routine-family-profile",
                 "run_id": "run-family-profile",
@@ -2078,7 +2078,7 @@ pub(crate) mod tests {
                     "pendingDelivery": {
                         "kind": "family-profile-probe",
                         "targetKey": "obujang",
-                        "target": "343742347365974026",
+                        "target": "000000000000847601",
                         "triggerDate": "2026-05-30",
                         "triggeredAt": "2026-05-30T12:00:00+09:00",
                         "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
@@ -2363,7 +2363,7 @@ pub(crate) mod tests {
         // (their session is not thread-resolvable).
         assert!(started_turn_is_dm(&json!({ "is_dm": true })));
         assert!(started_turn_is_dm(
-            &json!({ "dm_user_id": "343742347365974026" })
+            &json!({ "dm_user_id": "000000000000847601" })
         ));
         assert!(started_turn_is_dm(
             &json!({ "is_dm": false, "dm_user_id": "1" })
@@ -2372,14 +2372,13 @@ pub(crate) mod tests {
 
     #[test]
     fn started_turn_is_dm_false_for_thread_turn() {
-        assert!(!started_turn_is_dm(&json!({
-            "is_dm": false,
-            "dm_user_id": Value::Null,
-            "discord_thread_id": "1485506232256168011",
-        })));
-        assert!(!started_turn_is_dm(&json!({
-            "discord_thread_id": "1485506232256168011",
-        })));
+        for result in [
+            json!({ "is_dm": false, "dm_user_id": null, "discord_thread_id": "9100000000000847602" }),
+            json!({ "discord_thread_id": "9100000000000847602" }),
+        ] {
+            assert!(result["discord_thread_id"] == "9100000000000847602");
+            assert!(!started_turn_is_dm(&result));
+        }
         assert!(!started_turn_is_dm(&json!({})));
     }
 }

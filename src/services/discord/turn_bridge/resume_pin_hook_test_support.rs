@@ -138,6 +138,7 @@ pub fn completion_postlude_fixture(
         spin_idx: 0,
         status_panel_generation: 0,
         preserve_inflight_for_cleanup_retry: true,
+        body_held_for_child_writer: false,
         tmux_last_offset: Some(580899),
         watcher_owner_channel_id: owner,
         bridge_relay_delegated_to_watcher: false,

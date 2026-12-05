@@ -27,8 +27,11 @@ pub struct PendingGate<'a> {
 pub struct NodeRuntimeView<'a> {
     #[serde(flatten)]
     pub state: &'a NodeRuntime,
-    pub required_inputs: Vec<&'a str>,
+    /// Predecessor IDs from the current campaign definition.
+    pub required_inputs: &'a [String],
+    /// Required predecessors whose work has reached main.
     pub satisfied_inputs: Vec<&'a str>,
+    /// The scheduler calls for an approval gate to open or be approved.
     pub awaiting_human: bool,
     pub pending_gate: Option<PendingGate<'a>>,
     pub wait_started_at: Option<DateTime<Utc>>,
@@ -44,11 +47,11 @@ impl<'a> NodeRuntimeView<'a> {
         runtime: &'a NodeRuntime,
     ) -> Self {
         let node_id = definition.id.as_str();
-        let dependencies = &definition.dependencies;
         let mut projection = Self {
             state: runtime,
-            required_inputs: dependencies.iter().map(String::as_str).collect(),
-            satisfied_inputs: dependencies
+            required_inputs: &definition.dependencies,
+            satisfied_inputs: definition
+                .dependencies
                 .iter()
                 .map(String::as_str)
                 .filter(|id| lifecycle::dependency_integrated(state, id))

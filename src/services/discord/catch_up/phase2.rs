@@ -33,7 +33,9 @@ pub(super) fn phase2_pre_gate(
         return Phase2PreGate::Skip;
     }
     let text = message.content.trim();
-    if text.is_empty() || is_restart_gap_notice(message.author.bot, text) {
+    if (text.is_empty() && (message.author.bot || !super::o_threads::has_attachments(message)))
+        || is_restart_gap_notice(message.author.bot, text)
+    {
         return Phase2PreGate::Skip;
     }
     let message_id = message.id.get();

@@ -69,16 +69,15 @@ def build_snapshot() -> dict:
         accts.append(
             {
                 "n": a.get("number"),
-                "email": a.get("email"),
+                "label": a.get("label"),
                 "active": a.get("active"),
-                "org": a.get("organizationName"),
                 "h5": fh.get("pct"),
                 "h5_reset": fh.get("resetsAt"),
                 "d7": sd.get("pct"),
                 "d7_reset": sd.get("resetsAt"),
                 "scoped": [
-                    {"name": s.get("name"), "pct": s.get("pct"), "reset": s.get("resetsAt")}
-                    for s in (u.get("scoped") or [])
+                    {"name": name, "pct": window.get("pct"), "reset": window.get("resetsAt")}
+                    for name in ("Fable", "Opus", "Sonnet") if (window := u.get(f"7d {name}"))
                 ],
                 "age_s": a.get("usageAgeSeconds"),
                 "status": a.get("usageStatus"),

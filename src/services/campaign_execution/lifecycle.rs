@@ -114,7 +114,10 @@ pub(super) fn unmet_dependency<'a>(state: &'a CampaignState, node_id: &str) -> O
 }
 
 pub(super) fn dependency_integrated(state: &CampaignState, node_id: &str) -> bool {
-    state.nodes.get(node_id).is_some_and(|n| n.main_integrated)
+    state
+        .nodes
+        .get(node_id)
+        .is_some_and(|node| node.main_integrated)
 }
 
 // Every Work waits for its predecessors' main integration and the approvals of its candidate and pin.
