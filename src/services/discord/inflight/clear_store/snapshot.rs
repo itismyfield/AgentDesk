@@ -69,6 +69,19 @@ fn prior_drain_restart(state: &InflightTurnState) -> bool {
         })
 }
 
+#[cfg(unix)]
+impl InflightTurnState {
+    pub fn watchdog_may_settle_restart(&self) -> bool {
+        self.restart_mode.is_none()
+            || (prior_drain_restart(self)
+                && self.user_msg_id != 0
+                && self
+                    .hosted_execution_nonce
+                    .as_ref()
+                    .is_some_and(|nonce| !nonce.is_empty()))
+    }
+}
+
 fn detail(reason: &'static str, observed_save_generation: Option<u64>) -> SnapshotClearDetail {
     SnapshotClearDetail {
         reason,

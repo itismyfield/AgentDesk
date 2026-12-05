@@ -90,7 +90,10 @@ pub async fn server_replaced_hold(
     let row = replaced::canonical_row(pool, &shared.token_hash, provider, channel).await?;
     let nonce = replaced::on_endpoint(&row, &launch)?;
     let held = match replaced::granted_server(&launch, &nonce).await? {
-        GrantedServer::Kept => false,
+        GrantedServer::Kept => {
+            replaced::observed_success(shared, channel.get());
+            false
+        }
         GrantedServer::Replaced(_) => true,
         GrantedServer::Unanswered if replaced::absent(&launch).await => {
             replaced::demand(shared, channel.get());
