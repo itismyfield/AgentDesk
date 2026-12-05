@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> Read
+    Read --> Observed: Observe
+    Observed --> Observed: ReplaceSource, NextTurn, Expire, EndTurn
+    Observed --> Observed: IntakeLease, IntakeCAS
+    Observed --> Leased: TransitionLease with current transcript proof
+    Leased --> Leased: ReplaceSource, NextTurn, Expire, EndTurn
+    Leased --> Leased: IntakeCAS
+    Leased --> WatcherOwned: ReacquireCAS with current proof and absent row
+    Leased --> NoWatcherWrite: ReacquireCAS with invalid proof or occupied row

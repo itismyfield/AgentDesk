@@ -1710,6 +1710,7 @@ session-activity/ActivityRestart.cfg	SessionActivity	-	-
 session-activity/ActivityStopWitness.cfg	SessionActivity	NeverEscape	-
 session-activity/ActivitySubmitted.cfg	SessionActivity	-	-
 session-activity/ActivityToolPair.cfg	SessionActivity	-	-
+session-activity/WatcherReacquire.cfg	WatcherReacquire	-	-
 session-lifecycle/ClaudeColdLaunchBindingAfter.cfg	ClaudeColdLaunchBinding	-	-
 session-lifecycle/ClaudeColdLaunchBindingBefore.cfg	ClaudeColdLaunchBinding	FirstTurnQueueEligible	-
 session-lifecycle/ClaudeColdLaunchBindingNoBind.cfg	ClaudeColdLaunchBinding	FirstTurnBound,FirstTurnQueueEligible	LaunchSettles
