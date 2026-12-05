@@ -35,8 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Five shards budget about 30 min for the slowest using nightly timings (#8608).
-        shard: [0, 1, 2, 3, 4]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -94,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           args=(--java java --timeout 300 --jobs 2)
-          args+=(--shard-index "$SHARD_INDEX" --shard-count 5)
+          args+=(--shard-index "$SHARD_INDEX" --shard-count 4)
           args+=(--report-json "$RUNNER_TEMP/tlc-${SHARD_INDEX}.json" --summary "$GITHUB_STEP_SUMMARY")
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             args+=(--base "$BASE_SHA" --head "$HEAD_SHA")
@@ -141,7 +140,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          args=(--aggregate-reports "$RUNNER_TEMP/tlc-reports" --shard-count 5 --summary "$GITHUB_STEP_SUMMARY")
+          args=(--aggregate-reports "$RUNNER_TEMP/tlc-reports" --shard-count 4 --summary "$GITHUB_STEP_SUMMARY")
           args+=(--upstream-result "$TLC_RESULT")
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             args+=(--base "$BASE_SHA" --head "$HEAD_SHA")
