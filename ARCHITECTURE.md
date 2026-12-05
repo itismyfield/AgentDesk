@@ -4551,6 +4551,7 @@ src/
 │   │   │   ├── execution_modes.rs
 │   │   │   ├── failure_escalation.rs
 │   │   │   ├── recovery.rs
+│   │   │   ├── retirement.rs
 │   │   │   ├── session_interrupt.rs
 │   │   │   └── thread_choices.rs
 │   │   ├── action.rs
