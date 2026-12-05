@@ -128,7 +128,7 @@ impl RoutinePresentation {
     }
 
     /// Launch metadata locates the claim. Only the claim for this turn can mark it scheduled.
-    pub(super) async fn pin_scheduled_start(
+    pub async fn pin_scheduled_start(
         &mut self,
         pool: Option<&sqlx::PgPool>,
         metadata: Option<&serde_json::Value>,
