@@ -328,13 +328,13 @@ async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
             .with_ymd_and_hms(2026, 12, 5, hour, minute, 0)
             .unwrap()
             .to_utc();
-        let class = policy::outbox_class(&stored_source, reason.as_deref());
         let nonce = row_id.to_string();
         let send = policy::pinned(
             &config,
             at,
-            policy::scoped(
-                class,
+            policy::outbox_scoped(
+                &stored_source,
+                reason.as_deref(),
                 post_serenity_message_with_nonce(
                     &http,
                     &pg,

@@ -285,6 +285,7 @@ pub async fn enqueue_headless_delivery(
         provider,
         intake_outbox_id,
         process_thread,
+        delivery_reason,
         content,
         cancel_token,
         ..
@@ -508,9 +509,13 @@ pub async fn enqueue_headless_delivery(
             body_source.observe(
                 BodySite::BridgeHeadless,
                 BodyOffer::body(!content.trim().is_empty()),
-                super::super::outbound::body_census::forward(send_long_message_raw(
-                    &http, channel_id, content, shared,
-                )),
+                super::super::outbound::body_census::forward(
+                    super::super::outbound::notification_policy::outbox_scoped(
+                        "headless_turn",
+                        Some(delivery_reason),
+                        send_long_message_raw(&http, channel_id, content, shared),
+                    ),
+                ),
             ),
         )
         .await
@@ -538,8 +543,7 @@ async fn enqueue_headless_turn_row(
         content: runtime.content,
         bot: headless_delivery_bot_alias(runtime.delivery_bot, runtime.provider),
         source: "headless_turn",
-        // Explicit reason_code keeps dedupe consistent across PG/SQLite.
-        reason_code: Some("headless.delivery"),
+        reason_code: Some(runtime.delivery_reason),
         session_key: runtime.session_key,
     };
     let delivery_cancel_token = runtime
