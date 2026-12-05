@@ -120,3 +120,71 @@ async fn herdr_server_replacement_failure_is_warned_pg() {
     assert!(events[0].trim_start().starts_with("WARN "), "{events:?}");
     assert!(events[0].contains("provider=\"claude\""), "{events:?}");
 }
+
+/// Five failed recoveries in a row warn once and stop the channel's requests until the
+/// granted server is observed answering.
+#[tokio::test(flavor = "current_thread")]
+async fn herdr_server_replacement_stops_after_five_failures_until_a_success_pg() {
+    let mut fx = Fx::new(make_shared_data_for_tests_with_storage).await;
+    // Its own bot, so other tests' failures on the shared channel never count here.
+    Arc::get_mut(&mut fx.shared).unwrap().token_hash = "capped-token".into();
+    fx.bound().await;
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .without_time()
+        .with_ansi(false)
+        .with_target(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let capture = tracing::subscriber::set_default(subscriber);
+    let lines = |needle: &str| -> Vec<String> {
+        let logs = std::fs::read_to_string(log.path()).unwrap();
+        logs.lines()
+            .filter(|line| line.contains(needle))
+            .map(str::to_owned)
+            .collect()
+    };
+    let ask = || request(&fx.shared, &ProviderKind::Claude, ChannelId::new(CHANNEL));
+    let failures_reach = async |n: usize| {
+        poll_within(
+            async || {
+                let seen = lines("server_unavailable").len();
+                (seen == n).then_some(()).ok_or(format!("{seen} failures"))
+            },
+            WAIT_CAP,
+            "Herdr server-replacement failures",
+        )
+        .await
+        .unwrap();
+    };
+    for n in 1..=5 {
+        ask();
+        failures_reach(n).await;
+    }
+    let capped = lines("herdr_server_replaced_capped");
+    assert_eq!(capped.len(), 1, "{capped:?}");
+    assert!(capped[0].trim_start().starts_with("WARN "), "{capped:?}");
+
+    let before = ensured_on_this_thread();
+    ask();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        ensured_on_this_thread(),
+        before,
+        "the sixth request asks nothing"
+    );
+    assert_eq!(lines("server_unavailable").len(), 5);
+
+    let listener = UnixListener::bind(fx.socket()).unwrap();
+    fx.grant(fx.current());
+    assert_eq!(fx.hold().await, None, "the granted server answers");
+    drop(listener);
+    std::fs::remove_file(fx.socket()).unwrap();
+    ask();
+    failures_reach(6).await;
+    assert_eq!(lines("herdr_server_replaced_capped").len(), 1);
+    drop(capture);
+    fx.close().await;
+}
