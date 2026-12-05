@@ -15,7 +15,7 @@ from tui_relay import assertions  # noqa: E402
 from tui_relay.discord import DiscordClient  # noqa: E402
 from tui_relay.test_discord_client import _Response  # noqa: E402
 
-TARGET, OTHER = "99", 1475086789696946196
+TARGET, OTHER = "99", 199
 QUEUED_2 = "provider:claude:pending_queue_depth:2"
 
 
