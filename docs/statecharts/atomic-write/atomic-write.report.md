@@ -52,7 +52,7 @@
 | `src/services/mcp_config.rs:222` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/mcp_config.rs:260` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/mcp_config.rs:298` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/mcp_config.rs` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
+| `src/services/mcp_config.rs` `run_codex_command_vec` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/onboarding/mod.rs:744` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/onboarding/mod.rs:823` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/tui_input/human_frame/history.rs:185` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
