@@ -30,14 +30,8 @@ pub struct DispatchSessionStrategy {
     pub recreate_tmux: bool,
 }
 
-/// #2341 / #2200 sub-3 (carried forward from PR #2336 HIGH 1): tri-state
-/// scope verification. The bool helper collapses three distinct
-/// outcomes into a single `false`, which is safe for the in-scope dispute
-/// path (where `false` means "fall back to a stricter check") but unsafe for
-/// the out-of-scope close path — there, `false` was being treated as "proven
-/// out-of-scope, allow close". The `Unknown` arm covers transient repo/git
-/// failures, missing repo_dir, and unreachable commits. Out-of-scope close
-/// must fail-closed on `Unknown`.
+/// Tri-state commit scope check: out-of-scope close must fail closed on `Unknown`
+/// (repo/git failure, missing repo_dir, unreachable commit), not treat it as out-of-scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeCheck {
     /// The commit's subject references this card's issue number, or no
