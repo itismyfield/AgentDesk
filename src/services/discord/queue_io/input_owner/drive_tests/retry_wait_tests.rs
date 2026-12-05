@@ -199,15 +199,16 @@ async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
         notice: None,
     }));
     let mut attempts = Vec::new();
+    let cap = Duration::from_secs(120);
     let until = async {
-        while let Some(message) = seen.recv().await {
+        while let Some(message) = await_within(seen.recv(), cap).await {
             attempts.push(message);
             if message == next.message_id {
                 break;
             }
         }
     };
-    await_within(until, Duration::from_secs(120)).await;
+    await_within(until, cap).await;
     assert_eq!(
         attempts,
         [original(channel, 0).message_id; 3]
