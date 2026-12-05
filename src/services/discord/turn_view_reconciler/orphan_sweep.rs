@@ -746,7 +746,9 @@ mod tests {
             let channel = ChannelId::new(channel);
             let [orphan, primary, merged] = [101, 102, 103].map(|offset| channel.get() + offset);
             let persistence = crate::services::discord::queue_dispatch::persistence_context(
-                &shared, &shared.provider, channel,
+                &shared,
+                &shared.provider,
+                channel,
             );
             let (queue, namespace) = v2_queue(&persistence, channel).unwrap();
             fs::create_dir_all(queue.parent().unwrap()).unwrap();
@@ -762,7 +764,11 @@ mod tests {
             )
             .unwrap();
             if live_owner {
-                shared.mailbox(channel).v2_ensure(queue, namespace).await.unwrap();
+                shared
+                    .mailbox(channel)
+                    .v2_ensure(queue, namespace)
+                    .await
+                    .unwrap();
             }
             for message in [orphan, primary, merged] {
                 let target = TurnViewTarget::intake_user_message(channel, MessageId::new(message));
@@ -777,7 +783,10 @@ mod tests {
         assert_eq!(remaining, [false, true, true, false, true, true]);
         assert_eq!(cleared, 2);
         for (_, message, owned) in paths {
-            assert_eq!(hourglass_removed(&shared.turn_view_reconciler, message), !owned);
+            assert_eq!(
+                hourglass_removed(&shared.turn_view_reconciler, message),
+                !owned
+            );
         }
     }
 

@@ -19,7 +19,10 @@ impl ChannelMailboxHandle {
         self.v2_request(move |slot| {
             Ok(slot.as_ref().is_some_and(|owner| {
                 owner.snapshot.holds_source(message)
-                    || owner.pending.as_ref().is_some_and(|(_, next)| next.holds_source(message))
+                    || owner
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(_, next)| next.holds_source(message))
             }))
         })
         .await

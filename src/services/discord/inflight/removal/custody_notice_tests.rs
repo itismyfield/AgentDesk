@@ -455,7 +455,10 @@ async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
     let mut delivered = replay_pending(&env, posted);
     let mut rejected = replay_pending(&env, missed);
     rejected
-        .append_ledger(LedgerEntry::Rejected { serial: 1, status: 403 })
+        .append_ledger(LedgerEntry::Rejected {
+            serial: 1,
+            status: 403,
+        })
         .unwrap();
     super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
     let registry = ChannelMailboxRegistry::default();
@@ -481,7 +484,11 @@ async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
     enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
     let while_live = rows(&pool).await;
     delivered
-        .append_ledger(LedgerEntry::Posted { serial: 1, msg_id: 102, confirmation: None })
+        .append_ledger(LedgerEntry::Posted {
+            serial: 1,
+            msg_id: 102,
+            confirmation: None,
+        })
         .unwrap();
     for channel in [posted, missed] {
         registry
@@ -492,7 +499,10 @@ async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
     enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
     let notices = rows(&pool).await;
     finish(db, pool).await;
-    assert!(while_live.is_empty(), "custody warned while replay could still advance");
+    assert!(
+        while_live.is_empty(),
+        "custody warned while replay could still advance"
+    );
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].0, format!("channel:{missed}"));
 }

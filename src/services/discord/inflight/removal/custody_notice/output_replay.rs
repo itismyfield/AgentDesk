@@ -94,10 +94,15 @@ async fn turn_is_live(notice: &Notice) -> bool {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use poise::serenity_prelude::ChannelId;
 
-    let Some(nonce) = notice.delivery.as_ref().and_then(|turn| turn.nonce.as_deref()) else {
+    let Some(nonce) = notice
+        .delivery
+        .as_ref()
+        .and_then(|turn| turn.nonce.as_deref())
+    else {
         return false;
     };
-    let Some(mailbox) = ChannelMailboxRegistry::global_handle(ChannelId::new(notice.channel)) else {
+    let Some(mailbox) = ChannelMailboxRegistry::global_handle(ChannelId::new(notice.channel))
+    else {
         return false;
     };
     mailbox.try_snapshot().await.is_ok_and(|snapshot| {
