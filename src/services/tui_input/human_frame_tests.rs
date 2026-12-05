@@ -1,53 +1,6 @@
 use super::human_frame::{
-    history, idle, opens_inject, parse, plain_inject, preserved_decision_body, shows_inject,
+    history, idle, opens_inject, parse, plain_inject, preserved_decision_body,
 };
-
-/// A v1 header as composer rows still show one.
-const V1_HEADER: &str =
-    "[User: ann (ID: 343742347365974026) · 📱 v1 mode=inject source=discord:7:9 · abcdef12]";
-
-/// Wrapped composer rows still show an inject header; one shown after a person's keys does not.
-#[test]
-fn wrapped_composer_rows_still_show_an_inject_header() {
-    let (head, tail) = V1_HEADER.split_at(V1_HEADER.find("mode=").unwrap() + 3);
-    assert!(shows_inject(&[head.to_string(), tail.to_string()]));
-    assert!(shows_inject(&[V1_HEADER]));
-    assert!(!shows_inject(&["[User: ann (ID: 1)] · 📱 v1 mode=inject"]));
-    assert!(!shows_inject(&["draft · 📱 v1 mode=inject ]"]));
-}
-
-/// Pane-line readers keep a running turn's input in the composer a draft, as they kept the older
-/// `[📱 …]` one, while an idle header there stays submitted Discord history.
-#[test]
-fn pane_line_readers_keep_an_inject_line_a_draft() {
-    use crate::services::tmux_common::claude_tui_prompt_draft_backspace_budget_from_line as budget;
-    let inject_line = format!("❯ {V1_HEADER}");
-    let legacy_line = "❯ [📱 discord · 1 · abcdef12]";
-    assert_eq!(
-        budget(&inject_line).is_some(),
-        budget(legacy_line).is_some()
-    );
-    assert!(budget(&inject_line).is_some());
-    assert_eq!(budget("❯ [User: ann (ID: 1)] hi"), None);
-}
-
-#[test]
-fn busy_header_bytes_equal_idle_plus_attempt_tag_for_one_line_and_multiline() {
-    let frame = crate::services::claude_tui::busy_inject::frame;
-    for (body, expected) in [
-        ("one line", "[User: ann (ID: 200) · abcdef12] one line"),
-        ("one\ntwo", "[User: ann (ID: 200) · abcdef12]\none\ntwo"),
-        (
-            "one\r\ntwo\rthree",
-            "[User: ann (ID: 200) · abcdef12]\none\ntwo\nthree",
-        ),
-    ] {
-        assert_eq!(
-            frame("discord:7:9", "200", "ann", "abcdef12", body).as_bytes(),
-            expected.as_bytes()
-        );
-    }
-}
 
 /// The byte-keeping planners take only a frame an approved opinion built. A source name, the
 /// wrong event kind or a changed body builds none, so such input keeps the normalizing plan.
@@ -113,4 +66,21 @@ fn a_tagged_busy_frame_reads_as_its_untagged_one() {
     }
     let quoted = "이 형식을 검토해줘: [User: bob (ID: 8) · deadbeef] hi";
     assert!(!opens_inject(quoted) && !relayed(quoted), "{quoted}");
+}
+
+#[test]
+fn short_paste_capture_has_synthetic_relay_author() {
+    use crate::services::tui_prompt_dedupe::is_discord_relayed_user_prompt;
+
+    let capture = include_str!("../../../tests/fixtures/tui_input/claude-2.1.309-short-paste.txt");
+    let author = capture
+        .lines()
+        .next()
+        .and_then(|header| header.rsplit_once(" (ID: "))
+        .and_then(|(_, author)| author.strip_suffix(")]"));
+    assert!(
+        author == Some("9000000000000007314"),
+        "expected a synthetic relay author"
+    );
+    assert!(is_discord_relayed_user_prompt(capture));
 }

@@ -16,14 +16,17 @@ use super::{
 };
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match};
-use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord, IDENTITY_VERSION, SourceId};
+use crate::services::tui_o::shadow::{
+    CaptureBatch, CapturedRecord, IDENTITY_VERSION, SourceId, THINKING_LABEL_VERSION,
+};
+use tokio::time::Instant;
 
 /// A segment takes no more appends past this size; GC removes whole segments.
 pub const SEGMENT_MAX_BYTES: u64 = 64 << 20;
 /// Per-channel spool ceiling; reaching it pauses the source instead of dropping records.
 pub const SPOOL_CAP_BYTES: u64 = 1 << 30;
 /// Replay keeps each segment's body-selection version; new appends roll forward to current rules.
-pub const READABLE_IDENTITY_VERSIONS: [u32; 8] = [2, 3, 4, 5, 6, 7, 8, 9];
+pub const READABLE_IDENTITY_VERSIONS: [u32; 9] = [2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {
@@ -166,6 +169,59 @@ fn listed(dir: &Path, suffix: &str) -> io::Result<Vec<(String, PathBuf)>> {
         }
     }
     Ok(names)
+}
+
+/// Segment versions only increase. The oldest retained segment intersecting the turn decides.
+pub(super) fn turn_version(
+    dir: &Path,
+    cursor: &Cursor,
+    (start, end): (u64, u64),
+    unspooled_version: Option<u32>,
+    deadline: Instant,
+) -> Option<u32> {
+    let end = end.min(cursor.captured_through);
+    if start >= end {
+        return unspooled_version;
+    }
+    let prefix = format!("{}-", source_key(&cursor.source));
+    let mut segments = Vec::<(u64, PathBuf)>::new();
+    for entry in fs::read_dir(dir.join(SPOOL_DIR)).ok()? {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        if let Some(offset) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".seg"))
+        {
+            let offset = offset.parse().ok()?;
+            if offset < end {
+                segments.push((offset, entry.path()));
+            }
+        }
+    }
+    segments.sort_unstable_by_key(|(offset, _)| *offset);
+    let first = segments
+        .partition_point(|(offset, _)| *offset <= start)
+        .saturating_sub(1);
+    let Some((offset, path)) = segments.get(first) else {
+        return unspooled_version;
+    };
+    let mut header = Vec::new();
+    BufReader::new(File::open(path).ok()?)
+        .take(64 * 1024)
+        .read_until(b'\n', &mut header)
+        .ok()?;
+    let header: SegmentHeader = serde_json::from_slice(&header).ok()?;
+    if header.start_offset != *offset
+        || header.source_id != cursor.source
+        || !READABLE_IDENTITY_VERSIONS.contains(&header.identity_version)
+        || Instant::now() >= deadline
+    {
+        return None;
+    }
+    Some(header.identity_version.max(THINKING_LABEL_VERSION - 1))
 }
 
 struct SegmentScan {
@@ -589,6 +645,14 @@ impl ChannelStore {
         source: &SourceId,
         mut visit: impl FnMut(SpoolFrame, u32),
     ) -> Result<(), StoreError> {
+        self.for_each_frame_with_ledger(source, |frame, version, _| visit(frame, version))
+    }
+
+    pub(in crate::services::tui_o) fn for_each_frame_with_ledger(
+        &mut self,
+        source: &SourceId,
+        mut visit: impl FnMut(SpoolFrame, u32, &LedgerState),
+    ) -> Result<(), StoreError> {
         self.mutate(|store| {
             let spool = store
                 .sources
@@ -598,7 +662,7 @@ impl ChannelStore {
             for segment in &spool.segments {
                 scan_segment(&segment.path, |frame| {
                     if frame.end() <= through {
-                        visit(frame, segment.identity_version);
+                        visit(frame, segment.identity_version, &store.ledger);
                     }
                 })?;
             }

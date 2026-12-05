@@ -1314,9 +1314,9 @@ mod active_bridge_turn_guard_tests {
 
         let mut state = InflightTurnState::new(
             ProviderKind::Codex,
-            1_479_671_301_387_059_200,
+            900_000_000_008_476_101,
             Some("adk-cdx".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_102,
             1_520_972_895_491_325_952,
             1_520_975_526_431_424_663,
             "deploy release".to_string(),
@@ -1797,7 +1797,7 @@ mod watcher_stream_progress_tests {
         checkpoint(&[("AGENTDESK_ROOT_DIR", tmp.path().as_os_str())]);
 
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1509350490461180105);
+        let channel_id = ChannelId::new(9100000000000000122);
         let tmux_session_name = "AgentDesk-claude-adk-issue-2985-hold-witness";
         let mut state = InflightTurnState::new(
             provider.clone(),

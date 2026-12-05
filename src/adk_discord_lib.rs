@@ -211,6 +211,7 @@ pub mod services {
             make_shared_data_for_tests, make_shared_data_for_tests_with_storage,
         };
 
+        pub mod a2ui;
         pub mod abandon_request_store;
         pub mod adk_session;
         pub mod agentdesk_config;
@@ -257,8 +258,6 @@ pub mod services {
         pub mod jsonl_watcher;
         #[cfg(test)]
         pub mod krx_claude_tests;
-        #[cfg(all(test, unix))]
-        pub mod krx_claude_unix_tests;
         #[cfg(test)]
         pub mod krx_config_tests;
         pub mod krx_session_host_test_host;

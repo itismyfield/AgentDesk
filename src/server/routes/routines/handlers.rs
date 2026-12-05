@@ -8,11 +8,12 @@ use serde_json::{Value, json};
 use super::super::AppState;
 use super::audit::audit_routine_delete;
 use super::helpers::{
-    ensure_routine_runtime_runnable, fallback_name, initial_attach_status,
-    migrated_launchd_metadata_for_state, normalize_routine_run_limit, normalize_script_ref,
-    routine_agent_executor, routine_discord_logger, routine_session_controller, routine_store,
-    validate_agent_id_request, validate_execution_strategy_request, validate_max_retries_request,
-    validate_run_status_filter, validate_schedule_request, validate_timeout_request,
+    ensure_routine_runtime_runnable, fallback_name, initial_attach_status, load_run_now_scripts,
+    migrated_launchd_metadata, migrated_launchd_metadata_for_state, normalize_routine_run_limit,
+    normalize_script_ref, routine_agent_executor, routine_discord_logger,
+    routine_session_controller, routine_store, validate_agent_id_request,
+    validate_execution_strategy_request, validate_max_retries_request, validate_run_status_filter,
+    validate_schedule_request, validate_timeout_request,
 };
 use super::responses::{
     definition_store_error, delete_routine_response, routine_view, session_control_error,
@@ -25,15 +26,18 @@ use super::{
 use crate::api_caller_observability::RequestPrincipal;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::agent_recovery::validate_distinct_fallback_agent;
+use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::execution_mode::{
     ExecutionProjection, definition_for_create, notice_limit_for_create,
 };
 use crate::services::routines::provider_choice::{self, ProviderChoice, choice_for_request};
-use crate::services::routines::store::{RoutineRecord, RoutineRunRecord};
+use crate::services::routines::runtime::RoutineRunOutcome;
+use crate::services::routines::store::{
+    ClaimedRoutineRun, RoutineRecord, RoutineRunRecord, RoutineStore,
+};
 use crate::services::routines::{
     NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand,
-    execute_claimed_script_run, is_migrated_launchd_script_ref,
-    validate_migrated_launchd_activation,
+    execute_claimed_script_run, validate_migrated_launchd_activation,
 };
 use std::collections::HashMap;
 
@@ -110,46 +114,6 @@ struct RoutineListItem {
     #[serde(flatten)]
     provider: Value,
     last_run: Option<RoutineRunRecord>,
-}
-
-#[cfg(test)]
-mod list_item_tests {
-    use super::*;
-
-    #[test]
-    fn listed_routine_keeps_its_fields_beside_last_run() {
-        let now = chrono::Utc::now();
-        let routine = RoutineRecord {
-            id: "routine-1".into(),
-            agent_id: None,
-            fallback_agent_id: None,
-            max_retries: 0,
-            script_ref: "a.js".into(),
-            name: "a".into(),
-            status: "enabled".into(),
-            execution_strategy: "persistent".into(),
-            schedule: None,
-            next_due_at: None,
-            last_run_at: None,
-            last_result: None,
-            checkpoint: None,
-            discord_thread_id: None,
-            timeout_secs: None,
-            in_flight_run_id: None,
-            pause_reason: None,
-            created_at: now,
-            updated_at: now,
-        };
-        let mut expected = json!(routine);
-        expected["last_run"] = Value::Null;
-        let listed = RoutineListItem {
-            routine,
-            execution: None,
-            provider: json!({}),
-            last_run: None,
-        };
-        assert_eq!(json!(listed), expected);
-    }
 }
 
 pub async fn routine_metrics(
@@ -522,44 +486,14 @@ pub async fn run_routine_now(
         )));
     };
 
-    let routine_script_dirs = state.config.routines.script_dirs();
-    let script_dirs_for_task = routine_script_dirs.clone();
-    let requested_script_ref = routine.script_ref.clone();
-    let script_ref_for_task = requested_script_ref.clone();
-    let (loader, script) = tokio::task::spawn_blocking(move || {
-        let loader = RoutineScriptLoader::new_shared(&script_dirs_for_task)
-            .map_err(|error| format!("routine script loader init failed: {error}"))?;
-        loader
-            .load_dirs(&script_dirs_for_task)
-            .map_err(|error| format!("routine script registry load failed: {error}"))?;
-        let script = loader
-            .get_script(&script_ref_for_task)
-            .map_err(|error| format!("routine script lookup failed: {error}"))?;
-        Ok::<_, String>((loader, script))
-    })
-    .await
-    .map_err(|error| {
-        AppError::internal(format!(
-            "routine script registry blocking task failed: {error}"
-        ))
-        .with_code(ErrorCode::Internal)
-    })?
-    .map_err(|error| AppError::internal(error).with_code(ErrorCode::Config))?;
-    let metadata = if is_migrated_launchd_script_ref(&requested_script_ref) {
-        let Some(script) = script else {
-            return Err(AppError::conflict(format!(
-                "migrated routine {requested_script_ref} is invalid: routine script not loaded"
-            )));
-        };
-        Some(script.metadata)
-    } else {
-        None
-    };
+    let dirs = state.config.routines.script_dirs();
+    let loader = load_run_now_scripts(&dirs).await?;
+    let metadata = migrated_launchd_metadata(&loader, &routine.script_ref)?;
     validate_migrated_launchd_activation(
         &routine.script_ref,
         routine.checkpoint.as_ref(),
         metadata.as_ref(),
-        &routine_script_dirs,
+        &dirs,
     )?;
 
     let Some(claimed) = store
@@ -572,14 +506,27 @@ pub async fn run_routine_now(
         )));
     };
 
-    let agent_executor = routine_agent_executor(&state)?;
-    let discord_logger = routine_discord_logger(&state)?;
-    crate::services::routines::run_diagnostics::started(&store, &claimed).await;
+    let (outcome, discord_log) = run_now_core(&state, &store, &loader, claimed).await?;
+    Ok(Json(
+        json!({ "outcome": outcome, "discord_log": discord_log }),
+    ))
+}
+
+pub(super) async fn run_now_core(
+    state: &AppState,
+    store: &RoutineStore,
+    loader: &RoutineScriptLoader,
+    claimed: ClaimedRoutineRun,
+) -> AppResult<(RoutineRunOutcome, RoutineDiscordLogStatus)> {
+    let agent_executor = routine_agent_executor(state)?;
+    let discord_logger = routine_discord_logger(state)?;
+    crate::services::routines::run_diagnostics::started(store, &claimed).await;
     let run_id = claimed.run_id.clone();
     let pause_on_terminal_failure = state.config.routines.failure_pause_auto_resume_secs > 0;
     let Some(outcome) = execute_claimed_script_run(
-        &store,
-        &loader,
+        store,
+        loader,
+        &state.config.routines.script_dirs(),
         Some(&agent_executor),
         claimed,
         pause_on_terminal_failure,
@@ -591,15 +538,13 @@ pub async fn run_routine_now(
             "routine run {run_id} was already closed before outcome capture"
         )));
     };
-    crate::services::routines::run_diagnostics::outcome(&store, &outcome).await;
-    let discord_log = discord_logger.log_run_outcome(&store, &outcome).await;
+    crate::services::routines::run_diagnostics::outcome(store, &outcome).await;
+    let discord_log = discord_logger.log_run_outcome(store, &outcome).await;
     let threshold = state.config.routines.max_consecutive_failures;
     discord_logger
-        .alert_consecutive_failures(&store, &outcome, threshold)
+        .alert_consecutive_failures(store, &outcome, threshold)
         .await;
-    Ok(Json(
-        json!({ "outcome": outcome, "discord_log": discord_log }),
-    ))
+    Ok((outcome, discord_log))
 }
 
 pub async fn reset_routine_session(

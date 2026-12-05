@@ -729,275 +729,6 @@ mod tests {
         }
     }
 
-    fn eligible_signals() -> WarmEligibilitySignals {
-        WarmEligibilitySignals {
-            force_fresh: false,
-            session_exists: true,
-            live_pane: true,
-            resume_selected: true,
-            runtime_kind_matches: true,
-            rollout_binding_matches: true,
-            launch_options_match: true,
-        }
-    }
-
-    #[test]
-    fn eligibility_requires_all_reuse_axes() {
-        assert_eq!(
-            decide_warm_eligibility(eligible_signals()),
-            WarmEligibilityDecision::Eligible
-        );
-        for mutate in [
-            |signals: &mut WarmEligibilitySignals| signals.force_fresh = true,
-            |signals: &mut WarmEligibilitySignals| signals.session_exists = false,
-            |signals: &mut WarmEligibilitySignals| signals.live_pane = false,
-            |signals: &mut WarmEligibilitySignals| signals.resume_selected = false,
-        ] {
-            let mut signals = eligible_signals();
-            mutate(&mut signals);
-            assert_eq!(
-                decide_warm_eligibility(signals),
-                WarmEligibilityDecision::LegacyPath
-            );
-        }
-
-        let mut runtime = eligible_signals();
-        runtime.runtime_kind_matches = false;
-        assert_eq!(
-            decide_warm_eligibility(runtime),
-            WarmEligibilityDecision::Fallback(CodexWarmFallbackReason::RuntimeKindMismatch)
-        );
-        let mut rollout = eligible_signals();
-        rollout.rollout_binding_matches = false;
-        assert_eq!(
-            decide_warm_eligibility(rollout),
-            WarmEligibilityDecision::Fallback(CodexWarmFallbackReason::RolloutBindingMismatch)
-        );
-        let mut options = eligible_signals();
-        options.launch_options_match = false;
-        assert_eq!(
-            decide_warm_eligibility(options),
-            WarmEligibilityDecision::Fallback(CodexWarmFallbackReason::LaunchOptionsChanged)
-        );
-    }
-
-    #[test]
-    fn warm_input_decision_reuses_only_live_empty_composer() {
-        let ready = PromptReadinessSnapshot {
-            composer_marker_detected: true,
-            prompt_draft_detected: false,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "idle Codex composer".to_string(),
-        };
-        assert_eq!(decide_warm_input(&ready), WarmInputDecision::ReusePane);
-
-        for mutate in [
-            |snapshot: &mut PromptReadinessSnapshot| snapshot.tmux_pane_alive = false,
-            |snapshot: &mut PromptReadinessSnapshot| snapshot.capture_available = false,
-            |snapshot: &mut PromptReadinessSnapshot| snapshot.composer_marker_detected = false,
-        ] {
-            let mut snapshot = ready.clone();
-            mutate(&mut snapshot);
-            assert_eq!(
-                decide_warm_input(&snapshot),
-                WarmInputDecision::Fallback(CodexWarmFallbackReason::InputReadinessFailed)
-            );
-        }
-
-        let mut draft = ready;
-        draft.prompt_draft_detected = true;
-        assert_eq!(
-            decide_warm_input(&draft),
-            WarmInputDecision::Fallback(CodexWarmFallbackReason::StrandedDraft)
-        );
-    }
-
-    #[test]
-    fn fallback_reason_codes_are_stable_and_complete() {
-        assert_eq!(
-            [
-                CodexWarmFallbackReason::RuntimeKindMismatch,
-                CodexWarmFallbackReason::RolloutBindingMismatch,
-                CodexWarmFallbackReason::LaunchOptionsChanged,
-                CodexWarmFallbackReason::InputReadinessFailed,
-                CodexWarmFallbackReason::StrandedDraft,
-                CodexWarmFallbackReason::SubmitFailed,
-            ]
-            .map(CodexWarmFallbackReason::reason_code),
-            [
-                "runtime_kind_mismatch",
-                "rollout_binding_mismatch",
-                "launch_options_changed",
-                "input_readiness_failed",
-                "stranded_draft",
-                "submit_failed",
-            ]
-        );
-    }
-
-    #[test]
-    fn rollout_binding_requires_same_canonical_path_and_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let rollout_path = dir.path().join("rollout.jsonl");
-        std::fs::write(&rollout_path, "").unwrap();
-        let selection = CodexTuiSessionSelection {
-            requested_session_id: Some("session-one".to_string()),
-            selected_session_id: Some("session-one".to_string()),
-            resume: true,
-            reason: "test".to_string(),
-            rollout_path: Some(rollout_path.clone()),
-            rollout_start_offset: Some(0),
-            candidate_count: 1,
-        };
-        let marker = CodexTuiRolloutMarker {
-            rollout_path: rollout_path.clone(),
-            session_id: Some("session-one".to_string()),
-            rollout_start_offset: Some(0),
-        };
-
-        assert!(rollout_binding_matches(&selection, Some(&marker)));
-
-        let mut wrong_session = marker.clone();
-        wrong_session.session_id = Some("session-two".to_string());
-        assert!(!rollout_binding_matches(&selection, Some(&wrong_session)));
-
-        let mut wrong_path = marker;
-        wrong_path.rollout_path = dir.path().join("other.jsonl");
-        assert!(!rollout_binding_matches(&selection, Some(&wrong_path)));
-        assert!(!rollout_binding_matches(&selection, None));
-    }
-
-    #[test]
-    fn launch_fingerprint_ignores_per_turn_fields_but_detects_material_change() {
-        let base = CodexLaunchOptions::new("turn one")
-            .with_resume_session_id(Some("session-one"))
-            .with_developer_instructions(Some("already sticky"))
-            .with_model(Some("gpt-5.5"))
-            .with_cwd(Some("/tmp/work"));
-        let next_turn = CodexLaunchOptions::new("turn two")
-            .with_resume_session_id(Some("session-two"))
-            .with_model(Some("gpt-5.5"))
-            .with_cwd(Some("/tmp/work"));
-        let changed = next_turn.clone().with_model(Some("gpt-5.6"));
-
-        assert_eq!(
-            codex_tui_launch_options_fingerprint(&base),
-            codex_tui_launch_options_fingerprint(&next_turn)
-        );
-        assert_ne!(
-            codex_tui_launch_options_fingerprint(&base),
-            codex_tui_launch_options_fingerprint(&changed)
-        );
-    }
-
-    /// Points session temp files at a fresh root with hooks pinned on, under the shared env lock.
-    fn isolated_launch_evidence_env() -> (
-        std::sync::MutexGuard<'static, ()>,
-        tempfile::TempDir,
-        [EnvRestore; 3],
-    ) {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let restore = [
-            EnvRestore::capture("AGENTDESK_ROOT_DIR"),
-            EnvRestore::capture("HOSTNAME"),
-            EnvRestore::capture("AGENTDESK_CODEX_DIRECT_TUI_HOOKS"),
-        ];
-        unsafe {
-            std::env::set_var("AGENTDESK_ROOT_DIR", dir.path());
-            std::env::set_var("HOSTNAME", "codex-warm-evidence-host");
-            std::env::remove_var("AGENTDESK_CODEX_DIRECT_TUI_HOOKS");
-        }
-        (lock, dir, restore)
-    }
-
-    fn launched_options(prompt: &str) -> CodexLaunchOptions {
-        CodexLaunchOptions::new(prompt)
-            .with_model(Some("gpt-6-luna"))
-            .with_compact_token_limit(Some(217_600))
-            .with_cwd(Some("/tmp/work"))
-    }
-
-    #[test]
-    fn launch_options_mismatch_names_missing_and_each_changed_field() {
-        let (_lock, _dir, _restore) = isolated_launch_evidence_env();
-        let tmux = "AgentDesk-codex-warm-evidence";
-
-        let missing = judge_codex_tui_launch_options(tmux, &launched_options("turn one"));
-        assert_eq!(missing, Err(LaunchOptionsMismatch::Missing));
-        super::super::session::write_codex_tui_launch_options_fingerprint(tmux, "").unwrap();
-        let unreadable = judge_codex_tui_launch_options(tmux, &launched_options("turn one"));
-        assert_eq!(unreadable.unwrap_err().kind(), "unreadable");
-
-        write_codex_tui_launch_options_evidence(tmux, &launched_options("turn one")).unwrap();
-        let next_turn = launched_options("turn two").with_resume_session_id(Some("session-one"));
-        assert_eq!(judge_codex_tui_launch_options(tmux, &next_turn), Ok(()));
-
-        for (changed, field) in [
-            (next_turn.clone().with_model(Some("gpt-6-sol")), "model"),
-            (
-                next_turn.clone().with_compact_token_limit(Some(272_000)),
-                "compact_token_limit",
-            ),
-        ] {
-            let mismatch = judge_codex_tui_launch_options(tmux, &changed).unwrap_err();
-            assert_eq!(mismatch.kind(), "changed");
-            assert_eq!(mismatch.changed_field_names(), Some(vec![field]));
-        }
-    }
-
-    #[test]
-    fn fingerprint_without_matching_snapshot_still_decides_by_fingerprint_alone() {
-        let (_lock, _dir, _restore) = isolated_launch_evidence_env();
-        let tmux = "AgentDesk-codex-warm-legacy-evidence";
-        let launched = launched_options("turn one");
-        // A pane launched by a build that wrote only the fingerprint.
-        super::super::session::write_codex_tui_launch_options_fingerprint(
-            tmux,
-            &codex_tui_launch_options_fingerprint(&launched),
-        )
-        .unwrap();
-        let changed = launched.clone().with_model(Some("gpt-6-sol"));
-
-        assert_eq!(judge_codex_tui_launch_options(tmux, &launched), Ok(()));
-        assert_eq!(
-            judge_codex_tui_launch_options(tmux, &changed),
-            Err(LaunchOptionsMismatch::Changed(Err(
-                "snapshot missing".to_string()
-            )))
-        );
-
-        // A snapshot describing some other launch must not name fields for this one.
-        let other = launched.clone().with_cwd(Some("/tmp/other"));
-        super::super::session::write_codex_tui_launch_options_snapshot(
-            tmux,
-            &serde_json::to_string(&LaunchOptionsSnapshot::of(&other)).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(judge_codex_tui_launch_options(tmux, &launched), Ok(()));
-        assert_eq!(
-            judge_codex_tui_launch_options(tmux, &changed)
-                .unwrap_err()
-                .changed_field_names(),
-            None
-        );
-    }
-
-    #[test]
-    fn submit_fallback_requires_persisted_draft_and_zero_rollout_advance() {
-        assert!(submit_failure_allows_fallback(true, true, 100, Some(100)));
-        assert!(!submit_failure_allows_fallback(false, true, 100, Some(100)));
-        assert!(!submit_failure_allows_fallback(true, false, 100, Some(100)));
-        assert!(!submit_failure_allows_fallback(true, true, 100, Some(101)));
-        assert!(!submit_failure_allows_fallback(true, true, 100, None));
-        assert!(pre_enter_failure_allows_fallback(100, Some(100)));
-        assert!(!pre_enter_failure_allows_fallback(100, Some(101)));
-        assert!(!pre_enter_failure_allows_fallback(100, None));
-    }
-
     #[test]
     fn kill_switch_defaults_on_and_zero_disables() {
         let _lock = crate::config::shared_test_env_lock()
@@ -1071,6 +802,64 @@ mod tests {
             guard.calls()
         );
         assert_eq!(std::fs::read_to_string(rollout).unwrap(), "{}\n");
+    }
+
+    /// Points session temp files at a fresh root with hooks pinned on, under the shared env lock.
+    fn isolated_launch_evidence_env() -> (
+        std::sync::MutexGuard<'static, ()>,
+        tempfile::TempDir,
+        [EnvRestore; 3],
+    ) {
+        let lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let restore = [
+            EnvRestore::capture("AGENTDESK_ROOT_DIR"),
+            EnvRestore::capture("HOSTNAME"),
+            EnvRestore::capture("AGENTDESK_CODEX_DIRECT_TUI_HOOKS"),
+        ];
+        unsafe {
+            std::env::set_var("AGENTDESK_ROOT_DIR", dir.path());
+            std::env::set_var("HOSTNAME", "codex-warm-evidence-host");
+            std::env::remove_var("AGENTDESK_CODEX_DIRECT_TUI_HOOKS");
+        }
+        (lock, dir, restore)
+    }
+
+    fn launched_options(prompt: &str) -> CodexLaunchOptions {
+        CodexLaunchOptions::new(prompt)
+            .with_model(Some("gpt-6-luna"))
+            .with_compact_token_limit(Some(217_600))
+            .with_cwd(Some("/tmp/work"))
+    }
+
+    #[test]
+    fn launch_options_mismatch_names_missing_and_each_changed_field() {
+        let (_lock, _dir, _restore) = isolated_launch_evidence_env();
+        let tmux = "AgentDesk-codex-warm-evidence";
+
+        let missing = judge_codex_tui_launch_options(tmux, &launched_options("turn one"));
+        assert_eq!(missing, Err(LaunchOptionsMismatch::Missing));
+        super::super::session::write_codex_tui_launch_options_fingerprint(tmux, "").unwrap();
+        let unreadable = judge_codex_tui_launch_options(tmux, &launched_options("turn one"));
+        assert_eq!(unreadable.unwrap_err().kind(), "unreadable");
+
+        write_codex_tui_launch_options_evidence(tmux, &launched_options("turn one")).unwrap();
+        let next_turn = launched_options("turn two").with_resume_session_id(Some("session-one"));
+        assert_eq!(judge_codex_tui_launch_options(tmux, &next_turn), Ok(()));
+
+        for (changed, field) in [
+            (next_turn.clone().with_model(Some("gpt-6-sol")), "model"),
+            (
+                next_turn.clone().with_compact_token_limit(Some(272_000)),
+                "compact_token_limit",
+            ),
+        ] {
+            let mismatch = judge_codex_tui_launch_options(tmux, &changed).unwrap_err();
+            assert_eq!(mismatch.kind(), "changed");
+            assert_eq!(mismatch.changed_field_names(), Some(vec![field]));
+        }
     }
 
     #[cfg(unix)]

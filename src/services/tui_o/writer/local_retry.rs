@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use super::deliver::{ChannelWriter, Step};
 use super::pieces::PieceWork;
 use super::{AlarmSink, DeliveryLease, DiscordPort};
+use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{LedgerState, LocalRetryMark, PieceOutcome};
 
 mod notice_selection;
@@ -49,19 +50,83 @@ pub fn pending(ledger: &LedgerState) -> Option<Pending> {
     })
 }
 
-/// Re-read under the ownership gate, after taking the lease, before consuming any budget.
+/// Shared by one publishing poll. A ledger write invalidates both retry selections.
+#[derive(Default)]
+pub(super) struct RetryCycle {
+    selection: Option<(u64, Selection)>,
+}
+
+struct Selection {
+    first: Option<Pending>,
+    body: Option<Option<Pending>>,
+}
+
+impl Selection {
+    fn new(ledger: &LedgerState) -> Self {
+        Self {
+            first: pending(ledger),
+            body: None,
+        }
+    }
+
+    fn body(&mut self, ledger: &LedgerState) -> Option<&Pending> {
+        if let Some(first) = &self.first
+            && !notice_selection::is_notice(&first.piece)
+        {
+            return Some(first);
+        }
+        self.body
+            .get_or_insert_with(|| {
+                notice_selection::after_first(ledger, self.first.as_ref())
+                    .find(|root| !notice_selection::is_notice(&root.piece))
+            })
+            .as_ref()
+    }
+}
+
+fn with_selection<T>(
+    store: &ChannelStore,
+    cycle: Option<&mut RetryCycle>,
+    read: impl FnOnce(&mut Selection, &LedgerState) -> T,
+) -> T {
+    let ledger = store.ledger();
+    let Some(cycle) = cycle else {
+        return read(&mut Selection::new(ledger), ledger);
+    };
+    let revision = store.ledger_revision();
+    if cycle
+        .selection
+        .as_ref()
+        .is_some_and(|(cached, _)| *cached != revision)
+    {
+        cycle.selection = None;
+    }
+    let (_, selection) = cycle
+        .selection
+        .get_or_insert_with(|| (revision, Selection::new(ledger)));
+    read(selection, ledger)
+}
+
+/// Recheck against the current ledger revision under the ownership gate after taking the lease.
 pub(super) fn may_prepare(
-    ledger: &LedgerState,
+    store: &ChannelStore,
+    cycle: Option<&mut RetryCycle>,
     piece: &PieceWork,
     mark: Option<&LocalRetryMark>,
 ) -> bool {
-    match (mark, notice_selection::for_piece(ledger, piece, mark)) {
-        (Some(LocalRetryMark::Attempt { root_serial }), Some(root)) => {
-            *root_serial == root.root_serial && root.piece == *piece
+    let check = |root: Option<&Pending>| match (mark, root) {
+        (Some(LocalRetryMark::Attempt { root_serial }), Some(candidate)) => {
+            *root_serial == candidate.root_serial && candidate.piece == *piece
         }
         (Some(LocalRetryMark::Attempt { .. }), None) | (_, Some(_)) => false,
         (_, None) => true,
+    };
+    if notice_selection::is_notice(piece) {
+        return check(notice_selection::for_notice(store.ledger(), piece, mark).as_ref());
     }
+    with_selection(store, cycle, |selection, ledger| {
+        check(selection.body(ledger))
+    })
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
@@ -71,8 +136,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     }
 
     pub(crate) fn has_local_retry(&mut self) -> bool {
-        notice_selection::candidates(self.store().ledger())
-            .any(|root| !notice_selection::is_notice(&root.piece))
+        let (store, cycle) = self.retry_state();
+        with_selection(store, cycle, |selection, ledger| {
+            selection.body(ledger).is_some()
+        })
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -93,9 +160,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if settle && let Err(step) = self.settle_open().await {
             return step;
         }
-        let candidates: Vec<_> = notice_selection::candidates(self.store().ledger())
-            .map(|root| root.root_serial)
-            .collect();
+        let (store, cycle) = self.retry_state();
+        let candidates: Vec<_> = with_selection(store, cycle, |selection, ledger| {
+            let first = selection.first.as_ref();
+            first
+                .iter()
+                .map(|root| root.root_serial)
+                .chain(notice_selection::after_first(ledger, first).map(|root| root.root_serial))
+                .collect()
+        });
         for serial in candidates {
             let Some(root) = notice_selection::at(self.store().ledger(), serial) else {
                 continue;

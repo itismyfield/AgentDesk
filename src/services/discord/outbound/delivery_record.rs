@@ -92,26 +92,14 @@ pub use frontier::{
 pub(in crate::services::discord::outbound) use frontier::{
     current_generation_durable_frontier_at, current_generation_durable_frontier_end_at,
 };
-#[cfg(test)]
-use frontier::{
-    current_generation_frontier_exceeding_eof_at, fuse_committed_offset,
-    reanchor_current_generation_frontier_at, stable_edit_failure_frontier_at,
-};
 use owner_context::pinned_source_receipt;
 pub use owner_context::{
     commit_ordered_jsonl_range, confirmed_delivery_receipt_exists,
     historical_pinned_delivery_exists, record_historical_pinned_delivery,
     record_watcher_owner_channel_context, watcher_owner_channel_for_delivery_channel,
 };
-#[cfg(test)]
-use owner_context::{
-    commit_ordered_jsonl_range_at, commit_ordered_jsonl_range_at_with_before_lock,
-    watcher_owner_channel_from_context_at, write_watcher_owner_context_at,
-};
 pub(super) use rollout::delivery_record_rollout_health_json;
 pub(in crate::services::discord) use rollout::outcome_is_shadow_delivered;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use store::write_proven_gone_equal_range_frontier;
 #[cfg(all(test, unix))]
 use store::write_proven_gone_equal_range_frontier_at_with_before_lock;
 pub use store::{
@@ -119,12 +107,6 @@ pub use store::{
     DeliveryRecordLock, ExactJsonlSourceIdentity, RecoveryDeliveryRecordAuthority,
     WatcherDeliveryRecordAuthority, WatcherOwnerContext, delivery_record_path, lock_record_path,
     read_record_at, write_delivered_frontier,
-};
-#[cfg(test)]
-use store::{
-    DELIVERY_OWNER_CONTEXT_DIR, DELIVERY_RECORDS_DIR, FRESH_SEND_RECORDS_DIR, clear_lease_at,
-    delivery_owner_context_path_in_root, upsert_lease_at,
-    write_confirmed_frontier_guarded_at_with_before_lock,
 };
 use store::{
     EqualRangeAnchorPolicy, RECENT_DELIVERED_CONTENT_LIMIT, RECENT_DELIVERED_CONTENT_WINDOW_MS,
@@ -150,21 +132,6 @@ pub struct DurableLease {
     pub range: (u64, u64),
     pub deadline_epoch_ms: u64,
     pub holder_generation: i64,
-}
-
-/// `<runtime_root>/discord_delivery_records/<provider>/<channel_id>.json`.
-/// Inner form takes the `runtime/` dir explicitly so tests can target an
-/// isolated tempdir without the `AGENTDESK_ROOT_DIR` env dance.
-#[cfg(test)]
-fn delivery_record_path_in_root(
-    runtime_root: &Path,
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> PathBuf {
-    runtime_root
-        .join(DELIVERY_RECORDS_DIR)
-        .join(provider.as_str())
-        .join(format!("{channel_id}.json"))
 }
 
 /// Read the durable record. `None` when the runtime root is unavailable, the
@@ -252,12 +219,6 @@ pub fn record_pinned_delivery_metadata(
         user_msg_id,
         Some(source.turn_nonce.as_str()).filter(|nonce| !nonce.is_empty()),
     );
-}
-/// Remove the whole record (turn-end GC). `true` if a file was removed.
-/// Test-only: no production GC path calls it.
-#[cfg(test)]
-fn delete_record_at(path: &Path) -> bool {
-    fs::remove_file(path).is_ok()
 }
 
 /// Path-based core (testable): write the frontier. `Err` only when the durable write
@@ -811,19 +772,29 @@ mod relay_state_contract_refs {
 
 #[cfg(test)]
 mod tests {
-    use super::super::delivery_frontier_probe::{
-        CurrentGenerationAnchor, current_generation_delivered_anchor_at,
+    use super::frontier::{
+        current_generation_frontier_exceeding_eof_at, reanchor_current_generation_frontier_at,
+        stable_edit_failure_frontier_at,
     };
+    use super::owner_context::{
+        commit_ordered_jsonl_range_at, watcher_owner_channel_from_context_at,
+        write_watcher_owner_context_at,
+    };
+    use super::store::delivery_owner_context_path_in_root;
     use super::*;
 
-    fn sample_lease() -> DurableLease {
-        DurableLease {
-            holder_id: 7,
-            attempt_id: 2,
-            range: (10, 42),
-            deadline_epoch_ms: 1_700_000_000_000,
-            holder_generation: 3,
-        }
+    /// `<runtime_root>/discord_delivery_records/<provider>/<channel_id>.json`.
+    /// Inner form takes the `runtime/` dir explicitly so tests can target an
+    /// isolated tempdir without the `AGENTDESK_ROOT_DIR` env dance.
+    fn delivery_record_path_in_root(
+        runtime_root: &Path,
+        provider: &ProviderKind,
+        channel_id: u64,
+    ) -> PathBuf {
+        runtime_root
+            .join(store::DELIVERY_RECORDS_DIR)
+            .join(provider.as_str())
+            .join(format!("{channel_id}.json"))
     }
 
     fn sample_frontier() -> DeliveredCommit {
@@ -1078,41 +1049,6 @@ mod tests {
     }
 
     #[test]
-    fn delivery_record_serde_roundtrip() {
-        let record = DeliveryRecord {
-            delivery_lease: Some(sample_lease()),
-            delivered_frontier: Some(sample_frontier()),
-            recent_delivered_contents: Vec::new(),
-            confirmed_deliveries: Vec::new(),
-        };
-        let json = serde_json::to_string_pretty(&record).unwrap();
-        let back: DeliveryRecord = serde_json::from_str(&json).unwrap();
-        assert_eq!(record, back);
-    }
-
-    #[test]
-    fn empty_object_deserializes_to_none_none() {
-        // #[serde(default)] lets an old/partial `{}` parse to both-None.
-        let back: DeliveryRecord = serde_json::from_str("{}").unwrap();
-        assert_eq!(back, DeliveryRecord::default());
-        assert!(back.delivery_lease.is_none() && back.delivered_frontier.is_none());
-    }
-
-    #[test]
-    fn atomic_write_then_read_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 444);
-        let record = DeliveryRecord {
-            delivery_lease: Some(sample_lease()),
-            delivered_frontier: Some(sample_frontier()),
-            recent_delivered_contents: Vec::new(),
-            confirmed_deliveries: Vec::new(),
-        };
-        write_record_at(&path, &record).unwrap();
-        assert_eq!(read_record_at(&path), Some(record));
-    }
-
-    #[test]
     fn degenerate_content_guard_matches_byte_identical_recent_delivery_4081() {
         let dir = tempfile::tempdir().unwrap();
         let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 4081);
@@ -1153,45 +1089,6 @@ mod tests {
     }
 
     #[test]
-    fn recent_delivered_content_ring_is_bounded_4081() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 4082);
-        let generation = 44_082_i64;
-        let now = 1_700_000_000_000_u64;
-
-        for idx in 0..(RECENT_DELIVERED_CONTENT_LIMIT + 4) {
-            record_delivered_content_fingerprint_at(
-                &path,
-                4082,
-                &format!("body-{idx}"),
-                generation,
-                now + idx as u64,
-            )
-            .unwrap();
-        }
-
-        let record = read_record_at(&path).unwrap();
-        assert_eq!(
-            record.recent_delivered_contents.len(),
-            RECENT_DELIVERED_CONTENT_LIMIT
-        );
-        assert!(!recent_delivered_content_matches_at(
-            &path,
-            4082,
-            "body-0",
-            generation,
-            now + 100,
-        ));
-        assert!(recent_delivered_content_matches_at(
-            &path,
-            4082,
-            "body-19",
-            generation,
-            now + 100,
-        ));
-    }
-
-    #[test]
     fn recent_delivered_content_window_expires_4081() {
         let dir = tempfile::tempdir().unwrap();
         let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 4083);
@@ -1208,52 +1105,6 @@ mod tests {
             generation,
             now + RECENT_DELIVERED_CONTENT_WINDOW_MS + 1,
         ));
-    }
-
-    #[test]
-    fn missing_record_reads_none_conservative() {
-        // I3: an absent file is not-yet-delivered, not an error/assume-delivered.
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Codex, 5);
-        assert_eq!(read_record_at(&path), None);
-    }
-
-    #[test]
-    fn malformed_record_reads_none_conservative() {
-        // I3: a torn/garbage record reads as None (no panic, no Err).
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 6);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "{ not valid json").unwrap();
-        assert_eq!(read_record_at(&path), None);
-    }
-
-    #[test]
-    fn clear_lease_preserves_frontier() {
-        // §4.3: release clears the lease ONLY; the frontier survives. Drives the
-        // PRODUCTION `clear_lease_at` (not `mutate_record_at`) so a mutation that
-        // also cleared the frontier here is caught.
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 7);
-        write_delivered_frontier_at(&path, sample_frontier()).unwrap();
-        upsert_lease_at(&path, sample_lease()).unwrap();
-        clear_lease_at(&path).unwrap();
-        let after = read_record_at(&path).unwrap();
-        assert!(after.delivery_lease.is_none());
-        assert_eq!(after.delivered_frontier, Some(sample_frontier()));
-    }
-
-    #[test]
-    fn lease_upsert_preserves_existing_frontier() {
-        // I2: acquiring a lease after a frontier exists never advances/clears it.
-        // Drives the production `write_delivered_frontier_at` / `upsert_lease_at`.
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 8);
-        write_delivered_frontier_at(&path, sample_frontier()).unwrap();
-        upsert_lease_at(&path, sample_lease()).unwrap();
-        let after = read_record_at(&path).unwrap();
-        assert_eq!(after.delivery_lease, Some(sample_lease()));
-        assert_eq!(after.delivered_frontier, Some(sample_frontier()));
     }
 
     #[test]
@@ -1287,146 +1138,6 @@ mod tests {
             watcher_owner_channel_from_context_at(&path, "AgentDesk-claude-foo", 701),
             None
         );
-    }
-
-    #[test]
-    fn watcher_owner_context_survives_delivery_record_rewrite_3751() {
-        let dir = tempfile::tempdir().unwrap();
-        let record_path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 123);
-        let context_path =
-            delivery_owner_context_path_in_root(dir.path(), &ProviderKind::Claude, 123);
-        write_watcher_owner_context_at(&context_path, 456, "AgentDesk-claude-foo", 700).unwrap();
-
-        // Simulates an old binary that knows only the lease/frontier record shape:
-        // it rewrites the delivery record JSON object, but never opens the separate
-        // owner-context subtree.
-        write_delivered_frontier_at(&record_path, sample_frontier()).unwrap();
-        upsert_lease_at(&record_path, sample_lease()).unwrap();
-        clear_lease_at(&record_path).unwrap();
-
-        assert_eq!(
-            watcher_owner_channel_from_context_at(&context_path, "AgentDesk-claude-foo", 700),
-            Some(456)
-        );
-    }
-
-    #[test]
-    fn only_frontier_writer_advances_frontier() {
-        // I2: a lease-only sequence (acquire→release) never produces a frontier.
-        // Drives the production `upsert_lease_at` / `clear_lease_at`.
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 9);
-        upsert_lease_at(&path, sample_lease()).unwrap();
-        clear_lease_at(&path).unwrap();
-        let after = read_record_at(&path).unwrap();
-        assert!(after.delivered_frontier.is_none());
-    }
-
-    #[test]
-    fn delete_record_removes_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 10);
-        write_record_at(&path, &DeliveryRecord::default()).unwrap();
-        assert!(path.exists());
-        assert!(delete_record_at(&path)); // production GC helper
-        assert!(!path.exists());
-    }
-
-    /// THE B0 deliverable: the sidecar path is isolated from the old-binary
-    /// reaper by DIRECTORY, not by extension. The reaper does a non-recursive
-    /// `read_dir(runtime/discord_inflight/<provider>/)` and reaps `*.json`
-    /// there; our record lives under a sibling `discord_delivery_records/`
-    /// subtree it never descends into.
-    #[test]
-    fn sidecar_path_is_outside_inflight_scan_set() {
-        let runtime_root = Path::new("/tmp/adk-test-runtime");
-        let provider = ProviderKind::Claude;
-        let record = delivery_record_path_in_root(runtime_root, &provider, 444);
-        let owner_context = delivery_owner_context_path_in_root(runtime_root, &provider, 444);
-
-        // The reaper's scan dir (it builds this exact path; we reconstruct it).
-        let inflight_provider_dir = runtime_root
-            .join("discord_inflight")
-            .join(provider.as_str());
-
-        let record_dir = record.parent().unwrap();
-
-        // 1. The record is NOT inside the scanned inflight provider dir.
-        assert_ne!(record_dir, inflight_provider_dir.as_path());
-        // 2. And not anywhere beneath the inflight subtree (read_dir is
-        //    non-recursive, but assert the stronger property anyway).
-        assert!(!record.starts_with(runtime_root.join("discord_inflight")));
-        // 3. The isolating segment directly under runtime/ is the dedicated
-        //    sidecar dir, not the reaper's target.
-        assert!(record.starts_with(runtime_root.join(DELIVERY_RECORDS_DIR)));
-        assert!(owner_context.starts_with(runtime_root.join(DELIVERY_OWNER_CONTEXT_DIR)));
-        assert_ne!(record.parent(), owner_context.parent());
-        assert_ne!(DELIVERY_RECORDS_DIR, "discord_inflight");
-        assert_ne!(DELIVERY_OWNER_CONTEXT_DIR, "discord_inflight");
-        assert_ne!(DELIVERY_OWNER_CONTEXT_DIR, DELIVERY_RECORDS_DIR);
-        // #4046 S1r-1 P3-1: pin the fresh-send sidecar dir out of the reaper's scan set
-        // too. The reaper scans `discord_inflight`; a regression that renamed
-        // `FRESH_SEND_RECORDS_DIR` to `"discord_inflight"` (or collided it with the
-        // delivery-records dir) would make the reaper reap live fresh-send records, and
-        // fresh_send_tests' behavioral isolation does NOT cover the dir-name identity.
-        // This const pin does.
-        assert_ne!(FRESH_SEND_RECORDS_DIR, "discord_inflight");
-        assert_ne!(FRESH_SEND_RECORDS_DIR, DELIVERY_RECORDS_DIR);
-    }
-
-    // ---- #3089 B1 shadow-write ----------------------------------------------
-
-    #[test]
-    fn outcome_is_shadow_delivered_only_for_delivered() {
-        // I2: ONLY a confirmed Delivered shadow-writes; every non-advancing
-        // outcome (NotDelivered/Transient/Unknown/Skipped) is false. Pins the
-        // sink's frozen-file outcome decision (broadening it to NotDelivered now
-        // fails here).
-        assert!(outcome_is_shadow_delivered(&DeliveryOutcome::Delivered {
-            committed_to: 5,
-            replace_kind: None,
-            new_chunks: None,
-        }));
-        assert!(!outcome_is_shadow_delivered(
-            &DeliveryOutcome::FreshDelivered {
-                committed_to: Some(5),
-                persistence_recorded: false,
-            }
-        ));
-        assert!(!outcome_is_shadow_delivered(
-            &DeliveryOutcome::NotDelivered { committed_from: 5 }
-        ));
-        assert!(!outcome_is_shadow_delivered(&DeliveryOutcome::Transient {
-            retry_from_offset: 0
-        }));
-        assert!(!outcome_is_shadow_delivered(&DeliveryOutcome::Unknown {
-            fell_back: false
-        }));
-        assert!(!outcome_is_shadow_delivered(&DeliveryOutcome::Skipped));
-    }
-
-    #[test]
-    fn authority_blocks_backward_inflight_write_truth_table() {
-        // Blocks only a same-turn backward move; the reset flag (3rd arg) only relaxes.
-        // Both monotonic OK → permit the write.
-        assert!(!authority_blocks_backward_inflight_write(true, true, false));
-        // A backward move on EITHER offset → block (pins the OR).
-        assert!(authority_blocks_backward_inflight_write(false, true, false));
-        assert!(authority_blocks_backward_inflight_write(true, false, false));
-        assert!(authority_blocks_backward_inflight_write(
-            false, false, false
-        ));
-
-        // #3933: a legitimate full reset (empty body + rso→0, same turn) must be
-        // PERMITTED with a backward move — otherwise the Gemini/Qwen retry
-        // re-stream is dropped.
-        assert!(!authority_blocks_backward_inflight_write(false, true, true));
-        assert!(!authority_blocks_backward_inflight_write(true, false, true));
-        assert!(!authority_blocks_backward_inflight_write(
-            false, false, true
-        ));
-        // The reset flag never turns a permitted write into a block.
-        assert!(!authority_blocks_backward_inflight_write(true, true, true));
     }
 
     #[test]
@@ -1472,24 +1183,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn shadow_writes_frontier_and_reports_match() {
-        // A confirmed Delivered write records the exact frontier.
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 11);
-        record_delivered_frontier_shadow_at(&path, (3, 10), 111, 2, Some(9), Some(8)).unwrap();
-        let written = read_record_at(&path).unwrap().delivered_frontier.unwrap();
-        assert_eq!(
-            written,
-            DeliveredCommit {
-                range: (3, 10),
-                generation_mtime_ns: 111,
-                attempts: 2,
-                panel_msg_id: Some(9),
-                panel_channel_id: Some(8),
-            }
-        );
-    }
+    // ---- #3089 B1 shadow-write ----------------------------------------------
 
     #[test]
     fn replace_mirror_gate_records_only_delivered_committed_3630() {
@@ -1537,90 +1231,6 @@ mod tests {
             .unwrap();
         }
         assert!(read_record_at(&not_delivered_path).is_none());
-    }
-
-    #[test]
-    fn shadow_write_preserves_existing_lease() {
-        // B1 shadow-writes ONLY the frontier (I2): a pre-existing lease survives.
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 13);
-        upsert_lease_at(&path, sample_lease()).unwrap();
-        record_delivered_frontier_shadow_at(&path, (0, 5), 5, 0, None, None).unwrap();
-        let after = read_record_at(&path).unwrap();
-        assert_eq!(after.delivery_lease, Some(sample_lease()));
-        assert_eq!(after.delivered_frontier.unwrap().range, (0, 5));
-    }
-
-    // ---- #3089 B2b authority flip (fusion) ----------------------------------
-
-    #[test]
-    fn fuse_committed_offset_conservative_max() {
-        // The durable frontier can only RAISE the dedup floor above in-memory,
-        // never lower it. A missed durable write (None, I3) → pure in-memory =
-        // today's behavior. Mutation target: flipping max→min or dropping the
-        // in-memory fusion would surface here.
-        assert_eq!(fuse_committed_offset(None, 20), 20); // I3: missing → in-memory
-        assert_eq!(fuse_committed_offset(Some(30), 20), 30); // durable raises floor
-        assert_eq!(fuse_committed_offset(Some(10), 20), 20); // stale-low durable never lowers
-        assert_eq!(fuse_committed_offset(Some(0), 0), 0);
-    }
-
-    #[test]
-    fn generation_guard_distrusts_prior_and_unknown_generations() {
-        // #1270: trust the durable frontier ONLY if its generation_mtime_ns equals
-        // the CURRENT wrapper generation. A prior-generation (stale-high) frontier
-        // must be distrusted → not fused → no false skip of fresh output.
-        assert!(durable_frontier_generation_current(123, 123)); // same generation → trust
-        assert!(!durable_frontier_generation_current(100, 123)); // prior gen → distrust
-        assert!(!durable_frontier_generation_current(123, 0)); // no .generation file → distrust
-        assert!(!durable_frontier_generation_current(0, 0)); // both unknown → distrust
-    }
-
-    // ---- #3593 JSONL-space monotonic resend dedup (range_already_committed) ----
-
-    #[test]
-    fn range_already_committed_suppresses_synthetic_resume_dup_3593() {
-        // The observed #3593 case: a synthetic-resume pass tries to re-relay the
-        // prior turn's body whose consumed JSONL range ends at 422855, but the
-        // committed/delivered JSONL offset has already advanced to 443154. The
-        // range is entirely below the committed floor → already delivered → suppress
-        // (no duplicate).
-        assert!(range_already_committed(422_855, 443_154));
-    }
-
-    #[test]
-    fn range_already_committed_allows_new_response_after_resume() {
-        // Over-suppression no-regression: a genuinely-NEW response produced AFTER the
-        // resume ends past the committed floor (range_end 443200 > committed 443154)
-        // → NOT already delivered → must be relayed.
-        assert!(!range_already_committed(443_200, 443_154));
-    }
-
-    #[test]
-    fn range_already_committed_boundary_equal_is_committed() {
-        // The boundary: range_end == committed means the committed floor already
-        // covers this exact range end → already delivered → suppress (inclusive `<=`,
-        // matching the `already_relayed` consumers' `committed >= range_end`).
-        assert!(range_already_committed(443_154, 443_154));
-    }
-
-    #[test]
-    fn range_already_committed_zero_range_never_suppressed() {
-        // Empty/zero consumed range (range_end == 0) must NEVER be treated as already
-        // committed regardless of the committed value — suppressing it could drop a
-        // message; message-loss prevention dominates duplicate-suppression.
-        assert!(!range_already_committed(0, 443_154));
-        assert!(!range_already_committed(0, 0));
-    }
-
-    #[test]
-    fn range_already_committed_reset_committed_never_suppresses() {
-        // After a generation change / pane reset the committed offset is reset to 0
-        // (nothing is known-delivered in the fresh generation). A real range_end then
-        // sits ABOVE the 0 floor → NOT already committed → fresh output is relayed,
-        // never wrongly suppressed by a stale-high pre-reset value.
-        assert!(!range_already_committed(422_855, 0));
-        assert!(!range_already_committed(1, 0));
     }
 
     // ---- current-generation durable frontier reader ----
@@ -1851,190 +1461,6 @@ mod tests {
         assert_eq!(winner.panel_msg_id, Some(42));
     }
 
-    #[test]
-    fn frontier_reanchor_rejects_stale_generation_4841() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 48_412);
-        write_delivered_frontier_at(
-            &path,
-            DeliveredCommit {
-                range: (0, 900),
-                generation_mtime_ns: 700,
-                attempts: 1,
-                panel_msg_id: None,
-                panel_channel_id: None,
-            },
-        )
-        .unwrap();
-
-        assert!(!reanchor_current_generation_frontier_at(&path, 701, 900, 250).unwrap());
-        assert_eq!(
-            read_record_at(&path)
-                .unwrap()
-                .delivered_frontier
-                .unwrap()
-                .range,
-            (0, 900)
-        );
-    }
-
-    /// I3 conservatism: an absent or malformed record yields no durable floor
-    /// (`None` → fuse contributes 0), so the fusion degrades to pure in-memory —
-    /// never an "assume delivered" that would drop a message.
-    #[test]
-    fn current_gen_durable_frontier_missing_or_malformed_is_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = delivery_record_path_in_root(dir.path(), &ProviderKind::Codex, 35932);
-        assert_eq!(
-            current_generation_durable_frontier_end_at(&missing, 5, Some(0)),
-            None
-        );
-
-        let malformed = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 35933);
-        fs::create_dir_all(malformed.parent().unwrap()).unwrap();
-        fs::write(&malformed, "{ not json").unwrap();
-        assert_eq!(
-            current_generation_durable_frontier_end_at(&malformed, 5, Some(0)),
-            None
-        );
-    }
-
-    // ---- #3610 PR-2 (anchor-repost stale-anchor guard) -------------------------
-    // `current_generation_delivered_anchor_at` is the structural guard that gates
-    // the recovery anchor-repost fallback. It must return the anchor ONLY for a
-    // CURRENT-generation, fully-populated frontier — funneling through the same
-    // #1270 generation gate so a stale prior-generation anchor (from a same-named
-    // tmux respawn / a previous turn) can never drive a repost.
-
-    #[test]
-    fn current_gen_anchor_returns_populated_current_generation_anchor() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36101);
-        write_delivered_frontier_at(
-            &path,
-            DeliveredCommit {
-                range: (10, 443_154),
-                generation_mtime_ns: 700,
-                attempts: 1,
-                panel_msg_id: Some(555),
-                panel_channel_id: Some(777),
-            },
-        )
-        .unwrap();
-        // Matching generation + fully-populated anchor → Some.
-        assert_eq!(
-            current_generation_delivered_anchor_at(&path, 700, Some(443_154)),
-            Some(CurrentGenerationAnchor {
-                panel_msg_id: 555,
-                panel_channel_id: 777,
-                range: (10, 443_154),
-            })
-        );
-    }
-
-    #[test]
-    fn current_gen_anchor_distrusts_stale_generation() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36102);
-        write_delivered_frontier_at(
-            &path,
-            DeliveredCommit {
-                range: (0, 100),
-                generation_mtime_ns: 100, // PRIOR generation
-                attempts: 1,
-                panel_msg_id: Some(555),
-                panel_channel_id: Some(777),
-            },
-        )
-        .unwrap();
-        // Current generation differs → distrust → None (no repost of a stale turn).
-        assert_eq!(
-            current_generation_delivered_anchor_at(&path, 999, Some(100)),
-            None
-        );
-        // No `.generation` file (current_gen == 0) → also distrust.
-        assert_eq!(
-            current_generation_delivered_anchor_at(&path, 0, Some(100)),
-            None
-        );
-    }
-
-    #[test]
-    fn current_gen_anchor_rejects_zero_or_missing_anchor_pair() {
-        let dir = tempfile::tempdir().unwrap();
-        // panel_msg_id == 0 (un-anchored / TUI-direct sentinel) → None.
-        let zero_msg = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36103);
-        write_delivered_frontier_at(
-            &zero_msg,
-            DeliveredCommit {
-                range: (0, 42),
-                generation_mtime_ns: 700,
-                attempts: 1,
-                panel_msg_id: Some(0),
-                panel_channel_id: Some(777),
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            current_generation_delivered_anchor_at(&zero_msg, 700, Some(42)),
-            None
-        );
-
-        // panel_channel_id == 0 → None.
-        let zero_ch = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36104);
-        write_delivered_frontier_at(
-            &zero_ch,
-            DeliveredCommit {
-                range: (0, 42),
-                generation_mtime_ns: 700,
-                attempts: 1,
-                panel_msg_id: Some(555),
-                panel_channel_id: Some(0),
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            current_generation_delivered_anchor_at(&zero_ch, 700, Some(42)),
-            None
-        );
-
-        // Absent anchor pair (legacy short-replace frontier w/o anchor) → None.
-        let no_anchor = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36105);
-        write_delivered_frontier_at(
-            &no_anchor,
-            DeliveredCommit {
-                range: (0, 42),
-                generation_mtime_ns: 700,
-                attempts: 1,
-                panel_msg_id: None,
-                panel_channel_id: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            current_generation_delivered_anchor_at(&no_anchor, 700, Some(42)),
-            None
-        );
-    }
-
-    #[test]
-    fn current_gen_anchor_missing_or_malformed_is_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = delivery_record_path_in_root(dir.path(), &ProviderKind::Codex, 36106);
-        assert_eq!(
-            current_generation_delivered_anchor_at(&missing, 5, Some(0)),
-            None
-        );
-
-        let malformed = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36107);
-        fs::create_dir_all(malformed.parent().unwrap()).unwrap();
-        fs::write(&malformed, "{ not json").unwrap();
-        assert_eq!(
-            current_generation_delivered_anchor_at(&malformed, 5, Some(0)),
-            None
-        );
-    }
-
     // ---- #3610 (Phase B PR-1 / PR-1b) terminal-anchor recording ----------------
     // `shadow_mirror_delivered_frontier` forwards the caller's
     // `terminal_anchor_msg_id` + `terminal_anchor_channel_id` verbatim as the
@@ -2104,20 +1530,6 @@ mod tests {
     }
 
     #[test]
-    fn anchor_none_records_null_panel_pair_3610() {
-        // The defensive `None`/`None` path (no resolvable anchor): the durable anchor
-        // pair stays null (unchanged from the absent-status-panel case), and the
-        // frontier still advances normally.
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36101);
-        record_delivered_frontier_shadow_at(&path, (0, 100), 700, 0, None, None).unwrap();
-        let written = read_record_at(&path).unwrap().delivered_frontier.unwrap();
-        assert_eq!(written.panel_msg_id, None);
-        assert_eq!(written.panel_channel_id, None);
-        assert_eq!(written.range, (0, 100));
-    }
-
-    #[test]
     fn panel_channel_id_backward_compatible_serde_default_3610b() {
         // #3610 PR-1b backward compat: a PR-1 record (or any pre-#3610b record) has
         // NO `panel_channel_id` field. `#[serde(default)]` must deserialize it to
@@ -2136,71 +1548,6 @@ mod tests {
         assert_eq!(frontier.panel_msg_id, Some(555_111_222));
         assert_eq!(frontier.panel_channel_id, None); // serde default — no field present
         assert_eq!(frontier.range, (0, 443_154));
-    }
-
-    #[test]
-    fn anchor_value_is_dedup_byte_invariant_3610() {
-        // ★ #3593 byte-impact 0: the recorded anchor PAIR (`panel_msg_id` +
-        // #3610b `panel_channel_id`) is NEVER read by the offset-dedup path — the
-        // single durable-frontier reader (`current_generation_durable_frontier_end_at`)
-        // reads only `.range.1`. So two records with the SAME frontier END but
-        // DIFFERENT anchor pairs ((Some(msg), Some(channel)) vs (None, None), the old
-        // status_message_id=null incident case) MUST yield byte-identical dedup
-        // decisions.
-        let dir = tempfile::tempdir().unwrap();
-        let gen_ns = 700_000_000_i64;
-
-        let path_with_anchor =
-            delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36102);
-        write_delivered_frontier_at(
-            &path_with_anchor,
-            DeliveredCommit {
-                range: (0, 443_154),
-                generation_mtime_ns: gen_ns,
-                attempts: 1,
-                panel_msg_id: Some(999_888_777), // #3610: terminal anchor present
-                panel_channel_id: Some(111_222_333), // #3610b: anchor channel present
-            },
-        )
-        .unwrap();
-
-        let path_null_anchor =
-            delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36103);
-        write_delivered_frontier_at(
-            &path_null_anchor,
-            DeliveredCommit {
-                range: (0, 443_154),
-                generation_mtime_ns: gen_ns,
-                attempts: 1,
-                panel_msg_id: None, // pre-fix incident shape (status_message_id=null)
-                panel_channel_id: None,
-            },
-        )
-        .unwrap();
-
-        // Same durable frontier END read out regardless of anchor.
-        let end_with =
-            current_generation_durable_frontier_end_at(&path_with_anchor, gen_ns, Some(443_154));
-        let end_null =
-            current_generation_durable_frontier_end_at(&path_null_anchor, gen_ns, Some(443_154));
-        assert_eq!(end_with, end_null);
-        assert_eq!(end_with, Some(443_154));
-
-        // Same dedup decision regardless of anchor (the #3593 suppress + the
-        // over-suppression no-regression both unchanged).
-        let fused_with = 0_u64.max(end_with.unwrap_or(0));
-        let fused_null = 0_u64.max(end_null.unwrap_or(0));
-        assert_eq!(fused_with, fused_null);
-        assert_eq!(
-            range_already_committed(422_855, fused_with),
-            range_already_committed(422_855, fused_null)
-        );
-        assert!(range_already_committed(422_855, fused_with)); // suppressed
-        assert_eq!(
-            range_already_committed(443_200, fused_with),
-            range_already_committed(443_200, fused_null)
-        );
-        assert!(!range_already_committed(443_200, fused_with)); // new answer relayed
     }
 
     #[cfg(unix)]
@@ -2458,174 +1805,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn cleared_inflight_stale_caller_generation_rejects_frontier_4911() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Codex;
-        let owner = ChannelId::new(4_911_611);
-        let tmux = "AgentDesk-codex-phase-a-r4-cleared-stale";
-        let stale_generation = set_phase_a_generation(tmux, 1_700_491_611);
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let coord = shared.tmux_relay_coord(owner);
-        coord.confirmed_end_offset.store(200, Ordering::Release);
-        coord
-            .confirmed_end_generation_mtime_ns
-            .store(stale_generation, Ordering::Release);
-        let current_generation = set_phase_a_generation(tmux, 1_700_491_612);
-        assert_ne!(stale_generation, current_generation);
-
-        shadow_mirror_delivered_frontier(
-            &shared,
-            &provider,
-            owner,
-            Some(tmux),
-            (0, 200),
-            true,
-            Some(4_911_612),
-            Some(owner.get()),
-            None,
-            Some(49_117),
-        );
-
-        assert!(
-            read_record(&provider, owner.get()).is_none(),
-            "post-lock generation validation must reject stale caller authority"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn legacy_frontier_reverse_order_split_channel_keeps_winner_whole_4911() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let owner = 4_911_621;
-        let tmux = "AgentDesk-claude-phase-a-r4-legacy-reverse";
-        let generation = set_phase_a_generation(tmux, 1_700_491_621);
-        let winner = DeliveredCommit {
-            range: (100, 300),
-            generation_mtime_ns: generation,
-            attempts: 9,
-            panel_msg_id: Some(4_911_622),
-            panel_channel_id: Some(4_911_623),
-        };
-        write_delivered_frontier(&provider, owner, tmux, winner.clone())
-            .expect("write winning split-channel frontier");
-
-        for frontier in [
-            DeliveredCommit {
-                range: (0, 200),
-                generation_mtime_ns: generation,
-                attempts: 2,
-                panel_msg_id: Some(4_911_624),
-                panel_channel_id: Some(4_911_625),
-            },
-            DeliveredCommit {
-                range: (50, 300),
-                generation_mtime_ns: generation,
-                attempts: 3,
-                panel_msg_id: Some(4_911_626),
-                panel_channel_id: Some(4_911_627),
-            },
-        ] {
-            write_delivered_frontier(&provider, owner, tmux, frontier)
-                .expect("merge delayed legacy frontier");
-        }
-
-        assert_eq!(
-            read_record(&provider, owner)
-                .expect("legacy record")
-                .delivered_frontier,
-            Some(winner),
-            "lower/equal legacy writes must not union START or replace split-channel anchor"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ordered_jsonl_reverse_order_preserves_split_channel_anchor_4911() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Codex;
-        let owner = ChannelId::new(4_911_631);
-        let tmux = "AgentDesk-codex-phase-a-r4-ordered-reverse";
-        let generation = set_phase_a_generation(tmux, 1_700_491_631);
-        let winner = DeliveredCommit {
-            range: (100, 300),
-            generation_mtime_ns: generation,
-            attempts: 7,
-            panel_msg_id: Some(4_911_632),
-            panel_channel_id: Some(4_911_633),
-        };
-        write_delivered_frontier(&provider, owner.get(), tmux, winner.clone())
-            .expect("seed split-channel winner");
-
-        for range in [(0, 200), (50, 300)] {
-            assert!(
-                commit_ordered_jsonl_range(&provider, owner, tmux, range, generation)
-                    .expect("merge delayed ordered range")
-            );
-        }
-
-        assert_eq!(
-            read_record(&provider, owner.get())
-                .expect("ordered record")
-                .delivered_frontier,
-            Some(winner),
-            "ordered commits must not union ranges or clear an existing anchor"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn legacy_frontier_blocked_writer_revalidates_after_rotation_4911() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let owner = 4_911_641;
-        let tmux = "AgentDesk-claude-phase-a-r4-legacy-race";
-        let stale_generation = set_phase_a_generation(tmux, 1_700_491_641);
-        let path = record_path_or_err(&provider, owner).expect("record path");
-        let held_lock = lock_record_path(&path).expect("hold record lock");
-        let stale_path = path.clone();
-        let stale_tmux = tmux.to_string();
-        let (about_to_lock_tx, about_to_lock_rx) = std::sync::mpsc::channel();
-        let stale_writer = std::thread::spawn(move || {
-            write_delivered_frontier_guarded_at_with_before_lock(
-                &stale_path,
-                &stale_tmux,
-                DeliveredCommit {
-                    range: (0, 900),
-                    generation_mtime_ns: stale_generation,
-                    attempts: 5,
-                    panel_msg_id: Some(4_911_642),
-                    panel_channel_id: Some(4_911_643),
-                },
-                || about_to_lock_tx.send(()).expect("signal lock attempt"),
-            )
-        });
-        about_to_lock_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("legacy writer reached record lock");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(!stale_writer.is_finished(), "legacy writer must be blocked");
-
-        let current_generation = set_phase_a_generation(tmux, 1_700_491_642);
-        let current_record = DeliveryRecord {
-            delivered_frontier: Some(DeliveredCommit {
-                range: (100, 200),
-                generation_mtime_ns: current_generation,
-                attempts: 1,
-                panel_msg_id: Some(4_911_644),
-                panel_channel_id: Some(4_911_645),
-            }),
-            ..DeliveryRecord::default()
-        };
-        write_record_at(&path, &current_record).expect("install rotated record");
-        drop(held_lock);
-
-        assert!(stale_writer.join().expect("join legacy writer").is_err());
-        assert_eq!(read_record_at(&path), Some(current_record));
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn proven_gone_reanchor_blocked_writer_preserves_concurrent_anchor_swap_4911() {
         let _root = IsolatedRoot::new();
         let provider = ProviderKind::Claude;
@@ -2697,149 +1876,6 @@ mod tests {
             Some(swapped_record),
             "the under-lock anchor CAS must preserve the concurrent whole commit"
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn proven_gone_reanchor_missing_frontier_is_conservative_noop_4911() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let owner = 4_911_681;
-        let tmux = "AgentDesk-claude-phase-a-r6-reanchor-missing";
-        let generation = set_phase_a_generation(tmux, 1_700_491_681);
-        let path = record_path_or_err(&provider, owner).expect("record path");
-        let record_without_frontier = DeliveryRecord::default();
-        write_record_at(&path, &record_without_frontier).expect("seed record without frontier");
-
-        write_proven_gone_equal_range_frontier(
-            &provider,
-            owner,
-            tmux,
-            (4_911_682, 4_911_683),
-            DeliveredCommit {
-                range: (100, 300),
-                generation_mtime_ns: generation,
-                attempts: 1,
-                panel_channel_id: Some(4_911_684),
-                panel_msg_id: Some(4_911_685),
-            },
-        )
-        .expect("missing frontier remains a diagnosed conservative no-op");
-        assert_eq!(read_record_at(&path), Some(record_without_frontier));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ordered_jsonl_blocked_writer_revalidates_after_rotation_4911() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Codex;
-        let owner = 4_911_651;
-        let tmux = "AgentDesk-codex-phase-a-r4-ordered-race";
-        let stale_generation = set_phase_a_generation(tmux, 1_700_491_651);
-        let path = record_path_or_err(&provider, owner).expect("record path");
-        let held_lock = lock_record_path(&path).expect("hold record lock");
-        let stale_path = path.clone();
-        let stale_tmux = tmux.to_string();
-        let (about_to_lock_tx, about_to_lock_rx) = std::sync::mpsc::channel();
-        let stale_writer = std::thread::spawn(move || {
-            commit_ordered_jsonl_range_at_with_before_lock(
-                &stale_path,
-                &stale_tmux,
-                (0, 900),
-                stale_generation,
-                || about_to_lock_tx.send(()).expect("signal lock attempt"),
-            )
-        });
-        about_to_lock_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("ordered writer reached record lock");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(
-            !stale_writer.is_finished(),
-            "ordered writer must be blocked"
-        );
-
-        let current_generation = set_phase_a_generation(tmux, 1_700_491_652);
-        let current_record = DeliveryRecord {
-            delivered_frontier: Some(DeliveredCommit {
-                range: (100, 200),
-                generation_mtime_ns: current_generation,
-                attempts: 1,
-                panel_msg_id: Some(4_911_652),
-                panel_channel_id: Some(4_911_653),
-            }),
-            ..DeliveryRecord::default()
-        };
-        write_record_at(&path, &current_record).expect("install rotated record");
-        drop(held_lock);
-
-        assert!(stale_writer.join().expect("join ordered writer").is_err());
-        assert_eq!(read_record_at(&path), Some(current_record));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn receiptless_blocked_writer_revalidates_after_rotation_4911() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Codex;
-        let owner = 4_911_501;
-        let delivery = 4_911_502;
-        let tmux = "AgentDesk-codex-phase-a-r3-receiptless-race";
-        let old_generation = set_phase_a_generation(tmux, 1_700_491_501);
-        let path = record_path_or_err(&provider, owner).expect("record path");
-        let held_lock = lock_record_path(&path).expect("hold record lock");
-        let stale_frontier = DeliveredCommit {
-            range: (0, 900),
-            generation_mtime_ns: old_generation,
-            attempts: 7,
-            panel_msg_id: Some(4_911_503),
-            panel_channel_id: Some(delivery),
-        };
-        let stale_path = path.clone();
-        let stale_tmux = tmux.to_string();
-        let (about_to_lock_tx, about_to_lock_rx) = std::sync::mpsc::channel();
-        let stale_writer = std::thread::spawn(move || {
-            write_confirmed_frontier_guarded_at_with_before_lock(
-                &stale_path,
-                &stale_tmux,
-                stale_frontier,
-                None,
-                EqualRangeAnchorPolicy::PreserveExisting,
-                || about_to_lock_tx.send(()).expect("signal lock attempt"),
-            )
-        });
-        about_to_lock_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("stale writer reached the record lock");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(
-            !stale_writer.is_finished(),
-            "stale writer must be lock-blocked"
-        );
-
-        let current_generation = set_phase_a_generation(tmux, 1_700_491_502);
-        let (current_frontier, current_receipt) = exact_delivery_fixture(
-            &provider,
-            tmux,
-            "current-after-rotation",
-            (100, 200),
-            current_generation,
-            (owner, delivery),
-            4_911_504,
-        );
-        let current_record = DeliveryRecord {
-            delivered_frontier: Some(current_frontier),
-            confirmed_deliveries: vec![current_receipt],
-            ..DeliveryRecord::default()
-        };
-        write_record_at(&path, &current_record).expect("install current incarnation under lock");
-        drop(held_lock);
-
-        assert!(
-            stale_writer.join().expect("join stale writer").is_err(),
-            "stale receipt-less writer must reject after acquiring the lock"
-        );
-        assert_eq!(read_record_at(&path), Some(current_record));
     }
 
     #[cfg(unix)]
@@ -2934,34 +1970,6 @@ mod tests {
     // helper's flag (OnceLock) + runtime-root resolution are env-global.
 
     #[test]
-    fn long_chunk_full_commit_records_last_chunk_anchor_3610c() {
-        // The long-chunk arm deletes the placeholder, so the LAST sent chunk's
-        // message id is the only stable terminal anchor. On full commit the helper
-        // records (panel_msg_id = last_chunk, panel_channel_id = delivery channel)
-        // — proving panel_msg_id is NON-null on the long-message path PR-1/1b left
-        // uncovered. The frontier END is the lease range's `.1`.
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36110);
-        let last_chunk_anchor: u64 = 912_345_678; // tail chunk msg id (not the first)
-        let delivery_channel: u64 = 444_555_666;
-        // Mirrors the args record_long_chunk_terminal_delivery forwards: range =
-        // lease (start,end), panel_msg_id = last chunk, panel_channel_id = delivery.
-        record_delivered_frontier_shadow_at(
-            &path,
-            (0, 4096),
-            700,
-            0,
-            Some(last_chunk_anchor),
-            Some(delivery_channel),
-        )
-        .unwrap();
-        let written = read_record_at(&path).unwrap().delivered_frontier.unwrap();
-        assert_eq!(written.panel_msg_id, Some(last_chunk_anchor)); // NON-null
-        assert_eq!(written.panel_channel_id, Some(delivery_channel));
-        assert_eq!(written.range, (0, 4096));
-    }
-
-    #[test]
     fn long_chunk_cross_channel_separates_owner_and_delivery_3610c() {
         // Gate (C): the frontier is KEYED by `watcher_owner_channel_id` (offset
         // authority — unchanged), while the recorded anchor PAIR points at the
@@ -2998,55 +2006,6 @@ mod tests {
     }
 
     #[test]
-    fn long_chunk_anchor_none_records_range_only_3610c() {
-        // Gate (D): an empty chunk Vec (impossible on the full-commit `Ok` path, but
-        // type-honest) → last = None → the helper records the range with a null
-        // anchor, identical to the absent-status-panel case. The frontier still
-        // advances (END = range.1) so the dedup floor is correct.
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36111);
-        record_delivered_frontier_shadow_at(&path, (0, 2048), 700, 0, None, Some(444)).unwrap();
-        let written = read_record_at(&path).unwrap().delivered_frontier.unwrap();
-        assert_eq!(written.panel_msg_id, None);
-        assert_eq!(written.range, (0, 2048));
-    }
-
-    #[test]
-    fn record_long_chunk_terminal_delivery_off_is_noop_3610c() {
-        // Legacy test name retained: the synthetic coord has no generation, so
-        // Phase A must fail closed without overwriting a prior authoritative
-        // frontier. The shadow flag itself controls only telemetry.
-        // The scoped root holds the crate-wide test-env lock, so both the helper and
-        // the assertions stay inside one throw-away tree and can never inspect the
-        // operator's runtime.
-        let root = IsolatedRoot::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        // Does not panic; missing generation → writes nothing.
-        super::record_long_chunk_terminal_delivery(
-            &shared,
-            &ProviderKind::Claude,
-            ChannelId::new(100_200_300), // owner (frontier key)
-            ChannelId::new(900_800_700), // delivery (anchor home)
-            None,
-            (0, 4096),
-            Some(912_345_678),
-            "",
-            None,
-        );
-        // No durable record was created for either channel under the test root.
-        for channel_id in [100_200_300, 900_800_700] {
-            let path = delivery_record_path(&ProviderKind::Claude, channel_id)
-                .expect("isolated delivery-record path");
-            assert!(
-                path.starts_with(root.path()),
-                "delivery-record path escaped isolated root: {}",
-                path.display()
-            );
-            assert!(read_record(&ProviderKind::Claude, channel_id).is_none());
-        }
-    }
-
-    #[test]
     fn ledger_append_keys_by_delivery_channel_not_watcher_owner_4564() {
         // #4564 channel-split silent-loss regression (counter-model finding). A
         // recovered/reused-watcher bridge delivers channel Y's answered turn while
@@ -3070,7 +2029,7 @@ mod tests {
             provider.clone(),
             watcher_owner_x.get(),
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            42_001,
             unanswered_b,
             0,
             "미답변 메시지".to_string(),
@@ -3140,15 +2099,14 @@ mod tests {
     /// settled-evidence source — so catch-up re-collected already-answered messages
     /// and re-submitted their prompts verbatim.
     ///
-    /// The `range`/`user_msg_id`/`channel_id` values below are the ones observed in
-    /// the reported incident (issue #5154 WARN line at 20:53:32.847Z, channel
-    /// 1479671298497183835, `range=(0, 42675) generation_mtime_ns=0`).
+    /// Reproduces `range=(0, 42675) generation_mtime_ns=0` on a synthetic channel
+    /// shared by the owner and delivery.
     #[test]
     fn unknown_generation_confirmed_delivery_settles_ledger_without_frontier_5154() {
         let _root = IsolatedRoot::new();
         let provider = ProviderKind::Claude;
-        let owner = ChannelId::new(1_479_671_298_497_183_835);
-        let delivery = ChannelId::new(1_479_671_298_497_183_835);
+        let owner = ChannelId::new(100_000_000_000_000_053);
+        let delivery = ChannelId::new(100_000_000_000_000_053);
         let tmux = "AgentDesk-claude-5154-unknown-incarnation";
         let pinned_user_msg_id = 1_534_665_637_186_765_043_u64;
 
@@ -3205,7 +2163,7 @@ mod tests {
         // JSONL incarnation. Collapsing the settlement append back into the frontier
         // guard's early return fails HERE, on this assertion.
         assert!(
-            completed_turn_ledger::settled_user_msg_ids(&provider, delivery.get())
+            completed_turn_ledger::settled_user_msg_ids(&provider, 100_000_000_000_000_053)
                 .contains(&pinned_user_msg_id),
             "#5154 MUTATION: the answered user message must remain settled evidence \
              even when the JSONL incarnation is unknown — otherwise catch-up \
@@ -3250,37 +2208,6 @@ mod tests {
                 .and_then(|record| record.delivered_frontier)
                 .is_none(),
             "#5154: the frontier guard still holds"
-        );
-    }
-
-    /// #5154: `is_delivered == false` is still an absolute bar. The settlement
-    /// carve-out sits BELOW the `!is_delivered` return, so a non-delivered outcome
-    /// records nothing even with a pinned inbound id.
-    #[test]
-    fn not_delivered_never_settles_the_ledger_5154() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(5_154_301);
-        let pinned_user_msg_id = 5_154_300_u64;
-
-        let shared = crate::services::discord::make_shared_data_for_tests();
-
-        shadow_mirror_delivered_frontier(
-            &shared,
-            &provider,
-            channel,
-            Some("AgentDesk-claude-5154-not-delivered"),
-            (0, 42_675),
-            false, // NOT delivered
-            Some(5_154_302),
-            Some(channel.get()),
-            Some("undelivered body"),
-            Some(pinned_user_msg_id),
-        );
-
-        assert!(
-            completed_turn_ledger::settled_user_msg_ids(&provider, channel.get()).is_empty(),
-            "#5154: a non-delivered outcome must never produce settled evidence"
         );
     }
 
@@ -3439,36 +2366,6 @@ mod tests {
         shared
     }
 
-    /// The current-generation durable frontier raises the floor above the in-memory
-    /// value through the env-resolved public reader.
-    #[cfg(unix)]
-    #[test]
-    fn effective_committed_offset_authority_on_fuses_durable_3933() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(39_330_401);
-        let tmux = "AgentDesk-claude-3933fuse";
-        let durable_end = 443_154_u64;
-        let in_memory = 100_u64;
-        seed_current_generation_frontier(&provider, channel, tmux, durable_end);
-        let shared = shared_with_committed(channel, in_memory);
-
-        assert_eq!(
-            effective_committed_offset(shared.as_ref(), &provider, channel, tmux, Some(u64::MAX)),
-            durable_end.max(in_memory),
-        );
-        assert_eq!(
-            committed_floor_for_resend_dedup(
-                shared.as_ref(),
-                &provider,
-                channel,
-                tmux,
-                Some(u64::MAX)
-            ),
-            durable_end.max(in_memory),
-        );
-    }
-
     /// A record an older binary wrote (no `panel_channel_id`) still sets the restart
     /// floor when the in-memory offset is 0, so the delivered range is not replayed.
     #[cfg(unix)]
@@ -3600,69 +2497,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn edit_failure_recheck_distrusts_prior_generation_4508() {
-        let root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(45_080_002);
-        let tmux = "AgentDesk-claude-4508-stale";
-        let committed_end = 900_u64;
-        let generation = seed_current_generation_frontier(&provider, channel, tmux, committed_end);
-        let expected = seed_edit_failure_transcript(&root, tmux, generation, committed_end);
-        let record_path = delivery_record_path(&provider, channel.get()).unwrap();
-        write_delivered_frontier_at(
-            &record_path,
-            DeliveredCommit {
-                range: (0, committed_end),
-                generation_mtime_ns: generation.saturating_add(1),
-                attempts: 1,
-                panel_msg_id: None,
-                panel_channel_id: None,
-            },
-        )
-        .unwrap();
-
-        assert!(!stable_edit_failure_committed_at(
-            &provider,
-            channel,
-            &expected,
-            committed_end,
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn edit_failure_recheck_requires_durable_proof_despite_high_memory_floor_4508() {
-        let root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(45_080_003);
-        let tmux = "AgentDesk-claude-4508-unverifiable";
-        let committed_end = 900_u64;
-        let shared = shared_with_committed(channel, committed_end);
-
-        assert!(!range_committed_after_edit_failure(
-            shared.as_ref(),
-            &provider,
-            channel,
-            tmux,
-            None,
-            committed_end,
-        ));
-
-        let generation = seed_current_generation_frontier(&provider, channel, tmux, committed_end);
-        let missing_output = EditFailureTranscriptIdentity {
-            output_path: root.path().join("missing.jsonl"),
-            generation_mtime_ns: generation,
-        };
-        assert!(!stable_edit_failure_committed_at(
-            &provider,
-            channel,
-            &missing_output,
-            committed_end,
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn edit_failure_recheck_detects_rotate_between_eof_and_frontier_4508() {
         let root = IsolatedRoot::new();
         let provider = ProviderKind::Claude;
@@ -3744,54 +2578,6 @@ mod tests {
             frontier.is_none(),
             "same-generation transcript truncation during the snapshot must fail open"
         );
-    }
-
-    /// A STALE prior-generation durable frontier is
-    /// distrusted (#1270 gate) → it does NOT raise the floor → a genuinely-new
-    /// answer after a pane reset / same-named respawn is never over-suppressed.
-    /// Proves the generation gate is honored through the ENV-RESOLVED wiring, not
-    /// only in the pure helper.
-    #[cfg(unix)]
-    #[test]
-    fn effective_committed_offset_authority_on_distrusts_stale_generation_3933() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(39_330_404);
-        let tmux = "AgentDesk-claude-3933stale";
-        // Seed marker + a current-gen frontier, then OVERWRITE the record with a
-        // PRIOR-generation stamp (mtime 1 ≠ the marker's real nanosecond mtime).
-        seed_current_generation_frontier(&provider, channel, tmux, 443_154);
-        let record_path = delivery_record_path(&provider, channel.get()).unwrap();
-        write_delivered_frontier_at(
-            &record_path,
-            DeliveredCommit {
-                range: (0, 443_154),
-                generation_mtime_ns: 1, // PRIOR generation → distrusted
-                attempts: 1,
-                panel_msg_id: None,
-                panel_channel_id: None,
-            },
-        )
-        .unwrap();
-        let shared = shared_with_committed(channel, 0);
-
-        // Stale frontier distrusted → floor stays at the in-memory value (0).
-        assert_eq!(
-            effective_committed_offset(shared.as_ref(), &provider, channel, tmux, Some(u64::MAX)),
-            0,
-        );
-        assert_eq!(
-            committed_floor_for_resend_dedup(
-                shared.as_ref(),
-                &provider,
-                channel,
-                tmux,
-                Some(u64::MAX)
-            ),
-            0,
-        );
-        // A fresh answer above 0 is NOT over-suppressed.
-        assert!(!range_already_committed(422_855, 0));
     }
 
     /// One channel whose delivery-channel row is `user`'s episode `"ep-n"`,

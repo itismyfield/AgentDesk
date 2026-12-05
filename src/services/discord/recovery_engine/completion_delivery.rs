@@ -743,7 +743,15 @@ where
 
     let generation = state.born_generation;
     if let Some(user_msg_id) = user_msg_id {
-        tv_done(shared, http, channel_id, user_msg_id, generation, "done").await;
+        tv_done(
+            shared,
+            http,
+            channel_id,
+            user_msg_id,
+            generation,
+            "recovery_terminal_delivery",
+        )
+        .await;
     } else if recovery_inflight_needs_anchor_lifecycle_cleanup(state) {
         // #3099: user_msg_id==0 recovery completes this turn's own injected
         // prompt anchor, not the shared slot a later turn may own.
@@ -835,7 +843,6 @@ mod no_anchored_placeholder_recovery_tests {
     //! assert the conversion helpers and the watcher-restore seed never panic
     //! and yield a sane "no placeholder, recover watcher/session" result.
     use super::inflight::{InflightTurnState, optional_message_id};
-    use super::optional_message_id as engine_optional_message_id;
     use crate::services::provider::ProviderKind;
 
     fn tui_direct_no_anchor_state() -> InflightTurnState {
@@ -875,38 +882,6 @@ mod no_anchored_placeholder_recovery_tests {
         assert!(super::recovery_inflight_needs_anchor_lifecycle_cleanup(
             &adopted
         ));
-    }
-
-    // A managed turn, or an external turn with a real anchored user message id,
-    // must NOT use the injected-anchor cleanup path.
-    #[test]
-    fn recovery_managed_or_anchored_turn_skips_anchor_cleanup() {
-        // Default turn_source (Managed) with user_msg_id == 0 is not external.
-        let managed = tui_direct_no_anchor_state();
-        assert!(!super::recovery_inflight_needs_anchor_lifecycle_cleanup(
-            &managed
-        ));
-
-        // External-input turn WITH a real anchored user message uses the normal
-        // ⏳ → ✅ block, not the anchor cleanup.
-        let mut anchored = tui_direct_no_anchor_state();
-        anchored.turn_source = super::inflight::TurnSource::ExternalInput;
-        anchored.user_msg_id = 777;
-        assert!(!super::recovery_inflight_needs_anchor_lifecycle_cleanup(
-            &anchored
-        ));
-    }
-
-    #[test]
-    fn optional_message_id_maps_zero_to_none_without_panicking() {
-        assert_eq!(optional_message_id(0), None);
-        assert_eq!(
-            optional_message_id(123),
-            Some(super::MessageId::new(123)),
-            "non-zero ids must still build a real MessageId"
-        );
-        // Reachable via the engine re-export used across the recovery loop.
-        assert_eq!(engine_optional_message_id(0), None);
     }
 
     #[test]

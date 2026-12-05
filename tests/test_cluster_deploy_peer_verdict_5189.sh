@@ -23,6 +23,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # Overridable so a mutation run can point the same assertions at a patched copy.
 DEPLOY_SH="${AGENTDESK_TEST_DEPLOY_SH:-$REPO_ROOT/scripts/deploy-release.sh}"
+PEER_VERDICT_SH="$REPO_ROOT/scripts/lib/deploy_peer_verdict.sh"
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-cluster-verdict-test.XXXXXX")
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
@@ -32,7 +33,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${2:-$DEPLOY_SH}"
 }
 
 # The peer verdict's health axis is the shared readiness predicate, so the real
@@ -41,11 +42,13 @@ extract_function() {
 # not use, which is the class of split this section exists to close.
 # shellcheck source=/dev/null
 . "$REPO_ROOT/scripts/_defaults.sh"
+# shellcheck source=/dev/null
+. "$REPO_ROOT/scripts/lib/deploy_preexisting_degraded.sh"
+# shellcheck source=/dev/null
+. "$PEER_VERDICT_SH"
 
 # Exercise the production functions without executing the deploy script.
 eval "$(extract_function _emit_terminal_deploy_marker)"
-eval "$(extract_function _report_peer_verdict_failure)"
-eval "$(extract_function _wait_for_peer_deploy_verdict)"
 
 failures=0
 fail_test() {
@@ -238,8 +241,7 @@ probe_stub_ok="false"
 probe_stub_detail=""
 # shellcheck disable=SC2329  # Invoked indirectly by the production wait function.
 _probe_peer_deploy_state() {
-    # Emits the body as the trailing field, as the production probe does; the
-    # empty-body cases below leave it off entirely.
+    # Only the first seven fields are needed without baseline or exemptions.
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         success '═══ Deploy Complete ═══' target-head read \
         "$probe_stub_ok" "$probe_stub_detail" "$probe_stub_body"
@@ -322,7 +324,7 @@ fi
 # The allow flags must be the ones the local deploy readiness wait uses. A
 # verdict judged by the same predicate under DIFFERENT flags is the same split
 # again, one argument further down.
-verdict_body="$(extract_function _wait_for_peer_deploy_verdict)"
+verdict_body="$(extract_function _wait_for_peer_deploy_verdict "$PEER_VERDICT_SH")"
 case "$verdict_body" in
     *'health_json_is_ready "$health_body" 1 1 1'*) : ;;
     *) fail_test "the peer verdict must call health_json_is_ready with the same allow flags as the local readiness wait (require_dashboard, allow_reconcile_degraded, allow_no_provider_runtimes)" ;;
@@ -342,9 +344,9 @@ fi
 # verified deploy that was never observed. The port now comes out of the SAME log
 # the marker comes from -- one deploy runs whole transcript, since the script
 # re-execs itself detached with stdout redirected to AGENTDESK_DEPLOY_LOG.
-probe_body="$(extract_function _probe_peer_deploy_state)"
+probe_body="$(extract_function _probe_peer_deploy_state "$PEER_VERDICT_SH")"
 if [ -z "$probe_body" ]; then
-    fail_test "could not extract _probe_peer_deploy_state from $DEPLOY_SH"
+    fail_test "could not extract _probe_peer_deploy_state from $PEER_VERDICT_SH"
 fi
 case "$probe_body" in
     *'Waiting for release health on :([0-9]+)'*) : ;;
@@ -465,7 +467,7 @@ PY
     } >"$TMP_ROOT/peer-noport.log"
 
     # The real probe, and the real wait loop calling it.
-    eval "$(extract_function _probe_peer_deploy_state)"
+    eval "$probe_body"
     # shellcheck disable=SC2034  # Read by the production probe loaded through eval.
     DEPLOY_SSH_CONNECT_TIMEOUT=10
     # shellcheck disable=SC2329  # Invoked indirectly by the production probe.
@@ -595,30 +597,35 @@ fi
 probe_round_file="$TMP_ROOT/probe-round"
 printf '0\n' >"$probe_round_file"
 # shellcheck disable=SC2034  # Read by the production function loaded through eval.
-# Five seconds, not one: the production loop computes deadline=$((SECONDS+timeout)),
-# and SECONDS is an integer, so a 1s budget is really (0,1] — round 1's predicate
-# work (the full-body fixture through the jq-less lane costs ~0.3s) can cross an
-# integer-second boundary and end the loop after a single poll, turning the
-# "needs two polls" guard below into a wall-clock flake (red in well over half
-# of jq-less measurement runs). With the 5s budget the second poll lands ~1.3s
-# in; the loop then keeps polling until the deadline (~5 polls, ~4.7s), which
-# the assertions tolerate.
-DEPLOY_PEER_VERDICT_TIMEOUT_SECS=5
+# Allow four probes at one-second intervals even with jq-less predicate work.
+DEPLOY_PEER_VERDICT_TIMEOUT_SECS=7
 # shellcheck disable=SC2034  # Read by the production function loaded through eval.
 DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1
 # shellcheck disable=SC2329  # Invoked indirectly by the production wait function.
 _probe_peer_deploy_state() {
-    # Round 1 answers with a ready body; every round after it FAILS, as an
-    # unreachable peer does. A file holds the counter because each call runs
-    # inside a command substitution of its own.
+    # The first probe has valid exemptions but no marker. The second has the
+    # marker and same alarms but no usable exemptions. The third returns a
+    # ready body without a marker, then later probes fail.
+    # Each probe runs in its own command substitution, so keep the count in a file.
     local round
     round=$(cat "$probe_round_file")
     round=$((round + 1))
     printf '%s\n' "$round" >"$probe_round_file"
+    local alarm_body='{"ok":false,"status":"degraded","db":true,"server_up":true,"dashboard":true,"fully_recovered":true,"degraded_reasons":["tui_o:too_many_readers:222"]}'
     if [ "$round" -eq 1 ]; then
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             missing 'no terminal marker' target-head read \
-            false 'ok=false, status=degraded' "$STANDBY_READY_BODY"
+            false 'ok=false, status=degraded' "$alarm_body" none readers:222 smoke:222
+        return 0
+    fi
+    if [ "$round" -eq 2 ]; then
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            success complete target-head read false 'ok=false, status=degraded' "$alarm_body" none readers:222x
+        return 0
+    fi
+    if [ "$round" -eq 3 ]; then
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            missing 'no terminal marker' target-head read false 'ok=false, status=degraded' "$STANDBY_READY_BODY"
         return 0
     fi
     return 255
@@ -629,8 +636,8 @@ stale_rc="${stale_verdict%%$'\n'*}"
 stale_out="${stale_verdict#*$'\n'}"
 if [ "$stale_rc" -eq 0 ]; then
     fail_test "a peer that stopped answering after one ready poll must not be verified; got: $stale_out"
-elif [ "$(cat "$probe_round_file")" -lt 2 ]; then
-    fail_test "this case needs at least two polls to mean anything; the loop ran $(cat "$probe_round_file")"
+elif [ "$(cat "$probe_round_file")" -lt 4 ]; then
+    fail_test "this case needs at least four probes; the loop ran $(cat "$probe_round_file")"
 elif ! grep -q 'ready=false' <<<"$stale_out"; then
     fail_test "a round whose probe failed must report ready=false -- the previous round's body must not be re-judged and reported as this round's health; got: $stale_out"
 fi

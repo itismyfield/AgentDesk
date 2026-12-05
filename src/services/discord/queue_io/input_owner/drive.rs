@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+use crate::logging::observation::{Change, Observations};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 /// The owner's granted front: its slot's ticket and the original.
@@ -114,12 +115,25 @@ pub fn wake(drive: Arc<Drive>) {
     }
 }
 
+#[derive(PartialEq)]
+struct HeldFront {
+    message: u64,
+    queued_generation: u64,
+    ticket: Option<String>,
+    reason: String,
+}
+
 async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
+    // Separate wakes may run on different lanes after the last strong reference is dropped.
+    static HELD_FRONTS: LazyLock<Observations<u64, Option<HeldFront>>> =
+        LazyLock::new(Observations::default);
     loop {
         lane.again.store(false, Ordering::SeqCst);
         let mut stalled = false;
         while let Some((front, timed)) = grant(&drive, stalled).await {
             let message = front.1.message_id;
+            let queued_generation = front.1.queued_generation;
+            let ticket = front.0.clone();
             // Delay notices and eligible caps are due even while the handoff waits.
             if timed {
                 arm_deadline(drive.clone());
@@ -129,13 +143,52 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
                 message,
                 crate::logging::intake_timing::Stage::Front,
             );
-            let result = tracing::Instrument::instrument((drive.handoff)(front), timing).await;
-            if let Err(error) = &result {
+            let result =
+                tracing::Instrument::instrument((drive.handoff)(front.clone()), timing).await;
+            let mut is_held = result.is_err() && held(&drive, message).await;
+            if !is_held
+                && let Err(error) = &result
+                && error.starts_with("NotSent(")
+            {
+                let retry = error == crate::domain::retry_wait::IDLE_UNOBSERVED;
+                if timed || retry {
+                    let now = wall_ms(drive.channel);
+                    let recorded = drive.mailbox.v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                        if timed {
+                            owner.keep_pre_reserve_episode(&front)?;
+                        }
+                        Ok(retry && owner.retry_idle_observer(&front, now, timed)?)
+                    });
+                    match recorded.await {
+                        Ok(retrying) => {
+                            is_held = retrying;
+                            arm_deadline(drive.clone());
+                        }
+                        Err(error) => {
+                            tracing::warn!(channel_id = drive.channel, %error, "pre-reserve hold not recorded")
+                        }
+                    }
+                }
+            }
+            let observation = match &result {
+                Err(reason) if is_held => Some(HeldFront {
+                    message,
+                    queued_generation,
+                    ticket,
+                    reason: reason.clone(),
+                }),
+                _ => None,
+            };
+            let change = HELD_FRONTS.record(drive.channel, observation);
+            if let Err(error) = &result
+                && (!is_held || change != Change::Repeated)
+            {
                 tracing::warn!(channel_id = drive.channel, %error, "owner front not delivered");
             }
             // A front refused before any key for a reason a later look may clear waits for a real
             // wake (a turn boundary, new input, its pane's screen recovering) or its retry due.
-            if result.is_err() && held(&drive, message).await {
+            if is_held {
                 super::held_watch::watch(drive.clone(), message);
                 break;
             }
@@ -160,7 +213,7 @@ pub(crate) fn arm_deadline(drive: Arc<Drive>) {
 }
 
 /// The owner's next deadline (head window, readiness due, delay notice) is awaited once, never
-/// polled; under the staged policy a tick, failed or not, arms the next one.
+/// polled. A failed tick retries after a delay so a pending deadline still takes effect.
 fn settle_at_deadline(lane: Arc<Lane>, drive: Arc<Drive>) {
     tokio::spawn(async move {
         let staged = staged(&drive);
@@ -208,9 +261,6 @@ fn settle_at_deadline(lane: Arc<Lane>, drive: Arc<Drive>) {
                 }
                 Err(error) => {
                     tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled");
-                    if !staged {
-                        return;
-                    }
                     due = at.saturating_add(TICK_RETRY_MS);
                 }
             }

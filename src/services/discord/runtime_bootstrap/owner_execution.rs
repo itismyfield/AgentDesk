@@ -67,7 +67,10 @@ fn record_readmission(provider: &str, channel: u64) {
     }
 }
 
-pub(super) async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
+pub(in crate::services::discord) async fn prepare(
+    provider: &ProviderKind,
+    pool: Option<&sqlx::PgPool>,
+) {
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
     };
@@ -89,27 +92,27 @@ pub(super) async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
     for channel in channels {
         let result = match (pool, &local) {
             (Some(pool), Ok(local)) => {
-                let read = execution::read(pool, provider.as_str(), channel, local, || {
-                    legacy_present(provider, channel, shadow)
-                });
+                let read =
+                    execution::read_observation(pool, provider.as_str(), channel, local, || {
+                        legacy_present(provider, channel, shadow)
+                    });
                 tokio::time::timeout(Duration::from_secs(3), read)
                     .await
-                    .map_err(|_| "execution owner PG read timed out".to_owned())
+                    .map_err(|_| {
+                        execution::ReadError::temporary("execution owner PG read timed out")
+                    })
                     .and_then(|r| r)
             }
-            (None, _) => Err("execution owner PG pool unavailable".into()),
-            (_, Err(reason)) => Err(reason.clone()),
+            (None, _) => Err(execution::ReadError::temporary(
+                "execution owner PG pool unavailable",
+            )),
+            (_, Err(reason)) => Err(execution::ReadError::temporary(reason)),
         };
-        let view = match result {
-            Ok(None) => None,
-            Ok(Some(permit)) => Some(Ok(permit)),
-            Err(reason) => {
-                record_hold(provider.as_str(), channel);
-                tracing::warn!(provider=provider.as_str(),channel_id=channel,%reason,"execution restore held");
-                Some(Err(reason))
-            }
-        };
-        snapshot.install_execution(channel, view);
+        if let Err(error) = &result {
+            record_hold(provider.as_str(), channel);
+            tracing::warn!(provider=provider.as_str(),channel_id=channel,reason=%error.reason,"execution restore held");
+        }
+        snapshot.install_execution_observation(channel, result);
     }
 }
 
@@ -191,7 +194,7 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
                         "execution owner refresh read failed"
                     );
                 }
-                snapshot.suspend_execution(channel, error.reason, error.temporary);
+                snapshot.suspend_execution_observation(channel, error);
                 continue;
             }
             Ok(permit) => permit,
