@@ -68,10 +68,13 @@ pub async fn finish_channel_clear_boundary_tx(
     finish_boundary(tx, channel_id, None).await
 }
 
-// Legacy writers advance clear_generation without replacing recent_context.
+// An untagged context can be attributed to the current boundary only on the
+// first clear. Legacy writers can advance later boundaries without replacing it.
 macro_rules! unconsumed_recent_context {
     () => {
-        "clear_boundary.recent_context->'clear_generation' = to_jsonb(clear_boundary.clear_generation)
+        "(clear_boundary.recent_context->'clear_generation' = to_jsonb(clear_boundary.clear_generation)
+          OR (clear_boundary.clear_generation = 1
+              AND NOT (clear_boundary.recent_context ? 'clear_generation')))
          AND NOT EXISTS (
              SELECT 1 FROM session_transcripts AS later
              WHERE later.channel_id = clear_boundary.channel_id AND later.channel_context
