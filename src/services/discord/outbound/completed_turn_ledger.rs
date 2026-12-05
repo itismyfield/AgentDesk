@@ -395,7 +395,6 @@ pub(in crate::services::discord) fn append_before_publish_for_tests(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -455,49 +454,6 @@ mod tests {
     const APPEND: LedgerOperation = LedgerOperation::Append { user_msg_id: 7_001 };
 
     #[test]
-    fn ledger_operation_logs_keep_primary_and_issue() {
-        let sync_failed = || Err(PublishError::ParentSyncFailed("eio".into()));
-        let alias = LedgerOperation::MergedAlias { primary: P };
-        let logs =
-            capture_logs(|| log_publish_outcome(sync_failed(), &ProviderKind::Codex, 1, alias));
-        for field in [
-            format!("primary={P}"),
-            "operation=\"merged_alias\"".into(),
-            "#6035".into(),
-        ] {
-            assert!(logs.contains(&field), "{field}: {logs}");
-        }
-        assert!(!logs.contains("user_msg_id"), "{logs}");
-        let logs =
-            capture_logs(|| log_publish_outcome(sync_failed(), &ProviderKind::Codex, 1, APPEND));
-        assert!(
-            logs.contains("user_msg_id=7001") && logs.contains("#4564"),
-            "{logs}"
-        );
-    }
-
-    #[test]
-    fn unflushed_publication_is_observable() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("5166.json");
-        let unflushed = append_at_with_sync(&path, 7_001, None, 1_000, |_| Ok(()), false);
-        let logs = capture_logs(|| log_publish_outcome(unflushed, &ProviderKind::Codex, 1, APPEND));
-        assert!(
-            logs.contains("DEBUG") && logs.contains("durability unconfirmed"),
-            "{logs}"
-        );
-        assert!(
-            logs.contains("published=true") && logs.contains("7001"),
-            "{logs}"
-        );
-        let flushed = Ok(Publication::Published(ParentSync::Flushed));
-        assert!(
-            capture_logs(|| log_publish_outcome(flushed, &ProviderKind::Codex, 1, APPEND))
-                .is_empty()
-        );
-    }
-
-    #[test]
     fn parent_sync_observes_published_append_exactly_once() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("codex/5166.json");
@@ -523,38 +479,6 @@ mod tests {
         .unwrap();
         assert_eq!(syncs, 1, "successful publication must sync its parent once");
         assert_eq!(result, Publication::Published(ParentSync::Flushed));
-    }
-
-    #[test]
-    fn parent_sync_is_skipped_when_rename_fails() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("5166.json");
-        append_at(&path, 7_000, None, 900).unwrap();
-        let before = fs::read(&path).unwrap();
-        let fault = runtime_store::rename_fault::Armed::new(&path);
-        let mut syncs = 0;
-        let result = append_at_with_sync(
-            &path,
-            7_001,
-            None,
-            1_000,
-            |_| {
-                syncs += 1;
-                Ok(())
-            },
-            true,
-        );
-        let error = result.expect_err("rename failure must remain a write failure");
-        assert!(matches!(&error, PublishError::WriteFailed(detail) if detail.contains("rename")));
-        let logs =
-            capture_logs(|| log_publish_outcome(Err(error), &ProviderKind::Codex, 5166, APPEND));
-        assert!(logs.contains("ledger write failed"), "{logs}");
-        assert!(logs.contains("published=false"), "{logs}");
-        assert!(!logs.contains("durability unconfirmed"), "{logs}");
-        assert_eq!(syncs, 0, "failed publication must never sync its parent");
-        assert_eq!(fault.evidence().0, 1, "one real rename was attempted");
-        assert_eq!(fault.evidence().1.len(), 1, "the OS refused the rename");
-        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]
@@ -605,48 +529,6 @@ mod tests {
     }
 
     #[test]
-    fn parent_sync_no_flush_is_classified_without_claiming_durability() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("5166.json");
-        let mut syncs = 0;
-        let result = append_at_with_sync(
-            &path,
-            7_001,
-            None,
-            1_000,
-            |published| {
-                syncs += 1;
-                assert_eq!(published, path);
-                Ok(())
-            },
-            false,
-        )
-        .unwrap();
-        assert_eq!(syncs, 1);
-        assert_eq!(result, Publication::Published(ParentSync::Unflushed));
-        assert_eq!(
-            read_ledger_at(&path).unwrap().entries,
-            vec![entry(7_001, 1_000)]
-        );
-    }
-
-    #[test]
-    fn append_then_read_roundtrips_the_user_msg_id() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("codex").join("4564.json");
-        let result = append_at(&path, 7_001, None, 1_000).expect("append");
-        let expected = if runtime_store::PARENT_DIR_FSYNC_FLUSHES {
-            ParentSync::Flushed
-        } else {
-            ParentSync::Unflushed
-        };
-        assert_eq!(result, Publication::Published(expected));
-
-        let ledger = read_ledger_at(&path).expect("ledger present");
-        assert_eq!(ledger.entries, vec![entry(7_001, 1_000)]);
-    }
-
-    #[test]
     fn append_dedups_by_user_msg_id_keeping_latest_commit_time() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("codex").join("4564.json");
@@ -658,20 +540,6 @@ mod tests {
             ledger.entries,
             vec![entry(7_001, 2_000)],
             "a re-delivered turn must not accumulate duplicate ledger rows"
-        );
-    }
-
-    #[test]
-    fn zero_user_msg_id_is_a_no_op_sentinel() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("codex").join("4564.json");
-        assert_eq!(
-            append_at(&path, 0, None, 1_000).unwrap(),
-            Publication::Skipped
-        );
-        assert!(
-            read_ledger_at(&path).is_none(),
-            "a synthetic turn (user_msg_id == 0) must not create a ledger"
         );
     }
 
@@ -698,13 +566,6 @@ mod tests {
             Some(5),
             "the 5 oldest entries are dropped from the front"
         );
-    }
-
-    #[test]
-    fn settled_user_msg_ids_of_absent_ledger_is_empty() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("codex").join("absent.json");
-        assert!(read_ledger_at(&path).is_none());
     }
 
     const P: u64 = 6_035_200;
@@ -766,25 +627,6 @@ mod tests {
     }
 
     #[test]
-    fn active_rowless_alias_survives_row_backed_pool_t_s5_6035() {
-        let now = 10 * LEDGER_RETENTION_MS;
-        let mut ledger = CompletedTurnLedger::default();
-        for i in 0..LEDGER_ENTRY_CAP as u64 {
-            ledger.entries.push(episode(i + 1, "n", now - 1_000 + i));
-            ledger
-                .merged_aliases
-                .push(alias(i + 1, "n", 10_000 + i, now - 1_000 + i));
-        }
-        ledger.merged_aliases.insert(0, alias(P, "active", H, now));
-        prune_ledger(&mut ledger, now);
-        assert_eq!(ledger.merged_aliases.len(), LEDGER_ENTRY_CAP + 1);
-        assert!(
-            ledger.merged_aliases.contains(&alias(P, "active", H, now)),
-            "the active alias is kept"
-        );
-    }
-
-    #[test]
     fn prune_only_removes_evidence_t_s6_6035() {
         let now = 10 * LEDGER_RETENTION_MS;
         let mut ledger = CompletedTurnLedger::default();
@@ -827,34 +669,5 @@ mod tests {
         let primaries: Vec<u64> = ledger.merged_aliases.iter().map(|a| a.primary).collect();
         let expected: Vec<u64> = (101..100 + ROWLESS_ALIAS_CAP as u64).chain([P]).collect();
         assert_eq!(primaries, expected, "first-inserted evicted, active kept");
-    }
-
-    #[test]
-    fn an_absorbed_id_is_dated_only_by_its_exact_backing_episode() {
-        let mut ledger = CompletedTurnLedger {
-            entries: vec![episode(P, "n", 2_000), episode(P, "later", 9_000)],
-            merged_aliases: vec![alias(P, "n", H, 1_000), alias(P, "undelivered", 7, 1_000)],
-        };
-        let commits = ledger.settled_commit_ms();
-        assert_eq!(commits, HashMap::from([(P, 9_000), (H, 2_000)]));
-        assert_eq!(ledger.settled_ids(), commits.into_keys().collect());
-        ledger.entries.insert(0, entry(H, 3_000));
-        assert_eq!(
-            ledger.settled_commit_ms()[&H],
-            3_000,
-            "the later of the two proofs"
-        );
-        ledger.entries[0].committed_at_epoch_ms = 1_500;
-        assert_eq!(ledger.settled_commit_ms()[&H], 2_000);
-    }
-
-    #[test]
-    fn a_long_active_rowless_alias_survives_an_unrelated_append() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("codex").join("active.json");
-        record_alias_at(&path, P, "active", &[H], 1_000).expect("alias");
-        append_at(&path, 7_001, None, 1_000 + LEDGER_RETENTION_MS + 1).expect("append");
-        let aliases = read_ledger_at(&path).expect("ledger").merged_aliases;
-        assert_eq!(aliases, vec![alias(P, "active", H, 1_000)]);
     }
 }

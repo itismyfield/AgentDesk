@@ -8,6 +8,7 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::recovery::stall_watchdog_auto_heal_tests::{
     result_line, seed_idle_inflight,
 };
+use crate::services::discord::health::test_support::WakeHook;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
 use crate::services::discord::relay_recovery::tests::orphan_token_finish::v2_attempted_front;
 use crate::services::provider::ProviderKind;
@@ -46,25 +47,13 @@ async fn unpinned_stale_turn_repair_reports_the_v2_owner_waiting_input() {
     }
 }
 
-/// Unhooks the channel's owner wake when the case ends.
-struct WakeHook(ChannelId);
-
-impl Drop for WakeHook {
-    fn drop(&mut self) {
-        support::set_owner_wake_for_tests(self.0, None);
-    }
-}
-
 // A repair that removed the row and released no token resumes the owner once; a repair that
 // finds no row to clear refuses and resumes nothing.
 #[tokio::test(flavor = "current_thread")]
 async fn a_stale_turn_repair_resumes_the_owner_once_after_its_row_clear() {
-    check_stale_turn_resume(cfg!(unix), 7_753_301).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn stale_turn_repair_resumes_once_without_a_unix_input_owner() {
-    check_stale_turn_resume(false, 7_753_303).await;
+    for (with_unix_owner, channel) in [(cfg!(unix), 7_753_301), (false, 7_753_303)] {
+        check_stale_turn_resume(with_unix_owner, channel).await;
+    }
 }
 
 async fn check_stale_turn_resume(owner: bool, first_channel: u64) {

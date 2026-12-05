@@ -26,6 +26,13 @@ pub fn parse_thread_channel_id_from_session_key(session_key: &str) -> Option<Str
     })
 }
 
+/// Key of the channel session a thread session (`...-t<thread id>`) was opened from.
+fn parent_session_key_for_thread(session_key: &str) -> Option<String> {
+    let thread_id = parse_thread_channel_id_from_session_key(session_key)?;
+    let parent = session_key.trim().strip_suffix(&format!("-t{thread_id}"))?;
+    Some(parent.to_string())
+}
+
 pub fn normalize_thread_channel_id(thread_channel_id: Option<&str>) -> Option<String> {
     let trimmed = thread_channel_id?.trim();
     if trimmed.len() < 15 || !trimmed.chars().all(|c| c.is_ascii_digit()) {
@@ -53,6 +60,22 @@ async fn resolve_known_agent_id_pg(pool: &PgPool, agent_id: Option<&str>) -> Opt
     exists.then_some(agent_id)
 }
 
+/// The agent with a channel binding equal to `channel`.
+async fn resolve_agent_id_from_exact_channel_pg(pool: &PgPool, channel: &str) -> Option<String> {
+    let row = sqlx::query(
+        "SELECT id FROM agents
+         WHERE discord_channel_id = $1 OR discord_channel_alt = $1
+            OR discord_channel_cc = $1 OR discord_channel_cdx = $1
+         LIMIT 1",
+    )
+    .bind(channel)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()?;
+    row.try_get("id").ok()
+}
+
 async fn resolve_agent_id_from_channel_name_pg(
     pool: &PgPool,
     channel_name: &str,
@@ -61,19 +84,8 @@ async fn resolve_agent_id_from_channel_name_pg(
         return None;
     }
 
-    if let Some(row) = sqlx::query(
-        "SELECT id FROM agents
-         WHERE discord_channel_id = $1 OR discord_channel_alt = $1
-            OR discord_channel_cc = $1 OR discord_channel_cdx = $1
-         LIMIT 1",
-    )
-    .bind(channel_name)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    {
-        return row.try_get("id").ok();
+    if let Some(agent_id) = resolve_agent_id_from_exact_channel_pg(pool, channel_name).await {
+        return Some(agent_id);
     }
 
     let rows = sqlx::query(
@@ -163,6 +175,45 @@ async fn resolve_agent_id_from_thread_channel_id_pg(
     resolve_known_agent_id_pg(pool, card_agent_id.as_deref()).await
 }
 
+/// Agent of the parent session, found by the parent key through its primary or alias locator.
+async fn resolve_agent_id_from_parent_session_pg(
+    pool: &PgPool,
+    session_key: &str,
+) -> Option<String> {
+    let parent_key = parent_session_key_for_thread(session_key)?;
+    let parent_key =
+        crate::db::dispatched_session_canonical_identity::resolve_session_key_pg(pool, &parent_key)
+            .await
+            .ok()
+            .flatten()?;
+    let agent_id = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT agent_id FROM sessions WHERE session_key = $1",
+    )
+    .bind(parent_key)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    resolve_known_agent_id_pg(pool, agent_id.as_deref()).await
+}
+
+/// Agent of a thread session's parent: the agent bound exactly to the confirmed parent channel,
+/// else the agent of the parent session row.
+async fn resolve_agent_id_from_thread_parent_pg(
+    pool: &PgPool,
+    parent_channel_id: Option<&str>,
+    session_key: Option<&str>,
+) -> Option<String> {
+    if let Some(parent_channel_id) = normalize_thread_channel_id(parent_channel_id)
+        && let Some(agent_id) =
+            resolve_agent_id_from_exact_channel_pg(pool, &parent_channel_id).await
+    {
+        return Some(agent_id);
+    }
+    resolve_agent_id_from_parent_session_pg(pool, session_key?).await
+}
+
 async fn load_session_context_pg(
     pool: &PgPool,
     session_key: &str,
@@ -186,6 +237,19 @@ async fn load_session_context_pg(
     })
 }
 
+/// What a caller knows about which agent owns a session.
+#[derive(Clone, Copy, Default)]
+pub struct SessionAgentEvidence<'a> {
+    pub explicit_agent_id: Option<&'a str>,
+    pub session_key: Option<&'a str>,
+    pub session_name: Option<&'a str>,
+    pub thread_channel_id: Option<&'a str>,
+    pub dispatch_id: Option<&'a str>,
+    pub channel_id: Option<&'a str>,
+    /// Numeric parent channel of a thread session, as the runtime confirmed it.
+    pub parent_channel_id: Option<&'a str>,
+}
+
 pub async fn resolve_agent_id_for_session_pg(
     pool: &PgPool,
     explicit_agent_id: Option<&str>,
@@ -195,6 +259,33 @@ pub async fn resolve_agent_id_for_session_pg(
     dispatch_id: Option<&str>,
     channel_id: Option<&str>,
 ) -> Option<String> {
+    let evidence = SessionAgentEvidence {
+        explicit_agent_id,
+        session_key,
+        session_name,
+        thread_channel_id,
+        dispatch_id,
+        channel_id,
+        parent_channel_id: None,
+    };
+    resolve_session_agent_pg(pool, evidence).await
+}
+
+/// Explicit, stored, channel and dispatch evidence decide first; a thread session with none
+/// of them belongs to its parent's agent.
+pub async fn resolve_session_agent_pg(
+    pool: &PgPool,
+    evidence: SessionAgentEvidence<'_>,
+) -> Option<String> {
+    let SessionAgentEvidence {
+        explicit_agent_id,
+        session_key,
+        session_name,
+        thread_channel_id,
+        dispatch_id,
+        channel_id,
+        parent_channel_id,
+    } = evidence;
     if let Some(agent_id) = resolve_known_agent_id_pg(pool, explicit_agent_id).await {
         return Some(agent_id);
     }
@@ -268,32 +359,54 @@ pub async fn resolve_agent_id_for_session_pg(
         }
     }
 
-    None
+    resolve_agent_id_from_thread_parent_pg(pool, parent_channel_id, session_key).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::{parse_channel_name_from_session_key, parse_thread_channel_id_from_session_key};
 
+    /// A parent channel id names an agent only through an exact binding, never a partial match.
+    #[tokio::test(flavor = "current_thread")]
+    async fn parent_channel_id_needs_an_exact_binding_pg() {
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        // Synthetic ids; the bound value is a substring of the parent id but not equal to it.
+        let seed = crate::db::agents::insert_agent_channels_for_tests;
+        seed(&pool, "partial-agent", Some("0000000099"), None).await;
+        seed(&pool, "exact-agent", Some("1489000000000000098"), None).await;
+        let resolve = |parent| {
+            let evidence = super::SessionAgentEvidence {
+                parent_channel_id: Some(parent),
+                ..Default::default()
+            };
+            super::resolve_session_agent_pg(&pool, evidence)
+        };
+        assert_eq!(resolve("1489000000000000099").await, None);
+        assert_eq!(
+            resolve("1489000000000000098").await.as_deref(),
+            Some("exact-agent")
+        );
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[test]
     fn parses_channel_name_from_namespaced_session_key() {
         assert_eq!(
             parse_channel_name_from_session_key(
-                "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t1500628371829428350"
+                "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t100000000000000081"
             )
             .as_deref(),
-            Some("adk-cdx-t1500628371829428350")
+            Some("adk-cdx-t100000000000000081")
         );
     }
 
     #[test]
     fn parses_thread_channel_id_from_namespaced_session_key() {
-        assert_eq!(
-            parse_thread_channel_id_from_session_key(
-                "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t1500628371829428350"
-            )
-            .as_deref(),
-            Some("1500628371829428350")
+        let parsed = parse_thread_channel_id_from_session_key(
+            "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t100000000000000081",
         );
+        assert!(parsed.as_deref() == Some("100000000000000081"));
     }
 }

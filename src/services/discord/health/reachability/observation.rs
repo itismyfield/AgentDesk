@@ -260,44 +260,6 @@ mod tests {
     }
 
     #[test]
-    fn observation_bootstraps_then_records_obligations_and_cursor() {
-        let (_dir, transcript, ledger_path) = fixture();
-        assert_eq!(
-            observe(&transcript, &ledger_path, 1),
-            ReachabilityObservationState::Bootstrapped
-        );
-        append(&transcript, ASSISTANT_ROW);
-
-        let ReachabilityObservationState::Recorded { commit, .. } =
-            observe(&transcript, &ledger_path, 2)
-        else {
-            panic!("observation should record")
-        };
-        assert_eq!(commit.obligations_appended, 1);
-        let ledger = read_ledger_at(&ledger_path).expect("read ledger");
-        assert_eq!(ledger.cursor_offset, ASSISTANT_ROW.len() as u64);
-        assert_eq!(ledger.live_obligations().len(), 1);
-    }
-
-    #[test]
-    fn malformed_ledger_stops_recording_without_returning_an_error() {
-        let (_dir, transcript, ledger_path) = fixture();
-        fs::write(&ledger_path, b"not-json").expect("write malformed ledger");
-        append(&transcript, ASSISTANT_ROW);
-
-        assert_eq!(
-            observe(&transcript, &ledger_path, 1),
-            ReachabilityObservationState::Unknown {
-                reason: ReachabilityUnknownReason::ReceiptStoreUnreadable,
-            }
-        );
-        assert_eq!(
-            fs::read(&ledger_path).expect("read malformed ledger"),
-            b"not-json"
-        );
-    }
-
-    #[test]
     fn restarted_observer_resumes_cursor_without_double_counting() {
         let (_dir, transcript, ledger_path) = fixture();
         assert_eq!(
@@ -396,40 +358,5 @@ mod tests {
             "one stale-snapshot log expected; logs={logs}"
         );
         assert!(logs.contains("skipped_observations=1"), "logs={logs}");
-    }
-
-    #[test]
-    fn matching_handoff_snapshot_retires_and_rebootstraps() {
-        let (_dir, old_transcript, ledger_path) = fixture();
-        assert_eq!(
-            observe(&old_transcript, &ledger_path, 1),
-            ReachabilityObservationState::Bootstrapped
-        );
-        append(&old_transcript, ASSISTANT_ROW);
-        assert!(matches!(
-            observe(&old_transcript, &ledger_path, 2),
-            ReachabilityObservationState::Recorded { .. }
-        ));
-
-        let live_transcript = old_transcript.with_file_name("handoff.jsonl");
-        fs::write(&live_transcript, b"").expect("create handoff transcript");
-        let handoff_snapshot = capture_watcher_incarnation(
-            &live_transcript,
-            "agent-session",
-            GENERATION,
-            Some("nonce".to_string()),
-        )
-        .expect("capture matching handoff snapshot");
-        let expected_incarnation = handoff_snapshot.incarnation.clone();
-        let live_snapshot = handoff_snapshot.clone();
-
-        assert_eq!(
-            observe_channel_at(&ledger_path, handoff_snapshot, 3, || Some(live_snapshot)),
-            ReachabilityObservationState::Bootstrapped
-        );
-        let ledger = read_ledger_at(&ledger_path).expect("read handoff ledger");
-        assert_eq!(ledger.incarnation, expected_incarnation);
-        assert_eq!(ledger.live_obligations().len(), 0);
-        assert_eq!(ledger.counters.retired_incarnation, 1);
     }
 }

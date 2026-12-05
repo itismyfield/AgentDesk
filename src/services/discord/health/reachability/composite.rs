@@ -9,9 +9,8 @@
 //! * [`relay_verdict_source`] is the 4987 §5.1 switch; only `Composite` lets
 //!   the composed verdict change the reported health polarity.
 //!
-//! [`RelayVerdict::authorizes_destructive_action`] is false on every composed
-//! value (4987 §7.1 / I15) — destructive admission stays at the separate
-//! `relay_recovery::destructive_warrant_bind` gate.
+//! Destructive admission stays at the `relay_recovery::destructive_warrant_bind`
+//! gate (4987 §7.1 / I15).
 
 use std::path::Path;
 
@@ -30,8 +29,6 @@ use super::coverage::{CoverageProvenanceCounts, CoverageReport};
 use super::divergence::{CoordinateObservation, RowCoordinateDivergence, divergence};
 use super::external_verdict::ExternalRelayVerdict;
 use super::ledger::{LedgerObligation, ReachabilityLedger, ledger_path, read_ledger_snapshot_at};
-#[cfg(test)]
-use super::ledger_ttl::ledger_committed_at_epoch_ms;
 use super::ledger_ttl::{EXPIRED_REASON, expired_without_a_producer};
 use super::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS;
 use super::verdict::{
@@ -107,12 +104,6 @@ fn in_band_rank(verdict: &ReachabilityVerdict) -> u8 {
 fn external_rank(verdict: ExternalRelayVerdict) -> Option<u8> {
     match verdict {
         ExternalRelayVerdict::Unknown => None,
-        #[cfg(test)]
-        ExternalRelayVerdict::NoLoss => Some(0),
-        #[cfg(test)]
-        ExternalRelayVerdict::Lagging { .. } => Some(1),
-        #[cfg(test)]
-        ExternalRelayVerdict::Unreachable { .. } => Some(3),
     }
 }
 
@@ -172,18 +163,6 @@ impl RelayVerdict {
         self.in_band.requires_manual_redelivery_ban_notice()
     }
 
-    /// Whether this composed verdict authorizes a destructive action — turn
-    /// cancel, tmux/process kill, registry removal, mailbox/in-flight
-    /// force-clean. **No composed value does** (4987 §7.1 / I15).
-    pub(in crate::services::discord) fn authorizes_destructive_action(&self) -> bool {
-        match self.decided_by {
-            RelayVerdictTier::InBand => self.in_band.authorizes_destructive_action(),
-            // A bounded read of somebody else's channel history (4987 §5.2) —
-            // further from a destruction warrant than Tier A, which has none.
-            RelayVerdictTier::External => false,
-        }
-    }
-
     /// The wire spelling of the composed rung, for the health detail surface.
     pub(in crate::services::discord) fn label(&self) -> &'static str {
         match self.decided_by {
@@ -197,12 +176,6 @@ impl RelayVerdict {
             },
             RelayVerdictTier::External => match self.external {
                 ExternalRelayVerdict::Unknown => "unknown",
-                #[cfg(test)]
-                ExternalRelayVerdict::NoLoss => "reachable",
-                #[cfg(test)]
-                ExternalRelayVerdict::Lagging { .. } => "degraded",
-                #[cfg(test)]
-                ExternalRelayVerdict::Unreachable { .. } => "unreachable",
             },
         }
     }
@@ -315,12 +288,7 @@ impl RelayVerdictReport {
             } => (None, None, Some(unknown_reason_str(*reason))),
         };
         let external_lost_blocks = match verdict.external() {
-            #[cfg(test)]
-            ExternalRelayVerdict::Lagging { lost_blocks }
-            | ExternalRelayVerdict::Unreachable { lost_blocks } => Some(lost_blocks),
             ExternalRelayVerdict::Unknown => None,
-            #[cfg(test)]
-            ExternalRelayVerdict::NoLoss => None,
         };
         Self {
             verdict: verdict.label(),

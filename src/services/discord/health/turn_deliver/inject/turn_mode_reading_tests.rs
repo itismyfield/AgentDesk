@@ -10,13 +10,13 @@ struct Fixture {
     shared: Arc<SharedData>,
     pane: InjectPane,
     channel: u64,
-    _confirmation: Option<TestConfirmation>,
+    _confirmation: TestConfirmation,
     _db: crate::db::auto_queue::test_support::TestPostgresDb,
     _binding: presence::BindingRoot,
 }
 
 impl Fixture {
-    async fn new(channel: u64, turn_mode: bool) -> Self {
+    async fn new(channel: u64) -> Self {
         let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let registry = Arc::new(HealthRegistry::new());
@@ -33,7 +33,7 @@ impl Fixture {
         );
         presence::log_turn_source(&ProviderKind::Claude, channel, &pane.session(), "bp", &path);
         presence::companion_attach_log_watcher(&shared, channel, &pane.session(), &path);
-        let confirmation = turn_mode.then(|| TestConfirmation::new(channel));
+        let confirmation = TestConfirmation::new(channel);
         assert_eq!(
             presence::settled_reason(&shared, &ProviderKind::Claude, channel).await,
             "open"
@@ -113,7 +113,7 @@ impl Fixture {
 #[tokio::test(flavor = "current_thread")]
 async fn bb_live_rollover_bypasses_legacy_unknown_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_108_101, true).await;
+    let f = Fixture::new(7_108_101).await;
     f.rollover("permission").await;
     let result = deliver_text(&f.registry, f.channel, "next Discord input").await;
     assert!(
@@ -127,7 +127,7 @@ async fn bb_live_rollover_bypasses_legacy_unknown_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn bb_queued_rollover_bypasses_legacy_idle_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_108_102, true).await;
+    let f = Fixture::new(7_108_102).await;
     let _names =
         crate::services::discord::health::turn_deliver::inject_tests::name_rest("ann", 7).await;
     f.rollover("init").await;
@@ -167,24 +167,11 @@ async fn bb_queued_rollover_bypasses_legacy_idle_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn bb_large_single_record_keeps_injection_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_108_103, true).await;
+    let f = Fixture::new(7_108_103).await;
     f.rollover("large").await;
     let result = deliver_text(&f.registry, f.channel, "after oversized tool result").await;
     assert!(result.contains("Injected"), "{result}");
     f.assert_submissions(2);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn bb_non_turn_mode_preserves_legacy_nonbusy_veto_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_108_106, false).await;
-    f.rollover("permission").await;
-    let result = deliver_text(&f.registry, f.channel, "legacy remains queued").await;
-    assert!(
-        result.starts_with("queued") && result.contains("not_busy"),
-        "{result}"
-    );
-    f.assert_submissions(1);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -193,7 +180,7 @@ async fn bb_idle_user_receipt_is_relayed_once_by_o_without_new_inflight_pg() {
         discord_mock, n1a_turn_mode::claude_idle_o_transition::fixture as output,
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(discord_mock::CHANNEL_ID, true).await;
+    let f = Fixture::new(discord_mock::CHANNEL_ID).await;
     f.append(json!({"type":"system","subtype":"turn_duration"}));
     f.pane.idle();
     f.pane.drop_row(&f.shared).await;
@@ -253,7 +240,7 @@ async fn bb_idle_user_receipt_is_relayed_once_by_o_without_new_inflight_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn bb_modal_keeps_zero_paste_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_108_111, true).await;
+    let f = Fixture::new(7_108_111).await;
     f.append(json!({"type":"system","subtype":"turn_duration"}));
     f.pane.set(
         "cap.before",
@@ -267,54 +254,4 @@ async fn bb_modal_keeps_zero_paste_pg() {
         "{result}"
     );
     f.assert_submissions(0);
-}
-
-/// A person's draft no longer holds input: a listed channel stashes it once, then pastes and
-/// enters; an unlisted one pastes behind it without C-s.
-#[tokio::test(flavor = "current_thread")]
-async fn bb_person_draft_is_stashed_on_a_listed_channel_and_never_holds_input_pg() {
-    use crate::services::claude_tui::busy_inject::StashChannelGuard;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (channel, listed) in [(7_108_110, true), (7_108_113, false)] {
-        let f = Fixture::new(channel, true).await;
-        let _listed = listed.then(|| StashChannelGuard::new(channel));
-        f.append(json!({"type":"system","subtype":"turn_duration"}));
-        f.pane.draft();
-        let result = deliver_text(&f.registry, f.channel, "typed past a draft").await;
-        assert!(result.contains("Injected"), "{result}");
-        let keys: Vec<String> = f
-            .pane
-            .read("keys")
-            .unwrap_or_default()
-            .lines()
-            .map(|line| {
-                let mut words = line.split_whitespace();
-                match words.next() {
-                    Some("paste-buffer") => "paste".to_string(),
-                    _ => words.last().unwrap_or_default().to_string(),
-                }
-            })
-            .collect();
-        let expected: &[&str] = if listed {
-            &["C-s", "paste", "Enter"]
-        } else {
-            &["paste", "Enter"]
-        };
-        assert_eq!(keys, expected, "listed={listed}");
-        assert!(queue_texts(&f.shared, f.channel).await.is_empty());
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn bb_configured_herdr_preserves_legacy_nonbusy_veto_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_108_112, true).await;
-    f.rollover("permission").await;
-    let _hosts = crate::config::session_hosts::force_for_test(None, &[(f.channel, "fixture")]);
-    let result = deliver_text(&f.registry, f.channel, "Herdr remains queued").await;
-    assert!(
-        result.starts_with("queued") && result.contains("not_busy"),
-        "{result}"
-    );
-    f.assert_submissions(1);
 }

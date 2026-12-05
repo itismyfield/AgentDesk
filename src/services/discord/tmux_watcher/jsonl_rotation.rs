@@ -208,7 +208,9 @@ fn rotate_owned_jsonl(
                 "  [{ts}] ⏭ jsonl rotation skipped for {tmux_session_name} — this file is not AgentDesk's relay jsonl to rewrite"
             );
         }
-        return Ok(RotationOutcome::Refused(RotationBusyTerm::NotOwned));
+        return Ok(RotationOutcome::Refused(RotationBusyTerm::NotOwned {
+            provider_owned: owner == crate::services::tmux_common::WatcherJsonlOwner::Foreign,
+        }));
     };
 
     let evidence = collect_rotation_idle_evidence(context, tmux_session_name, target);

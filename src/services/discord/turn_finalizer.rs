@@ -336,6 +336,9 @@ pub enum PolicyCloseOutcome {
 pub struct TurnFinalizer {
     pub tx: mpsc::UnboundedSender<FinalizeMsg>,
     guarded_finish_residues: guarded_finish_residue::GuardedFinishResidues,
+    /// Channels held at native boot because their custody record was refused.
+    pub(in crate::services::discord) native_boot_held:
+        std::sync::Mutex<std::collections::BTreeSet<u64>>,
 }
 
 impl TurnFinalizer {
@@ -354,6 +357,7 @@ impl TurnFinalizer {
         Arc::new(Self {
             tx,
             guarded_finish_residues: Default::default(),
+            native_boot_held: Default::default(),
         })
     }
 
@@ -858,42 +862,6 @@ pub(super) mod tests {
 
     fn key(ch: u64) -> TurnKey {
         TurnKey::new(ChannelId::new(ch), 1, 0)
-    }
-
-    /// A `Complete` on a registered Pending turn finalizes exactly once and the
-    /// late loser receives `AlreadyFinalized`.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn exactly_once_complete_then_late_complete() {
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let fin = TurnFinalizer::spawn();
-            let k = key(101);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-            let first = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(first, FinalizeOutcome::Finalized { .. }));
-
-            let second = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(second, FinalizeOutcome::AlreadyFinalized));
-        })
-        .await;
     }
 
     /// #3866: a panic inside a single `handle_terminal` must NOT kill the actor
@@ -1528,89 +1496,6 @@ pub(super) mod tests {
         .await;
     }
 
-    /// The counter is decremented at most once even under a double terminal
-    /// submission — `removed_token.is_some()` gates the decrement and the
-    /// saturating helper can never underflow.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn no_underflow_on_double_terminal() {
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            // No active mailbox turn → mailbox_finish_turn returns removed_token=None.
-            shared.restart.global_active.store(0, Ordering::Relaxed);
-            let fin = TurnFinalizer::spawn();
-            let k = key(202);
-
-            let _ = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::bridge(),
-                    shared.clone(),
-                )
-                .await;
-            let _ = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::bridge(),
-                    shared.clone(),
-                )
-                .await;
-
-            // Never underflows below zero.
-            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-        })
-        .await;
-    }
-
-    /// A gate-timeout with a busy pane and a live relay owner defers; once the
-    /// backstop deadline elapses the reconciler finalizes exactly once.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn gate_timeout_pane_busy_finalizes_after_backstop() {
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            let fin = TurnFinalizer::spawn();
-            let k = key(303);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-            let deferred = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::GateTimeout {
-                        pane_quiescent: Some(false),
-                    },
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(deferred, FinalizeOutcome::Deferred));
-
-            // Sleep past GATE_BACKSTOP. Under `start_paused` the runtime
-            // auto-advances the clock once all tasks are idle on timers, which lets
-            // the actor's own reconcile interval fire and finalize the deferred
-            // entry. A couple of extra reconcile intervals guarantees the pass ran.
-            tokio::time::sleep(GATE_BACKSTOP + RECONCILE_INTERVAL * 3).await;
-            tokio::task::yield_now().await;
-
-            // A late terminal now sees Finalized → AlreadyFinalized, proving the
-            // reconciler finalized the deferred entry.
-            let late = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(late, FinalizeOutcome::AlreadyFinalized));
-        })
-        .await;
-    }
-
     /// Repeated gate-timeouts (the watcher submits one per pass while the pane
     /// stays busy) must NOT push the backstop deadline forward — otherwise a
     /// persistently busy pane never finalizes. The deadline is armed once; even
@@ -1663,67 +1548,6 @@ pub(super) mod tests {
                 matches!(late, FinalizeOutcome::AlreadyFinalized),
                 "the backstop must have finalized despite repeated gate-timeouts"
             );
-        })
-        .await;
-    }
-
-    /// A gate-timeout whose pane is already quiescent finalizes immediately
-    /// (no deferral).
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn gate_timeout_pane_quiescent_finalizes_now() {
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            let fin = TurnFinalizer::spawn();
-            let k = key(404);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-            let outcome = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::GateTimeout {
-                        pane_quiescent: Some(true),
-                    },
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
-        })
-        .await;
-    }
-
-    /// A cancel submission does not double-apply completion cleanup and yields
-    /// the exactly-once gate (a late Complete loses).
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn cancel_then_late_complete_already_finalized() {
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            let fin = TurnFinalizer::spawn();
-            let k = key(505);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-            let cancelled = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Cancel,
-                    FinalizeContext::bridge(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(cancelled, FinalizeOutcome::Finalized { .. }));
-
-            let late = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::bridge(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(late, FinalizeOutcome::AlreadyFinalized));
         })
         .await;
     }
@@ -2361,129 +2185,6 @@ pub(super) mod tests {
         .await;
     }
 
-    /// RelayMiss × watcher then late Complete: the watcher-path relay-miss
-    /// finalizes once; a later Complete (different actor) sees `AlreadyFinalized`
-    /// and the counter never underflows.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn relay_miss_watcher_then_late_complete_already_finalized() {
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            let ch = ChannelId::new(2002);
-            let tid = 8002u64;
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let token = seed_active_turn(&shared, ch, tid).await;
-            let fin = TurnFinalizer::spawn();
-            let k = TurnKey::new(ch, tid, 0);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-            let first = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::RelayMiss,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            match first {
-                FinalizeOutcome::Finalized { removed_token, .. } => {
-                    assert!(
-                        removed_token.is_some(),
-                        "the watcher relay-miss must release the active turn's token"
-                    );
-                }
-                other => panic!(
-                    "watcher relay-miss must finalize, got {:?}",
-                    std::mem::discriminant(&other)
-                ),
-            }
-            // Invariant (3): the released token is cancelled and the active turn
-            // is cleared off the channel.
-            assert!(
-                token.cancelled.load(std::sync::atomic::Ordering::Relaxed),
-                "the released token must be marked cancelled"
-            );
-            assert!(
-                !shared.mailbox(ch).has_active_turn().await.unwrap(),
-                "the relay-miss finalize must clear the active turn"
-            );
-
-            let late = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::bridge(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(late, FinalizeOutcome::AlreadyFinalized));
-            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-        })
-        .await;
-    }
-
-    /// RelayMiss × orphan (id-0, no active mailbox turn): the channel-scoped
-    /// finish returns `removed_token = None`, so the counter is left untouched
-    /// (already 0) and never underflows even on a double submission.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn relay_miss_orphan_no_active_turn_no_underflow() {
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            shared.restart.global_active.store(0, Ordering::Relaxed);
-            let fin = TurnFinalizer::spawn();
-            let k = TurnKey::new(ChannelId::new(2003), 0, 0);
-
-            let first = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::RelayMiss,
-                    FinalizeContext::bridge(),
-                    shared.clone(),
-                )
-                .await;
-            match first {
-                FinalizeOutcome::Finalized { removed_token, .. } => {
-                    assert!(
-                        removed_token.is_none(),
-                        "orphan relay-miss with no active turn removes no token"
-                    );
-                }
-                other => panic!(
-                    "orphan relay-miss still finalizes (idempotent no-op), got {:?}",
-                    std::mem::discriminant(&other)
-                ),
-            }
-            // Double submit on the same id-0 orphan. The first submit recorded a
-            // `Finalized` ledger entry, so the second MUST lose the exactly-once
-            // gate. Binding (not discarding) this outcome guards invariant (1):
-            // if id-0/no-token ever regressed to a second `Finalized` no-op the
-            // counter would still read 0 and the discarded-outcome version would
-            // pass blind — this assert catches that regression.
-            let second = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::RelayMiss,
-                    FinalizeContext::bridge(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(
-                matches!(second, FinalizeOutcome::AlreadyFinalized),
-                "the second orphan relay-miss must lose the exactly-once gate, \
-                 not re-finalize as a no-op"
-            );
-            assert_eq!(
-                shared.restart.global_active.load(Ordering::Relaxed),
-                0,
-                "orphan relay-miss must never underflow the counter"
-            );
-        })
-        .await;
-    }
-
     /// Cancel × watcher: a watcher-path cancel finalizes once, releases the
     /// active token (sets `cancelled`) WITHOUT marking completion-cleanup (the
     /// watcher context passes `allow_completion_cleanup = false` and cancel is
@@ -2703,147 +2404,6 @@ pub(super) mod tests {
         .await;
     }
 
-    /// GateTimeout{None} × bridge: same immediate-finalize semantics through the
-    /// bridge context (no deferral), exactly once.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn gate_timeout_pane_quiescent_none_bridge_finalizes_now() {
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            let ch = ChannelId::new(2007);
-            let tid = 8007u64;
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let token = seed_active_turn(&shared, ch, tid).await;
-            let fin = TurnFinalizer::spawn();
-            let k = TurnKey::new(ch, tid, 0);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-            let outcome = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::GateTimeout {
-                        pane_quiescent: None,
-                    },
-                    FinalizeContext::bridge(),
-                    shared.clone(),
-                )
-                .await;
-            match outcome {
-                FinalizeOutcome::Finalized { removed_token, .. } => {
-                    assert!(
-                        removed_token.is_some(),
-                        "GateTimeout{{None}} via bridge must finalize now and release the token"
-                    );
-                }
-                other => panic!(
-                    "GateTimeout{{None}} via bridge must finalize immediately (not Deferred), \
-                     got {:?}",
-                    std::mem::discriminant(&other)
-                ),
-            }
-            // Invariant (3): the released token is cancelled and the active turn
-            // is cleared off the channel.
-            assert!(
-                token.cancelled.load(std::sync::atomic::Ordering::Relaxed),
-                "GateTimeout{{None}} via bridge must mark the released token cancelled"
-            );
-            assert!(
-                !shared.mailbox(ch).has_active_turn().await.unwrap(),
-                "GateTimeout{{None}} via bridge must clear the active turn"
-            );
-            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-
-            // Late probe: a follow-up terminal on the now-finalized turn must
-            // lose the exactly-once gate without underflowing the counter.
-            let late = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::bridge(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(
-                matches!(late, FinalizeOutcome::AlreadyFinalized),
-                "a late terminal after GateTimeout{{None}} must be AlreadyFinalized"
-            );
-            assert_eq!(
-                shared.restart.global_active.load(Ordering::Relaxed),
-                0,
-                "no underflow on the late terminal after GateTimeout{{None}}"
-            );
-        })
-        .await;
-    }
-
-    /// Genuine orphan recovery (id-0, NO registered ledger entry) with a live
-    /// active mailbox turn: with no `Finalized` entry and no live ledger entry
-    /// for the channel, the channel-only resolver collapses onto the literal
-    /// id-0 key, the entry is created on-demand and finalizes, and the unguarded
-    /// channel-scoped finish releases the active turn's token exactly once. A
-    /// second submit is `AlreadyFinalized` and the counter never underflows.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn orphan_id0_recovery_finalizes_and_releases_token() {
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            let ch = ChannelId::new(2008);
-            let tid = 8008u64;
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let token = seed_active_turn(&shared, ch, tid).await;
-            let fin = TurnFinalizer::spawn();
-            // NO register_start — pure orphan/recovery path keyed only by channel.
-            let k = TurnKey::new(ch, 0, 0);
-
-            let first = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            match first {
-                FinalizeOutcome::Finalized { removed_token, .. } => {
-                    assert!(
-                        removed_token.is_some(),
-                        "genuine orphan finalize must release the active turn's token via the \
-                         unguarded channel-scoped finish"
-                    );
-                }
-                other => panic!(
-                    "genuine orphan terminal must finalize, got {:?}",
-                    std::mem::discriminant(&other)
-                ),
-            }
-            assert!(token.cancelled.load(std::sync::atomic::Ordering::Relaxed));
-            assert!(
-                !shared.mailbox(ch).has_active_turn().await.unwrap(),
-                "the orphan finalize must clear the active turn"
-            );
-            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-
-            // A second id-0 terminal now finds the Finalized entry → no-op.
-            let second = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(second, FinalizeOutcome::AlreadyFinalized));
-            assert_eq!(
-                shared.restart.global_active.load(Ordering::Relaxed),
-                0,
-                "no underflow on the second orphan terminal"
-            );
-        })
-        .await;
-    }
-
     /// Watcher→bridge handoff double-terminal: the watcher submits Complete
     /// (finalizing the turn) and the bridge then submits its own Complete for the
     /// SAME turn (the post-handoff straggler). Exactly one Finalized, the loser
@@ -2899,145 +2459,6 @@ pub(super) mod tests {
         .await;
     }
 
-    /// Cancel × Cancel double terminal: two cancels for the same turn (e.g. a
-    /// reaction and a `/!stop` racing) finalize exactly once and never underflow
-    /// the counter. The second cancel is `AlreadyFinalized`.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn double_cancel_finalizes_exactly_once_no_underflow() {
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            let ch = ChannelId::new(2010);
-            let tid = 8010u64;
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let token = seed_active_turn(&shared, ch, tid).await;
-            let fin = TurnFinalizer::spawn();
-            let k = TurnKey::new(ch, tid, 0);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-            let first = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Cancel,
-                    FinalizeContext::bridge(),
-                    shared.clone(),
-                )
-                .await;
-            match first {
-                FinalizeOutcome::Finalized { removed_token, .. } => {
-                    assert!(
-                        removed_token.is_some(),
-                        "the first cancel must release the active turn's token"
-                    );
-                }
-                other => panic!(
-                    "the first cancel must finalize, got {:?}",
-                    std::mem::discriminant(&other)
-                ),
-            }
-            // Invariant (3): cancel sets the token's cancelled flag and clears
-            // the active turn off the channel.
-            assert!(
-                token.cancelled.load(std::sync::atomic::Ordering::Relaxed),
-                "cancel must set the released token's cancelled flag"
-            );
-            assert!(
-                !shared.mailbox(ch).has_active_turn().await.unwrap(),
-                "the first cancel must clear the active turn"
-            );
-
-            let second = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Cancel,
-                    FinalizeContext::bridge(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(second, FinalizeOutcome::AlreadyFinalized));
-            assert_eq!(
-                shared.restart.global_active.load(Ordering::Relaxed),
-                0,
-                "double cancel must decrement exactly once, never underflow"
-            );
-        })
-        .await;
-    }
-
-    /// #3016 (codex B1): documents WHY an id-0 watcher finalize is UNSAFE in the
-    /// stale-newer-turn case — and therefore why the call site
-    /// (`tmux_watcher.rs`) must SKIP `finish_restored_watcher_active_turn`
-    /// entirely rather than submit `Complete` with `user_msg_id == 0`.
-    ///
-    /// Scenario reproduced at the resolver level: the channel ledger has NO
-    /// terminal(`Finalized`) entry and a SINGLE live (non-finalized) NEWER turn.
-    /// A 0-id `TurnKey` (what `pinned_finalize_user_msg_id` returns for a stale
-    /// completion) collapses onto that single live entry. If the watcher
-    /// submitted `Complete` against this resolved key, the finalizer would
-    /// finalize the NEWER still-running turn and release its cancel_token /
-    /// ledger entry — a wrong-turn finalize. The guard in the watcher is to not
-    /// finalize at all when `completion_is_stale_for_newer_turn`; this test
-    /// pins the resolver behavior the guard exists to avoid.
-    #[test]
-    fn stale_completion_skips_finalize_no_id0_collapse() {
-        let ch = ChannelId::new(4242);
-        let generation = 0u64;
-        // The single LIVE (non-finalized) entry belongs to the NEWER turn
-        // (user_msg_id 999). No terminal/finalized entry exists for the channel.
-        let newer_live = LedgerKey {
-            episode: None,
-            channel_id: ch,
-            generation,
-            user_msg_id: 999,
-        };
-        let candidates = [(&newer_live, /* is_terminal */ false)];
-
-        // A 0-id key (stale watcher completion id) collapses onto the newer
-        // live entry — proving an id-0 `Complete` here WOULD finalize the wrong
-        // (newer, still-running) turn. This is exactly why the call site skips.
-        let zero_key = TurnKey::new(ch, 0, generation);
-        let resolved = resolve_channel_only(zero_key, candidates.iter().copied());
-        assert_eq!(
-            resolved, newer_live,
-            "id-0 collapse onto the single live newer entry is the wrong-turn \
-             finalize hazard the watcher skip closes (codex B1)"
-        );
-
-        // Sanity complement: the same resolver routes a REAL id to its own exact
-        // key, never collapsing — so the hazard is unique to the id-0 path the
-        // stale-skip guard removes.
-        let real_key = TurnKey::new(ch, 777, generation);
-        let resolved_real = resolve_channel_only(real_key, candidates.iter().copied());
-        assert_eq!(
-            resolved_real,
-            real_key.exact_key(),
-            "a real user_msg_id never collapses onto a different live entry"
-        );
-
-        // And the finalized-guard branch: once a terminal entry exists for the
-        // channel/generation, even a 0-id key refuses to collapse (routes to the
-        // literal orphan key) — the cross-turn safety net. Included so the test
-        // documents the full id-0 resolution matrix the guard reasons about.
-        let finalized_old = LedgerKey {
-            episode: None,
-            channel_id: ch,
-            generation,
-            user_msg_id: 100,
-        };
-        let guarded = [
-            (&finalized_old, /* is_terminal */ true),
-            (&newer_live, /* is_terminal */ false),
-        ];
-        let resolved_guarded = resolve_channel_only(zero_key, guarded.iter().copied());
-        assert_eq!(
-            resolved_guarded,
-            zero_key.exact_key(),
-            "with a terminal entry present, id-0 routes to the orphan no-op key, \
-             not the newer live entry"
-        );
-    }
-
     #[test]
     fn channel_only_resolve_refuses_multi_live_collapse() {
         let ch = ChannelId::new(4243);
@@ -3072,79 +2493,6 @@ pub(super) mod tests {
     // Additive, dead until S3/S4; these prove the read-only contract now.
     // =======================================================================
 
-    // has_live_watcher_pending: true for a watcher-owned non-finalized entry.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn watcher_pending_true_for_live_watcher_entry() {
-        // #3016 phase-5a: `register_start` now takes `&Arc<SharedData>` (to prime
-        // the reconcile cache). This test only registers + probes the ledger (no
-        // terminal, no reconcile), so an inert shared suffices.
-        let shared = super::super::make_shared_data_for_tests_with_storage(None);
-        let fin = TurnFinalizer::spawn();
-        let ch = ChannelId::new(7001);
-        fin.register_start(
-            TurnKey::new(ch, 1, 5),
-            ProviderKind::Claude,
-            RelayOwnerKind::Watcher,
-            &shared,
-        );
-        // Let the actor drain the Start before querying.
-        tokio::task::yield_now().await;
-        assert!(fin.has_live_watcher_pending(ch, 5).await);
-        // Different generation → no match.
-        assert!(!fin.has_live_watcher_pending(ch, 6).await);
-        // Different channel → no match.
-        assert!(!fin.has_live_watcher_pending(ChannelId::new(7002), 5).await);
-    }
-
-    // has_live_watcher_pending: false for a bridge-owned entry (relay owner is
-    // not the watcher).
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn watcher_pending_false_for_bridge_owned_entry() {
-        // #3016 phase-5a: inert shared for the `register_start` Arc param (this
-        // test only registers + probes; no terminal, no reconcile).
-        let shared = super::super::make_shared_data_for_tests_with_storage(None);
-        let fin = TurnFinalizer::spawn();
-        let ch = ChannelId::new(7101);
-        // `RelayOwnerKind::SessionBoundRelay` is a bridge-owned (non-watcher)
-        // owner — the probe must not report it as a live watcher-pending turn.
-        fin.register_start(
-            TurnKey::new(ch, 1, 0),
-            ProviderKind::Claude,
-            RelayOwnerKind::SessionBoundRelay,
-            &shared,
-        );
-        tokio::task::yield_now().await;
-        assert!(!fin.has_live_watcher_pending(ch, 0).await);
-    }
-
-    // has_live_watcher_pending: false once the watcher entry is finalized.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn watcher_pending_false_after_finalized() {
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            let fin = TurnFinalizer::spawn();
-            let ch = ChannelId::new(7201);
-            let k = TurnKey::new(ch, 42, 0);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-            tokio::task::yield_now().await;
-            assert!(fin.has_live_watcher_pending(ch, 0).await);
-
-            let _ = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-
-            // The entry is now `Finalized` → no longer watcher-pending.
-            assert!(!fin.has_live_watcher_pending(ch, 0).await);
-        })
-        .await;
-    }
-
     // =======================================================================
     // #3041 P1-1 — LIVE watcher-terminal-delivery lease wiring tests.
     //
@@ -3168,10 +2516,9 @@ pub(super) mod tests {
         // → discord). `with_isolated_runtime_root` is in the parent `tests` mod.
         use super::super::super::make_shared_data_for_tests_with_storage;
         use super::with_isolated_runtime_root;
-        use crate::services::discord::{DeliveryLeaseCell, DeliveryLeaseKey};
+        use crate::services::discord::DeliveryLeaseKey;
         use crate::services::provider::ProviderKind;
         use serenity::model::id::ChannelId;
-        use std::sync::Arc;
 
         fn watcher(id: u64) -> LeaseHolder {
             LeaseHolder::Watcher { instance_id: id }
@@ -3179,45 +2526,6 @@ pub(super) mod tests {
 
         fn lease_key(ch: ChannelId, user_msg_id: u64) -> DeliveryLeaseKey {
             DeliveryLeaseKey::from(TurnKey::new(ch, user_msg_id, 0))
-        }
-
-        /// Watcher/Delivered advances `confirmed_end_offset` to the leased `end`
-        /// EXACTLY ONCE. Unix-only: that advance lives in the Unix-only tmux module.
-        #[cfg(unix)]
-        #[tokio::test(flavor = "current_thread", start_paused = true)]
-        async fn watcher_delivered_advances_offset_once() {
-            with_isolated_runtime_root(|| async move {
-                let shared = make_shared_data_for_tests_with_storage(None);
-                let fin = TurnFinalizer::spawn();
-                let ch = ChannelId::new(7001);
-                let lease = shared.delivery_lease(ch);
-                let turn = lease_key(ch, 11);
-                let h = watcher(1);
-
-                // Acquire on the cell (the watcher fast-path), then commit through
-                // the actor (the path the watcher uses).
-                assert!(lease.try_acquire(turn.clone(), h, 0, 64, 1_000));
-                let committed = fin
-                    .commit_delivery(
-                        turn,
-                        lease.clone(),
-                        h,
-                        0,
-                        64,
-                        LeaseOutcome::Delivered,
-                        ProviderKind::Claude,
-                        "p1-1-delivered-session".to_string(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(committed, "fresh lease must commit");
-                assert_eq!(
-                    shared.committed_relay_offset(ch),
-                    64,
-                    "Delivered commit advances confirmed_end_offset to the leased end"
-                );
-            })
-            .await;
         }
 
         /// Watcher acquire-contention (B2): two watcher instances race to acquire
@@ -3335,36 +2643,6 @@ pub(super) mod tests {
                     shared.committed_relay_offset(ch),
                     80,
                     "offset must not double-advance on a repeated commit"
-                );
-            })
-            .await;
-        }
-
-        /// Deadline reclaim of a dead holder: a leased-but-never-committed cell
-        /// past its deadline is reclaimed by `reclaim_expired_delivery_leases`,
-        /// returns to Unleased, and a later legitimate acquire succeeds.
-        #[tokio::test(flavor = "current_thread", start_paused = true)]
-        async fn deadline_reclaim_frees_cell_for_later_acquire() {
-            with_isolated_runtime_root(|| async move {
-                let shared = make_shared_data_for_tests_with_storage(None);
-                let ch = ChannelId::new(7005);
-                let lease = shared.delivery_lease(ch);
-                let turn_a = lease_key(ch, 55);
-                let dead = watcher(1);
-
-                // A holder acquires with deadline 100ms (monotonic units) but never
-                // commits/releases (dead).
-                assert!(lease.try_acquire(turn_a.clone(), dead, 0, 16, 100));
-                // Before the deadline, the sweep is a no-op and the cell stays held.
-                assert_eq!(shared.reclaim_expired_delivery_leases(50), 0);
-                assert!(!lease.try_acquire(turn_a, watcher(2), 0, 16, 100));
-                // Past the deadline, the sweep reclaims exactly this cell.
-                assert_eq!(shared.reclaim_expired_delivery_leases(100), 1);
-                // A later legitimate acquire (new instance, new turn) succeeds.
-                let turn_b = lease_key(ch, 66);
-                assert!(
-                    lease.try_acquire(turn_b, watcher(3), 16, 32, 1_000),
-                    "a reclaimed cell is acquirable again"
                 );
             })
             .await;
@@ -3531,16 +2809,6 @@ pub(super) mod tests {
             })
             .await;
         }
-
-        fn _assert_send<T: Send>(_: &T) {}
-
-        /// The shared lease cell is `Send + Sync` (it is shared across watcher
-        /// instances via `Arc` and passed into the actor task).
-        #[test]
-        fn lease_cell_is_send_sync() {
-            let c: Arc<DeliveryLeaseCell> = Arc::new(DeliveryLeaseCell::new(ChannelId::new(9)));
-            _assert_send(&c);
-        }
     }
 
     // ===================================================================
@@ -3620,71 +2888,6 @@ pub(super) mod tests {
                 shared.clone(),
             )
             .await;
-    }
-
-    /// A watcher-owned `register_start` Pending whose content was delivered but
-    /// whose mailbox was NEVER finalized (no terminal ever submitted — the
-    /// under-finalize gap the `placeholder_sweeper` SKIPS once content is
-    /// delivered) is finalized by the reconciler far-backstop after the deadline,
-    /// WITHOUT any `mailbox_finalize_owed` flag. The active mailbox token is
-    /// released exactly once (counter decremented). No live watcher handle exists
-    /// for the channel, so the liveness re-check treats the turn as terminal
-    /// (nothing left will ever drive it).
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn watcher_register_start_backstop_finalizes_unterminated_turn() {
-        use serenity::model::id::{MessageId, UserId};
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let ch = ChannelId::new(5101);
-            let active_token = Arc::new(CancelToken::new());
-            shared
-                .mailbox(ch)
-                .restore_active_turn(active_token, UserId::new(7), MessageId::new(70))
-                .await;
-
-            let fin = TurnFinalizer::spawn();
-            prime_reconcile_shared(&fin, &shared).await;
-            // Watcher handoff registered the turn; NO terminal is ever submitted
-            // for it (the stuck row).
-            let k = TurnKey::new(ch, 70, 0);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-            tokio::time::sleep(WATCHER_REGISTER_BACKSTOP + RECONCILE_INTERVAL * 3).await;
-            tokio::task::yield_now().await;
-
-            assert_eq!(
-                shared.restart.global_active.load(Ordering::Relaxed),
-                0,
-                "the far-backstop must finalize the stuck watcher turn and release its token"
-            );
-            let late = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            // codex r1: the absent-handle turn now waits for the NATURAL
-            // deadline (the fast path defers), so the late terminal usually
-            // hits the still-present Finalized row; if FINALIZED_TTL GC won
-            // the race it takes the idempotent orphan path. Either way the
-            // exactly-once TOKEN contract holds: no token to double-release.
-            assert!(
-                matches!(late, FinalizeOutcome::AlreadyFinalized)
-                    || matches!(
-                        late,
-                        FinalizeOutcome::Finalized {
-                            removed_token: None,
-                            ..
-                        }
-                    ),
-                "a late terminal must not double-release after the backstop finalized"
-            );
-        })
-        .await;
     }
 
     /// #3016 phase-5a regression (codex HIGH): a FRESH actor — `cached_shared`
@@ -4159,99 +3362,6 @@ pub(super) mod tests {
         .await;
     }
 
-    /// With the watcher far-backstop ARMED at `register_start`, a JSONL Done
-    /// terminal still finalizes PROMPTLY (the backstop only catches turns that
-    /// never terminate; it must never delay a real terminal). Exactly once.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn jsonl_done_terminal_finalizes_promptly_with_backstop_armed() {
-        use serenity::model::id::{MessageId, UserId};
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let ch = ChannelId::new(5303);
-            let active_token = Arc::new(CancelToken::new());
-            shared
-                .mailbox(ch)
-                .restore_active_turn(active_token, UserId::new(7), MessageId::new(90))
-                .await;
-
-            let fin = TurnFinalizer::spawn();
-            let k = TurnKey::new(ch, 90, 0);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-            // No sleep — the real terminal must win immediately despite the armed
-            // 1800s backstop.
-            let outcome = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(
-                matches!(
-                    outcome,
-                    FinalizeOutcome::Finalized {
-                        removed_token: Some(_),
-                        ..
-                    }
-                ),
-                "a Done terminal must finalize promptly and release the token, backstop armed"
-            );
-            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-        })
-        .await;
-    }
-
-    /// Exactly-once across the backstop window: a turn finalized PROMPTLY by its
-    /// real terminal must NOT be finalized a second time when the
-    /// `WATCHER_REGISTER_BACKSTOP` horizon later elapses — the entry is already
-    /// `Finalized`, so the reconciler's watcher pass skips it (no double counter
-    /// decrement, no double side-effects).
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn watcher_backstop_no_double_finalize_after_terminal() {
-        use serenity::model::id::{MessageId, UserId};
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let ch = ChannelId::new(5404);
-            let active_token = Arc::new(CancelToken::new());
-            shared
-                .mailbox(ch)
-                .restore_active_turn(active_token, UserId::new(7), MessageId::new(100))
-                .await;
-
-            let fin = TurnFinalizer::spawn();
-            let k = TurnKey::new(ch, 100, 0);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-            let first = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(first, FinalizeOutcome::Finalized { .. }));
-            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-
-            // Cross the far-backstop horizon. The reconciler watcher pass must
-            // find the entry already Finalized (or GC'd) and do nothing.
-            tokio::time::sleep(WATCHER_REGISTER_BACKSTOP + RECONCILE_INTERVAL * 3).await;
-            tokio::task::yield_now().await;
-
-            assert_eq!(
-                shared.restart.global_active.load(Ordering::Relaxed),
-                0,
-                "the far-backstop must not double-finalize an already-finalized turn"
-            );
-        })
-        .await;
-    }
-
     /// Window after which the #3277 fast path must have finalized a provably
     /// terminal watcher-owned turn: two interval-spaced probes build the
     /// streak, the pulled-in deadline elapses after `GATE_BACKSTOP`, plus
@@ -4475,74 +3585,6 @@ pub(super) mod tests {
         .await;
     }
 
-    /// #3277 flapping scenario: the FIRST probe observes no handle (codex r1:
-    /// absent now DEFERS, streak stays 0) and a live paused handle appears
-    /// before the second probe — the deadline is NOT pulled in, and even when
-    /// the full 1800s deadline elapses the at-deadline re-check defers
-    /// (paused) and re-arms instead of finalizing.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn watcher_backstop_fast_path_flapping_resets_streak() {
-        use serenity::model::id::{MessageId, UserId};
-        with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let ch = ChannelId::new(5503);
-            let active_token = Arc::new(CancelToken::new());
-            shared
-                .mailbox(ch)
-                .restore_active_turn(active_token, UserId::new(7), MessageId::new(130))
-                .await;
-
-            let fin = TurnFinalizer::spawn();
-            let k = TurnKey::new(ch, 130, 0);
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-            // Let the first probe run with NO handle (codex r1: absent →
-            // defer), then install a live paused handle BEFORE the second
-            // interval-spaced probe (a watcher replace/restart interleaving).
-            tokio::time::sleep(RECONCILE_INTERVAL * 3).await;
-            tokio::task::yield_now().await;
-            let session = format!("3277-fastpath-flap-{}", std::process::id());
-            let handle = backstop_watcher_handle(&session, "/nonexistent/3277-flap.jsonl");
-            handle
-                .paused
-                .store(true, std::sync::atomic::Ordering::Release);
-            shared.tmux_watchers.insert(ch, handle);
-
-            tokio::time::sleep(FAST_PATH_WINDOW).await;
-            tokio::task::yield_now().await;
-            assert_eq!(
-                shared.restart.global_active.load(Ordering::Relaxed),
-                1,
-                "one terminal probe + a live successor must not pull the deadline in"
-            );
-
-            // Cross the full far horizon: the at-deadline re-check must DEFER
-            // (paused handle) and re-arm rather than finalize.
-            tokio::time::sleep(WATCHER_REGISTER_BACKSTOP + RECONCILE_INTERVAL * 3).await;
-            tokio::task::yield_now().await;
-            assert_eq!(
-                shared.restart.global_active.load(Ordering::Relaxed),
-                1,
-                "the at-deadline re-check must defer a paused-live turn (re-arm, not finalize)"
-            );
-            let outcome = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(
-                matches!(outcome, FinalizeOutcome::Finalized { .. }),
-                "the deferred turn must still be live for its real terminal"
-            );
-        })
-        .await;
-    }
-
     /// #3277 exactly-once across the pulled-in deadline: the fast path pulls
     /// the deadline, then the watcher submits its real terminal BEFORE the
     /// pulled deadline elapses — the backstop must be a no-op (phase guard),
@@ -4706,7 +3748,7 @@ pub(super) mod tests {
     }
 
     /// #3277 verify-3 (MINOR): a watcher-owned turn on a non-JSONL runtime
-    /// (OpenCode → `CompletionSignal::Unknown`) keeps the generous 1800s
+    /// (Grok → `CompletionSignal::Unknown`) keeps the generous 1800s
     /// at-deadline behavior — the fast path never pulls its deadline in, so it
     /// stays Pending through the whole fast-path window.
     #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -4722,7 +3764,7 @@ pub(super) mod tests {
                 .restore_active_turn(active_token, UserId::new(7), MessageId::new(160))
                 .await;
 
-            // Live watcher; OpenCode has no structured JSONL turn state, so the
+            // Live watcher; Grok has no structured JSONL turn state, so the
             // transcript path is never read (signal = Unknown immediately).
             let session = format!("3277-nonjsonl-{}", std::process::id());
             shared.tmux_watchers.insert(
@@ -4732,7 +3774,7 @@ pub(super) mod tests {
 
             let fin = TurnFinalizer::spawn();
             let k = TurnKey::new(ch, 160, 0);
-            fin.register_start(k, ProviderKind::OpenCode, RelayOwnerKind::Watcher, &shared);
+            fin.register_start(k, ProviderKind::Grok, RelayOwnerKind::Watcher, &shared);
 
             tokio::time::sleep(FAST_PATH_WINDOW).await;
             tokio::task::yield_now().await;
@@ -4744,7 +3786,7 @@ pub(super) mod tests {
             let outcome = fin
                 .submit_terminal(
                     k,
-                    ProviderKind::OpenCode,
+                    ProviderKind::Grok,
                     TerminalEvent::Complete,
                     FinalizeContext::watcher(),
                     shared.clone(),

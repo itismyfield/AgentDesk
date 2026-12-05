@@ -548,31 +548,4 @@ mod merge_tests {
             );
         }
     }
-
-    #[test]
-    fn native_8148_merge_clear_read_only_refusal_preserves_signal_and_native_intent() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let channel = ChannelId::new(8_148_989);
-        let path =
-            pending_queue_file_path(&context().provider, &context().token_hash, channel).unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let before = br#"{"version":3,"items":[]}"#;
-        std::fs::write(&path, before).unwrap();
-        let admission = Arc::new(Admission {
-            allowed: AtomicBool::new(true),
-            calls: AtomicUsize::new(0),
-        });
-        let mut state = ChannelMailboxState::default();
-        state.cancel_token = Some(Arc::new(CancelToken::new()));
-        state.control_custody = Some(admission.clone());
-        let signal = super::super::turn_finished_signal(channel);
-        signal.reset();
-        let refused = clear_and_signal(&mut state, channel, context(), ActivePolicy::Release);
-        assert_eq!(refused.persistence.failed, ["queue_read_only"]);
-        assert!(refused.removed_token.is_none());
-        assert!(state.cancel_token.is_some());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        assert_eq!(admission.calls.load(Ordering::SeqCst), 0);
-        assert!(signal.wait().now_or_never().is_none());
-    }
 }

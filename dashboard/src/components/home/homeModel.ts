@@ -693,7 +693,7 @@ export function buildTriageAlerts({
   const pauseThreshold = rule?.enabled && rule.pct !== null ? rule.pct : 99;
 
   for (const row of usageRows) {
-    if (row.pct === null || row.unmeasured || row.pct < 80) continue;
+    if (row.displayOnly || row.pct === null || row.unmeasured || row.pct < 80) continue;
     const paused = row.pct >= pauseThreshold || row.pct >= 99;
     const providerTitle = [row.group, row.label].filter(Boolean).join(" ");
     const resetText = formatKstReset(row.resetAtMs, tr) ?? tr("초기화 시각 미확인", "Reset time unavailable");
@@ -1023,6 +1023,7 @@ export interface UsageRow {
   group: string | null;
   label: string;
   pct: number | null;
+  displayOnly: boolean;
   unmeasured: boolean;
   stale: boolean;
   measuredAt: number | null;
@@ -1036,8 +1037,9 @@ export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow
   return raw.flatMap((source) => transformRLProviders([source]).flatMap((provider): UsageRow[] => {
     const fetchedAt = coerceTimestampMs(source.fetched_at ?? null);
     const name = provider.profileId === "default" ? provider.provider : `${provider.provider} ${provider.profileId}`;
+    const displayOnly = source.provider.toLowerCase() === "antigravity";
     if (provider.unsupported || provider.buckets.length === 0) {
-      return [{ group: null, label: name, pct: null, unmeasured: false, stale: provider.stale, measuredAt: null, note: provider.reason, resetAtMs: null }];
+      return [{ group: null, label: name, pct: null, displayOnly, unmeasured: false, stale: provider.stale, measuredAt: null, note: provider.reason, resetAtMs: null }];
     }
     return provider.buckets.map((bucket) => {
       const unmeasured = unmeasuredBucket(source.provider, bucket.id);
@@ -1047,6 +1049,7 @@ export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow
         group: name,
         label,
         pct,
+        displayOnly,
         unmeasured,
         stale: provider.stale,
         measuredAt: pct === null ? null : fetchedAt,
@@ -1075,7 +1078,7 @@ export function usageDetail(row: UsageRow, rule: ReturnType<typeof autoPauseRule
   if (row.pct === null) return row.note ?? tr("확인 불가", "Unknown");
   const old = row.stale && row.measuredAt !== null ? tr(`${formatClock(row.measuredAt)} 값`, `as of ${formatClock(row.measuredAt)}`) : null;
   const shown = Boolean(rule?.enabled && rule.pct !== null && rule.pct < 100);
-  const paused = !shown && rule?.enabled && rule.pct !== null && row.pct >= rule.pct ? tr("자동 진행 멈춤 기준 이상", "At or past the auto-run pause") : null;
+  const paused = !row.displayOnly && !shown && rule?.enabled && rule.pct !== null && row.pct >= rule.pct ? tr("자동 진행 멈춤 기준 이상", "At or past the auto-run pause") : null;
   const kstReset = row.pct >= 80 ? formatKstReset(row.resetAtMs, tr) : null;
   return join(old, paused, kstReset) || undefined;
 }

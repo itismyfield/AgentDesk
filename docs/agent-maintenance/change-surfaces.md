@@ -973,8 +973,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     `WatcherTerminalResendAction` + the in-flight-sink-marker gate, the
     `RelaySlotGuard` emission-slot RAII guard, and the ACK delivery wait); split
     into two files only to keep each within the `tmux_watcher/**` 700-line
-    namespace cap, with the moved unit tests in sibling `supervisor_relay_tests.rs`
-    / `session_bound_ack_tests.rs`. The giant ratchet baseline was lowered
+    namespace cap, with the session-bound ACK tests in sibling
+    `session_bound_ack_tests.rs`. The giant ratchet baseline was lowered
     8223 -> 7485 to lock in the shrink (zero logic change). #3479 Phase-1 rank-2
     then lowered the live root 7485 -> 7241 (-244) by extracting two more cohesive
     PURE clusters verbatim (pure move, zero logic change) into `tmux_watcher/`
@@ -2152,7 +2152,7 @@ need not match ordinary LoC churn.
   behavior.
 - `src/services/claude.rs` (giant review surface; +9 net from #4553 replacing dead native cache-TTL launch wiring with guarded gateway-proxy launch decisions and covering the simple-command spawn; -21 from #4113 backend_routing/availability extraction), `src/services/gemini.rs` (giant review surface),
   `src/services/qwen.rs` (giant review surface), `src/services/codex.rs` (giant review surface),
-  `src/services/opencode.rs` (giant review surface), `src/services/provider.rs` (giant review surface; +4 from #4566 publishing the session-generation registry binding as a monotonic max() guard with the token-local tmux-session name kept for SIGINT/pid tracking) —
+  `src/services/provider.rs` (giant review surface; +4 from #4566 publishing the session-generation registry binding as a monotonic max() guard with the token-local tmux-session name kept for SIGINT/pid tracking) —
   provider adapters. (#3034 removed dead non-cancel `execute_command_simple*`
   twins from the claude/codex/gemini adapters and a superseded
   `select_counterpart_from` from provider. #3263 added the Codex max-of-cache
@@ -2488,7 +2488,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
 - `src/services/discord/standby_relay.rs`
-- `src/services/discord/task_notification_delivery/store/response_fence.rs`
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tmux_watcher/streaming_status_tick.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
@@ -2496,12 +2495,10 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_presence/activity.rs`
-- `src/services/discord/turn_presence/activity/unbound/live.rs`
 - `src/services/dispatches/discord_delivery/orchestration.rs`
 - `src/services/dispatches/outbox_route.rs`
 - `src/services/engine_runtime/mod.rs`
 - `src/services/onboarding/mod.rs`
-- `src/services/opencode.rs`
 - `src/services/platform/binary_resolver.rs`
 - `src/services/platform/tmux.rs`
 - `src/services/qwen.rs`
@@ -2511,7 +2508,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
 - `src/services/tui_input/human_frame/history/v2/native.rs`
-- `src/services/tui_o/writer/input_facts/native.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`

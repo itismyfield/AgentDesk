@@ -309,15 +309,6 @@ impl<'a> Admitter<'a> {
         Ok(outcome)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn resume_pending_for_test<'r>(
-        &self,
-        log: &mut ProvenanceLog,
-        record: impl Fn(u64) -> Option<&'r PieceRecord>,
-    ) -> Vec<(u64, Result<AdmitOutcome, AdoptError>)> {
-        self.resume_pending(log, record).await
-    }
-
     /// Finishes admissions a crash or an outage left pending; `record` finds a serial's ledger
     /// record. Each serial's result is returned.
     pub(crate) async fn resume_pending<'r>(
@@ -379,15 +370,6 @@ impl<'a> Admitter<'a> {
             Ok(keys) => AdmittedKeys::Known(keys.into_iter().collect()),
             Err(error) => AdmittedKeys::Unreadable(error.to_string()),
         }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn promote_posted_for_test(
-        &self,
-        key: &PieceKey,
-        message_id: u64,
-    ) -> Result<ReceiptOutcome, LedgerError> {
-        self.promote_posted(key, message_id).await
     }
 
     /// Records a durable local `Posted` of an admitted piece as its receipt.

@@ -155,7 +155,7 @@ use adk_discord::services::discord::tmux;
 pub(crate) use test_fixtures::{
     RestGuardForTest, claim_cross_channel_tmux_watcher_for_high_risk_test,
     gateway_context_for_test, input_mailbox_for_test, input_queue_path_for_test,
-    ready_gateway_for_test, rest_for_test, revoke_notice_author_for_test,
+    ready_gateway_for_test, rest_for_test,
 };
 #[cfg(test)]
 pub(crate) use test_fixtures::{register_resume_watcher_for_tests, resume_owner_channel_for_tests};
@@ -372,7 +372,7 @@ pub(crate) use runtime_bootstrap::run_bot;
 #[cfg(test)]
 use crate::services::turn_orchestrator::QueuePersistenceContext;
 pub(super) use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, Intervention, InterventionMode, PendingQueueItem,
+    ChannelMailboxRegistry, Intervention, InterventionMode,
 };
 use crate::services::turn_orchestrator::{
     ChannelMailboxSnapshot, FinishTurnResult, load_pending_dispatch_markers, load_pending_queues,

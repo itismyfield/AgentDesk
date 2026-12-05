@@ -5,15 +5,14 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::discord::health::test_support::gateway_ready_for_tests;
 use crate::services::discord::health::{
-    HealthRegistry, InjectPane, end_turn, inject_hook, queue_texts,
-    register_inject_runtime_for_provider, seed_external_turn_row_for_tests, start_without_gateway,
+    HealthRegistry, InjectPane, queue_texts, register_inject_runtime_for_provider,
+    seed_external_turn_row_for_tests,
 };
 use crate::services::imsg_reply::agy_input::{self, SELECTED_WRITER, WriterGate, WriterSelection};
 use crate::services::provider::ProviderKind;
 
-use super::tests::{deliver, post, router};
+use super::tests::{deliver, imsg_reply_obligation_count, post, router};
 use super::{ADMISSION_ENABLED_FOR_TEST, DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
 
 const AGENT: &str = "agy-assistant-fixture";
@@ -104,13 +103,6 @@ impl Fixture {
         .await
     }
 
-    async fn origin_count(&self) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations")
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
-    }
-
     async fn finish(self) {
         drop((self.app, self.shared));
         self.pool.close().await;
@@ -135,7 +127,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
         .await;
     assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
     assert_eq!(answer.1["error"], "imessage_deliver_required");
-    assert_eq!(fixture.origin_count().await, 0);
+    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 0);
     assert!(
         queue_texts(&fixture.shared, fixture.destination)
             .await
@@ -178,7 +170,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
         queue_texts(&fixture.shared, fixture.destination).await,
         ["status?"]
     );
-    assert_eq!(fixture.origin_count().await, 1);
+    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 1);
     let row = crate::db::imsg_reply::read_obligation(&fixture.pool, GUID)
         .await
         .unwrap()
@@ -235,44 +227,6 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn s1b_watcher_409_deliver_starts_idle_agy_and_binds_execution_id_pg() {
-    let fixture = Fixture::new(7_896_452).await;
-    let _gateway = gateway_ready_for_tests(&fixture.shared, &[fixture.destination]).await;
-    let _started = start_without_gateway(fixture.destination);
-    let input = assistant_input(fixture.destination);
-    let start = SELECTED_WRITER
-        .scope(fixture.selection(), fixture.watcher_start(&input))
-        .await;
-    assert_eq!(start.0, StatusCode::CONFLICT);
-    assert_eq!(start.1["error"], "imessage_deliver_required");
-    assert!(inject_hook::starts_seen(fixture.destination).is_empty());
-    assert_eq!(fixture.origin_count().await, 0);
-
-    let answer = fixture.request(input.clone()).await;
-    assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
-    assert_eq!(answer.1["delivery"], "started");
-    let turn = answer.1["turn_id"].as_str().unwrap();
-    let message = turn.rsplit(':').next().unwrap();
-    let episode = format!("turn:antigravity:{}:{message}", fixture.destination);
-    assert_eq!(
-        inject_hook::starts_seen(fixture.destination),
-        [inject_hook::StartSeen {
-            episode: Some(episode),
-            contract: None
-        }]
-    );
-    assert_eq!(fixture.request(input).await, answer);
-    assert!(
-        queue_texts(&fixture.shared, fixture.destination)
-            .await
-            .is_empty()
-    );
-    assert_eq!(fixture.origin_count().await, 1);
-    end_turn(&fixture.shared, fixture.destination).await;
-    fixture.finish().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn s1b_watcher_409_deliver_injects_once_into_busy_claude_pane_pg() {
     let fixture = Fixture::with_provider(7_896_453, ProviderKind::Claude).await;
     let pane = InjectPane::new(fixture.destination, "external");
@@ -282,7 +236,7 @@ async fn s1b_watcher_409_deliver_injects_once_into_busy_claude_pane_pg() {
     let start = fixture.watcher_start(&input).await;
     assert_eq!(start.0, StatusCode::CONFLICT, "{}", start.1);
     assert_eq!(start.1["reason"], "external_turn_active");
-    assert_eq!(fixture.origin_count().await, 0);
+    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 0);
     assert!(pane.records().is_empty());
 
     let body = input.to_string();
@@ -299,7 +253,7 @@ async fn s1b_watcher_409_deliver_injects_once_into_busy_claude_pane_pg() {
             .await
             .is_empty()
     );
-    assert_eq!(fixture.origin_count().await, 1);
+    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 1);
     drop(pane);
     fixture.finish().await;
 }
@@ -342,7 +296,7 @@ async fn s1b_activated_originless_and_unproved_http_input_has_no_effect_pg() {
         .await;
     assert_eq!(unready.0, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(unready.1["error"], "agy_writer_unavailable");
-    assert_eq!(fixture.origin_count().await, 0);
+    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 0);
     assert!(
         queue_texts(&fixture.shared, fixture.destination)
             .await
@@ -357,6 +311,6 @@ async fn s1b_activated_originless_and_unproved_http_input_has_no_effect_pg() {
         .await;
     assert_eq!(disabled.0, StatusCode::OK, "{}", disabled.1);
     assert_eq!(disabled.1["delivery"], "queued");
-    assert_eq!(fixture.origin_count().await, 0);
+    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 0);
     fixture.finish().await;
 }

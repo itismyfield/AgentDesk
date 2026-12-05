@@ -33,6 +33,26 @@ pub(super) fn mark_forwarded_recv(
     }
 }
 
+pub(in crate::services::discord) async fn prepare_catch_up_uploads(
+    shared: &crate::services::discord::SharedData,
+    provider: &crate::services::provider::ProviderKind,
+    message: &serenity::Message,
+) -> Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String> {
+    use super::message_handler::{describe_attachments, prepare_portable_attachments};
+    use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
+
+    let pool = shared
+        .pg_pool
+        .as_ref()
+        .ok_or("no Postgres for recovered O attachments")?;
+    let identity = AttachmentMessageIdentity {
+        provider: provider.as_str().to_string(),
+        channel_id: message.channel_id.to_string(),
+        user_msg_id: message.id.to_string(),
+    };
+    prepare_portable_attachments(pool, identity, &describe_attachments(message)).await
+}
+
 async fn record_upload_history(
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
     channel_id: serenity::ChannelId,
@@ -107,72 +127,4 @@ pub(in crate::services::discord::router) async fn prepare_admitted_live_attachme
     .await?;
     record_upload_history(deps.shared, channel_id, &upload_records).await;
     Ok(upload_records)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
-
-    fn nonlocal_admissions() -> Vec<IntakeAdmission> {
-        vec![
-            IntakeAdmission::Forwarded {
-                target_instance_id: "foreign".to_string(),
-                outbox_id: 7,
-            },
-            IntakeAdmission::SkippedDuplicate,
-            IntakeAdmission::DeferredOpenRoute {
-                target_instance_id: "foreign".to_string(),
-                prepared_uploads: Vec::new(),
-            },
-            IntakeAdmission::Blocked {
-                reason: IntakeBlockedReason::RoutingDependencyFailed {
-                    detail: "unavailable".to_string(),
-                },
-            },
-        ]
-    }
-
-    #[test]
-    fn nonlocal_attachment_admission_never_runs_local_materialization() {
-        for admission in nonlocal_admissions() {
-            let root = tempfile::tempdir().expect("temporary attachment root");
-            let marker = root.path().join("materialized");
-            let mut local_sessions = Vec::new();
-
-            let outcome = resolve_attachment_admission_with(admission, |permit| {
-                local_sessions.push("session");
-                std::fs::write(&marker, b"upload").expect("write materialization marker");
-                permit
-            });
-
-            assert!(outcome.is_err());
-            assert!(local_sessions.is_empty());
-            assert!(!marker.exists());
-        }
-    }
-
-    #[test]
-    fn local_attachment_admission_runs_materialization_once() {
-        let root = tempfile::tempdir().expect("temporary attachment root");
-        let marker = root.path().join("materialized");
-        let mut local_sessions = Vec::new();
-
-        let outcome = resolve_attachment_admission_with(
-            IntakeAdmission::Local(LocalAdmissionPermit {
-                channel_id: serenity::ChannelId::new(1),
-                request_owner: serenity::UserId::new(2),
-                prepared_uploads: Vec::new(),
-            }),
-            |permit| {
-                local_sessions.push("session");
-                std::fs::write(&marker, b"upload").expect("write materialization marker");
-                permit
-            },
-        );
-
-        assert!(outcome.is_ok());
-        assert_eq!(local_sessions, vec!["session"]);
-        assert_eq!(std::fs::read(marker).expect("read marker"), b"upload");
-    }
 }

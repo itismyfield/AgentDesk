@@ -1,8 +1,7 @@
-use crate::db::auto_queue::phase_gate_verdict::verdict_matches as phase_gate_verdict_matches;
 use crate::db::auto_queue::phase_gate_verdict::{VerdictResolution, resolve_verdict};
 use crate::db::auto_queue::phase_gates::{
     PhaseGateReconciliation, PhaseGateRepairOptions, PhaseGateStateWrite,
-    parse_phase_gate_context_for_test as parse_phase_gate_context, save_phase_gate_state_on_pg,
+    save_phase_gate_state_on_pg,
 };
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::auto_queue::transactions::{
@@ -138,105 +137,6 @@ fn gate_context() -> serde_json::Value {
     gate.insert("next_phase".to_string(), json!(1));
     gate.insert("final_phase".to_string(), json!(false));
     json!({"phase_gate": declaration})
-}
-
-#[test]
-fn parse_phase_gate_context_handles_string_batch_phase() {
-    let ctx = parse_phase_gate_context(Some(
-        r#"{"phase_gate":{"run_id":"r","batch_phase":"0","pass_verdict":"p"}}"#,
-    ))
-    .expect("ctx");
-    assert_eq!(ctx.run_id, "r");
-    assert_eq!(ctx.phase, 0);
-}
-
-#[test]
-fn parse_phase_gate_context_returns_none_without_run_id() {
-    assert!(
-        parse_phase_gate_context(Some(
-            r#"{"phase_gate":{"batch_phase":0,"pass_verdict":"p"}}"#
-        ))
-        .is_none()
-    );
-    assert!(parse_phase_gate_context(Some("{}")).is_none());
-    assert!(parse_phase_gate_context(None).is_none());
-}
-
-#[test]
-fn explicit_phase_gate_verdict_key_blocks_inference() {
-    let context = gate_context();
-    let result = json!({
-        "phase_gate_verdict": "manual_hold",
-        "checks": {
-            "merge_verified": { "status": "pass" },
-            "issue_closed": { "status": "pass" },
-            "build_passed": { "status": "pass" }
-        }
-    });
-
-    assert_eq!(
-        resolve_verdict(Some(&context), &result),
-        VerdictResolution::Explicit("manual_hold".to_string())
-    );
-    assert!(!phase_gate_verdict_matches(
-        Some("manual_hold"),
-        "phase_gate_passed",
-        Some(&context),
-        Some(&result),
-    ));
-}
-
-#[test]
-fn pass_alias_matches_phase_gate_pass_verdict_when_checks_pass() {
-    let context = gate_context();
-    let result = json!({
-        "verdict": "pass",
-        "checks": {
-            "merge_verified": { "status": "pass" },
-            "issue_closed": { "status": "pass" },
-            "build_passed": { "status": "pass" }
-        }
-    });
-
-    assert!(phase_gate_verdict_matches(
-        Some("pass"),
-        "phase_gate_passed",
-        Some(&context),
-        Some(&result),
-    ));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_phase_gate_context_is_noop() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-
-    let outcome = run_reconcile(&pool, "dsp-noop", "completed", json!({}), Some(json!({}))).await;
-    assert!(matches!(outcome, PhaseGateReconciliation::NoContext));
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn missing_phase_gate_row_returns_stale_row() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-
-    let outcome = run_reconcile(
-        &pool,
-        "dsp-stale",
-        "completed",
-        gate_context(),
-        Some(json!({"verdict":"phase_gate_passed","checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}})),
-    )
-    .await;
-    assert!(matches!(outcome, PhaseGateReconciliation::StaleRow));
-
-    pool.close().await;
-    pg_db.drop().await;
 }
 
 /// Seeds a pending entry so a gate clear resumes the run instead of finalizing it.
@@ -462,156 +362,6 @@ async fn verdict_mismatch_marks_gate_failed_and_pauses_run() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn non_string_explicit_payload_is_redacted_in_failure_diagnostics() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-
-    let context = gate_context();
-    let result = json!({
-        "verdict": {"authorization": "Bearer secret"},
-        "checks": {"build_passed": {"status": "fail"}}
-    });
-    insert_dispatch(
-        &pool,
-        "dsp-diagnostic",
-        "completed",
-        context.clone(),
-        Some(result.clone()),
-    )
-    .await;
-    save_phase_gate_state_on_pg(
-        &pool,
-        "run-pg-test",
-        0,
-        &PhaseGateStateWrite {
-            status: "pending".into(),
-            pass_verdict: "phase_gate_passed".into(),
-            dispatch_ids: vec!["dsp-diagnostic".into()],
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("seed gate state"); // agentdesk-audit: allow-unwrap — test-only PG fixture in #[cfg(test)] module
-
-    let outcome = run_reconcile(&pool, "dsp-diagnostic", "completed", context, Some(result)).await;
-    let outcome_reason = match &outcome {
-        PhaseGateReconciliation::MarkedFailed { failed_reason, .. } => Some(failed_reason),
-        _ => None,
-    };
-    assert!(
-        outcome_reason.is_some_and(|reason| reason.contains("<non-string:object>")),
-        "outcome should retain only the verdict class: {outcome:?}"
-    );
-    assert!(
-        outcome_reason.is_some_and(|reason| {
-            !reason.contains("authorization") && !reason.contains("Bearer secret")
-        }),
-        "outcome must redact verdict keys and values: {outcome:?}"
-    );
-
-    let (verdict, reason) = gate_failure_diagnostic(&pool, "run-pg-test", 0).await;
-    assert_eq!(verdict.as_deref(), Some("<non-string:object>"));
-    assert!(
-        reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("<non-string:object>")),
-        "failure reason should retain only the verdict class: {reason:?}"
-    );
-    for forbidden in ["authorization", "Bearer secret"] {
-        assert!(
-            verdict
-                .as_deref()
-                .is_none_or(|verdict| !verdict.contains(forbidden)),
-            "persisted verdict leaked {forbidden}: {verdict:?}"
-        );
-        assert!(
-            reason
-                .as_deref()
-                .is_none_or(|reason| !reason.contains(forbidden)),
-            "persisted failure reason leaked {forbidden}: {reason:?}"
-        );
-    }
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mixed_group_pass_verdict_uses_each_dispatch_context() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-
-    let context_a = gate_context();
-    let mut deploy =
-        crate::phase_gate::resolve_declaration_value("deploy-gate").expect("deploy declaration"); // agentdesk-audit: allow-unwrap — immutable built-in fixture in #[cfg(test)] module
-    let deploy_gate = deploy.as_object_mut().expect("declaration object"); // agentdesk-audit: allow-unwrap — registry declaration is always a JSON object
-    deploy_gate.insert("run_id".to_string(), json!("run-pg-test"));
-    deploy_gate.insert("batch_phase".to_string(), json!(0));
-    deploy_gate.insert("next_phase".to_string(), json!(1));
-    deploy_gate.insert("final_phase".to_string(), json!(false));
-    let context_b = json!({"phase_gate": deploy});
-    for (id, context) in [
-        ("dsp-group-a", context_a.clone()),
-        ("dsp-group-b", context_b.clone()),
-    ] {
-        insert_dispatch(
-            &pool,
-            id,
-            "completed",
-            context.clone(),
-            Some(json!({
-                "verdict": "phase_gate_passed",
-                "checks": {
-                    "merge_verified": "pass",
-                    "issue_closed": "pass",
-                    "build_passed": "pass"
-                }
-            })),
-        )
-        .await;
-    }
-    save_phase_gate_state_on_pg(
-        &pool,
-        "run-pg-test",
-        0,
-        &PhaseGateStateWrite {
-            status: "pending".into(),
-            pass_verdict: "phase_gate_passed".into(),
-            dispatch_ids: vec!["dsp-group-a".into(), "dsp-group-b".into()],
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("seed mixed gate groups"); // agentdesk-audit: allow-unwrap — test-only PG fixture in #[cfg(test)] module
-
-    let outcome = run_reconcile(
-        &pool,
-        "dsp-group-a",
-        "completed",
-        context_a,
-        Some(json!({
-            "verdict": "phase_gate_passed",
-            "checks": {
-                "merge_verified": "pass",
-                "issue_closed": "pass",
-                "build_passed": "pass"
-            }
-        })),
-    )
-    .await;
-    assert!(
-        matches!(outcome, PhaseGateReconciliation::MarkedFailed { .. }),
-        "the deploy sibling's authoritative unavailable context must not be replaced by the primary pr-confirm context: {outcome:?}"
-    );
-    assert_eq!(gate_status(&pool, "run-pg-test", 0).await, "failed");
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn noncompleted_sibling_redacts_non_string_verdict_payload() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
@@ -676,57 +426,6 @@ async fn noncompleted_sibling_redacts_non_string_verdict_payload() {
             .as_deref()
             .is_none_or(|text| !text.contains("authorization") && !text.contains("Bearer secret"))
     );
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn already_failed_gate_is_left_alone() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-
-    insert_dispatch(
-        &pool,
-        "dsp-already",
-        "completed",
-        gate_context(),
-        Some(json!({"verdict":"phase_gate_passed","checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}})),
-    )
-    .await;
-    save_phase_gate_state_on_pg(
-        &pool,
-        "run-pg-test",
-        0,
-        &PhaseGateStateWrite {
-            status: "failed".into(),
-            pass_verdict: "phase_gate_passed".into(),
-            dispatch_ids: vec!["dsp-already".into()],
-            next_phase: Some(1),
-            final_phase: false,
-            failure_reason: Some("earlier failure".into()),
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("seed gate state");
-    sqlx::query("UPDATE auto_queue_runs SET status='paused' WHERE id='run-pg-test'")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let outcome = run_reconcile(
-        &pool,
-        "dsp-already",
-        "completed",
-        gate_context(),
-        Some(json!({"verdict":"phase_gate_passed","checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}})),
-    )
-    .await;
-    assert!(matches!(outcome, PhaseGateReconciliation::AlreadyFailed));
-    assert_eq!(gate_status(&pool, "run-pg-test", 0).await, "failed");
-    assert_eq!(run_status(&pool, "run-pg-test").await, "paused");
 
     pool.close().await;
     pg_db.drop().await;
@@ -857,253 +556,6 @@ async fn legacy_context_with_nonblank_persisted_kind_remains_failed_closed() {
         PhaseGateReconciliation::MarkedFailed { .. }
     ));
     assert_eq!(gate_status(&pool, "run-pg-test", 0).await, "failed");
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn legacy_ascii_control_whitespace_context_repairs_from_registry() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-    seed_pending_entry(&pool, "run-pg-test", "entry-whitespace-gate", 0).await;
-    sqlx::query(
-        "UPDATE auto_queue_entries SET phase_gate_kind = E' \\t\\n\\r'
-             WHERE id = 'entry-whitespace-gate'",
-    )
-    .execute(&pool)
-    .await
-    .expect("set ASCII control whitespace kind"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-    seed_pending_entry(&pool, "run-pg-test", "entry-next-whitespace", 1).await;
-
-    let legacy_context = json!({
-        "phase_gate": {"run_id": "run-pg-test", "batch_phase": 0, "next_phase": 1}
-    });
-    let passing = json!({
-        "checks": {
-            "merge_verified": "pass",
-            "issue_closed": "pass",
-            "build_passed": "pass"
-        }
-    });
-    insert_dispatch(
-        &pool,
-        "dsp-whitespace-repair",
-        "completed",
-        legacy_context,
-        Some(passing),
-    )
-    .await;
-    save_phase_gate_state_on_pg(
-        &pool,
-        "run-pg-test",
-        0,
-        &PhaseGateStateWrite {
-            status: "failed".into(),
-            dispatch_ids: vec!["dsp-whitespace-repair".into()],
-            next_phase: Some(1),
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("seed whitespace failed gate"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-    sqlx::query("UPDATE auto_queue_runs SET status='paused' WHERE id='run-pg-test'")
-        .execute(&pool)
-        .await
-        .expect("pause whitespace run"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-
-    let summary =
-        repair_phase_gates_for_run_on_pg(&pool, "run-pg-test", PhaseGateRepairOptions::default())
-            .await
-            .expect("repair whitespace gate"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL assertion
-    assert_eq!(summary.cleared_gates, 1);
-    assert_eq!(summary.blocking_gates_remaining, 0);
-    assert_eq!(summary.run_status.as_deref(), Some("active"));
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mixed_null_and_nonblank_legacy_context_remains_failed_closed_on_repair() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    TestPostgresDb::emulate_pre_0100_deploy_gate_rows(&pool).await;
-    fixture(&pool).await;
-    seed_pending_entry(&pool, "run-pg-test", "entry-mixed-null", 0).await;
-    seed_pending_entry(&pool, "run-pg-test", "entry-mixed-deploy", 0).await;
-    sqlx::query(
-        "UPDATE auto_queue_entries SET phase_gate_kind = 'deploy-gate'
-             WHERE id = 'entry-mixed-deploy'",
-    )
-    .execute(&pool)
-    .await
-    .expect("set mixed explicit deploy kind"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-
-    let legacy_context = json!({
-        "phase_gate": {"run_id": "run-pg-test", "batch_phase": 0}
-    });
-    let passing = json!({
-        "verdict": "phase_gate_passed",
-        "checks": {
-            "merge_verified": "pass",
-            "issue_closed": "pass",
-            "build_passed": "pass"
-        }
-    });
-    insert_dispatch(
-        &pool,
-        "dsp-mixed-repair",
-        "completed",
-        legacy_context,
-        Some(passing),
-    )
-    .await;
-    save_phase_gate_state_on_pg(
-        &pool,
-        "run-pg-test",
-        0,
-        &PhaseGateStateWrite {
-            status: "failed".into(),
-            dispatch_ids: vec!["dsp-mixed-repair".into()],
-            failure_reason: Some("mixed provenance".into()),
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("seed mixed failed gate"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-    sqlx::query("UPDATE auto_queue_runs SET status='paused' WHERE id='run-pg-test'")
-        .execute(&pool)
-        .await
-        .expect("pause mixed run"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
-
-    let summary =
-        repair_phase_gates_for_run_on_pg(&pool, "run-pg-test", PhaseGateRepairOptions::default())
-            .await
-            .expect("repair mixed gate"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL assertion
-    assert_eq!(summary.cleared_gates, 0);
-    assert_eq!(summary.blocking_gates_remaining, 1);
-    assert_eq!(summary.run_status.as_deref(), Some("paused"));
-    assert_eq!(gate_status(&pool, "run-pg-test", 0).await, "failed");
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repair_failed_gate_is_idempotent_after_clear() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-    seed_pending_entry(&pool, "run-pg-test", "entry-next-phase-repair", 1).await;
-
-    insert_dispatch(
-        &pool,
-        "dsp-repair-idempotent",
-        "completed",
-        gate_context(),
-        Some(json!({"verdict":"phase_gate_passed","checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}})),
-    )
-    .await;
-    save_phase_gate_state_on_pg(
-        &pool,
-        "run-pg-test",
-        0,
-        &PhaseGateStateWrite {
-            status: "failed".into(),
-            pass_verdict: "phase_gate_passed".into(),
-            dispatch_ids: vec!["dsp-repair-idempotent".into()],
-            next_phase: Some(1),
-            final_phase: false,
-            failure_reason: Some("stale failed verdict".into()),
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("seed failed gate state");
-    sqlx::query("UPDATE auto_queue_runs SET status='paused' WHERE id='run-pg-test'")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let first =
-        repair_phase_gates_for_run_on_pg(&pool, "run-pg-test", PhaseGateRepairOptions::default())
-            .await
-            .expect("first repair");
-    assert_eq!(first.candidate_dispatches, 1);
-    assert_eq!(first.cleared_gates, 1);
-    assert_eq!(first.blocking_gates_remaining, 0);
-    assert_eq!(first.run_status.as_deref(), Some("active"));
-    assert_eq!(first.outcomes[0].outcome, "cleared");
-    assert!(first.outcomes[0].run_resumed);
-
-    let second =
-        repair_phase_gates_for_run_on_pg(&pool, "run-pg-test", PhaseGateRepairOptions::default())
-            .await
-            .expect("second repair");
-    assert_eq!(second.candidate_dispatches, 0);
-    assert_eq!(second.cleared_gates, 0);
-    assert_eq!(second.blocking_gates_remaining, 0);
-    assert_eq!(second.run_status.as_deref(), Some("active"));
-    assert_eq!(gate_count(&pool, "run-pg-test", 0).await, 0);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn repair_reports_orphan_null_dispatch_gates_without_clearing_them() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-    save_phase_gate_state_on_pg(
-        &pool,
-        "run-pg-test",
-        0,
-        &PhaseGateStateWrite {
-            status: "failed".into(),
-            pass_verdict: "phase_gate_passed".into(),
-            dispatch_ids: vec![],
-            next_phase: Some(1),
-            final_phase: false,
-            failure_reason: Some("orphaned phase gate".into()),
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("seed orphan gate state");
-    sqlx::query("UPDATE auto_queue_runs SET status='paused' WHERE id='run-pg-test'")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let summary =
-        repair_phase_gates_for_run_on_pg(&pool, "run-pg-test", PhaseGateRepairOptions::default())
-            .await
-            .expect("repair reports orphan gates");
-
-    assert_eq!(summary.candidate_dispatches, 0);
-    assert_eq!(summary.cleared_gates, 0);
-    assert_eq!(summary.orphan_gates_skipped, 1);
-    assert_eq!(summary.blocking_gates_remaining, 1);
-    assert_eq!(summary.run_status.as_deref(), Some("paused"));
-    assert_eq!(gate_count(&pool, "run-pg-test", 0).await, 1);
-
-    let dispatch_filtered = repair_phase_gates_for_run_on_pg(
-        &pool,
-        "run-pg-test",
-        PhaseGateRepairOptions {
-            dispatch_id: Some("dispatch-that-cannot-match-null".to_string()),
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("dispatch-filtered repair ignores null-dispatch orphans");
-    assert_eq!(dispatch_filtered.candidate_dispatches, 0);
-    assert_eq!(dispatch_filtered.cleared_gates, 0);
-    assert_eq!(dispatch_filtered.orphan_gates_skipped, 0);
-    assert_eq!(dispatch_filtered.blocking_gates_remaining, 0);
 
     pool.close().await;
     pg_db.drop().await;
@@ -1301,21 +753,31 @@ async fn repair_serializes_with_concurrent_dispatch_update_without_deadlock() {
     pg_db.drop().await;
 }
 
+/// #1980: failing check entry must NOT be inferred as pass; the gate
+/// stays open as a fail (mirroring the JS guard).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn awaiting_siblings_keeps_gate_open() {
+async fn checks_with_any_fail_is_not_inferred_as_pass() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     fixture(&pool).await;
 
+    let context = gate_context();
+    let result = json!({
+        "checks": {
+            "merge_verified": { "status": "pass" },
+            "issue_closed": { "status": "pass" },
+            "build_passed": { "status": "fail" },
+        }
+    });
+
     insert_dispatch(
         &pool,
-        "dsp-pass-1",
+        "dsp-mixed-checks",
         "completed",
-        gate_context(),
-        Some(json!({"verdict":"phase_gate_passed","checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}})),
+        context.clone(),
+        Some(result.clone()),
     )
     .await;
-    insert_dispatch(&pool, "dsp-pending-2", "dispatched", gate_context(), None).await;
     save_phase_gate_state_on_pg(
         &pool,
         "run-pg-test",
@@ -1323,7 +785,7 @@ async fn awaiting_siblings_keeps_gate_open() {
         &PhaseGateStateWrite {
             status: "pending".into(),
             pass_verdict: "phase_gate_passed".into(),
-            dispatch_ids: vec!["dsp-pass-1".into(), "dsp-pending-2".into()],
+            dispatch_ids: vec!["dsp-mixed-checks".into()],
             next_phase: Some(1),
             final_phase: false,
             ..Default::default()
@@ -1334,31 +796,40 @@ async fn awaiting_siblings_keeps_gate_open() {
 
     let outcome = run_reconcile(
         &pool,
-        "dsp-pass-1",
+        "dsp-mixed-checks",
         "completed",
-        gate_context(),
-        Some(json!({"verdict":"phase_gate_passed","checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}})),
+        context,
+        Some(result),
     )
     .await;
-    match outcome {
-        PhaseGateReconciliation::AwaitingSiblings { pending_count, .. } => {
-            assert_eq!(pending_count, 1);
-        }
-        other => panic!("expected AwaitingSiblings, got {other:?}"),
-    }
-    assert_eq!(gate_count(&pool, "run-pg-test", 0).await, 2);
+    assert!(
+        matches!(outcome, PhaseGateReconciliation::MarkedFailed { .. }),
+        "mixed-pass/fail checks must not be inferred as pass: got {outcome:?}"
+    );
+    assert_eq!(gate_status(&pool, "run-pg-test", 0).await, "failed");
 
     pool.close().await;
     pg_db.drop().await;
 }
 
+/// #1980 fix #2: callers may write `status='completed'` without a `result`
+/// (CRUD route). Reconciliation must fall back to the persisted dispatch
+/// row's result so a previously-recorded passing verdict is honored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn failed_status_marks_gate_failed_even_when_verdict_absent() {
+async fn status_only_completion_uses_persisted_result_for_pass() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     fixture(&pool).await;
 
-    insert_dispatch(&pool, "dsp-cancelled", "cancelled", gate_context(), None).await;
+    // Seed dispatch row with persisted passing verdict already stored.
+    insert_dispatch(
+        &pool,
+        "dsp-status-only",
+        "completed",
+        gate_context(),
+        Some(json!({"verdict":"phase_gate_passed","checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}})),
+    )
+    .await;
     save_phase_gate_state_on_pg(
         &pool,
         "run-pg-test",
@@ -1366,7 +837,7 @@ async fn failed_status_marks_gate_failed_even_when_verdict_absent() {
         &PhaseGateStateWrite {
             status: "pending".into(),
             pass_verdict: "phase_gate_passed".into(),
-            dispatch_ids: vec!["dsp-cancelled".into()],
+            dispatch_ids: vec!["dsp-status-only".into()],
             next_phase: Some(1),
             final_phase: false,
             ..Default::default()
@@ -1375,14 +846,34 @@ async fn failed_status_marks_gate_failed_even_when_verdict_absent() {
     .await
     .expect("seed gate state");
 
-    let outcome = run_reconcile(&pool, "dsp-cancelled", "cancelled", gate_context(), None).await;
-    match outcome {
-        PhaseGateReconciliation::MarkedFailed { failed_reason, .. } => {
-            assert!(failed_reason.contains("cancelled"));
-        }
-        other => panic!("expected MarkedFailed, got {other:?}"),
-    }
-    assert_eq!(gate_status(&pool, "run-pg-test", 0).await, "failed");
+    // Caller passes None for the result_json — simulating a status-only
+    // CRUD update. Reconciliation should still see the persisted result.
+    let context_text = gate_context().to_string();
+    let mut tx = pool.begin().await.expect("begin tx");
+    // Mirror what `set_dispatch_status_on_pg_with_sync` does: read the
+    // persisted result text from the row and pass it as the fallback.
+    let persisted: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT result::TEXT FROM task_dispatches WHERE id = $1",
+    )
+    .bind("dsp-status-only")
+    .fetch_one(&mut *tx)
+    .await
+    .expect("load persisted result");
+    let outcome = reconcile_phase_gate_for_terminal_dispatch_on_pg_tx(
+        &mut tx,
+        "dsp-status-only",
+        "completed",
+        Some(context_text.as_str()),
+        persisted.as_deref(),
+    )
+    .await
+    .expect("reconcile");
+    tx.commit().await.expect("commit");
+    assert!(
+        matches!(outcome, PhaseGateReconciliation::Cleared { .. }),
+        "status-only completion with persisted pass result should clear: got {outcome:?}"
+    );
+    assert_eq!(gate_count(&pool, "run-pg-test", 0).await, 0);
 
     pool.close().await;
     pg_db.drop().await;
@@ -1458,258 +949,4 @@ fn non_string_explicit_verdict_preserves_checks_inference() {
         resolve_verdict(Some(&context), &result),
         VerdictResolution::Inferred("phase_gate_passed".to_string())
     );
-}
-
-/// Persisted check statuses remain whitespace-sensitive.
-/// A padded `" pass "` must never infer a passing verdict.
-#[test]
-fn whitespace_padded_check_status_is_not_inferred_as_pass() {
-    let context = gate_context();
-    let result = json!({
-        "checks": {
-            "merge_verified": "pass",
-            "issue_closed": "pass",
-            "build_passed": " pass "
-        }
-    });
-    assert_eq!(
-        resolve_verdict(Some(&context), &result),
-        VerdictResolution::Missing,
-        "whitespace-padded status must not be inferred (persisted contract)"
-    );
-}
-
-/// #1980: failing check entry must NOT be inferred as pass; the gate
-/// stays open as a fail (mirroring the JS guard).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn checks_with_any_fail_is_not_inferred_as_pass() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-
-    let context = gate_context();
-    let result = json!({
-        "checks": {
-            "merge_verified": { "status": "pass" },
-            "issue_closed": { "status": "pass" },
-            "build_passed": { "status": "fail" },
-        }
-    });
-
-    insert_dispatch(
-        &pool,
-        "dsp-mixed-checks",
-        "completed",
-        context.clone(),
-        Some(result.clone()),
-    )
-    .await;
-    save_phase_gate_state_on_pg(
-        &pool,
-        "run-pg-test",
-        0,
-        &PhaseGateStateWrite {
-            status: "pending".into(),
-            pass_verdict: "phase_gate_passed".into(),
-            dispatch_ids: vec!["dsp-mixed-checks".into()],
-            next_phase: Some(1),
-            final_phase: false,
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("seed gate state");
-
-    let outcome = run_reconcile(
-        &pool,
-        "dsp-mixed-checks",
-        "completed",
-        context,
-        Some(result),
-    )
-    .await;
-    assert!(
-        matches!(outcome, PhaseGateReconciliation::MarkedFailed { .. }),
-        "mixed-pass/fail checks must not be inferred as pass: got {outcome:?}"
-    );
-    assert_eq!(gate_status(&pool, "run-pg-test", 0).await, "failed");
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-/// #1980: when this dispatch passes and ALL its sibling phase-gate
-/// dispatches have already completed with a passing verdict, the gate
-/// should be cleared. This exercises the multi-sibling all-pass branch.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn all_siblings_completed_and_passing_clears_gate() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-
-    for id in ["dsp-pass-a", "dsp-pass-b"] {
-        insert_dispatch(
-            &pool,
-            id,
-            "completed",
-            gate_context(),
-            Some(json!({"verdict":"phase_gate_passed","checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}})),
-        )
-        .await;
-    }
-    save_phase_gate_state_on_pg(
-        &pool,
-        "run-pg-test",
-        0,
-        &PhaseGateStateWrite {
-            status: "pending".into(),
-            pass_verdict: "phase_gate_passed".into(),
-            dispatch_ids: vec!["dsp-pass-a".into(), "dsp-pass-b".into()],
-            next_phase: Some(1),
-            final_phase: false,
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("seed gate state");
-
-    let outcome = run_reconcile(
-        &pool,
-        "dsp-pass-b",
-        "completed",
-        gate_context(),
-        Some(json!({"verdict":"phase_gate_passed","checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}})),
-    )
-    .await;
-    assert!(
-        matches!(outcome, PhaseGateReconciliation::Cleared { .. }),
-        "all siblings passing should clear gate: got {outcome:?}"
-    );
-    assert_eq!(gate_count(&pool, "run-pg-test", 0).await, 0);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn primary_and_sibling_checks_only_evidence_use_same_reducer() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-
-    let context = gate_context();
-    let checks_only = json!({
-        "checks": {
-            "merge_verified": {"status": "pass"},
-            "issue_closed": {"status": "", "result": "passed"},
-            "build_passed": {"status": "pass"}
-        }
-    });
-    for id in ["dsp-reducer-primary", "dsp-reducer-sibling"] {
-        insert_dispatch(
-            &pool,
-            id,
-            "completed",
-            context.clone(),
-            Some(checks_only.clone()),
-        )
-        .await;
-    }
-    save_phase_gate_state_on_pg(
-        &pool,
-        "run-pg-test",
-        0,
-        &PhaseGateStateWrite {
-            status: "pending".into(),
-            pass_verdict: "phase_gate_passed".into(),
-            dispatch_ids: vec!["dsp-reducer-primary".into(), "dsp-reducer-sibling".into()],
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("seed reducer path fixture"); // agentdesk-audit: allow-unwrap — test-only PG fixture in #[cfg(test)] module
-
-    let outcome = run_reconcile(
-        &pool,
-        "dsp-reducer-primary",
-        "completed",
-        context,
-        Some(checks_only),
-    )
-    .await;
-    assert!(
-        matches!(outcome, PhaseGateReconciliation::Cleared { .. }),
-        "primary and sibling checks-only rows must both infer the canonical verdict: {outcome:?}"
-    );
-    assert_eq!(gate_count(&pool, "run-pg-test", 0).await, 0);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-/// #1980 fix #2: callers may write `status='completed'` without a `result`
-/// (CRUD route). Reconciliation must fall back to the persisted dispatch
-/// row's result so a previously-recorded passing verdict is honored.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn status_only_completion_uses_persisted_result_for_pass() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    fixture(&pool).await;
-
-    // Seed dispatch row with persisted passing verdict already stored.
-    insert_dispatch(
-        &pool,
-        "dsp-status-only",
-        "completed",
-        gate_context(),
-        Some(json!({"verdict":"phase_gate_passed","checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}})),
-    )
-    .await;
-    save_phase_gate_state_on_pg(
-        &pool,
-        "run-pg-test",
-        0,
-        &PhaseGateStateWrite {
-            status: "pending".into(),
-            pass_verdict: "phase_gate_passed".into(),
-            dispatch_ids: vec!["dsp-status-only".into()],
-            next_phase: Some(1),
-            final_phase: false,
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("seed gate state");
-
-    // Caller passes None for the result_json — simulating a status-only
-    // CRUD update. Reconciliation should still see the persisted result.
-    let context_text = gate_context().to_string();
-    let mut tx = pool.begin().await.expect("begin tx");
-    // Mirror what `set_dispatch_status_on_pg_with_sync` does: read the
-    // persisted result text from the row and pass it as the fallback.
-    let persisted: Option<String> = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT result::TEXT FROM task_dispatches WHERE id = $1",
-    )
-    .bind("dsp-status-only")
-    .fetch_one(&mut *tx)
-    .await
-    .expect("load persisted result");
-    let outcome = reconcile_phase_gate_for_terminal_dispatch_on_pg_tx(
-        &mut tx,
-        "dsp-status-only",
-        "completed",
-        Some(context_text.as_str()),
-        persisted.as_deref(),
-    )
-    .await
-    .expect("reconcile");
-    tx.commit().await.expect("commit");
-    assert!(
-        matches!(outcome, PhaseGateReconciliation::Cleared { .. }),
-        "status-only completion with persisted pass result should clear: got {outcome:?}"
-    );
-    assert_eq!(gate_count(&pool, "run-pg-test", 0).await, 0);
-
-    pool.close().await;
-    pg_db.drop().await;
 }

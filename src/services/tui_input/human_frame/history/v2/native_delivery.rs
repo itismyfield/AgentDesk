@@ -75,6 +75,65 @@ impl Delivered {
     }
 }
 
+/// First inputs with a cleaned-up native execution, keyed by channel, message and generation.
+pub fn settled_first_inputs(
+    path: &Path,
+    provider: &str,
+) -> Result<HashSet<(u64, u64, u64)>, String> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let migration::Decoded::V2(snapshot) = migration::decode(&raw)? else {
+        return Ok(HashSet::new());
+    };
+    let registrations = snapshot
+        .live
+        .iter()
+        .map(|bound| &bound.registration)
+        .chain(snapshot.planned.iter())
+        .chain(
+            snapshot
+                .passive
+                .iter()
+                .filter_map(|p| p.registration.as_ref()),
+        );
+    let mut settled = HashSet::new();
+    for registration in registrations.filter(|r| r.key["attempt"]["provider"] == provider) {
+        let Some(settlement) = &registration.native_settlement else {
+            continue;
+        };
+        if snapshot.version != 3 {
+            return Err("native frame history requires a v3 envelope".into());
+        }
+        if let Err(error) = settlement.validate(registration) {
+            tracing::warn!(
+                provider,
+                channel_id = settlement.ticket.channel_id,
+                message_id = registration.key["identity"]["primary"].as_u64(),
+                %error,
+                "skipping invalid native settlement during intake sweep"
+            );
+            continue;
+        }
+        if settlement.cleanup_complete
+            && settlement
+                .outcome
+                .as_ref()
+                .is_some_and(|o| o.disposition == native::Disposition::Executed)
+            && let Some(episode) = &settlement.ticket.owning_episode
+        {
+            settled.insert((
+                settlement.ticket.channel_id,
+                episode.user_message_id,
+                episode.generation,
+            ));
+        }
+    }
+    Ok(settled)
+}
+
 /// The boot records custody preserves, read once with the delivery evidence they are judged by.
 pub fn boot_custody_records(path: &Path, provider: &str) -> Result<Vec<Value>, String> {
     let raw = match std::fs::read_to_string(path) {

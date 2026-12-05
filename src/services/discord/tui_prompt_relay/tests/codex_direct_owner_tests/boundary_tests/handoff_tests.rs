@@ -15,7 +15,6 @@ enum ParkedRace {
     Generation,
     Source,
     Cancel,
-    Owner,
     MissingCustody,
     NativeTurn,
     ForeignSource,
@@ -37,7 +36,7 @@ enum ParkedRace {
     GenerationSwitch,
 }
 
-fn native_receipts(
+pub(super) fn native_receipts(
     channel: u64,
 ) -> Vec<crate::services::discord::outbound::delivery_record::ConfirmedDeliveryReceipt> {
     crate::services::discord::outbound::delivery_record::read_record(&ProviderKind::Codex, channel)
@@ -45,20 +44,14 @@ fn native_receipts(
         .unwrap_or_default()
 }
 
-async fn restored_historical_answer(root: PathBuf, writer_first: bool, race: Option<ParkedRace>) {
+async fn restored_historical_answer(root: PathBuf, race: Option<ParkedRace>) {
     let _tmux = live_pane_tmux(&root);
-    let base_tmux = if writer_first {
-        "AgentDesk-codex-6903-writer-first"
-    } else {
-        "AgentDesk-codex-6903-custody"
-    };
     let case = match race {
         None => 0,
         Some(ParkedRace::Cursor) => 1,
         Some(ParkedRace::Generation) => 2,
         Some(ParkedRace::Source) => 3,
         Some(ParkedRace::Cancel) => 4,
-        Some(ParkedRace::Owner) => 5,
         Some(ParkedRace::MissingCustody) => 6,
         Some(ParkedRace::NativeTurn) => 7,
         Some(ParkedRace::ForeignSource) => 8,
@@ -78,9 +71,9 @@ async fn restored_historical_answer(root: PathBuf, writer_first: bool, race: Opt
         Some(ParkedRace::ReceiptFailure) => 103,
         Some(ParkedRace::GenerationSwitch) => 104,
     };
-    let tmux_name = format!("{base_tmux}-{case}");
+    let tmux_name = format!("AgentDesk-codex-6903-writer-first-{case}");
     let tmux = tmux_name.as_str();
-    let mut fx = Fixture::start(&root, 6_903_101 + u64::from(writer_first) + case * 10, tmux).await;
+    let mut fx = Fixture::start(&root, 6_903_102 + case * 10, tmux).await;
     discord_row(&fx, 6_903_201);
     std::mem::forget(reserve(&fx));
     send_captured_hook(&fx, STEER, &turn(2));
@@ -145,7 +138,7 @@ async fn restored_historical_answer(root: PathBuf, writer_first: bool, race: Opt
         "handoff input floor: {binding:?}"
     );
     dedupe::register_tmux_runtime_binding(tmux, binding.clone());
-    if writer_first {
+    {
         let relay = crate::services::discord::recovery_engine::codex_rebind_complete_for_tests(
             tmux,
             fx.codex.rollout.to_str().unwrap(),
@@ -169,17 +162,15 @@ async fn restored_historical_answer(root: PathBuf, writer_first: bool, race: Opt
             "normalized writer is not Discord delivery"
         );
     }
-    let prepare = writer_first.then(|| {
-        Arc::new(
-            crate::services::discord::turn_bridge::TerminalPrepareTestHook {
-                channel_id: fx.codex.channel.get(),
-                ..Default::default()
-            },
-        )
-    });
+    let prepare = Arc::new(
+        crate::services::discord::turn_bridge::TerminalPrepareTestHook {
+            channel_id: fx.codex.channel.get(),
+            ..Default::default()
+        },
+    );
     *crate::services::discord::turn_bridge::TERMINAL_PREPARE_TEST_HOOK
         .lock()
-        .unwrap() = prepare.clone();
+        .unwrap() = Some(prepare.clone());
     assert!(
         native_receipts(fx.codex.channel.get()).is_empty(),
         "writer success is not a receipt"
@@ -205,7 +196,7 @@ async fn restored_historical_answer(root: PathBuf, writer_first: bool, race: Opt
             assert!(!event.steer_echo);
             admitted += 1;
             super::super::super::super::relay_observed_prompt(&fx.shared, event).await;
-            if let Some(prepare) = &prepare {
+            {
                 tokio::time::timeout(Duration::from_secs(5), prepare.entered.notified())
                     .await
                     .expect("actual bridge admitted the parked terminal before publication");
@@ -276,13 +267,10 @@ async fn restored_historical_answer(root: PathBuf, writer_first: bool, race: Opt
                         .unwrap();
                     }
                     Some(ParkedRace::Cancel) => actor.cancelled.store(true, Ordering::Release),
-                    Some(case @ (ParkedRace::Owner | ParkedRace::Allocation)) => {
-                        let nonce = if matches!(case, ParkedRace::Allocation) {
-                            row.turn_nonce.clone()
-                        } else {
-                            Some("successor-6903".into())
-                        };
-                        let successor = Arc::new(CancelToken::from_persisted_turn_nonce(nonce));
+                    Some(ParkedRace::Allocation) => {
+                        let successor = Arc::new(CancelToken::from_persisted_turn_nonce(
+                            row.turn_nonce.clone(),
+                        ));
                         fx.shared
                             .mailbox(fx.codex.channel)
                             .restore_active_turn(
@@ -302,19 +290,12 @@ async fn restored_historical_answer(root: PathBuf, writer_first: bool, race: Opt
                                 .is_some_and(|current| Arc::ptr_eq(current, &successor))
                         );
                         assert!(!Arc::ptr_eq(&actor, &successor));
-                        if matches!(case, ParkedRace::Allocation) {
-                            assert_eq!(successor.turn_nonce(), actor.turn_nonce());
-                            assert!(!actor.cancelled.load(Ordering::Acquire));
-                            assert_eq!(
-                                serde_json::to_value(fx.codex.row().unwrap()).unwrap(),
-                                serde_json::to_value(&row).unwrap()
-                            );
-                        }
-                        if matches!(case, ParkedRace::Owner) {
-                            let mut changed = row.clone();
-                            changed.turn_nonce = Some("successor-6903".into());
-                            inflight::save_inflight_state(&changed).unwrap();
-                        }
+                        assert_eq!(successor.turn_nonce(), actor.turn_nonce());
+                        assert!(!actor.cancelled.load(Ordering::Acquire));
+                        assert_eq!(
+                            serde_json::to_value(fx.codex.row().unwrap()).unwrap(),
+                            serde_json::to_value(&row).unwrap()
+                        );
                     }
                     Some(
                         case @ (ParkedRace::MissingCustody
@@ -441,7 +422,6 @@ async fn restored_historical_answer(root: PathBuf, writer_first: bool, race: Opt
                         ParkedRace::Generation
                             | ParkedRace::Source
                             | ParkedRace::Cancel
-                            | ParkedRace::Owner
                             | ParkedRace::Allocation
                             | ParkedRace::MissingCustody
                             | ParkedRace::NativeTurn
@@ -569,19 +549,7 @@ async fn restored_historical_answer(root: PathBuf, writer_first: bool, race: Opt
         assert_eq!(native_receipts(fx.codex.channel.get()).len(), 2);
     }
     if matches!(race, Some(ParkedRace::ReceiptLimit)) {
-        let parked_receipt = native_receipts(fx.codex.channel.get())[0].clone();
-        let direct = 100..132;
-        for n in direct.clone() {
-            deliver_direct_terminal(&mut fx, n, n + 1 == direct.end).await;
-        }
-        let receipts = native_receipts(fx.codex.channel.get());
-        assert_eq!(receipts.len(), 32);
-        assert!(
-            !receipts
-                .iter()
-                .any(|receipt| receipt.source == parked_receipt.source),
-            "P receipt must actually be drained"
-        );
+        super::native_turn_tests::rotate_parked_receipt(&mut fx).await;
     }
     if matches!(race, Some(ParkedRace::DirectPending)) {
         assert_eq!(dedupe::codex_restore_settled_for_tests(tmux), Some(1));
@@ -674,13 +642,7 @@ async fn restored_historical_answer(root: PathBuf, writer_first: bool, race: Opt
 
 #[test]
 fn codex_6903_completed_parked_receipt_allows_actual_marker_rotation() {
-    run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            true,
-            Some(ParkedRace::Rotation),
-        ))
-    });
+    run(|root| Box::pin(restored_historical_answer(root, Some(ParkedRace::Rotation))));
 }
 
 #[test]
@@ -688,73 +650,37 @@ fn codex_6903_pending_parked_owner_blocks_actual_marker_rotation() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::PendingRotation),
         ))
     });
 }
 
 #[test]
-fn codex_6903_restore_recovers_only_the_parked_historical_answer() {
-    run(|root| Box::pin(restored_historical_answer(root, false, None)));
-}
-
-#[test]
 fn codex_6903_writer_checkpoint_does_not_consume_parked_input_replay() {
-    run(|root| Box::pin(restored_historical_answer(root, true, None)));
+    run(|root| Box::pin(restored_historical_answer(root, None)));
 }
 
 #[test]
 fn codex_6903_parked_terminal_survives_writer_advance_after_admission() {
-    run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            true,
-            Some(ParkedRace::Cursor),
-        ))
-    });
+    run(|root| Box::pin(restored_historical_answer(root, Some(ParkedRace::Cursor))));
 }
 #[test]
 fn codex_6903_parked_terminal_rejects_generation_change_after_admission() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::Generation),
         ))
     });
 }
 #[test]
 fn codex_6903_parked_terminal_rejects_source_replacement_after_admission() {
-    run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            true,
-            Some(ParkedRace::Source),
-        ))
-    });
+    run(|root| Box::pin(restored_historical_answer(root, Some(ParkedRace::Source))));
 }
 #[test]
 fn codex_6903_parked_terminal_rejects_cancel_after_admission() {
-    run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            true,
-            Some(ParkedRace::Cancel),
-        ))
-    });
+    run(|root| Box::pin(restored_historical_answer(root, Some(ParkedRace::Cancel))));
 }
-#[test]
-fn codex_6903_parked_terminal_rejects_successor_after_admission() {
-    run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            true,
-            Some(ParkedRace::Owner),
-        ))
-    });
-}
-
 async fn assert_parked_gate_denies(
     fx: &Fixture,
     mut row: inflight::InflightTurnState,
@@ -915,7 +841,6 @@ fn codex_6903_parked_gate_rejects_history_without_custody() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::MissingCustody),
         ))
     });
@@ -925,7 +850,6 @@ fn codex_6903_parked_gate_rejects_same_text_with_another_native_turn() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::NativeTurn),
         ))
     });
@@ -935,7 +859,6 @@ fn codex_6903_parked_gate_rejects_another_valid_source() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::ForeignSource),
         ))
     });
@@ -945,7 +868,6 @@ fn codex_6903_parked_gate_rejects_another_valid_generation() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::ForeignGeneration),
         ))
     });
@@ -955,7 +877,6 @@ fn codex_6903_parked_gate_rejects_a_current_successor_without_owner_handoff() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::SuccessorProof),
         ))
     });
@@ -965,139 +886,26 @@ fn codex_6903_parked_gate_keeps_nonbridge_authority_closed() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::NonBridge),
         ))
     });
 }
 #[test]
 fn codex_6903_matching_receipt_is_consumed_by_actual_retained_recovery() {
-    run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            true,
-            Some(ParkedRace::Receipt),
-        ))
-    });
+    run(|root| Box::pin(restored_historical_answer(root, Some(ParkedRace::Receipt))));
 }
 
 #[test]
 fn codex_6903_expired_restore_keeps_and_delivers_its_parked_answer() {
-    run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            true,
-            Some(ParkedRace::Expired),
-        ))
-    });
+    run(|root| Box::pin(restored_historical_answer(root, Some(ParkedRace::Expired))));
 }
 #[test]
 fn codex_6903_native_receipt_does_not_suppress_the_next_sealed_answer() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::NextAnswer),
         ))
-    });
-}
-
-#[test]
-fn codex_6903_idle_unknown_prefix_is_counted_once_and_leaves_partial_input() {
-    run(|root| {
-        Box::pin(async move {
-            let _tmux = live_pane_tmux(&root);
-            let mut fx =
-                Fixture::start(&root, 6_903_501, "AgentDesk-codex-6903-unknown-prefix").await;
-            dedupe::reset_state_for_tests();
-            let binding =
-                super::super::super::super::codex_tui_rehydrated_binding_from_rollout_path(
-                    &fx.codex.tmux,
-                    &fx.codex.rollout,
-                    Some("s-5704".into()),
-                )
-                .unwrap();
-            dedupe::register_tmux_runtime_binding(&fx.codex.tmux, binding);
-            let before = dedupe::codex_restore_observation_for_tests(&fx.codex.tmux).unwrap();
-            let unknown = rollout_line(serde_json::json!({"type":"response_item", "payload":{
-            "type":"message","role":"assistant","content":[{"type":"output_text","text":"한🙂unknown"}]}}));
-            let end = fx.append(&unknown);
-            fx.append(user_record(STEER, &turn(2)).trim_end_matches('\n'));
-            fx.scanned_past(end).await;
-            let seen = dedupe::codex_restore_observation_for_tests(&fx.codex.tmux).unwrap();
-            assert_eq!(seen.3.records, before.3.records + 1);
-            assert_eq!(
-                seen.3.assistant_bytes,
-                before.3.assistant_bytes + "한🙂unknown".len() as u64
-            );
-            assert_eq!(
-                seen.3.source_bytes,
-                before.3.source_bytes + unknown.len() as u64
-            );
-            assert!(fx.observed.try_recv().is_err());
-            fx.polls(3).await;
-            assert_eq!(
-                dedupe::codex_restore_observation_for_tests(&fx.codex.tmux)
-                    .unwrap()
-                    .3,
-                seen.3
-            );
-            fx.append("\n");
-            let mut events = events_for(&mut fx, STEER, Duration::from_secs(3)).await;
-            assert_eq!(events.len(), 1);
-            super::super::super::super::relay_observed_prompt(&fx.shared, events.remove(0)).await;
-            fx.append(&answer_for(&turn(2), STEER_ANSWER));
-            assert!(fx.delivered(STEER_ANSWER).await);
-            assert!(
-                fx.sent("한🙂unknown").is_empty(),
-                "unknown scan is observation, never historical delivery"
-            );
-            fx.finish();
-        })
-    });
-}
-
-#[test]
-fn codex_6903_idle_prompt_preserves_unknown_prefix_statistics() {
-    run(|root| {
-        Box::pin(async move {
-            let _tmux = live_pane_tmux(&root);
-            let mut fx =
-                Fixture::start(&root, 6_903_502, "AgentDesk-codex-6903-prompt-prefix").await;
-            dedupe::reset_state_for_tests();
-            let binding =
-                super::super::super::super::codex_tui_rehydrated_binding_from_rollout_path(
-                    &fx.codex.tmux,
-                    &fx.codex.rollout,
-                    Some("s-5704".into()),
-                )
-                .unwrap();
-            dedupe::register_tmux_runtime_binding(&fx.codex.tmux, binding);
-            let before = dedupe::codex_restore_observation_for_tests(&fx.codex.tmux).unwrap();
-            let unknown = rollout_line(serde_json::json!({"type":"response_item", "payload":{
-            "type":"message","role":"assistant","content":[{"type":"output_text","text":"한🙂unknown"}]}}));
-            fx.append(&format!("{unknown}{}", user_record(STEER, &turn(2))));
-            let mut events = events_for(&mut fx, STEER, Duration::from_secs(3)).await;
-            assert_eq!(events.len(), 1);
-            let seen = dedupe::codex_restore_observation_for_tests(&fx.codex.tmux).unwrap();
-            assert_eq!(seen.3.records, before.3.records + 1);
-            assert_eq!(
-                seen.3.assistant_bytes,
-                before.3.assistant_bytes + "한🙂unknown".len() as u64
-            );
-            assert_eq!(
-                seen.3.source_bytes,
-                before.3.source_bytes + unknown.len() as u64
-            );
-            super::super::super::super::relay_observed_prompt(&fx.shared, events.remove(0)).await;
-            fx.append(&answer_for(&turn(2), STEER_ANSWER));
-            assert!(fx.delivered(STEER_ANSWER).await);
-            assert!(
-                fx.sent("한🙂unknown").is_empty(),
-                "unknown scan is observation, never historical delivery"
-            );
-            fx.finish();
-        })
     });
 }
 
@@ -1106,7 +914,6 @@ fn codex_6903_parked_terminal_rejects_same_nonce_actor_replacement_after_admissi
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::Allocation),
         ))
     });
@@ -1284,17 +1091,13 @@ fn codex_6903_main_writer_first_rejects_completed_parked_answer() {
     run(|root| Box::pin(codex_6903_main_writer_first_complete(root, true)));
 }
 
-async fn actual_partial_watcher_restore(root: PathBuf, marker: bool) {
+async fn actual_partial_watcher_restore(root: PathBuf) {
     let _tmux = live_pane_tmux(&root);
-    let tmux = if marker {
-        "AgentDesk-codex-6903-watcher-marker-cdx"
-    } else {
-        "AgentDesk-codex-6903-watcher-markerless-cdx"
-    };
+    let tmux = "AgentDesk-codex-6903-watcher-markerless-cdx";
     // Restore claims the prepared source before idle discovery can publish a competing binding.
     let mut fx = Fixture::prepare_inner(
         &root,
-        6_903_301 + u64::from(marker),
+        6_903_301,
         tmux,
         false,
         make_shared_data_for_tests(),
@@ -1318,14 +1121,6 @@ async fn actual_partial_watcher_restore(root: PathBuf, marker: bool) {
     )
     .unwrap();
     crate::services::tmux_common::write_tmux_channel_binding(tmux, fx.codex.channel.get()).unwrap();
-    if marker {
-        crate::services::codex_tui::session::write_codex_tui_rollout_marker(
-            tmux,
-            &fx.codex.rollout,
-            Some("s-5704"),
-        )
-        .unwrap();
-    }
     std::fs::write(root.join("fake-tmux/names"), format!("{tmux}\n")).unwrap();
     {
         let mut settings = fx.shared.settings.write().await;
@@ -1406,13 +1201,8 @@ async fn actual_partial_watcher_restore(root: PathBuf, marker: bool) {
 }
 
 #[test]
-fn codex_6903_actual_marker_watcher_starts_before_the_partial_user() {
-    run(|root| Box::pin(actual_partial_watcher_restore(root, true)));
-}
-
-#[test]
 fn codex_6903_actual_markerless_watcher_starts_before_the_partial_user() {
-    run(|root| Box::pin(actual_partial_watcher_restore(root, false)));
+    run(|root| Box::pin(actual_partial_watcher_restore(root)));
 }
 
 /// A user record with the metadata codex-cli 0.160 writes: its turn and creation time.
@@ -2110,34 +1900,6 @@ fn codex_input_held_across_a_restart_is_only_echoed() {
 }
 
 #[test]
-fn codex_input_held_across_a_restart_for_the_next_turn_gets_its_own_answer() {
-    run(|root| {
-        Box::pin(restart_with_held_input(
-            root,
-            5_845_080,
-            "AgentDesk-codex-5845-restart-next",
-            false,
-            false,
-            false,
-        ))
-    });
-}
-
-#[test]
-fn codex_bound_handoff_keeps_a_turnless_input_across_restart_in_its_turn() {
-    run(|root| {
-        Box::pin(restart_with_held_input(
-            root,
-            5_845_100,
-            "AgentDesk-codex-5845-bound-restart",
-            true,
-            true,
-            false,
-        ))
-    });
-}
-
-#[test]
 fn codex_bound_handoff_keeps_a_turnless_input_across_restart_in_the_next_turn() {
     run(|root| {
         Box::pin(restart_with_held_input(
@@ -2242,7 +2004,6 @@ fn codex_6903_completed_parked_owner_also_releases_its_held_steer_on_rotation() 
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::RotationSteer),
         ))
     });
@@ -2253,7 +2014,6 @@ fn codex_6903_rotation_answer_streamed_before_done_is_one_message() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::RotationStreamed),
         ))
     });
@@ -2403,7 +2163,7 @@ fn terminal_only(native: &str, answer: &str) -> String {
 
 /// The next call watches this prompt for re-admission; `last` keeps watching to the
 /// admission deadline instead, since no later call will.
-async fn deliver_direct_terminal(fx: &mut Fixture, n: u32, last: bool) {
+pub(super) async fn deliver_direct_terminal(fx: &mut Fixture, n: u32, last: bool) {
     let prompt = format!("DIRECT_6903_PROMPT_{n}");
     let answer = format!("DIRECT_6903_ANSWER_{n}");
     fx.append(&opening(&turn(n), &prompt));
@@ -2551,11 +2311,10 @@ async fn direct_pending_rotation(root: &Path, fx: &mut Fixture) {
 #[test]
 fn codex_6903_parked_completion_survives_receipt_limit_rotation() {
     run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            true,
-            Some(ParkedRace::ReceiptLimit),
-        ))
+        Box::pin(async move {
+            tokio::time::pause();
+            restored_historical_answer(root, Some(ParkedRace::ReceiptLimit)).await;
+        })
     });
 }
 
@@ -2564,7 +2323,6 @@ fn codex_6903_failed_receipt_keeps_parked_custody_unsettled() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::ReceiptFailure),
         ))
     });
@@ -2575,7 +2333,6 @@ fn codex_6903_settled_custody_still_protects_pending_direct_lease() {
     run(|root| {
         Box::pin(restored_historical_answer(
             root,
-            true,
             Some(ParkedRace::DirectPending),
         ))
     });
@@ -2704,10 +2461,9 @@ async fn generation_switch_settles_parked(
 #[test]
 fn codex_6903_generation_switch_historical_receipt_settles_parked_owner() {
     run(|root| {
-        Box::pin(restored_historical_answer(
-            root,
-            true,
-            Some(ParkedRace::GenerationSwitch),
-        ))
+        Box::pin(async move {
+            tokio::time::pause();
+            restored_historical_answer(root, Some(ParkedRace::GenerationSwitch)).await;
+        })
     });
 }

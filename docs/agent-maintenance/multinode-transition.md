@@ -483,6 +483,11 @@
 
 ## Worker-Local Side Effects
 
+- Node-local file sweeps (`storage.target_sweep`, `storage.tmp_pipeline_sweep`,
+  `storage.hang_dump_cleanup`): the `LocalMaintenance` entry of
+  `src/server/worker_registry.rs` (`WORKER_SPECS`) runs them on every node. Their run
+  records are keyed by host, `maintenance_job:<job>:<host>:*`, so one node's run never
+  defers another's; the shared `maintenance_job:<job>:*` rows stay with leader jobs.
 - Provider CLI and tmux execution: `src/services/claude.rs`
   (`execute_streaming_local_tmux`), `src/services/codex_tmux_wrapper.rs` (`run`),
   `src/services/qwen_tmux_wrapper.rs` (`run`).
@@ -1510,7 +1515,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   `cleanup_managed_worktree` guards (dirty/unmerged skip). **Multinode class:
   LEADER-ONLY maintenance job with worker-local side effects.** It is one of the
   `services::maintenance::jobs` registered on the production leader-only
-  `worker_registry::MaintenanceScheduler`, alongside `storage.target_sweep` and
+  `worker_registry::MaintenanceScheduler`, alongside
   maintenance jobs that own persistent PG-lease state
   (`voice.turn_link_gc` / `storage.cancel_tombstone_prune`). The sweep reads PG
   read-only (the active-dispatch + resumable-GUID keep-set), probes the
@@ -1658,7 +1663,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   node-local/runtime owner. No new multinode ownership, singleton, or lease
   assumption is introduced.
 - #3543 follow-up (OpenCode warm-server race/timeout hardening):
-  `opencode.rs` now marks a warm server as retiring before the exclusive
+  the OpenCode adapter (since removed) marked a warm server as retiring before the exclusive
   hard-kill fallback and rejects new leases on retiring servers; pre-SSE
   `/session` and `/prompt_async` REST calls use bounded request timeouts.
   This remains a worker-local provider process pool on the node that owns the

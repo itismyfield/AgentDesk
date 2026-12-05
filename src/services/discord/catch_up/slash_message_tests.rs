@@ -80,9 +80,5 @@ async fn check_slash_sweep(phase2: bool) {
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_skips_registered_human_slash_and_recovers_unknown() {
     check_slash_sweep(false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_skips_registered_human_slash_and_recovers_unknown() {
     check_slash_sweep(true).await;
 }

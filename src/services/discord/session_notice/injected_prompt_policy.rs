@@ -85,7 +85,7 @@ impl InjectedPromptClass {
 /// Two things disagreed — the note ("not an active turn") and the code (full
 /// active turn). We resolve it in favour of the NOTE: a session-resetting
 /// control creates no inflight at all, so there is nothing left to settle. The
-/// user still gets the same "머신 슬래시 명령" note.
+/// user gets a neutral note for the detected `/clear` command.
 ///
 /// `/loop` and `/compact` are deliberately excluded: they DO produce assistant
 /// output that must be relayed under a real turn (#3178), and `/compact` rewrites
@@ -105,7 +105,7 @@ impl InjectedPromptClass {
 /// what discriminates. Only the class is.
 ///
 /// That is safe today because the production evidence is the enveloped machine
-/// form (the Discord note reads "머신 슬래시 명령", which only that path emits),
+/// form (that path emits the `/clear` Discord note),
 /// and it is pinned by `a_bare_clear_without_the_command_envelope_bypasses_the_gate`
 /// below. It is nevertheless a coupling to the OBSERVED SHAPE of the prompt
 /// rather than to its meaning: if a future input path ever delivers a bare
@@ -390,6 +390,7 @@ pub fn format_slash_command_control_note(
     let (icon, label) = match kind {
         "/loop" => ("🔁", "자동 점검(/loop)"),
         "/compact" => ("🧹", "컨텍스트 정리(/compact)"),
+        "/clear" => ("⚙️", "대화 맥락을 초기화하는 /clear 명령을 감지했습니다."),
         _ => ("⚙️", "머신 슬래시 명령"),
     };
     let header = format!("{label} (tmux: {tmux_session_name}) — 시스템 주입 (활성 턴 아님)");
@@ -511,12 +512,12 @@ mod session_resetting_lifecycle_tests {
             "`/clear` rotates the session, so an inflight created for it is pinned \
              to a transcript that can never grow again and would wedge the channel"
         );
-        // The user-facing note is unchanged: the fix makes the code agree with it,
-        // it does not remove it.
+        let note =
+            format_slash_command_control_note("AgentDesk-claude-adk-cc", "/clear", CLEAR_ECHO);
+        assert!(note.contains("활성 턴 아님"), "{note}");
         assert!(
-            format_slash_command_control_note("AgentDesk-claude-adk-cc", "/clear", CLEAR_ECHO)
-                .contains("활성 턴 아님"),
-            "the `/clear` note must still render as a system injection"
+            note.contains("대화 맥락을 초기화하는 /clear 명령을 감지했습니다."),
+            "{note}"
         );
     }
 

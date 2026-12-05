@@ -3,7 +3,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, ErrorKind},
     path::Path,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 pub(super) fn sweep(root: &Path, now: SystemTime) {
@@ -25,6 +25,7 @@ pub(super) fn sweep(root: &Path, now: SystemTime) {
     let doctor = runtime.join("doctor");
     let startup = if fs::symlink_metadata(&doctor).is_ok_and(|meta| meta.is_dir())
         && let Ok(current) = crate::runtime_layout::boot_id::current_boot_id_at(root)
+        && let Some(cutoff) = startup_cutoff(root, cutoff)
     {
         prune(&doctor.join("startup"), cutoff, |name| {
             let Some((stem, suffix)) = name.split_once('.') else {
@@ -35,12 +36,44 @@ pub(super) fn sweep(root: &Path, now: SystemTime) {
     } else {
         0
     };
+    let checkpoints = last_message_checkpoints(&runtime.join("last_message"));
     tracing::info!(
         deploy,
         review,
         startup,
+        checkpoints,
         "runtime result retention completed"
     );
+}
+
+/// Standby nodes never run catch-up, so their checkpoint scans need the 7-day rule here.
+fn last_message_checkpoints(root: &Path) -> usize {
+    let Ok(providers) = fs::read_dir(root) else {
+        return 0;
+    };
+    providers
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| {
+            crate::services::maintenance::checkpoint_retention::prune_stale_checkpoint_files(
+                &entry.path(),
+                runtime_retention::RETENTION,
+            )
+        })
+        .sum()
+}
+
+/// Boot records the body census still observes stay past the 7-day rule until its window moves on.
+fn startup_cutoff(root: &Path, cutoff: SystemTime) -> Option<SystemTime> {
+    match crate::services::legacy_body_census::coverage_start(root) {
+        Ok(None) => Some(cutoff),
+        // The cutoff is inclusive and the window start is millisecond-precise.
+        Ok(Some(start)) => Some(cutoff.min(start.checked_sub(Duration::from_millis(1))?)),
+        Err(error) => {
+            tracing::warn!(%error, "census window unknown; keeping every boot record");
+            None
+        }
+    }
 }
 
 fn is_boot_id(stem: &str) -> bool {

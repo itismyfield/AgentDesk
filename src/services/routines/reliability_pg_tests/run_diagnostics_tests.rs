@@ -175,7 +175,7 @@ async fn i8117_failed_paused_notices_are_safe_and_nonturn_pg() {
             "one notice per run"
         );
         let (text, reason) = notices.last().unwrap();
-        assert!(text.contains("/routines"), "{text}");
+        assert!(text.contains("대시보드의 ‘루틴’ 화면"), "{text}");
         for raw in [
             "raw-error-fixture",
             "raw-preview-fixture",

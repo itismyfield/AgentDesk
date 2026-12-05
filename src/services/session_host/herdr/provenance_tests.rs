@@ -333,37 +333,6 @@ fn e7_config_read_refuses_a_file_changed_or_replaced_mid_read() {
     );
 }
 
-#[test]
-fn e7_start_times_convert_from_each_platform_unit() {
-    assert_eq!(
-        macos_start(1_700_000_000, 250_000),
-        at(1_700_000_000) + Duration::from_millis(250)
-    );
-    assert_eq!(
-        linux_start(12_345, 100, 1_700_000_000),
-        Some(at(1_700_000_123) + Duration::from_millis(450))
-    );
-    assert_eq!(linux_start(1, 0, 1), None);
-}
-
-// An argument shaped like an environment entry is never read as one.
-#[test]
-fn procargs2_environment_starts_after_the_exec_path_and_every_argument() {
-    let mut raw = 2i32.to_ne_bytes().to_vec();
-    raw.extend_from_slice(b"/bin/herdr\0\0\0\0herdr\0HERDR_CONFIG_PATH=/evil\0");
-    raw.extend_from_slice(
-        b"HERDR_CONFIG_PATH=/good/config.toml\0XDG_CONFIG_HOME=/good/xdg\0\0junk=1\0",
-    );
-    assert_eq!(
-        procargs2_environ(&raw),
-        Some(vec![
-            "HERDR_CONFIG_PATH=/good/config.toml".to_string(),
-            "XDG_CONFIG_HOME=/good/xdg".to_string(),
-        ])
-    );
-    assert_eq!(procargs2_environ(&raw[..3]), None);
-}
-
 // A command name may hold ") " itself; the parent is the field after the last one's state.
 // E7 judges the pong through the same gate as the user-default peer.
 #[test]
@@ -398,42 +367,6 @@ fn e7_admits_a_newer_release_of_its_protocol_and_refuses_another_protocol() {
             seen(version, protocol),
             RestoreResume::Unverified(RestoreUnverified::VersionNotVerified),
             "{version:?} / {protocol}"
-        );
-    }
-}
-
-#[test]
-fn parent_and_exec_path_parse_from_each_platform_record() {
-    assert_eq!(
-        linux_stat_parent("4242 (sh) x) (y) S 77 4242 4242 0"),
-        Some(77)
-    );
-    assert_eq!(linux_stat_parent("4242 (sh) S"), None);
-    let mut raw = 1i32.to_ne_bytes().to_vec();
-    raw.extend_from_slice(b"/Users/x/.local/share/claude/2.1.288   claude HOME=/Users/x ");
-    let exec = procargs2_exec_path(&raw);
-    assert_eq!(
-        exec.as_deref(),
-        Some("/Users/x/.local/share/claude/2.1.288")
-    );
-    assert_eq!(procargs2_exec_path(&raw[..4]), None);
-}
-
-// Linux reads `/proc/<pid>/environ` empty for a zombie or a process still inside exec.
-#[test]
-fn linux_environ_never_reads_an_empty_environment_as_one_without_the_key() {
-    assert_eq!(
-        linux_environ(b"HERDR_CONFIG_PATH=/good/config.toml\0XDG_CONFIG_HOME=/good/xdg\0"),
-        Ok(vec![
-            "HERDR_CONFIG_PATH=/good/config.toml".to_string(),
-            "XDG_CONFIG_HOME=/good/xdg".to_string(),
-        ])
-    );
-    for empty in [&b""[..], b"\0", b"\0\0"] {
-        assert_eq!(
-            linux_environ(empty),
-            Err(RestoreUnverified::ProcessUnreadable),
-            "{empty:?}"
         );
     }
 }

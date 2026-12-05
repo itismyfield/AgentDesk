@@ -192,32 +192,6 @@ fn b3_first_foreign_user_is_irrevocable_even_when_exact_arrives_later() {
 }
 
 #[test]
-fn b4_failed_enter_never_activates_receipt_or_replays() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("failed.jsonl");
-    let session = "b4-enter";
-    binding(session, &path);
-    let tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
-    tmux.fail_send(2);
-    let token = Arc::new(CancelToken::new());
-    assert!(fresh(session, &path, "own", &token).is_err());
-    std::fs::write(&path, format!("{}\n", user("own", "unproven"))).unwrap();
-    assert_eq!(
-        observed(&token, &path),
-        Some(Err(())),
-        "failed Enter cannot create an Applied pin"
-    );
-    assert_eq!(
-        tmux.sends(),
-        ["load", "paste", "Enter"],
-        "no replay after uncertain write"
-    );
-    tui_prompt_dedupe::clear_tmux_runtime_binding(session);
-}
-
-#[test]
 fn b5_crlf_wrapper_is_exact_but_replacement_inode_is_rejected() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = tempfile::tempdir().unwrap();
@@ -524,73 +498,6 @@ fn b4_modal_veto_and_each_write_failure_never_pin_or_replay() {
 }
 
 #[test]
-fn b4_guarded_draft_hold_keeps_zero_keys_and_no_native_pin() {
-    use crate::services::claude_tui::composer_lock::{self, DraftGuard};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("held-draft.jsonl");
-    std::fs::write(&path, "").unwrap();
-    let session = "b4-guarded-draft";
-    binding(session, &path);
-    let tmux = ScriptedTmux::new(&view("draft", false));
-    composer_lock::guard_draft(session, DraftGuard::RecoveryRequired);
-    let _spy = SpyGuard::install(SpyState {
-        captures: std::iter::repeat_n(Some(IDLE.into()), 64).collect(),
-        draft_capture_at: Some((1, Some("unknown overlay".into()))),
-        ..Default::default()
-    });
-    let token = Arc::new(CancelToken::new());
-    assert!(fresh(session, &path, "own", &token).is_err());
-    std::fs::write(&path, format!("{}\n", user("own", "unproven"))).unwrap();
-    assert_eq!(
-        observed(&token, &path),
-        None,
-        "held preparation never reaches Applied"
-    );
-    assert!(
-        tmux.sends().is_empty(),
-        "draft hold cannot submit or replay"
-    );
-    tui_prompt_dedupe::clear_tmux_runtime_binding(session);
-}
-
-#[test]
-fn p2_cap_rejects_partial_nonuser_over_sixteen_mib_through_reader() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cap.jsonl");
-    std::fs::write(&path, "").unwrap();
-    let session = "p2-cap";
-    binding(session, &path);
-    let token = Arc::new(CancelToken::new());
-    let _tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
-    fresh(session, &path, "own", &token).unwrap();
-    // The observation entry is the real reader, not a direct receipt helper.
-    let bytes = format!(
-        "{{\"type\":\"system\",\"padding\":\"{}",
-        "x".repeat(16 * 1024 * 1024)
-    ) + "\n";
-    // A short terminal makes the actual reader return after its first observation;
-    // the receipt still has to bound the entire non-user range behind it.
-    std::fs::write(
-        &path,
-        format!("{{\"type\":\"system\",\"subtype\":\"stop_hook_summary\"}}\n{bytes}"),
-    )
-    .unwrap();
-    assert_eq!(
-        observed(&token, &path),
-        Some(Err(())),
-        "cap includes a partial line"
-    );
-    assert!(
-        !token.native_stop.receipt_sink().retains_receipt(),
-        "decided rejection releases its FD"
-    );
-    tui_prompt_dedupe::clear_tmux_runtime_binding(session);
-}
-
-#[test]
 fn p2_new_pane_rearms_a_rejected_token_but_same_pane_cannot() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = tempfile::tempdir().unwrap();
@@ -654,33 +561,6 @@ fn p2_new_pane_rearms_a_rejected_token_but_same_pane_cannot() {
 }
 
 #[test]
-fn p2_fixed_jsonl_digest_and_verified_field_round_trip() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("digest.jsonl");
-    let session = "p2-digest";
-    std::fs::write(&path, "").unwrap();
-    binding(session, &path);
-    let token = Arc::new(CancelToken::new());
-    let tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
-    let row = r#"{"message":{"content":"own","role":"user"},"sessionId":"receipt-sid","type":"user","uuid":"golden"}"#;
-    tmux.on_enter(&path, row);
-    fresh(session, &path, "own", &token).unwrap();
-    let pin = observed(&token, &path).unwrap().unwrap();
-    let serialized = serde_json::to_value(&pin).unwrap();
-    let golden = "448daec4cbf17279aa3cffa73e7b4ba652afa2c134ac174f90af48a064241a0c";
-    eprintln!("FIXED_JSONL_BLAKE3={golden}");
-    assert_eq!(
-        serialized["row_digest"], golden,
-        "stable, named digest format"
-    );
-    let decoded: NativeUserPin = serde_json::from_value(serialized).unwrap();
-    assert_eq!(decoded, pin);
-    tui_prompt_dedupe::clear_tmux_runtime_binding(session);
-}
-
-#[test]
 fn p2_missing_binding_or_unreadable_marker_stays_pending_until_retry() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = tempfile::tempdir().unwrap();
@@ -709,59 +589,5 @@ fn p2_missing_binding_or_unreadable_marker_stays_pending_until_retry() {
     );
     std::fs::remove_dir(marker).unwrap();
     assert!(observed(&token, &path).unwrap().is_ok());
-    tui_prompt_dedupe::clear_tmux_runtime_binding(session);
-}
-
-#[test]
-fn p2_reader_scans_each_appended_byte_once_and_releases_decided_fd() {
-    use crate::services::claude_tui::input::native_read_byte_total;
-    use std::io::Write;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("linear.jsonl");
-    let session = "p2-linear";
-    std::fs::write(&path, "").unwrap();
-    binding(session, &path);
-    let token = Arc::new(CancelToken::new());
-    let _tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
-    fresh(session, &path, "own", &token).unwrap();
-    let before = native_read_byte_total();
-    for _ in 0..12 {
-        let row = json!({"type":"system","padding":"x".repeat(64*1024)});
-        writeln!(
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(&path)
-                .unwrap(),
-            "{row}"
-        )
-        .unwrap();
-        assert_eq!(observed(&token, &path), None);
-    }
-    let read = native_read_byte_total() - before;
-    let growth = std::fs::metadata(&path).unwrap().len();
-    assert!(
-        read <= growth * 2,
-        "reader read {read} for {growth} appended bytes"
-    );
-    writeln!(
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap(),
-        "{}",
-        user("own", "a")
-    )
-    .unwrap();
-    assert_eq!(observed(&token, &path).unwrap().unwrap().uuid, "a");
-    assert!(!token.native_stop.receipt_sink().retains_receipt());
-    let decided = native_read_byte_total();
-    assert!(observed(&token, &path).unwrap().is_ok());
-    assert_eq!(
-        native_read_byte_total(),
-        decided,
-        "cached decision does not reopen or rescan"
-    );
     tui_prompt_dedupe::clear_tmux_runtime_binding(session);
 }

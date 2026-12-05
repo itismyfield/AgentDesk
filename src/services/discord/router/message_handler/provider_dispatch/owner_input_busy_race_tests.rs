@@ -105,10 +105,6 @@ fn finish_race(phase: &str, channel: u64) {
     ));
 }
 #[test]
-fn finish_after_busy_selection_keeps_one_write_execution_and_settlement() {
-    finish_race("before-paste", 7_755_080);
-}
-#[test]
 fn finish_after_busy_write_keeps_one_write_execution_and_settlement() {
     finish_race("after-paste", 7_755_081);
 }

@@ -190,7 +190,7 @@ composer::when_idle 루프 (기존)
 - 위 14종은 `End`·terminal·activity를 바꾸지 않는다(`evidence.rs` 메타 갈래). 블록 다음 레코드는 `user`(2,377)·`api-request*`(3,281)·예약 실행(510)·compact(24)·EOF(68)였고, 블록 안에 턴 진행 레코드가 섞인 경우는 없었다.
 - `permission-mode`는 블록 안에 411번 나왔다. 하지만 resume 경로는 이것을 턴 시작 표지로 읽는다(`readiness_tests.rs` resume 사례). 그래서 `mode` 바로 다음일 때만 hard terminal을 지우지 않되 `barrier = offset`을 남긴다(`evidence.rs` permission-mode 갈래). `mode` 없이 혼자 나오면 실제 Claude가 쓰는 모양이 아니므로(최근 300개 transcript의 22,242개가 모두 `mode` 바로 다음) base처럼 terminal을 지우고 판독 불가로 남긴다. herdr busy late 경로(`host_input/busy/herdr.rs` `idle_ready`)가 이 판정으로 Unknown 소스를 hold한다(시험 `busy_entry_tests::late_tests`). 공유 observer(`tui_turn_state.rs:610`)가 `permission-mode`를 Unknown으로 읽는 것은 바꾸지 않고, readiness 쪽 `idle_reading`(`mod.rs:103`)이 "Unknown이고 hard terminal 뒤의 barrier뿐"이면 Idle로 본다.
 - `idle_metadata`의 attachment 목록(압축·resume이 다시 붙이는 `file`·`compact_file_reference`·`invoked_skills` 포함) 밖의 `attachment`, `api-request*`, 모르는 새 type은 지금처럼 `End::None`이다. 새 레코드 종류가 생기면 보수적으로 막는다.
-- 반례 검토: 블록이 다음 턴의 시작에 붙는다면 무시가 실행 중 턴을 숨긴다. `last-prompt` 값이 다음 프롬프트와 맞는 경우가 0이고, 블록 뒤의 다음 턴은 항상 자기 `user`/`api-request` 레코드로 시작했다. 이 레코드들은 지금처럼 `End::None`을 만든다(시험 `turn_records_after_the_metadata_still_run`).
+- 반례 검토: 블록이 다음 턴의 시작에 붙는다면 무시가 실행 중 턴을 숨긴다. `last-prompt` 값이 다음 프롬프트와 맞는 경우가 0이고, 블록 뒤의 다음 턴은 항상 자기 `user`/`api-request` 레코드로 시작했다. 이 레코드들은 지금처럼 `End::None`을 만든다.
 - hard terminal의 의미는 바꾸지 않으므로 상태 차트는 고치지 않는다(모델의 `tail="hard"`는 "마지막 의미 레코드가 terminal"이고, 메타 레코드는 의미 레코드가 아니다).
 
 ## 6. 재시작·부팅·incarnation 경로
@@ -202,7 +202,7 @@ composer::when_idle 루프 (기존)
 | herdr server 재시작(dcserver 생존) | 옛 nonce 항목이 남지만 Source가 바뀐다 | 새 nonce, created_at ≥ STARTED | T4로 제외. 새 Start 경로 |
 | 넘김 직후(tmux→herdr, herdr 넘김) | 넘김은 새 launch와 SessionStart를 만든다(`claude/herdr_turn/handoff.rs`) | 새 nonce | 넘김 뒤 dcserver를 재시작하지 않았다면 Start 경로. 넘김 뒤 재시작이면(게임-cc: 12:59 넘김, 15:25 재시작) 그 incarnation은 재시작보다 오래됐으므로 restored 대상 |
 | 넘김 도중 재시작 | `unfinished_handoff` 저널(V2) | 넘김 소유자가 정산 | D2와 같은 single-flight로 첫 입력 전 정산 |
-| 부팅 순서 | `STARTED`는 `dcserver.rs:969` `readiness::initialize()`에서 고정. 그 뒤에 `Runtime::new()`·모든 spawn·launch·복구 worker | 재시작 직후 복구가 띄운 incarnation은 created_at ≥ STARTED | T4로 제외(시험 `the_boot_clock_starts_before_any_new_incarnation`이 새 프로세스에서 init→launch는 거부, launch→init은 통과로 순서를 가른다) |
+| 부팅 순서 | `STARTED`는 `dcserver.rs:969` `readiness::initialize()`에서 고정. 그 뒤에 `Runtime::new()`·모든 spawn·launch·복구 worker | 재시작 직후 복구가 띄운 incarnation은 created_at ≥ STARTED | T4로 제외. 구현 당시에는 새 프로세스에서 init→launch가 거부되고 launch→init이 통과하는 순서를 확인했다. |
 
 ## 7. 인접 경로(같은 상태를 소비)
 
@@ -264,16 +264,16 @@ composer::when_idle 루프 (기존)
 | ID | 결과 | 시험 |
 |---|---|---|
 | Q1 | 키 1회, 두 번째 예약 거부, `not_sent` 뒤 다시 성립, 우리 턴 terminal이 floor를 넘김 | `restart_tests::a_launch_older_than_the_restart_is_ready_on_its_last_hard_terminal`, `composer_tests::a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen`(idle·MCP 배너·백그라운드 셸 = 전달) |
-| Q2 | 새 incarnation·교체된 파일·다른 source는 restored 아님 | `restart_tests::a_new_incarnation_or_a_moved_source_never_rests_on_the_restart_floor`, composer "new incarnation" = `Refused(Unproven)` |
+| Q2 | 새 incarnation·교체된 파일·다른 source는 restored 아님 | 구현 당시 source 교체 및 이동 fixture, composer "new incarnation" = `Refused(Unproven)` |
 | Q3 | 초안·modal = `Refused(Unknown)`(키 0), hook-running·turn-starting spinner = `Refused(Unproven)`(키 0). 초안 보류 front는 초안이 지워지면 감시가 깨워 키 1 | composer 같은 시험, `unproven_tests::a_restored_front_held_by_a_draft_wakes_once_the_draft_clears` |
 | Q4 | 코드 근거 §5.1 D3. row-end는 화면이 같은 execution에서 `ReadySameExecution`일 때만 inflight를 푼다. Q5로 화면이 그 턴을 보여 주므로 미기록 송신 위에 넣지 않는다. 모델 `LateAfter` GREEN, `LateBlind` RED. 복구 엔진 전체 통합 시험은 쓰지 않았다(§9) | composer hook-running 거부, 모델 |
 | Q5 | Claude Code 2.1.325, 격리 pane(운영 아님): 훅 대기 중 `✽ Marinating… (running UserPromptSubmit hooks… 1/2 · 2s)`, 훅 뒤 `✽ Fiddle-faddling…`. busy 파서가 둘 다 실행 중으로 읽는다. DESIGN_DELTA 없음 | composer `HOOK_RUNNING`, `TURN_STARTING` fixture |
 | Q6 | `1 shell still running`은 busy 아님, 전달 | composer `BACKGROUND_SHELL` fixture |
 | Q7 | 파일 교체 floor 미적용 | Q2 시험 |
-| Q8 | assistant·prompt·summary만·재시작 뒤 permission-mode·continuing Stop이면 restored 아님 | `restart_tests::anything_after_the_terminal_or_an_open_fence_keeps_the_floor` |
+| Q8 | assistant·prompt·summary만·재시작 뒤 permission-mode·continuing Stop이면 restored 아님 | 구현 당시 terminal 뒤 레코드 및 열린 fence fixture |
 | Q9 | 기존 Restarted 사례를 오래된 incarnation(전달, `Case::RestartedOld`)과 새 incarnation(retained)으로 나눴다 | `unproven_tests::an_idle_source_that_proves_nothing_ends_retained_and_a_running_one_waits` |
 | Q10 | 공유 `observe()`·tmux 경로 무변화 | 기존 `claude_tui::readiness` 시험 |
-| (B) | adk-cc 꼬리 = hard terminal 유지, 꼬리 뒤 턴 레코드 = 실행 중 | `restart_tests::a_turns_trailing_session_metadata_keeps_its_hard_terminal`, `restart_tests::turn_records_after_the_metadata_still_run` |
+| (B) | adk-cc 꼬리 = hard terminal 유지, 꼬리 뒤 턴 레코드 = 실행 중 | 구현 당시 턴 뒤 메타데이터 및 후속 턴 레코드 fixture |
 
 ## 12. 크기
 

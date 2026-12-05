@@ -360,54 +360,75 @@ pub(super) async fn assert_bridge_once(
 
 #[tokio::test(flavor = "current_thread")]
 async fn registered_and_routine_foreign_owners_drain_restored_fifo_pg() {
-    if isolated(concat!(
+    let test = concat!(
         module_path!(),
         "::registered_and_routine_foreign_owners_drain_restored_fifo_pg"
-    )) {
-        super::full_fifo_with_owners(None, Some(false)).await;
+    );
+    let cases = [
+        (
+            "registered_and_routine_foreign_owners_drain_restored_fifo_pg",
+            false,
+        ),
+        (
+            "no_core_registered_and_routine_foreign_owners_drain_restored_fifo_pg",
+            true,
+        ),
+    ];
+    let Some(case) = isolated_case(test, &cases) else {
+        return;
+    };
+    if !isolated(test) {
+        return;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn no_core_registered_and_routine_foreign_owners_drain_restored_fifo_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::no_core_registered_and_routine_foreign_owners_drain_restored_fifo_pg"
-    )) {
-        super::full_fifo_with_owners(None, Some(true)).await;
-    }
+    full_fifo_with_owners(None, Some(case)).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn missing_registered_owner_preserves_restored_fifo_pg() {
-    if isolated(concat!(
+    let test = concat!(
         module_path!(),
         "::missing_registered_owner_preserves_restored_fifo_pg"
-    )) {
-        missing_proof_holds(Evidence {
-            registry: false,
-            routine: true,
-            no_core: false,
-            metadata: Metadata::Exact,
-        })
-        .await;
+    );
+    let cases = [
+        (
+            "missing_registered_owner_preserves_restored_fifo_pg",
+            (false, true, false, Metadata::Exact),
+        ),
+        (
+            "missing_routine_receipt_preserves_restored_fifo_pg",
+            (true, false, false, Metadata::Exact),
+        ),
+        (
+            "no_core_missing_metadata_preserves_restored_fifo_pg",
+            (true, true, true, Metadata::Missing),
+        ),
+        (
+            "no_core_conflicting_metadata_identity_preserves_restored_fifo_pg",
+            (true, true, true, Metadata::Conflict),
+        ),
+        (
+            "no_core_missing_registered_owner_preserves_restored_fifo_pg",
+            (false, true, true, Metadata::Exact),
+        ),
+        (
+            "no_core_missing_routine_receipt_preserves_restored_fifo_pg",
+            (true, false, true, Metadata::Exact),
+        ),
+    ];
+    let Some(case) = isolated_case(test, &cases) else {
+        return;
+    };
+    if !isolated(test) {
+        return;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn missing_routine_receipt_preserves_restored_fifo_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_routine_receipt_preserves_restored_fifo_pg"
-    )) {
-        missing_proof_holds(Evidence {
-            registry: true,
-            routine: false,
-            no_core: false,
-            metadata: Metadata::Exact,
-        })
-        .await;
-    }
+    let (registry, routine, no_core, metadata) = case;
+    missing_proof_holds(Evidence {
+        registry,
+        routine,
+        no_core,
+        metadata,
+    })
+    .await;
 }
 
 async fn missing_proof_holds(evidence: Evidence) {

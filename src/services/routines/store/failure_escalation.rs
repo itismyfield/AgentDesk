@@ -79,7 +79,7 @@ fn pinned_limit(spec: Option<&Value>) -> usize {
 /// The N+1 command-bot message: ordinary Announce input, so it carries no non-turn provenance.
 pub fn incident_content(name: &str, class: &str, k: usize, paused: &str) -> String {
     format!(
-        "[실행 보기](/routines) · {name} · {class} · {k}회 연속 실패(N+1){paused}\n\
+        "루틴 {name} · {class} · {k}회 연속 실패(N+1){paused}\n{ROUTINE_HISTORY_GUIDANCE}\n\
          원인을 진단하고 조치해 주세요. 실패한 루틴을 다시 실행하지는 마세요."
     )
 }
@@ -184,7 +184,7 @@ impl RoutineStore {
             }
             HeadlessFailureEvent::Notice | HeadlessFailureEvent::AfterIncident => {
                 let content = format!(
-                    "루틴 {name} · {class} · {k}회 연속 실패{paused}\n[실행 이력](/routines)"
+                    "루틴 {name} · {class} · {k}회 연속 실패{paused}\n{ROUTINE_HISTORY_GUIDANCE}"
                 );
                 let session_key = if event == HeadlessFailureEvent::Notice {
                     format!("routine:{routine_id}:headless_failure:{run_id}")

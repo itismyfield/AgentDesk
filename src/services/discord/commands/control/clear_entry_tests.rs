@@ -23,7 +23,7 @@ use crate::services::turn_orchestrator::{
 };
 
 const OWNER: u64 = 1;
-const PROVIDER: ProviderKind = ProviderKind::OpenCode;
+const PROVIDER: ProviderKind = ProviderKind::Grok;
 const FAILED: &str = "⚠️ 일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
 const LANDED: &str = "⚠️ 일부 저장이 처음에 실패했지만 재시도로 완료했어요.";
 const STOP: &str = "⚠️ 실행 중이던 턴의 종료를 확인하지 못했어요.";
@@ -87,7 +87,7 @@ const FAULTS: [Fault; 13] = [
     Fault::StopRefused,
 ];
 
-/// An OpenCode runtime on PostgreSQL whose Discord REST calls land in a recorder.
+/// A Grok runtime on PostgreSQL whose Discord REST calls land in a recorder.
 struct Rig {
     api: Recorder,
     ctx: serenity::Context,
@@ -417,12 +417,9 @@ async fn run_matrix(entry: Entry) {
 
 #[tokio::test]
 async fn slash_clear_commits_and_warns_once_whatever_fails_pg() {
-    run_matrix(Entry::Slash).await;
-}
-
-#[tokio::test]
-async fn text_clear_commits_and_warns_once_whatever_fails_pg() {
-    run_matrix(Entry::Text).await;
+    for entry in [Entry::Slash, Entry::Text] {
+        run_matrix(entry).await;
+    }
 }
 
 fn v2_snapshot(channel: ChannelId) -> Value {
@@ -491,12 +488,9 @@ async fn run_v2_clear(entry: Entry) {
 
 #[tokio::test]
 async fn slash_clear_discards_v2_queue_and_retained_with_an_exact_count_pg() {
-    run_v2_clear(Entry::Slash).await;
-}
-
-#[tokio::test]
-async fn text_clear_discards_v2_queue_and_retained_with_an_exact_count_pg() {
-    run_v2_clear(Entry::Text).await;
+    for entry in [Entry::Slash, Entry::Text] {
+        run_v2_clear(entry).await;
+    }
 }
 
 /// Without a pool the clear still commits through both entries; the skipped boundary is warned.

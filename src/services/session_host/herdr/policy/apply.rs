@@ -47,10 +47,6 @@ pub(crate) struct ApplyPlan {
 /// Backups and the stable lock sidecar remain for explicit manual cleanup.
 #[derive(Debug)]
 pub(crate) struct Applied {
-    #[cfg(test)]
-    pub logical: PathBuf,
-    #[cfg(test)]
-    pub target: PathBuf,
     pub before_hash: Option<[u8; 32]>,
     pub after_hash: [u8; 32],
     pub backup: Option<PathBuf>,
@@ -231,10 +227,6 @@ pub(crate) fn apply(
                 return Err("missing unchanged source".into());
             };
             return Ok(Applied {
-                #[cfg(test)]
-                logical: plan.logical.clone(),
-                #[cfg(test)]
-                target: plan.target.clone(),
                 before_hash: Some(original.token.digest()),
                 after_hash: original.token.digest(),
                 backup: None,
@@ -327,10 +319,6 @@ pub(crate) fn apply(
             return Err("published target parent changed".into());
         }
         Ok(Applied {
-            #[cfg(test)]
-            logical: plan.logical.clone(),
-            #[cfg(test)]
-            target: plan.target.clone(),
             before_hash: match &plan.original {
                 Original::Existing(read) => Some(read.token.digest()),
                 Original::Missing(_) => None,

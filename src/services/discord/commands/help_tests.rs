@@ -41,7 +41,7 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
     for provider in [
         ProviderKind::Claude,
         ProviderKind::Codex,
-        ProviderKind::OpenCode,
+        ProviderKind::Grok,
     ] {
         let messages = build_slash_help_messages(&provider, &commands);
         assert_eq!(
@@ -54,6 +54,18 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
                 .iter()
                 .all(|message| message.chars().count() <= 2000)
         );
+        if matches!(provider, ProviderKind::Claude) {
+            let body = messages.join("\n");
+            assert!(body.contains("`/cancel-queued [message_id]`"));
+            assert!(body.contains("omit the ID"));
+            assert!(!body.contains("reaction remove"));
+            let listed: BTreeSet<&str> = body
+                .lines()
+                .filter_map(|line| line.strip_prefix("`!"))
+                .map(|rest| &rest[..rest.find([' ', '`']).unwrap_or(rest.len())])
+                .collect();
+            assert_eq!(listed, BTreeSet::from(["clear", "restart", "stop"]));
+        }
     }
 
     for enabled in [false, true] {
@@ -69,26 +81,8 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
             "risk tier block vs registration"
         );
     }
-}
 
-#[test]
-fn help_advertises_explicit_queue_cancellation_not_reaction_removal() {
-    let messages =
-        build_slash_help_messages(&ProviderKind::Claude, &run_bot_build_slash_commands());
-    let body = messages.join("\n");
-    assert!(body.contains("`/cancel-queued [message_id]`"));
-    assert!(body.contains("omit the ID"));
-    assert!(!body.contains("reaction remove"));
-}
-
-/// Retired slash commands stay out of the registration that the boot-time
-/// guild overwrite publishes, so Discord drops them.
-#[test]
-fn retired_slash_commands_are_not_registered() {
-    let registered: BTreeSet<String> = run_bot_build_slash_commands()
-        .iter()
-        .map(|command| command.name.to_string())
-        .collect();
+    // A boot-time guild overwrite removes retired slash commands.
     for retired in [
         "start",
         "receipt",
@@ -113,20 +107,70 @@ fn retired_slash_commands_are_not_registered() {
         "sessions",
         "deletesession",
     ] {
-        assert!(!registered.contains(retired), "/{retired} is registered");
+        assert!(
+            !commands.iter().any(|command| command.name == retired),
+            "/{retired} is registered"
+        );
     }
-}
 
-/// `/help` lists the three text session controls agents can send, and no
-/// other `!` command.
-#[test]
-fn help_lists_only_working_agent_text_commands() {
-    let body = build_slash_help_messages(&ProviderKind::Claude, &run_bot_build_slash_commands())
-        .join("\n");
-    let listed: BTreeSet<&str> = body
-        .lines()
-        .filter_map(|line| line.strip_prefix("`!"))
-        .map(|rest| &rest[..rest.find([' ', '`']).unwrap_or(rest.len())])
+    let registered = |name| {
+        commands
+            .iter()
+            .find(|command| command.name == name)
+            .expect("registered command")
+    };
+
+    assert_eq!(
+        super::super::slash_command_risk("/cancel-queued"),
+        super::super::CommandRisk::Mutating
+    );
+    assert!(!super::super::slash_command_risk("/cancel-queued").is_high_risk());
+
+    assert!(registered("system-prompt").slash_action.is_some());
+    assert!(
+        registered("system-prompt")
+            .description
+            .as_ref()
+            .is_some_and(|d| d.contains("system prompt"))
+    );
+
+    let command = registered("tool-call");
+    assert!(command.slash_action.is_some());
+    assert!(command.prefix_action.is_none());
+    assert_eq!(command.parameters.len(), 1);
+    assert_eq!(
+        command.parameters[0]
+            .choices
+            .iter()
+            .map(|choice| choice.name.as_ref())
+            .collect::<Vec<_>>(),
+        ["on", "off", "status"]
+    );
+    assert!(command.description.as_ref().unwrap().chars().count() <= 100);
+    assert_eq!(
+        super::super::slash_command_risk("/tool-call"),
+        super::super::CommandRisk::Mutating
+    );
+
+    let session_id = registered("resume")
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name == "session_id")
+        .expect("session_id parameter");
+    assert!(session_id.autocomplete_callback.is_some());
+
+    // Discord enforces the two registered period choices.
+    let command = registered("usage");
+    let period = command
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name == "period")
+        .expect("period parameter");
+    assert!(!period.required);
+    let choices: Vec<&str> = period
+        .choices
+        .iter()
+        .map(|choice| choice.name.as_ref())
         .collect();
-    assert_eq!(listed, BTreeSet::from(["clear", "restart", "stop"]));
+    assert_eq!(choices, ["ratelimit", "month"]);
 }
