@@ -212,9 +212,8 @@ jobs:
             # require cross-OS verification on macOS/Windows). Pure JS policy,
             # shell script, most CI metadata, and Node package changes are
             # excluded — those are still verified by the ubuntu Rust lane plus
-            # Lint/Script checks. Nightly runs Windows tests and macOS non-PG,
-            # non-lib tests daily. ci-pr.yml is included so edits to this Rust
-            # CI lane exercise its own Windows job.
+            # Lint/Script checks. ci-pr.yml is included so edits to these
+            # Rust CI lanes exercise the native compile jobs.
             #
             # Must include every compile-time Rust input. Audit before adding
             # new `include_str!`/`include_bytes!`/`sqlx::migrate!`/`build.rs`
@@ -514,6 +513,36 @@ jobs:
       - name: dashboard build/test
         run: ./scripts/verify-dashboard.sh
 
+  # Type-check the root and split-crate test harnesses on macOS (#8632).
+  check_macos_tests:
+    name: macOS workspace test compile
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUSTC_WRAPPER: ""
+      SCCACHE_GHA_ENABLED: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.1"
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          cache-bin: false
+          shared-key: cargo-dependencies-v2
+          save-if: false
+
+      - name: Check workspace libraries and tests
+        run: cargo check --workspace --lib --tests
+
   # Cross-OS Rust compile lane. The required-context judge makes this
   # conditionally required when `cross_os_rust` is true; unrelated paths may
   # skip it. Nightly retains the broader macOS/Windows test matrix.
@@ -537,12 +566,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS PR lane temporarily disabled to unblock issue throughput
-        # (2026-05-17). Agents run on macOS locally and verify
-        # `cargo build --bin agentdesk` before pushing, so PR-time macOS
-        # coverage is largely redundant. Nightly runs macOS non-PG, non-lib
-        # tests daily. Restore by adding `macos-latest` back to this matrix
-        # once issue backlog stabilises.
+        # The macOS workspace compile has its own job with a separate path gate.
         os: [windows-latest]
     steps:
       - uses: actions/checkout@v4

@@ -164,7 +164,6 @@ Backups and migration residues (`*.pre-*`, `*.bak`, `*.migrated`, plus the one-s
 
 ## Deprecated References
 
-- `docs/architecture.md` is retained for historical architecture context and is marked deprecated. Its migration-era `role_map.json` references and old policy filenames such as `review-policy.js`, `timeout-policy.js`, and `reward-policy.js` are not canonical write targets.
 - `~/.adk/release/config/bot_settings.json.migrated` was archived into `~/.adk/release/config/.backups/2026-04-24/` by `scripts/archive-config-backups.sh` on 2026-04-24 (#1098). The canonical surface is `agentdesk.yaml`; do not reintroduce legacy snapshot files beside canonical config.
 
 ## Code-Side Companion

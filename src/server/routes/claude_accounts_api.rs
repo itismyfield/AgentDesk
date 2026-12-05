@@ -168,11 +168,11 @@ impl From<&ClaudeAccount> for AccountView {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct UsageView {
-    five_hour: Option<UsageWindowView>,
-    seven_day: Option<UsageWindowView>,
+pub(super) struct UsageView {
+    pub(super) five_hour: Option<UsageWindowView>,
+    pub(super) seven_day: Option<UsageWindowView>,
     #[serde(rename = "7d Fable", skip_serializing_if = "Option::is_none")]
-    fable: Option<UsageWindowView>,
+    pub(super) fable: Option<UsageWindowView>,
     #[serde(rename = "7d Opus", skip_serializing_if = "Option::is_none")]
     opus: Option<UsageWindowView>,
     #[serde(rename = "7d Sonnet", skip_serializing_if = "Option::is_none")]
@@ -212,9 +212,9 @@ fn model_window(usage: &ClaudeAccountUsage, key: &str, model: &str) -> Option<Us
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct UsageWindowView {
-    pct: Option<f64>,
-    resets_at: Option<DateTime<chrono::FixedOffset>>,
+pub(super) struct UsageWindowView {
+    pub(super) pct: Option<f64>,
+    pub(super) resets_at: Option<DateTime<chrono::FixedOffset>>,
 }
 
 impl From<&ClaudeAccountUsageWindow> for UsageWindowView {
