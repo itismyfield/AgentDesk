@@ -15,14 +15,16 @@ use crate::services::platform::apply_binary_resolution;
 
 pub(crate) mod backoff;
 mod codex_usage;
+mod openai_usage;
 
 pub(super) use codex_usage::fetch_codex_oauth_usage;
+use openai_usage::fetch_openai_rate_limits;
 
 use super::rate_limit_fetch;
 use super::rate_limit_headers::{parse_header_i64, parse_header_reset};
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
-    fetch_openai_rate_limits, refresh_dispatch_gate_snapshots, upsert_rate_limit_cache_entry,
+    refresh_dispatch_gate_snapshots, upsert_rate_limit_cache_entry,
 };
 
 type Buckets = Vec<serde_json::Value>;
@@ -546,6 +548,36 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[test]
+    fn openai_rate_limits_keep_header_bucket_contract() {
+        use super::openai_usage::buckets_from_headers;
+
+        let mut headers = HeaderMap::new();
+        headers.insert("x-ratelimit-limit-tokens", "1000".parse().unwrap());
+        headers.insert("x-ratelimit-limit-requests", "60".parse().unwrap());
+        headers.insert("x-ratelimit-remaining-requests", "42".parse().unwrap());
+        headers.insert(
+            "x-ratelimit-reset-requests",
+            "2000-01-01T00:00:00Z".parse().unwrap(),
+        );
+
+        let requests = serde_json::json!({
+            "name": "requests", "limit": 60, "used": 18, "remaining": 42, "reset": 946_684_800,
+        });
+        let tokens = serde_json::json!({
+            "name": "tokens", "limit": 1000, "used": 0, "remaining": 1000, "reset": 0,
+        });
+        assert_eq!(
+            buckets_from_headers(&headers),
+            vec![requests, tokens.clone()]
+        );
+
+        headers.remove("x-ratelimit-limit-requests");
+        assert_eq!(buckets_from_headers(&headers), vec![tokens]);
+        headers.remove("x-ratelimit-limit-tokens");
+        assert!(buckets_from_headers(&headers).is_empty());
     }
 
     #[test]
