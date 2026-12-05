@@ -88,7 +88,10 @@ async fn persist_model_picker_notice(
     } else if changed {
         model_picker_submit_notice(
             saved,
-            shared.overrides.session_reset_pending.contains(&channel),
+            shared
+                .overrides
+                .model_session_reset_pending
+                .contains(&channel),
         )
     } else {
         model_picker_no_change_notice()
@@ -99,7 +102,7 @@ fn model_picker_submit_notice(saved_model: Option<&str>, reset_pending: bool) ->
     let session_note = if reset_pending {
         "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
     } else {
-        "기존 세션은 리셋하지 않습니다. 저장한 기본값은 새 세션에 사용됩니다."
+        "현재 대화는 유지됩니다. 저장한 모델은 새 세션을 시작할 때 적용됩니다."
     };
     match saved_model {
         Some(model) => format!("모델 설정을 `{model}`로 저장했습니다. {session_note}"),
