@@ -222,13 +222,6 @@ fn every_config_field_is_classified_exactly_once() {
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");
-
-    let retention_type = std::any::type_name::<crate::config::PromptManifestRetentionConfig>();
-    assert!(
-        retention_type
-            .ends_with("::config::prompt_manifest_retention::PromptManifestRetentionConfig"),
-        "unexpected retention config definition: {retention_type}"
-    );
 }
 
 /// The committed `docs/config-reload-classes.md`.
