@@ -2986,7 +2986,11 @@ async fn a_parent_turn_releases_its_next_input_while_the_async_agent_is_running_
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let f = Fixture::at(runtime.path().join("runtime/async-parent.json"), 81489874, true);
+    let f = Fixture::at(
+        runtime.path().join("runtime/async-parent.json"),
+        81489874,
+        true,
+    );
     let path = &f.ticket.source.as_ref().unwrap().transcript;
     let stamp = chrono::Utc::now();
     let rows = [
@@ -3011,7 +3015,12 @@ async fn a_parent_turn_releases_its_next_input_while_the_async_agent_is_running_
     let (key, actor) = b2b_active(&f, &shared).await;
     b2b_row(&f);
     supply_register(&f, &shared, key, Some(actor.clone())).await;
-    shared.turn_finalizer.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
+    shared.turn_finalizer.register_start(
+        key,
+        ProviderKind::Claude,
+        RelayOwnerKind::Watcher,
+        &shared,
+    );
     let mut events = subscribe_turn_completion_events(&shared);
     let mut capture = SupplyCapture::new(&f, &runtime.path().join("async-parent-store"), true);
 
@@ -3020,14 +3029,25 @@ async fn a_parent_turn_releases_its_next_input_while_the_async_agent_is_running_
     let mailbox = shared.mailbox(key.channel_id);
     admit_control_next_head(&mailbox, f.ticket.channel_id, runtime.path()).await;
     await_within(capture.poll(&shared), Duration::from_secs(2)).await;
-    let settled = || f.history.native_settlement("native-fixture", &f.ticket).unwrap();
+    let settled = || {
+        f.history
+            .native_settlement("native-fixture", &f.ticket)
+            .unwrap()
+    };
     let parent = settled();
-    assert_eq!(parent.outcome.as_ref().map(|outcome| &outcome.disposition), Some(&Disposition::Executed));
+    assert_eq!(
+        parent.outcome.as_ref().map(|outcome| &outcome.disposition),
+        Some(&Disposition::Executed)
+    );
     assert!(parent.cleanup_complete);
     assert!(events.try_recv().unwrap().queue_is_eligible());
-    assert!(crate::services::discord::inflight::load_inflight_state_read_only(
-        &ProviderKind::Claude, f.ticket.channel_id
-    ).is_none());
+    assert!(
+        crate::services::discord::inflight::load_inflight_state_read_only(
+            &ProviderKind::Claude,
+            f.ticket.channel_id
+        )
+        .is_none()
+    );
     drive_control_next_head(mailbox, f.ticket.channel_id).await;
 
     let note = "<task-notification><task-id>background-1</task-id><status>completed</status></task-notification>";
@@ -3048,7 +3068,10 @@ async fn a_parent_turn_releases_its_next_input_while_the_async_agent_is_running_
     }
     await_within(capture.poll(&shared), Duration::from_secs(2)).await;
     assert_eq!(settled().outcome, parent.outcome);
-    assert!(events.try_recv().is_err(), "the notification cannot settle the parent again");
+    assert!(
+        events.try_recv().is_err(),
+        "the notification cannot settle the parent again"
+    );
     pool.close().await;
     db.drop().await;
 }
