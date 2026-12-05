@@ -1,0 +1,138 @@
+diff --git a/lane/cargo-shim/cargo b/lane/cargo-shim/cargo
+index 6494d42..8555c6d 100755
+--- a/lane/cargo-shim/cargo
++++ b/lane/cargo-shim/cargo
+@@ -357,8 +357,7 @@ def waiters_ahead(mine, prefix):
+         ahead += key < mine
+     return ahead
+
+-# A non-CI waiter queued this long may take a slot kept for CI, and CI queued after it waits for it (main 11-28 10:31: WSL lanes
+-# with 1 of 2 slots waited 2 h while the CI slot sat idle).
++# A non-CI waiter queued this long has priority for slots in the lane pool.
+ AGING_S = int(os.environ.get("ADK_CARGO_AGING_S") or 1800)
+ MAIN_CHECK_S = int(os.environ.get("ADK_LANE_MAIN_PRECHECK_AFTER_S") or 1800)
+ _main_checked = []
+@@ -1211,7 +1210,8 @@ wait_for_disk()
+ slots = max(1, int(configured_slots()))
+ os.makedirs(lock_dir, exist_ok=True)
+ fds = [_lk(os.path.join(lock_dir, f"slot{i}.lock")) for i in range(slots)]
+-pool = fds if is_ci else fds[:max(1, slots - ci_reserve())]
++ci_keep = ci_reserve()
++pool = fds if is_ci else fds[:max(1, slots - ci_keep)]
+ if yield_ci:
+     ci_noted = False
+     while ci_worker_running():
+@@ -1254,17 +1254,17 @@ while held is None:
+     if aged is None and not is_ci and time.time() - started >= AGING_S:
+         aged = os.path.join(lock_dir, f"aged-{turn[0]}-{turn[1]}")
+         open(aged, "w").close()
+-        print(f"[cargo-slot] AGED waited {AGING_S // 60} min; may take the CI slot and goes before CI queued later (keep waiting)", file=sys.stderr, flush=True)
++        print(f"[cargo-slot] AGED waited {AGING_S // 60} min; has priority for a lane slot (keep waiting)", file=sys.stderr, flush=True)
+     spare_ok = slots <= 2 or not pressured()
+     outside = outside_builds()
+     ahead = 0 if prio else waiters_ahead(turn, "wait-")
+     # A later waiter tries only when enough slots are free for everyone queued before it.
+     may = (is_ci or not outranked("prio-", (prank, turn[0]))) if prio else not priority_waiting() and (not ahead or ahead < free_slots(spare_ok))
+     if aged:
+-        may = waiters_ahead(turn, "aged-") < free_slots(spare_ok, fds)
+-    elif is_ci and waiters_ahead(turn, "aged-"):
++        may = waiters_ahead(turn, "aged-") < free_slots(spare_ok)
++    elif is_ci and not ci_keep and waiters_ahead(turn, "aged-"):
+         may = False
+-    for i, fd in enumerate((fds if aged else pool) if may else []):
++    for i, fd in enumerate(pool if may else []):
+         if i >= 2 and not spare_ok:
+             continue
+         try:
+diff --git a/lane/test_cargo_shim.py b/lane/test_cargo_shim.py
+index d4c9a09..b28af00 100644
+--- a/lane/test_cargo_shim.py
++++ b/lane/test_cargo_shim.py
+@@ -547,30 +547,31 @@ class CargoShimCiReserve(unittest.TestCase):
+
+
+ class CargoShimAging(unittest.TestCase):
+-    # 11-28 WSL: with 1 of 2 slots kept for CI, lane builds waited 2 h while the CI slot sat idle (main 10:31 aging).
++    # An aged lane gets priority for shared slots while CI retains its reserved slot.
+     setUp, start, reap, events, wait_for = (getattr(CargoShimPostreviewClass, n) for n in ("setUp", "start", "reap", "events", "wait_for"))
+
+-    def test_an_aged_lane_takes_the_idle_ci_slot(self):
++    def test_an_aged_lane_leaves_the_idle_ci_slot_reserved(self):
+         self.env.update(ADK_CARGO_SLOTS="2", ADK_CARGO_CI_RESERVE="1", ADK_CARGO_AGING_S="1")
+         a = self.start("a", "6"); self.wait_for("+ a")
+         b = self.start("b", "0")
+         _, err = b.communicate(timeout=20)
+         self.assertEqual(b.returncode, 0, err)
+-        self.assertEqual(self.events(), ["+ a", "+ b", "- b"])
++        self.assertEqual(self.events(), ["+ a", "- a", "+ b", "- b"])
+         self.assertIn("AGED waited 0 min", err)
+         a.communicate(timeout=30)
+
+-    def test_ci_queued_after_an_aged_lane_waits_for_it(self):
+-        self.env.update(ADK_CARGO_SLOTS="2", ADK_CARGO_CI_RESERVE="1", ADK_CARGO_AGING_S="1")
++    def test_ci_queued_after_an_aged_lane_takes_the_reserved_slot(self):
++        self.env.update(ADK_CARGO_SLOTS="2", ADK_CARGO_CI_RESERVE="1", ADK_CARGO_AGING_S="0")
+         a = self.start("a", "12"); self.wait_for("+ a")
+         ci1 = self.start("ci1", "5", GITHUB_ACTIONS="true", ADK_CARGO_PRIORITY="1"); self.wait_for("+ ci1")
+-        b = self.start("b", "0"); time.sleep(3)
++        b = self.start("b", "0")
++        self.assertTrue(select.select([b.stderr], [], [], 10)[0], "lane did not enter the aging queue")
++        self.assertIn("AGED waited 0 min", b.stderr.readline())
+         ci2 = self.start("ci2", "0", GITHUB_ACTIONS="true", ADK_CARGO_PRIORITY="1")
+         for p in (b, ci2, ci1, a):
+-            p.communicate(timeout=40)
+-        ev = self.events()
+-        self.assertLess(ev.index("+ b"), ev.index("+ ci2"), ev)
+-        self.assertLess(ev.index("- ci1"), ev.index("+ b"), ev)
++            _, err = p.communicate(timeout=30)
++            self.assertEqual(p.returncode, 0, err)
++        self.assertEqual(self.events(), ["+ a", "+ ci1", "- ci1", "+ ci2", "- ci2", "- a", "+ b", "- b"])
+
+     def test_a_fresh_lane_still_leaves_the_ci_slot(self):
+         self.env.update(ADK_CARGO_SLOTS="2", ADK_CARGO_CI_RESERVE="1")
+diff --git a/wsl-runner/shim/cargo b/wsl-runner/shim/cargo
+index f0dfad0..fcd4904 100755
+--- a/wsl-runner/shim/cargo
++++ b/wsl-runner/shim/cargo
+@@ -287,8 +287,7 @@ def waiters_ahead(mine, prefix):
+         ahead += key < mine
+     return ahead
+
+-# A non-CI waiter queued this long may take a slot kept for CI, and CI queued after it waits for it (main 11-28 10:31: WSL lanes
+-# with 1 of 2 slots waited 2 h while the CI slot sat idle).
++# A non-CI waiter queued this long has priority for slots in the lane pool.
+ AGING_S = int(os.environ.get("ADK_CARGO_AGING_S") or 1800)
+ MAIN_CHECK_S = int(os.environ.get("ADK_LANE_MAIN_PRECHECK_AFTER_S") or 1800)
+ _main_checked = []
+@@ -896,7 +895,8 @@ wait_for_disk()
+ slots = max(1, int(configured_slots()))
+ os.makedirs(lock_dir, exist_ok=True)
+ fds = [_lk(os.path.join(lock_dir, f"slot{i}.lock")) for i in range(slots)]
+-pool = fds if is_ci else fds[:max(1, slots - ci_reserve())]
++ci_keep = ci_reserve()
++pool = fds if is_ci else fds[:max(1, slots - ci_keep)]
+ if yield_ci:
+     ci_noted = False
+     while ci_worker_running():
+@@ -936,17 +936,17 @@ while held is None:
+     if aged is None and not is_ci and time.time() - started >= AGING_S:
+         aged = os.path.join(lock_dir, f"aged-{turn[0]}-{turn[1]}")
+         open(aged, "w").close()
+-        print(f"[cargo-slot] AGED waited {AGING_S // 60} min; may take the CI slot and goes before CI queued later (keep waiting)", file=sys.stderr, flush=True)
++        print(f"[cargo-slot] AGED waited {AGING_S // 60} min; has priority for a lane slot (keep waiting)", file=sys.stderr, flush=True)
+     spare_ok = slots <= 2 or not pressured()
+     outside = outside_builds()
+     ahead = 0 if prio else waiters_ahead(turn, "wait-")
+     # A later waiter tries only when enough slots are free for everyone queued before it.
+     may = (is_ci or not outranked("prio-", (prank, turn[0]))) if prio else not priority_waiting() and (not ahead or ahead < free_slots(spare_ok))
+     if aged:
+-        may = waiters_ahead(turn, "aged-") < free_slots(spare_ok, fds)
+-    elif is_ci and waiters_ahead(turn, "aged-"):
++        may = waiters_ahead(turn, "aged-") < free_slots(spare_ok)
++    elif is_ci and not ci_keep and waiters_ahead(turn, "aged-"):
+         may = False
+-    for i, fd in enumerate((fds if aged else pool) if may else []):
++    for i, fd in enumerate(pool if may else []):
+         if i >= 2 and not spare_ok:
+             continue
+         try:
