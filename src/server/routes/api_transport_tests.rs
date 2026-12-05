@@ -8,6 +8,110 @@ use serde_json::json;
 use std::{io::Read, net::SocketAddr};
 use tower::ServiceExt;
 
+#[test]
+fn quota_contract_projects_local_cli_observations() {
+    use super::local_quotas::local_response;
+    use crate::services::cswap::{ClaudeAccountsResponse, ClaudeAccountsStatus, CswapError};
+
+    let unknown = serde_json::to_value(local_response(
+        "test-node".into(),
+        None,
+        Err(CswapError::NotInstalled),
+        None,
+        None,
+    ))
+    .unwrap();
+    for provider in unknown["providers"].as_array().unwrap() {
+        assert_eq!(provider["status"], "unavailable");
+        assert_eq!(provider["accounts"], json!([]));
+    }
+
+    let now = chrono::Utc::now();
+    let claude = ClaudeAccountsResponse {
+        schema_version: 1,
+        status: ClaudeAccountsStatus::UsageDataStale,
+        hostname: "test-node".into(),
+        instance_id: None,
+        fetched_at: now,
+        served_at: now,
+        cache_ttl_seconds: 60,
+        usage_data_stale: true,
+        stale_reason: Some("token-fixture".into()),
+        active_account_number: Some(3),
+        accounts: serde_json::from_value(json!([{
+            "number": 3, "active": true, "email": "fixture@example.test",
+            "usage": {
+                "fiveHour": {"pct": 0, "resetsAt": "2026-12-04T00:00:00Z"},
+                "scoped": [{"name": "Fable", "pct": 12.5, "resetsAt": "invalid"}]
+            }
+        }]))
+        .unwrap(),
+    };
+    let codex = serde_json::from_value(json!([{
+        "provider": "openai", "type": "codex", "id": "fixture@example.test", "paused": false,
+        "quota": {"shortPercent": 0, "shortWindowSeconds": 18000, "shortResetAt": 1796342400,
+            "weeklyResetAt": 0, "updatedAt": 1_796_342_400_000_i64},
+        "credits": {"balance": "124.75"}, "label": "token-fixture"
+    }]))
+    .unwrap();
+    let antigravity = serde_json::from_value(json!([{
+        "provider": "google-antigravity", "type": "oauth", "id": "fixture-slot", "active": true,
+        "quota": {"fiveHourPercent": 0, "weeklyPercent": 0}
+    }]))
+    .unwrap();
+    let response = serde_json::to_value(local_response(
+        "test-node".into(),
+        Some("fixture-node".into()),
+        Ok(claude),
+        Some(codex),
+        Some(antigravity),
+    ))
+    .unwrap();
+    assert_eq!(response["hostname"], "test-node");
+    assert_eq!(response["instance_id"], "fixture-node");
+    let providers = response["providers"].as_array().unwrap();
+    assert_eq!(providers[0]["status"], "stale");
+    let claude = &providers[0]["accounts"][0];
+    assert_eq!(claude["slot_id"], "3");
+    assert_eq!(claude["label"], "#3");
+    assert!(claude["paused"].is_null());
+    assert_eq!(
+        claude["windows"],
+        json!({
+            "5h": {"unit":"percent", "used":0.0, "resets_at_kst":"2026-12-04T09:00:00+09:00"},
+            "7d": {"unit":"percent", "used":null, "resets_at_kst":null},
+            "fable_7d": {"unit":"percent", "used":12.5, "resets_at_kst":null}
+        })
+    );
+    let codex = &providers[1]["accounts"][0];
+    assert_eq!(codex["paused"], false);
+    assert_eq!(
+        codex["windows"]["credits"],
+        json!({
+            "unit":"credits", "used":null, "balance":124.75, "resets_at_kst":null
+        })
+    );
+    assert_eq!(codex["windows"]["5h"], claude["windows"]["5h"]);
+    assert_eq!(codex["windows"]["7d"], claude["windows"]["7d"]);
+    assert!(codex["measured_at"].is_string());
+    for (entry, name) in providers[2..]
+        .iter()
+        .zip(["antigravity_claude", "antigravity_gemini"])
+    {
+        assert_eq!(entry["provider"], name);
+        assert_eq!(
+            entry["accounts"][0]["windows"]["usage"],
+            json!({
+                "unit":"percent", "used":null, "resets_at_kst":null
+            })
+        );
+        assert!(entry["accounts"][0]["measured_at"].is_null());
+    }
+    for private in ["fixture@example.test", "token-fixture", "fixture-slot"] {
+        assert!(!response.to_string().contains(private));
+    }
+}
+
 pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> AppState {
     let mut config = crate::config::Config::default();
     if let Some(auth_token) = auth_token {
