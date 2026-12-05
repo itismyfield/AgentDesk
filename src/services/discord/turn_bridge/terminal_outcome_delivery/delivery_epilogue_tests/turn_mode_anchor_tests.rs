@@ -269,7 +269,7 @@ fn assert_held(case: &str, delivered: &Delivered) {
 /// binding the list leaves out is held, and a non-TUI channel in the same config stays Legacy's.
 #[tokio::test]
 async fn o_delegated_tui_body_is_cut_on_direct_gateways_but_not_headless() {
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, ProcessBackend};
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, LegacyTmuxWrapper};
     use crate::services::tui_o::channel_policy::Adoption;
     // Alarms are process-wide, so the cases run in this order in a process of their own.
     if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
@@ -291,8 +291,8 @@ async fn o_delegated_tui_body_is_cut_on_direct_gateways_but_not_headless() {
     );
     let listed = || serde_json::json!({"channels": [LISTED_CHANNEL_ID]});
     assert_legacy(
-        "listed, pipe",
-        &deliver(bound(false, listed()), ProcessBackend).await,
+        "unselected non-TUI",
+        &deliver(bound(false, listed()), LegacyTmuxWrapper).await,
     );
     assert_held(
         "listed, tui",
