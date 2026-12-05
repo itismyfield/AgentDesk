@@ -197,7 +197,8 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "router/herdr_consent.rs": {"send_channel_message*": 1},
     "router/herdr_consent/return_input.rs": {"send_channel_message*": 1},
     "router/herdr_consent/transport.rs": {"edit_channel_message*": 2, "send_channel_message*": 1},
-    "router/intake_dispatch/notice.rs": {"send_channel_message*": 1},
+    "router/intake_dispatch/boot_custody.rs": {"dispatch_channel_message": 1},
+    "router/intake_dispatch/notice.rs": {"dispatch_channel_message": 1, "send_channel_message*": 1},
     "router/intake_gate.rs": {".say": 3},
     "router/intake_gate/busy_inject.rs": {".say": 1},
     "router/message_handler/attachments.rs": {"dispatch_channel_message": 4},
@@ -313,6 +314,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "router/herdr_consent.rs": ("HERDR-CONSENT", "KEEP_NONBODY"),
     "router/herdr_consent/return_input.rs": ("HERDR-CONSENT", "KEEP_NONBODY"),
     "router/herdr_consent/transport.rs": ("HERDR-CONSENT", "KEEP_NONBODY"),
+    "router/intake_dispatch/boot_custody.rs": ("INTAKE", "KEEP_NONBODY"),
     "router/intake_dispatch/notice.rs": ("INTAKE", "KEEP_NONBODY"),
     "router/intake_gate.rs": ("INTAKE", "KEEP_NONBODY"),
     # Injection notices (unconfirmed paste, unknown handback); no body text.
