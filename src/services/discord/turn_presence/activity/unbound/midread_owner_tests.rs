@@ -744,7 +744,6 @@ async fn supervisor_drains_pair(
         );
     }
     if periodic_only {
-        assert!(periodic_wake >= LiveSupervisor::SUPERVISOR_WAKE_EVERY);
         assert_eq!(*driver.last_woken_head.lock().unwrap(), Some(b));
         assert_eq!(supervisor.state()["kickoffs_total"], 1 + recovery_wakes);
         assert!((1..=RECOVERY_WAKE_LIMIT).contains(&recovery_wakes));

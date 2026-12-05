@@ -405,15 +405,17 @@ struct Rest {
 impl Rest {
     const BOT_ID: u64 = 1;
 
-    async fn start(channel: u64) -> Self {
+    async fn start(channel: u64, reply: &'static str) -> Self {
         use axum::{body::Bytes, http::Method, http::Uri, response::IntoResponse};
         let posts: Arc<Mutex<Vec<String>>> = Arc::default();
         let recorded = Arc::clone(&posts);
         let (release_posts, released) = watch::channel(false);
+        let messages_path = format!("/channels/{channel}/messages");
         let app = axum::Router::new().fallback(axum::routing::any(
             move |method: Method, uri: Uri, body: Bytes| {
                 let recorded = Arc::clone(&recorded);
                 let mut released = released.clone();
+                let creates_message = method == Method::POST && uri.path().ends_with(&messages_path);
                 async move {
                     let bot = json!({"id": Self::BOT_ID.to_string(), "username": "o-bot", "discriminator": "0001",
                         "avatar": null, "bot": true});
@@ -431,7 +433,10 @@ impl Rest {
                         posts.push(content.clone());
                         900_001 + posts.len() as u64
                     };
-                    if released.wait_for(|ready| *ready).await.is_err() {
+                    if creates_message
+                        && content.contains(reply)
+                        && released.wait_for(|ready| *ready).await.is_err()
+                    {
                         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
                     let message = json!({"id": id.to_string(),
@@ -503,7 +508,8 @@ async fn busy_takeover() {
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel = 64_700_511;
-    let rest = Rest::start(channel).await;
+    let reply = "the new turn's answer";
+    let rest = Rest::start(channel, reply).await;
     let _reserved = reserve_as("claude", &[channel]);
     let session = "c1a0de00-0000-4000-8000-000000700511";
     let record = |value: serde_json::Value| format!("{value}\n");
@@ -606,7 +612,6 @@ async fn busy_takeover() {
     );
     assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Row));
 
-    let reply = "the new turn's answer";
     let reply_id = "msg_1";
     let piece = (
         UnitKey {
