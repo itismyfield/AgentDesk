@@ -731,8 +731,10 @@ PBoot ==
     /\ handoff' = [handoff EXCEPT !.step =
          IF @ = "evidence" THEN IF pane = "shell" THEN "waiting" ELSE "probe" ELSE @]
 
-PlacedNext == PLaunch \/ PCreate \/ PPlace \/ PGap \/ PEvidence \/ PLate \/ PProbe \/ PVetoLive \/ PBind \/ PDeliver
-           \/ PEligible \/ PFence \/ PClose \/ PConfirm \/ PRetire \/ PWithheld \/ PCrash \/ PBoot
+PlacedNext ==
+    /\ (PLaunch \/ PCreate \/ PPlace \/ PGap \/ PEvidence \/ PLate \/ PProbe \/ PVetoLive \/ PBind \/ PDeliver
+        \/ PEligible \/ PFence \/ PClose \/ PConfirm \/ PRetire \/ PWithheld \/ PCrash \/ PBoot)
+    /\ UNCHANGED rowEndRead
 PlacedSpec == PlacedInit /\ [][PlacedNext]_vars /\ WF_vars(PlacedNext)
 PlacedProgress ==
     (handoff.case \in {"front", "clear"} /\ rec = "placed" /\ handoff.successors = 0)
