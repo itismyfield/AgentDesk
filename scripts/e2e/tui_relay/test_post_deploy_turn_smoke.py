@@ -448,7 +448,7 @@ class HerdrTurnSmoke(unittest.TestCase):
 
 
 SAVED = FIXTURES / "saved"
-SAVED_CHANNEL = "1559670200419352696"
+SAVED_CHANNEL = "940000000050001"
 SAVED_PASS = "e50-herdr-pass-20261101T175451Z.json"
 CLEAR_REFUSAL = "세션을 초기화하지 못했어요: herdr clear refused: rotation_unsettled(59)"
 
@@ -469,7 +469,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         self.write_config(herdr=True)
 
     def write_config(self, *, herdr):
-        mapped = SAVED_CHANNEL if herdr else "1509350490461180100"
+        mapped = SAVED_CHANNEL if herdr else "940000000050002"
         self.config.write_text(
             "agents:\n  - id: adk-claude-tui-2-e2e\n"
             f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
@@ -495,14 +495,14 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         return rc, output.getvalue().strip()
 
     def test_saved_herdr_run_with_every_body_delivered_is_a_plain_pass(self):
-        rc, line = self.judge_cli(self.saved(SAVED_PASS), driver_rc=0)
-        self.assertEqual(rc, 0, line)
-        self.assertTrue(line.startswith(
+        report = self.saved(SAVED_PASS)
+        self.assertTrue(all(row["channel_id"] == "940000000050001" for row in (report, *report["scenarios"])))
+        rc, line = self.judge_cli(report, driver_rc=0)
+        self.assertTrue(rc == 0 and line.startswith(
             "relay E-50 cell=claude-tui result=pass path=herdr deliveries T1=1 T2=1 AFTER_CLEAR=1 "), line)
         self.write_config(herdr=False)
-        rc, line = self.judge_cli(self.saved(SAVED_PASS), driver_rc=0)
-        self.assertEqual(rc, 0, line)
-        self.assertIn(" result=pass path=tui ", line)
+        rc, line = self.judge_cli(report, driver_rc=0)
+        self.assertTrue(rc == 0 and " result=pass path=tui " in line, line)
 
     def test_saved_runs_whose_bodies_never_arrived_still_fail(self):
         for name, finding in (("e50-t1-not-committed-20261101T214319Z.json", "T1 body not delivered"),

@@ -92,8 +92,8 @@ mod tests {
     fn same_tmux_different_output_path_replaces_watcher() {
         let watchers =
             TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let channel_a = ChannelId::new(1485506232256168134);
-        let channel_b = ChannelId::new(1485506232256168135);
+        let channel_a = ChannelId::new(9_400_000_000_084_760_001);
+        let channel_b = ChannelId::new(9_400_000_000_084_760_002);
         let tmux_name = "AgentDesk-codex-adk-cdx-path-change";
 
         let initial = test_watcher_handle(tmux_name, "/tmp/prelaunch-wrapper.jsonl");
@@ -110,6 +110,10 @@ mod tests {
 
         assert_eq!(outcome.action, WatcherClaimAction::SpawnReplacedStale);
         assert_eq!(outcome.owner_channel_id(), channel_b);
+        assert!(
+            outcome.owner_channel_id().get() == 9_400_000_000_084_760_002,
+            "replacement watcher should own the synthetic channel B"
+        );
         assert!(initial_cancel.load(Ordering::Relaxed));
         let watcher = watchers.get(&channel_b).expect("replacement watcher");
         assert_eq!(watcher.output_path, "/tmp/provider-runtime.jsonl");
