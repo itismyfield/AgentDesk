@@ -15,6 +15,8 @@ pub struct RoutinePresentation {
     /// A routine's own turn on any provider; stored only when set so other rows keep their bytes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     routine: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    scheduled_start: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process_thread: Option<ProcessThread>,
 }
@@ -81,6 +83,7 @@ impl RoutinePresentation {
             && self.terminal == TerminalEvidence::Missing
             && self.isolation == Isolation::Shared
             && !self.routine
+            && !self.scheduled_start
             && self.process_thread.is_none()
     }
 
@@ -118,6 +121,36 @@ impl RoutinePresentation {
 
     pub fn holds_body(&self) -> bool {
         self.policy == Policy::ClaudeProcessC1
+    }
+
+    pub(super) fn scheduled_start(&self) -> bool {
+        self.scheduled_start
+    }
+
+    /// Launch metadata locates the claim. Only the claim for this turn can mark it scheduled.
+    pub(super) async fn pin_scheduled_start(
+        &mut self,
+        pool: Option<&sqlx::PgPool>,
+        metadata: Option<&serde_json::Value>,
+        turn_id: &str,
+    ) {
+        let Some((pool, metadata)) = pool.zip(metadata).filter(|_| self.routine) else {
+            return;
+        };
+        let text = |field: &str| metadata.get(field).and_then(serde_json::Value::as_str);
+        let (Some(routine_id), Some(run_id)) = (text("routine_id"), text("routine_run_id")) else {
+            return;
+        };
+        if text("turn_id") != Some(turn_id) {
+            return;
+        }
+        use adk_engine::services::routines::store::RoutineStore;
+        match RoutineStore::owns_scheduled_turn(pool, routine_id, run_id, turn_id).await {
+            Ok(scheduled) => self.scheduled_start = scheduled,
+            Err(error) => {
+                tracing::warn!(%run_id, %turn_id, %error, "could not read routine start origin")
+            }
+        }
     }
 
     pub fn observe_terminal(&mut self, result: &str) {

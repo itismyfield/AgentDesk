@@ -647,6 +647,28 @@ pub async fn recover_routine_process_body(
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_inflight_state() -> InflightTurnState {
+    InflightTurnState::new(
+        ProviderKind::Claude,
+        5191,
+        None,
+        7,
+        8,
+        9,
+        "prompt".to_string(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+}
+
+#[cfg(test)]
+#[path = "headless_delivery/production_seam_tests.rs"]
+mod production_seam_tests;
+
 #[cfg(test)]
 mod headless_delivery_tests {
     use super::*;

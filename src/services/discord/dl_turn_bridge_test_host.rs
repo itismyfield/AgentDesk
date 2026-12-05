@@ -1,4 +1,4 @@
-//! DL `turn_bridge` 시험 가운데 ROOT 항목을 쓰는 것을 ROOT binary에서 돌리는 host. `#[path]` 선언만 둔다.
+//! Discord turn bridge tests that exercise the root crate, including its outbox worker.
 
 #[cfg(unix)]
 #[path = "turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests/background_child_ordering_tests.rs"]
@@ -11,8 +11,8 @@ pub(super) mod before_start_stop_tests;
 #[path = "turn_bridge/entry_abort_mailbox_tests.rs"]
 mod entry_abort_mailbox_tests;
 
-#[path = "turn_bridge/headless_delivery/production_seam_tests.rs"]
-mod production_seam_tests;
+#[path = "turn_bridge/headless_delivery/observation_tests.rs"]
+mod headless_delivery_observations;
 
 #[path = "turn_bridge/tmux_runtime/stop_host_tests.rs"]
 mod stop_host_tests;
@@ -336,3 +336,276 @@ mod followup_draft_kickoff_tests {
 
 #[path = "turn_bridge/finalize_epilogue/r1_transition_busy_tests.rs"]
 mod r1_transition_busy_tests;
+
+use crate::services::discord::turn_bridge::headless_delivery::{
+    HeadlessDeliveryInputs, assemble_headless_delivery_arguments,
+    durable_outbox::{enqueue_headless_outbox, enqueue_headless_outbox_with_origin},
+    enqueue_claimed_headless_delivery,
+    outcome::HeadlessDeliveryOutcome,
+    test_inflight_state,
+};
+use crate::services::provider::ProviderKind;
+use poise::serenity_prelude::{ChannelId, MessageId};
+use std::sync::Arc;
+
+#[tokio::test]
+async fn tui_no_direct_enqueue_keeps_source_until_real_worker_delivery_pg() {
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::cluster::intake_router_hook::owner_record::output;
+    use crate::services::discord::outbound::raw_output::test_support as recording;
+    if recording::isolated(
+        concat!(
+            module_path!(),
+            "::tui_no_direct_enqueue_keeps_source_until_real_worker_delivery_pg"
+        )
+        .trim_start_matches("agentdesk::"),
+    ) {
+        return;
+    }
+    let (_db, pool, _origin) = output::tests::fixture("72280700").await;
+    let log = recording::journal().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let mut state = test_inflight_state();
+    state.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
+    state.runtime_kind_unknown_on_disk = false;
+    state.delivery_bot = Some("notify".into());
+    let provider = ProviderKind::Claude;
+    let arguments = assemble_headless_delivery_arguments(
+        &state,
+        HeadlessDeliveryInputs {
+            shared: &shared,
+            channel_id: ChannelId::new(72280700),
+            owning_user_msg_id: Some(MessageId::new(90001)),
+            session_key: None,
+            provider: &provider,
+            content: "census answer",
+            cancel_token: None,
+        },
+    );
+    let mock = Discord::new().await;
+    let registry = mock.registry().await;
+    let consume = async {
+        let row: serde_json::Value =
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let row: Option<serde_json::Value> = sqlx::query_scalar(
+                        "SELECT to_jsonb(m) FROM message_outbox m WHERE content='census answer'",
+                    )
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap();
+                    if let Some(row) = row {
+                        break row;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            row["body_census"]["tag"]["binding_mode"], "TUI",
+            "a no-direct TUI answer must not lose its source at enqueue"
+        );
+        assert!(mock.posts().is_empty(), "enqueue is not a wire success");
+        assert_eq!(
+            drain_message_outbox_once(&Arc::new(pool.clone()), &registry, "census-worker").await,
+            1
+        );
+    };
+    let (outcome, ()) = tokio::join!(enqueue_claimed_headless_delivery(None, arguments), consume);
+    assert!(matches!(outcome, HeadlessDeliveryOutcome::Delivered));
+    recording::flushed().await;
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .filter(|v: &serde_json::Value| v["kind"] == "target")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["outcome"], "confirmed");
+    assert_eq!(rows[1]["census"]["site"], "W17");
+    assert_eq!(rows[1]["census"]["binding_mode"], "TUI");
+}
+
+#[tokio::test]
+async fn output_origin_delayed_producer_consumer_restore_and_old_format_pg() {
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+    use crate::services::cluster::intake_router_hook::owner_record::output::{
+        self,
+        tests::{fixture, revoke},
+    };
+    let (_db, pool, origin) = fixture("72280700").await;
+    let artifact =
+        output::source_artifact(Some(&pool), "claude", "72280700", "90001", None, "answer")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(artifact, origin.seal("answer"));
+    let message = crate::services::message_outbox::OutboxMessage {
+        target: "channel:72280700",
+        content: "answer",
+        bot: "notify",
+        source: "headless_turn",
+        reason_code: Some("headless.delivery"),
+        session_key: None,
+    };
+    let id = match enqueue_headless_outbox(
+        &pool,
+        message,
+        Some(MessageId::new(90001)),
+        &ProviderKind::Claude,
+        1,
+        None,
+        (Some(&artifact), None, false),
+    )
+    .await
+    .unwrap()
+    {
+        crate::services::message_outbox::OutboxEnqueueOutcome::Enqueued { id } => id,
+        other => panic!("real producer must enqueue: {other:?}"),
+    };
+    let stored: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT output_origin FROM message_outbox WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored,
+        Some(serde_json::to_value(&artifact).unwrap()),
+        "the first insert must durably carry the original stamp"
+    );
+    let mock = Discord::new().await;
+    let registry = mock.registry().await;
+    let pool = Arc::new(pool);
+    assert_eq!(
+        drain_message_outbox_once(&pool, &registry, "origin-consumer").await,
+        1
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
+        .bind(id)
+        .fetch_one(pool.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(status, "sent");
+    assert_eq!(mock.posts().len(), 1);
+    revoke(&pool, &origin).await;
+    for stamp in [
+        stored,
+        None,
+        Some(serde_json::json!({"old":"unrecognized"})),
+    ] {
+        sqlx::query("UPDATE message_outbox SET status='pending',output_origin=$2,claimed_at=NULL,claim_owner=NULL,next_attempt_at=NULL WHERE id=$1")
+            .bind(id).bind(stamp).execute(pool.as_ref()).await.unwrap();
+        assert_eq!(
+            drain_message_outbox_once(&pool, &registry, "restored-consumer").await,
+            1
+        );
+        let status: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
+            .bind(id)
+            .fetch_one(pool.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(
+            status, "held",
+            "revoked, legacy, or malformed artifacts remain held"
+        );
+        assert_eq!(
+            mock.posts().len(),
+            1,
+            "restoring old output must not emit another POST"
+        );
+    }
+    sqlx::query("UPDATE message_outbox SET status='pending',claimed_at=NULL,claim_owner=NULL,next_attempt_at=NULL WHERE id=$1").bind(id).execute(pool.as_ref()).await.unwrap();
+    sqlx::query("ALTER TABLE message_outbox RENAME COLUMN output_origin TO unavailable_origin")
+        .execute(pool.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(
+        drain_message_outbox_once(&pool, &registry, "lookup-error-consumer").await,
+        1
+    );
+    assert_eq!(
+        mock.posts().len(),
+        1,
+        "PG stamp read error must emit zero raw effects"
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
+        .bind(id)
+        .fetch_one(pool.as_ref())
+        .await
+        .unwrap();
+    assert_ne!(status, "sent");
+    sqlx::query("ALTER TABLE message_outbox RENAME COLUMN unavailable_origin TO output_origin")
+        .execute(pool.as_ref())
+        .await
+        .unwrap();
+    // The explicit rollout branch must also keep its existing dedupe authority and original stamp.
+    let result = enqueue_headless_outbox_with_origin(
+        &pool,
+        message,
+        Some(MessageId::new(90001)),
+        &ProviderKind::Claude,
+        2,
+        None,
+        (true, Some(&artifact), None, false),
+    )
+    .await
+    .unwrap();
+    let id = match result {
+        crate::services::message_outbox::OutboxEnqueueOutcome::Enqueued { id } => id,
+        other => panic!("{other:?}"),
+    };
+    let saved: serde_json::Value =
+        sqlx::query_scalar("SELECT output_origin FROM message_outbox WHERE id=$1")
+            .bind(id)
+            .fetch_one(pool.as_ref())
+            .await
+            .unwrap();
+    assert_eq!(saved, serde_json::to_value(&artifact).unwrap());
+    let changed_message = crate::services::message_outbox::OutboxMessage {
+        content: "changed answer",
+        ..message
+    };
+    let changed_artifact = origin.seal(changed_message.content);
+    let reused = enqueue_headless_outbox_with_origin(
+        &pool,
+        changed_message,
+        Some(MessageId::new(90001)),
+        &ProviderKind::Claude,
+        2,
+        None,
+        (true, Some(&changed_artifact), None, false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reused,
+        crate::services::message_outbox::OutboxEnqueueOutcome::Enqueued { id }
+    );
+    let stored: (String, serde_json::Value) =
+        sqlx::query_as("SELECT content,output_origin FROM message_outbox WHERE id=$1")
+            .bind(id)
+            .fetch_one(pool.as_ref())
+            .await
+            .unwrap();
+    assert_eq!(stored, (message.content.to_string(), saved));
+    let mut wrong = serde_json::to_value(&artifact).unwrap();
+    wrong["origin"]["nonce"] = serde_json::json!("different-episode");
+    let wrong: output::Artifact = serde_json::from_value(wrong).unwrap();
+    assert!(
+        enqueue_headless_outbox_with_origin(
+            &pool,
+            message,
+            Some(MessageId::new(90001)),
+            &ProviderKind::Claude,
+            2,
+            None,
+            (true, Some(&wrong), None, false),
+        )
+        .await
+        .is_err()
+    );
+}

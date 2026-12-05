@@ -1,8 +1,18 @@
-use super::*;
+use crate::services::discord::inflight::InflightTurnState;
+use crate::services::discord::turn_bridge::headless_delivery::{
+    HeadlessDeliveryInputs, assemble_headless_delivery_arguments,
+    enqueue_claimed_headless_delivery, outcome::HeadlessDeliveryOutcome,
+};
+use crate::services::message_outbox::{OutboxEnqueueOutcome, OutboxMessage};
+use crate::services::provider::ProviderKind;
+use poise::serenity_prelude::{ChannelId, MessageId};
+use std::sync::Arc;
+
 use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
 use crate::services::cluster::intake_router_hook::owner_record::output;
 use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::outbound::raw_output::test_support as recording;
+use crate::services::discord::turn_bridge::headless_delivery::test_inflight_state;
 use crate::services::discord::turn_bridge::stream_tick::rollover_guard::{
     GuardedRolloverEditOutcome, guarded_bridge_rollover_edit,
 };
