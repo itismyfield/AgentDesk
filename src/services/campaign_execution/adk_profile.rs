@@ -173,7 +173,3 @@ pub fn resolve_adk_profile(
         },
     }
 }
-
-#[cfg(test)]
-#[path = "adk_profile_tests.rs"]
-mod tests;

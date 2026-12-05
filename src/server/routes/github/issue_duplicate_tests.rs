@@ -12,6 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const SENTINEL: &str = "decision-duplicate-fixture-secret";
+// Fake gh startup (pwsh on Windows) must not race the production 2s fetch budget.
+const FAKE_GH_UPPER_BOUND: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn body() -> CreateIssueBody {
     serde_json::from_value(json!({
@@ -48,28 +50,72 @@ fn issues(count: usize) -> Vec<OpenIssue> {
         .collect()
 }
 
-async fn request_body(stream: &mut tokio::net::TcpStream) -> Value {
+// A stray loopback client on a shared host must not kill the fixture; only a JSON body counts.
+async fn request_body(stream: &mut tokio::net::TcpStream) -> Option<Value> {
     let mut bytes = Vec::new();
     loop {
         let mut chunk = [0; 4096];
-        let size = stream.read(&mut chunk).await.unwrap();
-        assert!(size > 0);
+        let size = stream.read(&mut chunk).await.ok()?;
+        if size == 0 {
+            return None;
+        }
         bytes.extend_from_slice(&chunk[..size]);
         if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
             let head = String::from_utf8_lossy(&bytes[..end]);
-            let length: usize = head
-                .lines()
-                .find_map(|line| {
-                    line.to_ascii_lowercase()
-                        .strip_prefix("content-length:")
-                        .map(|size| size.trim().parse().unwrap())
-                })
-                .unwrap();
+            let length: usize = head.lines().find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .and_then(|size| size.trim().parse().ok())
+            })?;
             if bytes.len() >= end + 4 + length {
-                return serde_json::from_slice(&bytes[end + 4..end + 4 + length]).unwrap();
+                return serde_json::from_slice(&bytes[end + 4..end + 4 + length]).ok();
             }
         }
     }
+}
+
+// One task per connection so a silent stray client cannot block the gate's request.
+async fn serve_decision(
+    mut stream: tokio::net::TcpStream,
+    status: u16,
+    probability: f64,
+    confidence: f64,
+    recorded: Arc<Mutex<Vec<Value>>>,
+) -> Option<()> {
+    let request = request_body(&mut stream).await?;
+    let criteria = request["questions"]["q"]["criteria"].as_object()?;
+    let candidate = criteria
+        .keys()
+        .find(|key| key.as_str() != "none")
+        .cloned()?;
+    let probabilities = criteria
+        .keys()
+        .map(|key| {
+            let value = if key == &candidate {
+                probability
+            } else if key == "none" {
+                1.0 - probability
+            } else {
+                0.0
+            };
+            (key.clone(), json!(value))
+        })
+        .collect::<serde_json::Map<_, _>>();
+    recorded.lock().unwrap().push(request);
+    let body = if status == 200 {
+        json!({"answers": {"q": {"type": "choice",
+            "choice": if probability >= 0.5 { candidate.as_str() } else { "none" },
+            "confidence": confidence, "probabilities": probabilities
+        }}})
+        .to_string()
+    } else {
+        SENTINEL.into()
+    };
+    let reply = format!(
+        "HTTP/1.1 {status} fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(reply.as_bytes()).await.ok()
 }
 
 struct FixtureServer {
@@ -86,42 +132,15 @@ impl FixtureServer {
         let recorded = requests.clone();
         let task = tokio::spawn(async move {
             loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let request = request_body(&mut stream).await;
-                let criteria = request["questions"]["q"]["criteria"].as_object().unwrap();
-                let candidate = criteria
-                    .keys()
-                    .find(|key| key.as_str() != "none")
-                    .unwrap()
-                    .clone();
-                let probabilities = criteria
-                    .keys()
-                    .map(|key| {
-                        let value = if key == &candidate {
-                            probability
-                        } else if key == "none" {
-                            1.0 - probability
-                        } else {
-                            0.0
-                        };
-                        (key.clone(), json!(value))
-                    })
-                    .collect::<serde_json::Map<_, _>>();
-                recorded.lock().unwrap().push(request);
-                let body = if status == 200 {
-                    json!({"answers": {"q": {"type": "choice",
-                        "choice": if probability >= 0.5 { candidate.as_str() } else { "none" },
-                        "confidence": confidence, "probabilities": probabilities
-                    }}})
-                    .to_string()
-                } else {
-                    SENTINEL.into()
-                };
-                let reply = format!(
-                    "HTTP/1.1 {status} fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(reply.as_bytes()).await.unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let recorded = recorded.clone();
+                tokio::spawn(serve_decision(
+                    stream,
+                    status,
+                    probability,
+                    confidence,
+                    recorded,
+                ));
             }
         });
         Self {
@@ -412,7 +431,9 @@ async fn candidate_query_uses_open_latest_minimal_fields_and_sanitizes_failures(
         json!([candidate]).to_string(),
     )
     .unwrap();
-    let found = fetch_candidates("itismyfield/AgentDesk").await.unwrap();
+    let found = fetch_candidates("itismyfield/AgentDesk", FAKE_GH_UPPER_BOUND)
+        .await
+        .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].number, 17);
     let args = std::fs::read_to_string(temp.path().join("listed")).unwrap();
@@ -422,7 +443,9 @@ async fn candidate_query_uses_open_latest_minimal_fields_and_sanitizes_failures(
     );
     assert_eq!(create_count(temp.path()), 0);
     std::fs::write(temp.path().join("candidates.json"), SENTINEL).unwrap();
-    let error = fetch_candidates("itismyfield/AgentDesk").await.unwrap_err();
+    let error = fetch_candidates("itismyfield/AgentDesk", FAKE_GH_UPPER_BOUND)
+        .await
+        .unwrap_err();
     assert_eq!(error, FetchError::Failed);
     assert!(!format!("{error:?}").contains(SENTINEL));
 }
