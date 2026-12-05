@@ -7,6 +7,7 @@ mod session_interrupt;
 mod thread_choices;
 #[macro_use]
 mod failure_escalation;
+mod run_history;
 use chrono::{DateTime, Utc};
 #[cfg(any(test, feature = "test-support"))]
 pub use failure_escalation::incident_content;
@@ -20,7 +21,6 @@ use uuid::Uuid;
 use crate::domain::automation_contract::PIPELINE_STAGE_ID;
 use crate::services::automation_candidate_contract::has_complete_loop_contract;
 use crate::services::scheduling::{next_due_after, next_due_after_anchor, validate_schedule};
-use crate::utils::api::clamp_api_limit;
 
 use super::execution_mode::ProviderChoice;
 use super::execution_mode::{DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionDefinition};
@@ -889,51 +889,6 @@ impl RoutineStore {
         .map_err(|e| anyhow!("get routine {routine_id}: {e}"))
     }
 
-    pub async fn list_runs(&self, routine_id: &str, limit: i64) -> Result<Vec<RoutineRunRecord>> {
-        let limit = clamp_api_limit(usize::try_from(limit).ok()) as i64;
-        sqlx::query_as(concat!(
-            r#"
-            SELECT id, routine_id, status, action, turn_id, lease_expires_at,
-                   retry_count, next_retry_at, attempts,
-                   result_json, error, discord_log_status, discord_log_error,
-                   discord_message_id, discord_log_sections, run_spec, started_at,
-                   finished_at, created_at, updated_at, "#,
-            failure_incident_projection!(),
-            r#"
-            FROM routine_runs
-            WHERE routine_id = $1
-            ORDER BY started_at DESC, created_at DESC
-            LIMIT $2
-            "#
-        ))
-        .bind(routine_id)
-        .bind(limit)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list routine runs {routine_id}: {e}"))
-    }
-
-    /// The newest run of each listed routine, ordered as `list_runs` orders them.
-    pub async fn latest_runs(&self, routine_ids: &[String]) -> Result<Vec<RoutineRunRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT DISTINCT ON (routine_id)
-                   id, routine_id, status, action, turn_id, lease_expires_at,
-                   retry_count, next_retry_at, attempts,
-                   result_json, error, discord_log_status, discord_log_error,
-                   discord_message_id, discord_log_sections, run_spec, started_at,
-                   finished_at, created_at, updated_at
-            FROM routine_runs
-            WHERE routine_id = ANY($1)
-            ORDER BY routine_id, started_at DESC, created_at DESC
-            "#,
-        )
-        .bind(routine_ids)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list latest routine runs: {e}"))
-    }
-
     /// Only a run with its own `turn_id` owns a fresh agent session (#3006).
     /// Terminal script actions create separate runs with no turn, so they must
     /// not tear down a session based on an earlier run's history: an unrelated
@@ -1123,53 +1078,6 @@ impl RoutineStore {
                 .try_get("avg_latency_ms")
                 .map_err(|e| anyhow!("decode routine metric avg_latency_ms: {e}"))?,
         })
-    }
-
-    pub async fn search_run_results(
-        &self,
-        query: &str,
-        agent_id: Option<&str>,
-        status: Option<&str>,
-        since: Option<DateTime<Utc>>,
-        limit: i64,
-    ) -> Result<Vec<RoutineRunSearchRecord>> {
-        let limit = clamp_api_limit(usize::try_from(limit).ok()) as i64;
-        let pattern = format!("%{}%", escape_like_pattern(query));
-        sqlx::query_as(
-            r#"
-            SELECT
-                rr.id,
-                rr.routine_id,
-                r.agent_id,
-                r.script_ref,
-                r.name,
-                rr.status,
-                rr.action,
-                rr.result_json,
-                rr.error,
-                rr.started_at,
-                rr.finished_at,
-                rr.created_at,
-                rr.updated_at
-            FROM routine_runs rr
-            JOIN routines r ON r.id = rr.routine_id
-            WHERE rr.result_json IS NOT NULL
-              AND rr.result_json::text ILIKE $1 ESCAPE '\'
-              AND ($2::text IS NULL OR r.agent_id = $2)
-              AND ($3::text IS NULL OR rr.status = $3)
-              AND ($4::timestamptz IS NULL OR rr.created_at >= $4)
-            ORDER BY rr.created_at DESC
-            LIMIT $5
-            "#,
-        )
-        .bind(pattern)
-        .bind(agent_id)
-        .bind(status)
-        .bind(since)
-        .bind(limit)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("search routine run results: {e}"))
     }
 
     /// Fetch recent routine and system signals formatted as bounded observation items.
@@ -3102,13 +3010,6 @@ fn checkpoint_size_error(
 fn get_i64(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64> {
     row.try_get(column)
         .map_err(|e| anyhow!("decode routine metric {column}: {e}"))
-}
-
-fn escape_like_pattern(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 #[derive(Debug, Clone, Copy)]
