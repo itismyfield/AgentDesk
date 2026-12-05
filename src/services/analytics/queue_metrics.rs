@@ -1,5 +1,5 @@
 use super::dto::{
-    AnalyticsResponse, AuditLogsParams, AuditLogsResponse, InvariantsResponse,
+    AnalyticsResponse, AuditLogDailyCount, AuditLogsParams, AuditLogsResponse, InvariantsResponse,
     ObservabilityResponse, PolicyHooksParams, PolicyHooksResponse, SkillsTrendResponse,
 };
 use serde_json::{Value, json};
@@ -189,14 +189,23 @@ pub fn policy_hooks_response(params: PolicyHooksParams) -> PolicyHooksResponse {
     }
 }
 
-pub async fn audit_logs_pg(pool: &PgPool, params: AuditLogsParams<'_>) -> AuditLogsResponse {
-    let audit_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*)::BIGINT FROM audit_logs")
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
-
-    let logs = if audit_count > 0 {
-        let mut query = QueryBuilder::new(
+pub async fn audit_logs_pg(
+    pool: &PgPool,
+    params: AuditLogsParams<'_>,
+) -> Result<AuditLogsResponse, sqlx::Error> {
+    let session_logs = params.entity_type == Some("session");
+    let mut response = AuditLogsResponse::default();
+    let limit = params.limit.max(0);
+    response.logs = if session_logs
+        || sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM audit_logs)")
+            .fetch_one(pool)
+            .await?
+    {
+        let mut query = QueryBuilder::new("");
+        if session_logs {
+            query.push("WITH filtered AS (");
+        }
+        query.push(
             "SELECT a.id, a.entity_type, a.entity_id, a.action, a.timestamp, a.actor,
                     c.title AS card_title,
                     c.github_issue_number AS card_issue_number,
@@ -218,16 +227,50 @@ pub async fn audit_logs_pg(pool: &PgPool, params: AuditLogsParams<'_>) -> AuditL
                 .push(" AND a.entity_type = 'kanban_card' AND c.assigned_agent_id = ")
                 .push_bind(agent_id);
         }
-        query
-            .push(" ORDER BY a.timestamp DESC LIMIT ")
-            .push_bind(params.limit);
+        if let Some(since) = params.since {
+            query.push(" AND a.timestamp >= ").push_bind(since);
+        }
+        if let Some(actor) = params.actor {
+            query.push(" AND a.actor = ").push_bind(actor);
+        }
+        if session_logs {
+            // Keep the counts and limited page on the same database snapshot.
+            query.push(
+                ")
+                 SELECT page.*, daily.daily_counts
+                 FROM (
+                     SELECT COALESCE(jsonb_agg(to_jsonb(day_count) ORDER BY day_count.date), '[]')
+                         AS daily_counts
+                     FROM (
+                         SELECT (timestamp AT TIME ZONE 'Asia/Seoul')::date AS date,
+                                COUNT(*) AS count
+                         FROM filtered
+                         WHERE timestamp IS NOT NULL
+                         GROUP BY 1
+                     ) day_count
+                 ) daily
+                 LEFT JOIN (
+                     SELECT * FROM filtered ORDER BY timestamp DESC, id DESC LIMIT ",
+            );
+            query.push_bind(limit);
+            query.push(") page ON true ORDER BY page.timestamp DESC, page.id DESC");
+        } else {
+            query
+                .push(" ORDER BY a.timestamp DESC LIMIT ")
+                .push_bind(limit);
+        }
 
-        query
-            .build()
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default()
-            .into_iter()
+        let mut rows = query.build().fetch_all(pool).await?;
+        if session_logs {
+            // The LEFT JOIN provides a row even when the page is empty.
+            let counts: sqlx::types::Json<Vec<AuditLogDailyCount>> =
+                rows[0].try_get("daily_counts")?;
+            response.daily_counts = Some(counts.0);
+            if rows[0].try_get::<Option<i64>, _>("id")?.is_none() {
+                rows.clear();
+            }
+        }
+        rows.into_iter()
             .map(|row| {
                 let entity_type = row
                     .try_get::<Option<String>, _>("entity_type")
@@ -294,7 +337,7 @@ pub async fn audit_logs_pg(pool: &PgPool, params: AuditLogsParams<'_>) -> AuditL
     } else {
         if let Some(entity_type) = params.entity_type {
             if entity_type != "kanban_card" {
-                return AuditLogsResponse { logs: Vec::new() };
+                return Ok(response);
             }
         }
 
@@ -316,15 +359,20 @@ pub async fn audit_logs_pg(pool: &PgPool, params: AuditLogsParams<'_>) -> AuditL
                 .push(" AND c.assigned_agent_id = ")
                 .push_bind(agent_id);
         }
+        if let Some(since) = params.since {
+            query.push(" AND k.created_at >= ").push_bind(since);
+        }
+        if let Some(actor) = params.actor {
+            query.push(" AND k.source = ").push_bind(actor);
+        }
         query
             .push(" ORDER BY k.created_at DESC LIMIT ")
-            .push_bind(params.limit);
+            .push_bind(limit);
 
         query
             .build()
             .fetch_all(pool)
-            .await
-            .unwrap_or_default()
+            .await?
             .into_iter()
             .map(|row| {
                 let card_id = row.try_get::<String, _>("card_id").unwrap_or_default();
@@ -393,7 +441,7 @@ pub async fn audit_logs_pg(pool: &PgPool, params: AuditLogsParams<'_>) -> AuditL
             .collect::<Vec<_>>()
     };
 
-    AuditLogsResponse { logs }
+    Ok(response)
 }
 
 fn build_audit_summary(

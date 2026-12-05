@@ -102,27 +102,20 @@ pub(super) async fn may_observe(
     connection: &mut sqlx::PgConnection,
     delivery: &RunningAgentDelivery,
 ) -> anyhow::Result<bool> {
-    let Some((error,started))=sqlx::query_as::<_,(Option<String>,Option<DateTime<Utc>>)>("SELECT error,turn_started_at FROM scheduled_message_deliveries WHERE id=$1 AND claim_token=$2 AND turn_id=$3 AND status='running'")
-        .bind(&delivery.delivery_id).bind(&delivery.claim_token).bind(&delivery.turn_id).fetch_optional(&mut *connection).await? else {return Ok(false)};
-    let Some(raw) = error
-        .as_deref()
-        .and_then(|error| error.strip_prefix("owner-input:"))
-    else {
+    let Some((input, started)) = read_intent(connection, delivery).await? else {
+        return Ok(false);
+    };
+    let Some(input) = input else {
         return Ok(true);
     };
-    let stored: serde_json::Value = serde_json::from_str(raw)?;
-    let input = OwnerInput::restore(stored)?;
-    if input.context["delivery_id"] != delivery.delivery_id
-        || input.context["turn_id"].as_str() != delivery.turn_id.as_deref()
-    {
-        anyhow::bail!("scheduled owner delivery/turn mismatch");
-    }
     let handle = owner(&input.provider, input.channel).await?;
     let actor = owner_input_actor();
-    if let Some(reason) = actor
-        .start_rejection(&input, &handle)
-        .await
-        .map_err(anyhow::Error::msg)?
+    if started.is_none()
+        && handle
+            .v2_scheduled_rejection(&input)
+            .await
+            .map_err(anyhow::Error::msg)?
+            .is_some()
     {
         #[cfg(any(test, feature = "test-support"))]
         let test = REJECTION_TEST.try_with(Clone::clone).ok();
@@ -136,10 +129,10 @@ pub(super) async fn may_observe(
         let delivery = delivery.clone();
         // The poller's transaction already holds this row; close after it releases its locks.
         tokio::spawn(async move {
-            let result = close_start_rejected(&pool, &delivery, &reason).await;
+            let result = close_start_rejected(&pool, &delivery, &handle).await;
             #[cfg(any(test, feature = "test-support"))]
             if let Some((_, done)) = test {
-                let _ = done.send(result.is_ok());
+                let _ = done.send(matches!(&result, Ok(true)));
             }
             if let Err(error) = result {
                 tracing::warn!(delivery_id=%delivery.delivery_id,%error,"owner rejection terminal close remains owed");
@@ -162,6 +155,37 @@ pub(super) async fn may_observe(
         .await
         .map_err(anyhow::Error::msg)?;
     Ok(bound && started.is_some_and(|started| delivery.started_at >= started))
+}
+
+async fn read_intent(
+    connection: &mut sqlx::PgConnection,
+    delivery: &RunningAgentDelivery,
+) -> anyhow::Result<Option<(Option<OwnerInput>, Option<DateTime<Utc>>)>> {
+    let row = sqlx::query_as::<_, (Option<String>, Option<DateTime<Utc>>)>(
+        "SELECT error,turn_started_at FROM scheduled_message_deliveries
+         WHERE id=$1 AND claim_token=$2 AND turn_id=$3 AND status='running'",
+    )
+    .bind(&delivery.delivery_id)
+    .bind(&delivery.claim_token)
+    .bind(&delivery.turn_id)
+    .fetch_optional(connection)
+    .await?;
+    let Some((error, started)) = row else {
+        return Ok(None);
+    };
+    let input = error
+        .as_deref()
+        .and_then(|error| error.strip_prefix("owner-input:"))
+        .map(|raw| OwnerInput::restore(serde_json::from_str(raw)?))
+        .transpose()?;
+    if input.as_ref().is_some_and(|input| {
+        input.context["scheduled_message_id"] != delivery.scheduled_message_id
+            || input.context["delivery_id"] != delivery.delivery_id
+            || input.context["turn_id"].as_str() != delivery.turn_id.as_deref()
+    }) {
+        anyhow::bail!("scheduled owner delivery/turn mismatch");
+    }
+    Ok(Some((input, started)))
 }
 
 /// The owner an intent names: a test's injected mailbox, else the live runtime's.
@@ -355,8 +379,8 @@ pub(super) async fn bind_observer(
 pub(super) async fn close_start_rejected(
     pool: &PgPool,
     delivery: &RunningAgentDelivery,
-    reason: &str,
-) -> anyhow::Result<()> {
+    handle: &ChannelMailboxHandle,
+) -> anyhow::Result<bool> {
     let mut tx = pool.begin().await?;
     if !db::lock_active_delivery_tx(
         &mut tx,
@@ -366,37 +390,43 @@ pub(super) async fn close_start_rejected(
     )
     .await?
     {
-        return Ok(());
+        return Ok(false);
     }
-    let exact: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM scheduled_message_deliveries WHERE id=$1 AND claim_token=$2 AND turn_id=$3 AND status='running')")
-        .bind(&delivery.delivery_id).bind(&delivery.claim_token).bind(&delivery.turn_id).fetch_one(&mut *tx).await?;
-    if exact {
-        let (next, forced) = compute_resume(
-            delivery.schedule.as_deref(),
-            &delivery.timezone,
-            delivery.scheduled_at,
-            delivery.expires_at,
-            Utc::now(),
-        );
-        let terminal = forced.unwrap_or(db::STATUS_FAILED);
-        let next = forced.is_none().then_some(next).flatten();
-        db::finish_locked_delivery_and_finalize_parent_tx(
-            &mut tx,
-            &delivery.delivery_id,
-            &delivery.claim_token,
-            db::DELIVERY_FAILED,
-            Some(reason),
-            None,
-            None,
-            &delivery.scheduled_message_id,
-            false,
-            terminal,
-            next,
-        )
-        .await?;
-    }
+    let Some((Some(input), None)) = read_intent(&mut tx, delivery).await? else {
+        return Ok(false);
+    };
+    let Some(reason) = handle
+        .v2_scheduled_rejection(&input)
+        .await
+        .map_err(anyhow::Error::msg)?
+    else {
+        return Ok(false);
+    };
+    let (next, forced) = compute_resume(
+        delivery.schedule.as_deref(),
+        &delivery.timezone,
+        delivery.scheduled_at,
+        delivery.expires_at,
+        Utc::now(),
+    );
+    let terminal = forced.unwrap_or(db::STATUS_FAILED);
+    let next = forced.is_none().then_some(next).flatten();
+    let transitioned = db::finish_locked_delivery_and_finalize_parent_tx(
+        &mut tx,
+        &delivery.delivery_id,
+        &delivery.claim_token,
+        db::DELIVERY_FAILED,
+        Some(&reason),
+        None,
+        None,
+        &delivery.scheduled_message_id,
+        false,
+        terminal,
+        next,
+    )
+    .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(transitioned)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -438,8 +468,8 @@ pub mod test_access {
     pub async fn close_start_rejected(
         pool: &PgPool,
         delivery: &RunningAgentDelivery,
-        reason: &str,
-    ) -> anyhow::Result<()> {
-        super::close_start_rejected(pool, delivery, reason).await
+        handle: &ChannelMailboxHandle,
+    ) -> anyhow::Result<bool> {
+        super::close_start_rejected(pool, delivery, handle).await
     }
 }
