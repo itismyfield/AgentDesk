@@ -6,7 +6,6 @@
 use super::super::gateway_lease_recovery::standby_retry_delay;
 use super::create_gateway_self_fence_restart_request;
 use super::*;
-use crate::services::cluster::readiness::ScopedExecutionProbe;
 use crate::services::provider::ProviderKind;
 use serde_json::json;
 
@@ -201,7 +200,6 @@ async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
 #[tokio::test]
 async fn gateway_observability_a_nonpreferred_held_try_pg() {
     let (root, _live, _paths) = snapshot_root();
-    let _readiness = ScopedExecutionProbe::install(&[("claude", true)]);
     let mut config = crate::config::Config::default();
     config.data.dir = root.path().join("data");
     config.cluster.enabled = true;
@@ -550,109 +548,6 @@ fn snapshot_root() -> (
         ),
     ];
     (root, live, paths)
-}
-
-mod gateway_admission {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
-
-    const TOKEN: &str = "discord_7465737467617465";
-
-    fn cluster_config(root: &std::path::Path, preferred: Option<&str>) {
-        let mut config = crate::config::Config::default();
-        config.data.dir = root.join("data");
-        config.cluster.enabled = true;
-        config.cluster.instance_id = Some("mini".into());
-        config.cluster.gateway_preferred_instance_id = preferred.map(str::to_owned);
-        crate::config_live_reload::install(config);
-    }
-
-    #[tokio::test]
-    async fn unavailable_execution_skips_startup_acquisition_before_advertising_pg() {
-        let (root, _live, _paths) = snapshot_root();
-        let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        for preferred in [None, Some("mini"), Some("book")] {
-            cluster_config(root.path(), preferred);
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
-                pool.clone(),
-            ));
-            let mut breaker = observability_breaker();
-            let outcome = run_bot_acquire_gateway_lease(
-                &shared,
-                TOKEN,
-                &ProviderKind::Claude,
-                &Arc::new(AtomicUsize::new(0)),
-                &Arc::new(AtomicBool::new(true)),
-                &Arc::new(health::HealthRegistry::new()),
-                0,
-                &mut breaker,
-            )
-            .await;
-            assert!(matches!(outcome, GatewayLeaseOutcome::Standby));
-            assert_eq!(
-                shared.restart.gateway_lease_diagnostics.projection().tries,
-                0
-            );
-            assert!(
-                shared
-                    .restart
-                    .gateway_waiter_cancellation
-                    .lock()
-                    .unwrap()
-                    .is_none()
-            );
-        }
-        let peer = try_acquire_discord_gateway_lease(&pool, TOKEN, &ProviderKind::Claude)
-            .await
-            .unwrap()
-            .expect("an eligible peer can still take the lease");
-        peer.unlock().await.unwrap();
-        pool.close().await;
-        fixture.drop().await;
-    }
-
-    #[tokio::test]
-    async fn standby_retry_acquires_only_after_execution_becomes_available_pg() {
-        let (root, _live, _paths) = snapshot_root();
-        cluster_config(root.path(), Some("book"));
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let diagnostics = Diagnostics::default();
-        let mut breaker = observability_breaker();
-        {
-            let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
-            assert!(
-                try_acquire_standby_gateway(
-                    &pool,
-                    TOKEN,
-                    &ProviderKind::Claude,
-                    &mut breaker,
-                    &diagnostics,
-                )
-                .await
-                .unwrap()
-                .is_none()
-            );
-            assert_eq!(diagnostics.projection().tries, 0);
-        }
-        let _readiness = ScopedExecutionProbe::install(&[("claude", true)]);
-        let lease = try_acquire_standby_gateway(
-            &pool,
-            TOKEN,
-            &ProviderKind::Claude,
-            &mut breaker,
-            &diagnostics,
-        )
-        .await
-        .unwrap()
-        .expect("recovered credentials allow standby promotion");
-        assert_eq!(diagnostics.projection().tries, 1);
-        lease.unlock().await.unwrap();
-        pool.close().await;
-        fixture.drop().await;
-    }
 }
 
 #[tokio::test]
@@ -1280,7 +1175,6 @@ mod preferred_holder {
     }
 
     async fn start_backup(shared: &Arc<SharedData>) -> GatewayLeaseOutcome {
-        let _readiness = ScopedExecutionProbe::install(&[("claude", true)]);
         run_bot_acquire_gateway_lease(
             shared,
             TOKEN,

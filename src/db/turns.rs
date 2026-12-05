@@ -411,30 +411,15 @@ pub async fn find_origin_receipt(
 /// Whether `turn_id` committed a `completed` terminal, still in `turns` or moved to the archive.
 /// Cancelled, failed and empty terminals may be retried, so they do not count.
 pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {
-    Ok(!completed_turn_ids(pool, &[turn_id]).await?.is_empty())
-}
-
-/// Completed receipts for a set of turn ids, including archived receipts.
-pub async fn completed_turn_ids(pool: &PgPool, turn_ids: &[&str]) -> Result<Vec<String>> {
     sqlx::query_scalar(
-        "SELECT turn_id FROM turns WHERE turn_id = ANY($1) AND terminal_outcome = 'completed'
-         UNION
-         SELECT turn_id FROM turns_archive WHERE turn_id = ANY($1) AND terminal_outcome = 'completed'",
+        "SELECT EXISTS(SELECT 1 FROM turns WHERE turn_id = $1 AND terminal_outcome = 'completed')
+             OR EXISTS(SELECT 1 FROM turns_archive
+                        WHERE turn_id = $1 AND terminal_outcome = 'completed')",
     )
-    .bind(turn_ids)
-    .fetch_all(pool)
+    .bind(turn_id)
+    .fetch_one(pool)
     .await
     .map_err(|e| anyhow!("read turn completion failed: {e}"))
-}
-
-pub fn discord_turn_id(channel_id: u64, message_id: u64) -> String {
-    [
-        "discord:",
-        &channel_id.to_string(),
-        ":",
-        &message_id.to_string(),
-    ]
-    .concat()
 }
 
 fn normalized_opt(value: Option<&str>) -> Option<String> {

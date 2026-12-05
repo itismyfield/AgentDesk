@@ -1,5 +1,3 @@
-use super::phase1_sweep::warn_scan_failure;
-use super::settled_ledger_consult;
 use super::*;
 
 // Run unanswered-message recovery after phase one has retained its barriers.
@@ -122,28 +120,6 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         }
         let last_bot_response_id = recent[last_bot_idx].id.get();
         let unanswered_slice = &recent[..slice_end];
-        let shared_completed_ids = match settled_ledger_consult::shared_completed_ids(
-            shared.pg_pool.as_ref(),
-            channel_id,
-            unanswered_slice,
-        )
-        .await
-        {
-            Ok(ids) => ids,
-            Err(error) => {
-                warn_scan_failure(
-                    channel_id,
-                    "phase2 shared turn completion unread; preserving checkpoint",
-                    &error,
-                );
-                if let Some(retry_state) =
-                    consumed_retry_states_this_cycle.get(&channel_id).copied()
-                {
-                    rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
-                }
-                continue;
-            }
-        };
         // Notice replies come from the whole fetched page, as in phase 1, not only the slice.
         let noticed = super::classification::noticed_messages(&recent, current_bot_user_id);
 
@@ -216,7 +192,6 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
                 known_arms: &known_arms,
                 existing_ids: &mut existing_ids,
                 settled_ids: &settled_ids,
-                shared_completed_ids: &shared_completed_ids,
                 consumed: &consumed,
                 noticed: &noticed,
                 allowed_bot_ids_phase2: &allowed_bot_ids_phase2,
@@ -293,7 +268,6 @@ struct MessageEvidence<'a> {
     known_arms: &'a HashMap<u64, RecoveryKnownIdArm>,
     existing_ids: &'a mut HashSet<u64>,
     settled_ids: &'a HashSet<u64>,
-    shared_completed_ids: &'a HashSet<u64>,
     consumed: &'a consumed_commands::ConsumedCommands,
     noticed: &'a HashSet<u64>,
     allowed_bot_ids_phase2: &'a [u64],
@@ -336,13 +310,11 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             progress.stats.skipped += 1;
             continue;
         }
-        if evidence.shared_completed_ids.contains(&mid)
-            || router::should_skip_human_slash_message(
-                msg.author.bot,
-                &msg.content,
-                shared.known_slash_commands.get(),
-            )
-        {
+        if router::should_skip_human_slash_message(
+            msg.author.bot,
+            &msg.content,
+            shared.known_slash_commands.get(),
+        ) {
             progress.frontier.recovered(mid);
             progress.phase2_checkpoint = advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
             progress.stats.skipped += 1;
