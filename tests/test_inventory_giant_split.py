@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import textwrap
@@ -137,6 +138,25 @@ class InventoryTrackingContractTest(unittest.TestCase):
             self.assertTrue(set(self.SNAPSHOTS).isdisjoint(tracked))
             self.assertIn('println!("a")', (root / "src/alpha.rs").read_text())
             self.assertIn('println!("b")', (root / "src/beta.rs").read_text())
+
+
+class DoctorSplitTest(unittest.TestCase):
+    def test_local_safe_fixes_are_applied_from_the_child_module(self) -> None:
+        parent = REPO_ROOT / "src/cli/doctor/orchestrator.rs"
+        child = parent.with_suffix("") / "fix_apply.rs"
+        self.assertTrue(child.is_file(), "local safe fixes belong in fix_apply.rs")
+        repair, _ = GEN.find_function_body(
+            GEN.RustSource.read(child).active_views[0], "apply_safe_fixes"
+        )
+        self.assertTrue(repair.strip())
+
+        parent_code = GEN.RustSource.read(parent).active_views[0]
+        self.assertNotRegex(parent_code, r"\bfn\s+apply_safe_fixes\b")
+        report, _ = GEN.find_function_body(parent_code, "run_doctor_report")
+        fix_branch = re.search(r"\bif\s+options\.fix\s*\{", report)
+        self.assertIsNotNone(fix_branch)
+        body, _ = GEN.scan_balanced(report, fix_branch.end() - 1, "{", "}")
+        self.assertRegex(body, r"\bfix_apply::apply_safe_fixes\s*\(")
 
 
 class ProdTestSplitTest(unittest.TestCase):
