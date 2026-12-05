@@ -58,7 +58,7 @@ pub use github_settings::GitHubConfig;
 pub use mcp_values::{McpConfig, McpServerAuthConfig, McpServerAuthType, McpServerConfig};
 pub use peer_filter::PeerFilterMode;
 pub use routines_config::RoutinesConfig;
-pub use server_surface::BrowserGuardMode;
+pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
 
 /// The last validated daemon config; absent until boot installs it.
@@ -163,33 +163,6 @@ pub struct Config {
     /// Failed edits/watchers retain the last value; `reload_classes::FIELDS` lists when fields act.
     #[serde(default = "default_true")]
     pub config_hot_reload: bool,
-}
-
-#[derive(Clone, Deserialize, Serialize, PartialEq)]
-pub struct ServerConfig {
-    #[serde(default = "default_port")]
-    pub port: u16,
-    #[serde(default = "default_host")]
-    pub host: String,
-    // Issue #2047 Finding 6 — never echo the bearer token via Serialize or Debug.
-    // The struct is reachable through many tracing call sites and JSON dumps, so
-    // the secret is stripped on the wire and replaced with `<redacted>` in Debug.
-    #[serde(default, skip_serializing)]
-    pub auth_token: Option<String>,
-    /// Issue #3870 — opt-in escape hatch for binding the unauthenticated
-    /// control-plane to a non-loopback interface. When `host` is non-loopback
-    /// (e.g. `0.0.0.0`) and `auth_token` is unset, startup force-binds to
-    /// loopback unless this is `true`. Operators who genuinely want LAN
-    /// exposure without a token must set this explicitly (and accept the risk);
-    /// the recommended path is to set `auth_token` instead.
-    #[serde(default)]
-    pub allow_insecure_nonloopback_bind: bool,
-    /// Socket-peer source filter for every HTTP route (see `web_surface::peer_filter`).
-    #[serde(default, skip_serializing_if = "PeerFilterMode::is_default")]
-    pub peer_filter: PeerFilterMode,
-    /// Host/Origin/body-type guard for browser-borne requests (see `web_surface::browser_guard`).
-    #[serde(default, skip_serializing_if = "BrowserGuardMode::is_default")]
-    pub browser_guard: BrowserGuardMode,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -1017,12 +990,6 @@ mod compiled_defaults {
     }
 }
 
-fn default_port() -> u16 {
-    compiled_defaults::load().port
-}
-fn default_host() -> String {
-    compiled_defaults::load().host
-}
 fn default_provider() -> String {
     "claude".into()
 }
@@ -1063,32 +1030,6 @@ fn default_cluster_lease_ttl_secs() -> u64 {
 /// a peer; a dead preferred node only delays the gateway by this much.
 fn default_gateway_yield_grace_secs() -> u64 {
     90
-}
-
-impl Default for ServerConfig {
-    fn default() -> Self {
-        Self {
-            port: default_port(),
-            host: default_host(),
-            auth_token: None,
-            allow_insecure_nonloopback_bind: false,
-            peer_filter: PeerFilterMode::default(),
-            browser_guard: BrowserGuardMode::default(),
-        }
-    }
-}
-
-impl ServerConfig {
-    /// Loopback address from `defaults.json` (e.g. "127.0.0.1").
-    /// Used for self-referencing HTTP requests.
-    pub fn loopback() -> String {
-        compiled_defaults::load().loopback
-    }
-
-    /// Build a base URL for self-referencing API calls: `http://{loopback}:{port}`.
-    pub fn local_base_url(&self) -> String {
-        format!("http://{}:{}", Self::loopback(), self.port)
-    }
 }
 
 /// Build a localhost API URL: `http://{loopback}:{port}{path}`.
