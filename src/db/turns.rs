@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -28,6 +30,40 @@ impl TurnTokenUsage {
             .saturating_add(self.cache_create_tokens)
             .saturating_add(self.cache_read_tokens)
     }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct StoredTurnTokenCounts {
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+}
+
+/// Load counts for the selected transcript turns. A default zero has no measurement evidence.
+pub async fn load_turn_token_counts_pg(
+    pool: &PgPool,
+    turn_ids: &[&str],
+) -> Result<HashMap<String, StoredTurnTokenCounts>, sqlx::Error> {
+    if turn_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let rows = sqlx::query_as::<_, (String, i64, i64)>(
+        "SELECT turn_id, input_tokens, output_tokens FROM turns WHERE turn_id = ANY($1)",
+    )
+    .bind(turn_ids)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(turn_id, input_tokens, output_tokens)| {
+            let counts = StoredTurnTokenCounts {
+                input_tokens: (input_tokens > 0).then_some(input_tokens),
+                output_tokens: (output_tokens > 0).then_some(output_tokens),
+            };
+            (turn_id, counts)
+        })
+        .collect())
 }
 
 #[cfg(test)]
