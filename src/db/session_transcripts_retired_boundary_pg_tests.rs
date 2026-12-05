@@ -208,6 +208,91 @@ async fn prompt_boundary_session(pool: &PgPool) -> Result<Option<String>> {
     }))
 }
 
+async fn record_fresh_goal_without_selector(pool: &PgPool) -> Result<()> {
+    record_recent_context_boundary(
+        Some(pool),
+        CHANNEL,
+        &RecentContextBoundary {
+            kind: RecentContextBoundaryKind::ContextSevered,
+            previous_session: None,
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn first_untagged_clear_preserves_unconsumed_recent_context_pg() -> Result<()> {
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "agentdesk_first_untagged_clear",
+        "upgrade an unconsumed clear boundary",
+    )
+    .await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    assert!(persist_turn_db(Some(&pool), entry("session-a")).await?);
+
+    // Run the original 0210 writer, which stores context without a generation key.
+    let mut tx = begin_channel_clear_boundary_tx(&pool).await?;
+    lock_channel_transcript_clear_fence(&mut tx, CHANNEL).await?;
+    sqlx::query(
+        "INSERT INTO channel_session_clear_boundaries AS clear_boundary (
+             channel_id, cleared_at, cleared_through_id, clear_generation, recent_context
+         )
+         SELECT $1, NOW(), COALESCE(MAX(id), 0), 1, $2
+           FROM session_transcripts
+          WHERE channel_id = $1
+         ON CONFLICT (channel_id) DO UPDATE SET
+             cleared_at = GREATEST(clear_boundary.cleared_at, EXCLUDED.cleared_at),
+             cleared_through_id = GREATEST(
+                 clear_boundary.cleared_through_id, EXCLUDED.cleared_through_id
+             ),
+             clear_generation = clear_boundary.clear_generation + 1,
+             recent_context = CASE
+                 WHEN EXCLUDED.recent_context IS NOT NULL
+                   AND EXCLUDED.recent_context->>'previous_session' IS NULL
+                   AND clear_boundary.recent_context->>'previous_session' IS NOT NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM session_transcripts AS later
+                       WHERE later.channel_id = clear_boundary.channel_id AND later.channel_context
+                         AND later.id > clear_boundary.cleared_through_id
+                         AND later.created_at > clear_boundary.cleared_at
+                   )
+                 THEN jsonb_set(EXCLUDED.recent_context, '{previous_session}',
+                                clear_boundary.recent_context->'previous_session')
+                 ELSE EXCLUDED.recent_context
+             END",
+    )
+    .bind(CHANNEL)
+    .bind(sqlx::types::Json(RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session: Some(PreviousProviderSession {
+            provider: "claude".into(),
+            session_id: "session-a".into(),
+            path: None,
+        }),
+    }))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let after_upgrade = prompt_boundary_session(&pool).await?;
+    record_fresh_goal_without_selector(&pool).await?;
+    let after_fresh = prompt_boundary_session(&pool).await?;
+
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(
+        after_upgrade.as_deref(),
+        Some("session-a"),
+        "upgrade hid the unconsumed first clear"
+    );
+    assert_eq!(
+        after_fresh.as_deref(),
+        Some("session-a"),
+        "fresh goal lost the unconsumed first clear"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn legacy_clear_does_not_revive_consumed_recent_context_pg() -> Result<()> {
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
@@ -254,16 +339,7 @@ async fn legacy_clear_does_not_revive_consumed_recent_context_pg() -> Result<()>
     let (legacy_pairs, legacy_boundary) =
         fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
 
-    // This is the boundary write performed by a fresh goal without a selector.
-    record_recent_context_boundary(
-        Some(&pool),
-        CHANNEL,
-        &RecentContextBoundary {
-            kind: RecentContextBoundaryKind::ContextSevered,
-            previous_session: None,
-        },
-    )
-    .await?;
+    record_fresh_goal_without_selector(&pool).await?;
     let after_fresh = prompt_boundary_session(&pool).await?;
 
     pool.close().await;
