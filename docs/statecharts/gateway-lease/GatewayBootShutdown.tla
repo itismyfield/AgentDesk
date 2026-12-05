@@ -15,6 +15,8 @@
 \*                       after SIGTERM, and a later handler also takes the mark.
 \* Mutations of "b": "b_nomark" (gate ignores the mark), "b_nohandoff" (C's handler hears
 \* only its own stream), "b_noexit" (a slot the gate gives up never exits).
+\* Mode = "lease_stop": the preferred wait sees the mark, withdraws its intent and takes
+\* its slot without starting a gateway or standby runtime.
 \* A failed lease keeps run_bot's raw fetch_sub in every mode (its body is census-pinned).
 \* LeaseEnds: preferred-poll eventually ends (acquired, standby or failed). FALSE models a
 \* peer whose handback stays suppressed (gateway_handback_breaker.rs:23-25).
@@ -34,10 +36,11 @@ TypeOK == /\ term \in BOOLEAN /\ done \in {"no", "exit", "killed"} /\ busy \in B
 Init == /\ term = FALSE /\ done = "no" /\ busy \in BOOLEAN /\ c = "gate" /\ cHeard = FALSE
         /\ cCounted = FALSE /\ oCounted = FALSE /\ mark = FALSE /\ termAtGate = FALSE
 
-B == Mode \in {"b", "b_nomark", "b_nohandoff", "b_noexit"}
+B == Mode \in {"b", "b_nomark", "b_nohandoff", "b_noexit", "lease_stop"}
 \* Some tokio SIGTERM listener exists: a live handler, or the r3 latch from gate entry on.
 Registered == Providers = 2 \/ c = "started" \/ Mode = "r3"
-GateSees == mark /\ Mode \in {"r3", "b", "b_nohandoff", "b_noexit"}
+GateSees == mark /\ (Mode = "r3" \/ (B /\ Mode # "b_nomark"))
+PreferredLeaseSees == mark /\ Mode = "lease_stop"
 Live == done = "no"
 \* C gives up its slot once; with `exits` it ends the process when that was the last slot.
 Take(exits) == /\ cCounted' = TRUE
@@ -76,12 +79,16 @@ CRetry == /\ c = "wait" /\ Live /\ ~GateSees /\ c' = "gate"
 CReady == /\ c = "ready" /\ Live /\ c' = "lease"
           /\ UNCHANGED <<term, done, busy, cHeard, cCounted, oCounted, mark, termAtGate>>
 \* Lease acquired or standby: the runtime and its handler start (runtime_bootstrap.rs:334/:410/:455).
-CLeaseStart == /\ c = "lease" /\ Live /\ c' = "started"
+CLeaseStart == /\ c = "lease" /\ Live /\ ~PreferredLeaseSees /\ c' = "started"
                /\ UNCHANGED <<term, done, busy, cHeard, cCounted, oCounted, mark, termAtGate>>
 \* Lease failed: run_bot gives up the slot and returns (runtime_bootstrap.rs:368-372).
-CLeaseFail == /\ LeaseCanFail /\ c = "lease" /\ Live /\ c' = "failed" /\ Take(FALSE)
+CLeaseFail == /\ LeaseCanFail /\ c = "lease" /\ Live /\ ~PreferredLeaseSees
+              /\ c' = "failed" /\ Take(FALSE)
               /\ UNCHANGED <<term, busy, cHeard, oCounted, mark, termAtGate>>
 CLeaseEnd == CLeaseStart \/ CLeaseFail
+\* The marked preferred waiter settles even while the competing holder keeps the lease.
+CLeaseStop == /\ c = "lease" /\ Live /\ PreferredLeaseSees /\ c' = "stopped" /\ Take(TRUE)
+              /\ UNCHANGED <<term, busy, cHeard, oCounted, mark, termAtGate>>
 \* C's handler: its own stream, plus the mark when it takes over (shutdown.rs:94-104).
 CHandle == /\ c = "started" /\ Live /\ ~cCounted
            /\ IF Mode = "r2" \/ Mode = "b_nohandoff" THEN cHeard ELSE mark
@@ -92,12 +99,12 @@ CRefusedSlot == /\ Mode = "r3" /\ c = "refused" /\ mark /\ ~cCounted /\ Live /\ 
                 /\ UNCHANGED <<term, busy, c, cHeard, oCounted, mark, termAtGate>>
 
 Next == Term \/ OHandle \/ ClearBusy \/ CAttempt \/ CWaitEnd \/ CRetry \/ CReady \/ CLeaseEnd
-        \/ CHandle \/ CRefusedSlot
-
+        \/ CLeaseStop \/ CHandle \/ CRefusedSlot
 
 \* ---- rules ----
 \* A gate that decided after the shutdown request starts no runtime.
 NoStartAfterTerm == ~(c \in {"ready", "lease", "started"} /\ termAtGate)
+MarkedLeaseStops == (c = "lease" /\ mark) ~> (c = "stopped")
 \* The process ends after SIGTERM: the last slot holder exits or the default action kills it.
 BarrierEnds == term ~> (done # "no")
 \* #8621: agy --print custody, independently checked by GatewayBootShutdownAgy.cfg.
@@ -109,7 +116,8 @@ AgyInit == /\ generation = 0 /\ phase = "boot" /\ run = "absent" /\ owner = 0
 
 Spec == (Init /\ AgyInit) /\ [][Next /\ UNCHANGED agyVars]_allVars
         /\ WF_vars(OHandle) /\ WF_vars(ClearBusy) /\ WF_vars(CAttempt) /\ WF_vars(CWaitEnd)
-        /\ WF_vars(CRetry) /\ WF_vars(CReady) /\ WF_vars(CHandle) /\ WF_vars(CRefusedSlot)
+        /\ WF_vars(CRetry) /\ WF_vars(CReady) /\ WF_vars(CLeaseStop)
+        /\ WF_vars(CHandle) /\ WF_vars(CRefusedSlot)
         /\ IF LeaseEnds THEN WF_vars(CLeaseEnd) ELSE TRUE
 
 AgyAccept == /\ phase = "boot" /\ run = "absent" /\ phase' = "accepting"

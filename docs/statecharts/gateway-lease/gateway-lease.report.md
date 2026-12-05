@@ -59,6 +59,21 @@ states (1,351 generated) without an error. Removing the holder check at startup 
 Not modeled: the handback breaker (`gateway_handback_breaker.rs`). It suppresses the keepalive yield after dense empty handbacks; on 11-23 no handback happened, so the breaker was not involved.
 The preferred node's restart-pending standby (`gateway_lease.rs:304-311`) is not modeled either. That standby retries without advertising a waiter.
 
+## SIGTERM during a preferred lease wait (#8386)
+
+In `GatewayBootShutdownMultiStuckLease.cfg`, another provider handles SIGTERM
+while Claude waits for a gateway held elsewhere. The holder need not yield, so
+`BarrierEnds` fails in the original configuration. With
+`GatewayBootShutdownMultiStuckLeaseAfter.cfg`, the preferred waiter sees the
+process mark and gives up its slot. TLC passes both `BarrierEnds` and
+`MarkedLeaseStops`. The model's lease-failure configuration still exercises
+the separate failed-acquisition path.
+
+The Rust subprocess test keeps the PostgreSQL holder in the parent. The child
+observes the held attempt, receives one OS SIGTERM, verifies that Claude's
+local waiter is withdrawn and that it consumed one slot, then exits when the
+last provider handles the same mark.
+
 ## Foreign O intake (#8487)
 
 The model follows one original received on N while it holds the gateway. Discord
