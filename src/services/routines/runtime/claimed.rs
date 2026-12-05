@@ -8,6 +8,7 @@ pub async fn execute_claimed_script_run(
     agent_executor: Option<&RoutineAgentExecutor>,
     claimed: ClaimedRoutineRun,
     pause_on_terminal_failure: bool,
+    hook_trigger: Option<Value>,
 ) -> Result<Option<RoutineRunOutcome>> {
     let script = loader.get_script(&claimed.script_ref).and_then(|script| {
         script.ok_or_else(|| anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref))
@@ -31,14 +32,19 @@ pub async fn execute_claimed_script_run(
             fresh_context_guaranteed: false,
         }));
     }
-    let trigger = if let Ok(script) = &script
+    let from_hook = hook_trigger.is_some();
+    let mut trigger = hook_trigger;
+    if !from_hook
+        && let Ok(script) = &script
         && script.metadata.get("check").is_some()
     {
         let script = script.clone();
-        Some(tokio::task::spawn_blocking(move || trigger::run_check(&script)).await?)
-    } else {
-        None
-    };
+        trigger = Some(tokio::task::spawn_blocking(move || trigger::run_check(&script)).await?);
+    }
+    let checkpoint = claimed
+        .checkpoint
+        .clone()
+        .map(super::super::action::without_engine_state);
     let fresh_context_guaranteed = pre_provider_fresh_context_guaranteed();
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
     let observations = match store
@@ -114,7 +120,7 @@ pub async fn execute_claimed_script_run(
         &claimed,
         observation_count,
         automation_inventory_count,
-        claimed.checkpoint.as_ref(),
+        checkpoint.as_ref(),
         trigger.as_ref(),
     )
     .await;
@@ -132,7 +138,7 @@ pub async fn execute_claimed_script_run(
             lease_expires_at: claimed.lease_expires_at,
         },
         agent,
-        checkpoint: claimed.checkpoint.clone(),
+        checkpoint,
         trigger,
         now: chrono::Utc::now(),
         observations,
@@ -141,7 +147,14 @@ pub async fn execute_claimed_script_run(
     };
 
     store.heartbeat_run(&claimed.run_id).await?;
-    let action = script.and_then(|script| loader.execute_loaded_tick(&script, context));
+    let action = script.and_then(|script| {
+        if from_hook && script.metadata["hook"].as_bool() != Some(true) {
+            return RoutineAction::validate(
+                json!({"action": "skip", "reason": "hook_not_declared"}),
+            );
+        }
+        loader.execute_loaded_tick(&script, context)
+    });
     let action = match action {
         Ok(action) => action,
         Err(error) => {

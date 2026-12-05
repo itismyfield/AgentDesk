@@ -12,7 +12,7 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
     }
     body["tui_o_writer_readiness"] = cutover::boot_ownership()
         .into_iter()
-        .filter_map(|(channel, kind, _)| {
+        .filter_map(|(channel, kind, candidate)| {
             let provider = match kind? {
                 RuntimeHandoffKind::ClaudeTui => "claude",
                 RuntimeHandoffKind::CodexTui => "codex",
@@ -25,10 +25,15 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
                 IntakeRoute::Hold(reason) => Some(reason),
                 IntakeRoute::Unselected => Some("channel is not owned by O".into()),
             };
-            Some(
-                json!({"provider": provider, "channel_id": channel.to_string(),
-                    "accepts": accepts, "hold_reason": reason}),
-            )
+            let mut row = json!({"provider": provider, "channel_id": channel.to_string(),
+                "accepts": accepts, "hold_reason": reason});
+            if provider == "claude"
+                && let Some(reason) =
+                    candidate.and_then(|candidate| candidate.late_adoption_reason())
+            {
+                row["adoption_reason"] = reason.into();
+            }
+            Some(row)
         })
         .collect::<Vec<_>>()
         .into();
@@ -78,5 +83,65 @@ mod tests {
         attach(&mut public, false);
         assert!(public.get("tui_o_writer_readiness").is_none());
         drop(boot);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn writer_readiness_reports_current_late_adoption_reason() {
+        use crate::services::discord::krx_tui_o_test_host::host_start_support::TestIo;
+        use crate::services::tui_o::shadow::ShadowProvider;
+        use crate::services::tui_o::writer::{host::HostIo, late_adopt, test_support::Harness};
+
+        let channels = [(865701, RuntimeHandoffKind::ClaudeTui)];
+        let _boot = test_override::force_candidates(&channels);
+        let _probe = intake_route::test_probe::answer_with(|_| false);
+        let (channel, _, candidate) = cutover::boot_ownership().pop().unwrap();
+        let candidate = candidate.unwrap();
+        assert!(candidate.defer_for_test(channel));
+
+        let harness = Harness::new();
+        let io = TestIo::for_late_adoption(&harness);
+        let provider = ShadowProvider::Claude;
+        let log = io.bindings(channel, provider);
+        harness.gate.acquired();
+        {
+            let mut attempt = std::pin::pin!(late_adopt::activate(
+                &*io,
+                channel,
+                provider,
+                &harness.store,
+                &*log,
+                &candidate,
+                &harness.gate,
+            ));
+            assert!(futures::poll!(&mut attempt).is_pending());
+        }
+
+        let mut detail = json!({});
+        attach(&mut detail, true);
+        assert_eq!(
+            detail["tui_o_writer_readiness"][0]["adoption_reason"],
+            "no unique transcript bound since the floor"
+        );
+        let mut public = json!({});
+        attach(&mut public, false);
+        assert!(public.get("tui_o_writer_readiness").is_none());
+
+        {
+            let _replacement = test_override::force_candidates(&channels);
+            attach(&mut detail, true);
+            assert!(
+                detail["tui_o_writer_readiness"][0]
+                    .get("adoption_reason")
+                    .is_none()
+            );
+        }
+        assert!(candidate.confirm_store_for_test());
+        attach(&mut detail, true);
+        assert!(
+            detail["tui_o_writer_readiness"][0]
+                .get("adoption_reason")
+                .is_none()
+        );
     }
 }

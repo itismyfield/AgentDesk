@@ -400,6 +400,7 @@ pub(super) async fn admitted_losses_under_root(
     let full_response = format!("{}{LOST_BODY}", "x".repeat(SENT_PREFIX));
     let tool_state = WatcherToolState::new();
     let context = TerminalRelayPlanContext {
+        source_epoch: None,
         evidence_source: None,
         http: &http,
         shared: &shared,
