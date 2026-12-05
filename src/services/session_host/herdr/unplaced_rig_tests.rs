@@ -22,7 +22,7 @@ use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue};
 use crate::services::herdr_launch::unplaced::{Resolution, Unplaced, resolve_unplaced};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost,
+    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
 };
 use crate::services::herdr_launch::{
     HerdrLaunch, HerdrLaunchCommand, HerdrLaunchOutcome, launch_herdr_session, workspace_marker,
@@ -683,7 +683,7 @@ fn requests_to(rig: &Rig, pane: &str) -> usize {
 async fn unchanged(rig: &Rig, pending: &HostedExecution, why: &str) {
     assert_eq!(&rig.record().await, pending, "{why}");
     let herdr = rig.state();
-    assert!(herdr.removed.is_empty() && herdr.creates == 1, "{why}");
+    assert!(herdr.removed.is_empty() && herdr.creates == 2, "{why}");
 }
 
 #[test]
@@ -706,11 +706,27 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
             PathBuf::from(&rig.owner.runtime_root).join("runtime/binding_contexts/claude");
         let own_context = contexts.join(format!("{n}.json"));
         let (m, m_context) = other_execution(&rig);
-        let (orphan, elsewhere, earlier, person, user, split) = {
+        let (_dir, cwd) = workdir();
+        let endpoint = launch_endpoint(&rig.server);
+        let restore_off_witness = host
+            .restore_resume(&endpoint)
+            .admitted_witness_for_test()
+            .unwrap();
+        // The socket launch starts M with its token, leaving N's Pending row in place.
+        let outcome = host.create(&HerdrCreateRequest {
+            endpoint,
+            label: KEY.into(),
+            nonce: m.clone(),
+            cwd,
+            command: format!("provider {}", m_context.display()),
+            restore_off_witness,
+        });
+        let HerdrCreateOutcome::Created { pane_id: orphan } = outcome else {
+            panic!("{outcome:?}");
+        };
+        let (elsewhere, earlier, person, user, split) = {
             let mut herdr = rig.state();
             herdr.run(&own, &own_context);
-            let orphan = herdr.workspace(&workspace_marker(KEY, &m));
-            herdr.run(&orphan, &m_context);
             let elsewhere = herdr.workspace(&workspace_marker("AgentDesk-claude-elsewhere", &m));
             herdr.run(&elsewhere, &m_context);
             let earlier = herdr.workspace(&workspace_marker(
@@ -720,7 +736,7 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
             let person = herdr.workspace("notes");
             let user = herdr.workspace(KEY);
             let split = herdr.split(&own);
-            (orphan, elsewhere, earlier, person, user, split)
+            (elsewhere, earlier, person, user, split)
         };
         let pending = rig.record().await;
         let held = rig.resolve(&host, &n).await;
@@ -787,7 +803,7 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
             let herdr = rig.state();
             assert_eq!(
                 (&herdr.removed, herdr.creates),
-                (&vec![orphan.clone()], 1),
+                (&vec![orphan.clone()], 2),
                 "M closed once, nothing launched"
             );
             let left: Vec<&String> = herdr.workspaces.iter().flat_map(|w| &w.panes).collect();
