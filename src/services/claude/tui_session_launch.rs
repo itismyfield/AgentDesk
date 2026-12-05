@@ -246,12 +246,70 @@ pub fn register_reserved_thread_launch(
     channel: Option<u64>,
     tmux_session_name: &str,
     prepared: &PreparedIncarnation,
-    (native_session_id, transcript): (&str, &std::path::Path),
+    source: (&str, &std::path::Path),
 ) -> bool {
     let Some((channel, _)) = thread_resume_for(channel) else {
         return false;
     };
-    let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+    crate::services::tui_prompt_dedupe::pane_registration::register_judged_claude_pane(
+        tmux_session_name,
+        channel,
+        tmux_launch_binding(source),
+        Some(&prepared.path),
+        None,
+    )
+}
+
+/// Publishes the launch's expected source before the owner pins its first input.
+/// An already published hook binding wins the registration's source comparison.
+#[cfg(unix)]
+pub(super) fn register_owned_tmux_launch(
+    tmux: &str,
+    nonce: &str,
+    (session, transcript): (&str, &std::path::Path),
+) {
+    use crate::services::claude_tui::source_verify::is_top_level_transcript;
+    use crate::services::tui_prompt_dedupe::binding_context::{context_path, execution_context};
+
+    let register = || {
+        let context = execution_context("claude", nonce)?;
+        let channel = context.channel_id.ok_or("launch channel missing")?;
+        if context.expected_native_session_id.as_deref() != Some(session)
+            || !matches!(context.launch_mode.as_str(), "fresh" | "resume")
+            || !context
+                .provider_root
+                .as_deref()
+                .is_some_and(|root| is_top_level_transcript(root, transcript, session))
+        {
+            return Err("launch source does not match context".into());
+        }
+        let path = context_path("claude", nonce).map_err(|error| error.to_string())?;
+        crate::services::tui_prompt_dedupe::pane_registration::register_owned_claude_launch(
+            tmux,
+            channel,
+            nonce,
+            tmux_launch_binding((session, transcript)),
+            &path,
+        )
+    };
+    match register() {
+        Ok(published) => tracing::info!(
+            tmux,
+            execution_nonce = nonce,
+            published,
+            "Claude first input launch binding checked"
+        ),
+        Err(reason) => {
+            tracing::warn!(tmux, execution_nonce = nonce, %reason, "Claude first input launch binding refused")
+        }
+    }
+}
+
+#[cfg(unix)]
+fn tmux_launch_binding(
+    (native_session_id, transcript): (&str, &std::path::Path),
+) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+    crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
         runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
         output_path: transcript.display().to_string(),
         relay_output_path: None,
@@ -259,14 +317,7 @@ pub fn register_reserved_thread_launch(
         session_id: Some(native_session_id.to_owned()),
         last_offset: std::fs::metadata(transcript).map_or(0, |meta| meta.len()),
         relay_last_offset: None,
-    };
-    crate::services::tui_prompt_dedupe::pane_registration::register_judged_claude_pane(
-        tmux_session_name,
-        channel,
-        binding,
-        Some(&prepared.path),
-        None,
-    )
+    }
 }
 
 pub(super) fn record_locked_turn(tmux: &str) {
