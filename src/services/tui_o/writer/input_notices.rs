@@ -23,6 +23,10 @@ use crate::services::tui_o::shadow::{
 use crate::services::tui_prompt_dedupe;
 pub(crate) use crate::services::tui_prompt_dedupe::ClaudeWriterInput as NativeInput;
 
+// Entries deduplicate logs. Only an active ownership wait has a start time.
+pub(super) type NoticePending =
+    HashMap<(SourceId, u64, u64), (String, Option<tokio::time::Instant>)>;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeOrigin {
     pub record: SourceRange,

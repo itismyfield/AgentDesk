@@ -212,9 +212,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) notice_owners: crate::services::tui_input::human_frame::history::notice_owner::Batch,
     pub(super) notice_cache:
         crate::services::tui_input::human_frame::history::notice_owner::generation::WorkCache,
-    // Entries deduplicate logs. Only an active ownership wait has a start time.
-    pub(super) notice_pending:
-        HashMap<(SourceId, u64, u64), (String, Option<tokio::time::Instant>)>,
+    pub(super) notice_pending: super::input_notices::NoticePending,
     pub(super) notice_missing: std::collections::HashSet<UnitKey>,
     pub(super) boot: super::boot::Trace,
     pub(super) suspension: super::suspension::Suspension,
