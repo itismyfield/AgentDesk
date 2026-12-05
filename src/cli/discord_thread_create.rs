@@ -431,6 +431,78 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn e2e_cell_thread_archive_refuses_foreign_parent_and_archives_owned() {
+        use axum::body::Bytes;
+        use poise::serenity_prelude::HttpBuilder;
+
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        for (expect_parent, kind, already_archived, confirmed, error, patch_count) in [
+            (
+                "101",
+                11,
+                false,
+                true,
+                Some("has parent 100, expected 101"),
+                0,
+            ),
+            ("100", 11, false, true, None, 1),
+            ("100", 12, true, true, None, 0),
+            ("100", 0, false, true, Some("not a Discord thread"), 0),
+            ("100", 10, false, false, Some("did not confirm archival"), 1),
+        ] {
+            let mut channel = json!({ "id": "300", "parent_id": "100", "type": kind });
+            if kind != 0 {
+                channel["thread_metadata"] = json!({ "archived": already_archived });
+            }
+            let mut updated = channel.clone();
+            updated["thread_metadata"] = json!({ "archived": confirmed });
+            let patches = Arc::new(Mutex::new(Vec::new()));
+            let received = Arc::clone(&patches);
+            let app = Router::new().route(
+                "/api/v10/channels/300",
+                get(move || async move { Json(channel) }).patch(move |body: Bytes| async move {
+                    received
+                        .lock()
+                        .unwrap()
+                        .push(serde_json::from_slice::<Value>(&body).ok());
+                    Json(updated)
+                }),
+            );
+            let listener = await_within(tokio::net::TcpListener::bind("127.0.0.1:0"), WAIT_CAP)
+                .await
+                .unwrap();
+            let http = HttpBuilder::new("test-token")
+                .proxy(format!("http://{}", listener.local_addr().unwrap()))
+                .ratelimiter_disabled(true)
+                .build();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let result = await_within(
+                super::super::discord_thread_archive::archive(&http, "300", expect_parent),
+                WAIT_CAP,
+            )
+            .await;
+            server.abort();
+
+            assert_eq!(
+                *patches.lock().unwrap(),
+                vec![Some(json!({ "archived": true })); patch_count]
+            );
+            if let Some(error) = error {
+                assert!(result.unwrap_err().contains(error));
+            } else {
+                assert_eq!(
+                    result.unwrap(),
+                    json!({
+                        "id": "300", "parent_channel_id": "100",
+                        "archived": true, "already_archived": already_archived,
+                    })
+                );
+            }
+        }
+    }
+
     const PARENT_ID: u64 = 100;
     const GUILD_ID: u64 = 200;
     const THREAD_ID: u64 = 300;

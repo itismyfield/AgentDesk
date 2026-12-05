@@ -592,12 +592,6 @@ impl OwnerTurn {
         self.claim.front()
     }
 
-    /// Whether this turn starts the greeting an authorized restart queued.
-    #[cfg(test)]
-    pub(in crate::services::discord) fn restart_seed(&self) -> bool {
-        self.origin == InputOrigin::RestartSeed
-    }
-
     /// No effect began: leave the original at the owner's front until another real wake.
     pub(in crate::services::discord) fn defer_before_submit(self, reason: &str) {
         let _ = self.settled.send(Err(effect::unsent(reason.into())));
@@ -1516,7 +1510,11 @@ fn take_owned(
     let idle = matches!(route, target::Route::ClaudeIdle | target::Route::CodexIdle);
     // An idle submit starts an AI turn only its provider's observer reads, so none is sent without it.
     let until_done = match (idle, registration.until_done.take()) {
-        (true, None) => return Some(Taken::Done(Err("NotSent(\"idle_unobserved\")".into()))),
+        (true, None) => {
+            return Some(Taken::Done(Err(
+                crate::domain::retry_wait::IDLE_UNOBSERVED.into()
+            )));
+        }
         (_, until_done) => until_done,
     };
     let capacity = match route {

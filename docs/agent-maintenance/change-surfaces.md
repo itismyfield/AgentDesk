@@ -973,8 +973,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     `WatcherTerminalResendAction` + the in-flight-sink-marker gate, the
     `RelaySlotGuard` emission-slot RAII guard, and the ACK delivery wait); split
     into two files only to keep each within the `tmux_watcher/**` 700-line
-    namespace cap, with the moved unit tests in sibling `supervisor_relay_tests.rs`
-    / `session_bound_ack_tests.rs`. The giant ratchet baseline was lowered
+    namespace cap, with the session-bound ACK tests in sibling
+    `session_bound_ack_tests.rs`. The giant ratchet baseline was lowered
     8223 -> 7485 to lock in the shrink (zero logic change). #3479 Phase-1 rank-2
     then lowered the live root 7485 -> 7241 (-244) by extracting two more cohesive
     PURE clusters verbatim (pure move, zero logic change) into `tmux_watcher/`
@@ -2495,7 +2495,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_presence/activity.rs`
-- `src/services/discord/turn_presence/activity/unbound/live.rs`
 - `src/services/dispatches/discord_delivery/orchestration.rs`
 - `src/services/dispatches/outbox_route.rs`
 - `src/services/engine_runtime/mod.rs`
