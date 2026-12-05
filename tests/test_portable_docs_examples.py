@@ -49,6 +49,16 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertIn("검증용", source)
         self.assertIsNone(re.search(r"\b\d{15,}\b", source))
 
+    def test_relay_i20_uses_example_channel_id(self):
+        section = self.read("docs/relay-state-contract.md").split("## I20.", 1)[1].split("\n## ", 1)[0]
+        observation = next(
+            (item for item in section.split("\n- ") if "#5951 (b) shape" in item), ""
+        )
+        self.assertIsNotNone(
+            re.search(r"\bon channel\s+EXAMPLE_CHANNEL_ID\b", observation),
+            "The I20 queue-wedge observation must use the example channel ID",
+        )
+
     def test_portable_docs_do_not_embed_operator_user_home(self):
         for relative_path in (
             "docs/source-of-truth.md",
@@ -57,6 +67,21 @@ class PortableDocsExamplesTests(unittest.TestCase):
             with self.subTest(path=relative_path):
                 text = self.read(relative_path)
                 self.assertIsNone(SPECIFIC_USER_HOME.search(text))
+
+    def test_health_port_checklist_uses_synthetic_channel(self):
+        text = self.read("docs/health-port-unification-checklist.md")
+        verification = [
+            line for line in text.splitlines() if line.startswith("- `/api/discord/send` on ")
+        ]
+        self.assertEqual(len(verification), 1)
+        self.assertTrue(
+            re.search(r"(?<![0-9])[0-9]{17,20}(?![0-9])", verification[0]) is None,
+            "the verification example contains a numeric Discord channel ID",
+        )
+        self.assertTrue(
+            "(channel:example-channel)" in verification[0],
+            "the verification example must use the synthetic channel marker",
+        )
 
 
     def test_relay_contract_i19_redrive_observation_names_no_channel_id(self):
