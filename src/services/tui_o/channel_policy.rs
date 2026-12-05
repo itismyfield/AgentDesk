@@ -755,9 +755,6 @@ fn site(config: &Config, selects: bool) -> Result<(Site, Option<String>)> {
 }
 
 pub fn install(config: &Config) -> Result<()> {
-    crate::services::session_host::surface_policy::install_policy_channel(
-        super::cutover::policy_channel,
-    );
     crate::services::session_host::surface_policy::install_relation(super::cutover::relation);
     let candidate = BootChannels::validate(config)?;
     let installed = match BOOT.get() {
