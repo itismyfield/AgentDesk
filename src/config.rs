@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 pub mod decision_gate;
@@ -218,6 +219,9 @@ pub struct DiscordConfig {
     pub guild_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm_default_agent: Option<String>,
+    /// Additional channel or thread IDs whose messages may be read through the API.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_read_channel_ids: Vec<NonZeroU64>,
     #[serde(
         default,
         deserialize_with = "deserialize_optional_u64",
