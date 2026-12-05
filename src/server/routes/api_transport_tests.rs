@@ -1044,6 +1044,130 @@ async fn skills_trend_groups_direct_calls_by_kst_day_pg() {
     .await;
 }
 
+#[tokio::test]
+async fn turn_latency_range_uses_completed_duration_buckets_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use chrono::{DateTime, DurationRound, TimeDelta, Utc};
+    use chrono_tz::Asia::Seoul;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    await_within(
+        async {
+            let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let pool = fixture.connect_and_migrate().await;
+            let app = app(root.path(), pool.clone(), None, "0.0.0.0");
+            let hour = TimeDelta::hours(1);
+            let tick = TimeDelta::microseconds(1);
+            let anchor = Utc::now().with_timezone(&Seoul).duration_trunc(hour).unwrap();
+            let week_start = anchor - hour * 168;
+            let day_start = anchor - hour * 24;
+            let shared_hour = anchor - hour * 3;
+            sqlx::query(
+                "INSERT INTO turns (turn_id, channel_id, agent_id, started_at, finished_at, duration_ms)
+                 SELECT id, 'fixture', agent, finished - GREATEST(duration, 0) * interval '1 millisecond',
+                        finished, duration
+                 FROM (VALUES
+                    ('before-week', 'alpha', $1::timestamptz, 8000),
+                    ('week-start', 'alpha', $2, 700),
+                    ('before-day', 'beta', $3, 600),
+                    ('day-start', 'alpha', $4, 500),
+                    ('shared-alpha-first', 'alpha', $5, 100),
+                    ('shared-alpha-last', 'alpha', $6, 250),
+                    ('shared-beta', 'beta', $6, 400),
+                    ('missing', 'alpha', $7, NULL),
+                    ('negative', 'beta', $7, -1),
+                    ('before-end', 'beta', $8, 0),
+                    ('at-end', 'alpha', $9, 9000),
+                    ('next-hour', 'alpha', $10, 10000)
+                 ) AS samples(id, agent, finished, duration)",
+            )
+            .bind((week_start - tick).to_utc())
+            .bind(week_start.to_utc())
+            .bind((day_start - tick).to_utc())
+            .bind(day_start.to_utc())
+            .bind(shared_hour.to_utc())
+            .bind((shared_hour + hour - tick).to_utc())
+            .bind((shared_hour + hour).to_utc())
+            .bind((anchor - tick).to_utc())
+            .bind(anchor.to_utc())
+            .bind((anchor + hour).to_utc())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let mut day_etag = None;
+            for (window, hours, agent) in [("24h", 24, ""), ("7d", 168, ""), ("24h", 24, "alpha")] {
+                let path = format!("/api/telemetry/latency-range?scope=turn&window={window}");
+                let path = if agent.is_empty() { path } else { format!("{path}&agent_id={agent}") };
+                let (status, headers, bytes) = get(&app, &path, "identity", day_etag.as_deref()).await;
+                assert_eq!(status, StatusCode::OK, "{path}: {}", String::from_utf8_lossy(&bytes));
+                let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(response["metric"], "turn");
+                assert_eq!(response["window"], window);
+                assert_eq!(response["timezone"], "Asia/Seoul");
+                assert_eq!(response.get("target_ms"), Some(&serde_json::Value::Null));
+                let as_of = response["as_of"].as_str().unwrap().parse::<DateTime<Utc>>().unwrap();
+                let end = as_of.with_timezone(&Seoul).duration_trunc(hour).unwrap();
+                // The real clock may cross an hour while the fixture and requests run.
+                assert!(end == anchor || end == anchor + hour);
+                let start = end - hour * hours;
+                let buckets = response["buckets"].as_array().unwrap();
+                assert_eq!(buckets.len(), hours as usize);
+                for (index, bucket) in buckets.iter().enumerate() {
+                    let bucket_start = start + hour * index as i32;
+                    let single = |ms: i64| (1, Some(ms as f64), Some(ms as f64), Some(ms));
+                    let (count, p50, p95, max) = match bucket_start {
+                        time if time == week_start => single(700),
+                        time if time == day_start - hour && agent.is_empty() => single(600),
+                        time if time == day_start => single(500),
+                        time if time == shared_hour && agent.is_empty() => (3, Some(250.0), Some(385.0), Some(400)),
+                        time if time == shared_hour => (2, Some(175.0), Some(242.5), Some(250)),
+                        time if time == anchor - hour && agent.is_empty() => single(0),
+                        time if time == anchor => single(9000),
+                        _ => (0, None, None, None),
+                    };
+                    assert_eq!(*bucket, json!({
+                        "bucket_start": bucket_start.fixed_offset(),
+                        "count": count, "p50_ms": p50, "p95_ms": p95, "max_ms": max,
+                    }), "{path} bucket {index}");
+                }
+                if day_etag.is_none() {
+                    let tag = headers[header::ETAG].to_str().unwrap().to_owned();
+                    let (status, _, bytes) = get(&app, &path, "identity", Some(&tag)).await;
+                    if Utc::now().with_timezone(&Seoul).duration_trunc(hour).unwrap() == end {
+                        assert_eq!(status, StatusCode::NOT_MODIFIED);
+                        assert!(bytes.is_empty());
+                    }
+                    day_etag = Some(tag);
+                }
+            }
+            for (query, field) in [
+                ("scope=discord_relay&window=24h", "scope"),
+                ("scope=turn&window=1h", "window"),
+                ("window=24h", "scope"),
+                ("scope=turn", "window"),
+                ("scope=turn&window=24h&agent_id=", "agent_id"),
+            ] {
+                let path = format!("/api/telemetry/latency-range?{query}");
+                let (status, _, bytes) = get(&app, &path, "identity", day_etag.as_deref()).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(response["error"].as_str().unwrap().contains(field));
+            }
+            let protected = self::app(root.path(), pool.clone(), Some("fixture-token"), "0.0.0.0");
+            let (status, _, _) = get(&protected, "/api/telemetry/latency-range?scope=turn&window=24h", "identity", None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+            drop(protected);
+            drop(app);
+            pool.close().await;
+            fixture.drop().await;
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
 fn varies_encoding(headers: &HeaderMap) -> bool {
     headers.get_all(header::VARY).iter().any(|value| {
         value
