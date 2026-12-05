@@ -20,6 +20,29 @@ fn nonce(row: &HostedRecord) -> String {
 }
 
 #[tokio::test]
+async fn effort_restart_resumes_its_thread_while_a_cleared_source_is_still_draining() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    ended_source(1);
+    let (source, _) = ended_source(0);
+    let row = retired();
+    for required in [false, true] {
+        let launch = launch_owing(
+            &row,
+            false,
+            owed(&source.session_id, &nonce(&row), required),
+        )
+        .expect("the settled execution can resume with an older live cursor");
+        assert!(launch.resume);
+        assert_eq!(
+            launch.expected_native_session_id.as_deref(),
+            Some(source.session_id.as_str())
+        );
+        let start = launch.resume_start.expect("a captured boundary");
+        assert_eq!((start.dev, start.ino), (source.dev, source.ino));
+    }
+}
+
+#[tokio::test]
 async fn effort_restart_launch_refuses_another_thread_before_any_pane() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     ended_source(0);

@@ -362,7 +362,7 @@ pub fn prepare_herdr_for_login_test(
         working_dir_path,
         resolved_session_id,
         system_prompt,
-        model_override,
+        (model_override, None),
         hook_endpoint,
         auth_env_lines,
     )
@@ -377,7 +377,7 @@ pub(crate) fn prepare_claude_herdr_launch(
     working_dir_path: &std::path::Path,
     resolved_session_id: &str,
     system_prompt: Option<&str>,
-    model_override: Option<&str>,
+    (model_override, effort): (Option<&str>, Option<&str>),
     hook_endpoint: String,
     auth_env_lines: &str,
 ) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
@@ -404,7 +404,11 @@ pub(crate) fn prepare_claude_herdr_launch(
         model: model_override.map(str::to_string),
         resume: prepared.context.launch_mode == "resume",
     };
-    let files = crate::services::claude_tui::session::prepare_claude_tui_launch(&launch_config)?;
+    let files = crate::services::claude_tui::session::prepare_claude_tui_launch_with_settings(
+        &launch_config,
+        None,
+        effort,
+    )?;
     session_prompt::record(launch_config.system_prompt.as_deref(), launch_config.resume);
     let path = &files.launch_script_path;
     let written = std::fs::read_to_string(path)
@@ -445,7 +449,7 @@ mod tests {
             root.path(),
             resolved,
             None,
-            None,
+            (None, None),
             "http://localhost/unused".into(),
             "",
         );
@@ -676,7 +680,7 @@ mod herdr_env_tests {
             root.path(),
             id,
             Some(system_prompt),
-            None,
+            (None, Some("ultra")),
             "http://127.0.0.1:1".into(),
             &auth,
         )
@@ -702,11 +706,11 @@ mod herdr_env_tests {
         let settings = args
             .iter()
             .position(|arg| arg == "--settings")
-            .map(|at| &args[at + 1]);
-        assert!(
-            settings.is_some_and(|hooks| std::path::Path::new(hooks).is_file()),
-            "the AgentDesk relay hook settings stay on the command line: {args:?}"
-        );
+            .map(|at| &args[at + 1])
+            .expect("the AgentDesk relay hook settings stay on the command line");
+        let launch_settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+        assert_eq!(launch_settings["ultracode"], true);
         assert!(
             args.windows(2).any(|pair| pair == ["--session-id", id]),
             "{args:?}"

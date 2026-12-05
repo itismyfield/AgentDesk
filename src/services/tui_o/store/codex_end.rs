@@ -23,6 +23,7 @@ static WRITE: Mutex<()> = Mutex::new(());
 pub enum EndBasis {
     ExplicitClear,
     DirectReplacement,
+    HerdrClear,
 }
 
 /// The validated immutable context values; unrelated future launch fields never enter this format.
@@ -196,7 +197,11 @@ fn valid_seal(record: &CodexEnd, seal: &SuccessorSeal) -> bool {
             .is_some_and(|root| root.is_absolute())
         && context.launch_mode == "fresh"
         && context.expected_native_session_id.is_none()
-        && context.source_policy.as_deref() == Some("shadow")
+        && context.source_policy.as_deref()
+            == match record.basis {
+                EndBasis::HerdrClear => None,
+                _ => Some("shadow"),
+            }
 }
 
 fn known_fields(read: &serde_json::Value, model: &serde_json::Value) -> bool {
