@@ -302,7 +302,9 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
             "test(=services::tui_input::human_frame::history::v2::keyless::platform_tests::"
             "keyless_first_register_succeeds_unless_a_directory_fsync_fails) | "
             "test(=cli::args::tests::cli_parse_fits_in_the_windows_default_main_thread_stack) | "
-            "test(=runtime_layout::skill_sync::provider_sync_tests::windows_link_removal_preserves_live_targets_and_removes_dangling_links)"
+            "test(=runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_deleted_directory_symlinks_windows) | "
+            "test(=runtime_layout::skill_sync::provider_sync_tests::windows_link_removal_preserves_live_targets_and_removes_dangling_links) | "
+            "test(=runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_dangling_links_alone_or_with_skill_links)"
         )
         success = self.run_fixture(runner=True)
         self.assertEqual(success.result.returncode, 0, success.result.stderr)
