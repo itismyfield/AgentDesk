@@ -39,7 +39,9 @@ pub(crate) fn split_payload(
     identity_version: u32,
 ) -> (Vec<(String, usize)>, bool) {
     match content {
-        UnitContent::Payload(text) => (split_for_shadow(text.trim()), false),
+        UnitContent::Payload(text) | UnitContent::Progress(text) => {
+            (split_for_shadow(text.trim()), false)
+        }
         UnitContent::Thinking(text) => split_thinking(text, identity_version),
         UnitContent::Excluded(_) => (Vec::new(), false),
     }
