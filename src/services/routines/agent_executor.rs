@@ -2372,14 +2372,13 @@ pub(crate) mod tests {
 
     #[test]
     fn started_turn_is_dm_false_for_thread_turn() {
-        assert!(!started_turn_is_dm(&json!({
-            "is_dm": false,
-            "dm_user_id": Value::Null,
-            "discord_thread_id": "1485506232256168011",
-        })));
-        assert!(!started_turn_is_dm(&json!({
-            "discord_thread_id": "1485506232256168011",
-        })));
+        for result in [
+            json!({ "is_dm": false, "dm_user_id": null, "discord_thread_id": "9100000000000847602" }),
+            json!({ "discord_thread_id": "9100000000000847602" }),
+        ] {
+            assert!(result["discord_thread_id"] == "9100000000000847602");
+            assert!(!started_turn_is_dm(&result));
+        }
         assert!(!started_turn_is_dm(&json!({})));
     }
 }
