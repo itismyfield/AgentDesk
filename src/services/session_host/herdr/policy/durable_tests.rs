@@ -1,6 +1,78 @@
 use super::*;
 
 #[test]
+fn durable_sidecar_replaced_while_waiting_serializes_snapshot_access() {
+    use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
+    use std::sync::mpsc;
+
+    #[derive(Debug, PartialEq)]
+    enum Event {
+        Opened(u64, u64),
+        Finished,
+    }
+
+    let opened = |file: &File| {
+        let meta = file.metadata().unwrap();
+        Event::Opened(meta.dev(), meta.ino())
+    };
+    let results = [false, true].map(|write| {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Directory(Some(temp.path().join("records")));
+        let name = key(&"replace-sidecar").unwrap();
+        store.change(&name, |_| Ok(b"old".to_vec())).unwrap();
+        let lock_path = store.path(&name, "lock").unwrap();
+        let snapshot = store.path(&name, "json").unwrap();
+
+        let old_lock = private_file(&lock_path, true, false).unwrap();
+        old_lock.lock().unwrap();
+        let (send, receive) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let notify_open = |file: &File| send.send(opened(file)).unwrap();
+            let bytes = if write {
+                store.change_after_open(
+                    &name,
+                    |previous| {
+                        let mut bytes = previous.expect("initial snapshot");
+                        bytes.extend(b"-updated");
+                        Ok(bytes)
+                    },
+                    notify_open,
+                )
+            } else {
+                store
+                    .read_stable_after_open(&name, notify_open)
+                    .map(|bytes| bytes.expect("initial snapshot"))
+            };
+            send.send(Event::Finished).unwrap();
+            bytes.unwrap()
+        });
+
+        assert_eq!(recv_within(&receive, WAIT_CAP), opened(&old_lock));
+        fs::remove_file(&lock_path).unwrap();
+        let current_lock = private_file(&lock_path, true, true).unwrap();
+        current_lock.lock().unwrap();
+        assert_ne!(opened(&current_lock), opened(&old_lock));
+        drop(old_lock);
+
+        // Let a retry reach the replacement lock before publishing the current bytes.
+        let _ = recv_within(&receive, WAIT_CAP);
+        fs::write(snapshot, b"current").unwrap();
+        drop(current_lock);
+        join_within(waiter, WAIT_CAP)
+    });
+
+    for (bytes, (operation, expected)) in results.into_iter().zip([
+        ("shared read", b"current".as_slice()),
+        ("exclusive write", b"current-updated".as_slice()),
+    ]) {
+        assert_eq!(
+            bytes, expected,
+            "{operation} accessed the snapshot under the old inode"
+        );
+    }
+}
+
+#[test]
 fn durable_publication_preserves_bytes_and_private_modes() {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
