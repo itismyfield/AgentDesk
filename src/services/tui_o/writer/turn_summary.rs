@@ -1,7 +1,6 @@
 //! Transcript-only turn summaries; durable opening marks distinguish replay from backfill.
 
 use std::collections::{BTreeSet, HashMap};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -19,12 +18,6 @@ pub struct SummaryInputs {
     pub turn_marks: BTreeSet<String>,
     pub disposed: BTreeSet<u64>,
     pub context_window: Option<u64>,
-}
-
-pub(in crate::services::tui_o) fn unit_hash(key: UnitKeyRef<'_>) -> u64 {
-    let mut hash = DefaultHasher::new();
-    key.hash(&mut hash);
-    hash.finish()
 }
 
 pub(super) struct TurnSummaryRun {
@@ -254,7 +247,10 @@ impl TurnSummaryRun {
         let mut mark = key.clone();
         mark.kind = UnitKind::Tool;
         mark.native_key.push_str("#turn");
-        turn.eligible = !self.inputs.disposed.contains(&unit_hash(key.into()))
+        turn.eligible = !self
+            .inputs
+            .disposed
+            .contains(&UnitKeyRef::from(key).unit_hash())
             || self.inputs.turn_marks.contains(&mark.native_key);
         turn.first = Some(key.clone());
         if !turn.eligible {

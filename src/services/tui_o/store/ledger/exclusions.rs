@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::LedgerState;
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
-use crate::services::tui_o::writer::turn_summary::unit_hash;
 
 type Prefix = (u64, ShadowProvider, UnitKind);
 type NativeExclusions = BTreeMap<String, String>;
@@ -96,7 +95,7 @@ impl LedgerState {
             .keys()
             .chain(self.latest.keys().map(|(key, _)| UnitKeyRef::from(key)))
             .filter(|key| matches!(key.kind, UnitKind::Body | UnitKind::Tool))
-            .map(unit_hash)
+            .map(UnitKeyRef::unit_hash)
             .collect()
     }
 }

@@ -10,6 +10,7 @@ pub mod unit_plan;
 
 pub mod tap;
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,12 @@ impl<'a> From<&'a UnitKey> for UnitKeyRef<'a> {
 }
 
 impl UnitKeyRef<'_> {
+    pub(super) fn unit_hash(self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        self.hash(&mut hash);
+        hash.finish()
+    }
+
     pub(super) fn into_owned(self) -> UnitKey {
         UnitKey {
             channel_id: self.channel_id,
