@@ -74,11 +74,17 @@ impl Window {
                     .is_some_and(|uuid| registration.receipts.iter().any(|known| known == uuid)))
     }
 
-    pub(super) fn unique_enqueue(&self, records: &[Fact], body: &[String]) -> bool {
-        records
-            .iter()
-            .filter(|r| self.contains(r.range.0))
-            .filter(|r| matches!(&r.event, Some(Event::Enqueue(b)) if same_body(b, body)))
+    /// `enqueues` indexes every enqueue fact of `records` by its body hashes.
+    pub(super) fn unique_enqueue(
+        &self,
+        records: &[Fact],
+        enqueues: &BodyIndex,
+        body: &[String],
+    ) -> bool {
+        enqueues
+            .candidates(body)
+            .into_iter()
+            .filter(|&at| self.contains(records[at].range.0))
             .take(2)
             .count()
             == 1

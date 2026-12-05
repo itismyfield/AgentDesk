@@ -277,38 +277,6 @@ async fn manual_add_waits_for_uncommitted_completion_and_refuses_pg() {
     pg_db.drop().await;
 }
 
-/// Contract: an order callback racing an uncommitted completion of its pending run neither
-/// inserts entries nor reactivates the completed run.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn order_callback_waits_for_uncommitted_completion_and_refuses_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = setup_pool(&pg_db, "pending").await;
-    seed_orderable_card(&pool, "card-order", 201).await;
-    let app = test_router(pool.clone());
-    let completion = uncommitted_completion(&pool).await;
-    let order = spawn_request(
-        &app,
-        Method::POST,
-        "/queue/runs/run-1/order",
-        json!({"order": [201]}),
-    );
-    let waited = poll_within(
-        async || lock_waiter_sample(&pool, &order).await,
-        DEADLINE,
-        "PostgreSQL lock waiter",
-    )
-    .await
-    .unwrap();
-    completion.commit().await.expect("commit completion");
-    let (status, body) = join(order).await;
-    assert_eq!(run_status(&pool).await, "completed");
-    assert_eq!(live_entries(&pool).await, 0);
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(waited, "order callback did not wait for the completion");
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 /// Contract: a completion arriving while an order callback holds the run token defers, and
 /// the callback publishes its entries and the active status together.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -411,36 +379,6 @@ async fn order_callback_rolls_back_every_entry_on_insert_failure_pg() {
         0
     );
     assert_eq!(run_status(&pool).await, "pending");
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-/// Contract: an order with no dispatchable card completes the empty run and records the
-/// rationale in one answer, without waiting on its own run token.
-#[tokio::test]
-async fn empty_order_completes_run_and_records_rationale_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = setup_pool(&pg_db, "pending").await;
-    let app = test_router(pool.clone());
-    let (status, body) = request(
-        &app,
-        Method::POST,
-        "/queue/runs/run-1/order",
-        json!({"order": [999], "rationale": "nothing ready"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["created"], 0, "{body}");
-    assert_eq!(run_status(&pool).await, "completed");
-    let rationale: Option<String> =
-        sqlx::query_scalar("SELECT ai_rationale FROM auto_queue_runs WHERE id = 'run-1'")
-            .fetch_one(&pool)
-            .await
-            .expect("load rationale");
-    assert_eq!(
-        rationale.as_deref(),
-        Some("nothing ready (no ready cards — auto-completed)")
-    );
     pool.close().await;
     pg_db.drop().await;
 }

@@ -62,14 +62,6 @@ pub fn local_trace(name: &str) -> LocalTrace {
         process: crate::services::session_backend::process_session_pid(name),
     }
 }
-fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, String> {
-    let path = path.ok_or("runtime path unavailable")?;
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.to_string()),
-    }
-}
 // Preserve registration precedence without config hardening or recovery-catalog mutation.
 pub fn registrations() -> Result<Vec<RegisteredChannelBinding>, String> {
     let mut bindings = BTreeMap::new();
@@ -333,6 +325,7 @@ pub struct Snapshot {
     core_basis: CoreExecutionBasis,
     runtime_root: Option<std::path::PathBuf>,
     config: Arc<Config>,
+    registration: u64,
     pub files: Files,
     pub exact: HostedLookup,
     pub canonical: HostedLookup,
@@ -350,6 +343,7 @@ impl Snapshot {
         ports: Arc<LivePorts>,
     ) -> Result<Self, String> {
         let config = crate::config_live_reload::current().ok_or("host config unavailable")?;
+        let registration = super::registration_channel(shared, &config, channel).await;
         let runtime_root = crate::config::runtime_root();
         let core_basis = {
             let core = shared.core.lock().await;
@@ -371,30 +365,6 @@ impl Snapshot {
         #[cfg(any(test, feature = "test-support"))]
         live_snapshot_hook_test_support::after_files(channel.get()).await;
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
-        let canonical_target = if files.binding_only()
-            && local_registration(&config, channel.get(), provider)
-        {
-            Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
-        } else {
-            None
-        };
-        if let Some(Ok(target)) = &canonical_target {
-            files.recover(&target.name)?;
-        }
-        let name = files
-            .candidates
-            .as_ref()
-            .map_err(Clone::clone)?
-            .current
-            .as_deref();
-        let exact = match name {
-            Some(name) => {
-                let key =
-                    adk_session::build_namespaced_session_key(&shared.token_hash, provider, name);
-                load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key)).await
-            }
-            None => HostedLookup::Missing,
-        };
         let channel_text = channel.to_string();
         let identity = CanonicalSessionIdentity {
             kind: SessionIdentityKind::DiscordChannel,
@@ -409,9 +379,45 @@ impl Snapshot {
             },
         )
         .await;
+        let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
+            && files.binding_only()
+            && local_registration(&config, channel.get(), registration, provider)
+        {
+            Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
+        } else {
+            None
+        };
+        if let Some(Ok(target)) = &canonical_target {
+            files.recover(&target.name)?;
+        }
+        let name = files
+            .candidates
+            .as_ref()
+            .map_err(Clone::clone)?
+            .current
+            .as_deref();
+        let exact = match name.or_else(|| files.historical_binding_name()) {
+            Some(name) => {
+                let key =
+                    adk_session::build_namespaced_session_key(&shared.token_hash, provider, name);
+                load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key)).await
+            }
+            None => HostedLookup::Missing,
+        };
+        if name.is_some()
+            && crate::config::session_hosts::has_herdr_endpoint(channel.get())
+            && matches!(files.row, Ok(None))
+            && exact == canonical
+            && matches!(&exact, HostedLookup::Found(found) if found.record == HostedRecord::Legacy)
+        {
+            canonical_target = Some(
+                canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await,
+            );
+        }
         let legacy_absence = match name {
             Some(name)
-                if exact != canonical && local_registration(&config, channel.get(), provider) =>
+                if exact != canonical
+                    && local_registration(&config, channel.get(), registration, provider) =>
             {
                 Some(
                     Box::pin(legacy_divergence::collect(
@@ -440,6 +446,7 @@ impl Snapshot {
             core_basis,
             runtime_root,
             config,
+            registration,
             files,
             exact,
             canonical,
@@ -498,6 +505,7 @@ impl Snapshot {
         self.runtime_root == other.runtime_root
             && self.basis == other.basis
             && Arc::ptr_eq(&self.config, &other.config)
+            && self.registration == other.registration
             && self.files.same(&other.files)
             && self.exact == other.exact
             && self.canonical == other.canonical
@@ -820,95 +828,6 @@ impl Snapshot {
         }
         notice
     }
-    pub fn scope(&self, shared: &SharedData) -> HostScope {
-        let candidates = self.files.candidates.as_ref().ok();
-        let name = candidates.and_then(|c| c.current.as_deref());
-        let hold = |reason| HostScope {
-            channel: self.channel.get(),
-            provider: self.provider.clone(),
-            name: name.unwrap_or_default().into(),
-            result: Scope::Hold(reason),
-        };
-        let Some(name) = name else {
-            let registered =
-                self.files.fallback.iter().any(|r| {
-                    r.channel_id == self.channel.get() && r.owner_provider == self.provider
-                });
-            return if registered
-                && candidates.is_some_and(|c| c.names.is_empty() && !c.inflight)
-                && matches!(self.files.row, Ok(None))
-                && self.exact == HostedLookup::Missing
-                && self.canonical == HostedLookup::Missing
-                && local_registration(&self.config, self.channel.get(), &self.provider)
-            {
-                HostScope {
-                    result: Scope::LocalNameless,
-                    ..hold("unused")
-                }
-            } else {
-                hold("current_unresolved")
-            };
-        };
-        for (candidate, trace) in &self.files.traces {
-            if candidate == name {
-                continue;
-            }
-            if trace.runtime.is_err() || matches!(trace.marker, HostKindMarker::ReadFailed(_)) {
-                return hold("probe_failed");
-            }
-            if trace.process.is_some()
-                || !matches!(
-                    trace.marker,
-                    HostKindMarker::Absent | HostKindMarker::Known(HostKind::Tmux)
-                )
-                || matches!(trace.runtime, Ok(Some(RuntimeHandoffKind::ProcessBackend)))
-            {
-                return hold("foreign_candidate_trace");
-            }
-        }
-        let Some(trace) = self.files.traces.get(name) else {
-            return hold("probe_failed");
-        };
-        let Ok(runtime) = trace.runtime else {
-            return hold("probe_failed");
-        };
-        let key =
-            adk_session::build_namespaced_session_key(&shared.token_hash, &self.provider, name);
-        let owner = HostedOwner {
-            provider: self.provider.as_str().into(),
-            discord_token_hash: shared.token_hash.clone(),
-            channel_id: self.channel.to_string(),
-            logical_key: name.into(),
-            owner_node: crate::config::session_hosts::local_node().unwrap_or_default(),
-            runtime_root: self
-                .runtime_root
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-        };
-        host_scope(HostReads {
-            channel: self.channel.get(),
-            provider: &self.provider,
-            token_hash: &shared.token_hash,
-            name,
-            config: &self.config,
-            expected_owner: &owner,
-            exact_key: &key,
-            exact: &self.exact,
-            canonical: &self.canonical,
-            legacy_absence: matches!(self.legacy_absence, Some(Ok(_))),
-            evidence: Ok(raw_evidence(
-                Some(key.clone()),
-                Some(name.into()),
-                &self.exact,
-                trace.marker.clone(),
-                runtime,
-                trace.process.is_some(),
-            )),
-            marker: trace.marker.clone(),
-            inflight: &self.files.row,
-        })
-    }
 }
 
 pub struct Stamp {
@@ -943,123 +862,12 @@ mod publication;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "publication_hook_test_support.rs"]
 pub mod publication_hook_test_support;
+#[path = "live_scope.rs"]
+mod scope;
 
-pub async fn read(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    watch: Arc<Mutex<Watch>>,
-) -> (Observed, Stamp) {
-    // Invalidate before the first core, DB or tmux await; old workers cannot install afterwards.
-    let (generation, revision) = {
-        let mut guard = lock(&watch);
-        guard.key = None;
-        guard.outcome = super::super::Outcome::Rebuilding;
-        guard.generation += 1;
-        guard.revision += 1;
-        (guard.generation, guard.revision)
-    };
-    let config = crate::config_live_reload::current();
-    let runtime_root = crate::config::runtime_root();
-    let basis = shared
-        .core
-        .lock()
-        .await
-        .sessions
-        .get(&channel)
-        .and_then(|s| s.channel_name.clone());
-    let ports = Arc::new(LivePorts {
-        #[cfg(any(test, feature = "test-support"))]
-        root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
-    });
-    let result = collect(shared, provider, channel, ports).await;
-    let superseded = result
-        .as_ref()
-        .is_err_and(|error| ownership::superseded_error(error));
-    let (mut answer, snapshot, namespace, hold) = match result {
-        Ok((answer, snapshot, namespace, hold)) => (answer, Some(snapshot), Some(namespace), hold),
-        Err(error) => (
-            observed(
-                Activity::Unknown,
-                if ownership::superseded_error(&error) {
-                    "superseded"
-                } else {
-                    "session_probe_failed"
-                },
-            ),
-            None,
-            None,
-            None,
-        ),
-    };
-    let notice = snapshot.as_ref().map_or_else(
-        || super::super::notice_identity::NoticeObservation::bound(answer.reason, None),
-        |snapshot| snapshot.notice(shared, answer, hold.as_ref()),
-    );
-    let stamp = Stamp {
-        notice,
-        shared: Arc::downgrade(shared),
-        channel,
-        basis,
-        config,
-        runtime_root,
-        generation,
-        revision,
-        snapshot,
-        namespace,
-        superseded,
-    };
-    if stamp.publish(&watch, || ()).await.is_none() {
-        answer = observed(Activity::Unknown, "superseded");
-    }
-    hold_leaf::settle(channel.get(), answer.reason, hold.as_ref());
-    let inputs = stamp
-        .snapshot
-        .as_ref()
-        .map(|s| (&s.files.candidates, s.scope(shared).result));
-    tracing::debug!(channel_id = channel.get(), ?inputs, namespace = ?stamp.namespace.as_ref().map(|n| n.diagnostics()), inventory = ?stamp.namespace.as_ref().map(|n| &n.inventory), result = ?answer, "unbound activity observation");
-    (answer, stamp)
-}
-async fn collect(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    ports: Arc<LivePorts>,
-) -> Result<(Observed, Snapshot, Observation, Option<HoldLeaf>), String> {
-    let (snapshot, namespace, next) =
-        Snapshot::collect_pair(shared, provider, channel, ports).await?;
-    let candidates = snapshot.files.candidates.clone();
-    let owners = snapshot.effective_owners();
-    let verdict = snapshot.verdict(shared, &namespace.inventory);
-    if !snapshot.same_inputs(&next) {
-        return Ok((
-            observed(Activity::Unknown, "superseded"),
-            snapshot,
-            namespace,
-            None,
-        ));
-    }
-    let (exact, canonical) = (&snapshot.exact, &snapshot.canonical);
-    let (answer, hold) = match verdict {
-        Verdict::Absent(_) => (observed(Activity::Idle, "no_session"), None),
-        Verdict::Hold("watcher_unbound") => (observed(Activity::Unknown, "watcher_unbound"), None),
-        Verdict::Hold("probe_failed") => {
-            (observed(Activity::Unknown, "session_probe_failed"), None)
-        }
-        Verdict::Hold(leaf) => (
-            observed(Activity::Unknown, "session_identity_unresolved"),
-            Some(HoldLeaf::of(
-                leaf,
-                &candidates,
-                exact,
-                canonical,
-                &namespace.inventory,
-                &owners,
-            )),
-        ),
-    };
-    Ok((answer, snapshot, namespace, hold))
-}
+#[path = "live_read.rs"]
+mod reading;
+pub use reading::read;
 
 #[cfg(test)]
 #[path = "live_tests.rs"]

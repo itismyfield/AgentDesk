@@ -222,6 +222,13 @@ async fn passthrough_block(
     (!live).then(|| live_session_required_notice(command))
 }
 
+fn prompt_ready_timeout_notice(command: ClaudeSlashPassthrough) -> String {
+    let name = command.slash_name();
+    format!(
+        "{name} 명령을 전달하지 않았습니다. Claude의 입력 준비를 기다리다 시간이 초과됐습니다. 자동 재시도하지 않으니 현재 작업이 끝난 뒤 {name} 명령을 다시 실행해 주세요."
+    )
+}
+
 fn live_session_required_notice(command: ClaudeSlashPassthrough) -> String {
     format!(
         "{} needs a live Claude tmux session for this channel. Start or resume the Claude session first.",
@@ -313,11 +320,7 @@ async fn run_claude_passthrough(
             .await?;
         }
         Err(error) if crate::services::claude_tui::input::is_prompt_ready_timeout_error(&error) => {
-            ctx.say(format!(
-                "{} 전달 대기 중 timeout이 났습니다. Claude turn이 아직 바쁘거나 prompt ready 상태가 아닙니다.",
-                command.slash_name(),
-            ))
-            .await?;
+            ctx.say(prompt_ready_timeout_notice(command)).await?;
         }
         Err(error)
             if crate::services::claude_tui::input::is_prompt_ready_cancelled_error(&error) =>
@@ -403,6 +406,20 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
+    #[test]
+    fn compact_readiness_timeout_explains_how_to_retry() {
+        let notice = prompt_ready_timeout_notice(ClaudeSlashPassthrough::Compact);
+        assert!(
+            notice.contains("/compact 명령을 전달하지 않았습니다."),
+            "{notice}"
+        );
+        assert!(notice.contains("자동 재시도하지 않으니"), "{notice}");
+        assert!(
+            notice.contains("현재 작업이 끝난 뒤 /compact 명령을 다시 실행해 주세요."),
+            "{notice}"
+        );
+    }
+
     /// Every `ClaudeSlashPassthrough` variant in this file is a LOCAL-completing
     /// command (none of them start a model turn), so the relay's lifecycle-skip
     /// allow-list MUST equal the variant set exactly. This anti-drift guard fails
@@ -431,29 +448,13 @@ mod tests {
             assert!(is_local_only_slash_command_kind(name));
         }
         assert!(!is_local_only_slash_command_kind("/loop"));
-        // #3500: `/model` is local-only (observation-only, Claude-native) but is
-        // intentionally NOT a pass-through variant, so it must stay OUT of
-        // LOCAL_ONLY_SLASH_COMMANDS (the variant-pinned set) — see the dedicated
-        // test below for its local-only behavior.
-        assert!(!LOCAL_ONLY_SLASH_COMMANDS.contains(&"/model"));
-        // Native settings complete locally, including those sent to a Herdr pane.
-        for name in ["/effort", "/fast"] {
+        // Claude-native /model skips the turn lifecycle, so it cannot strand
+        // a synthetic inflight turn. Native settings also complete locally on Herdr.
+        for name in ["/effort", "/fast", "/model"] {
             assert!(is_local_only_slash_command_kind(name));
             assert!(OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&name));
             assert!(!LOCAL_ONLY_SLASH_COMMANDS.contains(&name));
         }
-    }
-
-    /// #3500: `/model` (Claude-native model change, no model turn) must be treated
-    /// as local-only so the idle relay SKIPS the turn lifecycle — otherwise it
-    /// strands a synthetic inflight that queues the next real message.
-    #[test]
-    fn model_command_is_observation_only_local() {
-        assert!(is_local_only_slash_command_kind("/model"));
-        assert!(OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&"/model"));
-        // Intentionally not a pass-through variant (no handler) → stays out of the
-        // variant-pinned LOCAL_ONLY_SLASH_COMMANDS set.
-        assert!(!LOCAL_ONLY_SLASH_COMMANDS.contains(&"/model"));
     }
 }
 

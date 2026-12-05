@@ -200,100 +200,45 @@ async fn an_injection_mark_added_after_idle_publication_finishes_on_the_next_exi
     assert_eq!(shared.turn_view_reconciler.ops().len(), 2);
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn idle_retries_each_failed_reaction_once_then_discards_the_list() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let mut shared = crate::services::discord::make_shared_data_for_tests();
-    Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
-        TurnViewReconciler::with_test_deliveries(vec![
-            TurnViewDelivery::Failed,
-            TurnViewDelivery::Failed,
-            TurnViewDelivery::Delivered,
-        ]);
-    let channel = 7_269_004;
-    let message = 1514500851761287341;
-    inject(&shared, channel, message).await;
-    let (fake, supervisor) = supervisor(&shared, &[channel]);
-    fake.set(channel, IDLE);
-    supervisor.tick(Instant::now()).await;
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while shared.turn_view_reconciler.ops().len() < 3 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("failed completion gets its second and final attempt");
-    let ops = shared.turn_view_reconciler.ops();
-    assert_eq!(
-        ops.iter().map(|op| (op.emoji, op.add)).collect::<Vec<_>>(),
-        [('➕', true), ('✅', true), ('✅', true)]
-    );
-    supervisor.tick(Instant::now()).await;
-    tokio::task::yield_now().await;
-    assert_eq!(
-        shared.turn_view_reconciler.ops(),
-        ops,
-        "no further retries after two attempts"
-    );
-}
+async fn an_aborted_turn_discards_its_injection_without_a_completion_checkmark() {
+    use crate::services::discord::turn_presence::activity::tests::{
+        claude, end, prompt, strict_reading, write,
+    };
+    use serde_json::json;
 
-#[tokio::test(flavor = "current_thread")]
-async fn idle_keeps_failed_removals_for_the_next_observation_without_marking_complete() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let mut shared = crate::services::discord::make_shared_data_for_tests();
-    Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
-        TurnViewReconciler::with_test_deliveries(vec![
-            TurnViewDelivery::Delivered,
-            TurnViewDelivery::Failed,
-            TurnViewDelivery::Failed,
-        ]);
-    let channel = 7_269_006;
-    let message = 1514500851761287342;
-    inject(&shared, channel, message).await;
-    let (fake, supervisor) = supervisor(&shared, &[channel]);
-    fake.set(channel, IDLE);
-    supervisor.tick(Instant::now()).await;
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while shared.turn_view_reconciler.ops().len() < 3 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("completion must stop after two failed attempts");
-    assert_eq!(
-        shared
-            .turn_view_reconciler
-            .pending_injected_count(ChannelId::new(channel)),
-        0
+    let transcript = tempfile::tempdir().unwrap();
+    let (probe, path) = claude(
+        transcript.path(),
+        &[
+            prompt("A"),
+            json!({"type":"queue-operation","operation":"enqueue","content":"B"}),
+            json!({"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","content":"B"}),
+            json!({"type":"attachment","attachment":{"type":"queued_command","prompt":"B","commandMode":"prompt","origin":{"kind":"human"},"humanTurn":true}}),
+        ],
     );
-    let ops = shared.turn_view_reconciler.ops();
-    assert_eq!(
-        ops.iter().map(|op| (op.emoji, op.add)).collect::<Vec<_>>(),
-        [('➕', true), ('✅', true), ('✅', true)],
-        "failed completion must leave the injection receipt in place"
-    );
-    supervisor.tick(Instant::now()).await;
-    tokio::task::yield_now().await;
-    assert_eq!(shared.turn_view_reconciler.ops(), ops);
-}
+    strict_reading(&probe);
+    assert_eq!(probe.run_jobs(), 1);
+    assert_eq!(strict_reading(&probe).observed.activity, Activity::Busy);
 
-#[tokio::test(flavor = "current_thread")]
-async fn idle_discards_permanently_failed_removals_without_marking_complete_or_retrying() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let mut shared = crate::services::discord::make_shared_data_for_tests();
-    Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
-        TurnViewReconciler::with_test_deliveries(vec![
-            TurnViewDelivery::Delivered,
-            TurnViewDelivery::FailedPermanent,
-        ]);
-    let channel = 7_269_007;
-    let message = 1514500851761287343;
-    inject(&shared, channel, message).await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = 7_269_008;
+    let message = 1514500851761287351;
     let (fake, supervisor) = supervisor(&shared, &[channel]);
-    fake.set(channel, IDLE);
+    inject(&shared, channel, message).await;
+    write(
+        &path,
+        &[json!({"type":"user","message":{"content":"[Request interrupted by user]"}})],
+    );
+    let aborted = strict_reading(&probe);
+    assert_eq!(aborted.observed.activity, Activity::Idle);
+    assert!(aborted.closed_boundary().unwrap().aborted);
+    *lock(&fake.reader) = Some(Arc::new(move |_| strict_reading(&probe)));
+
     let owners = Arc::strong_count(&shared);
     supervisor.tick(Instant::now()).await;
-    // The cleanup task owns a shared-data reference until all reaction attempts finish.
     tokio::time::timeout(Duration::from_secs(2), async {
         while Arc::strong_count(&shared) != owners {
             tokio::task::yield_now().await;
@@ -305,26 +250,95 @@ async fn idle_discards_permanently_failed_removals_without_marking_complete_or_r
         shared
             .turn_view_reconciler
             .pending_injected_count(ChannelId::new(channel)),
-        0,
-        "permanent completion failure must be discarded before the next idle"
+        0
     );
-    let ops = shared.turn_view_reconciler.ops();
+    let initial_ops = shared.turn_view_reconciler.ops();
     assert_eq!(
-        ops.iter().map(|op| (op.emoji, op.add)).collect::<Vec<_>>(),
-        [('➕', true), ('✅', true)],
-        "permanent completion failure must not retry or remove the injection receipt"
+        initial_ops
+            .iter()
+            .map(|op| (op.emoji, op.add))
+            .collect::<Vec<_>>(),
+        [('➕', true)]
     );
+
+    let next_message = message + 1;
+    write(&path, &[prompt("C")]);
+    inject(&shared, channel, next_message).await;
     supervisor.tick(Instant::now()).await;
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while Arc::strong_count(&shared) != owners {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the second idle cleanup must finish");
+    write(&path, &[end()]);
+    supervisor.tick(Instant::now()).await;
+    settled(&shared, next_message).await;
     assert_eq!(
-        shared.turn_view_reconciler.ops(),
-        ops,
-        "the next idle must not retry a permanently failed completion"
+        shared
+            .turn_view_reconciler
+            .ops()
+            .iter()
+            .filter(|op| op.target == target(channel, message))
+            .count(),
+        1
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn idle_retries_each_failed_reaction_once_then_discards_the_list() {
+    use TurnViewDelivery::{Delivered, Failed, FailedPermanent};
+
+    for (channel, message, deliveries, completion_attempts) in [
+        (
+            7_269_004,
+            1514500851761287341,
+            vec![Failed, Failed, Delivered],
+            2,
+        ),
+        (
+            7_269_006,
+            1514500851761287342,
+            vec![Delivered, Failed, Failed],
+            2,
+        ),
+        (
+            7_269_007,
+            1514500851761287343,
+            vec![Delivered, FailedPermanent],
+            1,
+        ),
+    ] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
+            TurnViewReconciler::with_test_deliveries(deliveries);
+        inject(&shared, channel, message).await;
+        let (fake, supervisor) = supervisor(&shared, &[channel]);
+        fake.set(channel, IDLE);
+        let owners = Arc::strong_count(&shared);
+        let cleanup = async || {
+            supervisor.tick(Instant::now()).await;
+            // The cleanup task owns a reference to shared data until it finishes.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while Arc::strong_count(&shared) != owners {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("idle reaction cleanup must finish");
+        };
+
+        cleanup().await;
+        let reconciler = &shared.turn_view_reconciler;
+        assert_eq!(
+            reconciler.pending_injected_count(ChannelId::new(channel)),
+            0
+        );
+        let ops = reconciler.ops();
+        let expected: Vec<_> = std::iter::once(('➕', true))
+            .chain(std::iter::repeat_n(('✅', true), completion_attempts))
+            .collect();
+        assert_eq!(
+            ops.iter().map(|op| (op.emoji, op.add)).collect::<Vec<_>>(),
+            expected,
+            "failed completion must leave the injection receipt in place"
+        );
+        cleanup().await;
+        assert_eq!(reconciler.ops(), ops, "no further retries after cleanup");
+    }
 }

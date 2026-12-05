@@ -351,7 +351,8 @@ async fn routine_receipt_survives_reset_and_starts_one_provider_turn_pg() {
                 Some(receipt.as_str())
             );
         }
-        turn.finish(&pool, false).await;
+        // The fixture answers NO_REPLY, which a routine thread does not post on any runtime.
+        turn.finish(&pool, true).await;
         assert!(
             inflight::load_inflight_state(&ProviderKind::Claude, thread).is_none(),
             "completed producer must not leave inflight behind"

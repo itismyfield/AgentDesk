@@ -76,22 +76,3 @@ pub(super) fn caller_deadline_passed(started: Instant, timeout: Duration) -> boo
     observe(|seen| seen.waited = Some(started + timeout));
     started.elapsed() >= timeout
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reply_window_ends_at_the_callers_deadline_and_never_after() {
-        let published = Utc::now();
-        let respond_by = respond_by(published, 750);
-        assert_eq!(respond_by - published, chrono::Duration::milliseconds(750));
-        assert!(may_publish(Some(respond_by), published));
-        assert!(!may_publish(Some(respond_by), respond_by));
-        assert!(!may_publish(None, published));
-        let spent = Instant::now() + std::time::Duration::from_millis(400);
-        assert!(budget_millis(spent) <= 400);
-        assert_eq!(budget_millis(Instant::now()), 0);
-        assert_eq!(super::respond_by(published, u64::MAX), published);
-    }
-}

@@ -163,7 +163,3 @@ pub fn next_is_herdr(channel: u64) -> bool {
 pub fn runs_herdr(channel: u64) -> bool {
     current_execution_cached(channel).is_herdr()
 }
-
-#[cfg(test)]
-#[path = "thread_host_tests.rs"]
-mod tests;

@@ -62,3 +62,77 @@ fn a_follow_up_timing_out_on_a_person_draft_keeps_every_key() {
         assert!(draft_guarded(&session), "{name}");
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_idle_renderer_exits_after_test_parent_is_killed() {
+    use super::submission::tests::renderer;
+    use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use std::fs;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+
+    // Keep the cleanup guard in the observer so a failed assertion also removes the pane.
+    let fixture = Fixture::new();
+    let session = "idle-renderer-lifetime";
+    let root = renderer(&fixture, session, "normal");
+    let target = format!("={session}:");
+    let pane = fixture.tmux(&["display-message", "-pt", &target, "#{pane_id}"]);
+    let socket = fixture.tmux(&["display-message", "-pt", &pane, "#{socket_path}"]);
+    let ready = root.join("ready");
+    fs::remove_file(&ready).unwrap();
+
+    // The launcher stays alive on its stdin pipe after starting the renderer in tmux.
+    let mut test_parent = tokio::process::Command::new("sh")
+        .args(["-ec", "\"$@\"\nread -r hold", "renderer-test-parent"])
+        .arg(&fixture.real)
+        .args(["-S", &socket, "respawn-pane", "-kt", &pane, "python3"])
+        .arg(fixture.root.path().join("idle-renderer.py"))
+        .arg(&root)
+        .arg("5")
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    poll_within(
+        async || {
+            ready
+                .exists()
+                .then_some(())
+                .ok_or_else(|| "renderer has not signaled readiness".into())
+        },
+        WAIT_CAP,
+        "short-lived renderer startup",
+    )
+    .await
+    .unwrap();
+    let pid: libc::pid_t = fixture
+        .tmux(&["display-message", "-pt", &pane, "#{pane_pid}"])
+        .parse()
+        .unwrap();
+    assert!(pid > 0);
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "renderer must be alive");
+
+    test_parent.start_kill().unwrap();
+    let status = await_within(test_parent.wait(), WAIT_CAP).await.unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+
+    poll_within(
+        async || {
+            if unsafe { libc::kill(pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                return Ok(());
+            }
+            Err(format!(
+                "renderer PID {pid} survived after its test parent was killed"
+            ))
+        },
+        Duration::from_secs(8),
+        "idle renderer exit",
+    )
+    .await
+    .unwrap();
+}

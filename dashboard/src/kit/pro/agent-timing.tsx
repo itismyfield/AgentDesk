@@ -23,7 +23,8 @@ const styles = `
 .aui-agent-timing-lane { position:relative; height:64px; width:100%; padding:0; border:0; border-radius:8px; background:repeating-linear-gradient(90deg, transparent, transparent calc(14.28% - 1px), var(--aui-time-grid) calc(14.28% - 1px), var(--aui-time-grid) 14.28%); cursor:pointer; }
 .aui-agent-timing-lane:focus-visible { outline:2px solid var(--aui-time-focus); outline-offset:2px; }
 .aui-agent-timing-plot { position:relative; min-width:0; }
-.aui-agent-timing-span { position:absolute; top:21px; height:22px; overflow:hidden; padding:0 8px; border:1px solid var(--lane, #8b8b92); border-radius:8px; background:color-mix(in srgb, var(--lane, #8b8b92) 16%, transparent); color:var(--lane, #8b8b92); font:12px/20px var(--aui-font-sans, Inter, sans-serif); text-overflow:ellipsis; white-space:nowrap; pointer-events:none; }
+.aui-agent-timing-span { position:absolute; top:21px; height:22px; min-width:6px; overflow:hidden; padding:0 6px; border:1px solid var(--lane, #8b8b92); border-radius:8px; background:color-mix(in srgb, var(--lane, #8b8b92) 16%, transparent); color:var(--lane, #8b8b92); font:12px/20px var(--aui-font-sans, Inter, sans-serif); text-overflow:ellipsis; white-space:nowrap; pointer-events:none; }
+.aui-agent-timing-span[data-compact="true"] { padding:0; }
 .aui-agent-timing-span[data-kind="tool"] { background:transparent; }
 .aui-agent-timing-span[data-kind="waiting"] { --lane: var(--aui-time-wait); border-style:dashed; background:transparent; }
 .aui-agent-timing-now { position:absolute; top:-8px; bottom:-28px; width:2px; background:var(--aui-time-now); pointer-events:none; }
@@ -55,7 +56,9 @@ export function AgentTiming({ actors, spans = [], handoffs = [], now, duration, 
               {actorSpans.map((span) => {
                 const stop = span.end ?? now ?? end;
                 const id = `${actor.id}-${span.start}`;
-                return <span key={id} className="aui-agent-timing-span" data-kind={span.kind} style={{ left: left(span.start), width: `calc(${left(stop)} - ${left(span.start)})`, ['--lane' as string]: actor.color ?? palette[index % palette.length] }}>{span.label}</span>;
+                const widthPct = Math.max(0, Math.min(100, (stop - span.start) / end * 100));
+                const compact = widthPct < 9;
+                return <span key={id} className="aui-agent-timing-span" data-kind={span.kind} data-compact={compact ? 'true' : undefined} title={span.label} style={{ left: left(span.start), width: `calc(${left(stop)} - ${left(span.start)})`, ['--lane' as string]: actor.color ?? palette[index % palette.length] }}>{compact ? null : span.label}</span>;
               })}
               {now !== undefined && <span className="aui-agent-timing-now" style={{ left: left(now) }} />}
             </button>

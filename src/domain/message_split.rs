@@ -6,6 +6,7 @@ use std::ops::Range;
 pub const DISCORD_MSG_LIMIT: usize = 2000;
 /// Plain-text budget after the shared splitter reserves its repair margin.
 pub(crate) const PLAIN_MESSAGE_SPLIT_LIMIT: usize = DISCORD_MSG_LIMIT - 10;
+const FENCE_CLOSER: &str = "\n```";
 
 /// Conservative unit policy for Discord's documented 2000-character limit.
 ///
@@ -50,7 +51,7 @@ pub fn byte_index_at_discord_message_units(s: &str, max_units: usize) -> usize {
 /// the tail of a long agent message fails to reach Discord (e.g. option block
 /// A/B/C sections disappearing near the 2000-char boundary).
 pub fn split_message(text: &str) -> Vec<String> {
-    split(text, false)
+    split(text, false, PLAIN_MESSAGE_SPLIT_LIMIT)
         .into_iter()
         .map(|(text, _)| text)
         .collect()
@@ -58,16 +59,17 @@ pub fn split_message(text: &str) -> Vec<String> {
 
 /// Keep every original byte while adding display-only fence repairs.
 pub(crate) fn split_with_source_ranges(text: &str) -> Vec<(String, Range<usize>)> {
-    split(text, true)
+    split(text, true, PLAIN_MESSAGE_SPLIT_LIMIT)
 }
 
-fn split(text: &str, preserve_newline: bool) -> Vec<(String, Range<usize>)> {
+fn split(text: &str, preserve_newline: bool, first_limit: usize) -> Vec<(String, Range<usize>)> {
     let total_bytes = text.len();
     let mut chunks = Vec::new();
     let mut remaining = text;
     let mut remaining_units = discord_message_units(text);
     let mut in_code_block = false;
     let mut code_block_lang = String::new();
+    let mut raw_limit = first_limit;
 
     while !remaining.is_empty() {
         let start = total_bytes - remaining.len();
@@ -81,7 +83,8 @@ fn split(text: &str, preserve_newline: bool) -> Vec<(String, Range<usize>)> {
         } else {
             0
         };
-        let effective_limit = PLAIN_MESSAGE_SPLIT_LIMIT.saturating_sub(tag_overhead);
+        let effective_limit = raw_limit.saturating_sub(tag_overhead);
+        raw_limit = PLAIN_MESSAGE_SPLIT_LIMIT;
         // `code_block_lang` is capped when the opener is observed, so the
         // synthetic reopen/close tags can never consume the body budget. Every
         // Unicode scalar needs at most two UTF-16 units, hence a non-empty
@@ -173,7 +176,7 @@ fn split(text: &str, preserve_newline: bool) -> Vec<(String, Range<usize>)> {
 
         // Close unclosed code block at end of chunk
         if in_code_block {
-            chunk.push_str("\n```");
+            chunk.push_str(FENCE_CLOSER);
         }
 
         let byte_len = chunk.len();
@@ -235,9 +238,21 @@ pub fn needs_multiple_messages(text: &str) -> bool {
 
 /// Legacy split pieces and their UTF-16 unit counts, reused unchanged by the output shadow.
 pub(crate) fn split_for_shadow(text: &str) -> Vec<(String, usize)> {
-    let with_units = |piece: String| {
-        let units = discord_message_units(&piece);
-        (piece, units)
-    };
-    split_message(text).into_iter().map(with_units).collect()
+    split_for_shadow_with_prefix_budget(text, 0)
+}
+
+/// Reserve a display prefix and any fence closer without feeding the prefix to the splitter.
+pub(crate) fn split_for_shadow_with_prefix_budget(
+    text: &str,
+    prefix_units: usize,
+) -> Vec<(String, usize)> {
+    let first_limit =
+        PLAIN_MESSAGE_SPLIT_LIMIT.min(DISCORD_MSG_LIMIT - prefix_units - FENCE_CLOSER.len());
+    split(text, false, first_limit)
+        .into_iter()
+        .map(|(piece, _)| {
+            let units = discord_message_units(&piece);
+            (piece, units)
+        })
+        .collect()
 }

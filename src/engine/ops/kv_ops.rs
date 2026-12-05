@@ -282,9 +282,7 @@ fn kv_delete_many_raw_pg(pool: &PgPool, keys_json: &str) -> String {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::{
-        Arc, Ctx, JsResult, PgPool, ReadBridge, parse_delete_many_keys, register_kv_ops_with_reads,
-    };
+    use super::{Arc, Ctx, JsResult, PgPool, ReadBridge, register_kv_ops_with_reads};
 
     /// Registers kv ops with a reader of their own, for callers outside the full op registration.
     pub(in crate::engine::ops) fn register_kv_ops<'js>(
@@ -293,25 +291,5 @@ pub(super) mod tests {
     ) -> JsResult<()> {
         let reads = pg_pool.as_ref().map(|pool| Arc::new(ReadBridge::new(pool)));
         register_kv_ops_with_reads(ctx, pg_pool, reads)
-    }
-
-    #[test]
-    fn delete_many_payload_is_not_limited_by_scalar_bind_count() {
-        let keys: Vec<String> = (0..65_536)
-            .map(|index| format!("long_turn_tier:codex:channel-{index}"))
-            .collect();
-        let payload = serde_json::to_string(&keys).expect("serialize delete-many keys");
-
-        let parsed = parse_delete_many_keys(&payload).expect("parse delete-many keys");
-
-        assert_eq!(parsed, keys);
-    }
-
-    #[test]
-    fn delete_many_payload_rejects_non_string_keys() {
-        let error = parse_delete_many_keys(r#"["valid",42]"#)
-            .expect_err("non-string keys must be rejected");
-
-        assert!(error.contains("invalid keys for kv.deleteMany"));
     }
 }

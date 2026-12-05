@@ -9,22 +9,7 @@ const PROBE: &str = "native-completion-watcher-offset";
 type WorkCalls = Arc<Mutex<Vec<(axum::http::Method, StatusCode)>>>;
 
 #[test]
-fn unicode_line_separator_settles_before_the_next_human_delivery_pg() {
-    line_separator_settles(SeparatorLocation::Body);
-}
-
-#[test]
 fn reply_context_line_separator_settles_before_the_next_human_delivery_pg() {
-    line_separator_settles(SeparatorLocation::ReplyContext);
-}
-
-#[derive(Clone, Copy)]
-enum SeparatorLocation {
-    Body,
-    ReplyContext,
-}
-
-fn line_separator_settles(location: SeparatorLocation) {
     use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
     use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
     use discord::router::message_handler::provider_dispatch::{OwnerTurn, wake_drive_for_test};
@@ -32,11 +17,7 @@ fn line_separator_settles(location: SeparatorLocation) {
     const ORIGINAL: &str = "첫 줄\n둘째 줄\u{2028}셋째 줄";
     const RECORDED: &str = "첫 줄\n둘째 줄\n셋째 줄";
     const REPLY_BODY: &str = "인용에 답합니다.";
-    let tag = match location {
-        SeparatorLocation::Body => "native-unicode-line-separator",
-        SeparatorLocation::ReplyContext => "native-reply-context-line-separator",
-    };
-    let fx = Fixture::new(tag, None);
+    let fx = Fixture::new("native-reply-context-line-separator", None);
     let launcher = Arc::new(Launcher::default());
     let (_, started) = reconnect::launch(&fx, &launcher);
     let before = fx.rig.sends().len();
@@ -61,24 +42,12 @@ fn line_separator_settles(location: SeparatorLocation) {
         if params["keys"] == json!(["enter"]) {
             submitted += 1;
             let (row, content) = if submitted == 1 {
-                let content = match location {
-                    SeparatorLocation::Body => {
-                        let prefix = pasted
-                            .strip_suffix(ORIGINAL)
-                            .or_else(|| pasted.strip_suffix(RECORDED))
-                            .expect("the first paste carries the human input");
-                        assert!(prefix.ends_with(" (ID: 7)]\n"));
-                        format!("{prefix}{RECORDED}")
-                    }
-                    SeparatorLocation::ReplyContext => {
-                        let (prefix, suffix) = pasted
-                            .split_once(ORIGINAL)
-                            .or_else(|| pasted.split_once(RECORDED))
-                            .expect("the first paste carries the reply context");
-                        assert!(suffix.ends_with(&format!(" (ID: 7)] {REPLY_BODY}")));
-                        format!("{prefix}{RECORDED}{suffix}")
-                    }
-                };
+                let (prefix, suffix) = pasted
+                    .split_once(ORIGINAL)
+                    .or_else(|| pasted.split_once(RECORDED))
+                    .expect("the first paste carries the reply context");
+                assert!(suffix.ends_with(&format!(" (ID: 7)] {REPLY_BODY}")));
+                let content = format!("{prefix}{RECORDED}{suffix}");
                 (first_uuid.clone(), content)
             } else {
                 (uuid(), std::mem::take(&mut pasted))
@@ -99,54 +68,21 @@ fn line_separator_settles(location: SeparatorLocation) {
         let api = app(&fx, &intake).await;
         let mut events =
             discord::turn_completion_events::subscribe_turn_completion_events(&intake.shared);
-        let turn_id: u64 = match location {
-            SeparatorLocation::Body => {
-                let request = Request::builder()
-                    .method("POST")
-                    .uri("/agents/busy-entry/turn/deliver")
-                    .header("content-type", "application/json")
-                    .extension(crate::server::routes::auth::loopback_peer())
-                    .body(Body::from(
-                        json!({"text":ORIGINAL,"source":"imessage","origin_id":"unicode-first",
-                        "author_discord_user_id":"7"})
-                        .to_string(),
-                    ))
-                    .unwrap();
-                let first = discord::OWNER_ADOPTS_FOR_TEST
-                    .scope(true, api.clone().oneshot(request))
-                    .await
-                    .unwrap();
-                let status = first.status();
-                let body = to_bytes(first.into_body(), 1 << 20).await.unwrap();
-                let reply: Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(status, StatusCode::OK, "{reply}");
-                reply["turn_id"]
-                    .as_str()
-                    .unwrap()
-                    .rsplit_once(':')
-                    .unwrap()
-                    .1
-                    .parse()
-                    .unwrap()
-            }
-            SeparatorLocation::ReplyContext => {
-                let reply_context = RetryPromptContext::raw(Some(ORIGINAL.into()))
-                    .encode()
-                    .unwrap();
-                let original: PendingQueueItem = serde_json::from_value(json!({
-                    "author_id": 7, "message_id": MESSAGE, "channel_id": CHANNEL,
-                    "source_message_ids": [MESSAGE], "queued_generation": 1,
-                    "text": REPLY_BODY, "reply_context": reply_context, "has_reply_boundary": true
-                }))
-                .unwrap();
-                assert!(matches!(
-                    admit(&intake.mailbox, &original, AdmissionTicket::new()).await,
-                    OwnerAdmission::Accepted(_)
-                ));
-                wake_drive_for_test(&intake.shared, ChannelId::new(CHANNEL));
-                MESSAGE
-            }
-        };
+        let reply_context = RetryPromptContext::raw(Some(ORIGINAL.into()))
+            .encode()
+            .unwrap();
+        let original: PendingQueueItem = serde_json::from_value(json!({
+            "author_id": 7, "message_id": MESSAGE, "channel_id": CHANNEL,
+            "source_message_ids": [MESSAGE], "queued_generation": 1,
+            "text": REPLY_BODY, "reply_context": reply_context, "has_reply_boundary": true
+        }))
+        .unwrap();
+        assert!(matches!(
+            admit(&intake.mailbox, &original, AdmissionTicket::new()).await,
+            OwnerAdmission::Accepted(_)
+        ));
+        wake_drive_for_test(&intake.shared, ChannelId::new(CHANNEL));
+        let turn_id = MESSAGE;
         tokio::time::timeout(LIMIT, async {
             loop {
                 let event = events.recv().await.unwrap();

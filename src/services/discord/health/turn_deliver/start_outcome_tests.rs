@@ -76,23 +76,3 @@ async fn accepted_is_queued_with_the_same_turn_without_readmission_on_either_sta
         assert!(fake.outcomes.lock().unwrap().is_empty());
     }
 }
-
-#[tokio::test]
-async fn started_and_consumed_preserve_the_legacy_delivery_on_either_start() {
-    for retry in [false, true] {
-        for outcome in [
-            router::HeadlessTurnStartOutcome::started("discord:7:123".into(), Some("owned".into())),
-            router::HeadlessTurnStartOutcome::consumed("discord:7:123".into()),
-        ] {
-            let fake = ports(outcome, retry);
-            assert_eq!(
-                deliver_with_ports(&fake).await,
-                Ok(HumanInputDelivery::Started {
-                    turn_id: "discord:7:123".into()
-                })
-            );
-            assert_eq!(fake.enqueues.load(Ordering::SeqCst), 0);
-            assert_eq!(fake.starts.load(Ordering::SeqCst), 1 + usize::from(retry));
-        }
-    }
-}

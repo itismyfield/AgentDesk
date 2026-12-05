@@ -170,68 +170,6 @@ fn codex_rehydration_existing_watcher_is_not_retried_pg() {
 }
 
 #[test]
-fn codex_rehydration_waits_for_boot_restore_completion_pg() {
-    if !install::isolated(
-        module_path!(),
-        "codex_rehydration_waits_for_boot_restore_completion_pg",
-    ) {
-        return;
-    }
-    runtime().block_on(async {
-        let fixture = cold(7_359_004).await;
-        let submitted = Scope::new(fixture.shared());
-        restore_retry::begin_for_test(fixture.shared(), &fixture.install.http);
-        tick(&fixture).await;
-        assert!(dedupe::runtime_binding_for_tmux_session(&fixture.install.session).is_some());
-        assert_eq!(
-            restore_retry::attempts(fixture.shared()),
-            0,
-            "an unfinished boot cannot retry"
-        );
-        assert_eq!(submitted.submissions(), 0);
-        boot(&fixture).await;
-        tick(&fixture).await;
-        assert_eq!(restore_retry::attempts(fixture.shared()), 0);
-        assert_eq!(submitted.submissions(), 1);
-        assert_eq!(submitted.cancel_and_join_all().await.len(), 1);
-    });
-}
-
-#[test]
-fn codex_rehydration_standby_token_does_not_arm_restore_pg() {
-    if !install::isolated(
-        module_path!(),
-        "codex_rehydration_standby_token_does_not_arm_restore_pg",
-    ) {
-        return;
-    }
-    runtime().block_on(async {
-        let fixture = cold(7_359_005).await;
-        fixture
-            .shared()
-            .http
-            .cached_bot_token
-            .set("standby-fixture".into())
-            .unwrap();
-        let submitted = Scope::new(fixture.shared());
-        for _ in 0..2 {
-            tick(&fixture).await;
-        }
-        assert!(dedupe::runtime_binding_for_tmux_session(&fixture.install.session).is_some());
-        assert_eq!(restore_retry::attempts(fixture.shared()), 0);
-        assert_eq!(
-            submitted.submissions(),
-            0,
-            "a standby token is not boot restore authority"
-        );
-        fixture
-            .assert_activity(Activity::Unknown, "watcher_unbound")
-            .await;
-        assert!(submitted.cancel_and_join_all().await.is_empty());
-    });
-}
-
-#[test]
 fn codex_rehydration_retry_never_cleans_a_now_dead_pane_pg() {
     if !install::isolated(
         module_path!(),

@@ -33,10 +33,11 @@ pub use content::{
     render_peer_agent_guidance,
 };
 pub use memory::memory_settings_for_binding;
-pub use read::{load_bot_settings, load_last_session_path};
 pub use read::{
-    load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
+    confirmed_restart_report_candidates, load_discord_bot_launch_configs,
+    resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
+pub use read::{load_bot_settings, load_last_session_path};
 pub use validation::list_registered_channel_bindings;
 // #2047 Finding 5 — `resolve_role_binding` is exposed crate-wide so the HTTP
 // routes layer (`src/server/routes/discord.rs`) can deny `/api/discord/channels/*`

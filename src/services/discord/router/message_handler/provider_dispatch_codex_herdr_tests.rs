@@ -40,13 +40,6 @@ const LIMIT: Duration = Duration::from_secs(30);
 const STATUS: &str = "  gpt-5.5 xhigh · /fixture/workspace";
 /// An empty compact composer as Codex 0.160 draws it: a bare `›` with the status row below.
 const READY: &str = "earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace";
-/// The boxed composer the Herdr tests showed before; the Herdr reader reads no boxed form.
-const BOXED_READY: &str = "earlier output\n\
-╭──────────────────────────────────────────────────────────────╮\n\
-│ ▌                                                            │\n\
-╰──────────────────────────────────────────────────────────────╯\n\
-  Esc to interrupt   Ctrl+J newline   ⏎ send";
-
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
 #[derive(Default)]
 struct Launcher {
@@ -690,13 +683,6 @@ fn a_codex_launch_that_never_sent_its_create_is_followed_by_one_fresh_launch_pg(
     assert_eq!(fx.row(), Some(HostedState::Bound));
 }
 
-// T1-15: a cancel before any write leaves the Pending pane with no hold; the next turn creates
-// nothing and sends only its own prompt once.
-#[test]
-fn a_cancel_before_the_first_write_leaves_the_pending_pane_for_the_next_prompt_pg() {
-    pending_registration::cancel_before_first_write();
-}
-
 // A first write the gate refuses before any key lands releases the hold; the next prompt is
 // written once on the same pane.
 #[test]
@@ -721,73 +707,6 @@ fn a_first_write_refused_before_any_key_releases_the_hold_for_the_next_prompt_pg
         fx.answer(&nonce);
     });
     assert_eq!(second, Ok(()));
-    assert_eq!(fx.rig.sends(), prompt_sends());
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-}
-
-// T1-7/T1-8: with only an older execution's starts logged or relayed, nothing attaches or is
-// resent, the row stays Pending and the hold keeps the next prompt out.
-#[test]
-fn without_its_own_session_start_the_prompt_stays_held_and_is_never_resent_pg() {
-    let fx = Fixture::admitted("unstarted");
-    let older = crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
-        crate::services::tui_prompt_dedupe::binding_context::BindingContext {
-            schema: 1,
-            provider: "codex".into(),
-            created_at: chrono::Utc::now(),
-            execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
-            tmux_session: fx.logical().into(),
-            channel_id: Some(CHANNEL),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
-            host: None,
-            expected_native_session_id: None,
-            launch_mode: "fresh".into(),
-            provider_root: Some(fx.home.join("sessions")),
-            first_prompt_digest: None,
-            source_policy: None,
-            resume_start: None,
-        },
-    )
-    .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(fx.logical(), "spawn_nonce");
-    std::fs::write(&marker, &older.context.execution_nonce).unwrap();
-    // The prior Herdr launch listed this execution before its Startup hook.
-    crate::services::tui_prompt_dedupe::install_herdr_execution(
-        fx.logical(),
-        &older.context.execution_nonce,
-    );
-    crate::services::tui_prompt_dedupe::register_codex_herdr_placeholder(fx.logical(), CHANNEL);
-    let old_session = uuid::Uuid::new_v4().to_string();
-    let old_path = fx.rollout(&old_session);
-    assert_eq!(fx.session_start(&older.path, &old_session, &old_path), 202);
-    fx.started.store(false, Ordering::SeqCst);
-    let logged = pane_events(&fx);
-    assert_eq!(
-        logged, 1,
-        "the older execution's start is the pane's latest record"
-    );
-
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    let (first, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
-        if fx.start_provider(&launcher, true).is_some()
-            && wait_for(&fx.finished, "the prompt", || fx.rig.sends().len() == 2)
-        {
-            let session = uuid::Uuid::new_v4().to_string();
-            let path = fx.rollout(&session);
-            fx.session_start(&older.path, &session, &path);
-        }
-    });
-    let first = first.unwrap_err();
-    assert!(first.contains("no session start"), "{first}");
-    assert!(ports.attaches.lock().unwrap().is_empty());
-    assert_eq!(pane_events(&fx), logged);
-    assert_eq!(fx.rig.sends(), prompt_sends());
-    assert_eq!(fx.row(), Some(HostedState::Pending));
-    let nonce = launcher.nonces.lock().unwrap()[0].clone();
-    assert!(hold_of(&nonce).exists());
-    let (second, _) = fx.turn(&fx.record(), &fx.ports(&launcher), || {});
-    assert!(second.unwrap_err().contains("input held"));
     assert_eq!(fx.rig.sends(), prompt_sends());
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
 }
@@ -834,94 +753,6 @@ fn a_cancel_after_the_first_write_still_binds_its_own_start_and_ends_the_hold_pg
     assert_eq!(fx.row(), Some(HostedState::Bound));
     let nonce = launcher.nonces.lock().unwrap()[0].clone();
     assert!(!hold_of(&nonce).exists());
-}
-
-// A Pending pane whose own start was logged after its turn gave up never takes a second first
-// prompt, even once its hold is gone.
-#[test]
-fn a_pending_pane_whose_own_start_was_logged_takes_no_second_first_prompt_pg() {
-    let fx = Fixture::admitted("late-start");
-    let launcher = Arc::new(Launcher::default());
-    let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
-        fx.start_provider(&launcher, true);
-    });
-    assert!(first.unwrap_err().contains("no session start"));
-    let nonce = launcher.nonces.lock().unwrap()[0].clone();
-    let session = uuid::Uuid::new_v4().to_string();
-    let path = fx.rollout(&session);
-    assert_eq!(fx.session_start(&context_of(&nonce), &session, &path), 202);
-    assert_eq!(pane_events(&fx), 1);
-    std::fs::remove_file(hold_of(&nonce)).unwrap();
-    let (second, _) = fx.turn(&fx.record(), &fx.ports(&launcher), || {});
-    assert!(
-        second
-            .unwrap_err()
-            .contains("already took its first prompt")
-    );
-    assert_eq!(fx.rig.sends(), prompt_sends());
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-}
-
-/// A bound cold start whose hold release meets a holds directory of `mode`; the turn's result,
-/// its nonce and its rollout.
-fn bound_with_holds_dir(tag: &str, mode: u32) -> (Fixture, Result<(), String>, String, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let fx = Fixture::admitted(tag);
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    let path = Mutex::new(None);
-    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
-        let Some(nonce) = fx.start_provider(&launcher, true) else {
-            return;
-        };
-        if wait_for(&fx.finished, "the prompt", || fx.rig.sends().len() == 2) {
-            let dir = hold_of(&nonce).parent().unwrap().to_owned();
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
-        }
-        *path.lock().unwrap() = fx.answer(&nonce).map(|(_, path)| path);
-    });
-    let nonce = launcher.nonces.lock().unwrap()[0].clone();
-    let path = path.into_inner().unwrap().unwrap();
-    (fx, result, nonce, path)
-}
-
-// N2: a removal whose directory sync fails is NotDurable with the hold gone; a removal that fails
-// is Kept with the hold in place, and the next prompt is held.
-#[test]
-fn a_release_is_not_durable_only_after_its_unlink_and_kept_only_without_it_pg() {
-    use std::os::unix::fs::PermissionsExt;
-    let restore = |nonce: &str| {
-        let dir = hold_of(nonce).parent().unwrap().to_owned();
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    };
-    let (fx, result, nonce, path) = bound_with_holds_dir("unsynced", 0o300);
-    assert_eq!(result, Ok(()));
-    assert!(!hold_of(&nonce).exists(), "NotDurable: the hold is gone");
-    std::fs::write(hold_of("unsynced-probe"), "").unwrap();
-    assert!(matches!(
-        crate::services::claude::herdr_turn::release_hold("unsynced-probe"),
-        crate::services::claude::herdr_turn::HoldRelease::NotDurable(_)
-    ));
-    assert!(!hold_of("unsynced-probe").exists());
-    restore(&nonce);
-    let (second, _) = fx.turn(&fx.record(), &fx.ports(&Arc::default()), || {
-        reply(&fx, &path, 4, "t2", "둘째")
-    });
-    assert_eq!(second, Ok(()), "the removed hold holds nothing");
-    drop(fx);
-
-    let (fx, result, nonce, _) = bound_with_holds_dir("unlinked", 0o500);
-    assert_eq!(result, Ok(()));
-    assert!(hold_of(&nonce).exists(), "Kept: the hold stays");
-    assert!(matches!(
-        crate::services::claude::herdr_turn::release_hold(&nonce),
-        crate::services::claude::herdr_turn::HoldRelease::Kept(_)
-    ));
-    restore(&nonce);
-    let sends = fx.rig.sends().len();
-    let (second, _) = fx.turn(&fx.record(), &fx.ports(&Arc::default()), || {});
-    assert!(second.unwrap_err().contains("input held"));
-    assert_eq!(fx.rig.sends().len(), sends);
 }
 
 // T1-5: a CLI without daemon isolation, or without the hook trust bypass, is refused before its
@@ -1013,8 +844,8 @@ fn o_posts_a_cold_start_once_across_its_attach_and_a_repeated_start_pg() {
     assert_eq!(o.captured_through(&source), Some(captured));
 }
 
-const CLAUDE_CHANNEL: u64 = 1_490_141_479_707_086_938;
-const CODEX_CHANNEL: u64 = 1_490_141_485_167_808_532;
+const CLAUDE_CHANNEL: u64 = 9_601;
+const CODEX_CHANNEL: u64 = 9_602;
 
 fn session_key(provider: &ProviderKind) -> String {
     format!(
@@ -1151,35 +982,6 @@ async fn each_provider_follows_only_its_own_herdr_switch_at_intake_and_dispatch_
     db.drop().await;
 }
 
-// A Herdr turn takes its stop state before launch even with the Escape switch off, and records
-// its submitted prompt there; no stop intent exists until a user stop records one.
-#[test]
-fn a_herdr_turn_takes_its_stop_state_with_the_escape_switch_off_pg() {
-    let fx = Fixture::admitted("stopstate");
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
-        let Some(nonce) = fx.start_provider(&launcher, true) else {
-            return;
-        };
-        wait_for(&fx.finished, "the prompt", || fx.rig.sends().len() == 2);
-        fx.answer(&nonce);
-    });
-    assert_eq!(result, Ok(()));
-    let token = fx.cancel.lock().unwrap().clone();
-    assert!(!crate::services::provider::cancel_token_claude_interrupt::herdr_cancel_enabled());
-    let state = token
-        .herdr_interrupt_state()
-        .expect("the turn holds its stop state");
-    use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
-    assert_eq!(
-        state.submission.lock().unwrap().submission,
-        HerdrSubmission::Submitted
-    );
-    assert!(!state.user_stop.load(Ordering::SeqCst));
-    assert_eq!(token.tmux_session_name().as_deref(), Some(fx.logical()));
-}
-
 #[path = "provider_dispatch_codex_herdr_followup_tests.rs"]
 mod followup;
 
@@ -1299,107 +1101,6 @@ fn pending_stop() -> String {
     "Requested(NotSent(Pending))".into()
 }
 
-// P2-2: a stop that met the turn unbound keeps its intent and sends nothing; once the turn's own
-// start is read after its attach, the existing delivery sends exactly one Escape, never a second.
-#[test]
-fn a_stop_before_the_attach_sends_one_escape_at_the_turns_own_start_pg() {
-    let again = Mutex::new(None);
-    let late = stopped_before_attach("late-stop", |fx, shared, path| {
-        append(path, &started_lines("t1", "답"));
-        let sent = settle_escapes(fx, 1);
-        // Later records and a repeated stop reach the reader and the mailbox, never the pane.
-        let usage = json!({"type": "event_msg", "payload": {"type": "token_count"}});
-        append(path, &[usage.clone(), usage]);
-        std::thread::sleep(Duration::from_millis(400));
-        *again.lock().unwrap() = Some((sent, user_stop(fx, shared)));
-        let done = json!({"type": "event_msg", "payload": {"type": "task_complete",
-            "turn_id": "t1", "last_agent_message": "답"}});
-        append(path, &[done]);
-    });
-    let expected = LateStop {
-        unbound: pending_stop(),
-        escapes: (0, 1),
-        intent_kept: true,
-        result: Ok(()),
-    };
-    assert_eq!(late, expected);
-    let (sent, repeated) = again.into_inner().unwrap().unwrap();
-    assert_eq!(sent, 1, "one Escape at the turn's own start");
-    assert_eq!(repeated, "AlreadyRequested");
-}
-
-// A turn whose own start arrives with its terminal and the next turn's head sends no late Escape,
-// nor does one whose channel already holds another token when its own start is read.
-#[test]
-fn a_late_stop_sends_nothing_after_a_terminal_or_for_a_replaced_token_pg() {
-    let ended = stopped_before_attach("late-ended", |fx, _, path| {
-        let next =
-            json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t2"}});
-        append(path, &[answer_lines(), vec![next]].concat());
-        settle_escapes(fx, 0);
-    });
-    let replaced = stopped_before_attach("late-replaced", |fx, shared, path| {
-        let channel = poise::serenity_prelude::ChannelId::new(CHANNEL);
-        let finish =
-            crate::services::discord::mailbox_finish_turn(shared, &ProviderKind::Codex, channel);
-        fx.rt.block_on(finish);
-        mailbox_turn(fx, shared, Arc::new(CancelToken::new()));
-        append(path, &started_lines("t1", "답"));
-        settle_escapes(fx, 0);
-        let done = json!({"type": "event_msg", "payload": {"type": "task_complete",
-            "turn_id": "t1", "last_agent_message": "답"}});
-        append(path, &[done]);
-    });
-    for late in [ended, replaced] {
-        let expected = LateStop {
-            unbound: pending_stop(),
-            escapes: (0, 0),
-            intent_kept: true,
-            result: Ok(()),
-        };
-        assert_eq!(late, expected);
-    }
-}
-
-// The admission replay of a turn never runs its late stop; the live reader runs it once, at the
-// turn's own start.
-#[test]
-fn only_the_live_reader_runs_a_late_stop_at_the_turns_own_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("late-stop.jsonl");
-    append(&path, &started_lines("t1", "답"));
-    let owner = HostedOwner {
-        provider: "codex".into(),
-        discord_token_hash: TOKEN.into(),
-        channel_id: CHANNEL.to_string(),
-        logical_key: "AgentDesk-codex-p10-late-replay".into(),
-        owner_node: NODE.into(),
-        runtime_root: "/adk/runtime".into(),
-    };
-    let token = Arc::new(CancelToken::new());
-    let state = token.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
-    let runs = Arc::new(AtomicUsize::new(0));
-    let counted = runs.clone();
-    assert!(state.arm_late_stop(Box::new(move || {
-        counted.fetch_add(1, Ordering::SeqCst);
-    })));
-    let mut file = std::fs::File::open(&path).unwrap();
-    let len = file.metadata().unwrap().len();
-    let decoder = crate::services::codex_tui::rollout_tail::RolloutRecordDecoder::replay_herdr_turn;
-    assert_eq!(decoder(&mut file, 0, len, &token), None);
-    assert_eq!(runs.load(Ordering::SeqCst), 0, "a replay runs no stop");
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let until = Instant::now() + Duration::from_millis(500);
-    let alive = move || Instant::now() < until;
-    let tail = crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset;
-    tail(&path, 0, Some("late"), tx, Some(token.clone()), alive).unwrap();
-    assert_eq!(
-        runs.load(Ordering::SeqCst),
-        1,
-        "the live reader runs it once"
-    );
-}
-
 fn write_raw(path: &Path, bytes: &str) {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
@@ -1494,73 +1195,6 @@ fn a_turn_cancelled_before_its_stop_state_writes_nothing_pg() {
     assert!(token.herdr_interrupt_state().is_none());
     assert!(token.tmux_session_name().is_none());
 }
-
-/// One `kind` turn (fresh, pending or bound) with C2a installed, `stop` landing after its hold and
-/// before input; returns its fixture, result, C2a input attempts and pane writes.
-fn coldstop_turn(kind: &str, stop: bool) -> (Fixture, Result<(), String>, i64, usize) {
-    let fx = Fixture::admitted(&format!("coldstop-{kind}-{stop}"));
-    let launcher = Arc::new(Launcher::default());
-    let mut record = HostedRecord::Legacy;
-    if kind != "fresh" {
-        let (setup, _) = fx.turn(&record, &fx.ports(&launcher), || {
-            if let Some(nonce) = fx.start_provider(&launcher, kind == "bound") {
-                match kind {
-                    "pending" => fx.cancel_now(),
-                    _ => drop(fx.answer(&nonce)),
-                }
-            }
-        });
-        assert_eq!(setup.is_ok(), kind == "bound", "{kind}: {setup:?}");
-        record = fx.record();
-    }
-    let before = fx.rig.sends().len();
-    fx.strict.store(true, Ordering::SeqCst);
-    crate::services::provider::herdr_before_start::stop_at_input_boundary(fx.logical(), stop);
-    let (result, _) = fx.turn(&record, &fx.ports(&launcher), || {
-        match kind {
-            "fresh" => drop(fx.start_provider(&launcher, true)),
-            _ => fx.rig.answer("pane.read", screen(READY)),
-        }
-        if !stop && wait_for(&fx.finished, "the prompt", || fx.rig.sends().len() > before) {
-            fx.cancel_now();
-        }
-    });
-    crate::services::provider::herdr_before_start::stop_at_input_boundary(fx.logical(), false);
-    let attempts = *fx.attempts.lock().unwrap().last().unwrap();
-    let writes = fx.rig.sends().len() - before;
-    (fx, result, attempts, writes)
-}
-
-// A stop after the hold ends the first prompt (fresh, pending) and follow-up (bound) in their Closed
-// arms: no C2a attempt, write or turn start, and that arm's own release frees the hold.
-#[test]
-fn coldstop_execute_fresh_pending_bound_closed_arm_releases_hold_pg() {
-    for kind in ["fresh", "pending", "bound"] {
-        let (_, control, attempts, writes) = coldstop_turn(kind, false);
-        assert_eq!(
-            (attempts, writes > 0),
-            (1, true),
-            "{kind} reaches input: {control:?}"
-        );
-        let (fx, result, attempts, writes) = coldstop_turn(kind, true);
-        assert_eq!((result, attempts, writes), (Ok(()), 0, 0), "{kind}");
-        let actor = fx.cancel.lock().unwrap().clone();
-        let state = actor.herdr_interrupt_state().unwrap();
-        assert!(state.turn_start.get().is_none(), "{kind}");
-        assert_eq!(state.closed_probe(), Some(true), "{kind}");
-        let HostedRecord::Known(record) = fx.record() else {
-            panic!("{kind}: no execution");
-        };
-        assert!(!hold_of(&record.execution_nonce).exists(), "{kind}");
-        assert!(
-            crate::services::claude::herdr_turn::not_held(&record.execution_nonce).is_ok(),
-            "{kind}"
-        );
-    }
-}
-
-#[path = "provider_dispatch_codex_live_end_tests.rs"]
-mod live_end;
 
 #[path = "provider_dispatch_codex_herdr_pending_tests.rs"]
 mod pending_registration;

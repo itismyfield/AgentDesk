@@ -236,16 +236,28 @@ async fn kickoff_queue_channel_inner(
             )
             .await;
             if !restored.enqueued {
-                tracing::error!(
-                    provider = provider.as_str(),
-                    channel_id = channel_id.get(),
-                    refusal_reason = restored
-                        .refusal_reason
-                        .map(|reason| reason.as_str())
-                        .unwrap_or("none"),
-                    persistence_error = restored.persistence_error.as_deref().unwrap_or("none"),
-                    "KICKOFF: dequeued-head restore rejected after dispatch failure"
-                );
+                let reason = restored
+                    .refusal_reason
+                    .map(|r| r.as_str())
+                    .unwrap_or("none");
+                let persistence_error = restored.persistence_error.as_deref();
+                if restore_rejection_is_benign(restored.refusal_reason, persistence_error) {
+                    tracing::info!(
+                        provider = provider.as_str(),
+                        channel_id = channel_id.get(),
+                        refusal_reason = reason,
+                        persistence_error = "none",
+                        "KICKOFF: dequeued-head restore rejected after dispatch failure — already pending or active elsewhere"
+                    );
+                } else {
+                    tracing::error!(
+                        provider = provider.as_str(),
+                        channel_id = channel_id.get(),
+                        refusal_reason = reason,
+                        persistence_error = persistence_error.unwrap_or("none"),
+                        "KICKOFF: dequeued-head restore rejected after dispatch failure"
+                    );
+                }
             }
             drop(dispatch_lease);
             IdleQueueKickoffChannelOutcome { started: false }
@@ -379,4 +391,14 @@ pub async fn kickoff_idle_queues_with_deps(
         }
     }
     started_count
+}
+
+/// A restore refused only because the same source is already pending or active elsewhere
+/// (a direct path won the race) is expected, not an error.
+fn restore_rejection_is_benign(
+    reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>,
+    persistence_error: Option<&str>,
+) -> bool {
+    use crate::services::turn_orchestrator::EnqueueRefusalReason as R;
+    persistence_error.is_none() && matches!(reason, Some(R::SourceIdPendingOrActive))
 }

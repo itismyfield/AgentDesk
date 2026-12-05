@@ -7,6 +7,7 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use super::super::stop_judgement::judged_finish_tests::{Channel, claude, run};
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::health::test_support::WakeHook;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::{self as discord, inflight};
@@ -20,15 +21,6 @@ use crate::test_support::wait::{WAIT_CAP, await_within};
 struct Case {
     owned: bool,
     legacy_backlog: bool,
-}
-
-/// Unhooks the channel's owner wake when the case ends.
-struct WakeHook(ChannelId);
-
-impl Drop for WakeHook {
-    fn drop(&mut self) {
-        support::set_owner_wake_for_tests(self.0, None);
-    }
 }
 
 #[test]

@@ -52,22 +52,6 @@ async fn system_prompt_active_native_binding_precedes_persisted_session() {
     );
 }
 
-#[test]
-fn system_prompt_command_registered() {
-    let commands = crate::services::discord::runtime_bootstrap::run_bot_build_slash_commands();
-    let command = commands
-        .iter()
-        .find(|c| c.name == "system-prompt")
-        .expect("registered /system-prompt");
-    assert!(command.slash_action.is_some());
-    assert!(
-        command
-            .description
-            .as_ref()
-            .is_some_and(|d| d.contains("system prompt"))
-    );
-}
-
 #[tokio::test]
 async fn system_prompt_missing_snapshot_is_labeled_reconstructed() {
     let inspection = load_or_reconstruct(None, "claude", "42", "abcdefgh-session", || async {

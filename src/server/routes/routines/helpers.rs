@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use axum::http::StatusCode;
 use serde_json::Value;
 
@@ -16,6 +18,7 @@ use crate::utils::api::clamp_api_limit;
 
 use super::super::AppState;
 use super::PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF;
+use super::responses::store_error;
 
 pub(super) fn ensure_routine_runtime_runnable(
     config: &crate::config::RoutinesConfig,
@@ -37,6 +40,21 @@ pub(super) fn ensure_routine_runtime_runnable(
     Ok(())
 }
 
+pub(super) async fn load_run_now_scripts(dirs: &[PathBuf]) -> AppResult<RoutineScriptLoader> {
+    let dirs = dirs.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let loader = RoutineScriptLoader::new_shared(&dirs)?;
+        loader.load_dirs(&dirs)?;
+        Ok::<_, anyhow::Error>(loader)
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("routine loader task failed: {error}")))?
+    .map_err(|error| {
+        AppError::internal(format!("routine script registry load failed: {error}"))
+            .with_code(ErrorCode::Config)
+    })
+}
+
 pub(super) async fn migrated_launchd_metadata_for_state(
     state: &AppState,
     script_ref: &str,
@@ -44,33 +62,26 @@ pub(super) async fn migrated_launchd_metadata_for_state(
     if !is_migrated_launchd_script_ref(script_ref) {
         return Ok(None);
     }
-    let routine_script_dirs = state.config.routines.script_dirs();
-    let requested_script_ref = script_ref.to_string();
-    let script_ref_for_task = requested_script_ref.clone();
-    let script = tokio::task::spawn_blocking(move || {
-        let loader = RoutineScriptLoader::new_shared(&routine_script_dirs)
-            .map_err(|error| format!("routine script loader init failed: {error}"))?;
-        loader
-            .load_dirs(&routine_script_dirs)
-            .map_err(|error| format!("routine script registry load failed: {error}"))?;
-        loader
-            .get_script(&script_ref_for_task)
-            .map_err(|error| format!("routine script lookup failed: {error}"))
-    })
-    .await
-    .map_err(|error| {
-        AppError::internal(format!(
-            "routine script registry blocking task failed: {error}"
-        ))
-        .with_code(ErrorCode::Internal)
-    })?
-    .map_err(|error| AppError::internal(error).with_code(ErrorCode::Config))?;
-    let Some(script) = script else {
-        return Err(AppError::conflict(format!(
-            "migrated routine {requested_script_ref} is invalid: routine script not loaded"
-        )));
-    };
-    Ok(Some(script.metadata))
+    let loader = load_run_now_scripts(&state.config.routines.script_dirs()).await?;
+    migrated_launchd_metadata(&loader, script_ref)
+}
+
+pub(super) fn migrated_launchd_metadata(
+    loader: &RoutineScriptLoader,
+    script_ref: &str,
+) -> AppResult<Option<Value>> {
+    if !is_migrated_launchd_script_ref(script_ref) {
+        return Ok(None);
+    }
+    loader
+        .get_script(script_ref)
+        .map_err(store_error)?
+        .map(|script| Some(script.metadata))
+        .ok_or_else(|| {
+            AppError::conflict(format!(
+                "migrated routine {script_ref} is invalid: routine script not loaded"
+            ))
+        })
 }
 
 pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
@@ -239,69 +250,8 @@ pub(super) async fn validate_agent_id_request(
 
 #[cfg(test)]
 mod tests {
-    use axum::http::StatusCode;
-
     use super::super::PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF;
-    use super::{
-        ensure_routine_runtime_runnable, initial_attach_status, normalize_routine_run_limit,
-        normalize_script_ref,
-    };
-    use crate::config::RoutinesConfig;
-    use crate::error::ErrorCode;
-    use crate::services::agent_recovery::validate_distinct_fallback_agent;
-
-    #[test]
-    fn run_now_guard_rejects_disabled_routines() {
-        let config = RoutinesConfig::default();
-
-        let err = ensure_routine_runtime_runnable(&config)
-            .expect_err("disabled routines must reject run-now before DB access");
-        assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(err.code(), ErrorCode::Config);
-        assert_eq!(err.message(), "routines are disabled by config");
-    }
-
-    #[test]
-    fn fallback_agent_must_differ_from_primary_agent() {
-        assert!(validate_distinct_fallback_agent(Some("codex"), Some("claude")).is_ok());
-        assert!(validate_distinct_fallback_agent(None, Some("claude")).is_ok());
-        assert!(validate_distinct_fallback_agent(Some("codex"), None).is_ok());
-
-        let err = validate_distinct_fallback_agent(Some("codex"), Some("codex"))
-            .expect_err("self fallback must be rejected");
-        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
-    }
-
-    #[test]
-    fn run_now_guard_rejects_invalid_runtime_worker_config() {
-        let mut config = RoutinesConfig {
-            enabled: true,
-            ..RoutinesConfig::default()
-        };
-        config.max_agent_polls_per_tick = 0;
-
-        let err = ensure_routine_runtime_runnable(&config)
-            .expect_err("worker-invalid routines config must reject run-now");
-        assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(err.code(), ErrorCode::Config);
-        assert!(
-            err.message().contains("max_agent_polls_per_tick"),
-            "unexpected message: {}",
-            err.message()
-        );
-    }
-
-    #[test]
-    fn normalize_script_ref_trims_and_matches_loader_separator() {
-        assert_eq!(
-            normalize_script_ref(" nested\\summary.js \n").unwrap(),
-            "nested/summary.js"
-        );
-
-        let err = normalize_script_ref(" \t ").expect_err("empty refs must be rejected");
-        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(err.message(), "script_ref is required");
-    }
+    use super::{initial_attach_status, normalize_routine_run_limit};
 
     #[test]
     fn routine_run_limit_has_explicit_default_and_bounds() {

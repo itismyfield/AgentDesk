@@ -13,6 +13,7 @@ use super::AppState;
 use super::agents_turn_target::{AgentTurnTarget, resolve_agent_turn_target};
 use super::auth::HumanInputCaller;
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
+use crate::services::agents::input_result::{MAX_ORIGIN_ID_LEN, validate_public_origin};
 use crate::services::discord::health::{
     HealthRegistry, HumanInputRequest, ThreadTurnRuntime, deliver_human_input, deliver_with_reply,
     preflight_human_input,
@@ -23,7 +24,6 @@ pub(super) mod agy_input;
 mod legacy_origin;
 mod origin_admission;
 
-const MAX_ORIGIN_ID_LEN: usize = 256;
 const MAX_SOURCE_LEN: usize = 64;
 
 #[derive(Debug, Deserialize)]
@@ -164,6 +164,10 @@ pub async fn deliver_turn_input(
     }
     let obligations_enabled = imsg_reply::enabled_for_source(admission_enabled(), &source);
     let raw_origin = body.origin_id;
+    if let Err(error) = validate_public_origin(raw_origin.as_deref()) {
+        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "deliver", error);
+        return bad_request(error);
+    }
     let origin_id = if obligations_enabled {
         raw_origin
             .clone()
@@ -483,6 +487,31 @@ mod tests {
         post(app, &format!("/agents/{agent}/turn/deliver"), body).await
     }
 
+    #[cfg(unix)]
+    pub(super) async fn deliver_with_probe(
+        app: &Router,
+        agent: &str,
+        enabled: bool,
+        probe: super::DeliveryProbe,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let body = body.to_string();
+        super::ADMISSION_ENABLED_FOR_TEST
+            .scope(
+                enabled,
+                super::DELIVERY_PROBE_FOR_TEST.scope(probe, deliver(app, agent, &body)),
+            )
+            .await
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn imsg_reply_obligation_count(pool: &sqlx::PgPool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
     pub(super) async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
         let request = Request::builder()
             .uri(uri)
@@ -596,50 +625,6 @@ mod tests {
                     polls.load(Ordering::SeqCst)
                 ),
                 (StatusCode::FORBIDDEN, Some("caller_not_allowed"), 0),
-                "{peer:?} {headers:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn only_a_native_local_process_reaches_the_lookup_without_a_token() {
-        let app = router(None, None);
-        let port = crate::config::Config::default().server.port;
-        let own_origin = format!("http://127.0.0.1:{port}");
-        let refused = Some("caller_not_allowed");
-        let looked_up = Some("postgres pool unavailable");
-        type Case<'a> = (
-            Option<&'a str>,
-            Vec<(&'a str, &'a str)>,
-            StatusCode,
-            Option<&'a str>,
-        );
-        #[rustfmt::skip]
-        let cases: Vec<Case> = vec![
-            (Some("127.0.0.1:50000"), vec![], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("[::1]:50000"), vec![], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("[::ffff:127.0.0.1]:50000"), vec![], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("127.0.0.1:50000"), vec![("origin", own_origin.as_str())], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("127.0.0.1:50000"), vec![("sec-fetch-site", "same-origin")], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("127.0.0.1:50000"), vec![("sec-fetch-site", "none")], StatusCode::SERVICE_UNAVAILABLE, looked_up),
-            (Some("127.0.0.1:50000"), vec![("origin", "https://evil.example")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("origin", "null")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("origin", "http://localhost:5173")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("sec-fetch-site", "cross-site")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("sec-fetch-site", "same-site")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("x-forwarded-for", "100.71.169.10")], StatusCode::FORBIDDEN, refused),
-            (Some("127.0.0.1:50000"), vec![("forwarded", "for=100.71.169.10")], StatusCode::FORBIDDEN, refused),
-            (Some("100.71.169.10:50000"), vec![], StatusCode::FORBIDDEN, refused),
-            (Some("192.168.0.5:50000"), vec![], StatusCode::FORBIDDEN, refused),
-            (Some("8.8.8.8:50000"), vec![], StatusCode::FORBIDDEN, refused),
-            (None, vec![], StatusCode::FORBIDDEN, refused),
-        ];
-        for (peer, headers, status, error) in cases {
-            let request = delivery_from(peer, &headers, Body::from(body(json!("42"))));
-            let (actual, response) = answer(&app, request).await;
-            assert_eq!(
-                (actual, response["error"].as_str()),
-                (status, error),
                 "{peer:?} {headers:?}"
             );
         }

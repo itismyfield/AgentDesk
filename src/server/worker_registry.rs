@@ -75,6 +75,7 @@ enum ServerWorkerId {
     RoutineRuntime,
     SessionDiscovery,
     WatcherSupervisor,
+    LocalMaintenance,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,7 +195,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -411,6 +412,21 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
                 does not auto-restart.",
     },
     WorkerSpec {
+        id: ServerWorkerId::LocalMaintenance,
+        name: "local_maintenance_scheduler_loop",
+        kind: WorkerKind::TokioTask,
+        target: "maintenance::scheduler_loop",
+        responsibility: "Run the worker-local maintenance jobs that clean this node's own files",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 68,
+        restart_policy: WorkerRestartPolicy::LoopOwned,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::WorkerLocal,
+        health_owner: "kv_meta maintenance_job:<job>:<host>:* keys and tracing logs",
+        notes: "Runs on each cluster node; run records are keyed by host so nodes never defer each other",
+    },
+    WorkerSpec {
         id: ServerWorkerId::WsBatchFlusher,
         name: "spawn_batch_flusher",
         kind: WorkerKind::SpawnHelper,
@@ -525,6 +541,13 @@ mod leader_takeover_tests {
 
     #[tokio::test]
     async fn worker_profile_starts_local_workers_without_spawning_leader_waiters() {
+        fn assert_sync_signature<F>(_: fn(Arc<sqlx::PgPool>, u64) -> F)
+        where
+            F: std::future::Future<Output = ()> + Send + 'static,
+        {
+        }
+        assert_sync_signature(super::super::github_sync::github_sync_loop);
+
         let dir = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.cluster.runtime_profile = crate::config::RuntimeProfile::Runner;
@@ -562,6 +585,35 @@ mod leader_takeover_tests {
                 .is_some()
         );
         assert_eq!(registry.running.len(), 1);
+    }
+
+    /// Without leadership only a worker-local maintenance loop reaches the record store.
+    #[tokio::test]
+    async fn local_maintenance_starts_on_a_node_without_leadership() {
+        let store = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("postgres://fixture@{}/unused", store.local_addr().unwrap());
+        let mut config = crate::config::Config::default();
+        config.policies.hot_reload = false;
+        let engine = crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap();
+        let mut registry = SupervisedWorkerRegistry::new(
+            config,
+            engine,
+            None,
+            Some(Arc::new(
+                sqlx::Pool::<sqlx::Postgres>::connect_lazy(&url).unwrap(),
+            )),
+            ClusterRuntime::for_test_with_leader(Arc::new(AtomicBool::new(false))),
+        );
+        for spec in WORKER_SPECS
+            .into_iter()
+            .filter(|spec| spec.target == "maintenance::scheduler_loop")
+        {
+            registry.start_worker(spec, None).unwrap();
+        }
+        let cap = crate::test_support::wait::WAIT_CAP;
+        crate::test_support::wait::await_within(store.accept(), cap)
+            .await
+            .unwrap();
     }
 
     /// A leftover retired `cluster.session_bound_relay_enabled` key loads, and the

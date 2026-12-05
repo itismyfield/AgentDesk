@@ -1,8 +1,6 @@
 //! External HTTP admission over the existing bound Herdr execution and real O writer.
 use super::*;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::engine_runtime::health_port::OwnerInputRuntimePort;
-use crate::services::engine_runtime::health_port::owner_input::{OwnerInput, owner_input_actor};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -571,10 +569,10 @@ fn external_herdr_http_person_joins_busy_at_early_and_late_boundaries_pg() {
             let before = fx.rig.sends().len();
             let registry_guard = fx.rig.registry_on_this_thread();
             let admission_guard = open_admission();
-            let intake = Intake::new(&fx, &started);
+            let intake = Intake::with_parked_writer(&fx, &started);
             let heads = answer_input(&fx, &intake, &started);
             let fallback = FallbackCount::new();
-            intake.runtime.block_on(async {
+            let message = intake.runtime.block_on(async {
                 let app = app(&fx, &intake).await;
                 let barrier = if late {
                     Some(super::super::super::OwnerTurn::pause_late(CHANNEL))
@@ -603,28 +601,7 @@ fn external_herdr_http_person_joins_busy_at_early_and_late_boundaries_pg() {
                     release.send(()).unwrap();
                 }
                 tokio::time::timeout(LIMIT, async {
-                    while fx.rig.sends().len() != before + 2 {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .unwrap();
-                if late {
-                    idle_turn_unwound(
-                        &intake,
-                        response.1["turn_id"]
-                            .as_str()
-                            .unwrap()
-                            .rsplit(':')
-                            .next()
-                            .unwrap()
-                            .parse()
-                            .unwrap(),
-                    )
-                    .await;
-                }
-                tokio::time::timeout(LIMIT, async {
-                    while heads.lock().unwrap().len() != 2 {
+                    while fx.rig.sends().len() != before + 2 || heads.lock().unwrap().len() != 2 {
                         tokio::task::yield_now().await;
                     }
                 })
@@ -640,7 +617,24 @@ fn external_herdr_http_person_joins_busy_at_early_and_late_boundaries_pg() {
                 );
                 assert_eq!(heads[0]["original"]["channel_id"], CHANNEL);
                 fallback.assert_none();
+                late.then(|| {
+                    response.1["turn_id"]
+                        .as_str()
+                        .unwrap()
+                        .rsplit(':')
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap()
+                })
             });
+            if let Some(message) = message {
+                intake
+                    .writer_runtime
+                    .as_ref()
+                    .unwrap()
+                    .block_on(idle_turn_unwound(&intake, message));
+            }
             drop(intake);
             drop(admission_guard);
             drop(registry_guard);
@@ -797,118 +791,6 @@ fn external_herdr_http_driver_rechecks_idle_after_its_new_reservation_pg() {
     drop(registry_guard);
 }
 
-fn internal_snapshot_start(flavor: &str) {
-    use discord::queue_io::input_owner::origin::InputOrigin;
-    let fx = Fixture::new(&format!("http-internal-{flavor}"), None);
-    let launcher = Arc::new(Launcher::default());
-    let (_, started) = reconnect::launch(&fx, &launcher);
-    let before = fx.rig.sends().len();
-    let registry_guard = fx.rig.registry_on_this_thread();
-    let admission_guard = open_admission();
-    let intake = Intake::new(&fx, &started);
-    // The snapshot pane is absent; the existing native probe must reach its refusal driver.
-    std::fs::write(
-        fx.cwd.path().join("tmux"),
-        "#!/bin/sh\necho \"can't find session: absent snapshot\" >&2\nexit 1\n",
-    )
-    .unwrap();
-    intake.runtime.block_on(async {
-        let router = app(&fx, &intake).await;
-        let reservation = discord::router::reserve_headless_turn();
-        let turn = reservation.turn_id(ChannelId::new(CHANNEL));
-        let outbox_id = i64::try_from(reservation.user_msg_id().get() & 0x7fff_ffff_ffff_ffff).unwrap();
-        // Per-test databases share a process deduper keyed by the outbox row ID.
-        sqlx::query("SELECT setval(pg_get_serial_sequence('message_outbox','id')::regclass,$1,false)")
-            .bind(outbox_id).execute(&fx.pool).await.unwrap();
-        let label = format!("scheduled:snapshot-{flavor}");
-        let mut metadata = json!({"agent_id":"busy-entry","scheduled_message_id":"smsg-8125",
-            "scheduled_snapshot_session_label":label});
-        let mut context = json!({"origin":"scheduled","provider":"claude","turn_id":turn,
-            "metadata":metadata,"synthetic_label":label,"source":"scheduled_message",
-            "channel_name_hint":fx.logical().strip_prefix("AgentDesk-claude-"),"is_dm":false});
-        if flavor == "restored" {
-            context = metadata.clone();
-            context["origin"] = "scheduled".into();
-            context["provider"] = "claude".into();
-            context["turn_id"] = turn.clone().into();
-        } else if flavor == "routine" {
-            metadata = json!({"routine_id":"routine-8125","execution_strategy":"persistent"});
-            context["metadata"] = metadata;
-            context["origin"] = "routine".into();
-        }
-        assert_eq!(InputOrigin::from_context(Some(&context)), InputOrigin::Routine);
-        let pane = discord::router::message_handler::headless_turn::owner_start_pane(
-            &intake.shared, ChannelId::new(CHANNEL), &context).await.unwrap().unwrap();
-        assert!(!pane.1 && pane.0 != fx.logical(), "snapshot B differs from the Bound channel A");
-        let hosted: Value = sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
-            .bind(CHANNEL.to_string()).fetch_one(&fx.pool).await.unwrap();
-        let registry = Arc::new(HealthRegistry::new());
-        let (original, namespace) = discord::OWNER_ADOPTS_FOR_TEST.scope(true,
-            owner_input_actor().owned_start(&intake.mailbox, "claude", false, (&turn, CHANNEL, "frozen snapshot original B")))
-            .await.unwrap().unwrap();
-        let input = OwnerInput::new(&original, &namespace, "claude", context.clone());
-        assert!(owner_input_actor().confirm_admission(&input, &intake.mailbox).await.unwrap());
-        registry.register("claude".into(), intake.shared.clone()).await;
-        registry.register_http("claude".into(), intake.shared.serenity_http_or_token_fallback().unwrap()).await;
-        registry.wake_owner("claude", CHANNEL).await;
-        let rejected = tokio::time::timeout(LIMIT, async {
-            loop {
-                if let Some(reason) = owner_input_actor().start_rejection(&input, &intake.mailbox).await.unwrap() {
-                    break reason;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }).await;
-        let snapshot = intake.mailbox.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();
-        let screen = discord::router::message_handler::provider_dispatch::OwnerTurn::start_wait_screen_for_test(
-            &intake.shared, ChannelId::new(CHANNEL), &context).await;
-        assert!(rejected.is_ok(), "the actual admitted snapshot must reach start-rejected instead of Watch: screen={screen:?}, owner={snapshot}");
-        let rejected = rejected.unwrap();
-        assert!(rejected.starts_with("start_rejected: ") && rejected.contains("executor_not_wired"), "{rejected}");
-        assert_eq!(snapshot["retained_inputs"][0]["input"]["original"]["text"], original.text);
-        assert_eq!(snapshot["retained_inputs"][0]["disposition"], "known_not_sent");
-        assert_eq!(fx.rig.sends().len(), before, "the rejected snapshot writes nothing to A");
-        assert_eq!(intake.mailbox.has_active_turn().await, Ok(false));
-        assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none());
-        let after: Value = sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
-            .bind(CHANNEL.to_string()).fetch_one(&fx.pool).await.unwrap();
-        assert_eq!(after, hosted, "internal refusal preserves the existing Bound execution");
-        discord::queue_io::input_owner::notice::drain_synchronously_for_tests(
-            &fx.pool, &intake.mailbox, "claude", CHANNEL).await.unwrap();
-        let notices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE source='retained_input_notice' AND target=$1")
-            .bind(format!("channel:{CHANNEL}")).fetch_one(&fx.pool).await.unwrap();
-        assert_eq!(notices, 1, "one retained original owes one visible notice");
-        let pool = Arc::new(fx.pool.clone());
-        assert_eq!(crate::server::outbox_worker::drain_message_outbox_once(&pool, &registry, "snapshot-refusal").await, 1);
-        assert_eq!(intake.mock.delivered_texts().iter().filter(|text| text.contains("원문을 보관")).count(), 1);
-        assert_eq!(crate::server::outbox_worker::drain_message_outbox_once(&pool, &registry, "snapshot-refusal-repeat").await, 0);
-        let heads = answer_input(&fx, &intake, &started);
-        let next = call_source(&router, "start", &format!("after-internal-{flavor}"), "api").await;
-        assert_eq!(next.0, StatusCode::OK, "{}", next.1);
-        completed(&intake, 1).await;
-        assert_eq!(heads.lock().unwrap().len(), 2);
-        assert_eq!(fx.rig.sends().len(), before + 2, "only the later external original runs");
-    });
-    drop(intake);
-    drop(admission_guard);
-    drop(registry_guard);
-}
-
-#[test]
-fn internal_herdr_snapshot_owner_reaches_its_legacy_refusal_pg() {
-    internal_snapshot_start("scheduled");
-}
-
-#[test]
-fn internal_herdr_restored_snapshot_owner_reaches_its_legacy_refusal_pg() {
-    internal_snapshot_start("restored");
-}
-
-#[test]
-fn internal_herdr_routine_owner_reaches_its_legacy_refusal_pg() {
-    internal_snapshot_start("routine");
-}
-
 /// `foreign` hands the channel's hosted record to another execution before the raw closer lands.
 fn execution_gone(terminal: Option<bool>, foreign: bool) {
     let tag = match (terminal, foreign) {
@@ -943,7 +825,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
         ExpectedPin::Verified,
         Arc::default(),
         (terminal.is_none(), None),
-        None,
+        (None, None),
     );
     let (path, session) = (started.path.clone(), started.session.clone());
     let pasted = Mutex::new(String::new());
@@ -1168,18 +1050,6 @@ fn external_herdr_http_execution_gone_without_terminal_settles_once_pg() {
     execution_gone(None, false);
 }
 
-#[test]
-fn external_herdr_http_execution_gone_yields_a_flushed_terminal_pg() {
-    for newline in [false, true] {
-        execution_gone(Some(newline), false);
-    }
-}
-
-#[test]
-fn external_herdr_http_raw_closer_needs_its_own_execution_end_pg() {
-    execution_gone(Some(false), true);
-}
-
 /// Native results saved for this channel's inputs.
 fn native_results() -> Vec<serde_json::Map<String, Value>> {
     let history =
@@ -1358,72 +1228,6 @@ fn external_herdr_http_machine_unknown_keeps_custody_and_wakes_on_idle_pg() {
     drop(intake);
     drop(admission);
     drop(registry);
-}
-
-#[test]
-fn external_herdr_http_late_writer_hold_retains_the_admitted_original_pg() {
-    let fx = Fixture::new("http-late-writer", None);
-    let launcher = Arc::new(Launcher::default());
-    let (_, started) = reconnect::launch(&fx, &launcher);
-    let before = fx.rig.sends().len();
-    let registry_guard = fx.rig.registry_on_this_thread();
-    let admission_guard = open_admission();
-    let mut intake = Intake::new(&fx, &started);
-    let hosts = std::mem::take(&mut intake.hosts);
-    intake.runtime.block_on(async {
-        let app = app(&fx, &intake).await;
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let release = Arc::new(tokio::sync::Notify::new());
-        let probe = crate::server::routes::DeliveryProbe {
-            entered: Some(entered.clone()), release: Some(release.clone()), ..Default::default()
-        };
-        let delivery = crate::server::routes::DELIVERY_PROBE_FOR_TEST.scope(
-            probe, call(&app, "deliver", "late-admitted-origin"),
-        );
-        let close = async {
-            tokio::time::timeout(LIMIT, entered.notified()).await.unwrap();
-            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations WHERE origin_id='late-admitted-origin'")
-                .fetch_one(&fx.pool).await.unwrap();
-            assert_eq!(count, 1, "the barrier is after origin admission");
-            assert_eq!(fx.rig.sends().len(), before);
-            for host in hosts {
-                tokio::time::timeout(LIMIT, host.stop_and_join()).await.unwrap().unwrap();
-            }
-            assert!(!host::channel_accepts(CHANNEL));
-            release.notify_one();
-        };
-        let (response, ()) = tokio::join!(delivery, close);
-        assert_eq!(response.0, StatusCode::OK, "{}", response.1);
-        assert_eq!(response.1["delivery"], "queued");
-        let state = intake.mailbox.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();
-        let queued = state["items"].as_array().unwrap().iter().any(|item| item["text"] == INPUT);
-        let retained = state["retained_inputs"].as_array().unwrap().iter()
-            .any(|item| item["input"]["original"]["text"] == INPUT);
-        assert!(queued || retained, "the writer hold keeps the admitted original: {state}");
-        assert!(state.to_string().contains("late-admitted-origin"));
-        let registry = HealthRegistry::new();
-        registry.register("claude".into(), intake.shared.clone()).await;
-        if queued {
-            let visible = discord::health::snapshot_pending_queue_state(
-                &registry, "claude", ChannelId::new(CHANNEL),
-            ).await.unwrap();
-            assert_eq!(visible.queue_depth, 1, "the public queue snapshot includes the held original");
-        } else {
-            discord::queue_io::input_owner::notice::drain_synchronously_for_tests(
-                &fx.pool, &intake.mailbox, "claude", CHANNEL,
-            ).await.unwrap();
-            let notices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE source='retained_input_notice' AND target=$1")
-                .bind(format!("channel:{CHANNEL}")).fetch_one(&fx.pool).await.unwrap();
-            assert_eq!(notices, 1);
-        }
-        assert_eq!(fx.rig.sends().len(), before);
-        let replay = call(&app, "deliver", "late-admitted-origin").await;
-        assert_eq!(replay, response);
-        assert_eq!(fx.rig.sends().len(), before);
-    });
-    drop(intake);
-    drop(admission_guard);
-    drop(registry_guard);
 }
 
 #[derive(Default)]

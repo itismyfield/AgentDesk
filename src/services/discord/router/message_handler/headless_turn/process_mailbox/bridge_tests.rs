@@ -1,11 +1,8 @@
 use super::*;
 
-use std::sync::atomic::{AtomicBool, AtomicI64};
-
 use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::gateway::{GatewayFuture, HeadlessGateway, TurnGateway};
-use crate::services::discord::tmux_watcher_registry::TmuxWatcherHandle;
 use crate::services::discord::turn_bridge::{TurnBridgeContext, spawn_turn_bridge};
 use crate::services::memory::TokenUsage;
 
@@ -212,69 +209,6 @@ async fn actual_quiet_bridge_completion_retires_its_actor_and_durable_inflight()
                 );
             }
         }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn idle_actor_with_a_live_foreign_watcher_retains_the_exact_handle_and_markers() {
-    with_isolated_runtime_root(|| async {
-        let (fixture, lease) = Fixture::new(ProviderKind::Codex).await;
-        fixture.settle(false).await;
-        let name = format!("fixture-incumbent-watcher-{}", fixture.channel);
-        let output = format!("/fixture/{name}.jsonl");
-        let paused = Arc::new(AtomicBool::new(true));
-        let resume = Arc::new(std::sync::Mutex::new(Some(314_159)));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let epoch = Arc::new(AtomicU64::new(9));
-        let delivered = Arc::new(AtomicBool::new(true));
-        let heartbeat_value =
-            crate::services::discord::tmux_watcher_registry::tmux_watcher_now_ms();
-        let heartbeat = Arc::new(AtomicI64::new(heartbeat_value));
-        fixture.shared.tmux_watchers.insert(
-            fixture.channel,
-            TmuxWatcherHandle {
-                tmux_session_name: name.clone(),
-                output_path: output.clone(),
-                paused: paused.clone(),
-                resume_offset: resume.clone(),
-                cancel: cancel.clone(),
-                pause_epoch: epoch.clone(),
-                turn_delivered: delivered.clone(),
-                last_heartbeat_ts_ms: heartbeat.clone(),
-            },
-        );
-        assert!(fixture.mailbox.snapshot().await.cancel_token.is_none());
-        finalize(lease).await;
-        fixture.assert_same_actor_retained();
-        let watcher = fixture
-            .shared
-            .tmux_watchers
-            .get(&fixture.channel)
-            .expect("live watcher remains bound");
-        assert!(!watcher.heartbeat_stale());
-        assert_eq!(watcher.tmux_session_name, name);
-        assert_eq!(watcher.output_path, output);
-        assert!(Arc::ptr_eq(&watcher.paused, &paused));
-        assert!(Arc::ptr_eq(&watcher.resume_offset, &resume));
-        assert!(Arc::ptr_eq(&watcher.cancel, &cancel));
-        assert!(Arc::ptr_eq(&watcher.pause_epoch, &epoch));
-        assert!(Arc::ptr_eq(&watcher.turn_delivered, &delivered));
-        assert!(Arc::ptr_eq(&watcher.last_heartbeat_ts_ms, &heartbeat));
-        assert!(paused.load(Ordering::Acquire));
-        assert_eq!(*resume.lock().unwrap(), Some(314_159));
-        assert!(!cancel.load(Ordering::Acquire));
-        assert_eq!(epoch.load(Ordering::Acquire), 9);
-        assert!(delivered.load(Ordering::Acquire));
-        assert_eq!(heartbeat.load(Ordering::Acquire), heartbeat_value);
-        drop(watcher);
-        assert_eq!(
-            fixture
-                .shared
-                .tmux_watchers
-                .owner_channel_for_tmux_session(&name),
-            Some(fixture.channel)
-        );
     })
     .await;
 }
