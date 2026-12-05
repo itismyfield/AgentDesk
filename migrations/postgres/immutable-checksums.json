@@ -1032,6 +1032,11 @@
       "version": 214
     },
     {
+      "path": "migrations/postgres/0215_intake_outbox_status_validate.sql",
+      "sha256": "d751649e0cefd133ce9f680db08427950c052e6fde149e8ac5c0619d6f270257",
+      "version": 215
+    },
+    {
       "path": "migrations/postgres/0216_intake_outbox_admission_kind_validate.sql",
       "sha256": "8e7721fe5d5daa771caa84e6cc5950af8717ae78754cfe21976400f8d93c2f1c",
       "version": 216
