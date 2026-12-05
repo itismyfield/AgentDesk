@@ -1511,7 +1511,11 @@ fn take_owned(
     let idle = matches!(route, target::Route::ClaudeIdle | target::Route::CodexIdle);
     // An idle submit starts an AI turn only its provider's observer reads, so none is sent without it.
     let until_done = match (idle, registration.until_done.take()) {
-        (true, None) => return Some(Taken::Done(Err("NotSent(\"idle_unobserved\")".into()))),
+        (true, None) => {
+            return Some(Taken::Done(Err(
+                crate::domain::retry_wait::IDLE_UNOBSERVED.into()
+            )));
+        }
         (_, until_done) => until_done,
     };
     let capacity = match route {

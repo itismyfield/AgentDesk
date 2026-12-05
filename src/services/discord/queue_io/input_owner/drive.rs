@@ -171,8 +171,34 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
                 message,
                 crate::logging::intake_timing::Stage::Front,
             );
-            let result = tracing::Instrument::instrument((drive.handoff)(front), timing).await;
-            let is_held = result.is_err() && held(&drive, message).await;
+            let result =
+                tracing::Instrument::instrument((drive.handoff)(front.clone()), timing).await;
+            let mut is_held = result.is_err() && held(&drive, message).await;
+            if !is_held
+                && let Err(error) = &result
+                && error.starts_with("NotSent(")
+            {
+                let retry = error == crate::domain::retry_wait::IDLE_UNOBSERVED;
+                if timed || retry {
+                    let now = wall_ms(drive.channel);
+                    let recorded = drive.mailbox.v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                        if timed {
+                            owner.keep_pre_reserve_episode(&front)?;
+                        }
+                        Ok(retry && owner.retry_idle_observer(&front, now, timed)?)
+                    });
+                    match recorded.await {
+                        Ok(retrying) => {
+                            is_held = retrying;
+                            arm_deadline(drive.clone());
+                        }
+                        Err(error) => {
+                            tracing::warn!(channel_id = drive.channel, %error, "pre-reserve hold not recorded")
+                        }
+                    }
+                }
+            }
             let observation = match &result {
                 Err(reason) if is_held => Some(HeldFront {
                     message,
@@ -231,6 +257,7 @@ impl Deadline {
 
 /// Wait for the earlier queue settlement or hold check. Queue settlement wakes the drive;
 /// a successful hold check gets its wake through the finalizer's completion event.
+/// A failed queue tick retries after a delay so a pending deadline still takes effect.
 fn settle_at_deadline(
     lane: Arc<Lane>,
     drive: Arc<Drive>,
@@ -316,8 +343,8 @@ fn settle_at_deadline(
             }
             Some(Err(error)) => {
                 tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled");
-                let retry = staged.then(|| at.saturating_add(TICK_RETRY_MS));
-                settle_at_deadline(lane, drive, false, retry);
+                let retry = at.saturating_add(TICK_RETRY_MS);
+                settle_at_deadline(lane, drive, false, Some(retry));
             }
             None => settle_at_deadline(lane, drive, true, retry_at),
         }

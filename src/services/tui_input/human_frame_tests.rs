@@ -67,3 +67,20 @@ fn a_tagged_busy_frame_reads_as_its_untagged_one() {
     let quoted = "이 형식을 검토해줘: [User: bob (ID: 8) · deadbeef] hi";
     assert!(!opens_inject(quoted) && !relayed(quoted), "{quoted}");
 }
+
+#[test]
+fn short_paste_capture_has_synthetic_relay_author() {
+    use crate::services::tui_prompt_dedupe::is_discord_relayed_user_prompt;
+
+    let capture = include_str!("../../../tests/fixtures/tui_input/claude-2.1.309-short-paste.txt");
+    let author = capture
+        .lines()
+        .next()
+        .and_then(|header| header.rsplit_once(" (ID: "))
+        .and_then(|(_, author)| author.strip_suffix(")]"));
+    assert!(
+        author == Some("9000000000000007314"),
+        "expected a synthetic relay author"
+    );
+    assert!(is_discord_relayed_user_prompt(capture));
+}
