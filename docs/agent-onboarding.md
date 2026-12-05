@@ -192,6 +192,9 @@ failure.
 2. **Remove the agent block from `agentdesk.yaml`**: open the file, delete
    the entry under `agents:` whose `id:` matches the new agent. (Validated
    by `agentdesk config audit --dry-run`.)
+   The audit also checks TUI host coverage. For a tmux-only installation,
+   list each remaining Claude or Codex TUI channel in `session_hosts.tmux_channels`.
+   For a mixed installation, see the [Herdr host selection runbook](agent-maintenance/herdr-runbook.md#11-실행-선택).
 3. **Remove the prompt destination**:
    `rm -rf config/agents/<agent_id>/`
 4. **Remove the workspace seed**:
