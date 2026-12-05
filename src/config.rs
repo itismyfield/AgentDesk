@@ -38,6 +38,7 @@ pub mod session_hosts;
 pub use session_hosts::SessionHostsConfig;
 pub mod config_path;
 pub mod disk_write;
+mod github_settings;
 mod peer_filter;
 pub mod reload_classes;
 pub mod retired_providers;
@@ -48,6 +49,7 @@ pub mod transcript_homes;
 pub use config_path::resolved_config_path;
 pub use disk_write::render_config_for_path;
 pub use disk_write::save_to_path;
+pub use github_settings::GitHubConfig;
 pub use peer_filter::PeerFilterMode;
 pub use routines_config::RoutinesConfig;
 pub use server_surface::BrowserGuardMode;
@@ -545,26 +547,6 @@ pub fn normalize_dispatch_profile(value: Option<String>) -> Option<String> {
         "lite" => Some("lite".to_string()),
         "full" | "off" | "default" => Some("full".to_string()),
         _ => None,
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-pub struct GitHubConfig {
-    #[serde(default)]
-    pub repos: Vec<String>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub repo_dirs: std::collections::BTreeMap<String, String>,
-    #[serde(default = "default_sync_interval")]
-    pub sync_interval_minutes: u64,
-}
-
-impl Default for GitHubConfig {
-    fn default() -> Self {
-        Self {
-            repos: Vec::new(),
-            repo_dirs: std::collections::BTreeMap::new(),
-            sync_interval_minutes: default_sync_interval(),
-        }
     }
 }
 
@@ -1416,9 +1398,6 @@ fn default_host() -> String {
 }
 fn default_provider() -> String {
     "claude".into()
-}
-fn default_sync_interval() -> u64 {
-    5
 }
 fn default_policies_dir() -> PathBuf {
     PathBuf::from("./policies")
