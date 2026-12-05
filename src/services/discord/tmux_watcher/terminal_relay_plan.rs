@@ -17,6 +17,7 @@ pub struct TerminalRelayPlanContext<'a> {
     pub watcher_provider: &'a ProviderKind,
     pub tmux_session_name: &'a String,
     pub evidence_source: Option<(u64, u64)>,
+    pub source_epoch: Option<(i64, u64)>,
     pub output_path: &'a String,
     pub inflight_before_relay: &'a Option<InflightTurnState>,
     pub cached_relay_producer: &'a Option<RelayProducer>,
@@ -190,28 +191,46 @@ pub async fn run_terminal_relay_plan<'a>(
     // not suppress a valid owner solely because another watcher advanced
     // the shared confirmed_end watermark.
     let relay_coord = shared.tmux_relay_coord(channel_id);
-    if let Ok(meta) = std::fs::metadata(&output_path) {
-        reset_stale_relay_watermark_if_output_regressed(
-            &shared,
-            channel_id,
-            &tmux_session_name,
-            meta.len(),
-            "pre_relay",
-        );
-    }
     // CAS the emission slot. `0` = free; any non-zero value = a watcher
     // is mid-emission with that start offset. `.max(1)` guarantees the
     // stored value is non-zero even when `data_start_offset == 0`.
     let slot_claim_token = data_start_offset.max(1);
-    let slot_busy = relay_coord
-        .relay_slot
-        .compare_exchange(
-            0,
-            slot_claim_token,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        )
-        .is_err();
+    let slot_busy = {
+        let settled = relay_coord
+            .settled_terminal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let range = (
+            turn_data_start_offset,
+            terminal_event_consumed_offset(current_offset, all_data),
+        );
+        if terminal_kind.is_some()
+            && matches!(
+                rowless_delivery_authority::settled_frame_action(
+                    &relay_coord,
+                    settled.as_ref(),
+                    context,
+                    range
+                ),
+                Some(WatcherTerminalResendAction::SkipAlreadyCommitted)
+            )
+        {
+            return TerminalRelayPlanOutcome::ContinueWatcherLoop;
+        }
+        if let Ok(meta) = std::fs::metadata(&output_path) {
+            reset_stale_relay_watermark_if_output_regressed(
+                &shared,
+                channel_id,
+                &tmux_session_name,
+                meta.len(),
+                "pre_relay",
+            );
+        }
+        relay_coord
+            .relay_slot
+            .compare_exchange(0, slot_claim_token, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    };
     if slot_busy {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!(
@@ -914,6 +933,7 @@ pub async fn first_terminal_plan(
         watcher_provider: &provider,
         tmux_session_name: &session,
         evidence_source: None,
+        source_epoch: None,
         output_path: &output_path,
         inflight_before_relay: &inflight,
         cached_relay_producer: &None,

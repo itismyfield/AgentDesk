@@ -17,7 +17,8 @@
 \* only its own stream), "b_noexit" (a slot the gate gives up never exits).
 \* Mode = "lease_stop": the preferred wait sees the mark, withdraws its intent and takes
 \* its slot without starting a gateway or standby runtime.
-\* A failed lease keeps run_bot's raw fetch_sub in every mode (its body is census-pinned).
+\* Mode = "lease_fail": the failed acquisition takes its boot slot and reads the
+\* process mark when it was the last provider. Older modes keep the raw fetch_sub.
 \* LeaseEnds: preferred-poll eventually ends (acquired, standby or failed). FALSE models a
 \* peer whose handback stays suppressed (gateway_handback_breaker.rs:23-25).
 EXTENDS Naturals
@@ -33,7 +34,7 @@ TypeOK == /\ term \in BOOLEAN /\ done \in {"no", "exit", "killed"} /\ busy \in B
 Init == /\ term = FALSE /\ done = "no" /\ busy \in BOOLEAN /\ c = "gate" /\ cHeard = FALSE
         /\ cCounted = FALSE /\ oCounted = FALSE /\ mark = FALSE /\ termAtGate = FALSE
 
-B == Mode \in {"b", "b_nomark", "b_nohandoff", "b_noexit", "lease_stop"}
+B == Mode \in {"b", "b_nomark", "b_nohandoff", "b_noexit", "lease_stop", "lease_fail"}
 \* Some tokio SIGTERM listener exists: a live handler, or the r3 latch from gate entry on.
 Registered == Providers = 2 \/ c = "started" \/ Mode = "r3"
 GateSees == mark /\ (Mode = "r3" \/ (B /\ Mode # "b_nomark"))
@@ -80,7 +81,7 @@ CLeaseStart == /\ c = "lease" /\ Live /\ ~PreferredLeaseSees /\ c' = "started"
                /\ UNCHANGED <<term, done, busy, cHeard, cCounted, oCounted, mark, termAtGate>>
 \* Lease failed: run_bot gives up the slot and returns (runtime_bootstrap.rs:368-372).
 CLeaseFail == /\ LeaseCanFail /\ c = "lease" /\ Live /\ ~PreferredLeaseSees
-              /\ c' = "failed" /\ Take(FALSE)
+              /\ c' = "failed" /\ Take(Mode = "lease_fail" /\ mark)
               /\ UNCHANGED <<term, busy, cHeard, oCounted, mark, termAtGate>>
 CLeaseEnd == CLeaseStart \/ CLeaseFail
 \* The marked preferred waiter settles even while the competing holder keeps the lease.

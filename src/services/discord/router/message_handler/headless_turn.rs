@@ -1105,7 +1105,7 @@ async fn start_reserved_headless_turn_admitted(
     // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
     let cache_ttl_minutes =
         super::super::super::settings::resolve_cache_ttl_minutes(channel_id, None);
-    let provider_execution_context = super::provider_isolation::execution_context(
+    let mut provider_execution_context = super::provider_isolation::execution_context(
         &provider,
         role_binding.as_ref(),
         channel_id.get(),
@@ -1113,6 +1113,7 @@ async fn start_reserved_headless_turn_admitted(
         tmux_session_name.clone(),
         channel_name.clone(),
     );
+    routine_metadata::mark_agy_routine(&mut provider_execution_context, source, metadata.as_ref());
     #[cfg(test)]
     let seen = (&provider_execution_context, &current_path, source);
     #[cfg(test)]

@@ -7066,7 +7066,7 @@
   },
   {
     "category": "routines",
-    "description": "Attach a file-backed routine row without starting an agent action.",
+    "description": "Attach a file-backed routine. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
     "example": {
       "request": {
         "body": {
@@ -7097,7 +7097,7 @@
         }
       },
       "scenario": "happy",
-      "status": 200
+      "status": 201
     },
     "method": "POST",
     "params": {
@@ -7136,6 +7136,12 @@
         "location": "body",
         "required": false,
         "type": "integer"
+      },
+      "hook": {
+        "description": "Issue a webhook token and return its relative URL as hook.path",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       },
       "max_retries": {
         "description": "Maximum primary-agent retries before fallback/failure; default 0",
@@ -7478,6 +7484,42 @@
       }
     },
     "path": "/api/routines/{id}/run-now"
+  },
+  {
+    "category": "routines",
+    "description": "Claim a token-enabled routine from loopback or the tailnet without an API bearer token. Maximum body size is 64 KiB. An unknown, disabled or unauthorized routine returns the same 404. A duplicate returns skip without a run ID. A new delivery during an active run returns 409 with Retry-After: 60.",
+    "example": {
+      "request": {
+        "body": {"event": "ready"},
+        "headers": {"Idempotency-Key": "delivery-1"},
+        "path_params": {"id": "routine-1", "token": "<attach token>"}
+      },
+      "response": {"action": "complete", "run_id": "run-1", "status": "succeeded"},
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "Idempotency-Key": {
+        "description": "Delivery ID. Falls back to X-GitHub-Delivery, then to a digest of the content type and body.",
+        "location": "header",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Routine ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "token": {
+        "description": "Webhook token from hook.path in the attach response",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/routines/{id}/hook/{token}"
   },
   {
     "category": "routines",
@@ -9339,7 +9381,7 @@
   },
   {
     "category": "ops",
-    "description": "Audit logs",
+    "description": "List audit logs newest first (limit defaults to 20). Use entity=session for session logs, entityId for the session ID, actor for an exact actor match, and since for an inclusive RFC 3339 lower bound with Z or a numeric UTC offset (URL-encode + as %2B). An invalid since returns 400. Session responses include logs and daily_counts, an ascending array of {date, count} for matching rows with timestamps, bucketed at midnight KST (Asia/Seoul) before applying limit. entityType is an alias for entity. Kanban queries continue to accept entityType=kanban_card, entityId, and agentId (assigned agent).",
     "method": "GET",
     "path": "/api/audit-logs",
     "subcategory": "analytics"

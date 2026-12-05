@@ -510,12 +510,7 @@ impl GatewayLeaseOutcome {
         match self {
             #[cfg(unix)]
             Self::Stopped => boot_sigterm::stop_before_start(shared, true),
-            Self::Failed => {
-                shared
-                    .restart
-                    .shutdown_remaining
-                    .fetch_sub(1, Ordering::AcqRel);
-            }
+            Self::Failed => boot_sigterm::release_failed_lease_slot(shared),
             _ => unreachable!("a starting provider keeps its shutdown slot"),
         }
     }
