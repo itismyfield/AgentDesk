@@ -129,10 +129,10 @@ pub(crate) fn text(stage: u8, cause: &str) -> String {
     let reason = reason(cause);
     let body = match stage {
         1 => format!(
-            "⏳ 이 입력은 세션이 입력을 받을 준비가 됐다는 증거를 아직 얻지 못해 맨 앞에서 기다리고 있습니다(사유: {reason}). 준비되면 자동으로 전달합니다."
+            "⏳ 이 입력은 세션이 입력을 받을 준비가 됐다는 증거를 아직 얻지 못해 맨 앞에서 기다리고 있습니다(사유: {reason}). 대기 한도에 도달하면 전달을 종료하고 안내합니다."
         ),
         _ => format!(
-            "⏳ 이 입력은 세션이 입력을 받을 준비가 됐다는 증거를 아직 얻지 못해 맨 앞에서 2분째 기다리는 중입니다(사유: {reason}). 준비되면 자동으로 전달합니다. 기다리지 않으려면 이 입력을 취소할 수 있습니다."
+            "⏳ 이 입력은 세션이 입력을 받을 준비가 됐다는 증거를 아직 얻지 못해 맨 앞에서 2분째 기다리는 중입니다(사유: {reason}). 대기 한도에 도달하면 전달을 종료하고 안내합니다. 기다리지 않으려면 이 입력을 취소할 수 있습니다."
         ),
     };
     crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&body)

@@ -51,7 +51,7 @@ Provider runtime / gateway bot rotation:
 ## Verification (2026-03-23)
 
 - `/api/health` on 8791: 200 OK, healthy
-- `/api/discord/send` on 8791: `{"ok": true}` (channel:1479671298497183835)
+- `/api/discord/send` on 8791: `{"ok": true}` (channel:example-channel)
 - `/api/discord/send-dm` on 8791: endpoint responds correctly (Discord-level DM restriction)
 - `AGENTDESK_HEALTH_PORT` removed from both LaunchAgent plists
 - Bot tokens: all code paths use `credential::read_bot_token()`, no yaml token dependency
