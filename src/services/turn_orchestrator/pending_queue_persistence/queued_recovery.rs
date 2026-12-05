@@ -181,9 +181,7 @@ pub fn queue_holds_source(
         SnapshotRead::Legacy(items, _) => items.iter().any(|item| {
             item.message_id == message.get() || item.source_message_ids.contains(&message.get())
         }),
-        SnapshotRead::ReadOnlyV2(v2) => {
-            v2.holds_input() || v2.unfinished_handoff.is_some() || !v2.source_bindings.is_empty()
-        }
+        SnapshotRead::ReadOnlyV2(v2) => v2.holds_source(message.get()),
     })
 }
 

@@ -106,7 +106,7 @@ pub struct AgentHandoffBody {
     /// Accepted-input id the execution's receipt names, as on turn/start.
     #[serde(default)]
     pub origin_id: Option<String>,
-    /// A delegation: the server mints the origin and reports back to the requester's channel.
+    /// A delegation reports back to the requester and mints an origin when none is supplied.
     #[serde(default)]
     pub delegation: Option<bool>,
 }
@@ -1093,7 +1093,14 @@ pub async fn agent_handoff(
         }
     };
 
-    let (metadata, delegation) = match crate::services::agents::delegation::handoff_origin(
+    use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
+    let delegation_error =
+        |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
+    let HandoffOrigin {
+        metadata,
+        delegation,
+        mut route,
+    } = match handoff_origin(
         pool,
         &body.from_agent_id,
         &to_agent_id,
@@ -1107,11 +1114,11 @@ pub async fn agent_handoff(
         Err((status, error)) => {
             super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-            return (status, Json(json!({"ok": false, "error": error})));
+            return delegation_error(status, error);
         }
     };
 
-    match crate::services::discord::agent_handoff::start_agent_handoff_turn(
+    let started = crate::services::discord::agent_handoff::start_agent_handoff_turn(
         registry,
         pool,
         &body.from_agent_id,
@@ -1122,9 +1129,23 @@ pub async fn agent_handoff(
         body.expect_reply,
         body.source,
         metadata,
+        route.as_mut(),
     )
-    .await
-    {
+    .await;
+    if let Some(route) = route {
+        // An unavailable start may have reached the owner before its response was lost.
+        let keep_route = started
+            .as_ref()
+            .err()
+            .is_none_or(|error| error.status() == StatusCode::SERVICE_UNAVAILABLE);
+        if settle_delegation_route(route, keep_route).await.is_err() {
+            return delegation_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "delegation_route_unavailable",
+            );
+        }
+    }
+    match started {
         Ok(response) => {
             super::imessage_input_notice::echo(
                 pool,
@@ -1155,6 +1176,19 @@ pub async fn agent_handoff(
             (error.status(), Json(error.body()))
         }
     }
+}
+
+#[tracing::instrument(skip_all, level = "debug", err(Debug))]
+async fn settle_delegation_route(
+    route: sqlx::Transaction<'_, sqlx::Postgres>,
+    keep: bool,
+) -> Result<(), anyhow::Error> {
+    let result = if keep {
+        route.commit().await
+    } else {
+        route.rollback().await
+    };
+    result.map_err(|error| anyhow::Error::new(error).context("delegation route settlement failed"))
 }
 
 #[cfg(all(test, unix))]
