@@ -70,38 +70,47 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         enabled: bool,
     ) {
         let correlation_id =
-            format!("message_outbox:headless_turn:{correlation_variant}:session-{row_id_spelling}");
+            format!("message_outbox:{source}:{correlation_variant}session-{row_id_spelling}");
         let semantic_event_id = format!("message_outbox:{row_id_spelling}:deliver");
         // A fresh deduper bypasses process-local suppression so a second
         // attempt reaches Discord. This proves a stable wire nonce for
         // Discord's bounded recent-nonce retention window; it does not claim
         // indefinite deduplication across an arbitrarily late restart.
         let dedup = OutboundDeduper::new();
-        let result = send_resolved_manual_message(
-            client,
-            &dedup,
-            super::ResolvedManualMessage {
-                channel_id_raw: CHANNEL_ID,
-                target: &format!("channel:{CHANNEL_ID}"),
-                pg_pool: None,
-                record_transcript: false,
-                transcript_source_label: None,
-                notification: super::ManualNotification {
-                    channel_id: &(CHANNEL_ID).to_string(),
-                    content,
-                    source,
-                    bot: "notify",
-                    summary: None,
-                    delivery_id: Some(ManualOutboundDeliveryId {
-                        correlation_id: &correlation_id,
-                        semantic_event_id: &semantic_event_id,
-                    }),
-                    headless_nonce_enabled: enabled,
-                    attachment: None,
-                },
+        let request = super::ResolvedManualMessage {
+            channel_id_raw: CHANNEL_ID,
+            target: &format!("channel:{CHANNEL_ID}"),
+            pg_pool: None,
+            record_transcript: false,
+            transcript_source_label: None,
+            notification: super::ManualNotification {
+                channel_id: &(CHANNEL_ID).to_string(),
+                content,
+                source,
+                bot: "notify",
+                summary: None,
+                delivery_id: Some(ManualOutboundDeliveryId {
+                    correlation_id: &correlation_id,
+                    semantic_event_id: &semantic_event_id,
+                }),
+                headless_nonce_enabled: enabled,
+                attachment: None,
             },
-        )
-        .await;
+        };
+        let result = if source == "boot_custody_notice" {
+            super::send_authorized_manual_message(
+                client,
+                &dedup,
+                request,
+                &crate::services::discord::outbound::send_gate::ManualOutboundOptions {
+                    trusted_internal_outbox: enabled,
+                    ..Default::default()
+                },
+            )
+            .await
+        } else {
+            send_resolved_manual_message(client, &dedup, request).await
+        };
         assert_eq!(result.0, "200 OK");
     }
 
@@ -109,7 +118,7 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         &client,
         "headless_turn",
         "41",
-        "terminal-a",
+        "terminal-a:",
         "first content",
         true,
     )
@@ -118,7 +127,7 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         &client,
         "headless_turn",
         "041",
-        "retry-b",
+        "retry-b:",
         "changed retry content",
         true,
     )
@@ -127,7 +136,7 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         &client,
         "headless_turn",
         "42",
-        "terminal-a",
+        "terminal-a:",
         "distinct row",
         true,
     )
@@ -136,7 +145,7 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         &client,
         "headless_turn",
         "43",
-        "terminal-a",
+        "terminal-a:",
         "rollout disabled",
         false,
     )
@@ -145,15 +154,30 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         &client,
         "lifecycle_notifier",
         "44",
-        "terminal-a",
+        "terminal-a:",
         "wrong source",
         true,
     )
     .await;
+    for (content, trusted) in [
+        ("custody warning", true),
+        ("retried custody warning", true),
+        ("untrusted caller", false),
+    ] {
+        send(
+            &client,
+            "boot_custody_notice",
+            "45",
+            "boot_custody.notice:boot_custody/claude/",
+            content,
+            trusted,
+        )
+        .await;
+    }
     server.abort();
 
     let payloads = payloads.lock().expect("payload lock");
-    assert_eq!(payloads.len(), 5);
+    assert_eq!(payloads.len(), 8);
     let expected_41 = outbound_fingerprint(&["headless-message-outbox-delivery", "41"]);
     let expected_42 = outbound_fingerprint(&["headless-message-outbox-delivery", "42"]);
     assert_eq!(payloads[0]["nonce"], expected_41);
@@ -164,8 +188,13 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
     assert_eq!(payloads[2]["enforce_nonce"], true);
     assert_eq!(payloads[0]["nonce"], payloads[1]["nonce"]);
     assert_ne!(payloads[0]["nonce"], payloads[2]["nonce"]);
-    for payload in &payloads[3..] {
+    for payload in &payloads[3..5] {
         assert!(payload.get("nonce").is_none());
         assert_eq!(payload.get("enforce_nonce"), Some(&Value::Bool(false)));
     }
+    assert_eq!(payloads[5]["enforce_nonce"], true);
+    assert_eq!(payloads[6]["enforce_nonce"], true);
+    assert_eq!(payloads[5]["nonce"], payloads[6]["nonce"]);
+    assert_ne!(payloads[5]["nonce"], payloads[0]["nonce"]);
+    assert!(payloads[7].get("nonce").is_none());
 }
