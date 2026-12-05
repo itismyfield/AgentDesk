@@ -1371,7 +1371,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "checkout provenance": (judge.replace("      - uses: actions/checkout@v4\n", "      - uses: actions/checkout@v4\n        with:\n          repository: attacker/green-judge\n", 1), None),
             "extra step": (judge.replace("      - uses: actions/checkout@v4\n", "      - uses: actions/checkout@v4\n      - run: printf 'exit 0\\n' > scripts/ci/nextest_required.py\n", 1), None),
             "judge weakened": (judge.replace("        run: python3 scripts/ci/nextest_ci.py required-gate\n", "        run: 'true'\n", 1), None),
-            "judge step skipped": (judge.replace("      - name: Judge required checks\n", "      - name: Judge required checks\n        if: false\n", 1), exact_judge),
+            "judge step skipped": (judge.replace(
+                "      - name: Judge required checks\n        if: ${{ always() }}\n",
+                "      - name: Judge required checks\n        if: false\n", 1), exact_judge),
             "pin step skipped": (judge.replace("        id: pins\n", "        id: pins\n        if: false\n", 1), exact_judge),
             "pin step fails the job": (judge.replace("        continue-on-error: true\n", "", 1), exact_judge),
             "pin outcome dropped": (judge.replace("          PINS_OUTCOME: ${{ steps.pins.outcome }}\n", "", 1), exact_judge),
