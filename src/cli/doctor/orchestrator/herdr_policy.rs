@@ -1,6 +1,7 @@
 //! Health observations describe readiness without fixing config or controlling a server.
 
 use super::discord_checks;
+use super::runtime_checks::{check_degraded_reasons, check_runtime_root, check_server_running};
 use super::*;
 
 pub(super) fn build_core_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {

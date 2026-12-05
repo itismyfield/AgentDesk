@@ -248,7 +248,7 @@ fn observations_preserve_unmeasured_diagnostics() {
     ] {
         let mut body = fixture();
         replace(&mut body, "degraded_reasons", value);
-        let check = check_degraded_reasons(&snapshot(body.clone()));
+        let check = runtime_checks::check_degraded_reasons(&snapshot(body.clone()));
         assert_eq!(check.status, expected, "{body}");
         if !field.is_empty() {
             assert_eq!(check.fix_safety, FixSafety::NotFixable);
@@ -256,7 +256,7 @@ fn observations_preserve_unmeasured_diagnostics() {
             assert!(check.detail.contains("unmeasured"));
             let mut degraded = body.clone();
             degraded["status"] = json!("degraded");
-            let server = check_server_running(&snapshot(degraded.clone()));
+            let server = runtime_checks::check_server_running(&snapshot(degraded.clone()));
             assert!(server.detail.contains("unmeasured"));
             assert!(
                 server
@@ -272,7 +272,10 @@ fn observations_preserve_unmeasured_diagnostics() {
                     .contains("unmeasured")
             );
         }
-        assert_eq!(check_server_running(&snapshot(body.clone())).status, Pass);
+        assert_eq!(
+            runtime_checks::check_server_running(&snapshot(body.clone())).status,
+            Pass
+        );
         assert_eq!(
             discord_bot_check_from_health("injected", &body).status,
             Pass
