@@ -541,6 +541,13 @@ mod leader_takeover_tests {
 
     #[tokio::test]
     async fn worker_profile_starts_local_workers_without_spawning_leader_waiters() {
+        fn assert_sync_signature<F>(_: fn(Arc<sqlx::PgPool>, u64) -> F)
+        where
+            F: std::future::Future<Output = ()> + Send + 'static,
+        {
+        }
+        assert_sync_signature(super::super::github_sync::github_sync_loop);
+
         let dir = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.cluster.runtime_profile = crate::config::RuntimeProfile::Runner;

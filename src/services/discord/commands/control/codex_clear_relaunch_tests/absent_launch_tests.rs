@@ -39,6 +39,26 @@ pub(in crate::services::discord::commands::control) fn isolated(test: &str) -> b
         )
 }
 
+pub(super) fn isolated_canary_case<T: Copy>(test: &str, cases: &[(&str, T)]) -> Option<T> {
+    if let Some(case) = selected_case(cases) {
+        return Some(case);
+    }
+    let name = test.split_once("::").unwrap().1;
+    for (label, _) in cases {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(
+                crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
+                "[]",
+            )
+            .env("RUST_MIN_STACK", "8388608")
+            .env("ADK_ADMIN_HOST_GUARD_API_CHILD", "1");
+        assert_case_child(label, &mut command);
+    }
+    None
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn absent_pin_restored_head_reaches_fresh_provider_pg() {
     let test = concat!(

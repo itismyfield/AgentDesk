@@ -10,6 +10,8 @@ pub struct ReplaySummary {
     pub excluded: usize,
     pub kept: usize,
     pub deferred: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub order_links_checked: usize,
 }
 
 pub(super) fn filter(
@@ -64,11 +66,6 @@ pub fn after_open(pending: &mut bool, ledger: &LedgerState) -> bool {
     }
     *pending = false;
     true
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn after_open_for_test(pending: &mut bool, ledger: &LedgerState) -> bool {
-    after_open(pending, ledger)
 }
 
 pub(super) struct Budget {
