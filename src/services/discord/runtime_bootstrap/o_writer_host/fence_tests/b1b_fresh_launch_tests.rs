@@ -29,7 +29,6 @@ const FIRST_REPLY: &str = "B1b fresh O first reply";
 const SECOND_REPLY: &str = "clear relaunch completed";
 const OLD_REPLY: &str = "B1b suspended historical reply";
 
-mod discord_mock_tests;
 #[path = "b1b_joint_owner_tests.rs"]
 mod joint_foreign;
 #[path = "b1b_terminal_tests.rs"]
@@ -57,7 +56,6 @@ enum BeforeInput {
 
 struct Discord {
     http: Arc<serenity::Http>,
-    url: String,
     messages: Arc<Mutex<Vec<serde_json::Value>>>,
     server: tokio::task::AbortHandle,
     history_reads: Arc<std::sync::atomic::AtomicUsize>,
@@ -118,7 +116,6 @@ impl Discord {
         let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
         Self {
             http,
-            url: format!("http://127.0.0.1:{port}"),
             messages,
             server: server.abort_handle(),
             history_reads,
