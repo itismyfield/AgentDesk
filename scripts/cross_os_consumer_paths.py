@@ -29,6 +29,8 @@ PATH_ATTR = re.compile(r"#\[path[ \t]*=[ \t]*\"([^\"]+)\"\]")
 PLATFORM_CFG = re.compile(r"cfg(?:_attr)?!?[ \t]*\([^)]*\b(?:unix|windows|target_os|target_family)\b")
 NON_WINDOWS = re.compile(r"\bunix\b|not[ \t]*\([ \t]*windows")
 NOT_UNIX = re.compile(r"not[ \t]*\([ \t]*unix")
+# `name::` path heads; one pass per file, then a set lookup per head (#8475).
+PATH_HEAD = re.compile(r"\b([A-Za-z_]\w*)[ \t]*::")
 DEFAULT_SCOPE = "src/services/discord"
 
 
@@ -106,13 +108,12 @@ def scan(root: Path) -> tuple[dict[str, bool], set[str]]:
 
 
 def consumers(root: Path, compiled: dict[str, bool], gated: set[str], scope: str) -> list[str]:
-    refs = [re.compile(rf"\b{name}[ \t]*::") for name in sorted(gated)]
     found = []
     for rel in sorted(compiled):
         if not compiled[rel] or not rel.startswith(f"{scope}/"):
             continue
         text = (root / rel).read_text(encoding="utf-8", errors="replace")
-        if PLATFORM_CFG.search(text) or any(ref.search(text) for ref in refs):
+        if PLATFORM_CFG.search(text) or any(m.group(1) in gated for m in PATH_HEAD.finditer(text)):
             found.append(rel)
     return found
 
