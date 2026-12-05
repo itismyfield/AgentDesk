@@ -1,19 +1,21 @@
 //! A real owned late hold recovers only its unchanged front through a verified clear.
 use super::*;
-use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, wake};
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
 use crate::services::tui_prompt_dedupe::binding_events::{
     BindingTarget, binding_events_since, subscribe_binding_events,
 };
 use std::cell::Cell;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, watch};
 
-type Passes = tokio::sync::mpsc::UnboundedReceiver<Option<Result<(), String>>>;
+enum Pass {
+    Handoff(Option<Result<(), String>>),
+    Settled,
+}
 
-type PassPause = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
+type Passes = mpsc::UnboundedReceiver<Pass>;
 
-fn actual_drive(intake: &Intake, pause: PassPause) -> (Arc<Drive>, Passes) {
+fn actual_drive(intake: &Intake) -> (Arc<Drive>, mpsc::UnboundedSender<Pass>, Passes) {
     let shared = intake.shared.clone();
     let channel = ChannelId::new(CHANNEL);
     let idle: Handoff = Arc::new(move |front| {
@@ -38,30 +40,18 @@ fn actual_drive(intake: &Intake, pause: PassPause) -> (Arc<Drive>, Passes) {
         })
     });
     let settled = drive.settled.clone();
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let handoff_sender = sender.clone();
     Arc::get_mut(&mut drive).unwrap().settled = Some(Arc::new(move || {
-        let (result, settled, sender) = (result.clone(), settled.clone(), sender.clone());
-        let pause = pause.clone();
+        let (result, settled, sender) = (result.clone(), settled.clone(), handoff_sender.clone());
         Box::pin(async move {
             if let Some(settled) = settled {
                 settled().await;
             }
-            let result = result.lock().unwrap().take();
-            if let Some(result) = &result {
-                let pause = pause.lock().unwrap().take();
-                if let Some(pause) = pause {
-                    let result = result.clone();
-                    tokio::spawn(async move {
-                        let _ = pause.await;
-                        let _ = sender.send(Some(result));
-                    });
-                    return;
-                }
-            }
-            let _ = sender.send(result);
+            let _ = sender.send(Pass::Handoff(result.lock().unwrap().take()));
         })
     }));
-    (drive, receiver)
+    (drive, sender, receiver)
 }
 
 async fn queued(intake: &Intake) -> PendingQueueItem {
@@ -92,11 +82,18 @@ async fn state(intake: &Intake) -> Value {
         .unwrap()
 }
 
-async fn next_pass(passes: &mut Passes) -> Option<Result<(), String>> {
+async fn next_pass(passes: &mut Passes) -> Pass {
     tokio::time::timeout(LIMIT, passes.recv())
         .await
         .expect("the actual owner drive settles")
         .expect("the drive stays observed")
+}
+
+async fn next_handoff_pass(passes: &mut Passes) -> Option<Result<(), String>> {
+    match next_pass(passes).await {
+        Pass::Handoff(result) => result,
+        Pass::Settled => panic!("unexpected watch drive notification"),
+    }
 }
 
 fn unknown_source(started: &Started) {
@@ -135,11 +132,13 @@ async fn late_unknown(
     let before = dispatch::OwnerTurn::probes(CHANNEL);
     let original = queued(intake).await;
     let heads = write_on_enter(fx, intake, &started.session, &started.path, false);
-    let (drive, mut passes) = actual_drive(intake, Arc::default());
+    let (drive, _, mut passes) = actual_drive(intake);
     let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
     wake(drive.clone());
     if let Err(error) = entered.recv_timeout(LIMIT) {
-        let result = next_pass(&mut passes).await.expect("the real intake ran");
+        let result = next_handoff_pass(&mut passes)
+            .await
+            .expect("the real intake ran");
         assert_eq!(result, Ok(()), "the baseline actual Idle caller completes");
         let heads = heads.lock().unwrap();
         assert_eq!(
@@ -166,7 +165,7 @@ async fn late_unknown(
         crate::services::tui_turn_state::TuiTurnState::Unknown
     ));
     release.send(()).unwrap();
-    let result = next_pass(&mut passes)
+    let result = next_handoff_pass(&mut passes)
         .await
         .expect("the first pass ran an actual intake");
     assert!(
@@ -337,7 +336,7 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
         for _ in 0..2 {
             wake(drive.clone());
             assert_eq!(
-                next_pass(&mut passes).await,
+                next_handoff_pass(&mut passes).await,
                 None,
                 "there is no front to retry"
             );
@@ -354,11 +353,11 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
     });
 }
 
-struct WatchOnlyWake;
+struct WatchPassObserver;
 
-impl Drop for WatchOnlyWake {
+impl Drop for WatchPassObserver {
     fn drop(&mut self) {
-        set_owner_wake_for_tests(ChannelId::new(CHANNEL), None);
+        dispatch::OwnerTurn::set_drive_pass_observer(CHANNEL, None);
     }
 }
 
@@ -373,14 +372,7 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
     let intake = Intake::new(&fx, &started);
     intake.runtime.block_on(async {
         let original = queued(&intake).await;
-        // A generic owner wake would construct another drive and bypass the pass receiver.
-        // Keep this fixture on the held watch that owns the original front.
-        assert!(
-            set_owner_wake_for_tests(ChannelId::new(CHANNEL), Some(Arc::new(|| {}))).is_none()
-        );
-        let _watch_only = WatchOnlyWake;
-        let pass_pause = Arc::default();
-        let (drive, mut passes) = actual_drive(&intake, Arc::clone(&pass_pause));
+        let (drive, sender, mut passes) = actual_drive(&intake);
         let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
         wake(drive.clone());
         entered
@@ -398,7 +390,7 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
         assert_eq!(row.turn_nonce.as_deref(), token.turn_nonce());
         unknown_source(&started);
         release.send(()).unwrap();
-        let held = next_pass(&mut passes)
+        let held = next_handoff_pass(&mut passes)
             .await
             .expect("the held actual input settles locally");
         assert!(held.is_err_and(|error| error.starts_with("NotSent(")));
@@ -491,8 +483,18 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
             .expect("own unwind releases the pending source wake");
         let mut changes = subscribe_binding_events(CHANNEL).unwrap();
         let is_resolved = || resolved(&session, &path, fx.logical(), &nonce);
-        let (release_pass, publish) = oneshot::channel();
-        *pass_pause.lock().unwrap() = Some(publish);
+        // The late hold builds its own drive. Observe its real settlement callback too.
+        let (release_pass, publish) = watch::channel(false);
+        let observer = Arc::new(move || {
+            let (mut publish, sender) = (publish.clone(), sender.clone());
+            tokio::spawn(async move {
+                if publish.wait_for(|ready| *ready).await.is_ok() {
+                    let _ = sender.send(Pass::Settled);
+                }
+            });
+        });
+        assert!(dispatch::OwnerTurn::set_drive_pass_observer(CHANNEL, Some(observer)).is_none());
+        let _observer = WatchPassObserver;
         let deadline = tokio::time::Instant::now() + LIMIT;
         release.send(()).unwrap();
         tokio::time::timeout_at(deadline, wait_for_resolution(is_resolved, &mut changes))
@@ -511,7 +513,7 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
                 "mailbox reads before drive completion notification"
             );
             assert!(pending, "settlement waits for the completed pass");
-            release_pass.send(()).unwrap();
+            release_pass.send_replace(true);
             settlement.await
         })
         .await;
