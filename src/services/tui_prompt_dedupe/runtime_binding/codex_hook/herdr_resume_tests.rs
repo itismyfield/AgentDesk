@@ -182,6 +182,7 @@ fn first_resumed_herdr_startup_hook_cannot_publish_the_resume_source() {
 #[test]
 fn marker_io_guard_rejects_only_this_threads_binding_publication() {
     use crate::services::cluster::stream_relay::source_read_proof::tests::hold_revisions_for_tests;
+    use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
     let _dedupe_lock = super::super::super::TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -193,12 +194,15 @@ fn marker_io_guard_rejects_only_this_threads_binding_publication() {
             .unwrap_or_else(|p| p.into_inner());
         let _revisions = hold_revisions_for_tests();
         held_tx.send(()).unwrap();
-        let _ = release_rx.recv();
+        recv_within(&release_rx, WAIT_CAP);
     });
-    held_rx.recv().unwrap();
-    crate::services::tui_prompt_dedupe::assert_marker_publication_unlocked_for_tests();
+    recv_within(&held_rx, WAIT_CAP);
+    let other_thread = std::panic::catch_unwind(
+        crate::services::tui_prompt_dedupe::assert_marker_publication_unlocked_for_tests,
+    );
     release_tx.send(()).unwrap();
-    holder.join().unwrap();
+    join_within(holder, WAIT_CAP);
+    other_thread.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 
     // Catching inside the publication keeps the unwind from poisoning STATE for other tests.
     let panic = super::super::with_runtime_binding_authority("marker-guard-same-thread", |_| {
