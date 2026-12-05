@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import textwrap
@@ -82,6 +83,19 @@ class InventoryTrackingContractTest(unittest.TestCase):
                 0,
                 f"{snapshot} must remain ignored after de-commit",
             )
+
+    def test_routine_metrics_and_decoder_belong_to_metrics_module(self) -> None:
+        store = REPO_ROOT / "src/services/routines/store.rs"
+        parent = store.read_text(encoding="utf-8")
+        self.assertIsNotNone(
+            re.search(r"(?m)^mod\s+metrics\s*;", parent), "missing metrics module"
+        )
+        metrics = store.with_suffix("") / "metrics.rs"
+        child = metrics.read_text(encoding="utf-8")
+        for name in ("metrics", "get_i64"):
+            definition = rf"\bfn\s+{name}\s*\("
+            self.assertRegex(child, definition)
+            self.assertIsNone(re.search(definition, parent), f"duplicate {name} in store.rs")
 
     def test_independent_module_branches_rebase_without_snapshot_conflict(self) -> None:
         """Exercise the #4724 failure mode with two real branches and a rebase.
