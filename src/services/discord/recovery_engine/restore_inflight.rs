@@ -2335,14 +2335,13 @@ pub async fn restore_inflight_states(
             super::adk_session::fetch_context_thresholds(shared.pg_pool.as_ref())
                 .await
                 .compact_pct_for(&provider);
-        if !state.silent_turn {
-            super::super::turn_presence::typing_indicator::spawn_native_typing_indicator(
-                shared,
-                http.clone(),
-                channel_id,
-                state.effective_finalizer_turn_id(),
-            );
-        }
+        super::super::turn_presence::typing_indicator::start_restored_turn(
+            shared,
+            http.clone(),
+            provider,
+            &state,
+        )
+        .await;
         spawn_turn_bridge(
             shared.clone(),
             cancel_token,

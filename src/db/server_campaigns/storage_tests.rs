@@ -909,9 +909,8 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         assert!(row.2);
         assert_eq!(row.1.as_slice(), migration.checksum.as_ref());
     }
-    // Each later file leaves (or, with `!`, drops) at least one object of its own,
-    // so a partial apply cannot pass.
-    let expected: [(i64, &[&str]); 45] = [
+    // Each later file creates, changes, or (with `!`) drops at least one schema object.
+    let expected: &[(i64, &[&str])] = &[
         (
             163,
             &["table:channel_home_preferences", "constraint:chp_mode_home"],
@@ -1132,6 +1131,20 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (209, &["table:decision_publications"]),
+        (
+            210,
+            &["validated_constraint:public.intake_outbox:intake_outbox_dispatched_requires_clock"],
+        ),
+        (
+            212,
+            &["validated_constraint:public.intake_outbox:intake_outbox_replay_disposition_check"],
+        ),
+        (
+            213,
+            &[
+                "validated_constraint:public.task_dispatches:task_dispatches_replay_projection_check",
+            ],
+        ),
     ];
     assert_eq!(
         expected
@@ -1141,7 +1154,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later,
         "every later file needs its own schema check"
     );
-    for (version, objects) in expected {
+    for &(version, objects) in expected {
         for object in objects {
             let (kind, name) = object.split_once(':').unwrap();
             let (kind, want) = match kind.strip_prefix('!') {
@@ -1154,6 +1167,11 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                     "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=split_part($1,'.',1) AND column_name=split_part($1,'.',2))"
                 }
                 "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
+                "validated_constraint" => {
+                    "SELECT EXISTS(SELECT 1 FROM pg_constraint
+                       WHERE conrelid=to_regclass(split_part($1, ':', 1))
+                         AND conname=split_part($1, ':', 2) AND convalidated)"
+                }
                 "function" => "SELECT EXISTS(SELECT 1 FROM pg_proc WHERE proname=$1)",
                 "index" => {
                     "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname=$1)"

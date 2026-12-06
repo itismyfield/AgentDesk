@@ -9,6 +9,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedState, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::codex::fresh_start::writer_refusal;
 use crate::services::codex_tui::canary::CANARY_TMUX;
 use crate::services::herdr_admission::{self, StopCause};
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, o_bootstrap_base, o_writer_ready};
@@ -558,8 +559,8 @@ async fn configured_plan(
     })
 }
 
-/// Whether the pin-blocked canary writer's Herdr launch may start: a vacant old pane, a live owned
-/// actor, a seeded O store and this owner's Retired row, neither admitted nor held.
+/// Whether the pin-blocked canary can start a Herdr turn: this host owns the writer claim,
+/// the O store is seeded, the old pane is vacant, and this owner's Retired row has no hold.
 fn bootstrap_eligible(
     provider: &ProviderKind,
     channel: u64,
@@ -567,9 +568,6 @@ fn bootstrap_eligible(
     row: Option<&HostedObservation>,
 ) -> Result<(), &'static str> {
     let pin = herdr_bootstrap::local_eligible(channel)?;
-    if let Some(refusal) = writer_refusal(channel) {
-        return Err(refusal);
-    }
     let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
         return Err("row_not_known");
     };
@@ -596,23 +594,7 @@ fn bootstrap_eligible(
     if !o_bootstrap_base(channel, RuntimeHandoffKind::CodexTui) {
         return Err("o_not_seeded");
     }
-    Ok(())
-}
-
-/// The O writer's refusal of a fresh placement, installed with the process's writer readiness.
-static WRITER_REFUSAL: std::sync::OnceLock<fn(u64) -> Option<&'static str>> =
-    std::sync::OnceLock::new();
-
-/// Installs the writer's own judgement; the first install wins.
-pub(crate) fn install_writer_refusal(judge: fn(u64) -> Option<&'static str>) {
-    let _ = WRITER_REFUSAL.set(judge);
-}
-
-/// Before the writer readiness exists no channel has a live writer, as `host_missing` says.
-fn writer_refusal(channel: u64) -> Option<&'static str> {
-    WRITER_REFUSAL
-        .get()
-        .map_or(Some("host_missing"), |judge| judge(channel))
+    writer_refusal(channel).map_or(Ok(()), Err)
 }
 
 /// The owner a turn under `session_key` would write, as the Codex Herdr turn builds it.
