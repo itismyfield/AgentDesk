@@ -445,16 +445,32 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
         );
     }
     #[cfg(unix)]
-    for (channel, ok) in [(CELL_THREAD, true), (OPERATIONAL, false)] {
-        shared.mailboxes.handle(ChannelId::new(channel));
-        let (_, public, _) = http_get(addr, "/api/health").await;
-        let (_, detail, _) = http_get(addr, "/api/health/detail").await;
-        assert_eq!(public["ok"], ok, "{public}");
-        let verdict = |reason: &String| reason.starts_with("relay_verdict_");
-        assert_eq!(reasons(&public).iter().any(verdict), !ok, "{public}");
-        assert_eq!(reasons(&detail).iter().any(verdict), !ok, "{detail}");
-        assert_eq!(public["e2e_cells"]["alarm_count"], 1, "{public}");
-        assert_eq!(detail["e2e_cells"]["alarms"][0]["channel_id"], CELL_THREAD);
+    {
+        use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
+
+        shared.mailboxes.handle(ChannelId::new(CELL_THREAD));
+        let operational = ChannelId::new(OPERATIONAL);
+        shared.mailboxes.handle(operational);
+        let vote = format!("relay_verdict_unknown_claude_{operational}");
+        for busy in [false, true] {
+            if busy {
+                nameless_turn(&shared, operational).await;
+            }
+            let (_, public, _) = http_get(addr, "/api/health").await;
+            let (_, detail, _) = http_get(addr, "/api/health/detail").await;
+            assert_eq!(public["ok"], !busy, "{public}");
+            for body in [&public, &detail] {
+                assert_eq!(reasons(body).contains(&vote), busy, "{body}");
+                assert_eq!(
+                    body["idle_unobserved_relays"],
+                    if busy { json!([]) } else { json!([&vote]) },
+                    "{body}"
+                );
+            }
+            assert_eq!(public["e2e_cells"]["alarm_count"], 1, "{public}");
+            assert_eq!(detail["e2e_cells"]["alarms"][0]["channel_id"], CELL_THREAD);
+            assert_eq!(detail["e2e_cells"]["alarms"][0]["kind"], "relay_verdict_unknown");
+        }
     }
     db.finish().await;
 }
