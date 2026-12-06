@@ -1272,7 +1272,8 @@ async fn held_gateway_yields_on_the_first_keepalive_after_the_timed_hold_ends_pg
     let cap = Duration::from_secs(10);
     await_within(fixture.advertise(true), cap).await;
     let pid = await_within(fixture.holder(), cap).await.unwrap();
-    await_within(mock::observe_keepalives(&fixture, 1), cap).await;
+    // This helper advances Tokio time and bounds its PostgreSQL wait after resuming the clock.
+    mock::observe_keepalives(&fixture, 1).await;
     assert_eq!(await_within(fixture.holder(), cap).await, Some(pid));
     assert!(!running.backend.is_finished());
     clock.store(expires, Ordering::SeqCst);
