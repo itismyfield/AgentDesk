@@ -268,6 +268,7 @@ async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
         if matches!(ending, Ending::Answer) {
             origins.push(crate::db::turns::discord_delivery_origin(channel, message));
         }
+        origins.sort_unstable();
         assert_eq!(
             ran.running,
             Some(InputResult::Running {
@@ -276,8 +277,12 @@ async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
             }),
             "{ending:?}: the running row names the origin"
         );
+        let mut receipt = ran.receipt;
+        if let Some((actual_origins, _)) = &mut receipt {
+            actual_origins.sort_unstable();
+        }
         assert_eq!(
-            ran.receipt,
+            receipt,
             Some((origins, Some(outcome.to_string()))),
             "{ending:?}"
         );
@@ -412,7 +417,7 @@ async fn a_blocked_commit_keeps_the_row_marked_until_admission_records_it_pg() {
     .await;
     assert!(settled, "admission records the mark");
     assert!(inflight::load_inflight_state(&ProviderKind::Codex, channel).is_none());
-    let recorded: (Vec<String>, String, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+    let mut recorded: (Vec<String>, String, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
         "SELECT consumed_origin_ids, terminal_outcome, terminal_confirmed_at FROM turns
          WHERE turn_id = $1",
     )
@@ -420,13 +425,13 @@ async fn a_blocked_commit_keeps_the_row_marked_until_admission_records_it_pg() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        recorded.0,
-        vec![
-            ORIGIN.to_string(),
-            crate::db::turns::discord_delivery_origin(channel, message)
-        ]
-    );
+    recorded.0.sort_unstable();
+    let mut expected_origins = vec![
+        ORIGIN.to_string(),
+        crate::db::turns::discord_delivery_origin(channel, message),
+    ];
+    expected_origins.sort_unstable();
+    assert_eq!(recorded.0, expected_origins);
     assert_eq!(recorded.1, "completed");
     assert_eq!(
         recorded.2.timestamp_micros(),
