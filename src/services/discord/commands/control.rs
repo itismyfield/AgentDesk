@@ -16,6 +16,7 @@ mod cancel_queued;
 use super::super::settings::save_bot_settings;
 use super::super::{Context, Error, SharedData, check_auth, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
+pub(super) mod clear_audit;
 mod clear_report;
 mod clear_teardown;
 pub(in crate::services::discord) use clear_teardown::execution_cleanup;
@@ -604,6 +605,27 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
     clear_source: &str,
     explicit_session_key: Option<&str>,
 ) -> anyhow::Result<ClearReport> {
+    clear_channel_session_state_with_audit(
+        http,
+        shared,
+        provider,
+        channel_id,
+        clear_source,
+        explicit_session_key,
+        None,
+    )
+    .await
+}
+
+async fn clear_channel_session_state_with_audit(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: serenity::ChannelId,
+    clear_source: &str,
+    explicit_session_key: Option<&str>,
+    mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
+) -> anyhow::Result<ClearReport> {
     let mut report = ClearReport::default();
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     // A pane effect holding the transition is waited out for the usual window, then overtaken.
@@ -639,11 +661,20 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
             channel_id,
             transition_guard.as_ref().ok(),
             &mut report,
+            audit.as_deref_mut(),
         )
-        .await
+        .await?
     {
         return Ok(report);
     }
+    let audited_session_key = if let Some(audit) = audit {
+        let resolved = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+        let key = choose_clear_session_key(explicit_session_key, resolved);
+        audit.checkpoint(key.as_deref()).await?;
+        Some(key)
+    } else {
+        None
+    };
     // The clear commits here, in memory: no write below can restore what it discarded.
     let cleared = clear_channel_discarding_catch_up_backlog(shared, provider, channel_id).await;
     if cleared.removed_token.is_some() {
@@ -671,9 +702,13 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
         report.stop_unconfirmed = true;
     }
 
-    let resolved_session_key =
-        resolve_session_key_for_clear(http, shared, channel_id, provider).await;
-    let session_key = choose_clear_session_key(explicit_session_key, resolved_session_key);
+    let session_key = match audited_session_key {
+        Some(key) => key,
+        None => {
+            let resolved = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+            choose_clear_session_key(explicit_session_key, resolved)
+        }
+    };
     match session_key.as_deref() {
         Some(session_key) => {
             clear_teardown::forget_selector(shared, session_key, &mut report).await;
@@ -900,14 +935,9 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
         log_command_received!(ctx.channel_id().get(), user_name, "/clear");
 
         let http = ctx.serenity_context().http.clone();
-        let report = match clear_channel_session_state(
-            &http,
-            &ctx.data().shared,
-            &ctx.data().provider,
-            ctx.channel_id(),
-            "/clear",
-        )
-        .await
+        let report = match clear_audit::ClearCommand::Slash
+            .run(&http, ctx.data(), ctx.channel_id(), user_id)
+            .await
         {
             Ok(report) => report,
             Err(error) => {

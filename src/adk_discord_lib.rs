@@ -215,6 +215,7 @@ pub mod services {
         pub mod abandon_request_store;
         pub mod adk_session;
         pub mod agentdesk_config;
+        pub mod announce_audit;
         pub mod answer_flush_barrier;
         pub mod bot_runtime;
         pub mod bot_settings_state;

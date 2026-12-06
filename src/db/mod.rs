@@ -12,6 +12,7 @@ pub mod decision_forums;
 pub mod decisions;
 #[cfg(test)]
 mod discarded_tx_result_scan_tests;
+pub mod discord_audit;
 pub mod dispatch_semaphores;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "dispatch_test_db_tests.rs"]

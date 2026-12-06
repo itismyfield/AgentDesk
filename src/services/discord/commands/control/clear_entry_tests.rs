@@ -422,6 +422,161 @@ async fn slash_clear_commits_and_warns_once_whatever_fails_pg() {
     }
 }
 
+#[tokio::test]
+async fn discord_clear_audits_verified_actor_once_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    await_within(
+        async {
+            let rig = Rig::start().await;
+            let text_author = UserId::new(42);
+            rig.shared()
+                .settings
+                .write()
+                .await
+                .allowed_user_ids
+                .push(text_author.get());
+
+            let (slash_channel, _) = rig.channel(40, Fault::Publish(1)).await;
+            let session_key = rig.key(slash_channel).await;
+            assert_eq!(rig.clear(Entry::Slash, slash_channel).await.len(), 1);
+
+            let text_channel = ChannelId::new(slash_channel.get() + 1_000);
+            for (offset, author) in [(1, UserId::new(43)), (2, text_author)] {
+                let mut message = discord_mock::user_message(
+                    text_channel.get() + offset,
+                    "!clear private-message-body",
+                );
+                message.channel_id = text_channel;
+                message.author.id = author;
+                let event = serenity::FullEvent::Message {
+                    new_message: message,
+                };
+                let handle = crate::services::discord::router::handle_event;
+                Box::pin(handle(&rig.ctx, &event, &rig.data))
+                    .await
+                    .expect("route the text clear");
+                let replies = rig.api.take();
+                let replies = replies.iter().filter(|call| call.starts_with("POST "));
+                assert_eq!(replies.count(), usize::from(author == text_author));
+            }
+
+            // A pre-migration table still yields its row count without a detail column.
+            let rows: Vec<(String, String, String, Option<Value>)> = sqlx::query_as(
+                "SELECT entity_type, entity_id, actor, to_jsonb(audit_logs)->'detail'
+                 FROM audit_logs WHERE action = 'reset' ORDER BY id",
+            )
+            .fetch_all(&rig.pool)
+            .await
+            .expect("read clear audit rows");
+            rig.finish().await;
+
+            assert_eq!(rows.len(), 2, "one reset row per Discord clear");
+            assert_eq!(
+                rows,
+                [
+                    (
+                        "session".into(),
+                        session_key,
+                        OWNER.to_string(),
+                        Some(serde_json::json!({"command": "/clear", "outcome": "cleared"})),
+                    ),
+                    (
+                        "channel".into(),
+                        text_channel.get().to_string(),
+                        text_author.get().to_string(),
+                        Some(serde_json::json!({"command": "!clear", "outcome": "partial"})),
+                    ),
+                ],
+                "verified actors and fixed detail without message bodies or tokens",
+            );
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
+    let rig = Rig::start().await;
+    let (channel, _) = rig.channel(41, Fault::Clean).await;
+    let session_key = rig.key(channel).await;
+    sqlx::raw_sql(
+        "CREATE SEQUENCE clear_final_attempt;
+         CREATE FUNCTION reject_first_clear_finalization() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.action = 'reset' AND NEW.detail->>'outcome' = 'cleared'
+                 AND nextval('clear_final_attempt') = 1 THEN
+                 RAISE EXCEPTION 'first clear pending finalization failed';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER reject_first_clear_finalization BEFORE UPDATE ON discord_audit_pending
+             FOR EACH ROW EXECUTE FUNCTION reject_first_clear_finalization();",
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "ALTER TABLE audit_logs ADD CONSTRAINT reject_reset CHECK (action <> 'reset') NOT VALID",
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+
+    let replies = rig.clear(Entry::Slash, channel).await;
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+    assert_eq!(rig.stored_selector(channel).await, None);
+    let fresh = input(MessageId::new(channel.get() + 5), 7);
+    assert!(
+        rig.shared()
+            .mailbox(channel)
+            .enqueue(fresh, rig.persistence())
+            .await
+            .enqueued
+    );
+
+    sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_reset")
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    rig.pool.close().await;
+    let restarted =
+        crate::db::postgres::connect_test_pool(&rig.db.database_url, "clear audit recovery")
+            .await
+            .unwrap();
+    crate::db::discord_audit::publish_pending(&restarted, None)
+        .await
+        .unwrap();
+    crate::db::discord_audit::publish_pending(&restarted, None)
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT entity_type, entity_id, actor, detail->>'outcome' FROM audit_logs WHERE action = 'reset'",
+    )
+    .fetch_all(&restarted)
+    .await
+    .unwrap();
+    restarted.close().await;
+    let mailbox = ChannelMailboxRegistry::default().handle(channel);
+    mailbox
+        .hydrate_pending_queue_from_disk(rig.persistence())
+        .await;
+    assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
+    rig.finish().await;
+
+    assert_eq!(
+        rows,
+        [(
+            "session".into(),
+            session_key,
+            OWNER.to_string(),
+            "cleared".into()
+        )],
+    );
+}
+
 fn v2_snapshot(channel: ChannelId) -> Value {
     let item = |offset: u64| {
         let id = channel.get() + offset;

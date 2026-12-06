@@ -1030,6 +1030,16 @@
       "path": "migrations/postgres/0213_task_dispatches_replay_projection_validate.sql",
       "sha256": "3ee6dc8f147149ae66d7a45d500489fa442fc603d1714bc9fb248f8a415b69a6",
       "version": 213
+    },
+    {
+      "path": "migrations/postgres/0214_audit_logs_detail.sql",
+      "sha256": "d41a93568a21632f4554a780da932b45146d502db3629ed29925832bb89db53e",
+      "version": 214
+    },
+    {
+      "path": "migrations/postgres/0215_discord_audit_pending.sql",
+      "sha256": "65100908d490bb92ae7260c12a5649f8e3240d0b49125fc2fa09a7db362c2c4b",
+      "version": 215
     }
   ],
   "version": 1
