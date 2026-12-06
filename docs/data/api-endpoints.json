@@ -9754,6 +9754,63 @@
   },
   {
     "category": "ops",
+    "description": "Bucketed p50/p95/max latency over exactly [now - window, now] for turns (turns.duration_ms) or Discord relays. discord_relay aggregates turn-bridge relay spans only (turn_start_to_first_relay_ms; watcher-owned relays record no span) and reports unattributed_count, the legacy rows without turn_id that no single agent could own (counted only in unfiltered buckets). 24h = hourly buckets, 7d = six-hour KST-aligned buckets, edge buckets partial; 60s cache + ETag",
+    "example": {
+      "request": {
+        "query": {
+          "scope": "turn",
+          "window": "24h"
+        }
+      },
+      "response": {
+        "agent_id": null,
+        "bucket_ms": 3600000,
+        "buckets": [
+          {
+            "bucket_start": "2026-12-03T10:00:00Z",
+            "count": 12,
+            "max_ms": 95000,
+            "p50_ms": 41000,
+            "p95_ms": 88000
+          }
+        ],
+        "scope": "turn",
+        "source": "turns.duration_ms",
+        "target_ms": 60000,
+        "unattributed_count": null,
+        "window": "24h",
+        "window_end": "2026-12-03T10:30:00Z",
+        "window_start": "2026-12-02T10:30:00Z"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "agent_id": {
+        "description": "Optional agent filter (relay samples are attributed through the emitting turn's turn_id)",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "scope": {
+        "description": "turn (default, turns.duration_ms) or discord_relay (bridge_latency_spans turn_start_to_first_relay_ms)",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "window": {
+        "description": "24h (default) or 7d",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/telemetry/latency-range",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
     "description": "Agent-friendly API inventory with categories, params, and examples",
     "example": {
       "request": {},

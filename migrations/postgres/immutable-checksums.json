@@ -997,6 +997,11 @@
       "version": 205
     },
     {
+      "path": "migrations/postgres/0206_hosted_resume_plans.sql",
+      "sha256": "09d05f867e150a38b4db2a1563478e822e0875f1051c4d0314dc1ed29f7b3178",
+      "version": 206
+    },
+    {
       "path": "migrations/postgres/0207_session_transcripts_dispatch_index.sql",
       "sha256": "880c5e5753fdd9c3ae7470ee4380f023ed678bfcca1bd4580d9f480219b1b77e",
       "version": 207

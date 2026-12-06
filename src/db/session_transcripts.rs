@@ -311,10 +311,10 @@ struct PreparedSessionTranscript {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelClearFence {
     channel_id: String,
-    generation: i64,
+    pub(crate) generation: i64,
 }
 
-async fn channel_clear_fence_tx<'a>(
+pub(crate) async fn channel_clear_fence_tx<'a>(
     pool: &'a PgPool,
     channel_id: &str,
 ) -> Result<(Transaction<'a, Postgres>, ChannelClearFence)> {

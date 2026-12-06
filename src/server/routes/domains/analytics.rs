@@ -1,6 +1,8 @@
 use axum::{Router, routing::get};
 
-use super::super::{ApiRouter, AppState, analytics, local_quotas, protected_api_domain, receipt};
+use super::super::{
+    ApiRouter, AppState, analytics, local_quotas, protected_api_domain, receipt, telemetry_latency,
+};
 
 // Category: analytics
 
@@ -22,7 +24,11 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/audit-logs", get(analytics::audit_logs))
             .route("/machine-status", get(analytics::machine_status))
             .route("/rate-limits", get(analytics::rate_limits))
-            .route("/skills-trend", get(analytics::skills_trend)),
+            .route("/skills-trend", get(analytics::skills_trend))
+            .route(
+                "/telemetry/latency-range",
+                get(telemetry_latency::latency_range),
+            ),
         state,
     )
 }
