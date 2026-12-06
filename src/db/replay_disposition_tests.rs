@@ -130,6 +130,24 @@ pub fn payload(channel: &str, message: &str) -> InsertPendingPayload {
 }
 
 #[tokio::test]
+async fn task_dispatches_replay_projection_constraint_is_validated_pg() {
+    let (fixture, pool) = setup().await;
+    let convalidated = sqlx::query_scalar::<_, bool>(
+        "SELECT convalidated FROM pg_constraint
+         WHERE conrelid = 'public.task_dispatches'::regclass
+           AND conname = 'task_dispatches_replay_projection_check'",
+    )
+    .fetch_one(&pool)
+    .await;
+    finish(fixture, pool).await;
+
+    assert!(
+        convalidated.expect("find the dispatch replay projection constraint"),
+        "task_dispatches_replay_projection_check must be validated"
+    );
+}
+
+#[tokio::test]
 async fn absorbed_sources_and_all_blocked_states_are_provider_and_channel_scoped_pg() {
     let (fixture, pool) = setup().await;
     for state in [

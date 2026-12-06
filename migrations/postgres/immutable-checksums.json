@@ -1010,6 +1010,41 @@
       "path": "migrations/postgres/0209_decision_publications.sql",
       "sha256": "bbc0410998806309b3067662b81049ec4d93b47c33b8af6d564a959caa332f71",
       "version": 209
+    },
+    {
+      "path": "migrations/postgres/0210_intake_outbox_dispatched_clock_validate.sql",
+      "sha256": "8ba5c172c0950aa0af1918a579e359867f9812359b4f15928d2cc4f323d4bc5b",
+      "version": 210
+    },
+    {
+      "path": "migrations/postgres/0211_message_outbox_cancelled_metadata_validate.sql",
+      "sha256": "8d1ff27ec559c0c3773c0d462c879551d46f602cde262c96605aa7c3904d48c0",
+      "version": 211
+    },
+    {
+      "path": "migrations/postgres/0212_intake_outbox_replay_disposition_validate.sql",
+      "sha256": "a31b0a9b23ade7c1ca815702268b2274b2832f2e76e4b158fa24c54bbf21c0e5",
+      "version": 212
+    },
+    {
+      "path": "migrations/postgres/0213_task_dispatches_replay_projection_validate.sql",
+      "sha256": "3ee6dc8f147149ae66d7a45d500489fa442fc603d1714bc9fb248f8a415b69a6",
+      "version": 213
+    },
+    {
+      "path": "migrations/postgres/0214_message_outbox_circuit_stamp_validate.sql",
+      "sha256": "1679a7a13eb1d6d18ea0515f4bbc5d5015a0d272629db250afe3fb9f2b3bd32d",
+      "version": 214
+    },
+    {
+      "path": "migrations/postgres/0215_intake_outbox_status_validate.sql",
+      "sha256": "d751649e0cefd133ce9f680db08427950c052e6fde149e8ac5c0619d6f270257",
+      "version": 215
+    },
+    {
+      "path": "migrations/postgres/0216_intake_outbox_admission_kind_validate.sql",
+      "sha256": "8e7721fe5d5daa771caa84e6cc5950af8717ae78754cfe21976400f8d93c2f1c",
+      "version": 216
     }
   ],
   "version": 1
