@@ -4,6 +4,79 @@ use crate::services::discord::health::routine_ports::{
 };
 use serde_json::json;
 
+const COMPLETE_SCRIPT: &str = "agentdesk.routines.register({name:'fixture',tick(ctx){return {action:'complete',result:{ok:true}};}});";
+
+fn routine_api_state(
+    pool: &PgPool,
+    root: &std::path::Path,
+    cluster_instance_id: Option<&str>,
+) -> crate::server::routes::AppState {
+    let mut config = crate::config::Config::default();
+    config.routines.enabled = true;
+    config.routines.dir = root.into();
+    config.routines.additional_dirs.clear();
+    config.routines.max_consecutive_failures = 0;
+    config.policies.dir = root.join("empty-policies");
+    std::fs::create_dir_all(&config.policies.dir).unwrap();
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    crate::app_state::AppState {
+        pg_pool: Some(pool.clone()),
+        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
+        config: Arc::new(config),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        broadcast_tx,
+        health_registry: None,
+        cluster_instance_id: cluster_instance_id.map(str::to_owned),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn manual_run_history_records_processing_node_pg() {
+    use crate::server::routes::routines::{ListRunsQuery, list_routine_runs, run_routine_now};
+    use axum::extract::{Path, Query, State};
+
+    crate::services::discord::outbound::install_engine_ports();
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let definition = new_routine("placement-observe", None, Some("8484999"));
+    std::fs::write(root.path().join(&definition.script_ref), COMPLETE_SCRIPT).unwrap();
+    let routine = store(&pool).attach_routine(definition).await.unwrap();
+
+    let node = "fixture-manual-instance";
+    let state = routine_api_state(&pool, root.path(), Some(node));
+    let axum::Json(response) = run_routine_now(State(state.clone()), Path(routine.id.clone()))
+        .await
+        .unwrap();
+    let axum::Json(history) = list_routine_runs(
+        State(state),
+        Path(routine.id),
+        Query(ListRunsQuery { limit: None }),
+    )
+    .await
+    .unwrap();
+    pool.close().await;
+    db.drop().await;
+
+    assert_eq!(response["outcome"]["status"], "succeeded");
+    let runs = history["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    let run = &runs[0];
+    assert_eq!(response["outcome"]["run_id"], run["id"]);
+    let started = run["discord_log_sections"]["started"].as_str().unwrap();
+    for field in [
+        format!("instance_id: {node}"),
+        format!("run_id: {}", run["id"].as_str().unwrap()),
+        "entry_path: manual".into(),
+    ] {
+        assert!(
+            started.lines().any(|line| line == field),
+            "missing {field}: {started}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn i8117_attention_survives_expiry_and_concurrent_loggers_pg() {
     let root = tempfile::tempdir().unwrap();
@@ -229,7 +302,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
         .execute(&pool).await.unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
     let path = root.path().join("diagnostics.js");
-    std::fs::write(&path, "agentdesk.routines.register({name:'fixture',tick(ctx){return {action:'complete',result:{ok:true}};}});").unwrap();
+    std::fs::write(&path, COMPLETE_SCRIPT).unwrap();
     let script = loader.load_script(root.path(), &path).unwrap();
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
     for manual in [false, true] {
@@ -238,23 +311,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
         definition.script_ref = script.clone();
         let routine = store.attach_routine(definition).await.unwrap();
         if manual {
-            let mut config = crate::config::Config::default();
-            config.routines.enabled = true;
-            config.routines.dir = root.path().into();
-            config.routines.additional_dirs.clear();
-            config.routines.max_consecutive_failures = 0;
-            config.policies.dir = root.path().join("empty-policies");
-            std::fs::create_dir_all(&config.policies.dir).unwrap();
-            let broadcast_tx = crate::eventbus::new_broadcast();
-            let state = crate::app_state::AppState {
-                pg_pool: Some(pool.clone()),
-                engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
-                config: Arc::new(config),
-                batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
-                broadcast_tx,
-                health_registry: None,
-                cluster_instance_id: None,
-            };
+            let state = routine_api_state(&pool, root.path(), None);
             let axum::Json(response) = crate::server::routes::routines::run_routine_now(
                 axum::extract::State(state),
                 axum::extract::Path(routine.id.clone()),
