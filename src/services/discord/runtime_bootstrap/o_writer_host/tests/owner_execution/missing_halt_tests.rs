@@ -812,7 +812,18 @@ async fn missing_halt_fresh_input_breaks_writer_cycle_pg() {
         module_path!(),
         "::missing_halt_fresh_input_breaks_writer_cycle_pg"
     )) {
-        super::fresh_input_after_halt().await;
+        super::fresh_input_after_halt(false).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn missing_halt_clear_waits_for_successor_binding_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::missing_halt_clear_waits_for_successor_binding_pg"
+    )) {
+        super::fresh_input_after_halt(true).await;
     }
 }
 

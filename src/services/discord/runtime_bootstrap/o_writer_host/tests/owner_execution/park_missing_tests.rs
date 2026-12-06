@@ -302,15 +302,17 @@ async fn owner_cleanup_reader_config_parks_missing_source_without_cleanup_eviden
 }
 
 #[cfg(unix)]
-async fn fresh_input_after_halt() {
+async fn fresh_input_after_halt(explicit_clear: bool) {
     use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
     use crate::services::codex::CodexSourceMode;
     use crate::services::codex_tui::canary::CANARY_CHANNEL;
     use crate::services::discord::commands::control::codex_clear_relaunch_tests::{
         CanaryFixture, NEW_NATIVE_ID, absent_launch_tests::auxiliary_tests as launch,
+        settled_owner_observation,
     };
     use crate::services::discord::router::{IntakeDeps, admit_text_intake};
     use crate::services::discord::runtime_bootstrap::o_writer_host::fence_tests::b1b_fresh_launch_tests;
+    use crate::services::discord::turn_presence::activity::{self, Activity};
     use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
     use crate::services::tui_o::shadow::{UnitKey, UnitKind};
     use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
@@ -320,7 +322,12 @@ async fn fresh_input_after_halt() {
     let channel = CANARY_CHANNEL;
     let provider = ProviderKind::Codex;
     let reply = "fresh reply after the writer stopped";
-    for (rehalt, unknown_post) in [(false, false), (true, false), (false, true)] {
+    let cases: &[(bool, bool)] = if explicit_clear {
+        &[(false, false)]
+    } else {
+        &[(false, false), (true, false), (false, true)]
+    };
+    for &(rehalt, unknown_post) in cases {
         let mut fixture = CanaryFixture::build_with_host(
             0,
             CodexSourceMode::Verified,
@@ -437,8 +444,9 @@ async fn fresh_input_after_halt() {
             alert_channel_id: rehalt.then_some(channel + 1),
             ..TuiOConfig::default()
         };
-        let _producer =
-            super::super::super::fence_tests::force_producer_non_absent_for_tests(channel);
+        let _producer = (!explicit_clear).then(|| {
+            super::super::super::fence_tests::force_producer_non_absent_for_tests(channel)
+        });
         let shared = Arc::clone(&fixture.shared);
         let prep = || {
             parts_with_rest(
@@ -461,7 +469,41 @@ async fn fresh_input_after_halt() {
         until(|| log.count("writer stopped and stays stopped") == 1).await;
         assert!(!host::channel_accepts(channel));
         let first_actor = readiness.submission(channel).unwrap();
-        launch::target_missing(&fixture, true);
+        if explicit_clear {
+            let discord_channel = serenity::ChannelId::new(channel);
+            await_within(
+                crate::services::discord::commands::control::clear_channel_session_state(
+                    &api.http,
+                    &fixture.shared,
+                    &provider,
+                    discord_channel,
+                    "!clear",
+                ),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
+            let absent = settled_owner_observation(
+                "missing writer after !clear",
+                || activity::activity_now(&fixture.shared, &provider, discord_channel),
+                |sample| sample.reason == "superseded",
+            )
+            .await;
+            assert_eq!(
+                (absent.activity, absent.reason),
+                (Activity::Idle, "no_session")
+            );
+            let restarted =
+                until(|| !first_actor.same_run(&readiness.submission(channel).unwrap()));
+            assert!(
+                tokio::time::timeout(Duration::from_secs(5), restarted)
+                    .await
+                    .is_err(),
+                "the missing writer spent its retry before the successor bound a source"
+            );
+        } else {
+            launch::target_missing(&fixture, true);
+        }
         let deps = IntakeDeps {
             http: &api.http,
             cache: None,
@@ -534,6 +576,9 @@ async fn fresh_input_after_halt() {
             tokio::time::advance(Duration::from_secs(5)).await;
             tokio::time::resume();
             assert!(!host::channel_accepts(channel));
+            if rehalt {
+                assert_eq!(host::initial_fresh_refusal(channel), Some("actor_closed"));
+            }
         } else {
             assert!(
                 !crate::services::tui_o::alarm::health_reasons()
