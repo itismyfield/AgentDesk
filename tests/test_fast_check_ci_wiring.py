@@ -71,6 +71,15 @@ WARM_WORKFLOW = REPO_ROOT / ".github/workflows/ci-windows-cache-warm.yml"
 NIGHTLY_WORKFLOW = REPO_ROOT / ".github/workflows/ci-nightly.yml"
 SCCACHE_ACTION = Path(".github/actions/sccache-or-nothing/action.yml")
 PR_NEXTEST_SETUP = Path(".github/actions/pr-nextest-setup/action.yml")
+PR_GCP_TEST_RUNNER = (
+    "${{ fromJSON((github.event_name == 'pull_request' && "
+    "github.event.pull_request.head.repo.full_name == github.repository) && "
+    "'[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-latest\"]') }}"
+)
+PR_SCRIPT_TOOLS_SETUP = (
+    "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; "
+    "then sudo apt-get install -y shellcheck zsh; fi"
+)
 PR_NEXTEST_WIRING = "scripts/ci/pr_nextest_wiring.rb"
 PR_NEXTEST_WORKER = "scripts/ci/nextest-pr-worker.sh"
 RUNNER_MEMORY_OBSERVER_NAMES = {
@@ -265,6 +274,29 @@ def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
 
 
 class FastCheckCiWiringTests(unittest.TestCase):
+    def test_gcp_test_runners_require_a_pr_from_the_same_repository(self) -> None:
+        workflow = PR_WORKFLOW.read_text(encoding="utf-8")
+        jobs = yaml.safe_load(workflow)["jobs"]
+        routed = {job_id for job_id, job in jobs.items() if job["runs-on"] == PR_GCP_TEST_RUNNER}
+        self.assertEqual(routed, {"rust_scope", "rust_tests", "scripts", "scripts_guards",
+                                  "scripts_census", "scripts_contracts", "scripts_contracts2"})
+
+    def test_pr_nextest_connection_matches_the_runner_postgres_port(self) -> None:
+        action = yaml.safe_load((REPO_ROOT / PR_NEXTEST_SETUP).read_text(encoding="utf-8"))
+        setup = next(step["run"] for step in action["runs"]["steps"]
+                     if step["name"] == "Configure PostgreSQL connection")
+        with tempfile.TemporaryDirectory() as temp:
+            github_env = Path(temp) / "env"
+            for configured_port, expected_port in (("", "5432"), ("55432", "55432")):
+                github_env.write_text("", encoding="utf-8")
+                subprocess.run(["bash", "-e", "-c", setup], check=True, env={
+                    **os.environ, "GITHUB_ENV": str(github_env), "POSTGRES_SERVICE_PORT": configured_port,
+                })
+                self.assertEqual(github_env.read_text(encoding="utf-8").splitlines(), [
+                    f"PGPORT={expected_port}",
+                    f"POSTGRES_TEST_DATABASE_URL_BASE=postgresql://postgres:postgres@127.0.0.1:{expected_port}",
+                ])
+
     def test_draft_pr_defers_every_runner_except_the_required_judge(self) -> None:
         document = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))
         self.assertEqual(document[True]["pull_request"], {
@@ -1264,20 +1296,22 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ),
             "previous GITHUB_ENV write": workflow.replace(
                 "      - name: Install shellcheck\n"
-                "        run: sudo apt-get install -y shellcheck zsh\n",
+                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
                 "      - name: Install shellcheck\n"
                 "        run: echo \"PYTHON=/bin/true\" >> \"$GITHUB_ENV\"\n",
                 1,
             ),
             "previous GITHUB_PATH write": workflow.replace(
                 "      - name: Install shellcheck\n"
-                "        run: sudo apt-get install -y shellcheck zsh\n",
+                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
                 "      - name: Install shellcheck\n"
                 "        run: echo \"/tmp/injected\" >> \"$GITHUB_PATH\"\n",
                 1,
             ),
             "runs-on": workflow.replace(
-                "  scripts:\n    name: Script checks runner\n    needs: changes\n    if: ${{ !github.event.pull_request.draft && !cancelled() }}\n    runs-on: ubuntu-latest\n",
+                "  scripts:\n    name: Script checks runner\n    needs: changes\n"
+                "    if: ${{ !github.event.pull_request.draft && !cancelled() }}\n"
+                f"    runs-on: {PR_GCP_TEST_RUNNER}\n",
                 "  scripts:\n    name: Script checks runner\n    needs: changes\n    if: ${{ !github.event.pull_request.draft && !cancelled() }}\n    runs-on: macos-latest\n",
                 1,
             ),
@@ -1707,10 +1741,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ),
             "GITHUB_ENV prose without redirection": workflow.replace(
                 "      - name: Install shellcheck\n"
-                "        run: sudo apt-get install -y shellcheck zsh\n",
+                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
                 "      - name: Install shellcheck\n"
                 "        # This prose mentions GITHUB_ENV but performs no write.\n"
-                "        run: sudo apt-get install -y shellcheck zsh\n",
+                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
                 1,
             ),
             "aggregate timeout": workflow.replace(
