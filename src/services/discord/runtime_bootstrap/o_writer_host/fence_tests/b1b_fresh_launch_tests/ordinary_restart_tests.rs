@@ -375,6 +375,7 @@ async fn restart_with_binding(
                     &output,
                     sent_serial,
                     &prior_posts,
+                    fresh && matches!(binding_boot, fresh_process_tests::BindingBoot::Rehydrate),
                 )
                 .await;
             }
