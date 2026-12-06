@@ -422,6 +422,85 @@ async fn slash_clear_commits_and_warns_once_whatever_fails_pg() {
     }
 }
 
+#[tokio::test]
+async fn discord_clear_audits_verified_actor_once_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    await_within(
+        async {
+            let rig = Rig::start().await;
+            let allowed = UserId::new(42);
+            let denied = UserId::new(43);
+            rig.shared()
+                .settings
+                .write()
+                .await
+                .allowed_user_ids
+                .push(allowed.get());
+
+            let (channel, _) = rig.channel(40, Fault::Publish(1)).await;
+            let session_key = rig.key(channel).await;
+            let run = super::super::cancel_backstop_tests::invoke_real_slash_action;
+            assert!(run(&rig.ctx, &rig.data, channel, denied, super::cmd_clear(), "clear").await);
+            assert_eq!(rig.clear(Entry::Slash, channel).await.len(), 1);
+
+            let unmapped = ChannelId::new(channel.get() + 1_000);
+            for (offset, author) in [(1, denied), (2, allowed)] {
+                let mut message = discord_mock::user_message(
+                    unmapped.get() + offset,
+                    "!clear private-message-body",
+                );
+                message.channel_id = unmapped;
+                message.author.id = author;
+                let event = serenity::FullEvent::Message {
+                    new_message: message,
+                };
+                let handle = crate::services::discord::router::handle_event;
+                Box::pin(handle(&rig.ctx, &event, &rig.data))
+                    .await
+                    .expect("route the text clear");
+                let replies = rig.api.take();
+                let replies = replies.iter().filter(|call| call.starts_with("POST "));
+                assert_eq!(replies.count(), usize::from(author == allowed));
+            }
+
+            let rows: Vec<(String, String, String, Option<Value>)> = sqlx::query_as(
+                "SELECT entity_type, entity_id, actor, to_jsonb(audit_logs)->'detail'
+                 FROM audit_logs WHERE action = 'reset' ORDER BY id",
+            )
+            .fetch_all(&rig.pool)
+            .await
+            .expect("read clear audits");
+            rig.finish().await;
+
+            assert_eq!(
+                rows,
+                [
+                    (
+                        "session".into(),
+                        session_key,
+                        OWNER.to_string(),
+                        Some(serde_json::json!({
+                            "channel_id": channel.to_string(), "command": "/clear", "outcome": "cleared"
+                        })),
+                    ),
+                    (
+                        "channel".into(),
+                        unmapped.to_string(),
+                        allowed.to_string(),
+                        Some(serde_json::json!({
+                            "channel_id": unmapped.to_string(), "command": "!clear", "outcome": "partial"
+                        })),
+                    ),
+                ],
+                "only authorized clears write one row each with fixed audit detail",
+            );
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
 fn v2_snapshot(channel: ChannelId) -> Value {
     let item = |offset: u64| {
         let id = channel.get() + offset;
