@@ -163,13 +163,12 @@ fn write_answer(transcript: &Path, n: &str, terminal_session: Option<&str>) {
         .open(transcript)
         .unwrap();
     let answer = ASSISTANT.replace("{n}", n);
-    writeln!(file, "{answer}").unwrap();
-    if let Some(session) = terminal_session {
+    let terminal = terminal_session.map_or_else(String::new, |session| {
         let terminal =
             json!({"type": "system", "subtype": "stop_hook_summary", "sessionId": session});
-        writeln!(file, "{terminal}").unwrap();
-    }
-    writeln!(file, "{}", IDLE.trim_end()).unwrap();
+        format!("{terminal}\n")
+    });
+    writeln!(file, "{answer}\n{terminal}{}", IDLE.trim_end()).unwrap();
 }
 
 fn assert_turn_completed(
