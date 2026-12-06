@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use super::retry_state::rebase_retry_to_scan_progress;
 use super::*;
 
 // Run the checkpoint phase before the unanswered-message phase shares its retry state.
@@ -136,10 +137,17 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         .await
         else {
             incomplete_recent_channels.insert(channel_id);
-            let from = scan_checkpoint.unwrap_or_else(|| messages[0].id.get() - 1);
-            let state =
-                retry_state.unwrap_or(CatchUpRetryState::new_at(from, context.scan_instant));
-            rearm_catch_up_retry_after_fetch_failure(shared, channel_id, state);
+            channel_scan.rearm_after_receipt_failure(provider, |progress| {
+                let read_through = scan_checkpoint.max(progress);
+                let newest = messages.last()?.id.get();
+                if read_through.is_some_and(|after| newest <= after) {
+                    return None;
+                }
+                let from = read_through.unwrap_or_else(|| messages[0].id.get() - 1);
+                let state = retry_state
+                    .unwrap_or_else(|| CatchUpRetryState::new_at(from, context.scan_instant));
+                Some(rebase_retry_to_scan_progress(state, from))
+            });
             continue;
         };
         // Phase 1's barrier and retry own every id it read, so phase 2 must not retry them.

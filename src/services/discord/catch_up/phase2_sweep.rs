@@ -1,4 +1,4 @@
-use super::retry_state::merge_catch_up_retry_state;
+use super::retry_state::{merge_catch_up_retry_state, rebase_retry_to_scan_progress};
 use super::*;
 
 // Run unanswered-message recovery after phase one has retained its barriers.
@@ -133,21 +133,27 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         .await
         else {
             // Phase 1 owns its read range, and /clear can advance the scan floor during the query.
-            let read_through = scan_progress::read(provider, channel_id)
-                .max(scan_after)
-                .max(phase1_read_through.get(&channel_id).copied());
-            if let Some(first_unread) = unanswered_slice[..receipt_end]
-                .iter()
-                .rev()
-                .map(|msg| msg.id.get())
-                .find(|&id| read_through.is_none_or(|read| id > read))
-            {
+            channel_scan.rearm_after_receipt_failure(provider, |progress| {
+                let read_through = progress
+                    .max(scan_after)
+                    .max(phase1_read_through.get(&channel_id).copied());
+                let first_unread = unanswered_slice[..receipt_end]
+                    .iter()
+                    .rev()
+                    .map(|msg| msg.id.get())
+                    .find(|&id| read_through.is_none_or(|read| id > read))?;
                 let mut retry = CatchUpRetryState::new_at(first_unread - 1, scan_instant);
                 retry.phase2_range = Some((first_unread, recent[0].id.get()));
-                let prior = consumed_retry_states_this_cycle.get(&channel_id).copied();
-                let state = merge_catch_up_retry_state(prior, retry);
-                rearm_catch_up_retry_after_fetch_failure(shared, channel_id, state);
-            }
+                let prior = consumed_retry_states_this_cycle
+                    .get(&channel_id)
+                    .copied()
+                    .filter(|state| !state.is_exhausted_hold())
+                    .map(|prior| {
+                        read_through
+                            .map_or(prior, |after| rebase_retry_to_scan_progress(prior, after))
+                    });
+                Some(merge_catch_up_retry_state(prior, retry))
+            });
             continue;
         };
         // Notice replies come from the whole fetched page, as in phase 1, not only the slice.

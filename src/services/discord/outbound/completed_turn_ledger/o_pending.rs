@@ -383,9 +383,16 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
             let _lock = delivery_record::lock_record_path(&path).ok()?;
             let mut pending = read(&path)?;
             let position = pending.iter().position(|p| *p == captured)?;
+            let retained = if (proof.is_none() || !shared_published)
+                && let Some(plan) = derived
+            {
+                pending[position].manifest = Some(plan);
+                save(&path, &pending)
+            } else {
+                Some(())
+            };
             let Some(proof) = proof else {
-                pending[position].manifest = derived;
-                return save(&path, &pending);
+                return retained;
             };
             let ledger_path = ledger_path(&provider, channel)?;
             let outcome = mutate_at(&ledger_path, now_epoch_ms(), |ledger| {
@@ -398,7 +405,7 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
                 pending.remove(position);
                 save(&path, &pending)?;
             }
-            Some(())
+            retained
         })
         .await
         .ok()
