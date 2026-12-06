@@ -7,6 +7,8 @@ use crate::db::auto_queue::{
 use sqlx::{AssertSqlSafe, PgPool};
 
 const STATUS_CHECKS: &str = include_str!("../../migrations/postgres/0184_core_status_checks.sql");
+const INSERT_AUTO_QUEUE_RUN: &str =
+    "INSERT INTO auto_queue_runs (id, status) VALUES ($2, $1) RETURNING id";
 
 struct StatusTable {
     name: &'static str,
@@ -38,7 +40,7 @@ fn status_tables() -> Vec<StatusTable> {
         StatusTable {
             name: "auto_queue_runs",
             allowed: runs,
-            insert: Some("INSERT INTO auto_queue_runs (id, status) VALUES ($2, $1) RETURNING id"),
+            insert: Some(INSERT_AUTO_QUEUE_RUN),
         },
         StatusTable {
             name: "message_outbox",
@@ -239,6 +241,51 @@ async fn core_status_checks_add_over_legacy_rows_and_let_them_move_into_the_set_
             .unwrap();
         assert_eq!(updated, 1, "{} legacy row moves into the set", table.name);
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn auto_queue_run_status_constraint_rejects_new_rows_after_0184_upgrade_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool =
+        crate::db::postgres::connect_test_pool(&db.database_url, "auto-queue run status upgrade")
+            .await
+            .expect("connect to the empty test database");
+    let migrator = sqlx::migrate!("./migrations/postgres");
+
+    migrator
+        .run_to(183, &pool)
+        .await
+        .expect("apply migrations through 0183");
+    let legacy_id = insert_row(&pool, INSERT_AUTO_QUEUE_RUN, "legacy_unknown")
+        .await
+        .expect("insert a legacy run before the constraint exists");
+    migrator
+        .run_to(184, &pool)
+        .await
+        .expect("apply 0184 over the legacy run");
+
+    let validated: bool = sqlx::query_scalar(
+        "SELECT convalidated FROM pg_constraint
+         WHERE conrelid = 'auto_queue_runs'::regclass
+           AND conname = 'auto_queue_runs_status_check'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read the CHECK installed by 0184");
+    assert!(!validated, "0184 must leave the CHECK NOT VALID");
+    let status: String = sqlx::query_scalar("SELECT status FROM auto_queue_runs WHERE id = $1")
+        .bind(legacy_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read the legacy run after upgrade");
+    assert_eq!(status, "legacy_unknown");
+    assert_status_check_rejected(
+        insert_row(&pool, INSERT_AUTO_QUEUE_RUN, "legacy_unknown").await,
+        "auto_queue_runs",
+    );
+
     pool.close().await;
     db.drop().await;
 }
