@@ -911,7 +911,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     }
     // Each later file leaves (or, with `!`, drops) at least one object of its own,
     // so a partial apply cannot pass.
-    let expected: [(i64, &[&str]); 45] = [
+    let expected: &[(i64, &[&str])] = &[
         (
             163,
             &["table:channel_home_preferences", "constraint:chp_mode_home"],
@@ -1132,6 +1132,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (209, &["table:decision_publications"]),
+        (216, &["index:idx_routine_runs_owned_tmux_session"]),
     ];
     assert_eq!(
         expected
@@ -1141,7 +1142,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later,
         "every later file needs its own schema check"
     );
-    for (version, objects) in expected {
+    for &(version, objects) in expected {
         for object in objects {
             let (kind, name) = object.split_once(':').unwrap();
             let (kind, want) = match kind.strip_prefix('!') {
