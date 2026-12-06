@@ -10,9 +10,6 @@ use crate::services::discord::outbound::o_delivery_evidence;
 /// An O lookup that spent the shared deadline still leaves the outbox read this long.
 const HEADLESS_OUTBOX_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 
-// Leave 100ms inside the 10s budget for the final terminal decision.
-const TERMINAL_EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_millis(9900);
-
 pub struct TerminalRelayPlanContext<'a> {
     pub http: &'a Arc<serenity::Http>,
     pub shared: &'a Arc<SharedData>,
@@ -139,8 +136,9 @@ pub async fn run_terminal_relay_plan<'a>(
     locals: TerminalRelayPlanLocals<'a>,
     state: &mut TerminalRelayPlanState<'a>,
 ) -> TerminalRelayPlanOutcome<'a> {
-    run_terminal_relay_plan_with_evidence_budget(context, locals, state, TERMINAL_EVIDENCE_BUDGET)
-        .await
+    // Leave 100ms inside the 10s budget for the final terminal decision.
+    let budget = std::time::Duration::from_millis(9900);
+    run_terminal_relay_plan_with_evidence_budget(context, locals, state, budget).await
 }
 
 pub(super) async fn run_terminal_relay_plan_with_evidence_budget<'a>(
@@ -306,17 +304,9 @@ pub(super) async fn run_terminal_relay_plan_with_evidence_budget<'a>(
         let relay_producer_session_name = cached_relay_producer
             .as_ref()
             .map(|producer| producer.session_name());
-        // #3579: INIT the ack outcome to the watcher-owned NON-attempt sentinel.
-        // When `session_bound_relay_should_own_terminal_delivery` returns false
-        // (e.g. relay_owner=Watcher) the ack-wait block below is SKIPPED and this
-        // init value is what the flight recorder logs as `frame_ack_outcome`. It
-        // is BENIGN (the watcher owns terminal delivery; the sink-delegated ack
-        // path is intentionally not taken) — distinct from `MissingTarget`, which
-        // `wait_for_session_bound_relay_delivery_ack` returns only when the block
-        // ACTUALLY RAN but had no target (a real unconfirmed). Before #3579 this
-        // init was `MissingTarget`, conflating the two and inflating relay-loss
-        // tallies. Behavior is unchanged: `NotAttempted` folds to the same
-        // `DeliveryOutcome::Unknown` as `MissingTarget` for the resend decision.
+        // #3579: The recorder uses NotAttempted when the watcher owns delivery and skips
+        // the sink ACK wait. MissingTarget means the wait was attempted without a target.
+        // Both outcomes map to DeliveryOutcome::Unknown for the resend decision.
         let mut session_bound_ack_outcome = SessionBoundRelayAckOutcome::NotAttempted;
         let session_bound_terminal_delivery_attempted =
             session_bound_relay_should_own_terminal_delivery(
