@@ -246,7 +246,8 @@ mod greeting {
         };
         let prepared = PreparedIncarnation::create(context.clone()).unwrap();
         let logical = context.tmux_session.clone();
-        crate::services::tmux_common::stamp_spawn_markers(&logical, Some(&prepared)).unwrap();
+        crate::services::tmux_common::spawn_markers::stamp_spawn_markers(&logical, Some(&prepared))
+            .unwrap();
         dedupe::install_herdr_execution(&logical, nonce);
         dedupe::register_codex_herdr_placeholder(&logical, CHANNEL);
         let envelope = HookBindingEnvelope {
