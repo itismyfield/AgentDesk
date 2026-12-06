@@ -74,16 +74,23 @@ wsl_rust_build_runner = ARGV.shift
 wsl_non_lib_test_runner = ARGV.shift
 early_helper_pins = ARGV.dup
 
-early_helper_pins.each_slice(2) do |helper, expected|
-  unless File.file?(helper)
-    warn "ERROR: missing #{helper}"
-    exit 1
-  end
+def helper_hash_error(helper, expected)
+  return "missing #{helper}" unless File.file?(helper)
+
   actual = Digest::SHA256.file(helper).hexdigest
-  if actual != expected
-    warn "ERROR: #{helper} content hash mismatch: expected #{expected}, found #{actual}; review the helper and update this pin"
-    exit 1
-  end
+  return if actual == expected
+
+  "#{helper} content hash mismatch: expected #{expected}, found #{actual}; review the helper and update this pin"
+rescue SystemCallError, IOError
+  "cannot hash #{helper}"
+end
+
+early_helper_pins.each_slice(2) do |helper, expected|
+  message = helper_hash_error(helper, expected)
+  next unless message
+
+  warn "ERROR: #{message}"
+  exit 1
 end
 
 require File.expand_path("scripts/ci/pr_nextest_wiring", Dir.pwd)
@@ -1582,21 +1589,23 @@ end
 
 record_error.call("missing #{pr_workflow}") unless File.file?(pr_workflow)
 
-mirror_helper = "scripts/required-check-mirror.sh"
-if !File.file?(mirror_helper)
-  record_error.call("missing #{mirror_helper}")
+mirror_error = helper_hash_error("scripts/required-check-mirror.sh", required_check_mirror_sha256)
+record_error.call(mirror_error) if mirror_error
+
+workflow_directory = ".github/workflows"
+if File.symlink?(workflow_directory)
+  symlinks = [workflow_directory]
+  workflows = []
 else
-  actual_mirror = Digest::SHA256.file(mirror_helper).hexdigest
-  if actual_mirror != required_check_mirror_sha256
-    record_error.call("#{mirror_helper} content hash mismatch: expected #{required_check_mirror_sha256}, found #{actual_mirror}; review the helper and update this pin")
-  end
+  symlinks = Dir.glob("#{workflow_directory}/**/*", File::FNM_DOTMATCH).select { |path| File.symlink?(path) }.sort
+  workflows = Dir.glob("#{workflow_directory}/*.{yml,yaml}", File::FNM_DOTMATCH)
+                 .select { |path| File.file?(path) && !File.symlink?(path) }.sort
 end
 
-Dir.glob(".github/workflows/**/*", File::FNM_DOTMATCH).select { |p| File.symlink?(p) }.sort.each do |workflow|
+symlinks.each do |workflow|
   record_error.call("#{workflow} must not be a symlink; workflow hardening requires regular files")
 end
 
-workflows = Dir.glob(".github/workflows/*.{yml,yaml}", File::FNM_DOTMATCH).select { |p| File.file?(p) && !File.symlink?(p) }.sort
 workflows.each do |workflow|
   content = cached_read(workflow)
   if content.include?("RUSTC_WRAPPER=") && !content.include?("SCCACHE_GHA_ENABLED=")
