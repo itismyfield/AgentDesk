@@ -689,7 +689,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         tmux_name,
                         teardown,
                         report_channel_id,
-                        report_provider,
+                        Default::default(),
                         launch,
                         effective_prompt,
                         hook_endpoint,
@@ -1690,7 +1690,7 @@ fn execute_streaming_local_tui_tmux(
     tmux_session_name: &str,
     teardown: Option<&TeardownClearance>,
     report_channel_id: Option<u64>,
-    _report_provider: Option<ProviderKind>,
+    resumed_start_clock: session_handoff::ResumedStartClock<'_>,
     launch: crate::services::claude_tui::session::ClaudeTuiLaunchSettings<'_>,
     system_prompt: Option<&str>,
     hook_endpoint: String,
@@ -1831,7 +1831,13 @@ fn execute_streaming_local_tui_tmux(
     if let Some(starts) = starts.as_mut() {
         let nonce = &prepared.context.execution_nonce;
         let cancel = cancel_token.as_deref();
-        session_handoff::await_resumed_start(starts, &resolved_session_id, nonce, cancel)?;
+        session_handoff::await_resumed_start(
+            starts,
+            &resolved_session_id,
+            nonce,
+            cancel,
+            resumed_start_clock,
+        )?;
     }
 
     let _ = sender.send(StreamMessage::Init {
@@ -1883,7 +1889,7 @@ pub fn tmux_tui_turn_for_tests(
         tmux_session_name,
         Some(teardown),
         channel,
-        None,
+        Default::default(),
         Default::default(),
         None,
         endpoint,

@@ -587,7 +587,7 @@ async fn cancelled_deferred_restart_produces_zero_empty_handbacks_pg() {
     fixture.save_config(|_| {});
     let mut backup = fixture.backup().await;
     tokio::select! {
-        () = fixture.ticks(2) => {},
+        _ = mock::observe_keepalives(&fixture, 2) => {},
         result = &mut backup.backend => { result.unwrap(); },
     }
     if backup.backend.is_finished() {

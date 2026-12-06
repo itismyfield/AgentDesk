@@ -4,10 +4,17 @@ use axum::response::IntoResponse;
 use axum::{Json, Router, routing::get};
 
 pub(super) async fn advance_lease_keepalive() {
+    struct ResumeClock;
+    impl Drop for ResumeClock {
+        fn drop(&mut self) {
+            tokio::time::resume();
+        }
+    }
+
     // The lease interval is 15s. Resume before observing real PostgreSQL or gateway I/O.
     tokio::time::pause();
+    let _resume = ResumeClock;
     tokio::time::advance(Duration::from_secs(15)).await;
-    tokio::time::resume();
 }
 
 #[derive(Clone, Default)]
@@ -114,9 +121,8 @@ async fn postgres_now(fixture: &Fixture) -> chrono::DateTime<chrono::Utc> {
 }
 
 async fn wait_for_keepalive(fixture: &Fixture, pid: i32, after: chrono::DateTime<chrono::Utc>) {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            assert_eq!(fixture.holder().await, Some(pid), "gateway holder changed");
+    crate::test_support::wait::poll_within(
+        async || {
             let stamp: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
                 "SELECT query_start FROM pg_stat_activity
                  WHERE pid=$1 AND state='idle' AND query='SELECT 1' AND query_start > $2",
@@ -126,14 +132,16 @@ async fn wait_for_keepalive(fixture: &Fixture, pid: i32, after: chrono::DateTime
             .fetch_optional(&fixture.pool)
             .await
             .unwrap();
-            if stamp.is_some() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
+            stamp
+                .map(|_| ())
+                .ok_or_else(|| format!("holder {pid} has not kept its lease alive since {after}"))
+        },
+        Duration::from_secs(20),
+        "gateway lease keepalive",
+    )
     .await
-    .expect("same holder completes a new keepalive");
+    .unwrap();
+    assert_eq!(fixture.holder().await, Some(pid), "gateway holder changed");
 }
 
 pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running) -> i32 {
@@ -146,19 +154,12 @@ pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running
     pid
 }
 
-// The current-thread tests can jump the lease clock. Keep the PG observations on real time.
-async fn advance_keepalive_clock() {
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(15)).await;
-    tokio::time::resume();
-}
-
 pub(super) async fn observe_keepalives(fixture: &Fixture, count: usize) -> (i32, Instant) {
     let started = Instant::now();
     let pid = fixture.holder().await.expect("backup holds the lease");
     for _ in 0..count {
         let after = postgres_now(fixture).await;
-        advance_keepalive_clock().await;
+        advance_lease_keepalive().await;
         wait_for_keepalive(fixture, pid, after).await;
     }
     (pid, started)
@@ -186,7 +187,7 @@ pub(super) async fn advance_to_handback(fixture: &Fixture, (pid, started): (i32,
         Some(pid),
         "backup holds until handback"
     );
-    advance_keepalive_clock().await;
+    advance_lease_keepalive().await;
     fixture.unlock_observation().await;
     eprintln!("live waiter observation: {:?}", started.elapsed());
 }
