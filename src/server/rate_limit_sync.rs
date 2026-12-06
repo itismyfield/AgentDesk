@@ -15,13 +15,15 @@ use crate::services::platform::apply_binary_resolution;
 
 pub(crate) mod backoff;
 mod codex_usage;
+mod openai_usage;
 
 pub(super) use codex_usage::fetch_codex_oauth_usage;
+use openai_usage::fetch_openai_rate_limits;
 
 use super::rate_limit_headers::{parse_header_i64, parse_header_reset};
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
-    fetch_openai_rate_limits, parse_claude_oauth_usage_buckets, refresh_dispatch_gate_snapshots,
+    parse_claude_oauth_usage_buckets, refresh_dispatch_gate_snapshots,
     upsert_rate_limit_cache_entry,
 };
 
@@ -477,6 +479,61 @@ mod tests {
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
+    }
+
+    #[tokio::test]
+    async fn openai_rate_limits_keep_header_bucket_contract() {
+        use super::openai_usage::fetch_openai_rate_limits_from;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use axum::{Router, routing::get};
+        use serde_json::json;
+
+        let listener = await_within(tokio::net::TcpListener::bind("127.0.0.1:0"), WAIT_CAP)
+            .await
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/v1/models",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers[reqwest::header::AUTHORIZATION], "Bearer test-key");
+                    [
+                        ("x-ratelimit-limit-tokens", "1000"),
+                        ("x-ratelimit-limit-requests", "60"),
+                        ("x-ratelimit-remaining-requests", "42"),
+                        ("x-ratelimit-reset-requests", "2000-01-01T00:00:00Z"),
+                    ]
+                }),
+            )
+            .route(
+                "/without-limits",
+                get(|| async { [("x-ratelimit-remaining-requests", "42")] }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cases = [
+            (
+                "/v1/models",
+                vec![
+                    json!({"name":"requests", "limit":60, "used":18, "remaining":42, "reset":946_684_800}),
+                    json!({"name":"tokens", "limit":1000, "used":0, "remaining":1000, "reset":0}),
+                ],
+            ),
+            ("/without-limits", vec![]),
+        ];
+        for (path, expected) in cases {
+            let url = format!("{origin}{path}");
+            let buckets = await_within(fetch_openai_rate_limits_from(&url, "test-key"), WAIT_CAP)
+                .await
+                .unwrap();
+            assert_eq!(buckets, expected, "{path}");
+        }
+        server.abort();
+        assert!(
+            await_within(server, WAIT_CAP)
+                .await
+                .unwrap_err()
+                .is_cancelled()
+        );
     }
 
     #[test]
