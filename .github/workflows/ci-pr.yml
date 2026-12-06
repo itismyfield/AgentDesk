@@ -49,14 +49,26 @@ jobs:
       # (`lint`, whose clippy compiles the `relay_state_contract_refs` blocks)
       # even for doc-only contract changes (#4268).
       relay_contract: ${{ steps.filter.outputs.relay_contract }}
+      landing_platform_deferred: ${{ steps.landing_platform.outputs.deferred }}
       # True when a Rust-compile change touches a source surface that needs
       # native Windows verification. Most relay-only PRs leave this false, but
       # the cross-platform inflight lock primitive is an explicit exception.
       # The judge permits unrelated-path skips and rejects unexpected skips.
-      cross_os_rust: ${{ steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && 'false' || steps.filter.outputs.cross_os_rust }}
-      win32_build_token: ${{ steps.filter.outputs.win32_build_token }}
+      cross_os_rust: ${{ (steps.landing_platform.outputs.deferred == 'true' || (steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true')) && 'false' || steps.filter.outputs.cross_os_rust }}
+      win32_build_token: ${{ steps.landing_platform.outputs.deferred == 'true' && 'false' || steps.filter.outputs.win32_build_token }}
       script_check_files: ${{ steps.filter.outputs.script_check_files_files }}
     steps:
+      - name: Defer platform checks for same-repository landing batches
+        id: landing_platform
+        shell: bash
+        env:
+          PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          deferred=false
+          if [[ "$PR_HEAD_REPOSITORY" == "$GITHUB_REPOSITORY" && "$GITHUB_HEAD_REF" == land/batch-* ]]; then
+            deferred=true
+          fi
+          printf 'deferred=%s\n' "$deferred" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -527,7 +539,7 @@ jobs:
   check_macos_tests:
     name: macOS workspace test compile
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.landing_platform_deferred != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -1202,7 +1214,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 848002627c31b8d665a0b1488a436ba1c7df2eedbcfd3a67cd3f14f6105a8000
-          pin scripts/check-ci-runner-hardening.sh f54b7b0aa7b3ea0f7cbae3b3061ccbd501073de75e7a370ae21d824b2942ba83
+          pin scripts/check-ci-runner-hardening.sh 8c78f75eaccd59c54737474294aa91c3d3eb64dcfc22a46dad626646257d890b
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
@@ -1548,6 +1560,8 @@ jobs:
 
       - name: Setup sccache for lib inventory
         uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: ${{ runner.environment == 'github-hosted' }}
 
       - name: Cache Cargo dependencies for lib inventory
         uses: Swatinem/rust-cache@v2
@@ -1558,6 +1572,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Ensure swap for the lib test build
+        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
 
       - name: Setup Python for script checks
