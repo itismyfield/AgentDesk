@@ -283,7 +283,6 @@ pub struct Fake {
     pub token: AtomicBool,
     pub head: Mutex<Option<u64>>,
     read_delay: Mutex<HashMap<u64, Duration>>,
-    mailbox_delay: Mutex<HashMap<u64, Duration>>,
     pub typing_delay: Mutex<HashMap<u64, Duration>>,
     typing_errors: Mutex<HashMap<u64, String>>,
     typed: Mutex<Vec<(u64, Duration)>>,
@@ -311,7 +310,6 @@ impl Fake {
             token: AtomicBool::new(false),
             head: Mutex::new(None),
             read_delay: Mutex::new(HashMap::new()),
-            mailbox_delay: Mutex::new(HashMap::new()),
             typing_delay: Mutex::new(HashMap::new()),
             typing_errors: Mutex::new(HashMap::new()),
             typed: Mutex::new(Vec::new()),
@@ -393,10 +391,6 @@ impl Effects for Fake {
     }
 
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool) {
-        let delay = lock(&self.mailbox_delay).remove(&channel);
-        if let Some(delay) = delay {
-            tokio::time::sleep(delay).await;
-        }
         let live = lock(&self.live_mailbox).clone();
         if let Some(shared) = live {
             return waiting_input(&shared, &ProviderKind::Claude, ChannelId::new(channel)).await;

@@ -517,26 +517,18 @@ async fn actual_creator() {
         session.current_path = Some(workspace.display().to_string());
         session.session_id = Some(sid.into());
     }
-    let shim = f.root.path().join("tmux");
-    let script = std::fs::read_to_string(&shim).unwrap();
     let entered = f.root.path().join("d1-payload-barrier");
     let release = f.root.path().join("d1-payload-release");
     let quote =
         |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
     let barrier = format!(
-        "if [ \"$2\" = paste-buffer ]; then\n touch {entered}\n {real} -L {socket} -f /dev/null \"$@\" >/dev/null\n while [ ! -f {release} ]; do sleep .02; done\n exit 0\nfi\n",
+        "if [ \"$2\" = paste-buffer ]; then\n touch {entered}\n {real} -N -L {socket} \"$@\" >/dev/null\n while [ ! -f {release} ]; do sleep .02; done\n exit 0\nfi\n",
         real = quote(&f.real),
         socket = f.socket,
         entered = quote(&entered),
         release = quote(&release)
     );
-    let old = format!(
-        "exec {} -L {} -f /dev/null \"$@\"",
-        quote(&f.real),
-        f.socket
-    );
-    assert!(script.contains(&old));
-    std::fs::write(&shim, script.replace(&old, &(barrier + &old))).unwrap();
+    f.prepend_shim_commands(&barrier);
     let (observed, owner) = tokio::sync::oneshot::channel();
     *D1_OWNER.lock().unwrap() = Some((id, f.root.path().join(&name), observed));
     let (finished, bridge) = tokio::sync::oneshot::channel();

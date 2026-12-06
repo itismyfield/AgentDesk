@@ -14,25 +14,17 @@ use super::snapshot::WatcherStateSnapshot;
 use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
 use crate::services::provider::ProviderKind;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum StallVerdict {
-    ProducerLive,
-    ControlPlaneDesync,
-    ProducerDead,
-    DeliveredIdle,
-}
-
-impl StallVerdict {
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::ProducerLive => "producer_live",
-            Self::ControlPlaneDesync => "control_plane_desync",
-            Self::ProducerDead => "producer_dead",
-            Self::DeliveredIdle => "delivered_idle",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub(super) enum StallVerdict {
+        ProducerLive => "producer_live",
+        ControlPlaneDesync => "control_plane_desync",
+        ProducerDead => "producer_dead",
+        DeliveredIdle => "delivered_idle",
     }
-}
+    pub(super) const fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct StallSignalSnapshot {
@@ -49,38 +41,23 @@ pub(super) struct StallSignalSnapshot {
     pub(super) restart_grace_active: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum StallVerdictReason {
-    DeliveryCommitted,
-    Idle,
-    ProducerActivityRecent,
-    FrontierAdvancedRecently,
-    RestartGraceActive,
-    Desynced,
-    MailboxCancelTokenPresent,
-    PhantomAttached,
-    WatcherLiveRelayOwnershipUnknown,
-    ProducerKnownDead,
-    NoPositiveLiveness,
-}
-
-impl StallVerdictReason {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::DeliveryCommitted => "delivery_committed",
-            Self::Idle => "idle",
-            Self::ProducerActivityRecent => "producer_activity_recent",
-            Self::FrontierAdvancedRecently => "frontier_advanced_recently",
-            Self::RestartGraceActive => "restart_grace_active",
-            Self::Desynced => "desynced",
-            Self::MailboxCancelTokenPresent => "mailbox_cancel_token_present",
-            Self::PhantomAttached => "phantom_attached",
-            Self::WatcherLiveRelayOwnershipUnknown => "watcher_live_relay_ownership_unknown",
-            Self::ProducerKnownDead => "producer_known_dead",
-            Self::NoPositiveLiveness => "no_positive_liveness",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(super) enum StallVerdictReason {
+        DeliveryCommitted => "delivery_committed",
+        Idle => "idle",
+        ProducerActivityRecent => "producer_activity_recent",
+        FrontierAdvancedRecently => "frontier_advanced_recently",
+        RestartGraceActive => "restart_grace_active",
+        Desynced => "desynced",
+        MailboxCancelTokenPresent => "mailbox_cancel_token_present",
+        PhantomAttached => "phantom_attached",
+        WatcherLiveRelayOwnershipUnknown => "watcher_live_relay_ownership_unknown",
+        ProducerKnownDead => "producer_known_dead",
+        NoPositiveLiveness => "no_positive_liveness",
     }
-}
+    const fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct StallVerdictAssessment {

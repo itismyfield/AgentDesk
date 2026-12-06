@@ -225,12 +225,11 @@ pub(super) async fn handle_stream_tool_message(
             push_transcript_event(
                 &mut transcript_events,
                 SessionTranscriptEvent {
-                    kind: SessionTranscriptEventKind::ToolUse,
                     tool_name: Some(name.clone()),
                     summary: last_tool_summary.clone(),
                     content: input.clone(),
                     status: Some("running".to_string()),
-                    is_error: false,
+                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
                 },
             );
             if restart_command && restart_followup_pending.is_none() {
@@ -501,11 +500,6 @@ pub(super) async fn handle_stream_tool_message(
             push_transcript_event(
                 &mut transcript_events,
                 SessionTranscriptEvent {
-                    kind: if is_error {
-                        SessionTranscriptEventKind::Error
-                    } else {
-                        SessionTranscriptEventKind::ToolResult
-                    },
                     tool_name: last_tool_name.clone(),
                     summary: last_tool_summary.clone(),
                     content,
@@ -513,6 +507,11 @@ pub(super) async fn handle_stream_tool_message(
                         if is_error { "error" } else { "success" }.to_string(),
                     ),
                     is_error,
+                    ..SessionTranscriptEvent::new(if is_error {
+                        SessionTranscriptEventKind::Error
+                    } else {
+                        SessionTranscriptEventKind::ToolResult
+                    })
                 },
             );
         }

@@ -194,12 +194,9 @@ pub(super) async fn handle_stream_content_message(
                             push_transcript_event(
                                 &mut transcript_events,
                                 SessionTranscriptEvent {
-                                    kind: SessionTranscriptEventKind::Assistant,
-                                    tool_name: None,
-                                    summary: None,
                                     content: content.clone(),
                                     status: Some("success".to_string()),
-                                    is_error: false,
+                                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
                                 },
                             );
                             if any_tool_used {
@@ -379,8 +376,6 @@ pub(super) async fn handle_stream_content_message(
                                 push_transcript_event(
                                     &mut transcript_events,
                                     SessionTranscriptEvent {
-                                        kind: SessionTranscriptEventKind::Result,
-                                        tool_name: None,
                                         summary: Some(if result.trim().is_empty() {
                                             "Turn completed".to_string()
                                         } else {
@@ -388,7 +383,7 @@ pub(super) async fn handle_stream_content_message(
                                         }),
                                         content: result,
                                         status: Some("success".to_string()),
-                                        is_error: false,
+                                        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                                     },
                                 );
                             }
@@ -469,7 +464,6 @@ pub(super) async fn handle_stream_content_message(
                             push_transcript_event(
                                 &mut transcript_events,
                                 SessionTranscriptEvent {
-                                    kind: SessionTranscriptEventKind::Error,
                                     tool_name: last_tool_name.clone(),
                                     summary: Some(message.clone()),
                                     content: if stderr.trim().is_empty() {
@@ -479,6 +473,7 @@ pub(super) async fn handle_stream_content_message(
                                     },
                                     status: Some("error".to_string()),
                                     is_error: true,
+                                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Error)
                                 },
                             );
                             if session_reset_required {

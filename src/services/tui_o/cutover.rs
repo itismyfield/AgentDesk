@@ -641,6 +641,7 @@ pub mod test_override {
     }
 
     fn force_snapshot(snapshot: BootChannels) -> ChannelsGuard {
+        super::super::writer::host::install_fresh_start_checks();
         crate::services::session_host::surface_policy::install_policy_channel(
             super::policy_channel,
         );
@@ -663,6 +664,7 @@ pub mod test_override {
                 return evaluate(Some(snapshot));
             }
             if let Ok(raw) = std::env::var(CHANNELS_ENV) {
+                super::super::writer::host::install_fresh_start_checks();
                 let entries = serde_json::from_str::<Vec<(u64, RuntimeHandoffKind)>>(&raw).unwrap();
                 return evaluate(Some(&snapshot(&entries)));
             }

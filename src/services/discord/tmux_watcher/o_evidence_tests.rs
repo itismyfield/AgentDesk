@@ -2,7 +2,7 @@ pub(super) use super::fixture_test_support::flush_dlq_tasks;
 use super::fixture_test_support::{EvidenceFrame, plan};
 use super::*;
 use crate::services::discord::inflight::{
-    InflightTurnIdentity, load_inflight_state, save_inflight_state,
+    InflightTurnIdentity, load_inflight_state, save_inflight_state, save_inflight_state_create_new,
 };
 use crate::services::discord::outbound::o_delivery_evidence::tests::{
     Fixture, ORPHAN_PG_CHECKED, bounded, force_seam_stall,
@@ -481,7 +481,7 @@ pub(super) async fn residual_frame_with_duration(
     };
     let mut before = f.row.clone();
     before.turn_start_offset = Some(turn_start);
-    save_inflight_state(&before).unwrap();
+    save_inflight_state_create_new(&before).unwrap();
     let authority = watcher_soft_terminal_has_turn_authority(
         Some(&before),
         f.row.tmux_session_name.as_deref().unwrap(),

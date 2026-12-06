@@ -26,7 +26,6 @@ pub(super) async fn update_streaming_status_tick(
     render: &mut StreamingRenderState<'_>,
     panel: &mut StatusPanelState<'_>,
     suppress: &mut StreamingSuppressState<'_>,
-    generation: &mut PanelGenerationState<'_>,
 ) -> StreamingStatusTickOutcome {
     let first_nonce = crate::services::discord::inflight::load_inflight_state(
         ctx.watcher_provider,
@@ -82,7 +81,6 @@ pub(super) async fn update_streaming_status_tick(
             *suppress.streaming_suppressed_by_missing_inflight;
         let mut active_stream_inflight_reacquire_logged =
             *suppress.active_stream_inflight_reacquire_logged;
-        let mut this_turn_status_panel_generation = *generation.this_turn_status_panel_generation;
 
         macro_rules! commit_streaming_status_tick_state {
             () => {{
@@ -103,7 +101,6 @@ pub(super) async fn update_streaming_status_tick(
                     streaming_suppressed_by_missing_inflight;
                 *suppress.active_stream_inflight_reacquire_logged =
                     active_stream_inflight_reacquire_logged;
-                *generation.this_turn_status_panel_generation = this_turn_status_panel_generation;
             }};
         }
 
@@ -356,9 +353,8 @@ pub(super) async fn update_streaming_status_tick(
             return StreamingStatusTickOutcome::ContinueStreamingLoop;
         }
 
-        // #3003: TUI-direct turns lack a prior Discord message to
-        // re-designate, so flag-off creates a dedicated v2 panel here
-        // after suppression guards and only once visible work exists.
+        // Adopt a persisted panel when visible streaming work arrives. In the
+        // two-message layout, wait for the answer placeholder before adoption.
         let has_visible_streaming_work = !full_response
             .get(response_sent_offset..)
             .unwrap_or("")
@@ -371,14 +367,7 @@ pub(super) async fn update_streaming_status_tick(
             );
         if status_panel_msg_id.is_none()
             && has_visible_streaming_work
-            // #3805 P2 (PR-C): under the two-message flag, defer panel
-            // creation until the answer placeholder exists so the panel
-            // is created BELOW it (answer-first). OFF: always true →
-            // the legacy creation block runs byte-identical.
-            && watcher_two_message_panel_creation_gated_by_answer(
-                shared.ui.two_message_panel_enabled,
-                placeholder_msg_id.is_some(),
-            )
+            && (!shared.ui.two_message_panel_enabled || placeholder_msg_id.is_some())
         {
             let inflight_for_panel = crate::services::discord::inflight::load_inflight_state(
                 &watcher_provider,
@@ -388,9 +377,8 @@ pub(super) async fn update_streaming_status_tick(
                 inflight_for_panel.as_ref(),
                 &tmux_session_name,
             );
-            // status-panel-v2: panel eligibility (external-input OR
-            // synthetic monitor/self-paced-loop) drives panel
-            // creation here; the lease/⏳-anchor sites keep the
+            // Keep the broader panel eligibility (including monitor/self-paced
+            // turns) for orphan cleanup. The lease/⏳-anchor sites use the
             // narrower external-input predicate.
             let panel_eligible_turn = watcher_inflight_is_panel_eligible_for_session(
                 inflight_for_panel.as_ref(),
@@ -408,8 +396,6 @@ pub(super) async fn update_streaming_status_tick(
                         })
                         .map(crate::services::discord::inflight::InflightTurnIdentity::from_state);
                 }
-                // #3003 P2: no late live-event clear here; the fresh-frame
-                // reset above preserved this turn's initial flush.
             }
             if let Some(persisted) = persisted_panel_msg_id {
                 // Restart-safe adoption: the panel already exists and was
@@ -417,274 +403,6 @@ pub(super) async fn update_streaming_status_tick(
                 // publishing a duplicate (#3003 codex P2). Synthetic headless
                 // ids are already filtered by the persisted helper.
                 status_panel_msg_id = Some(persisted);
-            } else if watcher_should_create_separate_status_panel(
-                single_message_panel_footer_mode,
-                status_panel_msg_id.is_some(),
-                panel_eligible_turn,
-            ) && !watcher_external_input_turn_abandoned(
-                &watcher_provider,
-                channel_id,
-                &tmux_session_name,
-                &output_path,
-                data_start_offset,
-                turn_identity_for_panel.as_ref(),
-                ctx.host,
-            ) {
-                // #3003 (codex P2 r18): do not recreate an already stopped turn's
-                // panel after interval-top reclaim; a tombstone can precede row removal.
-                // Snapshot identity before await so stop/cancel/next-turn during send
-                // cannot persist stale state onto another turn (codex P2 r4).
-                let pre_send_identity = inflight_for_panel
-                    .as_ref()
-                    .map(crate::services::discord::inflight::InflightTurnIdentity::from_state);
-                let panel_seed =
-                    crate::services::discord::formatting::build_processing_status_block(indicator);
-                rate_limit_wait(&shared, channel_id).await;
-                match census_source
-                    .clone()
-                    .observe(
-                        BodySite::WatcherStreaming,
-                        BodyOffer::NonBody,
-                        crate::services::discord::outbound::notification_policy::progress(
-                            crate::services::discord::http::send_channel_message(
-                                &http,
-                                channel_id,
-                                &panel_seed,
-                            ),
-                        ),
-                    )
-                    .await
-                {
-                    Ok(panel_msg) => {
-                        preregister_watcher_two_message_panel_orphan(
-                            shared.ui.two_message_panel_enabled,
-                            shared.as_ref(),
-                            &watcher_provider,
-                            channel_id,
-                            panel_msg.id,
-                        );
-                        let fresh_inflight =
-                            crate::services::discord::inflight::load_inflight_state(
-                                &watcher_provider,
-                                channel_id.get(),
-                            );
-                        let identity_matches = matches!(
-                            (&pre_send_identity, &fresh_inflight),
-                            (Some(pre), Some(fresh))
-                                if pre == &crate::services::discord::inflight::InflightTurnIdentity::from_state(fresh)
-                        );
-                        // #3003 (codex P2 r18): another overlapping watcher may
-                        // have already published+persisted a panel for this turn
-                        // during our send await. If the fresh inflight already
-                        // carries a real status_message_id, our send is a
-                        // duplicate — reclaim it instead of overwriting the
-                        // canonical id (which would orphan the other panel).
-                        let fresh_panel_already_set = fresh_inflight.as_ref().is_some_and(|fresh| {
-                            crate::services::discord::turn_bridge::normalize_status_panel_message_id(
-                                fresh.status_message_id.map(serenity::MessageId::new),
-                            )
-                            .is_some()
-                        });
-                        if identity_matches && !fresh_panel_already_set && fresh_inflight.is_some()
-                        {
-                            // #3077: bind through the typed op so the
-                            // identity guard + "don't clobber an already-set
-                            // panel" check are re-validated atomically under
-                            // the inflight flock — closing the window where an
-                            // overlapping watcher rebinds between our snapshot
-                            // load and this write (#3003).
-                            let bind_outcome =
-                                crate::services::discord::inflight::bind_status_panel(
-                                    &watcher_provider,
-                                    channel_id.get(),
-                                    panel_msg.id.get(),
-                                    &crate::services::discord::inflight::StatusPanelBindGuard {
-                                        require_identity: pre_send_identity.clone(),
-                                        skip_if_panel_already_set: true,
-                                        // #3805 P2: when the two-message
-                                        // flag is ON, open this turn's
-                                        // panel epoch from the on-disk
-                                        // row inside the bind flock.
-                                        // OFF leaves the field untouched.
-                                        bump_status_panel_generation: shared
-                                            .ui
-                                            .two_message_panel_enabled,
-                                        ..Default::default()
-                                    },
-                                );
-                            // #3077 (codex P1): pre-send snapshot does not close a rebind
-                            // race; the atomic bind alone proves this panel was recorded.
-                            // Adopt its returned handle, never an unrecorded `panel_msg.id`.
-                            let decision = resolve_tui_status_panel_bind_decision(bind_outcome);
-                            if decision.delete_sent_panel {
-                                // The inflight row did NOT record our panel:
-                                //  - SkippedPanelAlreadySet → the row already carries a
-                                //    DIFFERENT (real) panel id; ours is a duplicate.
-                                //  - GuardMismatch / Missing / IoError → the bind never
-                                //    happened (the row changed/disappeared or a guard
-                                //    failed); we must not claim ownership of a panel the
-                                //    row doesn't know about.
-                                // Delete the just-sent duplicate so it never leaks. This
-                                // reuses the same delete path the "inflight changed
-                                // during send" branch below uses
-                                // (delete_nonterminal_placeholder → tmux.rs:803). It
-                                // never double-deletes a legitimately-bound panel: we
-                                // only reach here when our bind did NOT record
-                                // `panel_msg.id`, so the row's owned panel (if any) is a
-                                // *different* id we never delete.
-                                let discard_outcome = delete_nonterminal_placeholder(
-                                    &http,
-                                    channel_id,
-                                    &shared,
-                                    &watcher_provider,
-                                    &tmux_session_name,
-                                    panel_msg.id,
-                                    "watcher_external_input_status_panel_bind_unowned",
-                                )
-                                .await;
-                                if !discard_outcome.is_committed()
-                                    && !discard_outcome.is_permanent_failure()
-                                {
-                                    // Transient delete failure: the duplicate panel
-                                    // still exists and this path does not persist it to
-                                    // inflight, so record it in the durable store for
-                                    // the sweeper drain to reclaim independent of turn
-                                    // lifecycle (#3003 codex P2 r14 pattern).
-                                    enqueue_watcher_status_panel_orphan(
-                                        shared.as_ref(),
-                                        &watcher_provider,
-                                        channel_id,
-                                        panel_msg.id,
-                                    );
-                                } else {
-                                    remove_watcher_two_message_panel_orphan_registration(
-                                        shared.ui.two_message_panel_enabled,
-                                        shared.as_ref(),
-                                        &watcher_provider,
-                                        channel_id,
-                                        panel_msg.id,
-                                    );
-                                }
-                                // Use the bind-observed CURRENT owned id, not the duplicate or
-                                // stale pre-bind snapshot (#3077 P2 #2). GuardMismatch/Missing/
-                                // IoError own none; adopt only for the same turn, never a replacement.
-                                let resolved_handle = if identity_matches {
-                                    decision.owned_panel_id.map(serenity::MessageId::new)
-                                } else {
-                                    None
-                                };
-                                status_panel_msg_id = resolved_handle;
-                                let ts = chrono::Local::now().format("%H:%M:%S");
-                                // Single bounded incident log per unowned-bind event.
-                                tracing::warn!(
-                                    "  [{ts}] ⚠ watcher: status-panel-v2 bind did not record our panel for TUI-direct turn in channel {} (outcome={:?}, panel_msg={}, delete_committed={}, adopted_handle={:?}); discarded duplicate instead of leaking it",
-                                    channel_id.get(),
-                                    bind_outcome,
-                                    panel_msg.id.get(),
-                                    discard_outcome.is_committed(),
-                                    resolved_handle.map(serenity::MessageId::get)
-                                );
-                            } else {
-                                // Bound / AlreadyBound: the row now owns this exact id.
-                                debug_assert!(decision.adopt_sent_panel);
-                                status_panel_msg_id = Some(panel_msg.id);
-                                // #3805 P2 (PR-C): a FRESH Bound opened this
-                                // turn's panel epoch (the generation the
-                                // guard just persisted); mirror it into the
-                                // local so the completion guard proves the
-                                // SAME epoch. AlreadyBound re-binds do NOT
-                                // re-open it (the local already carries the
-                                // on-disk seed). None/OFF → local untouched.
-                                if shared.ui.two_message_panel_enabled
-                                    && let Some(adopted_generation) =
-                                        adopt_watcher_singleton_panel_after_fresh_bind(
-                                            &http,
-                                            &shared,
-                                            &watcher_provider,
-                                            channel_id,
-                                            &tmux_session_name,
-                                            panel_msg.id,
-                                        )
-                                        .await
-                                {
-                                    this_turn_status_panel_generation = adopted_generation;
-                                }
-                                let ts = chrono::Local::now().format("%H:%M:%S");
-                                tracing::info!(
-                                    "  [{ts}] 🪧 watcher: created status-panel-v2 for TUI-direct turn (channel {}, tmux={}, panel_msg={})",
-                                    channel_id.get(),
-                                    tmux_session_name,
-                                    panel_msg.id.get()
-                                );
-                            }
-                        } else {
-                            // The turn vanished/changed during the send await, or an
-                            // overlapping watcher already owns the panel; ours is a
-                            // duplicate/orphan — reclaim it instead of persisting stale
-                            // state (the next interval adopts the canonical panel).
-                            let discard_outcome = delete_nonterminal_placeholder(
-                                &http,
-                                channel_id,
-                                &shared,
-                                &watcher_provider,
-                                &tmux_session_name,
-                                panel_msg.id,
-                                "watcher_external_input_status_panel_turn_changed",
-                            )
-                            .await;
-                            if !discard_outcome.is_committed()
-                                && !discard_outcome.is_permanent_failure()
-                            {
-                                // #3003 (codex P2 r14): transient delete failure but the
-                                // duplicate exists and this path never persists it —
-                                // record it for the sweeper drain to reclaim.
-                                enqueue_watcher_status_panel_orphan(
-                                    shared.as_ref(),
-                                    &watcher_provider,
-                                    channel_id,
-                                    panel_msg.id,
-                                );
-                                // #3003 (codex P2 r19/r22): adopt the CANONICAL persisted
-                                // panel ONLY for a same-turn overlapping-watcher duplicate
-                                // (`identity_matches`), so edits/completion hit the real
-                                // panel. For a *replacement* turn the persisted id is the
-                                // new turn's; adopting it would let the old frame's abandon
-                                // cleanup delete it — keep the just-sent duplicate locally.
-                                if fresh_panel_already_set && identity_matches {
-                                    status_panel_msg_id = watcher_persisted_status_panel_msg_id(
-                                        fresh_inflight.as_ref(),
-                                        &tmux_session_name,
-                                    );
-                                } else {
-                                    status_panel_msg_id = Some(panel_msg.id);
-                                }
-                            } else {
-                                remove_watcher_two_message_panel_orphan_registration(
-                                    shared.ui.two_message_panel_enabled,
-                                    shared.as_ref(),
-                                    &watcher_provider,
-                                    channel_id,
-                                    panel_msg.id,
-                                );
-                            }
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::warn!(
-                                "  [{ts}] ⚠ watcher: discarded status-panel-v2 for TUI-direct turn in channel {} — inflight changed during send (panel_msg={}, delete_committed={})",
-                                channel_id.get(),
-                                panel_msg.id.get(),
-                                discard_outcome.is_committed()
-                            );
-                        }
-                    }
-                    Err(error) => {
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::warn!(
-                            "  [{ts}] ⚠ watcher: failed to create status-panel-v2 for TUI-direct turn in channel {}: {}",
-                            channel_id.get(),
-                            error
-                        );
-                    }
-                }
             }
         }
 
@@ -707,7 +425,6 @@ pub(super) async fn update_streaming_status_tick(
         let banner_started_at = banner_identity.map(|identity| identity.started_at.as_str());
         let banner_turn_start_offset =
             banner_identity.and_then(|identity| identity.turn_start_offset);
-        let mut watcher_did_rollover_this_interval = false;
         loop {
             let raw_current_portion = full_response.get(response_sent_offset..).unwrap_or("");
             if raw_current_portion.is_empty() {
@@ -809,7 +526,6 @@ pub(super) async fn update_streaming_status_tick(
                             watcher_streaming_rollover_frozen_msg_ids.push(msg_id);
                             placeholder_msg_id = Some(message.id);
                             placeholder_from_restored_inflight = false;
-                            watcher_did_rollover_this_interval = true;
                             response_sent_offset += raw_split_at;
                             last_edit_text = visible_status.to_string();
                             persist_watcher_stream_progress(
@@ -871,41 +587,6 @@ pub(super) async fn update_streaming_status_tick(
                     break;
                 }
             }
-        }
-
-        // #3805 P2 (PR-D): re-anchor the stranded panel below a rollover tail; OFF-inert.
-        let two_message_panel_enabled = shared.ui.two_message_panel_enabled;
-        let inflight_for_reanchor = legacy_state::reanchor_inflight(
-            ctx,
-            two_message_panel_enabled,
-            watcher_did_rollover_this_interval,
-        );
-        if watcher_did_rollover_this_interval
-            && watcher_two_message_should_reanchor_panel_on_rollover(
-                two_message_panel_enabled,
-                status_panel_msg_id.is_some(),
-                inflight_for_reanchor.as_ref(),
-                &tmux_session_name,
-            )
-        {
-            let panel_text = shared.ui.placeholder_live_events.render_status_panel(
-                channel_id,
-                &watcher_provider,
-                status_panel_started_at,
-            );
-            reanchor_watcher_two_message_status_panel_below_answer(
-                &http,
-                &shared,
-                channel_id,
-                &watcher_provider,
-                &tmux_session_name,
-                turn_identity_for_panel.clone(),
-                &panel_text,
-                &mut status_panel_msg_id,
-                &mut this_turn_status_panel_generation,
-                &mut last_status_panel_text,
-            )
-            .await;
         }
 
         let status_block = build_watcher_single_message_panel_status_block(

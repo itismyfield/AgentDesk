@@ -80,10 +80,6 @@ pub(in crate::services::discord) enum StatusPanelBindOutcome {
 }
 
 impl StatusPanelBindOutcome {
-    pub(in crate::services::discord) fn is_bound(self) -> bool {
-        matches!(self, Self::Bound { .. })
-    }
-
     pub(in crate::services::discord) fn bound_status_panel_generation(self) -> Option<u64> {
         match self {
             Self::Bound {

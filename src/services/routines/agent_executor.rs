@@ -70,22 +70,17 @@ struct AgentQualityCompletionRow {
     created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AgentTurnCompletionEvidence {
-    AssistantTranscript,
-    NoReplyTranscript,
-    TerminalTurn,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum AgentTurnCompletionEvidence {
+        AssistantTranscript => "session_transcripts",
+        NoReplyTranscript => "session_transcripts_no_reply",
+        TerminalTurn => "agent_quality_event_terminal",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl AgentTurnCompletionEvidence {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::AssistantTranscript => "session_transcripts",
-            Self::NoReplyTranscript => "session_transcripts_no_reply",
-            Self::TerminalTurn => "agent_quality_event_terminal",
-        }
-    }
-
     fn confirms_assistant_delivery(self) -> bool {
         matches!(self, Self::AssistantTranscript)
     }

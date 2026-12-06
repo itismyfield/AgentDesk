@@ -70,48 +70,36 @@ pub async fn set_terminal_entry_finalize_suppressed_on_pg_tx(
     Ok(())
 }
 
-/// Why the canonical completion writer left a run unchanged. Every variant names
-/// who resolves it and whether the run keeps its slot, so no blocked run lacks an owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunCompletionBlockedReason {
-    /// Another transaction holds `aq_run:<run_id>`; the next terminal-entry
-    /// write or tick sweep retries. Slot stays held.
-    TokenContended,
-    /// The caller suppressed finalization for the rest of its transaction
-    /// (failed-sync replacement attach) and completes later itself.
-    FinalizeSuppressed,
-    /// No run row exists, so nothing owns a slot.
-    RunNotFound,
-    /// Run is `restoring` or in an unknown status: restore finalization or the
-    /// operator restore/cancel command resolves it. Slot stays held by design.
-    RunStatusNotCompletable,
-    /// A pending/failed phase gate: a gate pass clears it automatically, an
-    /// orphan gate needs operator repair. Gate creation already released the slot.
-    BlockingPhaseGate,
-    /// Policy is still creating gate dispatches (`phase_gate_grace_until` is in
-    /// the future); the window expires within 30s and the tick sweep retries.
-    PhaseGateGraceWindow,
-    /// An operator-held `user_cancelled` entry: the operator resumes or skips
-    /// it, or ends the run. Slot stays held so a resumed entry can reuse it.
-    UserCancelledEntry,
-    /// `pending`/`dispatched` entries remain; their terminal transitions retry.
-    RunnableEntry,
-}
-
-impl RunCompletionBlockedReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::TokenContended => "token_contended",
-            Self::FinalizeSuppressed => "finalize_suppressed",
-            Self::RunNotFound => "run_not_found",
-            Self::RunStatusNotCompletable => "run_status_not_completable",
-            Self::BlockingPhaseGate => "blocking_phase_gate",
-            Self::PhaseGateGraceWindow => "phase_gate_grace_window",
-            Self::UserCancelledEntry => "user_cancelled_entry",
-            Self::RunnableEntry => "runnable_entry",
-        }
+enum_labels!(
+    /// Why the canonical completion writer left a run unchanged. Every variant names
+    /// who resolves it and whether the run keeps its slot, so no blocked run lacks an owner.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RunCompletionBlockedReason {
+        /// Another transaction holds `aq_run:<run_id>`; the next terminal-entry
+        /// write or tick sweep retries. Slot stays held.
+        TokenContended => "token_contended",
+        /// The caller suppressed finalization for the rest of its transaction
+        /// (failed-sync replacement attach) and completes later itself.
+        FinalizeSuppressed => "finalize_suppressed",
+        /// No run row exists, so nothing owns a slot.
+        RunNotFound => "run_not_found",
+        /// Run is `restoring` or in an unknown status: restore finalization or the
+        /// operator restore/cancel command resolves it. Slot stays held by design.
+        RunStatusNotCompletable => "run_status_not_completable",
+        /// A pending/failed phase gate: a gate pass clears it automatically, an
+        /// orphan gate needs operator repair. Gate creation already released the slot.
+        BlockingPhaseGate => "blocking_phase_gate",
+        /// Policy is still creating gate dispatches (`phase_gate_grace_until` is in
+        /// the future); the window expires within 30s and the tick sweep retries.
+        PhaseGateGraceWindow => "phase_gate_grace_window",
+        /// An operator-held `user_cancelled` entry: the operator resumes or skips
+        /// it, or ends the run. Slot stays held so a resumed entry can reuse it.
+        UserCancelledEntry => "user_cancelled_entry",
+        /// `pending`/`dispatched` entries remain; their terminal transitions retry.
+        RunnableEntry => "runnable_entry",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 /// Result of one canonical completion attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

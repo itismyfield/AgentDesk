@@ -794,9 +794,6 @@ async fn collect_turn_stream_body(
                     active_stream_inflight_reacquire_logged:
                         &mut active_stream_inflight_reacquire_logged,
                 },
-                &mut PanelGenerationState {
-                    this_turn_status_panel_generation: &mut this_turn_status_panel_generation,
-                },
             )
             .await
             {
