@@ -159,6 +159,31 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
             "{provider:?}: no native source is available to record"
         );
 
+        let channel_key = channel.get().to_string();
+        for index in 0..4 {
+            use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+            assert!(
+                persist_turn_db(
+                    Some(&pool),
+                    PersistSessionTranscript {
+                        turn_id: &format!("before-clear-{n}-{index}"),
+                        session_key: Some(&managed.key),
+                        channel_id: Some(&channel_key),
+                        agent_id: None,
+                        provider: Some(provider.as_str()),
+                        dispatch_id: None,
+                        user_message: &format!("question before clear {index}"),
+                        assistant_message: "answer before clear",
+                        events: &[],
+                        duration_ms: None,
+                        turn_started_at_millis: None,
+                    },
+                )
+                .await
+                .unwrap()
+            );
+        }
+
         let reply = clear(&shared, &provider, channel).await;
 
         assert_eq!(reply, cleared(1), "{provider:?}");
@@ -186,6 +211,24 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
                 .unwrap()
                 .is_empty()
         );
+        let recent = crate::services::discord::load_channel_recent_context(
+            Some(&pool),
+            channel,
+            None,
+            false,
+            false,
+            false,
+            crate::services::discord::prompt_builder::DispatchProfile::Full,
+            None,
+            Option::<&()>::None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(recent.pair_count, 3, "{provider:?}");
+        assert!(recent.rendered_context.contains("question before clear 3"));
+        assert!(!recent.rendered_context.contains("question before clear 0"));
+        assert!(recent.rendered_context.contains(OLD_SESSION));
+        assert!(!reply.contains(OLD_SESSION));
     }
     pool.close().await;
     db.drop().await;
