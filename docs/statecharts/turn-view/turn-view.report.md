@@ -25,3 +25,11 @@ The additional `HeldFrontFollower.tla` models two distinct originals. A is hande
 Final TLC run: seven configurations match their expectations in 20.0 seconds. The two-input before/fixed cases take 2.9/2.1 seconds respectively. Raw log: `/home/adk/adk/lane-runs/i8113/logs/impl4/statechart.log`. Modeling finished within 30 minutes. The earlier single-input model remains scoped to one candidate's result and is not used as proof of follower visibility.
 
 Reserved-attempt membership and late HTTP reaction operations are checked by the Rust adapter case; these models do not include a reserved phase or a network interleaving.
+
+## Idle acceptance ⏳ (#8398)
+
+`IdleAcceptPending.tla` covers the first live human input of an idle owner and a concurrent follower. The V2 mailbox determines which ticket opened the head in the same turn that admits it. The first input gets ⏳ before its wake. A real start takes a fresh attempt on the existing reaction.
+
+A handoff that returns without starting rolls ⏳ back to 📬 while the input is still queued. When custody has ended, handoff, queue exit and recovery clear the reaction. Ingress also rereads custody after the add to cover cancellation during the Discord request. A transient settlement failure keeps the attempt for another try.
+
+The fixed configuration checks prompt visibility, one marker, takeover without a second add, and eventual settlement. The other configurations document which rule fails without early acceptance, the actor verdict, takeover, or each settlement link. The model abstracts Discord delivery and the retry budget.

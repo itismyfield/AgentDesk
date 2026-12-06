@@ -296,9 +296,9 @@ impl Original {
         super::admission::admit(handle, &self.item, self.ticket.clone()).await
     }
 
-    /// Admits under the stable ticket on every call; a ticket the owner already holds, even as an
-    /// unconfirmed candidate, resumes the stored original. True when this call first sees it committed.
-    async fn admit_first(&mut self, handle: &ChannelMailboxHandle) -> (Intake, bool) {
+    /// Resumes the stored original by its stable ticket. Reports the first observed commit
+    /// and whether that admission opened an idle head.
+    async fn admit_first(&mut self, handle: &ChannelMailboxHandle) -> (Intake, bool, bool) {
         use super::admission::AdmissionState;
         let before = super::admission::status(handle, &self.ticket).await;
         let first = before.is_ok_and(|state| state != AdmissionState::Committed);
@@ -311,25 +311,27 @@ impl Original {
             let _ = release.await;
         }
         match handle
-            .v2_resume_ticket(self.item.clone(), ticket, same_input)
+            .v2_resume_ticket_at_head(self.item.clone(), ticket, same_input)
             .await
         {
-            Ok((_, stored)) => {
+            Ok((_, stored, idle_head)) => {
                 self.item = stored;
-                (Intake::Accepted, first)
+                (Intake::Accepted, first, idle_head)
             }
-            Err(error) if error.is_pending() => {
-                (Intake::Pending(OwnerPending(self.ticket.clone())), false)
-            }
+            Err(error) if error.is_pending() => (
+                Intake::Pending(OwnerPending(self.ticket.clone())),
+                false,
+                false,
+            ),
             Err(error) => {
                 // A committed Discord ticket survives delivery removing its stored original.
                 let committed = super::admission::status(handle, &self.ticket)
                     .await
                     .is_ok_and(|state| state == AdmissionState::Committed);
                 if committed {
-                    (Intake::Accepted, false)
+                    (Intake::Accepted, false, false)
                 } else {
-                    (Intake::Rejected(error.into()), false)
+                    (Intake::Rejected(error.into()), false, false)
                 }
             }
         }
@@ -414,7 +416,15 @@ pub async fn intake(
             .allowed_bot_ids
             .contains(&request.request_owner.get());
     let raw = (shared.router_ports.owned_original)(request, bot, uploads, durable_context);
-    admit_raw(shared, provider, request.channel_id, &raw, uploads_pending).await
+    admit_raw(
+        shared,
+        provider,
+        request.channel_id,
+        &raw,
+        uploads_pending,
+        !durable_context,
+    )
+    .await
 }
 
 async fn admit_raw(
@@ -423,6 +433,7 @@ async fn admit_raw(
     channel: ChannelId,
     raw: &Intervention,
     uploads_pending: bool,
+    live: bool,
 ) -> Option<Intake> {
     let handle = shared.mailbox(channel);
     match adopt(shared, provider, channel).await {
@@ -439,8 +450,9 @@ async fn admit_raw(
         Ok(original) => original,
         Err(error) => return Some(Intake::Rejected(error)),
     };
-    let (intake, first) = original.admit_first(&handle).await;
-    if first && let Some(hold) = ingress_hold(shared, uploads_pending) {
+    let (intake, first, idle_head) = original.admit_first(&handle).await;
+    let hold = ingress_hold(shared, uploads_pending);
+    if first && let Some(hold) = hold {
         #[cfg(any(test, feature = "test-support"))]
         if let Ok(Some((entered, release))) =
             BEFORE_INGRESS_HOLD.try_with(|pause| pause.borrow_mut().take())
@@ -450,9 +462,14 @@ async fn admit_raw(
         }
         held_once(shared, &handle, channel, &original, hold).await;
     }
+    #[cfg(not(unix))]
+    let _ = (live, idle_head);
     #[cfg(unix)]
     if intake == Intake::Accepted {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Owner);
+        if live && idle_head && hold.is_none() && super::early_pending::eligible(raw) {
+            super::early_pending::note(shared, channel, raw.message_id).await;
+        }
         (shared.router_ports.owner_wake)(shared, channel);
     }
     Some(intake)
@@ -539,7 +556,7 @@ pub async fn enqueue(
     channel: ChannelId,
     intervention: &Intervention,
 ) -> Option<MailboxEnqueueOutcome> {
-    let intake = admit_raw(shared, provider, channel, intervention, false).await?;
+    let intake = admit_raw(shared, provider, channel, intervention, false, false).await?;
     let owner_pending = matches!(intake, Intake::Pending(_));
     let (enqueued, persistence_error) = match intake {
         Intake::Accepted => (true, None),
