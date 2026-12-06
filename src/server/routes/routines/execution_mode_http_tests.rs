@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::{attach_routine, patch_routine};
+use crate::app_state::AppState;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::server::routes::api_transport_tests::pg_route_state;
 
@@ -160,17 +161,127 @@ use tower::ServiceExt;
 use crate::services::routines::{RoutineScriptLoader, run_due_tick};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
-fn conditional_router(pool: sqlx::PgPool, dir: &FsPath) -> Router {
+fn conditional_state(pool: sqlx::PgPool, dir: &FsPath) -> AppState {
     let mut state = pg_route_state(pool, None);
+    state.cluster_instance_id = Some("routine-instance".into());
     let config = Arc::make_mut(&mut state.config);
     config.routines.enabled = true;
     config.routines.dir = dir.into();
     config.routines.additional_dirs.clear();
     config.routines.max_consecutive_failures = 0;
+    state
+}
+
+fn conditional_router(state: AppState) -> Router {
     Router::new().nest(
         "/api",
         super::super::domains::ops::router(state.clone()).with_state(state),
     )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_placement_survives_definition_edits_in_run_history_pg() {
+    let scripts = tempfile::tempdir().unwrap();
+    std::fs::write(
+        scripts.path().join("placement.js"),
+        "agentdesk.routines.register({name:'placement',tick(){return {action:'complete'};}});",
+    )
+    .unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let state = conditional_state(pool.clone(), scripts.path());
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let peer = "100.64.0.1:1";
+    let (status, _, created) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines",
+        peer,
+        r#"{"script_ref":"placement.js","next_due_at":"2000-01-01T00:00:00Z","execution_node":"worker-label"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["routine"]["execution_node"], "worker-label");
+
+    // A registry fixture supplies observations for the scheduled claim.
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id, labels, last_heartbeat_at)
+         VALUES ('worker-instance', '[\"worker-label\"]', NOW())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let id = created["routine"]["id"].as_str().unwrap();
+    let path = format!("/api/routines/{id}");
+    let manual_path = format!("{path}/run-now");
+    let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    assert_eq!(claimed.routine_id, id);
+
+    let (status, _, renamed) =
+        conditional_request(&app, "PATCH", &path, peer, r#"{"name":"renamed"}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(renamed["routine"]["execution_node"], "worker-label");
+    let (status, _, updated) = conditional_request(
+        &app,
+        "PATCH",
+        &path,
+        peer,
+        r#"{"execution_node":"routine-instance"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["routine"]["execution_node"], "routine-instance");
+    let (status, _, _) = conditional_request(&app, "POST", &manual_path, peer, "").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(store.finish_run(&claimed.run_id, None, None, None, None).await.unwrap());
+
+    let (status, _, manual) = conditional_request(&app, "POST", &manual_path, peer, "").await;
+    assert_eq!(status, StatusCode::OK, "{manual}");
+    assert_eq!(manual["outcome"]["status"], "succeeded");
+    let (status, _, cleared) =
+        conditional_request(&app, "PATCH", &path, peer, r#"{"execution_node":null}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["routine"].get("execution_node"), Some(&Value::Null));
+    let (status, _, unassigned) = conditional_request(&app, "POST", &manual_path, peer, "").await;
+    assert_eq!(status, StatusCode::OK, "{unassigned}");
+
+    let (_, _, history) =
+        conditional_request(&app, "GET", &format!("{path}/runs"), peer, "").await;
+    let runs = history["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 3);
+    let placement = |run_id: &str| {
+        &runs.iter().find(|run| run["id"] == run_id).unwrap()["run_spec"]["placement"]
+    };
+    assert_eq!(
+        placement(&claimed.run_id),
+        &json!({
+            "requested_node": "worker-label",
+            "requested_instance_id": "worker-instance",
+            "requested_node_status": "online",
+            "requested_node_ready": null,
+            "execution_instance_id": "routine-instance",
+            "execution_node_ready": true,
+            "fallback_reason": "placement_inactive",
+        })
+    );
+    assert_eq!(
+        placement(manual["outcome"]["run_id"].as_str().unwrap()),
+        &json!({
+            "requested_node": "routine-instance",
+            "requested_instance_id": "routine-instance",
+            "requested_node_status": "local",
+            "requested_node_ready": true,
+            "execution_instance_id": "routine-instance",
+            "execution_node_ready": true,
+            "fallback_reason": null,
+        })
+    );
+    let unassigned = placement(unassigned["outcome"]["run_id"].as_str().unwrap());
+    assert_eq!(unassigned.get("requested_node"), Some(&Value::Null));
+    assert_eq!(unassigned.get("fallback_reason"), Some(&Value::Null));
+    pool.close().await;
+    db.drop().await;
 }
 
 async fn conditional_request(
@@ -208,7 +319,7 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
     let root = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let app = conditional_router(pool.clone(), root.path());
+    let app = conditional_router(conditional_state(pool.clone(), root.path()));
     let loader = RoutineScriptLoader::new().unwrap();
     let store = super::helpers::routine_store(&pg_route_state(pool.clone(), None)).unwrap();
     for (mode, command, action) in [
@@ -330,13 +441,13 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     let pool = db.connect_and_migrate().await;
     sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('hook-agent', 'Hook', 'claude', '78595001')")
         .execute(&pool).await.unwrap();
-    let app = conditional_router(pool.clone(), root.path());
+    let app = conditional_router(conditional_state(pool.clone(), root.path()));
     let (status, headers, attached) = conditional_request(
         &app,
         "POST",
         "/api/routines",
         "100.64.0.1:1",
-        &json!({"script_ref":"event.js", "hook":true, "schedule":"@every 3600s",
+        &json!({"script_ref":"event.js", "hook":true, "schedule":"@every 3600s", "execution_node":"routine-instance",
                 "agent_id":"hook-agent", "execution_strategy":"persistent", "next_due_at":"2000-01-01T00:00:00Z", "checkpoint":{"$adk":"ignored"}})
         .to_string(),
     )
@@ -344,6 +455,7 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     assert_eq!(status, StatusCode::CREATED);
     let hook = attached["hook"]["path"].as_str().expect("hook path");
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(attached["routine"]["execution_node"], "routine-instance");
     let id = attached["routine"]["id"].as_str().unwrap();
     let due_at = &attached["routine"]["next_due_at"];
     let send = || conditional_request(&app, "POST", hook, "100.64.0.1:1", r#"{"value":42}"#);
@@ -402,6 +514,16 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
         .await
         .unwrap();
     assert_eq!(runs[0].result_json, Some(json!({"checkRan":true})));
+    let (status, _, updated) = conditional_request(
+        &app,
+        "PATCH",
+        &routine_path,
+        "100.64.0.1:1",
+        r#"{"execution_node":"another-instance"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["routine"]["execution_node"], "another-instance");
     assert_eq!(send().await.2, duplicate);
     let (_, _, history) = conditional_request(
         &app,
@@ -411,7 +533,14 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
         "",
     )
     .await;
-    assert_eq!(history["runs"].as_array().unwrap().len(), 2);
+    let runs = history["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2);
+    let hook_run = runs.iter().find(|run| run["id"] == run_id).unwrap();
+    assert_eq!(hook_run["run_spec"]["source"], "hook");
+    let placement = &hook_run["run_spec"]["placement"];
+    assert_eq!(placement["requested_node"], "routine-instance");
+    assert_eq!(placement["execution_instance_id"], "routine-instance");
+    assert_eq!(placement.get("execution_node_ready"), Some(&Value::Null));
     pool.close().await;
     db.drop().await;
 }
@@ -421,7 +550,7 @@ async fn conditional_routine_hook_refuses_unauthorized_requests_with_uniform_not
     let root = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let app = conditional_router(pool.clone(), root.path());
+    let app = conditional_router(conditional_state(pool.clone(), root.path()));
     let (_, _, attached) = conditional_request(
         &app,
         "POST",
