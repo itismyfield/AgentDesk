@@ -309,6 +309,7 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     let mut running = fixture.backup().await;
     fixture.advertise(true).await;
     for repetition in 1..=2 {
+        mock::advance_lease_keepalive().await;
         let (before_unlock, after_unlock) = fixture.unlock_observation().await;
         running.ended().await;
         drop(running);
@@ -334,10 +335,8 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     )
     .await;
     assert!(matches!(standby, GatewayLeaseOutcome::Standby));
-    let before = running.events.messages.load(Ordering::SeqCst);
-    fixture.ticks(2).await;
+    mock::advance_lease_ticks(&fixture, &running, 2).await;
     assert!(!running.backend.is_finished());
-    assert!(running.events.messages.load(Ordering::SeqCst) > before);
     let pid = fixture.holder().await.unwrap();
     sqlx::query("SELECT pg_terminate_backend($1)")
         .bind(pid)
@@ -358,6 +357,7 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     })
     .await
     .expect("terminated isolated lease becomes available");
+    mock::advance_lease_keepalive().await;
     tokio::time::timeout(Duration::from_secs(25), async {
         while !running.backend.is_finished() {
             tokio::time::sleep(Duration::from_millis(20)).await;

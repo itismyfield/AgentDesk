@@ -182,18 +182,12 @@ async fn successful_writes_do_not_need_receipt_or_restore_and_cannot_resubmit() 
                 "paste" => "paste-buffer",
                 _ => " Enter",
             };
-            let tail = format!(
-                "exec '{}' -L {} -f /dev/null \"$@\"",
-                f.real.display(),
-                f.socket
-            );
-            assert!(original.contains(&tail));
             let hook = format!(
-                "case \"$*\" in *'{needle}'*) '{}' -L {} -f /dev/null \"$@\" >/dev/null; exit 0;; esac\n",
+                "case \"$*\" in *'{needle}'*) '{}' -N -L {} \"$@\" >/dev/null; exit 0;; esac\n",
                 f.real.display(),
                 f.socket
             );
-            std::fs::write(&shim, original.replace(&tail, &(hook + &tail))).unwrap();
+            f.prepend_shim_commands(&hook);
         }
         let result = submit(&cap, &name, &pane.join("transcript"), true);
         std::fs::write(&shim, &original).unwrap();
@@ -397,20 +391,12 @@ async fn held_fifo(capped: bool, capture_failure: bool) {
     );
     let failed_capture = f.root.path().join("failed-capture");
     if capture_failure {
-        let shim = f.root.path().join("tmux");
-        let original = std::fs::read_to_string(&shim).unwrap();
-        let tail = format!(
-            "exec '{}' -L {} -f /dev/null \"$@\"",
-            f.real.display(),
-            f.socket
-        );
         let hook = format!(
             "for arg in \"$@\"; do\n  if [ \"$arg\" = capture-pane ] && [ ! -f '{}' ]; then\n    printf x > '{}'\n    exit 1\n  fi\ndone\n",
             failed_capture.display(),
             failed_capture.display(),
         );
-        assert!(original.contains(&tail));
-        std::fs::write(shim, original.replace(&tail, &(hook + &tail))).unwrap();
+        f.prepend_shim_commands(&hook);
     }
     let dir = pane.clone();
     let idle = path.clone();

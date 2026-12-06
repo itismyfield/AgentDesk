@@ -1722,6 +1722,7 @@ class TargetHealthContract(unittest.TestCase):
             with self.subTest(options=options), self.assertRaisesRegex(assertions.AssertionError, "> 1"):
                 self.probe(options=options, counters=counters)
 
+    @patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": '{"allowed_degraded_reasons":[]}'})
     def test_all_zero_bound_consumers_bind_thread_and_provider_in_real_runner(self):
         consumers = []
         for path in (ROOT / "tests/e2e/tui_relay/scenarios").glob("*.yaml"):

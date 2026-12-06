@@ -10,12 +10,8 @@ pub(super) fn redacted_thinking_transcript_event(
     _summary: Option<String>,
 ) -> SessionTranscriptEvent {
     SessionTranscriptEvent {
-        kind: SessionTranscriptEventKind::Thinking,
-        tool_name: None,
-        summary: None,
-        content: String::new(),
         status: Some("info".to_string()),
-        is_error: false,
+        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Thinking)
     }
 }
 

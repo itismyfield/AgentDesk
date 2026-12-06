@@ -159,14 +159,18 @@ pub(crate) async fn settle_filtered<P: DiscordPort>(
     proof_ids: &[u64],
     excluded: impl Fn(&SeenMessage) -> bool,
 ) -> Verdict {
+    #[cfg(not(any(test, feature = "test-support")))]
+    let (first_look, last_look) = (FIRST_LOOK, LAST_LOOK);
+    #[cfg(any(test, feature = "test-support"))]
+    let (first_look, last_look) = port.settlement_look_delays();
     let looks = async {
-        tokio::time::sleep(FIRST_LOOK).await;
+        tokio::time::sleep(first_look).await;
         if let Ok(seen) = scan(port, channel, anchor, payload, &excluded).await
             && let Some(verdict) = judge(&seen.exact, earlier_same_payload)
         {
             return verdict;
         }
-        tokio::time::sleep(LAST_LOOK - FIRST_LOOK).await;
+        tokio::time::sleep(last_look - first_look).await;
         match scan(port, channel, anchor, payload, &excluded).await {
             Err(reason) => Verdict::Unresolved(reason),
             Ok(seen) => match judge(&seen.exact, earlier_same_payload) {
