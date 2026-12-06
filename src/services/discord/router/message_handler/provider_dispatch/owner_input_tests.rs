@@ -997,6 +997,7 @@ mod early_hourglass {
     use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
     use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
     use crate::services::discord::queue_io::input_owner::ingress::{self, BEFORE_RESUME, Intake};
+    use crate::services::discord::synthetic_headless_message_id::INTERNAL_MESSAGE_ID_START;
     use crate::services::discord::turn_view_reconciler::{TurnViewReconciler, TurnViewTarget};
     use crate::services::discord::{SharedData, make_shared_data_for_tests};
     use crate::services::provider::ProviderKind;
@@ -1191,11 +1192,7 @@ mod early_hourglass {
                 Some(0),
             ),
             (
-                request(
-                    838_124,
-                    crate::services::discord::INTERNAL_MESSAGE_ID_START + 1,
-                    "please look",
-                ),
+                request(838_124, INTERNAL_MESSAGE_ID_START + 1, "please look"),
                 None,
             ),
         ];
