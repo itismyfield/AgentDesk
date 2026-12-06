@@ -144,7 +144,45 @@ fn started_before(stamp: &ProcessStamp, boot: StartIdentity) -> bool {
 
 pub(crate) struct HostOs;
 
+/// Foreground information alone misses suspended or background children of a shell.
+#[cfg(unix)]
+fn has_children(root: u32) -> Result<bool, RestoreUnverified> {
+    use crate::services::process;
+    use std::process::{Command, Stdio};
+    let unreadable = RestoreUnverified::ProcessUnreadable;
+    let mut command = Command::new("ps");
+    command
+        .args(["-eo", "pid=,ppid="])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    process::configure_child_process_group(&mut command);
+    let child = command.spawn().map_err(|_| unreadable)?;
+    let output =
+        process::wait_with_output_timeout(child, Duration::from_secs(2), "Herdr shell children")
+            .map_err(|_| unreadable)?;
+    if !output.status.success() {
+        return Err(unreadable);
+    }
+    let processes = std::str::from_utf8(&output.stdout).map_err(|_| unreadable)?;
+    let mut root_seen = false;
+    for line in processes.lines() {
+        let mut fields = line.split_whitespace().map(str::parse::<u32>);
+        match (fields.next(), fields.next(), fields.next()) {
+            (Some(Ok(pid)), Some(Ok(parent)), None) if pid != root && parent == root => {
+                return Ok(true);
+            }
+            (Some(Ok(pid)), Some(Ok(_)), None) => root_seen |= pid == root,
+            _ => return Err(unreadable),
+        }
+    }
+    root_seen.then_some(false).ok_or(unreadable)
+}
+
 impl ProcessOs for HostOs {
+    #[cfg(unix)]
+    fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
+        has_children(pid)
+    }
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
         #[cfg(unix)]
         {
