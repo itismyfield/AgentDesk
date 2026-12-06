@@ -157,7 +157,6 @@ class InventoryAndDraftTests(unittest.TestCase):
                 "uv-tool",
                 "rustup",
                 "homebrew",
-                "installer",
                 "remote-service",
                 "npx-always-latest",
                 "manual",

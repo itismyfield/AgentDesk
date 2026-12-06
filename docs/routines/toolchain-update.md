@@ -83,7 +83,7 @@ result is an unapproved version and fails before smoke:
   the manifest (`codex`, `ocx`), and successfully probe every corresponding binary.
 - PostgreSQL requires both `psql --version` and a matching server major from `SHOW server_version`.
   A strict apply therefore requires `AGENTDESK_DATABASE_URL` or `DATABASE_URL`.
-- Rust checks the actual rustup `stable` rustc/cargo pair; Homebrew hygiene tools and `opencode`
+- Rust checks the actual rustup `stable` rustc/cargo pair. Homebrew hygiene tools
   must load their version command.
 
 The smoke gate can also be run independently:

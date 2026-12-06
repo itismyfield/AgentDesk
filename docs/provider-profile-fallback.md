@@ -6,7 +6,6 @@ Managed Discord requests automatically use other registered accounts of the same
 provider_auth_fallbacks:
   codex: {fallback_profile: codex-backup, priority: [codex-team, codex-personal], include_remaining: true, cooldown_secs: 300}
   claude: {priority: [claude-work, claude-personal]}
-  qwen: {enabled: false}
 ```
 
 Order: configured channel/agent/provider primary → `fallback_profile` → `priority` in list order → remaining same-provider profiles sorted by ID; duplicates are removed. Defaults: enabled, remaining accounts included, 300-second cooldown. `include_remaining: false` restricts backups to explicit entries; `enabled: false` restores fixed-account routing. A named primary never implicitly falls back to the system `default`; list it explicitly if desired. Invalid/cross-provider references reject configuration. Explicitly referenced profiles must be detached before unlinking.

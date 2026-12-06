@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act, createRef } from "react";
+import { act, cloneElement, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -54,30 +54,29 @@ describe("Step2ProviderVerification", () => {
     document.body.appendChild(container);
     const root = createRoot(container);
 
-    await act(async () => {
-      root.render(
-        <Step2ProviderVerification
-          actionRow={ONBOARDING_WIZARD_STYLES.actionRow}
-          borderLight={ONBOARDING_WIZARD_STYLES.borderLight}
-          btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
-          btnSecondary={ONBOARDING_WIZARD_STYLES.btnSecondary}
-          checkingProviders={false}
-          commandBots={commandBots}
-          goToStep={goToStep}
-          isKo
-          onCheckProviders={onCheckProviders}
-          providerStatuses={providerStatuses}
-          providersReady={false}
-          step2Checklist={[
-            { key: "c1", label: "Claude 준비", ok: true, detail: "설치·인증 완료" },
-            { key: "c2", label: "Codex 로그인", ok: false, detail: "로그인 필요" },
-          ]}
-          stepBox={ONBOARDING_WIZARD_STYLES.stepBox}
-          stepHeadingRef={createRef<HTMLHeadingElement>()}
-          tr={ko}
-        />,
-      );
-    });
+    const verification = (
+      <Step2ProviderVerification
+        actionRow={ONBOARDING_WIZARD_STYLES.actionRow}
+        borderLight={ONBOARDING_WIZARD_STYLES.borderLight}
+        btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
+        btnSecondary={ONBOARDING_WIZARD_STYLES.btnSecondary}
+        checkingProviders={false}
+        commandBots={commandBots}
+        goToStep={goToStep}
+        isKo
+        onCheckProviders={onCheckProviders}
+        providerStatuses={providerStatuses}
+        providersReady={false}
+        step2Checklist={[
+          { key: "c1", label: "Claude 준비", ok: true, detail: "설치·인증 완료" },
+          { key: "c2", label: "Codex 로그인", ok: false, detail: "로그인 필요" },
+        ]}
+        stepBox={ONBOARDING_WIZARD_STYLES.stepBox}
+        stepHeadingRef={createRef<HTMLHeadingElement>()}
+        tr={ko}
+      />
+    );
+    await act(async () => root.render(verification));
 
     const orbit = container.querySelector<HTMLElement>('[data-testid="step2-model-orbit"]');
     expect(orbit).not.toBeNull();
@@ -115,6 +114,11 @@ describe("Step2ProviderVerification", () => {
     });
     expect(onCheckProviders).toHaveBeenCalledTimes(1);
     expect(goToStep).toHaveBeenCalledWith(3);
+
+    const missingCodex = { ...providerStatuses, codex: { installed: false, logged_in: false } };
+    expect(buildStep2ProviderStatusItems(["codex"], missingCodex, true, ko)[0]?.status).toBe("outage");
+    await act(async () => root.render(cloneElement(verification, { providerStatuses: missingCodex })));
+    expect(statusBoard?.textContent).toContain("미설치 1 · 준비됨 1");
 
     await act(async () => root.unmount());
   });

@@ -10853,7 +10853,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Provider id (claude, codex, antigravity)",
+        "description": "Provider id (claude, codex)",
         "location": "path",
         "required": true,
         "type": "string"
