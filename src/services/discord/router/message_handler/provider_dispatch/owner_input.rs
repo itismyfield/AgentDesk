@@ -33,6 +33,7 @@ use native_input::submit;
 
 mod busy_source;
 mod busy_turn;
+mod cold_retry;
 #[path = "../intake_turn/owned_busy.rs"]
 pub(in crate::services::discord) mod owned_busy;
 
@@ -1463,7 +1464,7 @@ pub(super) fn execute_front(
         crate::services::discord::inflight::row_removed::watch(turn.provider, turn.channel_id);
     let context = turn.clone();
     let inside = failure.guard_reply(reply.clone(), turn.cancel.clone());
-    let result = match take_owned(&turn, Some(claim), owner, inside) {
+    let result = match cold_retry::take(&turn, &sender, claim, owner, inside) {
         Some(Taken::Done(result)) => result,
         Some(Taken::Launch(guard)) => guard.finish(super::drive(turn, sender)),
         None => Err("NotSent(\"not_owned\")".into()),

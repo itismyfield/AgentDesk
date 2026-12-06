@@ -57,7 +57,9 @@ pub(in crate::services::claude_tui) fn submit_with_start(
         // failed load-buffer.
         match owner_input::ready_payload() {
             Ok(()) => {}
-            Err(owner_input::ReadyRefusal::Target(_)) => {
+            Err(
+                owner_input::ReadyRefusal::Target(_) | owner_input::ReadyRefusal::PaneUnobserved,
+            ) => {
                 return Outcome::NotSent(Veto::PaneUnavailable);
             }
             Err(owner_input::ReadyRefusal::Lease(_)) => {
