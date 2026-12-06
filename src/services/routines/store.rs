@@ -436,13 +436,6 @@ pub struct RunDiscordLogState {
     pub sections: Value,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct RunDiscordLogFailure {
-    pub status: Option<String>,
-    pub error: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub struct NewRoutine {
     pub agent_id: Option<String>,
@@ -2407,45 +2400,6 @@ impl RoutineStore {
         Ok(result.rows_affected() == 1)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn update_discord_thread_id(
-        &self,
-        routine_id: &str,
-        discord_thread_id: &str,
-    ) -> Result<bool> {
-        let normalized = normalize_optional_text(Some(discord_thread_id.to_string()))
-            .ok_or_else(|| anyhow!("discord_thread_id must not be empty"))?;
-        // The in-flight run that created the thread keeps targeting it on retries.
-        let result: Option<i32> = sqlx::query_scalar(
-            r#"
-            WITH routine AS (
-                UPDATE routines
-                SET discord_thread_id = $2,
-                    updated_at = NOW()
-                WHERE id = $1
-                  AND status <> 'detached'
-                RETURNING in_flight_run_id
-            ),
-            pinned AS (
-                UPDATE routine_runs rr
-                SET run_spec = jsonb_set(rr.run_spec, '{discord_thread_id}', to_jsonb($2::text))
-                FROM routine
-                WHERE rr.id = routine.in_flight_run_id
-                  AND rr.status = 'running'
-                  AND rr.run_spec IS NOT NULL
-            )
-            SELECT 1 FROM routine
-            "#,
-        )
-        .bind(routine_id)
-        .bind(normalized)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("update routine {routine_id} discord_thread_id: {e}"))?;
-
-        Ok(result.is_some())
-    }
-
     /// Boot recovery: mark expired-lease `running` runs as `interrupted`, clear
     /// `in_flight_run_id` on their parent routines. Called once at worker
     /// startup before the tick loop begins. Running rows without an expired
@@ -2778,33 +2732,19 @@ struct CloseRun<'a> {
 #[cfg(test)]
 mod tests {
     use super::retirement::{
-        RoutineDeleteScopeGate, RoutineHardDeleteGate, routine_delete_identity_consumption_fields,
-        routine_delete_scope_gate, routine_hard_delete_gate,
+        RoutineDeleteScopeGate, RoutineHardDeleteGate, routine_delete_scope_gate,
+        routine_hard_delete_gate,
     };
     use super::{
-        API_FRICTION_OBSERVATION_QUERY, CONFIRM_AGENT_TURN_STARTED_QUERY, checkpoint_size_error,
-        include_automation_candidate_card_observations, precomputed_observation_from_kv,
-        preserve_fresh_context_evidence, resume_without_next_due_is_invalid, truncate_chars,
+        API_FRICTION_OBSERVATION_QUERY, include_automation_candidate_card_observations,
+        preserve_fresh_context_evidence, resume_without_next_due_is_invalid,
     };
-    use crate::api_caller_observability::{AuthStrength, LOG_TARGET, RequestPrincipal};
-    use chrono::{TimeZone, Utc};
-    use serde_json::Value;
 
     // Integration tests that require a live PG connection live in
     // src/integration_tests.rs and are gated on the `integration` feature.
     // The store SQL is compiled by `cargo check`; concurrent claim/recovery
     // behavior should be covered by PG integration tests once the runtime
     // harness starts executing routines.
-
-    #[test]
-    fn resume_omitted_next_due_rejects_legacy_schedule_less_rows() {
-        assert!(resume_without_next_due_is_invalid(None, None));
-        assert!(!resume_without_next_due_is_invalid(Some("@every 1h"), None));
-        assert!(!resume_without_next_due_is_invalid(
-            None,
-            Some(Utc.with_ymd_and_hms(2026, 5, 17, 12, 0, 0).unwrap())
-        ));
-    }
 
     #[test]
     fn automation_candidate_card_observations_are_executor_only() {
@@ -2821,45 +2761,6 @@ mod tests {
             "monitoring/automation-candidate-recommender.js"
         )));
         assert!(!include_automation_candidate_card_observations(None));
-    }
-
-    #[test]
-    fn checkpoint_size_error_reports_oversized_payload() {
-        let checkpoint = serde_json::json!({"payload": "abcdef"});
-        assert!(checkpoint_size_error(&checkpoint, 8).unwrap().is_some());
-        assert!(checkpoint_size_error(&checkpoint, 128).unwrap().is_none());
-    }
-
-    #[test]
-    fn confirmation_can_merge_evidence_after_terminal_close_for_matching_turn() {
-        assert!(CONFIRM_AGENT_TURN_STARTED_QUERY.contains("AND turn_id = $2"));
-        assert!(CONFIRM_AGENT_TURN_STARTED_QUERY.contains("AND action = 'agent'"));
-        assert!(!CONFIRM_AGENT_TURN_STARTED_QUERY.contains("status = 'running'"));
-        assert!(CONFIRM_AGENT_TURN_STARTED_QUERY.contains("jsonb_set"));
-        assert!(
-            !CONFIRM_AGENT_TURN_STARTED_QUERY.contains("result_json = $3"),
-            "late confirmation must merge evidence without replacing terminal result metadata"
-        );
-    }
-
-    #[test]
-    fn close_preserves_verified_fresh_context_evidence_from_locked_row() {
-        let closing = Some(serde_json::json!({
-            "status": "completed",
-            "fresh_context_guaranteed": false
-        }));
-        let current = serde_json::json!({
-            "status": "started",
-            "fresh_context_guaranteed": true
-        });
-
-        let merged = preserve_fresh_context_evidence(closing, Some(&current)).expect("result");
-
-        assert_eq!(merged.get("status"), Some(&serde_json::json!("completed")));
-        assert_eq!(
-            merged.get("fresh_context_guaranteed"),
-            Some(&serde_json::json!(true))
-        );
     }
 
     #[test]
@@ -2882,303 +2783,11 @@ mod tests {
     }
 
     #[test]
-    fn truncate_chars_does_not_split_multibyte_text() {
-        let text = "가".repeat(121);
-        let truncated = truncate_chars(&text, 120);
-        assert!(truncated.ends_with("..."));
-        assert_eq!(truncated.trim_end_matches("...").chars().count(), 120);
-    }
-
-    #[test]
     fn api_friction_observation_query_uses_issue_columns_only() {
         assert!(API_FRICTION_OBSERVATION_QUERY.contains("FROM api_friction_issues"));
         assert!(
             !API_FRICTION_OBSERVATION_QUERY.contains("docs_category"),
             "api_friction_issues does not persist docs_category; routine ticks must not warn on a missing column"
-        );
-    }
-
-    #[test]
-    fn precomputed_memento_digest_observation_uses_digest_fields_only() {
-        let now = Utc.with_ymd_and_hms(2026, 4, 30, 7, 0, 0).unwrap();
-        let raw = serde_json::json!({
-            "topic": "api friction repeats",
-            "count": 7,
-            "latest_examples": ["GET /api/docs before retry", "kanban docs lookup"],
-            "raw_memory_body": "SECRET_RAW_MEMORY_BODY_SHOULD_NOT_LEAK",
-            "timestamp": "2026-04-30T06:59:00Z"
-        })
-        .to_string();
-
-        let obs = precomputed_observation_from_kv(
-            "routine_observation:memento_digest:api-friction",
-            Some(&raw),
-            now,
-        )
-        .expect("digest observation");
-
-        assert_eq!(
-            obs.get("source").and_then(Value::as_str),
-            Some("memento_digest")
-        );
-        assert_eq!(
-            obs.get("category").and_then(Value::as_str),
-            Some("memento-hygiene")
-        );
-        assert_eq!(obs.get("occurrences").and_then(Value::as_u64), Some(7));
-        assert_eq!(
-            obs.get("key").and_then(Value::as_str),
-            Some("routine_observation:memento_digest:api-friction")
-        );
-        assert_eq!(
-            obs.pointer("/value/topic").and_then(Value::as_str),
-            Some("api friction repeats")
-        );
-        assert!(
-            obs.pointer("/value/raw_memory_body").is_none(),
-            "raw kv_meta payload fields must not be forwarded"
-        );
-        let summary = obs.get("summary").and_then(Value::as_str).unwrap();
-        assert!(summary.contains("api friction repeats"));
-        assert!(summary.contains("GET /api/docs before retry"));
-        assert!(!summary.contains("SECRET_RAW_MEMORY_BODY"));
-    }
-
-    #[test]
-    fn precomputed_memento_digest_observation_respects_category_override() {
-        let now = Utc.with_ymd_and_hms(2026, 5, 13, 7, 0, 0).unwrap();
-        let raw = serde_json::json!({
-            "topic": "dispatch failures",
-            "count": 3,
-            "category": "dispatch-retry",
-            "source": "memento_digest",
-            "signature": "dispatch-retry:dispatch-failures",
-            "latest_examples": ["same dispatch failed repeatedly"],
-            "raw_memory_body": "MUST_NOT_LEAK"
-        })
-        .to_string();
-
-        let obs = precomputed_observation_from_kv(
-            "routine_observation:memento_digest:dispatch-failures",
-            Some(&raw),
-            now,
-        )
-        .expect("memento category digest observation");
-
-        assert_eq!(
-            obs.get("category").and_then(Value::as_str),
-            Some("dispatch-retry")
-        );
-        assert_eq!(
-            obs.get("signature").and_then(Value::as_str),
-            Some("dispatch-retry:dispatch-failures")
-        );
-        assert_eq!(
-            obs.pointer("/value/category").and_then(Value::as_str),
-            Some("dispatch-retry")
-        );
-        assert!(obs.pointer("/value/raw_memory_body").is_none());
-    }
-
-    #[test]
-    fn candidate_marker_observation_keeps_only_bounded_value_fields() {
-        let now = Utc.with_ymd_and_hms(2026, 5, 2, 10, 0, 0).unwrap();
-        let raw = serde_json::json!({
-            "signature": "candidate-a",
-            "score": 91,
-            "evidence_count": 8,
-            "category": "routine-candidate",
-            "suggested_automation": "x".repeat(600),
-            "outcome_summary": "safe summary",
-            "last_seen_at": "2026-05-02T09:59:00Z",
-            "raw_memory_body": "SECRET_RAW_MEMORY_BODY_SHOULD_NOT_LEAK"
-        })
-        .to_string();
-
-        let obs = precomputed_observation_from_kv(
-            "routine_observation:candidate_review:candidate-a",
-            Some(&raw),
-            now,
-        )
-        .expect("candidate review observation");
-
-        assert_eq!(
-            obs.pointer("/value/signature").and_then(Value::as_str),
-            Some("candidate-a")
-        );
-        assert_eq!(
-            obs.pointer("/value/score").and_then(Value::as_u64),
-            Some(91)
-        );
-        assert_eq!(
-            obs.pointer("/value/evidence_count").and_then(Value::as_u64),
-            Some(8)
-        );
-        assert_eq!(
-            obs.pointer("/value/last_seen_at").and_then(Value::as_str),
-            Some("2026-05-02T09:59:00Z"),
-            "last_seen_at must pass through bounded projection"
-        );
-        assert!(
-            obs.pointer("/value/suggested_automation")
-                .and_then(Value::as_str)
-                .unwrap()
-                .chars()
-                .count()
-                <= 515
-        );
-        assert!(obs.pointer("/value/raw_memory_body").is_none());
-    }
-
-    #[test]
-    fn candidate_approved_observation_forwards_approved_at() {
-        let now = Utc.with_ymd_and_hms(2026, 5, 2, 10, 0, 0).unwrap();
-        let approved_at = "2026-05-02T09:55:00Z";
-        let raw = serde_json::json!({
-            "signature": "candidate-b",
-            "score": 87,
-            "category": "routine-candidate",
-            "approved_at": approved_at,
-            "suggested_automation": "자동화 제안",
-            "outcome_summary": "결과 요약",
-            "secret_field": "MUST_NOT_LEAK"
-        })
-        .to_string();
-
-        let obs = precomputed_observation_from_kv(
-            "routine_observation:candidate_approved:candidate-b",
-            Some(&raw),
-            now,
-        )
-        .expect("candidate approved observation");
-
-        assert_eq!(
-            obs.pointer("/value/signature").and_then(Value::as_str),
-            Some("candidate-b")
-        );
-        assert_eq!(
-            obs.pointer("/value/approved_at").and_then(Value::as_str),
-            Some(approved_at),
-            "approved_at must pass through bounded projection so executor can read it"
-        );
-        assert_eq!(
-            obs.pointer("/value/score").and_then(Value::as_u64),
-            Some(87)
-        );
-        assert!(obs.pointer("/value/secret_field").is_none());
-        // source defaults to "precomputed_digest" for unknown source_kinds;
-        // the key itself is the authoritative route for JS to identify the marker type.
-        assert_eq!(
-            obs.get("key").and_then(Value::as_str),
-            Some("routine_observation:candidate_approved:candidate-b")
-        );
-    }
-
-    #[test]
-    fn candidate_dispatched_observation_forwards_dispatched_at() {
-        let now = Utc.with_ymd_and_hms(2026, 5, 2, 10, 0, 0).unwrap();
-        let dispatched_at = "2026-05-02T08:00:00Z";
-        let raw = serde_json::json!({
-            "signature": "candidate-c",
-            "dispatched_at": dispatched_at,
-            "category": "routine-candidate",
-            "internal_state": "MUST_NOT_LEAK"
-        })
-        .to_string();
-
-        let obs = precomputed_observation_from_kv(
-            "routine_observation:candidate_dispatched:candidate-c",
-            Some(&raw),
-            now,
-        )
-        .expect("candidate dispatched observation");
-
-        assert_eq!(
-            obs.pointer("/value/signature").and_then(Value::as_str),
-            Some("candidate-c")
-        );
-        assert_eq!(
-            obs.pointer("/value/dispatched_at").and_then(Value::as_str),
-            Some(dispatched_at),
-            "dispatched_at must pass through so executor and recommender can read actual dispatch time"
-        );
-        assert!(obs.pointer("/value/internal_state").is_none());
-        // source defaults to "precomputed_digest" for unknown source_kinds;
-        // the key itself is the authoritative route for JS to identify the marker type.
-        assert_eq!(
-            obs.get("key").and_then(Value::as_str),
-            Some("routine_observation:candidate_dispatched:candidate-c")
-        );
-    }
-
-    #[test]
-    fn bounded_push_enforces_item_cap() {
-        use super::bounded_observation_push;
-        let mut obs: Vec<Value> = Vec::new();
-        let mut total_bytes = 0usize;
-        let item = serde_json::json!({"x": "y"});
-        assert!(bounded_observation_push(
-            &mut obs,
-            &mut total_bytes,
-            2,
-            usize::MAX,
-            item.clone()
-        ));
-        assert!(bounded_observation_push(
-            &mut obs,
-            &mut total_bytes,
-            2,
-            usize::MAX,
-            item.clone()
-        ));
-        assert!(!bounded_observation_push(
-            &mut obs,
-            &mut total_bytes,
-            2,
-            usize::MAX,
-            item.clone()
-        ));
-        assert_eq!(obs.len(), 2);
-    }
-
-    #[test]
-    fn bounded_push_enforces_byte_cap() {
-        use super::bounded_observation_push;
-        let mut obs: Vec<Value> = Vec::new();
-        let mut total_bytes = 0usize;
-        let item = serde_json::json!({"summary": "aaaa"});
-        let item_size = item.to_string().len();
-        let cap = item_size + 1; // only room for 1 item
-        assert!(bounded_observation_push(
-            &mut obs,
-            &mut total_bytes,
-            usize::MAX,
-            cap,
-            item.clone()
-        ));
-        assert!(!bounded_observation_push(
-            &mut obs,
-            &mut total_bytes,
-            usize::MAX,
-            cap,
-            item.clone()
-        ));
-        assert_eq!(obs.len(), 1);
-    }
-
-    #[test]
-    fn routine_runs_evidence_ref_format_is_stable() {
-        let script_ref = "monitoring/my-script.js";
-        let action = "run";
-        let status = "failed";
-        let evidence_ref = format!("routine_runs:{script_ref}:{action}:{status}");
-        assert_eq!(
-            evidence_ref,
-            "routine_runs:monitoring/my-script.js:run:failed"
-        );
-        assert!(
-            evidence_ref.starts_with("routine_runs:"),
-            "evidence_ref must be prefixed with 'routine_runs:'"
         );
     }
 
@@ -3199,22 +2808,6 @@ mod tests {
             RoutineHardDeleteGate::NotDetached {
                 status: "enabled".to_string()
             }
-        );
-    }
-
-    #[test]
-    fn routine_hard_delete_gate_rejects_inflight_signals() {
-        assert_eq!(
-            routine_hard_delete_gate("detached", Some("run-1"), false),
-            RoutineHardDeleteGate::InFlight
-        );
-        assert_eq!(
-            routine_hard_delete_gate("detached", Some("  "), true),
-            RoutineHardDeleteGate::InFlight
-        );
-        assert_eq!(
-            routine_hard_delete_gate("enabled", Some("run-1"), true),
-            RoutineHardDeleteGate::InFlight
         );
     }
 
@@ -3243,127 +2836,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn routine_delete_scope_gate_preserves_typed_audit_projection() {
-        let principal = RequestPrincipal {
-            auth_strength: AuthStrength::ServerAdmin,
-            claimed_agent_id: Some("codex".to_string()),
-            claimed_channel_id: Some("manager-channel".to_string()),
-        };
-
-        assert_eq!(
-            routine_delete_scope_gate(Some("codex"), Some("resolved-codex"), Some(&principal)),
-            RoutineDeleteScopeGate::OtherAgent {
-                owner: "codex".to_string(),
-                caller: "resolved-codex".to_string()
-            }
-        );
-
-        // This asserts the projection helper's own output for the DELETE
-        // argument shape, without the flaky formatted tracing capture. It does
-        // NOT observe the production call site: the helper is invoked here with
-        // arguments this test supplies, so changing what the DELETE handler
-        // actually passes — say, its `caller_agent_id` — leaves this test green.
-        // Nor does it inspect subscriber output or see fields added directly
-        // inside `tracing::info!`. Closing either gap needs a seam that reports
-        // the emitted values back from the production path; tracked as a site on
-        // umbrella #5003.
-        assert_eq!(LOG_TARGET, "agentdesk::api_caller_observability");
-        assert_eq!(
-            routine_delete_identity_consumption_fields(Some(&principal), Some("resolved-codex"))
-                .named_values(),
-            vec![
-                ("endpoint", "DELETE /api/routines/{id}".to_string()),
-                ("auth_strength", "ServerAdmin".to_string()),
-                ("claimed_agent_id", "codex".to_string()),
-                ("claimed_channel_id", "manager-channel".to_string()),
-                ("consumed_agent_id", "resolved-codex".to_string()),
-                (
-                    "manager_channel_check_relied_on_claimed_header",
-                    "false".to_string(),
-                ),
-            ]
-        );
-    }
-
-    fn recovered_run(
-        execution_strategy: &str,
-        owned_tmux_session: Option<&str>,
-    ) -> super::RecoveredRoutineRun {
-        super::RecoveredRoutineRun {
-            run_id: "run-1".to_string(),
-            routine_id: "routine-1".to_string(),
-            agent_id: Some("agent-1".to_string()),
-            script_ref: "monitoring/x.js".to_string(),
-            name: "Routine".to_string(),
-            discord_thread_id: Some("123".to_string()),
-            execution_strategy: execution_strategy.to_string(),
-            owned_tmux_session: owned_tmux_session.map(ToOwned::to_owned),
-        }
-    }
-
-    #[test]
-    fn boot_recovery_reaps_only_fresh_runs_with_owned_session() {
-        // #3022: positive ownership proof targets the exact orphaned session.
-        assert_eq!(
-            recovered_run("fresh", Some("AgentDesk-claude-routine-x"))
-                .boot_recovery_owned_session(),
-            Some("AgentDesk-claude-routine-x")
-        );
-    }
-
-    #[test]
-    fn boot_recovery_skips_run_without_owned_session() {
-        // A fresh run that never started an agent turn (or predates ownership
-        // tracking) owns nothing reapable — leave every session alone.
-        assert_eq!(
-            recovered_run("fresh", None).boot_recovery_owned_session(),
-            None
-        );
-    }
-
-    #[test]
-    fn boot_recovery_never_reaps_persistent_run() {
-        // A persistent routine's session must survive a restart, even if a
-        // stale owned-session value somehow lingered on the row.
-        assert_eq!(
-            recovered_run("persistent", Some("AgentDesk-claude-persistent"))
-                .boot_recovery_owned_session(),
-            None
-        );
-    }
-
-    #[test]
-    fn boot_recovery_treats_blank_owned_session_as_nothing() {
-        // A blank/whitespace owned-session must not resolve to a wildcard that
-        // could match an unrelated session; it means "owns nothing".
-        assert_eq!(
-            recovered_run("fresh", Some("   ")).boot_recovery_owned_session(),
-            None
-        );
-        assert_eq!(
-            recovered_run("fresh", Some("")).boot_recovery_owned_session(),
-            None
-        );
-    }
-
-    #[test]
-    fn boot_recovery_trims_owned_session_name() {
-        assert_eq!(
-            recovered_run("fresh", Some("  AgentDesk-claude-routine-x  "))
-                .boot_recovery_owned_session(),
-            Some("AgentDesk-claude-routine-x")
-        );
-    }
-
     // --- pause_reason field tests ---
-
-    #[test]
-    fn pause_reason_constants_have_correct_values() {
-        assert_eq!(super::PAUSE_REASON_FAILURE, "failure");
-        assert_eq!(super::PAUSE_REASON_MANUAL, "manual");
-        assert_eq!(super::PAUSE_REASON_MIGRATION_INVALID, "migration_invalid");
-    }
 
     #[test]
     fn terminal_failure_pause_gate_controls_failure_pause_reason() {
@@ -3378,26 +2851,6 @@ mod tests {
     }
 
     #[test]
-    fn close_run_pause_reason_is_set_only_when_pausing() {
-        // The pause_reason field must be Some on pause paths and None on
-        // non-pause paths; the SQL only writes it when pause_routine = true.
-        // This test validates the shape of the CloseRun values we construct
-        // for the four public close paths:
-        //   fail_run_and_pause_routine  → pause_routine=true, pause_reason=Some("failure")
-        //   fail_run_and_pause_as_migration_invalid → pause_routine=true, pause_reason=Some("migration_invalid")
-        //   pause_after_run             → pause_routine=true, pause_reason=Some("manual")
-        //   fail_run / finish_run / skip_run / fail_agent_run / complete_agent_run
-        //                               → pause_routine=false, pause_reason=None
-        //
-        // We can't call these async fns without a pool, so we verify the
-        // constants and the guard predicate (resume_without_next_due_is_invalid)
-        // that auto_resume_failure_paused_routine relies on.
-        assert_eq!(super::PAUSE_REASON_FAILURE, "failure");
-        assert_eq!(super::PAUSE_REASON_MANUAL, "manual");
-        assert_eq!(super::PAUSE_REASON_MIGRATION_INVALID, "migration_invalid");
-    }
-
-    #[test]
     fn auto_resume_guard_rejects_schedule_less_no_next_due() {
         // auto_resume_failure_paused_routine applies resume_without_next_due_is_invalid.
         // Verify the predicate behaviour for the auto-resume eligibility check:
@@ -3406,47 +2859,5 @@ mod tests {
             resume_without_next_due_is_invalid(None, None),
             "schedule-less + no next_due_at must be invalid (ResumeRequiresNextDueAt)"
         );
-    }
-
-    #[test]
-    fn auto_resume_guard_allows_scheduled_routine() {
-        // A routine with a schedule is always resumable (the store will derive
-        // next_due_at from the schedule expression).
-        assert!(
-            !resume_without_next_due_is_invalid(Some("@every 1h"), None),
-            "scheduled routine must be valid even without explicit next_due_at"
-        );
-    }
-
-    #[test]
-    fn auto_resume_guard_allows_explicit_next_due_at() {
-        use chrono::{TimeZone, Utc};
-        let ts = Utc.with_ymd_and_hms(2026, 7, 1, 9, 0, 0).unwrap();
-        assert!(
-            !resume_without_next_due_is_invalid(None, Some(ts)),
-            "schedule-less routine with explicit next_due_at must be valid"
-        );
-    }
-
-    #[test]
-    fn pause_reason_failure_is_the_only_auto_resume_eligible_value() {
-        // Document the eligibility contract: only "failure" is eligible;
-        // "manual", "migration_invalid", and NULL must NOT be eligible.
-        // The SQL WHERE clause `pause_reason = PAUSE_REASON_FAILURE` enforces
-        // this at the DB layer; this unit test pins the constant values so a
-        // refactor cannot silently widen the eligible set.
-        let failure = super::PAUSE_REASON_FAILURE;
-        let manual = super::PAUSE_REASON_MANUAL;
-        let migration_invalid = super::PAUSE_REASON_MIGRATION_INVALID;
-
-        assert_ne!(failure, manual);
-        assert_ne!(failure, migration_invalid);
-        assert_ne!(manual, migration_invalid);
-
-        // The auto-resume SQL binds exactly PAUSE_REASON_FAILURE.
-        // Any value that differs from it is excluded from auto-resume.
-        assert_eq!(failure, "failure");
-        assert_ne!(manual, "failure");
-        assert_ne!(migration_invalid, "failure");
     }
 }

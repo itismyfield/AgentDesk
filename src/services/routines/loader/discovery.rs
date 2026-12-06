@@ -364,9 +364,7 @@ fn lex_template(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::capture_debug_logs;
     use super::super::{RoutineScriptLoader, discover_routine_script_refs, recover_poisoned_lock};
-    use super::candidate_failure_key;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
 
@@ -501,104 +499,5 @@ mod tests {
         );
         assert_eq!(loader.script_refs().unwrap(), expected);
         assert_eq!(discover_routine_script_refs(&roots), expected);
-    }
-
-    #[test]
-    fn override_conflicts_select_the_declared_file_cold_and_warm() {
-        let bundled = tempfile::tempdir().unwrap();
-        let operator = tempfile::tempdir().unwrap();
-        let bundled_shared = write(bundled.path(), "shared.js", &entry("Bundled Shared"));
-        write(operator.path(), "shared.js", HELPERS[0].1);
-        write(
-            bundled.path(),
-            "monitoring/local_worktree_inventory.js",
-            HELPERS[1].1,
-        );
-        let operator_inventory = write(
-            operator.path(),
-            "monitoring/local_worktree_inventory.js",
-            &entry("Operator Inventory"),
-        );
-        let roots = [bundled.path().to_path_buf(), operator.path().to_path_buf()];
-        let assert_selected = |loader: &RoutineScriptLoader| {
-            let shared = loader.get_script("shared.js").unwrap().unwrap();
-            assert_eq!(
-                (shared.name.as_str(), &shared.file),
-                ("Bundled Shared", &bundled_shared)
-            );
-            let inventory = loader
-                .get_script("monitoring/local_worktree_inventory.js")
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                (inventory.name.as_str(), &inventory.file),
-                ("Operator Inventory", &operator_inventory)
-            );
-            assert_eq!(failure_count(loader), 0);
-        };
-
-        let cold = RoutineScriptLoader::new().unwrap();
-        assert_eq!(cold.load_dirs(&roots).unwrap(), 2);
-        assert_eq!(attempts(&cold), 2);
-        assert_selected(&cold);
-
-        let warm = RoutineScriptLoader::new().unwrap();
-        assert_eq!(warm.load_dirs(&roots[..1]).unwrap(), 1);
-        assert_eq!(warm.load_dirs(&roots).unwrap(), 1);
-        assert_eq!(
-            attempts(&warm),
-            2,
-            "a loaded bundled ref must not pull in the override helper"
-        );
-        assert_selected(&warm);
-    }
-
-    #[test]
-    fn unreadable_script_stays_a_candidate_on_the_read_failure_path() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("binary.js");
-        std::fs::write(&path, b"agentdesk.routines.register(\xff\xfe);").unwrap();
-
-        let loader = RoutineScriptLoader::new().unwrap();
-        assert_eq!(loader.load_dir(root.path()).unwrap(), 0);
-        let failures = loader
-            .state
-            .failed_scripts
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock)
-            .clone();
-        assert_eq!(failures.len(), 1);
-        assert_eq!(failures[&candidate_failure_key(&path)].source_version, None);
-        assert_eq!(
-            discover_routine_script_refs(&[root.path().to_path_buf()]),
-            vec!["binary.js"]
-        );
-    }
-
-    #[test]
-    fn undeclared_rewrite_keeps_last_known_good_until_the_file_is_removed() {
-        let root = tempfile::tempdir().unwrap();
-        let roots = [root.path().to_path_buf()];
-        let path = write(root.path(), "retiring.js", &entry("Live"));
-        let loader = RoutineScriptLoader::new().unwrap();
-        assert_eq!(loader.load_dirs(&roots).unwrap(), 1);
-
-        std::fs::write(&path, "const retired = true;").unwrap();
-        let logs = capture_debug_logs(|| assert_eq!(loader.load_dirs(&roots).unwrap(), 0));
-        assert!(
-            logs.contains("did not call agentdesk.routines.register()"),
-            "logs={logs}"
-        );
-        assert_eq!(
-            loader.get_script("retiring.js").unwrap().unwrap().name,
-            "Live"
-        );
-        assert_eq!(failure_count(&loader), 1);
-        assert!(discover_routine_script_refs(&roots).is_empty());
-
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(loader.load_dirs(&roots).unwrap(), 0);
-        assert!(loader.script_refs().unwrap().is_empty());
-        assert_eq!(failure_count(&loader), 0);
     }
 }

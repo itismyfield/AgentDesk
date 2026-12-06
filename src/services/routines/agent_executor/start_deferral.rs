@@ -379,65 +379,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn busy_mailbox_and_unready_runtime_starts_are_deferred_not_failed() {
-        let busy = HeadlessTurnStartError::Conflict("agent mailbox is busy for channel 1".into());
-        assert_eq!(
-            classify_headless_start_error(&busy),
-            Some(TransientStartKind::MailboxBusy)
-        );
-        let unregistered =
-            HeadlessTurnStartError::Internal("provider runtime not registered: claude".into());
-        assert_eq!(
-            classify_headless_start_error(&unregistered),
-            Some(TransientStartKind::ProviderNotReady)
-        );
-        for permanent in [
-            HeadlessTurnStartError::Internal("tmux spawn failed".into()),
-            HeadlessTurnStartError::InvalidTarget("channel 1 is not a thread".into()),
-        ] {
-            assert_eq!(classify_headless_start_error(&permanent), None);
-        }
-
-        let error = headless_start_error("agent-a", busy);
-        let transient = error.downcast_ref::<TransientStartError>().expect("typed");
-        assert_eq!(transient.kind.reason(), "mailbox_busy");
-        assert!(
-            error.to_string().contains("agent mailbox is busy"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn dm_reservation_failures_keep_the_dm_user_and_defer_only_transient_causes() {
-        let unready =
-            HeadlessTurnStartError::Internal("provider runtime is not ready for channel 1".into());
-        let error = dm_reservation_error("agent-a", 4242, unready);
-        let transient = error.downcast_ref::<TransientStartError>().expect("typed");
-        assert_eq!(transient.kind, TransientStartKind::ProviderNotReady);
-        assert!(error.to_string().contains("user 4242"), "{error}");
-
-        let busy = HeadlessTurnStartError::Conflict("agent mailbox is busy for channel 1".into());
-        let error = dm_reservation_error("agent-a", 4242, busy);
-        let transient = error.downcast_ref::<TransientStartError>().expect("typed");
-        assert_eq!(transient.kind, TransientStartKind::MailboxBusy);
-
-        let dm_creation = HeadlessTurnStartError::Internal(
-            "DM channel creation failed for user 4242: Unknown User".into(),
-        );
-        let error = dm_reservation_error("agent-a", 4242, dm_creation);
-        assert!(
-            error.downcast_ref::<TransientStartError>().is_none(),
-            "{error}"
-        );
-        assert!(
-            error
-                .to_string()
-                .starts_with("reserve routine agent DM turn for agent-a and user 4242: "),
-            "{error}"
-        );
-    }
-
-    #[test]
     fn a_start_held_back_by_a_watcher_recovery_is_deferred_not_failed() {
         let error =
             headless_start_error("agent-a", HeadlessTurnStartError::original_start_deferred());

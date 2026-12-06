@@ -1,6 +1,6 @@
 //! Test hooks the routine executor reads; ROOT fixtures install their values.
 use super::*;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::VecDeque;
 
 /// A start the fixture already reserved: only the reserved turn id and its channel.
@@ -14,7 +14,6 @@ tokio::task_local! {
     /// Scripted starts in order: `None` refuses before admission, `Some` is handed to the owner.
     pub static STARTS: RefCell<VecDeque<Option<ReservedStart>>>;
     pub static OWNER: crate::services::turn_orchestrator::ChannelMailboxHandle;
-    pub static LEGACY_TEARDOWNS: Cell<usize>;
 }
 
 /// The next scripted start, outside a `STARTS` scope `None` so the real launch runs.

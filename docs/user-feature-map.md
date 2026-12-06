@@ -211,7 +211,6 @@ needs_live: `true`
 
 needs_live: `true`
 
-- 기존 시험 정의: `src/services/routines/discord_log.rs::render_run_log_sections_keeps_stable_order_and_sanitizes_code_fences`
 - 기존 시험 정의: `src/services/routines/reliability_pg_tests.rs::logged_unicode_object_completion_and_next_due_run_persist_pg`
 - 기존 시험 정의: `src/services/routines/reliability_pg_tests.rs::slot_missed_during_startup_grace_runs_exactly_once_after_it_pg`
 

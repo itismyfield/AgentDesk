@@ -313,9 +313,13 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
         assert_eq!(outcomes.len(), 1, "{case}");
         assert_eq!(outcomes[0].status, "succeeded", "{case}: {:?}", outcomes[0]);
         let runs = store.list_runs(&routine.id, 10).await.unwrap();
+        let run = runs
+            .iter()
+            .find(|run| run.id == outcomes[0].run_id)
+            .unwrap();
         for key in ["started", "js_inputs", "js_action", "outcome"] {
             assert!(
-                runs[0].discord_log_sections[key].is_string(),
+                run.discord_log_sections[key].is_string(),
                 "{case}: missing diagnostic {key}"
             );
         }
@@ -353,15 +357,12 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
                 && !content.contains("fixture-")
                 && !result.to_string().contains("fixture-")
         );
-        let failure = store
-            .get_run_discord_log_failure(&outcomes[0].run_id)
-            .await
-            .unwrap();
-        if case == "publish_failed" {
-            assert!(failure.is_some(), "posting failure must persist");
-        } else {
-            assert!(failure.is_none(), "{case}: {failure:?}");
-        }
+        assert_eq!(
+            run.discord_log_status.as_deref() == Some("failed"),
+            case == "publish_failed",
+            "{case}: {:?}",
+            run.discord_log_error
+        );
         assert_eq!(
             requests.lock().unwrap().len(),
             if case == "missing" { 1 } else { 2 },

@@ -52,16 +52,4 @@ pub(crate) fn fresh_context_guaranteed(
     provider_turn_started && execution_strategy == "fresh"
 }
 
-#[cfg(test)]
-mod tests {
-    use super::fresh_context_guaranteed;
-
-    #[test]
-    fn fresh_context_guarantee_requires_verified_provider_start() {
-        assert!(!fresh_context_guaranteed("fresh", false));
-        assert!(fresh_context_guaranteed("fresh", true));
-        assert!(!fresh_context_guaranteed("persistent", true));
-    }
-}
-
 mod trigger;

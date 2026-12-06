@@ -3,8 +3,6 @@
 use anyhow::{Error, Result};
 use serde_json::Value;
 
-#[cfg(any(test, feature = "test-support"))]
-use super::RunDiscordLogFailure;
 use super::{RoutineStore, RunDiscordLogState};
 
 impl RoutineStore {
@@ -39,27 +37,6 @@ impl RoutineStore {
         .map_err(|e| run_log_query_error("record routine discord log result", run_id, e))?;
 
         Ok(result.rows_affected() == 1)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn get_run_discord_log_failure(
-        &self,
-        run_id: &str,
-    ) -> Result<Option<RunDiscordLogFailure>> {
-        let state: Option<RunDiscordLogFailure> = sqlx::query_as(
-            r#"
-            SELECT discord_log_status AS status,
-                   discord_log_error AS error
-            FROM routine_runs
-            WHERE id = $1
-              AND discord_log_status = 'failed'
-            "#,
-        )
-        .bind(run_id)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| run_log_query_error("load routine run discord log failure", run_id, e))?;
-        Ok(state)
     }
 
     pub async fn record_run_discord_log_section(
