@@ -192,7 +192,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 | 결정 단계(우선순위) | 좌표 | 내용 |
 |---|---|---|
 | 1. 에이전트 채널 바인딩 | `src/services/channel_roles/config_projection.rs:51-79`(`find_channel_binding`), `:81-91`(`binding_provider`), `src/services/channel_roles.rs:35` | `agents[].channels`의 provider 키 → 채널 provider → 에이전트 provider |
-| 2. 채널 이름 접미사 | `src/services/discord/settings/validation.rs:4-33`(`channel_supports_provider`), `src/config.rs:1783`(`provider_from_channel_suffix`), `src/domain/provider/catalog/rows.rs:132`(`-ag`) | 바인딩이 없을 때 쓴다. `-ag` → antigravity |
+| 2. 채널 이름 접미사 | `src/services/discord/settings/validation.rs:4-33`(`channel_supports_provider`), `src/config.rs:1291`(`provider_from_channel_suffix`), `src/domain/provider/catalog/rows.rs:132`(`-ag`) | 바인딩이 없을 때 쓴다. `-ag` → antigravity |
 | 3. 기본 provider | `src/services/provider/runtime.rs:88-110` | org schema가 없을 때만 쓴다 |
 | DM | `validation.rs:10-12` | antigravity 봇 DM이면 provider는 Antigravity다 |
 | 스레드 | `src/services/tui_o/cutover.rs:181,210` | 부모가 antigravity인 스레드는 자기 destination과 세션 키를 갖는다. ACP actor도 destination마다 따로 둔다 |

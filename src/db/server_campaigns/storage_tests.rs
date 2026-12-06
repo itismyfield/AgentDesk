@@ -911,7 +911,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     }
     // Each later file leaves (or, with `!`, drops) at least one object of its own,
     // so a partial apply cannot pass.
-    let expected: [(i64, &[&str]); 43] = [
+    let expected: [(i64, &[&str]); 45] = [
         (
             163,
             &["table:channel_home_preferences", "constraint:chp_mode_home"],
@@ -1114,6 +1114,14 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         (203, &["table:transcript_rotation_requests"]),
         (204, &["column:message_outbox.custody_notice_validated"]),
         (205, &["table:release_notes"]),
+        (
+            206,
+            &[
+                "table:hosted_resume_targets",
+                "table:hosted_resume_plans",
+                "table:hosted_resume_attempt_auth",
+            ],
+        ),
         (207, &["index:idx_session_transcripts_dispatch_id"]),
         (
             208,
@@ -1123,6 +1131,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "table:a2ui_fallback_parts",
             ],
         ),
+        (209, &["table:decision_publications"]),
     ];
     assert_eq!(
         expected
@@ -1162,6 +1171,20 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             );
         }
     }
+    let previous = Migrator::with_migrations(
+        embedded
+            .iter()
+            .filter(|migration| migration.version != 206)
+            .cloned()
+            .collect(),
+    );
+    let mut old_connection = pool.acquire().await.unwrap();
+    assert!(matches!(
+        previous.run_direct(None, &mut *old_connection, false).await,
+        Err(sqlx::migrate::MigrateError::VersionMissing(206))
+    ));
+    old_connection.close().await.unwrap();
+    postgres::migrate(&pool).await.unwrap();
     let status = postgres::migration_status(&pool).await.unwrap();
     assert!(status.pending_versions.is_empty());
     assert!(status.missing_from_resolved.is_empty());

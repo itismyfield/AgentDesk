@@ -345,4 +345,5 @@ pub(super) const OTHER_LIVE_NOTICE: &str =
 
 pub(super) const FALLBACK_NOTICE: &str = "같은 세션을 이어갈 기록이 없어 새 세션으로 시작합니다(맥락 소실). 새 설정은 새 세션에 적용됩니다.";
 
-pub(super) const HERDR_NOTICE: &str = "Herdr 채널로 바뀌어 같은 세션 재기동을 하지 않습니다. 저장한 설정은 다음 세션 기동 때 적용됩니다.";
+pub(super) const HERDR_NOTICE: &str =
+    "현재 대화는 유지됩니다. 저장한 설정은 다음 세션을 시작할 때 적용됩니다.";

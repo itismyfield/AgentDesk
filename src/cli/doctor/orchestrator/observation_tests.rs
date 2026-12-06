@@ -1,3 +1,4 @@
+use super::discord_checks::discord_bot_check_from_health;
 use super::*;
 use CheckStatus::{Fail, Pass, Warn};
 use stale_mailbox_repair::apply_stale_mailbox_fixes_with_post;
@@ -84,6 +85,64 @@ fn snapshot(body: Value) -> HealthSnapshot {
         body: Some(body),
         error: None,
     }
+}
+
+#[test]
+fn provider_bindings_module_preserves_health_evidence() {
+    let cfg = config::Config::default();
+    let health = snapshot(json!({
+        "providers": [
+            {"name": "slack", "connected": false},
+            {"name": "discord", "connected": true},
+            {"name": "slack", "connected": false},
+            {"name": "discord", "connected": false},
+        ]
+    }));
+
+    let check = super::provider_bindings::check_provider_bindings(&cfg, &health);
+
+    assert_eq!(check.id, "provider_bindings");
+    assert_eq!(check.status, Warn);
+    assert_eq!(check.severity, Severity::Warning);
+    assert_eq!(
+        check.evidence,
+        Some(json!({
+            "bindings": [],
+            "duplicate_providers": ["discordx2", "slackx2"],
+            "disconnected_providers": ["discord", "slack"],
+            "missing_channels": [],
+            "missing_runtime_providers": [],
+            "missing_auth_hints": [],
+        }))
+    );
+}
+
+#[test]
+fn qwen_checks_keep_doctor_contract() {
+    let temp = tempfile::tempdir().unwrap();
+    let defaults_path = temp.path().join("settings.json");
+    fs::write(&defaults_path, "{}").unwrap();
+    let _defaults =
+        crate::config::TestEnvVarGuard::set_path("QWEN_CODE_SYSTEM_DEFAULTS_PATH", &defaults_path);
+
+    let snapshot = snapshot(json!({"providers": [{"name": "qwen"}]}));
+    let checks = build_provider_checks(&config::Config::default(), &snapshot);
+    let qwen_checks: Vec<_> = checks
+        .iter()
+        .filter(|check| check.id.starts_with("provider_qwen_"))
+        .collect();
+    assert_eq!(
+        qwen_checks.iter().map(|check| check.id).collect::<Vec<_>>(),
+        [
+            "provider_qwen_settings",
+            "provider_qwen_auth",
+            "provider_qwen_runtime",
+        ],
+    );
+    let settings = qwen_checks[0];
+    let expected_path = format!("system defaults={}", defaults_path.display());
+    assert_eq!(settings.status, Pass);
+    assert_eq!(settings.path.as_deref(), Some(expected_path.as_str()));
 }
 
 fn replace(body: &mut Value, key: &str, value: Option<Value>) {
@@ -189,7 +248,7 @@ fn observations_preserve_unmeasured_diagnostics() {
     ] {
         let mut body = fixture();
         replace(&mut body, "degraded_reasons", value);
-        let check = check_degraded_reasons(&snapshot(body.clone()));
+        let check = runtime_checks::check_degraded_reasons(&snapshot(body.clone()));
         assert_eq!(check.status, expected, "{body}");
         if !field.is_empty() {
             assert_eq!(check.fix_safety, FixSafety::NotFixable);
@@ -197,7 +256,7 @@ fn observations_preserve_unmeasured_diagnostics() {
             assert!(check.detail.contains("unmeasured"));
             let mut degraded = body.clone();
             degraded["status"] = json!("degraded");
-            let server = check_server_running(&snapshot(degraded.clone()));
+            let server = runtime_checks::check_server_running(&snapshot(degraded.clone()));
             assert!(server.detail.contains("unmeasured"));
             assert!(
                 server
@@ -213,7 +272,10 @@ fn observations_preserve_unmeasured_diagnostics() {
                     .contains("unmeasured")
             );
         }
-        assert_eq!(check_server_running(&snapshot(body.clone())).status, Pass);
+        assert_eq!(
+            runtime_checks::check_server_running(&snapshot(body.clone())).status,
+            Pass
+        );
         assert_eq!(
             discord_bot_check_from_health("injected", &body).status,
             Pass

@@ -1,6 +1,39 @@
 use super::*;
 use crate::services::tui_o::writer::actor::notice_work::EVALUATIONS;
 
+#[tokio::test(start_paused = true)]
+async fn pending_notice_does_not_raise_waiting_alarm() {
+    let c = Case::new("pending-waiting-alarm");
+    let mut actor = c.open();
+    let frame = c.frame();
+    let key = registration(&c.path, &c.logical, "foreign", 8911, false);
+    history::v2::Registry::runtime()
+        .unwrap()
+        .prepare(NAMESPACE, &registered_input(&key, &frame))
+        .unwrap();
+    append(&c.path, &row("pending-notice", &frame));
+    let fresh = actor.read_sources_for_test();
+    actor.prepare_notices_for_test(&fresh).await;
+    actor.observe_waiting_for_test(true);
+
+    let overdue = WAIT_LIMIT_FOR_TEST + std::time::Duration::from_secs(1);
+    tokio::time::advance(overdue).await;
+    actor.prepare_notices_for_test(&[]).await;
+    actor.observe_waiting_for_test(true);
+    assert!(actor.waiting_incident_for_test().is_none());
+    let pending = actor.progress_for_test().notice_pending;
+    assert_eq!(pending.count, 1);
+    assert_eq!(pending.oldest_since.unwrap().elapsed(), overdue);
+
+    append(&c.path, &body("body-after-pending", "later answer"));
+    let fresh = actor.read_sources_for_test();
+    actor.prepare_notices_for_test(&fresh).await;
+    actor.observe_waiting_for_test(true);
+    tokio::time::advance(overdue).await;
+    actor.observe_waiting_for_test(true);
+    assert!(actor.waiting_incident_for_test().is_some());
+}
+
 async fn evaluations(actor: &mut Host) -> usize {
     EVALUATIONS.with(|c| c.set((0, 0)));
     actor.prepare_notices_for_test(&[]).await;

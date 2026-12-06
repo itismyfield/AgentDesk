@@ -326,7 +326,7 @@ fn read_restore_off(transport: &dyn HerdrTransport, endpoint: &HerdrEndpoint) ->
 }
 
 /// The stored location names exactly this endpoint.
-fn on_endpoint(location: &HostedLocation, endpoint: &HerdrEndpoint) -> bool {
+pub(super) fn on_endpoint(location: &HostedLocation, endpoint: &HerdrEndpoint) -> bool {
     location.execution_node == endpoint.execution_node()
         && location.endpoint_config_key == endpoint.config_key()
         && std::path::Path::new(&location.socket_addr) == endpoint.socket_path()
@@ -1267,6 +1267,22 @@ pub(crate) mod residue {
             return Err(format!("snapshot answered by {answered:?}"));
         }
         contract::labeled_snapshot(&call, outcome)
+    }
+
+    pub(crate) fn close_workspace_on(
+        transport: &dyn HerdrTransport,
+        witness: &ServerWitness,
+        next_id: &AtomicU64,
+        workspace_id: &str,
+    ) -> bool {
+        let call = next_call(
+            next_id,
+            HerdrRequest::WorkspaceClose {
+                workspace_id: workspace_id.to_owned(),
+                close_group: false,
+            },
+        );
+        deliver_close(transport, witness, &call) == CloseEffect::Acknowledged
     }
 
     /// Exactly one workspace carries the label, with one tab and one pane, and that pane is the residue.

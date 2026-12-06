@@ -11,15 +11,18 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use self::input_notices::NoticeOrigin;
+use self::{exclusions::Exclusions, input_notices::NoticeOrigin};
 use super::rotation::BoundaryEvidence;
 use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
 
+pub(in crate::services::tui_o) mod exclusion_reason;
+mod exclusions;
 pub mod input_notices;
 mod piece;
 pub use piece::PieceRecord;
+mod replay;
 mod reply_to;
 // Test seams for the ledger notice tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
@@ -233,7 +236,7 @@ pub struct LedgerState {
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     reply_tos: BTreeMap<u64, u64>,
     latest: HashMap<(UnitKey, u32), u64>,
-    excluded: BTreeMap<UnitKey, String>,
+    excluded: Exclusions,
     gc: HashMap<SourceId, Vec<(u64, u64)>>,
     resolved: HashMap<SourceId, (u64, Option<Box<BoundaryEvidence>>)>,
     violation: Option<String>,
@@ -311,58 +314,7 @@ impl LedgerState {
     }
 
     pub fn excluded(&self, unit_key: &UnitKey) -> Option<&str> {
-        self.excluded.get(unit_key).map(String::as_str)
-    }
-
-    /// Native tools whose recorded disposition must survive a runtime switch change.
-    pub fn card_tool_keys(&self) -> std::collections::BTreeSet<UnitKey> {
-        self.excluded
-            .iter()
-            .filter(|(key, reason)| {
-                key.kind == super::super::shadow::UnitKind::Tool
-                    && !key.native_key.contains('#')
-                    && reason.as_str() == "tool_call_card"
-            })
-            .map(|(key, _)| key.clone())
-            .collect()
-    }
-
-    /// Historical panel tools and native tool pieces are boundaries, never card backfill.
-    pub fn non_card_tool_keys(&self) -> std::collections::BTreeSet<UnitKey> {
-        let excluded = self
-            .excluded
-            .iter()
-            .filter(|(_, reason)| reason.as_str() != "tool_call_card")
-            .map(|(key, _)| key);
-        excluded
-            .chain(self.latest.keys().map(|(key, _)| key))
-            .filter(|key| {
-                key.kind == super::super::shadow::UnitKind::Tool && !key.native_key.contains('#')
-            })
-            .cloned()
-            .collect()
-    }
-
-    pub fn summary_turn_marks(&self) -> std::collections::BTreeSet<String> {
-        self.excluded
-            .iter()
-            .filter(|(_, reason)| reason.as_str() == "turn_summary_open")
-            .map(|(key, _)| key.native_key.clone())
-            .collect()
-    }
-
-    pub fn disposed_unit_hashes(&self) -> std::collections::BTreeSet<u64> {
-        self.excluded
-            .keys()
-            .chain(self.latest.keys().map(|(key, _)| key))
-            .filter(|key| {
-                matches!(
-                    key.kind,
-                    super::super::shadow::UnitKind::Body | super::super::shadow::UnitKind::Tool
-                )
-            })
-            .map(crate::services::tui_o::writer::turn_summary::unit_hash)
-            .collect()
+        self.excluded.get(unit_key)
     }
 
     pub fn approval(&self, rejected_serial: u64) -> Option<&ResumeApproval> {
@@ -474,6 +426,15 @@ impl LedgerState {
     }
 
     pub(super) fn apply(&mut self, at: DateTime<Utc>, entry: LedgerEntry) {
+        self.apply_with_posted_payload(at, entry, false);
+    }
+
+    fn apply_with_posted_payload(
+        &mut self,
+        at: DateTime<Utc>,
+        entry: LedgerEntry,
+        posted_payload_nonblank: bool,
+    ) {
         match entry {
             LedgerEntry::InputNotice { entry } => {
                 input_notices::settlement::apply(self, at, *entry);
@@ -593,7 +554,7 @@ impl LedgerState {
                     unit_key,
                     piece_index,
                     payload,
-                    posted_payload_nonblank: false,
+                    posted_payload_nonblank,
                     anchor_id,
                     epoch,
                     prepared_at: at,
@@ -630,7 +591,10 @@ impl LedgerState {
                 self.resolve(serial, PieceOutcome::Unresolved(reason), at)
             }
             LedgerEntry::Excluded { unit_key, reason } => {
-                self.excluded.insert(unit_key, reason);
+                self.excluded.record(
+                    unit_key,
+                    exclusion_reason::ExclusionReason::from_owned(reason),
+                );
             }
             LedgerEntry::SpoolGc {
                 source,
@@ -794,7 +758,7 @@ pub(super) fn recover_withdrawing(
     initial_anchor: u64,
     unsent: Option<&Unsent>,
 ) -> Result<(LedgerState, bool), StoreError> {
-    replay(path, initial_anchor, unsent, || {})
+    replay::run(path, initial_anchor, unsent, || {})
 }
 
 /// The last complete line is the one `unsent` names and nothing it follows is still open.
@@ -809,61 +773,7 @@ fn recover_with_tail(
     initial_anchor: u64,
     before_truncate: impl FnMut(),
 ) -> Result<LedgerState, StoreError> {
-    replay(path, initial_anchor, None, before_truncate).map(|(state, _)| state)
-}
-
-fn replay(
-    path: &Path,
-    initial_anchor: u64,
-    unsent: Option<&Unsent>,
-    mut before_truncate: impl FnMut(),
-) -> Result<(LedgerState, bool), StoreError> {
-    let mut state = LedgerState::starting_at(initial_anchor);
-    let file = OpenOptions::new().read(true).write(true).open(path)?;
-    // Refuse recovery while an operator is writing; replay, the withdraw check and every cut share
-    // this handle.
-    let file = super::durable::LockedFile::try_lock(file)?;
-    let mut reader = BufReader::new(&*file);
-    let (mut offset, mut line) = (0u64, Vec::new());
-    // The last complete line waits here until the next read shows whether it ends the file.
-    let mut held: Option<(u64, LedgerLine)> = None;
-    loop {
-        line.clear();
-        let read = reader.read_until(b'\n', &mut line)?;
-        if read == 0 {
-            let Some((start, last)) = held else {
-                return Ok((state, false));
-            };
-            if withdrawable(&state, &last.entry, unsent) {
-                #[cfg(any(test, feature = "test-support"))]
-                super::durable::fault::strike(path, super::durable::fault::Step::Cut)?;
-                reader.get_ref().set_len(start)?;
-                #[cfg(any(test, feature = "test-support"))]
-                super::durable::fault::strike(path, super::durable::fault::Step::CutSync)?;
-                reader.get_ref().sync_all()?;
-                #[cfg(any(test, feature = "test-support"))]
-                super::durable::fault::note_withdrawn(path);
-                return Ok((state, true));
-            }
-            state.apply(last.at, last.entry);
-            return Ok((state, false));
-        }
-        if line.last() != Some(&b'\n') {
-            if let Some((_, last)) = held {
-                state.apply(last.at, last.entry);
-            }
-            before_truncate();
-            reader.get_ref().set_len(offset)?;
-            reader.get_ref().sync_all()?;
-            return Ok((state, false));
-        }
-        let parsed: LedgerLine = serde_json::from_slice(&line)
-            .map_err(|error| damage(format!("ledger byte {offset}: {error}")))?;
-        if let Some((_, last)) = held.replace((offset, parsed)) {
-            state.apply(last.at, last.entry);
-        }
-        offset += read as u64;
-    }
+    replay::run(path, initial_anchor, None, before_truncate).map(|(state, _)| state)
 }
 
 #[cfg(test)]

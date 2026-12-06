@@ -1302,23 +1302,13 @@ pub(super) async fn handle_text_message(
             memento_context_loaded,
         )
         .await;
-        let cli_was_just_spawned = cli_just_spawned_for_emit(tmux_session_name.as_deref());
-        let recovery_message_count = session_retry_context
-            .as_ref()
-            .map(|ctx| ctx.recovery_message_count())
-            .filter(|&count| count > 0);
-        emit_session_strategy_lifecycle(
-            shared,
-            channel_id,
-            &turn_id,
-            adk_session_key.as_deref(),
-            active_dispatch_id_for_prompt.as_deref(),
-            session_id.as_deref(),
+        let selected_strategy = (
+            session_id.clone(),
             session_strategy_reason,
-            cli_was_just_spawned,
-            recovery_message_count,
-        )
-        .await;
+            session_retry_context
+                .as_ref()
+                .map(|ctx| ctx.recovery_message_count()),
+        );
 
         // General recall stays model-owned; session anchors use the native instruction layer.
         let memory_settings = settings::memory_settings_for_binding(role_binding.as_ref());
@@ -1894,6 +1884,15 @@ pub(super) async fn handle_text_message(
             &provider,
             channel_id.get(),
             adk_session_key.as_deref(),
+        )
+        .await;
+        emit_planned_session_strategy(
+            shared,
+            channel_id,
+            &turn_id,
+            adk_session_key.as_deref(),
+            active_dispatch_id_for_prompt.as_deref(),
+            (&selected_strategy, &turn_host, &provider, tmux_session_name.as_deref()),
         )
         .await;
         use crate::services::discord::inflight::{StartEntry, stamp_process_driver_start};

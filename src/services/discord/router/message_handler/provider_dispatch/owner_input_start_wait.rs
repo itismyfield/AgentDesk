@@ -1,8 +1,9 @@
 //! Exact host observation for a queued start and its held-front watch.
 use super::{
-    ChannelId, ChannelMailboxHandle, FrontClaim, ProviderKind, Screen, Shared, TurnHost, Value,
-    claude_handoff, owned_busy::dead_bound, start_target,
+    ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
+    Value, claude_handoff, owned_busy::dead_bound, start_target,
 };
+use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
 pub(super) enum Observed {
     Legacy,
@@ -35,6 +36,39 @@ impl super::Wait {
             Self::Go | Self::Reject(_) => None,
         }
     }
+}
+
+pub(super) async fn note_wait(
+    cause: Option<Screen>,
+    shared: &Shared,
+    channel: ChannelId,
+    (mailbox, front): (&ChannelMailboxHandle, &Front),
+    context: Option<&Value>,
+) {
+    let Some(cause) = cause else { return };
+    super::held_watch::readiness::start_clock(mailbox, channel.get(), front, cause).await;
+    let Some(context) = context.filter(|context| context["origin"] == "routine") else {
+        return;
+    };
+    let reason = match cause {
+        Screen::Ready => return,
+        Screen::Blocked => "screen_blocked",
+        Screen::ActiveTurn => "active_turn",
+        Screen::Gone => "pane_gone",
+        Screen::Unknown => "readiness_unknown",
+    };
+    use super::super::super::super::turn_start::discord_turn_id;
+    let turn_id = discord_turn_id(
+        channel,
+        poise::serenity_prelude::MessageId::new(front.1.message_id),
+    );
+    observe_agent_start(
+        shared.pg_pool.as_ref(),
+        context.get("metadata"),
+        &turn_id,
+        AgentObservation::Wait(reason),
+    )
+    .await;
 }
 
 /// The durable hold a start reads before any reserve: a prior process's Herdr row or an unread one
