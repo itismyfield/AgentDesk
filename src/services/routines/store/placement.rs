@@ -76,15 +76,23 @@ async fn observe_requested_node(
     lease_ttl_secs: i64,
 ) -> anyhow::Result<(Option<String>, Option<&'static str>)> {
     let rows: Vec<(String, bool)> = sqlx::query_as(
-        "SELECT instance_id, COALESCE(status = 'online' AND
-                 EXTRACT(EPOCH FROM statement_timestamp() - last_heartbeat_at) <= $2::bigint, FALSE)
-         FROM worker_nodes
-         WHERE instance_id = $1 OR labels ? $1
-         ORDER BY (instance_id = $1) DESC
+        "SELECT instance_id, online
+         FROM (
+             SELECT instance_id,
+                    COALESCE(
+                        status = 'online'
+                        AND EXTRACT(EPOCH FROM statement_timestamp() - last_heartbeat_at) <= $2::bigint,
+                        FALSE
+                    ) AS online
+             FROM worker_nodes
+             WHERE instance_id = $1 OR labels ? $1
+         ) matched
+         ORDER BY (instance_id = $1) DESC, (instance_id = $3 OR online) DESC
          LIMIT 2",
     )
     .bind(selector)
     .bind(lease_ttl_secs)
+    .bind(local_instance_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| anyhow::anyhow!("observe routine execution node {selector}: {error}"))?;
@@ -93,8 +101,12 @@ async fn observe_requested_node(
     let Some((instance_id, online)) = rows.next() else {
         return Ok((None, Some("missing")));
     };
-    // An instance ID takes precedence over labels. A shared label is ambiguous.
-    if instance_id != selector && rows.next().is_some() {
+    // Exact instance ID wins over labels; a single active label match ignores stale offline rows.
+    let first_active = online || instance_id == local_instance_id;
+    if instance_id != selector
+        && let Some((second_id, second_online)) = rows.next()
+        && first_active == (second_online || second_id == local_instance_id)
+    {
         return Ok((None, Some("ambiguous")));
     }
     let status = if instance_id == local_instance_id {
