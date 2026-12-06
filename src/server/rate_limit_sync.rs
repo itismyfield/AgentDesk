@@ -14,10 +14,18 @@ use crate::services::dispatch_gate;
 use crate::services::platform::apply_binary_resolution;
 
 pub(crate) mod backoff;
+mod codex_usage;
+mod openai_usage;
+
+pub(super) use codex_usage::fetch_codex_oauth_usage;
+#[cfg(test)]
+pub(super) use codex_usage::parse_codex_oauth_usage_buckets;
+use openai_usage::fetch_openai_rate_limits;
+
+use super::rate_limit_fetch;
 use super::rate_limit_headers::{parse_header_i64, parse_header_reset};
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
-    fetch_codex_oauth_usage, fetch_openai_rate_limits, parse_claude_oauth_usage_buckets,
     refresh_dispatch_gate_snapshots, upsert_rate_limit_cache_entry,
 };
 
@@ -427,7 +435,7 @@ pub(super) async fn fetch_claude_oauth_usage(token: &str) -> Result<Buckets, any
     }
 
     let data: serde_json::Value = resp.json().await?;
-    Ok(parse_claude_oauth_usage_buckets(&data))
+    Ok(rate_limit_fetch::parse_claude_oauth_usage_buckets(&data))
 }
 
 /// Fetch Grok CLI billing usage for a named provider profile.
@@ -473,6 +481,87 @@ mod tests {
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
+    }
+
+    #[test]
+    fn codex_oauth_usage_keeps_window_bucket_contract() {
+        use super::codex_usage::parse_codex_oauth_usage_buckets;
+        use serde_json::json;
+
+        let cases = [
+            (
+                "inclusive 5h and 1d boundaries",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 18000, "used_percent": 12.49, "reset_at": 1000},
+                    "secondary_window": {"limit_window_seconds": 86400, "used_percent": 12.5, "reset_at": 2000}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":12,"remaining":88,"reset":1000}),
+                    json!({"name":"1d","limit":100,"used":13,"remaining":87,"reset":2000}),
+                ],
+            ),
+            (
+                "one second past each boundary in response order",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 86401, "used_percent": 99.5, "reset_at": 3000},
+                    "secondary_window": {"limit_window_seconds": 18001, "used_percent": 0.49, "reset_at": 4000}
+                }}),
+                vec![
+                    json!({"name":"7d","limit":100,"used":100,"remaining":0,"reset":3000}),
+                    json!({"name":"1d","limit":100,"used":0,"remaining":100,"reset":4000}),
+                ],
+            ),
+            (
+                "missing and nonnumeric window fields",
+                json!({"rate_limit": {
+                    "primary_window": {},
+                    "secondary_window": {"limit_window_seconds": "86401", "used_percent": "25", "reset_at": null}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":null,"remaining":null,"reset":null}),
+                    json!({"name":"7d","limit":100,"used":null,"remaining":null,"reset":null}),
+                ],
+            ),
+            ("missing rate_limit", json!({}), vec![]),
+        ];
+
+        for (case, response, expected) in cases {
+            assert_eq!(
+                parse_codex_oauth_usage_buckets(&response),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn openai_rate_limits_keep_header_bucket_contract() {
+        use super::openai_usage::buckets_from_headers;
+
+        let mut headers = HeaderMap::new();
+        headers.insert("x-ratelimit-limit-tokens", "1000".parse().unwrap());
+        headers.insert("x-ratelimit-limit-requests", "60".parse().unwrap());
+        headers.insert("x-ratelimit-remaining-requests", "42".parse().unwrap());
+        headers.insert(
+            "x-ratelimit-reset-requests",
+            "2000-01-01T00:00:00Z".parse().unwrap(),
+        );
+
+        let requests = serde_json::json!({
+            "name": "requests", "limit": 60, "used": 18, "remaining": 42, "reset": 946_684_800,
+        });
+        let tokens = serde_json::json!({
+            "name": "tokens", "limit": 1000, "used": 0, "remaining": 1000, "reset": 0,
+        });
+        assert_eq!(
+            buckets_from_headers(&headers),
+            vec![requests, tokens.clone()]
+        );
+
+        headers.remove("x-ratelimit-limit-requests");
+        assert_eq!(buckets_from_headers(&headers), vec![tokens]);
+        headers.remove("x-ratelimit-limit-tokens");
+        assert!(buckets_from_headers(&headers).is_empty());
     }
 
     #[test]
