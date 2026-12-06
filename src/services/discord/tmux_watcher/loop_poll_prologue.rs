@@ -198,6 +198,7 @@ pub(super) async fn poll_watcher_output_or_continue(
         return PollOutcome::ContinueWatcherLoop;
     };
     let source_witness = watcher_source_witness(watcher_provider, tmux_session_name, output_path);
+    let claude_read = ClaudeWatcherRead::capture(watcher_provider, tmux_session_name, channel_id);
     let source_generation_mtime_ns = read_generation_file_mtime_ns(tmux_session_name);
 
     let read_result = tokio::time::timeout(
@@ -255,6 +256,13 @@ pub(super) async fn poll_watcher_output_or_continue(
             source_file_identity,
         )
     });
+    let source_authority = WatcherSourceAuthority {
+        source_file: source_file_identity,
+        generation_mtime_ns: source_generation_mtime_ns,
+        reset_incarnation: source_frontier_token.reset_incarnation,
+        source_stamp,
+        claude_read,
+    };
 
     let bytes_available = data.len().saturating_add(all_data.len());
     let poll_decision = if bytes_available == 0 {
@@ -418,45 +426,34 @@ pub(super) async fn poll_watcher_output_or_continue(
     let post_terminal_payload_contains_assistant_event = post_terminal_payload
         .as_deref()
         .is_some_and(|payload| watcher_batch_contains_assistant_event(payload.as_bytes()));
-    // Probe the pane only after a Legacy terminal relay with no inflight row.
-    let post_terminal_pane_actively_streaming = turn_result_relayed
+    let post_terminal_reacquired = turn_result_relayed
         && post_terminal_inflight_missing
-        && !crate::services::tui_o::turn_mode::transcript_turns(channel_id.get())
-        && watcher_pane_actively_streaming(tmux_session_name, context.host);
-    if post_terminal_pane_actively_streaming {
-        // Self-heal: a live turn lost its inflight but kept streaming post-terminal;
-        // re-establish a watcher-owned inflight (reusing the restored turn's persisted ids).
-        let restored_panel = post_terminal_state
-            .restored_turn
-            .as_ref()
-            .and_then(|turn| turn.status_message_id);
-        let restored_placeholder = post_terminal_state
-            .restored_turn
-            .as_ref()
-            .and_then(|turn| (turn.current_msg_id.get() != 0).then_some(turn.current_msg_id));
-        let reacquired = reacquire_under_transition(&shared, channel_id, || {
-            reacquire_watcher_inflight_for_active_stream(
-                watcher_provider,
-                channel_id,
-                tmux_session_name,
-                output_path,
-                data_start_offset,
-                restored_panel,
-                restored_placeholder,
+        && !paused.load(Ordering::Acquire)
+        && epoch_snapshot == pause_epoch.load(Ordering::Acquire)
+        && reacquire_from_claude_transcript(
+            shared,
+            channel_id,
+            tmux_session_name,
+            output_path,
+            source_authority,
+            data_start_offset..current_offset,
+            (
+                post_terminal_state
+                    .restored_turn
+                    .as_ref()
+                    .and_then(|turn| turn.status_message_id),
+                post_terminal_state.restored_turn.as_ref().and_then(|turn| {
+                    (turn.current_msg_id.get() != 0).then_some(turn.current_msg_id)
+                }),
                 restored_injected_prompt_message_id,
-            )
-        });
-        if reacquired && !active_stream_inflight_reacquire_logged {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!(
-                "  [{ts}] 🩹 watcher: re-acquired watcher-owned inflight for actively-streaming pane after post-terminal output without inflight (channel {}, tmux={}, range {}..{})",
-                channel_id.get(),
-                tmux_session_name,
-                data_start_offset,
-                current_offset
-            );
-            active_stream_inflight_reacquire_logged = true;
-        }
+            ),
+        );
+    if post_terminal_reacquired && !active_stream_inflight_reacquire_logged {
+        tracing::warn!(
+            %channel_id, tmux_session_name, data_start_offset, current_offset,
+            "watcher re-acquired inflight from a current Claude transcript after terminal delivery"
+        );
+        active_stream_inflight_reacquire_logged = true;
     }
     // #3154: a deferred synthetic turn-start pending for this channel means
     // the per-channel worker has not yet saved the matching inflight; keep
@@ -474,7 +471,7 @@ pub(super) async fn poll_watcher_output_or_continue(
             ssh_direct_prompt_pending,
             external_input_lease_present,
             post_terminal_payload_contains_assistant_event,
-            post_terminal_pane_actively_streaming,
+            post_terminal_reacquired,
             pending_synthetic_start_present,
         ) && !post_terminal_payload_allows_external_relay;
     if post_terminal_payload_allows_external_relay {
@@ -565,12 +562,7 @@ pub(super) async fn poll_watcher_output_or_continue(
         data,
         data_start_offset,
         epoch_snapshot,
-        source_authority: WatcherSourceAuthority {
-            source_file: source_file_identity,
-            generation_mtime_ns: source_generation_mtime_ns,
-            reset_incarnation: source_frontier_token.reset_incarnation,
-            source_stamp,
-        },
+        source_authority,
     }
 }
 

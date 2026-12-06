@@ -811,29 +811,31 @@ pub fn save_inflight_state_in_root(root: &Path, state: &InflightTurnState) -> Re
 /// save/clear paths serialize on, so the synthetic row is written only when
 /// there is genuinely no inflight at the moment of the atomic write.
 pub fn save_inflight_state_if_absent(state: &InflightTurnState) -> Result<bool, String> {
+    save_inflight_state_if_absent_when(state, || true)
+}
+
+/// The observation must still hold after the absent-row check under the sidecar lock.
+pub(in crate::services::discord) fn save_inflight_state_if_absent_when(
+    state: &InflightTurnState,
+    current: impl FnOnce() -> bool,
+) -> Result<bool, String> {
     let Some(root) = inflight_runtime_root() else {
         return Err("Home directory not found".to_string());
     };
-    save_inflight_state_if_absent_in_root(&root, state)
+    save_inflight_state_if_absent_in_root_when(&root, state, current)
 }
 
 pub fn save_inflight_state_if_absent_in_root(
     root: &Path,
     state: &InflightTurnState,
 ) -> Result<bool, String> {
-    save_inflight_state_if_absent_in_root_with_io(
-        root,
-        state,
-        |path| fs::symlink_metadata(path),
-        store::publish_row,
-    )
+    save_inflight_state_if_absent_in_root_when(root, state, || true)
 }
 
-fn save_inflight_state_if_absent_in_root_with_io(
+fn save_inflight_state_if_absent_in_root_when(
     root: &Path,
     state: &InflightTurnState,
-    metadata: impl FnOnce(&Path) -> std::io::Result<fs::Metadata>,
-    write: impl FnOnce(&Path, &str) -> Result<(), String>,
+    current: impl FnOnce() -> bool,
 ) -> Result<bool, String> {
     let Some(provider) = state.provider_kind() else {
         return Err(format!("Unknown provider '{}'", state.provider));
@@ -847,7 +849,9 @@ fn save_inflight_state_if_absent_in_root_with_io(
     // `symlink_metadata` treats any final-name entry, including a dangling
     // symlink, as occupied; only NotFound permits publication.
     let _lock = lock_inflight_state_path(&path)?;
-    if final_name_is_occupied_with_metadata(&path, metadata).map_err(|error| error.to_string())? {
+    if final_name_is_occupied_with_metadata(&path, |path| fs::symlink_metadata(path))
+        .map_err(|error| error.to_string())?
+    {
         return Ok(false);
     }
     let mut updated = state.clone();
@@ -861,7 +865,10 @@ fn save_inflight_state_if_absent_in_root_with_io(
     updated.updated_at = now_string();
     bump_save_generation_for_write(&path, &mut updated)?;
     let json = serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())?;
-    write(&path, &json)?;
+    if !current() {
+        return Ok(false);
+    }
+    store::publish_row(&path, &json)?;
     if !is_synthetic_create_state(&updated) {
         create_monotonic_observer::observe_successful_real_create(&updated);
     }

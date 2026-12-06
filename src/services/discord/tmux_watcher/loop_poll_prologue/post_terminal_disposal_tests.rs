@@ -267,6 +267,7 @@ async fn suppressed_poll_keeps_shared_delivery_frontier() {
                     generation_mtime_ns: generation_mtime,
                     reset_incarnation: 0,
                     source_stamp: None,
+                    claude_read: None,
                 },
             );
             assert!(decoded.text.is_empty());
