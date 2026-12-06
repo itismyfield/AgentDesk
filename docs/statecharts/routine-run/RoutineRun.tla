@@ -1,5 +1,5 @@
 ----------------------------- MODULE RoutineRun -----------------------------
-EXTENDS Naturals
+EXTENDS Naturals, Sequences
 CONSTANTS Mode, Policy, PrejudgeEnabled
 
 VARIABLE s
@@ -316,4 +316,70 @@ OwnedSurfaceRetires == (s.scope \in Owned /\ s.status \in Terminal /\ s.accepted
                          ~> (s.actor = "retired")
 QuietRestartEventuallySettles == (s.c1 /\ s.noReply /\ s.restarted /\ s.receiptVerified) ~> s.recoverySettled
 UnverifiedReceiptKeepsMarker == (s.c1 /\ s.noReply /\ s.drainRequired /\ ~s.receiptVerified) => s.drainMarker
+
+\* One routine and at most two runs, including closed history.
+PlacementSelectors == {"none", "worker-label", "runner", "leader", "missing"}
+PlacementApiNodes == {"leader", "full_standby"}
+
+PlacementInit ==
+    \E due, enabled, online \in BOOLEAN:
+        s = [selector |-> "none", due |-> due, enabled |-> enabled,
+             workerOnline |-> online, runs |-> <<>>, claimPins |-> <<>>, read |-> {}]
+
+PlacementPatch ==
+    \E selector \in PlacementSelectors:
+        s' = [s EXCEPT !.selector = selector]
+
+PlacementWorkerUpdate == s' = [s EXCEPT !.workerOnline = ~@]
+
+PlacementSnapshot(entry, claimant) ==
+    LET target == IF s.selector = "worker-label" THEN "runner" ELSE s.selector
+        local == target = claimant
+        ready == IF entry = "hook" THEN "unknown" ELSE "ready"
+    IN [selector |-> s.selector, executionInstance |-> claimant,
+        executionReady |-> ready, requestedReady |-> IF local THEN ready ELSE "unknown",
+        requestedStatus |-> CASE local -> "local"
+                             [] target = "runner" -> IF s.workerOnline THEN "online" ELSE "offline"
+                             [] target = "leader" -> "online"
+                             [] OTHER -> target,
+        fallback |-> IF local \/ target = "none" THEN "none" ELSE "placement_inactive"]
+
+PlacementInFlight == {i \in 1..Len(s.runs): s.runs[i].status = "running"}
+
+PlacementClaim(entry, claimant) ==
+    /\ s.enabled /\ PlacementInFlight = {} /\ Len(s.runs) < 2
+    /\ LET pin == PlacementSnapshot(entry, claimant)
+       IN s' = [s EXCEPT !.runs = Append(@, [status |-> "running", entry |-> entry, pin |-> pin]),
+                         !.claimPins = Append(@, pin)]
+
+PlacementScheduled == s.due /\ PlacementClaim("scheduled", "leader")
+PlacementManual == \E node \in PlacementApiNodes: PlacementClaim("manual", node)
+PlacementHook == \E node \in PlacementApiNodes: PlacementClaim("hook", node)
+
+PlacementClose ==
+    \E i \in PlacementInFlight, due \in BOOLEAN:
+        s' = [s EXCEPT !.runs[i].status = "closed", !.due = due]
+
+PlacementRead ==
+    \E i \in 1..Len(s.runs):
+        s' = [s EXCEPT !.read = {[id |-> i, pin |-> s.runs[i].pin]}]
+
+PlacementNext ==
+    PlacementPatch \/ PlacementWorkerUpdate \/ PlacementScheduled \/ PlacementManual
+    \/ PlacementHook \/ PlacementClose \/ PlacementRead
+
+PlacementSpec == PlacementInit /\ [][PlacementNext]_vars
+
+PlacementOneInFlight == \A i, j \in PlacementInFlight: i = j
+PlacementPinsImmutable ==
+    /\ Len(s.runs) = Len(s.claimPins)
+    /\ \A i \in 1..Len(s.runs): s.runs[i].pin = s.claimPins[i]
+    /\ \A read \in s.read: read.pin = s.claimPins[read.id]
+PlacementLegacyExecution ==
+    \A i \in 1..Len(s.runs):
+        LET run == s.runs[i]
+        IN /\ (run.entry = "scheduled" => run.pin.executionInstance = "leader")
+           /\ (run.entry \in {"manual", "hook"} => run.pin.executionInstance \in PlacementApiNodes)
+           /\ (run.entry = "hook" => run.pin.executionReady = "unknown")
+           /\ (run.pin.selector = "none" => run.pin.fallback = "none")
 =============================================================================

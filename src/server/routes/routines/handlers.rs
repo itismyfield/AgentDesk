@@ -33,12 +33,10 @@ use crate::services::routines::execution_mode::{
 };
 use crate::services::routines::provider_choice::{self, ProviderChoice, choice_for_request};
 use crate::services::routines::runtime::RoutineRunOutcome;
-use crate::services::routines::store::{
-    ClaimedRoutineRun, RoutineRecord, RoutineRunRecord, RoutineStore, hook_token_hash,
-};
+use crate::services::routines::store::{ClaimedRoutineRun, RoutineRecord, RoutineRunRecord};
 use crate::services::routines::{
-    NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand,
-    execute_claimed_script_run, validate_migrated_launchd_activation,
+    NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand, RoutineStore,
+    execute_claimed_script_run, hook_token_hash, validate_migrated_launchd_activation,
 };
 use std::collections::HashMap;
 
@@ -254,7 +252,7 @@ pub async fn attach_routine(
     let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
     let token_hash = token.as_deref().map(hook_token_hash);
     let routine = store
-        .attach_routine_with_choice(
+        .attach_routine_with_placement(
             NewRoutine {
                 agent_id,
                 fallback_agent_id,
@@ -272,6 +270,7 @@ pub async fn attach_routine(
             execution.as_ref(),
             notice_limit,
             &choice,
+            body.execution_node,
             token_hash.as_deref(),
         )
         .await

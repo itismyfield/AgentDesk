@@ -1015,6 +1015,11 @@
       "path": "migrations/postgres/0209_decision_publications.sql",
       "sha256": "bbc0410998806309b3067662b81049ec4d93b47c33b8af6d564a959caa332f71",
       "version": 209
+    },
+    {
+      "path": "migrations/postgres/0210_routine_execution_node.sql",
+      "sha256": "a85f400d80c89c2f1de2419f8f7baa8751803f754ae6b7b61ea445023ec14a0b",
+      "version": 210
     }
   ],
   "version": 1

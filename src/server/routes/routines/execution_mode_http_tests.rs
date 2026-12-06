@@ -234,7 +234,12 @@ async fn routine_placement_survives_definition_edits_in_run_history_pg() {
     assert_eq!(updated["routine"]["execution_node"], "routine-instance");
     let (status, _, _) = conditional_request(&app, "POST", &manual_path, peer, "").await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert!(store.finish_run(&claimed.run_id, None, None, None, None).await.unwrap());
+    assert!(
+        store
+            .finish_run(&claimed.run_id, None, None, None, None)
+            .await
+            .unwrap()
+    );
 
     let (status, _, manual) = conditional_request(&app, "POST", &manual_path, peer, "").await;
     assert_eq!(status, StatusCode::OK, "{manual}");
@@ -246,8 +251,7 @@ async fn routine_placement_survives_definition_edits_in_run_history_pg() {
     let (status, _, unassigned) = conditional_request(&app, "POST", &manual_path, peer, "").await;
     assert_eq!(status, StatusCode::OK, "{unassigned}");
 
-    let (_, _, history) =
-        conditional_request(&app, "GET", &format!("{path}/runs"), peer, "").await;
+    let (_, _, history) = conditional_request(&app, "GET", &format!("{path}/runs"), peer, "").await;
     let runs = history["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 3);
     let placement = |run_id: &str| {
