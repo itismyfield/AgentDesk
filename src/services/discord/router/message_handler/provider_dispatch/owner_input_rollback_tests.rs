@@ -578,3 +578,5 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
 
 #[path = "owner_input_native_read_tests.rs"]
 mod native_read;
+#[path = "owner_input_single_marker_tests.rs"]
+mod single_marker;
