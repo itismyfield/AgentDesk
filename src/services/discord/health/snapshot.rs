@@ -15,12 +15,12 @@ use super::liveness_authority::CaptureCoordinateObservation;
 use super::mailbox::MailboxHealthSnapshot;
 use super::provider_probe::{self, ProviderHealthSnapshot};
 #[cfg(unix)]
-use super::reachability::composite::relay_verdict_source;
+use super::reachability::composite::{
+    RelayVerdictProbe, observe_relay_verdict, relay_verdict_source,
+};
 #[cfg(unix)]
 use super::reachability::verdict::ReachabilityVerdict;
 use super::redaction;
-#[cfg(unix)]
-use super::session_enrichment::ExecutorWitness;
 use super::session_enrichment::{HealthSnapshotOptions, SessionEnrichment};
 use super::transcript_binding_stall::{self, resolve_bound_selector};
 use super::unpaired_active_token::{self, RelayHealthBuildInput, build_relay_health_snapshot};
