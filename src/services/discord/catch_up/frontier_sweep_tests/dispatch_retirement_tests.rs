@@ -231,7 +231,13 @@ async fn phase2_receipt_retry_keeps_phase1_retirement_and_discard_pg() {
         (fx.shared.clone(), fx.provider.clone(), scan_pool.clone());
     *interrupted.before_recent.lock().unwrap() = Some(Box::pin(async move {
         let cleared = clear_channel_discarding_catch_up_backlog(&shared, &provider, channel).await;
-        assert_eq!(cleared.discarded_message_ids, [discarded]);
+        assert_eq!(
+            cleared
+                .discarded_message_ids
+                .into_iter()
+                .collect::<HashSet<_>>(),
+            HashSet::from([discarded])
+        );
         let held = receipt_pool.acquire().await.unwrap();
         *connection.lock().unwrap() = Some(held);
     }));
@@ -309,7 +315,13 @@ async fn phase1_receipt_retry_respects_concurrent_discard_pg() {
                 let cleared =
                     clear_channel_discarding_catch_up_backlog(&fx.shared, &fx.provider, channel)
                         .await;
-                assert_eq!(cleared.discarded_message_ids, [discarded]);
+                assert_eq!(
+                    cleared
+                        .discarded_message_ids
+                        .into_iter()
+                        .collect::<HashSet<_>>(),
+                    HashSet::from([discarded])
+                );
             });
         },
         WAIT_CAP,
