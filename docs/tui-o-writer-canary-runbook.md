@@ -119,13 +119,24 @@ A held store is never initialized again: an era channel whose `init` is missing 
 ### 3.1 A channel whose transcript already holds output
 
 A selected Claude TUI channel whose transcript already holds output can use historical adoption.
-Its binding log must name a transcript and have no pending bind. O starts at the cursor Legacy
-establishes for that transcript. Legacy's cursor lives in memory, and boot rehydration uses the
-launch script's transcript length. Verify the actual cursor and delivery frontier after restart.
-Records Legacy left undelivered before that cursor are posted by neither: the adoption reports
-their range once as `tui_o:abandoned:<channel>` (`Abandoned { source, from, to }`). Every check of
-§1 still applies; in addition all of these must hold after the restart, or the
-channel stays on Legacy for that process with `adoption held: <reason>`:
+Its binding log must name a transcript and have no pending bind. Apply the placement and custody
+checks in §1. Verify the actual cursor and delivery frontier after restart.
+
+#### Late adoption
+
+The writer selection in §2 uses late adoption for this channel. The writer retries while a live
+pane's Legacy cursor is unavailable. Historical adoption waits for a closed turn and an
+authoritative Legacy delivery frontier that covers EOF. The reservation uses the end of its
+first binding-log read as its baseline when Legacy has started no body and local custody is free.
+Otherwise the baseline starts at sequence 0.
+
+#### Non-late adoption
+
+The 60-second rehydrate wait and the stall handoff described here apply only to non-late adoption.
+O starts at the cursor Legacy establishes for that transcript. Legacy's cursor lives in memory,
+and boot rehydration uses the launch script's transcript length. The adoption reports any
+undelivered range before that cursor once as `tui_o:abandoned:<channel>` (`Abandoned { source,
+from, to }`). The following checks apply after restart:
 
 - Legacy's first rehydrate pass ran within 60 seconds (`legacy cursor not established` otherwise),
   and it holds a cursor on the transcript the binding log bound last.
@@ -160,9 +171,7 @@ once all of these hold, logged as `deferred adoption committed`:
 A deferred channel is released for good, with `adoption held: <reason>`, if the reason is final
 (sessions on another node, a node override or a non-authoritative delivery record) or if
 the binding log bound another transcript while it waited (`was bound while the adoption
-waited`), since Legacy may still owe output it read from that one. A late reservation waits from
-its boundary: the log's end at its first read, only if this process's Legacy had then started no
-body and held no inflight row, pending start or terminal custody for the channel, else seq 0.
+waited`), since Legacy may still owe output it read from that one.
 
 Deferred adoption does not promise an unlimited wait. After 40 minutes without delivery progress
 (soft stall), or the 80-minute frontier-progress cap (hard stall), the guarded non-late path may
@@ -171,6 +180,8 @@ end`. Preserve the stall kind, source, frontier and abandoned ranges. Do not app
 as a clean comparison baseline until the historical debt/abandon evidence is established; elapsed time or
 `deferred adoption committed` alone is insufficient (P31:
 `src/services/tui_o/writer/deferred.rs:19–28,325–428`).
+
+#### Checks before expanding selection
 
 Before editing the list, run both cross-node checks below by hand and keep their output in the lane
 log. If either fails, stop the expansion; neither may be skipped.

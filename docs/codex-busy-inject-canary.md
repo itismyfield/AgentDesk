@@ -3,8 +3,10 @@
 On production Unix nodes, the input owner automatically adopts local Codex TUI
 channels. Discord intake checks for that owner before offering input through the
 legacy live-injection path. The owner routes busy Codex input to `CodexBusy` on
-tmux and `CodexHerdrBusy` on Herdr. It checks the input origin, target turn and
-pane before writing. Discord and iMessage inputs can join a running turn.
+tmux and `CodexHerdrBusy` on Herdr. It checks the input origin and pane and
+requires a readable native rollout. The observed model turn is diagnostic. The
+owner can deliver after that turn changes. Discord and iMessage inputs can join
+a running turn.
 
 ## Legacy channel gate
 
