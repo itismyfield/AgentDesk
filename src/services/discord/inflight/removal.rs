@@ -830,6 +830,11 @@ pub(in crate::services::discord) use boot_custody::{
 mod boot_reaper;
 pub mod custody_notice;
 pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
+
+#[cfg(all(test, unix))]
+pub(super) fn reap_orphan_sidecars_for_test(root: &Path, provider: &ProviderKind) -> usize {
+    boot_reaper::reap_inflight_rows_at_boot_in_root(root, provider).reaped_orphan_sidecars
+}
 #[cfg(any(test, feature = "test-support"))]
 pub use custody_notice::custody_notice_text;
 pub use custody_notice::fence_custody_notice;

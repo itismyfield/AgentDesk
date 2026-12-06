@@ -86,6 +86,163 @@ struct Late {
     _boot: test_override::ChannelsGuard,
 }
 
+#[tokio::test(start_paused = true)]
+async fn late_claude_first_output_after_failed_first_session() {
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_claude_first_output_after_failed_first_session"
+    )) {
+        return;
+    }
+    use std::os::unix::process::CommandExt;
+
+    use crate::services::provider::ProviderKind;
+    use crate::services::provider_teardown::{self, test_support::FakeTmux};
+    use crate::services::tmux_common as tc;
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, PreparedIncarnation, SpawnNonceMarker, observe_spawn_nonce_marker,
+        stable_host_identity,
+    };
+
+    for (before_start, outstanding) in [(true, false), (false, false), (false, true)] {
+        let f = Late::new();
+        let runtime = f.harness._runtime.path();
+        let _root = crate::config::set_agentdesk_root_for_test(runtime);
+        p5::set_test_root(Some(runtime));
+        let tmux = ProviderKind::Claude.build_tmux_session_name("first-writer-end");
+        let fake = FakeTmux::install(&tmux);
+        fake.become_missing_after_kill();
+        let mut pane = std::process::Command::new("/bin/sleep")
+            .arg("10")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        fake.run_pane(pane.id());
+        if before_start {
+            pane.kill().unwrap();
+            pane.wait().unwrap();
+            fake.keep_pane_alive();
+            fake.mark_dead_pane();
+        } else {
+            std::thread::spawn(move || pane.wait());
+        }
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        PreparedIncarnation::create(BindingContext {
+            schema: 1,
+            provider: "claude".into(),
+            created_at: Utc::now(),
+            execution_nonce: nonce.clone(),
+            tmux_session: tmux.clone(),
+            channel_id: Some(CHANNEL),
+            owner_runtime_root: tc::current_tmux_owner_marker(),
+            host: stable_host_identity(),
+            expected_native_session_id: Some("s1".into()),
+            launch_mode: "fresh".into(),
+            provider_root: None,
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        })
+        .unwrap();
+        std::fs::write(tc::session_temp_path(&tmux, "spawn_nonce"), &nonce).unwrap();
+        tc::host_marker::record_tmux_host_marker(&tmux);
+        let old = source_id_for("s1", &f.path).unwrap();
+        let successor = runtime.join("successor.jsonl");
+        std::fs::write(&successor, b"{\"type\":\"mode\",\"sessionId\":\"s2\"}\n").unwrap();
+        let new = source_id_for("s2", &successor).unwrap();
+        if outstanding {
+            let mut pending: serde_json::Value =
+                serde_json::from_slice(&row("old-body", "undelivered predecessor body")).unwrap();
+            pending["sessionId"] = serde_json::json!("s1");
+            append(&f.path, format!("{pending}\n").as_bytes());
+        }
+        let event = |seq, nonce: &str, prior, source| p5::BindingEvent {
+            seq,
+            channel_id: CHANNEL,
+            provider: "claude".into(),
+            tmux_session: tmux.clone(),
+            execution_nonce: Some(nonce.into()),
+            old: prior,
+            new: p5::BindingTarget::Source(source),
+            cause: p5::BindingCause::Startup,
+            parent_hint: None,
+            evidence: p5::BindingEvidence {
+                hook_event: Some("SessionStart".into()),
+                received_at: Utc::now(),
+            },
+            committed_at: Utc::now(),
+        };
+        let first = event(1, &nonce, None, old.clone());
+        let write_log = |events: &[&p5::BindingEvent]| {
+            let bytes = events
+                .iter()
+                .map(|event| serde_json::to_string(event).unwrap() + "\n")
+                .collect::<String>();
+            p5_log(runtime, CHANNEL, bytes.as_bytes());
+        };
+        write_log(&[&first]);
+        let end_predecessor = || {
+            let clearance = provider_teardown::test_support::cleared(&tmux);
+            provider_teardown::teardown_tmux(
+                Some(&clearance),
+                &tmux,
+                "claude_tui_provider",
+                "stale_session_recreate",
+                "end the predecessor before the successor launch",
+            )
+            .unwrap();
+            assert_eq!(
+                crate::services::platform::tmux::session_presence(&tmux),
+                crate::services::platform::tmux::SessionPresence::Missing
+            );
+            if !before_start {
+                tc::cleanup_session_temp_files(&tmux);
+                assert_eq!(observe_spawn_nonce_marker(&tmux), SpawnNonceMarker::Absent);
+            }
+        };
+        let publish_successor = || {
+            let second = event(2, "successor", Some(old.clone()), new.clone());
+            write_log(&[&first, &second]);
+        };
+        if before_start {
+            end_predecessor();
+            publish_successor();
+        }
+        let handle = f.start();
+        if !before_start {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(adoption(CHANNEL), Adoption::Deferred);
+            assert!(!f.harness.store.has_channel_dir(CHANNEL));
+            end_predecessor();
+            publish_successor();
+        }
+        if outstanding {
+            let init = f.harness.store.read_init(CHANNEL).unwrap();
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            assert_eq!(adoption(CHANNEL), Adoption::Deferred);
+            assert_eq!(f.harness.store.read_init(CHANNEL).unwrap(), init);
+            assert!(f.harness.port.posts().is_empty());
+        } else {
+            f.adopted().await;
+            let init = f.harness.store.read_init(CHANNEL).unwrap().unwrap();
+            assert_eq!(
+                f.harness.store.read_init_origin(CHANNEL).unwrap(),
+                crate::services::tui_o::store::InitOrigin::LateClaudeTakeover
+            );
+            let [source] = init.sources.as_slice() else {
+                panic!("first adoption must read only the successor: {init:?}");
+            };
+            assert_eq!(source.source_id, new);
+            assert_eq!(source.delivery_start, 0);
+            assert!(f.harness.port.posts().is_empty());
+            append(&successor, &row("successor", "successor's first body"));
+            polls(4).await;
+            assert_eq!(f.harness.port.posts(), ["successor's first body"]);
+        }
+        handle.stop_and_join().await.unwrap();
+    }
+}
+
 impl Late {
     fn new() -> Self {
         let (harness, path) = fresh(|_| Vec::new());

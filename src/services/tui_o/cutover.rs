@@ -29,6 +29,20 @@ pub fn boot_snapshot() -> Option<BootChannels> {
     test_override::with_channels(|snapshot| snapshot.cloned())
 }
 
+/// Let Claude preserve predecessor evidence for channels reserved for first adoption.
+#[cfg(unix)]
+pub(super) fn install_first_claude_writer_end_policy() {
+    use super::channel_policy::Adoption;
+
+    crate::services::claude::tui_session_launch::first_writer_end::install_selection(|channel| {
+        boot_snapshot()
+            .and_then(|snapshot| snapshot.output_candidate(channel))
+            .is_some_and(|candidate| {
+                candidate.peek() == Adoption::Deferred && candidate.child_surface().is_none()
+            })
+    });
+}
+
 /// Each boot-snapshot channel with its boot kind and, where this node may host it, its adoption;
 /// the writer host derives its channels from this, never from a reloaded config.
 pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>)> {
@@ -645,6 +659,8 @@ pub mod test_override {
             super::policy_channel,
         );
         crate::services::session_host::surface_policy::install_relation(super::relation);
+        #[cfg(unix)]
+        super::install_first_claude_writer_end_policy();
         ChannelsGuard {
             previous: CHANNELS.with(|cell| cell.replace(Some(snapshot))),
         }

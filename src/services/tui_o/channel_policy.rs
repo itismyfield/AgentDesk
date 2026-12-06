@@ -2,7 +2,7 @@
 //! PG execution authority is read separately before foreign-store diagnostics.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
@@ -51,6 +51,13 @@ pub struct BootChannels {
     foreign_stores: BTreeSet<u64>,
     execution: Arc<Mutex<BTreeMap<u64, super::ownership::execution::View>>>,
     execution_install: Arc<Mutex<()>>,
+    execution_read_pool: Arc<Mutex<Option<ExecutionReadPool>>>,
+}
+
+#[derive(Debug)]
+struct ExecutionReadPool {
+    source: Weak<sqlx::postgres::PgConnectOptions>,
+    pool: sqlx::PgPool,
 }
 
 /// Membership as configured; the adoption states and kept committed channels are process state.
@@ -284,6 +291,7 @@ impl BootChannels {
             foreign_stores: BTreeSet::new(),
             execution: Arc::default(),
             execution_install: Arc::default(),
+            execution_read_pool: Arc::default(),
         })
     }
 
@@ -472,6 +480,34 @@ impl BootChannels {
     /// The adoption of a selected channel; none off the home or while the writer is off.
     pub fn candidate(&self, channel: u64) -> Option<&Candidate> {
         self.candidates.get(&channel)
+    }
+
+    /// Claude and Codex refreshes share two connections reserved for owner observations.
+    pub fn execution_read_pool(&self, runtime: &sqlx::PgPool) -> sqlx::PgPool {
+        if runtime.is_closed() {
+            return runtime.clone();
+        }
+        let source = runtime.connect_options();
+        let mut cached = self
+            .execution_read_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = cached.as_ref()
+            && cached.source.as_ptr() == Arc::as_ptr(&source)
+        {
+            return cached.pool.clone();
+        }
+        let pool = runtime
+            .options()
+            .clone()
+            .min_connections(0)
+            .max_connections(2)
+            .connect_lazy_with((*source).clone());
+        *cached = Some(ExecutionReadPool {
+            source: Arc::downgrade(&source),
+            pool: pool.clone(),
+        });
+        pool
     }
 
     pub fn execution(&self, channel: u64) -> Option<super::ownership::execution::View> {
@@ -759,6 +795,8 @@ pub fn install(config: &Config) -> Result<()> {
         super::cutover::policy_channel,
     );
     crate::services::session_host::surface_policy::install_relation(super::cutover::relation);
+    #[cfg(unix)]
+    super::cutover::install_first_claude_writer_end_policy();
     let candidate = BootChannels::validate(config)?;
     let installed = match BOOT.get() {
         Some(installed) => installed,

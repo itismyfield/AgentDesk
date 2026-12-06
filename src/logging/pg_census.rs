@@ -4,7 +4,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::pin::pin;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use crate::db::postgres::PressureSnapshot;
@@ -31,6 +31,32 @@ const MAX_SAMPLES: usize = 240;
 const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
 
 static PRODUCTION: OnceLock<Census> = OnceLock::new();
+static OWNER_REFRESH: LazyLock<Mutex<OwnerRefreshCounts>> = LazyLock::new(Mutex::default);
+
+#[derive(Default, Serialize)]
+struct OwnerRefreshCounts {
+    attempts: u64,
+    executions: u64,
+    pool_wait_us: u64,
+    execution_us: u64,
+    pool_timeouts: u64,
+    execution_timeouts: u64,
+}
+
+pub fn record_owner_refresh(pool_wait_us: u64, execution_us: Option<u64>, timed_out: bool) {
+    let mut counts = OWNER_REFRESH
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    counts.attempts += 1;
+    counts.pool_wait_us += pool_wait_us;
+    if let Some(execution_us) = execution_us {
+        counts.executions += 1;
+        counts.execution_us += execution_us;
+        counts.execution_timeouts += u64::from(timed_out);
+    } else {
+        counts.pool_timeouts += u64::from(timed_out);
+    }
+}
 
 pub fn path(path: &'static str) -> Span {
     tracing::debug_span!(target: PATH_TARGET, "pg_path", path)
@@ -117,6 +143,7 @@ fn census_json(census: Option<&Census>, pool: Option<&PgPool>) -> Value {
         "pressure_snapshot": pressure,
         "pool_samples": sampled.map(|counts| &counts.samples),
         "last_yield": sampled.and_then(|counts| counts.last_yield.as_ref()),
+        "owner_refresh": *OWNER_REFRESH.lock().unwrap_or_else(|error| error.into_inner()),
     })
 }
 

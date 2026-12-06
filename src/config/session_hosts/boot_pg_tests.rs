@@ -158,6 +158,11 @@ fn boot_entries_select_approved_hosts_pg() {
         if matches!(scenario, "refused" | "removed-agent") {
             seed(&pool, &root, HostedState::Bound, true, 41).await;
         }
+        if scenario == "refused" {
+            let herdr = &mut candidate.session_hosts.herdr;
+            herdr.channels.remove("41");
+            herdr.default_endpoint = Some("herdr.default".into());
+        }
         if scenario == "removed-agent" {
             candidate.agents.clear();
             candidate.session_hosts.herdr.channels.clear();
@@ -282,6 +287,12 @@ fn boot_entries_select_approved_hosts_pg() {
                 };
                 assert_eq!(health["migration_refused"], entry != "cli");
                 assert_eq!(health["migration"]["reason"], reason);
+                let endpoints = if scenario == "refused" {
+                    serde_json::json!({"41": "herdr.default", "42": "herdr.default"})
+                } else {
+                    serde_json::json!({})
+                };
+                assert_eq!(health["candidate_channels"], endpoints);
                 let before = std::fs::read(store.0.as_ref().unwrap().join("current.json")).unwrap();
                 let cli = migration::select(
                     BootSessionHosts::from_config(&candidate).unwrap(),

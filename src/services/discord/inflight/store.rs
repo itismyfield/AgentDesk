@@ -133,21 +133,12 @@ pub(in crate::services::discord) fn second_handle_try_lock(
 }
 
 /// Acquires the canonical `<channel>.json.lock` sidecar as a blocking exclusive
-/// advisory file lock; the JSON row itself remains unlocked. The sidecar is
-/// never unlinked, even when no JSON row exists, so an open handle can never
-/// become a detached old inode while a new canonical inode admits another
-/// writer. Handle close (including process exit) releases the lock;
-/// network-filesystem behavior and non-cooperating writers are outside the
-/// contract.
+/// advisory lock. On Unix, a waiter reopens it if the locked handle no longer matches the path.
+/// Cooperating cleanup must keep held sidecars. Closing the handle, including on exit, unlocks it.
 pub fn lock_inflight_state_path(path: &Path) -> Result<InflightStateFileLock, String> {
     #[cfg(any(test, feature = "test-support"))]
     boot_observation::attempt(path, boot_observation::Attempt::Lock);
-    let file = open_inflight_lock_file(path)?;
-    file.lock().map_err(|e| e.to_string())?;
-    Ok(InflightStateFileLock {
-        file,
-        state_path: path.to_path_buf(),
-    })
+    acquire_inflight_lock(path, InflightLockMode::Blocking, |_| {}).map_err(TryLockRefusal::detail)
 }
 
 // Contention is retryable; scheduler callers must not wait for another open handle.
@@ -174,20 +165,67 @@ impl TryLockRefusal {
 pub(crate) fn try_lock_inflight_state_path_typed(
     path: &Path,
 ) -> Result<InflightStateFileLock, TryLockRefusal> {
-    let file = open_inflight_lock_file(path).map_err(TryLockRefusal::Failed)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => return Err(TryLockRefusal::Contended),
-        Err(error) => return Err(TryLockRefusal::Failed(error.to_string())),
-    }
-    Ok(InflightStateFileLock {
-        file,
-        state_path: path.to_path_buf(),
-    })
+    acquire_inflight_lock(path, InflightLockMode::NonBlocking, |_| {})
 }
 
-fn open_inflight_lock_file(path: &Path) -> Result<fs::File, String> {
+enum InflightLockMode {
+    Blocking,
+    NonBlocking,
+}
+
+fn acquire_inflight_lock(
+    path: &Path,
+    mode: InflightLockMode,
+    mut after_open: impl FnMut(&Path),
+) -> Result<InflightStateFileLock, TryLockRefusal> {
+    const MAX_ATTEMPTS: usize = 8;
+
     let lock_path = inflight_state_lock_path(path);
+    for _ in 0..MAX_ATTEMPTS {
+        let file = open_inflight_lock_file(&lock_path).map_err(TryLockRefusal::Failed)?;
+        after_open(&lock_path);
+        match mode {
+            InflightLockMode::Blocking => file
+                .lock()
+                .map_err(|error| TryLockRefusal::Failed(error.to_string()))?,
+            InflightLockMode::NonBlocking => match file.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => return Err(TryLockRefusal::Contended),
+                Err(error) => return Err(TryLockRefusal::Failed(error.to_string())),
+            },
+        }
+
+        #[cfg(unix)]
+        let is_current = inflight_lock_file_is_current(&file, &lock_path)
+            .map_err(|error| TryLockRefusal::Failed(error.to_string()))?;
+        #[cfg(not(unix))]
+        let is_current = true;
+        if is_current {
+            return Ok(InflightStateFileLock {
+                file,
+                state_path: path.to_path_buf(),
+            });
+        }
+    }
+    Err(TryLockRefusal::Failed(format!(
+        "inflight lock sidecar changed during all {MAX_ATTEMPTS} attempts: {}",
+        lock_path.display()
+    )))
+}
+
+#[cfg(unix)]
+fn inflight_lock_file_is_current(file: &fs::File, lock_path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let opened = file.metadata()?;
+    match fs::metadata(lock_path) {
+        Ok(current) => Ok(opened.dev() == current.dev() && opened.ino() == current.ino()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn open_inflight_lock_file(lock_path: &Path) -> Result<fs::File, String> {
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -195,7 +233,7 @@ fn open_inflight_lock_file(path: &Path) -> Result<fs::File, String> {
         .read(true)
         .write(true)
         .create(true)
-        .open(&lock_path)
+        .open(lock_path)
         .map_err(|e| e.to_string())
 }
 
@@ -747,6 +785,49 @@ mod relay_state_contract_refs {
 mod population_tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn inflight_lock_reopens_replaced_sidecar() {
+        let results = [InflightLockMode::Blocking, InflightLockMode::NonBlocking].map(|mode| {
+            use std::time::{Duration, SystemTime};
+
+            let root = tempfile::tempdir().unwrap();
+            let provider = ProviderKind::Claude;
+            let path = inflight_state_path(root.path(), &provider, 42);
+            let mut reap = true;
+            let _guard = acquire_inflight_lock(&path, mode, |lock_path| {
+                if std::mem::take(&mut reap) {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(lock_path)
+                        .unwrap()
+                        .set_modified(SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60))
+                        .unwrap();
+                    assert_eq!(
+                        super::super::removal::reap_orphan_sidecars_for_test(
+                            root.path(),
+                            &provider
+                        ),
+                        1
+                    );
+                }
+            })
+            .map_err(TryLockRefusal::detail)
+            .unwrap();
+            second_handle_try_lock(&path)
+        });
+        assert!(
+            matches!(
+                results,
+                [
+                    Err(fs::TryLockError::WouldBlock),
+                    Err(fs::TryLockError::WouldBlock)
+                ]
+            ),
+            "blocking and non-blocking second-handle results: {results:?}"
+        );
+    }
+
     #[test]
     fn b2_off_lock_error_detail_and_representative_writer_results_are_unchanged() {
         let root = tempfile::tempdir().unwrap();
@@ -754,7 +835,9 @@ mod population_tests {
         let blocker = root.path().join("blocker");
         fs::write(&blocker, b"not a directory").unwrap();
         let path = blocker.join(format!("claude/{channel}.json"));
-        let expected = open_inflight_lock_file(&path).err().unwrap();
+        let expected = open_inflight_lock_file(&inflight_state_lock_path(&path))
+            .err()
+            .unwrap();
         assert_eq!(lock_inflight_state_path(&path).err().unwrap(), expected);
         assert_eq!(try_lock_inflight_state_path(&path).err().unwrap(), expected);
         let mkdir_error = fs::create_dir_all(path.parent().unwrap()).unwrap_err();
@@ -848,7 +931,7 @@ mod population_tests {
             "original off writers create sidecar before missing-row result"
         );
         let held = lock_inflight_state_path(&absent).unwrap();
-        let baseline = open_inflight_lock_file(&absent)
+        let baseline = open_inflight_lock_file(&inflight_state_lock_path(&absent))
             .unwrap()
             .try_lock()
             .unwrap_err()

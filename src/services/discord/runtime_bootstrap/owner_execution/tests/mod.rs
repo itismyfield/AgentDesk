@@ -3,6 +3,47 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::tui_o::{channel_policy::BootChannels, ownership::GatewayOwnership};
 
 #[tokio::test]
+async fn owner_refresh_preserves_admission_when_runtime_pool_is_full_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::owner_refresh_preserves_admission_when_runtime_pool_is_full_pg"
+    )) {
+        return;
+    }
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 73368102;
+    execution::tests::admission(&pool, "claude", channel, "mac-a").await;
+    let config: crate::config::Config = serde_json::from_value(serde_json::json!({"server":{},
+        "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-b"},
+        "agents":[{"id":"custody-agent","name":"fixture","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],
+        "tui_o":{"writer":{"channels":[channel]}}})).unwrap();
+    let _channels = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let provider = ProviderKind::Claude;
+    await_within(prepare(&provider, Some(&pool)), WAIT_CAP).await;
+    let snapshot = cutover::boot_snapshot().unwrap();
+    assert!(snapshot.execution(channel).unwrap().permit.is_ok());
+
+    let mut checked_out = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        checked_out.push(await_within(pool.acquire(), WAIT_CAP).await.unwrap());
+    }
+    let started = tokio::time::Instant::now();
+    await_within(refresh(&provider, Some(&pool)), WAIT_CAP).await;
+    let elapsed = started.elapsed();
+    let observed = snapshot.execution(channel).unwrap().permit;
+
+    drop(checked_out);
+    await_within(pool.close(), WAIT_CAP).await;
+    db.drop().await;
+    assert_eq!(observed.unwrap().executor, "mac-a");
+    assert!(elapsed < Duration::from_secs(3), "refresh took {elapsed:?}");
+}
+
+#[tokio::test]
 async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
     if !cutover::test_override::isolated_binding_case(concat!(
         module_path!(),

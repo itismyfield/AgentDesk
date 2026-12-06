@@ -371,6 +371,7 @@ hosted-cleanup/ThreadGCAfterGaps.cfg	HostedCleanup	GCAliasesRechecked,GCCurrentL
 hosted-cleanup/ThreadGCBefore.cfg	HostedCleanup	-	-
 hosted-cleanup/ThreadGCBeforeGaps.cfg	HostedCleanup	GCAliasesRechecked,GCCurrentLegacyMarkerSafe,GCCurrentOwnerLocal	-
 hosted-cleanup/ThreadGCNoRecheck.cfg	HostedCleanup	GCConditionalRefusalsKept,GCNewTurnKept	-
+inflight-lock/InflightLock.cfg	InflightLock	-	-
 input-single-path/ClaudeReadinessCurrentClearIgnoreCertificate.cfg	ClaudeReadiness	CurrentReadyRequiresCertificate	-
 input-single-path/ClaudeReadinessCurrentClearInvalid.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessCurrentClearToctou.cfg	ClaudeReadiness	-	-
@@ -2123,6 +2124,7 @@ session-lifecycle/HerdrSessionNamingWithoutPromotion.cfg	HerdrSession	PrimaryNam
 session-lifecycle/HerdrSessionNamingWithoutPromotionNonceGuard.cfg	HerdrSession	PromotionNonceWasCurrent	-
 session-lifecycle/HerdrSessionRawAliasFixed.cfg	HerdrSession	-	-
 session-lifecycle/HerdrSessionRawAliasProviderDefault.cfg	HerdrSession	RawProviderFromRecord	-
+session-lifecycle/SessionHostSelection.cfg	SessionHostSelection	-	-
 session-lifecycle/SessionIdentityGateAfter.cfg	SessionIdentityGate	-	-
 session-lifecycle/SessionIdentityGateBefore.cfg	SessionIdentityGate	NoForeignMutation	-
 session-lifecycle/SessionNameDualReadEarlyLegacyRemovalNoDuplicate.cfg	SessionNameDualRead	-	-
@@ -2410,6 +2412,8 @@ tui-o-writer/WriterArchivedSourceBootNoUnsealedGuard.cfg	WriterArchivedSource	No
 tui-o-writer/WriterArchivedSourceNoDrain.cfg	WriterArchivedSource	NoUnsentTailLost
 tui-o-writer/WriterArchivedSourceRebindAfter.cfg	WriterArchivedSource	-	-
 tui-o-writer/WriterArchivedSourceRebindBefore.cfg	WriterArchivedSource	-	NewBindingProgress
+tui-o-writer/WriterClaudeFirstAfter.cfg	WriterAdoption	-	-
+tui-o-writer/WriterClaudeFirstBefore.cfg	WriterAdoption	-	LateClaudeEligibleCommits
 tui-o-writer/WriterCodexLateBefore.cfg	WriterAdoption	LateBindingPrecedesOutput	LateModalExplained
 tui-o-writer/WriterCodexLateBufferedAdmissionHoldMut.cfg	WriterAdoption	-	LateEligibleCommits
 tui-o-writer/WriterCodexLateBufferedCheckedRecheckMut.cfg	WriterAdoption	LateNoUnsafeCommit	-
@@ -2575,6 +2579,8 @@ turn-presence/TurnPresenceRetiredRestartBeforeLiveness.cfg	TurnPresence	-	NewInp
 turn-presence/TurnPresenceRetiredRestartFixed.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceRetiredSweep.cfg	TurnPresence	RetiredOnlyQuietNotUnknown	NewInputEventuallyStarts
 turn-presence/TurnPresenceRetiredUnsafe.cfg	TurnPresence	NoForeignMarkerRemoval,NoLiveMarkerRemoval	-
+turn-presence/TurnPresenceTypingBefore.cfg	TurnPresenceTyping	NoTypingAfterIdle	-
+turn-presence/TurnPresenceTypingFixed.cfg	TurnPresenceTyping	-	-
 turn-view/BusyActiveBefore.cfg	TurnView	OneBusyResult	-
 turn-view/BusyActiveFixed.cfg	TurnView	-	-
 turn-view/BusyActiveNoFallback.cfg	TurnView	OneBusyResult,NoInvisibleSettled	AcceptedEventuallyVisible

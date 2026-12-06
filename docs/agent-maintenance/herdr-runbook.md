@@ -16,6 +16,8 @@
 
 근거: `src/config/session_hosts.rs:33`, `:49`, `:165`, `:191`, `:225`, `:252`.
 
+#8681부터 미지정 Claude·Codex TUI 채널은 `session_hosts.herdr.default_endpoint`를 사용한다. `session_hosts.herdr.channels`의 채널별 지정은 기본값보다 우선하며, `session_hosts.tmux_channels`에 적은 Discord ID는 기본 배정에서 제외된다. 같은 ID가 두 명시 목록에 있거나 endpoint 참조가 유효하지 않으면 설정 오류다. 기본값 없이 작성된 YAML도 부팅할 수 있다. `config audit --dry-run`에서는 미배정 TUI 채널 ID와 기본값 누락이 오류로 표시된다. tmux 전용 설치에서는 Claude·Codex TUI 채널을 모두 `tmux_channels`에 적으면 기본값 없이 감사를 통과한다.
+
 이 노드는 `execution_node`가 자신의 `cluster.instance_id`와 같은 endpoint만 등록한다. 다른 노드의 endpoint를 지정한 턴은 `endpoint_not_local(...)`로 거절된다. Adapter가 원격 Unix socket에 직접 연결하거나 다른 노드에서 대신 실행한다고 해석하지 않는다.
 
 근거: `src/services/session_host/herdr_registry.rs:143`; `src/services/turn_host.rs` (`configured_turn`).
@@ -31,6 +33,7 @@
 | 항목 | 미설정 또는 미충족 시 동작 | 적용 및 의미 |
 |---|---|---|
 | `session_hosts.herdr.endpoints`, `.channels` | 빈 map | 부팅 고정. 변경 반영에는 dcserver 재시작 필요 |
+| `session_hosts.herdr.default_endpoint`, `session_hosts.tmux_channels` | 기본 배정 없음, 예외 목록 비어 있음 | 부팅 고정. Herdr로 배정되는 provider의 실행 스위치와 O writer 준비 상태를 함께 확인 |
 | `runtime.herdr_turn_enabled` | false | Claude Herdr 턴 실행 허용. live 설정을 읽음 |
 | `runtime.herdr_codex_turn_enabled` | false | Codex Herdr 턴 실행 허용. 꺼져 있으면 unsupported provider로 거절 |
 | `runtime.herdr_cancel_enabled` | false | 요청 스위치. 현재 생산 빌드에서는 true여도 Escape 전달 불가 |
@@ -109,6 +112,8 @@ AgentDesk가 이 노드의 `legacy_dedicated` endpoint가 선언한 `<herdr_home
 | `herdr_config_observation_stale` | 점검 기록이 90초 넘게 갱신되지 않았다. dcserver 로그의 점검 task를 확인한다 |
 
 health의 기존 `herdr.restart_required`는 BOOT와 live `session_hosts` 차이(dcserver 재시작 필요)이며 위 사유와 다른 의미다.
+
+승인 이전이나 이전 승인으로 부팅한 경우 `herdr.candidate_channels`에서 해석된 후보 Herdr 매핑을 확인한다. 키는 Discord 채널 ID, 값은 endpoint key다. `herdr.configured_channels`는 실제 설치된 부팅 매핑의 채널 ID다.
 
 **launchd job 점검.** macOS의 `agentdesk doctor`는 `~/Library/LaunchAgents/com.agentdesk.herdr.plist`의 `Label`과 `EnvironmentVariables`의 `HERDR_CONFIG_PATH`·`XDG_CONFIG_HOME`이 `<herdr_home>/config.toml`·`<herdr_home>/xdg`를 가리키는지 읽기만 하고 불일치·누락·읽기 실패·여러 전용 home의 대응 불명을 보고한다. 이 결과는 다음 시작 정의일 뿐이며 실행 중 서버의 판정은 E7이 한다. doctor는 job을 설치·수정·load·재시작하지 않는다.
 
@@ -461,6 +466,13 @@ admission stop-file 설정·해제는 파일 시스템 운영 조치다. 전용 
 ## 6. 시험 채널 gate와 dcserver 재시작 관측
 
 운영 변경 후 별도로 승인된 시험 채널에서 수행한다. 아래 하네스는 입력을 보내거나 관측 파일을 생성한다. 문서 작성만을 위해 실행하지 않는다. 일반 제출 중단과 시험 입력 허용을 별도로 관리하고, 시험 전에 Herdr admission이 `open`인지 확인한다.
+
+### 기본 endpoint 배포 검증 (#8681)
+
+1. 배포 전에 SHA와 실행 노드를 기록한다. 기본값으로 보낼 Claude TUI 시험 채널이 두 명시 목록에 없는지, tmux 시험 채널은 `tmux_channels`에 들어 있는지 대조한다. Herdr로 보내는 Claude·Codex에 대해 해당 실행 스위치와 O writer 준비 상태를 확인하고 `config audit --dry-run`의 성공을 확인한다.
+2. 배포 후 dcserver를 재시작한다. `/api/health/detail`에서 `herdr.configured_channels`에 기본값을 적용할 채널이 있고 tmux 예외 채널은 빠져 있는지 확인한다. Herdr admission이 `open`이고 migration 거절이 없어야 한다.
+3. 기본 배정 채널에서 단일 시험 입력(E-1)을 완료한 직후, 실행 노드에서 배포한 `<ADK> herdr status`로 같은 채널의 새 nonce를 확인한다. `provider="claude"`, `state="bound"`, `pane="provider_running"`, `launch_evidence="recorded"`, `input_hold=null`을 모두 확인한다. 대조용 tmux 예외 채널은 E2E 입력 성공과 실제 tmux 세션을 확인한다. pipe 셀에서는 tmux wrapper의 pipe 입력도 대조한다.
+4. 배포 SHA, 재시작과 관측 시각, 채널과 nonce, 상태 행, E2E 리포트 경로를 남긴다.
 
 ### 6.1 첫 Claude gate
 
