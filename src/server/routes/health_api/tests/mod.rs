@@ -750,8 +750,13 @@ fn public_health_json_carries_the_expired_relay_ledgers_onto_the_summary() {
             "relay_verdict_expired_claude_100000000000000053",
             "relay_verdict_expired_codex_1479671299000000000",
         ],
+        "idle_unobserved_relays": ["relay_verdict_unknown_claude_1479671299000000001"],
     });
     let public = public_health_json(detail.clone());
+    assert_eq!(
+        public["idle_unobserved_relays"],
+        detail["idle_unobserved_relays"]
+    );
     assert_eq!(
         public["expired_relay_ledgers"], detail["expired_relay_ledgers"],
         "the expired-ledger vector must reach the unauthenticated body intact"
