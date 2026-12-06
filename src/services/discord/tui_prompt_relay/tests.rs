@@ -590,7 +590,7 @@ async fn task_notification_status_only_preserves_existing_turn_request_anchor() 
     shared.ui.placeholder_live_events.set_turn_request_anchor(
         channel_id,
         Some(existing_anchor),
-        Some("100000000000000071".into()),
+        Some("1469870512812462284".into()),
     );
     let prompt = ObservedTuiPrompt {
         hosted_source: None,
