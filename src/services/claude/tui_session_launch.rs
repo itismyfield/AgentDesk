@@ -712,14 +712,17 @@ mod herdr_env_tests {
             "HERDR_CONFIG_PATH",
         ];
         let run = |tag: &str, command: &str| {
-            let status = std::process::Command::new("bash")
+            let mut child = std::process::Command::new("bash");
+            child
                 .args(["-c", command])
                 .current_dir(root.path())
                 .envs(PANE_ENV.map(|key| (key, format!("pane-{key}"))))
                 .env_remove(CODE_MODE)
-                .env("CHILD_TAG", tag)
-                .status()
-                .unwrap();
+                .env("CHILD_TAG", tag);
+            if tag.ends_with("-inherited") {
+                child.env(CODE_MODE, "1");
+            }
+            let status = child.status().unwrap();
             assert!(status.success(), "{tag}: {status}");
             child_env(root.path(), tag)
         };
@@ -834,21 +837,31 @@ agents:
 "#,
         )
         .unwrap();
-        let code_mode = r#"{"type":"repl-mode","sessionId":"SESSION","replMode":true}"#;
-        let ordinary = r#"{"type":"assistant","sessionId":"SESSION","entrypoint":"cli"}"#;
-        let unknown = r#"{"type":"user","sessionId":"SESSION","entrypoint":"cli"}"#;
+        let code_mode = "{\"type\":\"repl-mode\",\"sessionId\":\"SESSION\",\"replMode\":true}\n";
+        let ordinary = "{\"type\":\"assistant\",\"sessionId\":\"SESSION\",\"entrypoint\":\"cli\"}\n";
+        let unknown = "{\"type\":\"user\",\"sessionId\":\"SESSION\",\"entrypoint\":\"cli\"}\n";
+        let long_ordinary = ordinary.repeat(32_768);
+        let long_code_mode = format!("{code_mode}{long_ordinary}");
+        let interrupted = format!(
+            "{code_mode}{{\"type\":\"repl-mode\",\"sessionId\":\"other\",\"replMode\":false}}\n{{}}\ninvalid\n{{\"type\":"
+        );
+        let mut mode_mismatches = Vec::new();
         for (case, agent_id, channel, record, enabled) in [
             ("resume-on", None, 75232, Some(code_mode), true),
+            ("resume-on-long", None, 75232, Some(long_code_mode.as_str()), true),
+            ("resume-on-interrupted", None, 75232, Some(interrupted.as_str()), true),
             ("resume-off", None, 75231, Some(ordinary), false),
+            ("resume-off-long", None, 75231, Some(long_ordinary.as_str()), false),
+            ("resume-off-inherited", None, 75231, Some(ordinary), false),
             ("resume-unknown", None, 75231, Some(unknown), true),
             // A thread can carry the parent agent role without its own YAML channel binding.
             ("thread-fresh-on", Some("launch-on"), 75233, None, true),
-            ("fresh-off", Some("launch-off"), 75231, None, false),
+            ("fresh-off-inherited", Some("launch-off"), 75231, None, false),
         ] {
             let id = uuid::Uuid::new_v4().to_string();
             let transcript = root.path().join(format!("{id}.jsonl"));
             if let Some(record) = record {
-                std::fs::write(&transcript, record.replace("SESSION", &id) + "\n").unwrap();
+                std::fs::write(&transcript, record.replace("SESSION", &id)).unwrap();
             }
             let native = (id.as_str(), record.map(|_| transcript.as_path()));
             let selector = if record.is_some() {
@@ -882,15 +895,14 @@ agents:
                     &auth,
                 )
                 .unwrap();
-                for (env, args) in [
-                    run_tmux(&format!("tmux-{case}"), native, channel),
-                    run(&format!("herdr-{case}"), &herdr.command),
+                for (host, (env, args)) in [
+                    ("tmux", run_tmux(&format!("tmux-{case}"), native, channel)),
+                    ("herdr", run(&format!("herdr-{case}"), &herdr.command)),
                 ] {
-                    assert_eq!(
-                        env.get(CODE_MODE).map(String::as_str),
-                        enabled.then_some("1"),
-                        "{case}"
-                    );
+                    let actual = env.get(CODE_MODE).map(String::as_str);
+                    if actual != enabled.then_some("1") {
+                        mode_mismatches.push(format!("{host} {case}: {actual:?}"));
+                    }
                     assert!(
                         args.windows(2).any(|pair| pair == [selector, id.as_str()]),
                         "{case}: {args:?}"
@@ -898,6 +910,7 @@ agents:
                 }
             });
         }
+        assert!(mode_mismatches.is_empty(), "{}", mode_mismatches.join("\n"));
     }
 }
 
