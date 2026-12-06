@@ -1,24 +1,22 @@
 //! Provider-neutral process lifecycle for StreamJson CLIs.
 
-use crate::services::process::reaping::CommandReapExt;
 use crate::services::process::stream_child::stream_queue;
 
 use crate::services::process::stream_child::{EXIT_POLL, StreamChild, finish_reader, spawn_reader};
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::platform::{BinaryResolution, apply_binary_resolution};
-use crate::services::process::configure_child_process_group;
 use crate::services::provider::{cancel_requested, register_child_pid, spawn_cancel_watchdog};
 
 use crate::services::tui_o::store::agy_spool::{AgySpool, Failure};
 
-use super::codec::StreamJsonCodec;
+use super::{child_ownership::OwnedGroup, codec::StreamJsonCodec};
 use agy_recording::Recording;
 
 mod agy_recording;
@@ -103,7 +101,6 @@ fn run_prepared_with_clock(
 
     let mut command = Command::new(&prepared.executable);
     apply_binary_resolution(&mut command, &prepared.resolution);
-    configure_child_process_group(&mut command);
     for key in &prepared.unset_env {
         command.env_remove(key);
     }
@@ -112,24 +109,40 @@ fn run_prepared_with_clock(
     }
     // Inside a test instance the CLI gets only declared env, never the dcserver's own.
     crate::config::test_instance::environment::configure_child_command(&mut command)?;
-    let mut child = command
+    command
         .args(&prepared.args)
         .current_dir(&prepared.current_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn_reaping()
+        .stderr(Stdio::piped());
+    let agy_print = prepared.resolution.requested_binary == "agy"
+        && prepared.args.iter().any(|arg| arg == "--print");
+    let (mut child, mut group) = OwnedGroup::spawn(&mut command, agy_print, cancel.as_deref())
         .map_err(|error| format!("Failed to start StreamJson CLI: {error}"))?;
 
     if let Some(recording) = &mut recording {
         recording.failure = Failure::Child;
     }
-    register_child_pid(cancel.as_deref(), child.id());
-    child.track_cancel_token(cancel.as_ref());
-    let watchdog = spawn_cancel_watchdog(cancel.clone(), "stream-json-cli");
+    let watchdog = if group.is_managed() {
+        // The guardian owns cancellation for this group. Registering a numeric PID
+        // would let the generic watchdog bypass the group's custody protocol.
+        None
+    } else {
+        register_child_pid(cancel.as_deref(), child.id());
+        child.track_cancel_token(cancel.as_ref());
+        spawn_cancel_watchdog(cancel.clone(), "stream-json-cli")
+    };
     let mut lifecycle = StreamChild::new(&child, cancel.clone(), watchdog);
+    let mut terminate = |lifecycle: &mut StreamChild, child: &mut Child| {
+        if group.is_managed() {
+            group.stop()?;
+        } else {
+            lifecycle.terminate(child);
+        }
+        Ok(())
+    };
     if cancel_requested(cancel.as_deref()) {
-        lifecycle.terminate(&mut child);
+        terminate(&mut lifecycle, &mut child).map_err(stop_error)?;
         return Ok(());
     }
 
@@ -170,7 +183,7 @@ fn run_prepared_with_clock(
 
     loop {
         if cancel_requested(cancel.as_deref()) {
-            lifecycle.terminate(&mut child);
+            terminate(&mut lifecycle, &mut child).map_err(stop_error)?;
             let _ = child.wait();
             let _ = finish_reader(&stderr_handle);
             return Ok(());
@@ -180,7 +193,7 @@ fn run_prepared_with_clock(
             .map_err(|e| e.to_string())?;
         let now = now();
         if !saw_progress && now.duration_since(started_at) >= startup {
-            lifecycle.terminate(&mut child);
+            terminate(&mut lifecycle, &mut child).map_err(stop_error)?;
             let _ = child.wait();
             let _ = finish_reader(&stderr_handle);
             return Err(format!(
@@ -197,7 +210,7 @@ fn run_prepared_with_clock(
                         if let Some(recording) = &mut recording {
                             recording.failure = Failure::Protocol;
                         }
-                        lifecycle.terminate(&mut child);
+                        terminate(&mut lifecycle, &mut child).map_err(stop_error)?;
                         let _ = child.wait();
                         let _ = finish_reader(&stderr_handle);
                         return Err(mark_no_output_error(saw_progress, error));
@@ -215,7 +228,7 @@ fn run_prepared_with_clock(
                         recording.message(&message);
                     }
                     if sender.send(message).is_err() && recording.is_none() {
-                        lifecycle.terminate(&mut child);
+                        terminate(&mut lifecycle, &mut child).map_err(stop_error)?;
                         let _ = child.wait();
                         let _ = finish_reader(&stderr_handle);
                         return Ok(());
@@ -234,8 +247,9 @@ fn run_prepared_with_clock(
     }
 
     let status = lifecycle
-        .wait(&mut child)
+        .wait_with_cancel(&mut child, terminate)
         .map_err(|error| format!("Failed waiting for StreamJson CLI: {error}"))?;
+    group.stop().map_err(stop_error)?;
     let stderr = finish_reader(&stderr_handle);
     if cancel_requested(cancel.as_deref()) {
         return Ok(());
@@ -277,6 +291,10 @@ fn run_prepared_with_clock(
         let _ = sender.send(message);
     }
     Ok(())
+}
+
+fn stop_error(error: io::Error) -> String {
+    format!("Failed stopping StreamJson CLI: {error}")
 }
 
 fn mark_no_output_error(saw_progress: bool, error: String) -> String {

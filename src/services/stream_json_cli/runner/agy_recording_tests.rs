@@ -264,3 +264,224 @@ fn legacy_headless_uses_delta_done_and_never_creates_a_spool() {
     )));
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn agy_print_restart_reclaims_the_previous_group_before_running_a_turn() {
+    use crate::services::process::{ProcessIdentity, kill_pid_tree_if_identity_matches};
+    use crate::services::provider::CancelToken;
+    use crate::test_support::wait::{WAIT_CAP, await_within, join_within, poll_within};
+    use std::io::{self, Read};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::sync::Arc;
+    use tokio::{io::AsyncWriteExt, process::Child as TestChild};
+
+    const RUNTIME: &str = "agy-print-restart-fixture";
+    const AGY: &str = r#"#!/bin/sh
+/bin/sleep 120 &
+printf '%s %s\n' "$$" "$!" > "$2.pending"
+/bin/mv "$2.pending" "$2"
+wait
+"#;
+
+    fn pids(root: &Path, name: &str) -> io::Result<[u32; 2]> {
+        let text = fs::read_to_string(root.join(name))?;
+        let mut fields = text.split_whitespace();
+        Ok(std::array::from_fn(|_| {
+            fields.next().unwrap().parse().unwrap()
+        }))
+    }
+
+    fn alive(pid: u32) -> bool {
+        let status = Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        status.status.success()
+            && !String::from_utf8_lossy(&status.stdout)
+                .trim_start()
+                .starts_with('Z')
+    }
+
+    fn run_fixture(root: &Path) {
+        let mut mode = [0];
+        std::io::stdin().read_exact(&mut mode).unwrap();
+        let owner = (mode != [b'u'])
+            .then(|| crate::services::dcserver_singleton::Singleton::acquire(Some(root)).unwrap());
+        if let Some(owner) = &owner {
+            super::super::child_ownership::initialize(Some(root), owner.recovery_root().as_ref());
+        }
+        let restarting = mode == [b'n'];
+        if restarting {
+            assert!(
+                pids(root, "previous")
+                    .unwrap()
+                    .into_iter()
+                    .all(|pid| !alive(pid)),
+                "the previous agy process and its tool must exit before the first turn"
+            );
+        }
+        let mut prepared = shell(root, &[]);
+        prepared.executable = root.join("agy");
+        prepared.resolution.requested_binary = "agy".into();
+        prepared.resolution.resolved_path =
+            Some(prepared.executable.to_string_lossy().into_owned());
+        let marker = if restarting { "current" } else { "previous" };
+        prepared.args = vec!["--print".into(), marker.into()];
+        let token = Arc::new(CancelToken::new());
+        let cancel = token.clone();
+        let listener = std::thread::spawn(move || {
+            let _ = std::io::stdin().read_exact(&mut [0]);
+            cancel.publish_cancel("fixture_shutdown");
+        });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        if restarting {
+            let mut fixture = Fixture::new();
+            run_prepared_recorded(
+                prepared,
+                tx,
+                Duration::ZERO,
+                Some(token),
+                &mut fixture.spool,
+            )
+            .unwrap();
+            let terminal = fixture.records().pop().unwrap();
+            assert_eq!(terminal["kind"], "failed");
+            assert_eq!(terminal["data"]["reason"], "cancelled");
+        } else {
+            run_prepared(prepared, tx, Duration::ZERO, Some(token)).unwrap();
+        }
+        join_within(listener, WAIT_CAP);
+    }
+
+    struct Cleanup(Vec<(u32, ProcessIdentity)>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for (pid, identity) in self.0.drain(..) {
+                if alive(pid) {
+                    kill_pid_tree_if_identity_matches(pid, identity);
+                }
+            }
+        }
+    }
+
+    async fn spawn_runtime(root: &Path, mode: u8) -> TestChild {
+        let name = concat!(
+            module_path!(),
+            "::agy_print_restart_reclaims_the_previous_group_before_running_a_turn"
+        );
+        let name = name
+            .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+            .unwrap_or(name);
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .current_dir(root)
+            .env_clear()
+            .env("AGENTDESK_ROOT_DIR", root)
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        await_within(child.stdin.as_mut().unwrap().write_all(&[mode]), WAIT_CAP)
+            .await
+            .unwrap();
+        child
+    }
+
+    async fn await_turn(
+        child: &mut TestChild,
+        root: &Path,
+        name: &str,
+        cleanup: &mut Cleanup,
+    ) -> [u32; 2] {
+        let processes = poll_within(
+            async || {
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "fixture runtime exited before starting {name}"
+                );
+                pids(root, name).map_err(|error| error.to_string())
+            },
+            WAIT_CAP,
+            name,
+        )
+        .await
+        .unwrap();
+        let group = unsafe { libc::getpgid(processes[0] as i32) };
+        assert!(group > 1);
+        for pid in [group as u32, processes[0], processes[1]] {
+            cleanup.0.push((pid, ProcessIdentity::capture(pid)));
+        }
+        assert!(processes.into_iter().all(alive));
+        processes
+    }
+
+    let cwd = std::env::current_dir().unwrap();
+    if cwd.file_name().is_some_and(|name| name == RUNTIME) {
+        run_fixture(&cwd);
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("fixture.sh");
+    fs::write(&script, AGY).unwrap();
+    let make_root = |name: &str| {
+        let root = dir.path().join(name).join(RUNTIME);
+        fs::create_dir_all(root.join("runtime")).unwrap();
+        // Keep the write-open executable out of the multithreaded test process.
+        assert!(
+            Command::new("/bin/cp")
+                .arg(&script)
+                .arg(root.join("agy"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::set_permissions(root.join("agy"), fs::Permissions::from_mode(0o700)).unwrap();
+        root.canonicalize().unwrap()
+    };
+    let local = make_root("local");
+    let peer = make_root("peer");
+    let unowned = make_root("unowned");
+    let mut cleanup = Cleanup(Vec::new());
+    let mut other = spawn_runtime(&peer, b'o').await;
+    let other_pids = await_turn(&mut other, &peer, "previous", &mut cleanup).await;
+    let mut unmarked = spawn_runtime(&unowned, b'u').await;
+    let unmarked_pids = await_turn(&mut unmarked, &unowned, "previous", &mut cleanup).await;
+    unmarked.start_kill().unwrap();
+    assert!(
+        !await_within(unmarked.wait(), WAIT_CAP)
+            .await
+            .unwrap()
+            .success()
+    );
+
+    let mut previous = spawn_runtime(&local, b'o').await;
+    let previous_pids = await_turn(&mut previous, &local, "previous", &mut cleanup).await;
+    previous.start_kill().unwrap();
+    assert!(
+        !await_within(previous.wait(), WAIT_CAP)
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(
+        previous_pids.into_iter().all(alive),
+        "the crash must leave an orphaned group"
+    );
+
+    let mut next = spawn_runtime(&local, b'n').await;
+    let current = await_turn(&mut next, &local, "current", &mut cleanup).await;
+    assert!(previous_pids.into_iter().all(|pid| !alive(pid)));
+    drop(next.stdin.take());
+    assert!(await_within(next.wait(), WAIT_CAP).await.unwrap().success());
+    assert!(current.into_iter().all(|pid| !alive(pid)));
+    assert!(other_pids.into_iter().chain(unmarked_pids).all(alive));
+    drop(other.stdin.take());
+    assert!(
+        await_within(other.wait(), WAIT_CAP)
+            .await
+            .unwrap()
+            .success()
+    );
+}
