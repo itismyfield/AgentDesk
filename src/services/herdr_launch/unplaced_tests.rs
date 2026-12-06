@@ -130,6 +130,10 @@ fn a_verified_provider_of_the_launch_is_adopted_under_its_marker_or_a_pre_marker
         pane("p1", &marked(N), provider(M)),
         pane("p1", &marked(K), provider(M)),
         pane("p1", KEY, provider(M)),
+        ChannelPane {
+            token: Some(K.into()),
+            ..pane("p1", KEY, provider(M))
+        },
     ];
     for case in misplaced {
         let plan = judged(std::slice::from_ref(&case));
@@ -150,6 +154,10 @@ fn a_pane_that_cannot_be_attributed_holds_the_row() {
             PaneOccupant::Unreadable("several children".into()),
         ),
         pane("p1", &marked(M), provider("broken")),
+        ChannelPane {
+            token: Some(M.into()),
+            ..pane("p1", &marked(N), provider(N))
+        },
         touched,
     ];
     for case in cases {
@@ -198,7 +206,7 @@ fn the_untouched_shell_of_the_launch_is_removed_and_other_shells_are_left_alone(
 
 #[test]
 fn unrecorded_executions_come_before_adoption_and_foreign_panes_are_ignored() {
-    let panes = [
+    let mut panes = [
         pane("p1", &marked(N), provider(N)),
         pane("p2", &marked(M), provider(M)),
         pane("p3", &marked(M), provider("foreign")),
@@ -211,6 +219,9 @@ fn unrecorded_executions_come_before_adoption_and_foreign_panes_are_ignored() {
     ];
     assert_eq!(judged(&panes), Plan::Orphans(vec![(M.into(), "p2".into())]));
     assert_eq!(judged(&panes[2..]), Plan::Retire);
+    panes[1].label = KEY.into();
+    panes[1].token = Some(M.into());
+    assert_eq!(judged(&panes), Plan::Orphans(vec![(M.into(), "p2".into())]));
 }
 
 /// Answers E7 `Off`, and blocks its create until the test lets it go.

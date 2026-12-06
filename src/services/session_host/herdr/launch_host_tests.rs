@@ -41,6 +41,7 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
     for (index, (id, input, output, status, foreground)) in [
         ("expired", 61, 61, "idle", false),
         ("expired-token", 61, 61, "idle", false),
+        ("conflicting-identity", 61, 61, "idle", false),
         ("recent-input", 59, 61, "idle", false),
         ("recent-output", 61, 59, "idle", false),
         ("current-pane", 61, 61, "idle", false),
@@ -89,7 +90,7 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
             _ => format!("{KEY}#{:032x}", index + 100),
         };
         let tokens = match id {
-            "current-token" => json!({"adk_launch": current_token}),
+            "current-token" | "conflicting-identity" => json!({"adk_launch": current_token}),
             "expired-token" => json!({"adk_launch": format!("{:032x}", index + 100)}),
             _ => Value::Null,
         };
@@ -157,7 +158,7 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
     host.sweep_idle_workspaces(&sweep);
     assert_eq!(
         workspaces.lock().unwrap().len(),
-        10,
+        11,
         "dispatch protects the channel"
     );
 
@@ -171,6 +172,7 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
     assert_eq!(
         remaining,
         [
+            "conflicting-identity",
             "recent-input",
             "recent-output",
             "current-pane",

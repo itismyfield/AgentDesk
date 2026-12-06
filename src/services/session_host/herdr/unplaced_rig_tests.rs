@@ -22,7 +22,7 @@ use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue};
 use crate::services::herdr_launch::unplaced::{Resolution, Unplaced, resolve_unplaced};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost,
+    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
 };
 use crate::services::herdr_launch::{
     HerdrLaunch, HerdrLaunchCommand, HerdrLaunchOutcome, launch_herdr_session, workspace_marker,
@@ -88,6 +88,8 @@ struct Herdr {
     creates: usize,
     inputs: usize,
     removed: Vec<String>,
+    /// A metadata report arriving after the resolver reads its first snapshot.
+    token_after_snapshot: Option<(String, String)>,
     /// Lets a test drop the launch awaiter before the server acknowledges input.
     on_input: Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>,
 }
@@ -197,6 +199,13 @@ impl Herdr {
         self.workspaces.iter().map(|w| w.label.clone()).collect()
     }
 
+    fn workspace_of(&mut self, pane: &str) -> &mut Workspace {
+        self.workspaces
+            .iter_mut()
+            .find(|w| w.panes.iter().any(|p| p == pane))
+            .unwrap()
+    }
+
     fn reply(&mut self, request: &Value) -> Value {
         let method = request["method"].as_str().unwrap_or("");
         let params = &request["params"];
@@ -214,6 +223,9 @@ impl Herdr {
                     })
                     .collect();
                 let workspaces: Vec<_> = self.workspaces.iter().map(Workspace::info).collect();
+                if let Some((pane, token)) = self.token_after_snapshot.take() {
+                    self.workspace_of(&pane).tokens = json!({"adk_launch": token});
+                }
                 json!({"type": "session_snapshot", "snapshot": {"version": "0.9.3", "protocol": 22,
                     "panes": panes, "workspaces": workspaces}})
             }
@@ -561,6 +573,22 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
     let personal = rig.state().workspace(KEY);
     let pending = rig.record().await;
 
+    let mismatched_token = uuid::Uuid::new_v4().simple().to_string();
+    rig.state().token_after_snapshot = Some((residue.clone(), mismatched_token));
+    let held = rig.resolve(&host, &n).await;
+    assert!(
+        matches!(held, Resolution::Held(ref why) if why.contains("workspace changed")),
+        "{held:?}"
+    );
+    assert_eq!(rig.record().await, pending);
+    assert!(rig.state().removed.is_empty());
+    let held = rig.resolve(&host, &n).await;
+    assert!(matches!(held, Resolution::Held(_)), "{held:?}");
+    assert_eq!(rig.record().await, pending);
+    assert!(rig.state().removed.is_empty());
+    // A matching report is also valid before the rename request has reached the server.
+    rig.state().workspace_of(&residue).tokens = json!({"adk_launch": n});
+
     // A removal the server does not carry out is not confirmed: the row stays and nothing launches.
     rig.state().ignore_removals = true;
     let held = rig.resolve(&host, &n).await;
@@ -681,7 +709,7 @@ fn requests_to(rig: &Rig, pane: &str) -> usize {
 async fn unchanged(rig: &Rig, pending: &HostedExecution, why: &str) {
     assert_eq!(&rig.record().await, pending, "{why}");
     let herdr = rig.state();
-    assert!(herdr.removed.is_empty() && herdr.creates == 1, "{why}");
+    assert!(herdr.removed.is_empty() && herdr.creates == 2, "{why}");
 }
 
 #[test]
@@ -704,11 +732,29 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
             PathBuf::from(&rig.owner.runtime_root).join("runtime/binding_contexts/claude");
         let own_context = contexts.join(format!("{n}.json"));
         let (m, m_context) = other_execution(&rig);
-        let (orphan, elsewhere, earlier, person, user, split) = {
+        // The physical launch succeeds without a row recording M.
+        let endpoint = launch_endpoint(&rig.server);
+        let RestoreResume::Off { witness } = host.restore_resume(&endpoint) else {
+            panic!("the rig must admit a dedicated launch");
+        };
+        let (_dir, cwd) = workdir();
+        let orphan_launch = host.create(&HerdrCreateRequest {
+            endpoint,
+            label: KEY.into(),
+            nonce: m.clone(),
+            cwd,
+            command: format!("provider {}", m_context.display()),
+            restore_off_witness: witness,
+        });
+        let HerdrCreateOutcome::Created { pane_id: orphan } = orphan_launch else {
+            panic!("{orphan_launch:?}");
+        };
+        let (elsewhere, earlier, person, user, split) = {
             let mut herdr = rig.state();
             herdr.run(&own, &own_context);
-            let orphan = herdr.workspace(&workspace_marker(KEY, &m));
-            herdr.run(&orphan, &m_context);
+            let renamed = herdr.workspace_of(&orphan);
+            assert_eq!(renamed.label, KEY);
+            assert_eq!(renamed.tokens, json!({"adk_launch": m}));
             let elsewhere = herdr.workspace(&workspace_marker("AgentDesk-claude-elsewhere", &m));
             herdr.run(&elsewhere, &m_context);
             let earlier = herdr.workspace(&workspace_marker(
@@ -718,7 +764,7 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
             let person = herdr.workspace("notes");
             let user = herdr.workspace(KEY);
             let split = herdr.split(&own);
-            (orphan, elsewhere, earlier, person, user, split)
+            (elsewhere, earlier, person, user, split)
         };
         let pending = rig.record().await;
         let held = rig.resolve(&host, &n).await;
@@ -735,29 +781,24 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
         assert!(matches!(held, Resolution::Held(_)), "{held:?}");
         unchanged(&rig, &pending, "unreadable context").await;
         std::fs::write(&m_context, m_bytes).unwrap();
-        // M under another launch's marker is not where its create put it: held, nothing closed.
-        let stray = {
-            let mut herdr = rig.state();
-            let k = uuid::Uuid::new_v4().simple().to_string();
-            let stray = herdr.workspace(&workspace_marker(KEY, &k));
-            herdr.run(&stray, &m_context);
-            stray
-        };
+        // A different metadata token leaves M running under a different launch's identity.
+        let k = uuid::Uuid::new_v4().simple().to_string();
+        rig.state().workspace_of(&orphan).tokens = json!({"adk_launch": k});
         let held = rig.resolve(&host, &n).await;
         assert!(
             matches!(held, Resolution::Held(ref why) if why.contains("another launch's label")),
             "{held:?}"
         );
-        unchanged(&rig, &pending, "M under another marker").await;
+        unchanged(&rig, &pending, "M under another token").await;
         {
             let herdr = rig.state();
-            for pane in [&own, &orphan, &stray] {
+            for pane in [&own, &orphan] {
                 let running = herdr.foreground(pane);
                 let provider = |pid: &u32| herdr.procs[pid].alive && herdr.procs[pid].parent != 1;
                 assert!(running.iter().all(provider), "{pane} lives");
             }
         }
-        rig.state().drop_pane(&stray);
+        rig.state().workspace_of(&orphan).tokens = json!({"adk_launch": m});
         // Unrecorded execution M is closed only with the switch on and its end confirmed.
         switch(false);
         let held = rig.resolve(&host, &n).await;
@@ -785,7 +826,7 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
             let herdr = rig.state();
             assert_eq!(
                 (&herdr.removed, herdr.creates),
-                (&vec![orphan.clone()], 1),
+                (&vec![orphan.clone()], 2),
                 "M closed once, nothing launched"
             );
             let left: Vec<&String> = herdr.workspaces.iter().flat_map(|w| &w.panes).collect();
