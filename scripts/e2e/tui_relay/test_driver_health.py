@@ -1787,19 +1787,19 @@ class ControlFlowPrimitives(unittest.TestCase):
     def test_turn_identity_from_turn_start_response_parses_user_message(self):
         identity = driver.turn_identity_from_send_response(
             {
-                "turn_id": "discord:1509350490461180105:9100000000000000123",
+                "turn_id": "discord:1000000000000047611:9100000000000000123",
                 "dispatch_id": "dispatch-e18",
                 "started_at": "2026-05-31T13:53:19Z",
                 "born_generation": 7,
             },
-            channel_id="1509350490461180105",
+            channel_id="1000000000000047611",
         )
 
-        self.assertEqual(identity["channel_id"], "1509350490461180105")
+        self.assertEqual(identity["channel_id"], "1000000000000047611")
         self.assertEqual(identity["user_msg_id"], "9100000000000000123")
         self.assertEqual(
             identity["turn_id"],
-            "discord:1509350490461180105:9100000000000000123",
+            "discord:1000000000000047611:9100000000000000123",
         )
         self.assertEqual(identity["dispatch_id"], "dispatch-e18")
         self.assertEqual(identity["started_at"], "2026-05-31T13:53:19Z")

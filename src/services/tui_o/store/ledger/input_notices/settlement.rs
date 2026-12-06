@@ -192,7 +192,7 @@ pub(crate) fn apply(
         Ok(Some(key)) => {
             ledger
                 .excluded
-                .insert(key, ExclusionReason::from_static(reason));
+                .record(key, ExclusionReason::from_static(reason));
         }
         Ok(None) => {}
         Err(reason) => ledger.violate(reason),

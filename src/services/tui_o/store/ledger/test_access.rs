@@ -17,7 +17,7 @@ impl LedgerState {
     }
 
     pub fn excluded_count_for_test(&self) -> usize {
-        self.excluded.len()
+        self.excluded.keys().count()
     }
 }
 
