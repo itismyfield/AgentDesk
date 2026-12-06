@@ -418,15 +418,22 @@ impl Owner {
         if self.first_key_approved.as_ref() == Some(key) {
             return Ok(());
         }
-        let readiness_due = self.attempt_readiness_hold(key).map(|hold| hold.due_at_ms);
+        let hold = self.attempt_readiness_hold(key);
         let head = self.snapshot.head_injection.as_ref();
-        let capped = || !head.is_some_and(|head| uncapped(&head.original));
-        if readiness_due.is_some_and(|due| capped() && now() >= due) {
+        let readiness_due = hold.and_then(|hold| {
+            if head.is_some_and(|head| uncapped(&head.original)) {
+                hold.cold_pane.as_ref().map(|_| hold.cap_at())
+            } else {
+                Some(hold.due_at_ms)
+            }
+        });
+        let has_hold = hold.is_some();
+        if readiness_due.is_some_and(|due| now() >= due) {
             self.due_refused = Some(key.clone());
             return Err("readiness_deadline".into());
         }
         self.approve_routine_first_key(key, now)?;
-        if readiness_due.is_some() {
+        if has_hold {
             self.first_key_approved = Some(key.clone());
         }
         Ok(())
@@ -525,6 +532,7 @@ impl SnapshotV2 {
             started_at_ms: now,
             due_at_ms: now.saturating_add(window),
             identity_held_at_ms: None,
+            cold_pane: None,
         };
         self.readiness_holds.push(hold.clone());
         hold

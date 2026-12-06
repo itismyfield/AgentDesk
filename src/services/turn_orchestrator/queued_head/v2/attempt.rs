@@ -160,8 +160,16 @@ impl Owner {
     pub fn bind_target(
         &mut self,
         key: &AttemptRef,
-        epoch: crate::services::tui_input::target_epoch::PaneEpoch,
+        epoch: adk_base::domain::session_identity::PaneEpoch,
     ) -> Result<(), String> {
+        if let Some(expected) = self
+            .attempt_readiness_hold(key)
+            .and_then(|hold| hold.cold_pane.as_ref())
+            .and_then(|hold| hold.epoch.as_ref())
+            && expected != &epoch
+        {
+            return Err("cold pane epoch changed".into());
+        }
         let mut next = self.snapshot.clone();
         let input = next
             .head_injection

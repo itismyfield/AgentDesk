@@ -297,3 +297,268 @@ fn a_cold_first_prompt_held_after_a_stop_took_its_gate_is_never_sent_again() {
     assert!(!snapshot["head_injection"].is_null(), "Unknown: {snapshot}");
     assert!(!front_offered(&rig), "no drain resends it: {snapshot}");
 }
+
+#[test]
+fn cold_claude_identity_hold() {
+    use crate::services::discord::queue_io::input_owner::effect::{
+        cold_claude, cold_claude_fixture, publish_cold_execution, unsent,
+    };
+    use crate::services::discord::queue_io::input_owner::{drive, held_watch};
+    use adk_test_support::test_support::wait::await_within;
+    use std::{
+        fs,
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = Fixture::after_shared_test_env_lock();
+    let root = fixture.root.path();
+    // Keep all real tmux operations except reads of physical identity and the lost Enter reply.
+    let shim = root.join("tmux");
+    fs::copy(&shim, root.join("fixture-tmux")).unwrap();
+    fs::write(
+        &shim,
+        r#"#!/bin/sh
+d=${0%/*}
+case "$*" in
+  *'#{pid} #{session_id} #{window_id} #{pane_id} #{pane_pid}')
+    if test -f "$d/first-identity"; then
+      rm "$d/first-identity"
+    else
+      test -f "$d/identity" || exit 1
+    fi ;;
+  *if-shell*' Enter ; display-message -p PINNED_KEY_APPLIED'*)
+    if test -f "$d/lost-enter"; then
+      "$d/fixture-tmux" "$@" >/dev/null
+      exit 1
+    fi ;;
+esac
+exec "$d/fixture-tmux" "$@"
+"#,
+    )
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let registry = ChannelMailboxRegistry::default();
+    let cap = Duration::from_secs(8);
+    let queue = crate::services::discord::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join("claude/input-owner-cold");
+    fs::create_dir_all(&queue).unwrap();
+    let frame = "first + attachments\nsecond source";
+    const SID: &str = "86520000-0000-4000-8000-000000000001";
+    for (name, channel, wait, pinned, expire, uncertain, replaced, payloads, notices) in [
+        (
+            "cold-recovered",
+            8_652_001,
+            true,
+            false,
+            false,
+            false,
+            false,
+            1,
+            0,
+        ),
+        (
+            "cold-expired",
+            8_652_002,
+            true,
+            false,
+            true,
+            false,
+            false,
+            0,
+            1,
+        ),
+        (
+            "cold-uncertain",
+            8_652_003,
+            false,
+            false,
+            false,
+            true,
+            false,
+            1,
+            0,
+        ),
+        (
+            "cold-first-key",
+            8_652_004,
+            true,
+            true,
+            false,
+            false,
+            false,
+            1,
+            0,
+        ),
+        (
+            "cold-replaced",
+            8_652_005,
+            true,
+            false,
+            false,
+            false,
+            true,
+            0,
+            0,
+        ),
+    ] {
+        let (target, transcript) = cold_claude_fixture(&fixture, name, channel, frame);
+        if pinned {
+            fs::write(root.join("first-identity"), "").unwrap();
+        }
+        if uncertain {
+            fs::write(root.join("lost-enter"), "").unwrap();
+        }
+        let identity = root.join("identity");
+        if !wait {
+            fs::write(&identity, "").unwrap();
+        }
+        let pane = root.join(name);
+        let keys = |file| fs::read(pane.join(file)).unwrap_or_default().len();
+        let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+        let message = 8_000_000_000_000_000_000u64 + channel;
+        let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
+        let count_notices = |snapshot: &serde_json::Value| {
+            ["retained_inputs", "refused_inputs", "refused_fronts"]
+                .into_iter()
+                .flat_map(|key| snapshot[key].as_array().into_iter().flatten())
+                .filter(|entry| entry["notice"]["enqueued"] == false)
+                .count()
+        };
+        runtime.block_on(async {
+            mailbox.v2_adopt(queue.join(format!("{channel}.json")), name.into()).await.unwrap();
+            let original = serde_json::from_value(json!({
+                "author_id":7, "channel_id":channel, "message_id":message,
+                "source_message_ids":[message], "queued_generation":1, "text":frame,
+            })).unwrap();
+            mailbox.v2_admit_ticket(original, name.into()).await.unwrap();
+            let idle: drive::Handoff = {
+                    let mailbox = mailbox.clone();
+                    let initial = AtomicBool::new(true);
+                    let (target, transcript) = (target.clone(), transcript.clone());
+                    Arc::new(move |front| {
+                        let mailbox = mailbox.clone();
+                        let first_submit = initial.swap(false, Ordering::SeqCst);
+                        let prepared = PreparedPayload {
+                            frame: front.1.text.clone(),
+                            sources: vec![],
+                            attempt: json!({
+                                "nonce":uuid::Uuid::new_v4().simple().to_string(), "provider":"claude",
+                                "target":target, "source":{"kind":"pre_source","expected_session_id":SID,
+                                "expected_transcript":transcript,"binding_watermark":null}
+                            }),
+                        };
+                        let leaf = cold_claude(name.into(), transcript.display().to_string(), 0, Arc::default());
+                        Box::pin(async move {
+                            let claim = drive::claim_turn(&mailbox, message, &front).await?
+                                .ok_or("cold front not granted")?;
+                            if !first_submit {
+                                let result = execute_cold_retry_for_test(mailbox, claim, channel, name.into()).await;
+                                if replaced {
+                                    assert_eq!(result, Err(unsent("cold pane execution unavailable".into())));
+                                }
+                                return result;
+                            }
+                            match pump::submit_front(&mailbox, Some(claim), prepared, Arc::new(move || chrono::Utc::now().timestamp_millis() as u64), leaf).await? {
+                                Completion::Submitted => Ok(()),
+                                other => Err(format!("{other:?}")),
+                            }
+                        })
+                    })
+            };
+            let mut drive = owner_drive(
+                (mailbox.clone(), None),
+                (crate::services::provider::ProviderKind::Claude, channel),
+                idle,
+                None,
+            );
+            Arc::get_mut(&mut drive).unwrap().settled = Some(Arc::new(move || {
+                let _ = settled.send(());
+                Box::pin(async {})
+            }));
+            let snapshot = || mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
+            drive::wake(drive.clone());
+            await_within(passes.recv(), cap).await.unwrap();
+            if wait {
+                let held = snapshot().await.unwrap();
+                let due = held["readiness_holds"][0]["due_at_ms"].as_u64()
+                    .unwrap_or_else(|| panic!("{name} original missing readiness due: {held}"));
+                assert_eq!(keys("received"), 0, "{name}");
+                assert_eq!(count_notices(&held), 0, "{name}");
+                let cold = &held["readiness_holds"][0]["cold_pane"]["attempt"];
+                assert_eq!(cold["target"], target, "{name}");
+                assert_eq!(cold["source"]["expected_session_id"], SID, "{name}");
+                assert_eq!(cold["source"]["expected_transcript"], json!(transcript), "{name}");
+                for _ in 0..2 {
+                    let (_, read) = held_watch::watch_observed(drive.clone(), message);
+                    assert_eq!(await_within(read, cap).await.unwrap().verdict, held_watch::Verdict::Keep);
+                }
+                assert_eq!(keys("received"), 0, "{name}");
+                assert_eq!(snapshot().await.unwrap()["readiness_holds"][0]["due_at_ms"], due);
+                if expire {
+                    mailbox.v2_request(move |slot| {
+                        let owner = slot.as_mut().unwrap();
+                        owner.tick(due)?;
+                        owner.tick(due + 1)
+                    }).await.unwrap();
+                }
+                let (_, read) = held_watch::watch_observed(drive.clone(), message);
+                if replaced {
+                    let replacement = publish_cold_execution(name, channel);
+                    assert_ne!(replacement["execution_nonce"], target["execution_nonce"]);
+                }
+                fs::write(&identity, "").unwrap();
+                let verdict = await_within(read, cap).await.unwrap().verdict;
+                if replaced {
+                    assert_eq!(verdict, held_watch::Verdict::End);
+                    // A different source of wakes may still offer this front to dispatch.
+                    drive::wake(drive.clone());
+                } else {
+                    assert_eq!(verdict, held_watch::Verdict::Wake);
+                }
+                await_within(passes.recv(), cap).await.unwrap();
+                let next = snapshot().await.unwrap();
+                assert!(next["head_injection"].is_null(), "{next}");
+                if replaced {
+                    assert_eq!(next["items"][0]["message_id"], message);
+                    assert_eq!(next["readiness_holds"][0]["due_at_ms"], due);
+                } else {
+                    assert_eq!(next["items"], json!([]));
+                }
+            } else {
+                assert_eq!(snapshot().await.unwrap()["head_injection"]["phase"], "unknown");
+                drive::wake(drive);
+                await_within(passes.recv(), cap).await.unwrap();
+            }
+            assert_eq!(count_notices(&snapshot().await.unwrap()), notices, "{name}");
+        });
+        if payloads > 0 {
+            crate::services::claude_tui::input::submission::tests::wait("first Enter", || {
+                keys("enters") > 0
+            });
+            assert_eq!(fs::read_to_string(pane.join("frame")).unwrap(), frame);
+        }
+        assert_eq!(keys("payloads"), payloads, "{name}");
+        assert_eq!(keys("enters"), payloads, "{name}");
+        let received = fs::read(pane.join("received")).unwrap_or_default();
+        assert_eq!(
+            received
+                .windows(frame.len())
+                .filter(|bytes| *bytes == frame.as_bytes())
+                .count(),
+            payloads,
+            "{name}"
+        );
+        fs::remove_file(identity).unwrap();
+        if uncertain {
+            fs::remove_file(root.join("lost-enter")).unwrap();
+        }
+    }
+}

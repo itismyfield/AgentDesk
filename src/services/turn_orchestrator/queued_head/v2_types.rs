@@ -17,6 +17,7 @@ pub struct ClaudeHandoffJournal {
 }
 
 use super::{HeadPhase, PendingQueueItem, QueueIdentity};
+use adk_base::domain::session_identity::PaneEpoch;
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod cold_source;
@@ -134,7 +135,7 @@ pub struct InputAttempt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) routine_delivery: Option<RoutineDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolved_target: Option<crate::services::tui_input::target_epoch::PaneEpoch>,
+    pub resolved_target: Option<PaneEpoch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) preparation_hold: Option<serde_json::Value>,
     /// The attempt a legacy snapshot recorded, kept verbatim because it names no provider or target.
@@ -319,9 +320,17 @@ pub struct ReadinessHold {
     /// The original's identity check owns this wait across queue adoption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_held_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_pane: Option<ColdPaneHold>,
     /// The first held unit in queue order, including the front. Legacy holds cover the front only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) members: Option<Vec<RefusedMember>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColdPaneHold {
+    pub attempt: AttemptIdentity,
+    pub epoch: Option<PaneEpoch>,
 }
 
 impl ReadinessHold {

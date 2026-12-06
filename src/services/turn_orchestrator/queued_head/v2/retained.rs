@@ -225,8 +225,29 @@ impl Owner {
             .ok_or("stale held attempt")?;
         let message = head.original.message_id;
         if wait == HeldWait::Readiness {
-            let cause = crate::services::claude_tui::input::PreparationHold::IDLE_EVIDENCE_PENDING;
-            next.remember_readiness_hold(head.members(), cause, now);
+            use crate::services::claude_tui::input::PreparationHold;
+            let cold = head
+                .preparation_hold
+                .as_ref()
+                .is_some_and(|hold| hold["reason"] == PreparationHold::COLD_PANE_UNOBSERVED);
+            let cause = if cold {
+                PreparationHold::COLD_PANE_UNOBSERVED
+            } else {
+                PreparationHold::IDLE_EVIDENCE_PENDING
+            };
+            let saved = next.remember_readiness_hold(head.members(), cause, now);
+            if cold {
+                let hold = next.readiness_holds.iter_mut().find(|hold| **hold == saved);
+                if let Some(hold) = hold {
+                    let pane = hold.cold_pane.get_or_insert_with(|| ColdPaneHold {
+                        attempt: key.attempt.clone(),
+                        epoch: None,
+                    });
+                    if pane.epoch.is_none() {
+                        pane.epoch = head.resolved_target.clone();
+                    }
+                }
+            }
         }
         if pre_key_hold {
             next.remember_unkeyed_attempt(key, now);

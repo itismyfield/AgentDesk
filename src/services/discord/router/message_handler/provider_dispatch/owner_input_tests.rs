@@ -364,36 +364,7 @@ impl Rig {
         ) -> Result<(), String>,
     ) -> Result<(), String> {
         let host = TurnHost::Tmux;
-        let turn = StreamingTurn {
-            pool: self.pool.get(),
-            registration_origin: None,
-            agy_foreground: None,
-            shared: None,
-            provider,
-            prompt: PROMPT,
-            session_id: None,
-            working_dir: "/tmp",
-            system_prompt: None,
-            allowed_tools: &[],
-            cancel: Arc::new(CancelToken::new()),
-            codex_observation: None,
-
-            tmux_session_name: pane,
-            teardown: None,
-            host: &host,
-            channel_id: self.channel,
-            model: None,
-            native_fast_mode: None,
-            effort: None,
-            codex_goals: None,
-            compact_percent: None,
-            compact_lower_bound_tokens: 0,
-            compact_token_limit: None,
-            cache_ttl_minutes: None,
-            dispatch_type: None,
-            force_fresh: false,
-            submission: None,
-        };
+        let turn = tmux_test_turn(self.pool.get(), provider, &host, self.channel, pane, PROMPT);
         let (sender, _receiver) = std::sync::mpsc::channel();
         let _entered = self.runtime.enter();
         run(turn, sender)
@@ -988,3 +959,88 @@ fn busy_native_pin_submitted_write_arms_before_its_answer_observer() {
 
 #[path = "owner_input_busy_race_tests.rs"]
 mod busy_race_tests;
+
+fn tmux_test_turn<'a>(
+    pool: Option<&'a sqlx::PgPool>,
+    provider: &'a ProviderKind,
+    host: &'a TurnHost,
+    channel: u64,
+    pane: Option<&'a str>,
+    prompt: &'a str,
+) -> StreamingTurn<'a> {
+    StreamingTurn {
+        pool,
+        registration_origin: None,
+        agy_foreground: None,
+        shared: None,
+        provider,
+        prompt,
+        session_id: None,
+        working_dir: "/tmp",
+        system_prompt: None,
+        allowed_tools: &[],
+        cancel: Arc::new(CancelToken::new()),
+        codex_observation: None,
+
+        tmux_session_name: pane,
+        teardown: None,
+        host,
+        channel_id: channel,
+        model: None,
+        native_fast_mode: None,
+        effort: None,
+        codex_goals: None,
+        compact_percent: None,
+        compact_lower_bound_tokens: 0,
+        compact_token_limit: None,
+        cache_ttl_minutes: None,
+        dispatch_type: None,
+        force_fresh: false,
+        submission: None,
+    }
+}
+
+async fn execute_cold_retry_for_test(
+    mailbox: ChannelMailboxHandle,
+    claim: FrontClaim,
+    channel: u64,
+    session: String,
+) -> Result<(), String> {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    let (settled, answer) = tokio::sync::oneshot::channel();
+    let cancel = Arc::new(CancelToken::new());
+    let stop = cancel.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        let prompt = claim.front().1.text.clone();
+        let host = TurnHost::Tmux;
+        let mut turn = tmux_test_turn(
+            None,
+            &ProviderKind::Claude,
+            &host,
+            channel,
+            Some(&session),
+            &prompt,
+        );
+        turn.cancel = cancel;
+        let owner = OwnerTurn {
+            mailbox,
+            runtime: None,
+            claim,
+            settled,
+            origin: InputOrigin::Discord,
+            late: Default::default(),
+            recovery: Default::default(),
+            refusal: Default::default(),
+        };
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        execute_owned(turn, sender, owner)
+    });
+    let result = await_within(answer, WAIT_CAP).await;
+    // The fixture has no assistant output. End the response observer after local key settlement.
+    stop.cancelled
+        .store(true, std::sync::atomic::Ordering::Release);
+    let finished = await_within(task, WAIT_CAP)
+        .await
+        .expect("cold turn panicked");
+    result.unwrap_or(finished)
+}
