@@ -1,14 +1,13 @@
 use super::*;
 
 fn state_for_matched_session(
-    provider: ProviderKind,
     tmux_session_name: &str,
     output_path: &str,
 ) -> crate::services::discord::inflight::InflightTurnState {
     let mut state: crate::services::discord::inflight::InflightTurnState =
         serde_json::from_value(serde_json::json!({
             "version": 9,
-            "provider": provider.as_str(),
+            "provider": ProviderKind::Claude.as_str(),
             "channel_id": 42,
             "channel_name": "relay-test",
             "watcher_owner_channel_id": 42,
@@ -24,7 +23,7 @@ fn state_for_matched_session(
             "tmux_session_name": tmux_session_name,
             "output_path": output_path,
             "input_fifo_path": "/tmp/input.fifo",
-            "runtime_kind": "legacy_tmux_wrapper",
+            "runtime_kind": crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
             "last_offset": 0,
             "turn_start_offset": 0,
             "full_response": "",
@@ -35,11 +34,6 @@ fn state_for_matched_session(
         }))
         .expect("deserialize test inflight");
     state.turn_source = crate::services::discord::inflight::TurnSource::ExternalInput;
-    state.runtime_kind = Some(match provider {
-        ProviderKind::Claude => crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-        ProviderKind::Codex => crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
-        _ => crate::services::agent_protocol::RuntimeHandoffKind::ProcessBackend,
-    });
     state
 }
 
@@ -53,11 +47,8 @@ fn write_jsonl(lines: &[&str]) -> tempfile::NamedTempFile {
 fn issue_3268_handoff_done_signal_is_not_suppressed_by_busy_observation() {
     let file = write_jsonl(&[r#"{"type":"result","result":"done","session_id":"s"}"#]);
     let tmux_session_name = "AgentDesk-claude-stale-handoff-3268";
-    let mut state = state_for_matched_session(
-        ProviderKind::Claude,
-        tmux_session_name,
-        &file.path().display().to_string(),
-    );
+    let mut state =
+        state_for_matched_session(tmux_session_name, &file.path().display().to_string());
     state.current_msg_id = state.user_msg_id + 1;
     state.status_message_id = Some(state.current_msg_id + 1);
     state.set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::Watcher);
@@ -80,12 +71,8 @@ fn issue_3268_handoff_done_signal_is_not_suppressed_by_busy_observation() {
 fn issue_3540_rotation_misdetect_cannot_suppress_strict_done_completion() {
     let file = write_jsonl(&[r#"{"type":"result","result":"done","session_id":"s"}"#]);
     let tmux_session_name = "AgentDesk-claude-rotation-3540";
-    let mut state = state_for_matched_session(
-        ProviderKind::Claude,
-        tmux_session_name,
-        &file.path().display().to_string(),
-    );
-    state.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
+    let mut state =
+        state_for_matched_session(tmux_session_name, &file.path().display().to_string());
     state.current_msg_id = state.user_msg_id + 1;
     state.status_message_id = Some(state.current_msg_id + 1);
     state.turn_start_offset = Some(8192);
@@ -115,11 +102,8 @@ fn relay_ownership_only_turn_cannot_confirm_idle_via_tui_completion_gate() {
     )
     .expect("write jsonl");
     let tmux_session_name = "AgentDesk-claude-relay-only";
-    let mut state = state_for_matched_session(
-        ProviderKind::Claude,
-        tmux_session_name,
-        &file.path().display().to_string(),
-    );
+    let mut state =
+        state_for_matched_session(tmux_session_name, &file.path().display().to_string());
     state.channel_id = 4_018_001;
     state.current_msg_id = state.user_msg_id + 1;
     state.status_message_id = Some(state.current_msg_id + 1);
@@ -143,7 +127,6 @@ fn relay_ownership_only_turn_cannot_confirm_idle_via_tui_completion_gate() {
 #[test]
 fn jsonl_terminal_completion_accepts_watcher_owned_external_zero_message_claim() {
     let mut state = state_for_matched_session(
-        ProviderKind::Claude,
         "AgentDesk-claude-watcher-external",
         "/tmp/watcher-external.jsonl",
     );
@@ -161,8 +144,7 @@ fn jsonl_terminal_completion_accepts_watcher_owned_external_zero_message_claim()
 #[test]
 fn session_bound_terminal_delivery_delegation_uses_inflight_shape() {
     let tmux_session_name = "AgentDesk-claude-session-bound";
-    let mut state =
-        state_for_matched_session(ProviderKind::Claude, tmux_session_name, "/tmp/out.jsonl");
+    let mut state = state_for_matched_session(tmux_session_name, "/tmp/out.jsonl");
     state.rebind_origin = true;
     state.user_msg_id = 0;
     state.current_msg_id = 0;
@@ -664,11 +646,8 @@ fn silent_turn_suppression_watermark_stops_before_co_read_followup_turn() {
 
 #[test]
 fn jsonl_terminal_completion_accepts_session_bound_watcher_owned_placeholder() {
-    let mut state = state_for_matched_session(
-        ProviderKind::Claude,
-        "AgentDesk-claude-watcher-owned",
-        "/tmp/watcher-owned.jsonl",
-    );
+    let mut state =
+        state_for_matched_session("AgentDesk-claude-watcher-owned", "/tmp/watcher-owned.jsonl");
     state.current_msg_id = state.user_msg_id + 1;
     state.status_message_id = Some(state.current_msg_id + 1);
     state.set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::Watcher);
