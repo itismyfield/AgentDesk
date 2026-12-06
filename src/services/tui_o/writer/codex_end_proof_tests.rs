@@ -7,7 +7,7 @@ use crate::services::tui_o::store::codex_end::{
     self, Appended, CodexEnd, ContextSnapshot, EndBasis, SuccessorSeal,
 };
 use crate::services::tui_o::writer::ReaderConfig;
-use crate::services::tui_o::writer::rotation::{Sources, probe};
+use crate::services::tui_o::writer::rotation::{RETIRE_QUIET, Sources, probe};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, PreparedIncarnation, stable_host_identity,
 };
