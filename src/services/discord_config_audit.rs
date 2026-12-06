@@ -146,6 +146,17 @@ pub fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
     })
 }
 
+/// An explicit audit validates TUI host coverage before reconciling configuration.
+pub fn audit_runtime_config(
+    root: &Path,
+    loaded: LoadedRuntimeConfig,
+    dry_run: bool,
+) -> Result<AuditRunOutcome, String> {
+    crate::config::session_hosts::audit_tui_hosts(&loaded.config)
+        .map_err(|err| format!("Invalid config '{}': {err:#}", loaded.path.display()))?;
+    audit_and_reconcile_config_only(root, loaded.config, loaded.path, loaded.existed, dry_run)
+}
+
 pub fn audit_and_reconcile_config_only(
     root: &Path,
     mut config: Config,
