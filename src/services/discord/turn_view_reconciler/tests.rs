@@ -80,6 +80,7 @@ fn persisted_record_with_version(
         identity_label: target.kind.identity_label().to_string(),
         token_hash: Some(shared.token_hash.clone()),
         start_attempt_id: None,
+        accept_attempt_id: None,
     }
 }
 
@@ -2419,3 +2420,124 @@ async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
 
 #[path = "previous_v3_reader_tests.rs"]
 mod previous_v3_reader;
+
+mod accept_pending_cases {
+    //! The early ⏳ is taken over by a start, else settled back to 📬 or cleared after the handoff.
+
+    use super::*;
+
+    impl TurnViewReconciler {
+        fn accept_pending_recorded(&self, target: TurnViewTarget) -> Option<TurnStartAttempt> {
+            self.accept_pending.get(&target).map(|entry| *entry)
+        }
+    }
+
+    fn shared_at(generation: u64) -> Arc<SharedData> {
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .expect("new runtime has a unique owner")
+            .restart
+            .current_generation = generation;
+        shared
+    }
+
+    fn hourglass_adds(reconciler: &TurnViewReconciler, target: TurnViewTarget) -> usize {
+        reconciler
+            .ops()
+            .iter()
+            .filter(|op| op.target == target && op.add && op.emoji == '⏳')
+            .count()
+    }
+
+    #[tokio::test]
+    async fn accept_pending_start_takes_attempt_without_second_add_and_settle_is_noop() {
+        let _root = scoped_runtime_root();
+        let shared = shared_at(51);
+        let reconciler = TurnViewReconciler::default();
+        let target = target_with(100_000_000_000_801, 100_000_000_000_802);
+
+        let early = reconciler
+            .note_accept_pending(
+                &shared,
+                target,
+                TurnViewIdentity::Test("intake-a"),
+                "accept",
+            )
+            .await
+            .expect("an untouched target takes the early ⏳");
+        assert_eq!(reconciler.accept_pending_recorded(target), Some(early));
+        assert_eq!(
+            snapshot_reactions(&reconciler, target),
+            vec![expected('⏳', "intake-a")]
+        );
+
+        // The start site re-notes Pending under the same message owner.
+        let owner = TurnViewOwner::for_message(target.channel_id, target.message_id, 51);
+        let started = reconciler
+            .note_turn_started_with_attempt(
+                &shared,
+                target,
+                owner,
+                TurnViewIdentity::Test("intake-b"),
+                "queued_replay_input_started",
+            )
+            .await;
+        assert!(started.delivered());
+        assert_ne!(
+            started.attempt(),
+            Some(early),
+            "the start takes a fresh attempt"
+        );
+        assert_eq!(hourglass_adds(&reconciler, target), 1, "no second ⏳ add");
+
+        let settled = reconciler
+            .settle_accept_pending(&shared, target, std::future::ready(true), "settle")
+            .await;
+        assert_eq!(
+            settled,
+            AcceptSettle::Nothing,
+            "a started turn keeps its ⏳"
+        );
+        assert_eq!(reconciler.ops().len(), 1);
+        assert_eq!(reconciler.accept_pending_recorded(target), None);
+        assert_eq!(persisted_applied(target), TurnViewState::Pending);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_settle_that_keeps_failing_leaves_the_record_for_the_next() {
+        let _root = scoped_runtime_root();
+        let shared = shared_at(74);
+        let reconciler = TurnViewReconciler::with_test_deliveries(vec![
+            TurnViewDelivery::Delivered,
+            TurnViewDelivery::Failed,
+            TurnViewDelivery::Failed,
+            TurnViewDelivery::Failed,
+        ]);
+        let target = target_with(100_000_000_000_901, 100_000_000_000_902);
+        let early = reconciler
+            .note_accept_pending(
+                &shared,
+                target,
+                TurnViewIdentity::Test("intake-a"),
+                "accept",
+            )
+            .await
+            .expect("early ⏳");
+
+        let kept = reconciler
+            .settle_accept_pending(&shared, target, std::future::ready(true), "settle")
+            .await;
+        assert_eq!(kept, AcceptSettle::Kept);
+        assert_eq!(reconciler.accept_pending_recorded(target), Some(early));
+        assert_eq!(persisted_applied(target), TurnViewState::Pending);
+
+        let settled = reconciler
+            .settle_accept_pending(&shared, target, std::future::ready(true), "settle")
+            .await;
+        assert_eq!(settled, AcceptSettle::Settled);
+        assert_eq!(
+            snapshot_reactions(&reconciler, target),
+            vec![expected('📬', "intake-a")]
+        );
+    }
+}

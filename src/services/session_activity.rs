@@ -33,6 +33,19 @@ impl SessionActivityResolver {
         Self::default()
     }
 
+    pub fn needs_local_probe(
+        &mut self,
+        session_key: &str,
+        raw_status: Option<&str>,
+        active_dispatch_id: Option<&str>,
+    ) -> bool {
+        let status = normalize_session_status(raw_status, 0);
+        !is_terminal_status(status)
+            && has_work_signal(status, active_dispatch_id)
+            && parse_session_key(session_key)
+                .is_some_and(|(host, _)| self.local_host_aliases().contains(&host))
+    }
+
     pub fn resolve(
         &mut self,
         session_key: Option<&str>,
@@ -202,7 +215,7 @@ where
         };
     }
 
-    let has_work_signal = is_active_status(status) || active_dispatch_id.is_some();
+    let has_work_signal = has_work_signal(status, active_dispatch_id);
     let is_live = if has_work_signal {
         match session_key.and_then(parse_session_key) {
             Some((host, tmux_name)) if local_host_aliases.contains(&host) => {
@@ -239,6 +252,10 @@ where
         is_working: effective_status == crate::db::session_status::TURN_ACTIVE
             || effective_status == AWAITING_BG,
     }
+}
+
+fn has_work_signal(status: &str, active_dispatch_id: Option<&str>) -> bool {
+    is_active_status(status) || active_dispatch_id.is_some()
 }
 
 fn parse_session_key(session_key: &str) -> Option<(String, String)> {

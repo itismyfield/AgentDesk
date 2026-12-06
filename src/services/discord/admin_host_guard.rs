@@ -399,6 +399,32 @@ pub(crate) async fn row_refusal(
     session_key_refusal(pool, provider.as_ref(), channel, session_key, tmux_name).await
 }
 
+/// Read-only turn status already holds the exact sessions row in its query snapshot.
+pub(crate) fn row_snapshot_refusal(
+    lookup: crate::db::dispatched_sessions::hosted_execution::HostedLookup,
+    provider: Option<&str>,
+    channel_id: Option<&str>,
+    session_key: &str,
+    tmux_name: &str,
+) -> Option<String> {
+    let Some(provider) = provider.and_then(ProviderKind::from_str) else {
+        return Some("the session's provider is unknown".to_string());
+    };
+    let channel = channel_id
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let verdict = super::inflight::teardown_for_lookup(
+        lookup,
+        &provider,
+        channel,
+        Some(session_key),
+        tmux_name,
+        None,
+        "session_resume",
+    );
+    super::host_defer_gate::resume_refusal_for_verdict(verdict)
+}
+
 /// Read-only tmux classification; a process admitted by the teardown guard is still not tmux.
 pub(crate) async fn row_is_legacy_tmux(
     pool: &PgPool,

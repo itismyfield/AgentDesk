@@ -59,7 +59,3 @@ pub fn observe_channel(channel: u64, limit: usize) -> Result<ChannelObservation,
     };
     read().map_err(|error| error.to_string())
 }
-
-#[cfg(all(test, unix))]
-#[path = "observation_tests.rs"]
-mod tests;

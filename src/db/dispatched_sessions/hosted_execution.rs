@@ -284,7 +284,7 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
         }
     };
     let row = sqlx::query(
-        "SELECT provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status
+        "SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status
          FROM sessions WHERE id = $1",
     )
     .bind(session_id)
@@ -295,35 +295,40 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
         Ok(None) => return HostedLookup::Missing,
         Err(error) => return HostedLookup::Unknown(format!("load hosted execution: {error}")),
     };
-    let decoded = (|| -> Result<_, sqlx::Error> {
+    HostedLookup::from_session_row(&row)
+}
+
+impl HostedLookup {
+    /// Decode host evidence from a caller's snapshot of the exact sessions row.
+    /// The primary key already identifies the row in the shared primary/alias locator namespace.
+    pub fn from_session_row(row: &PgRow) -> Self {
+        Self::decode_session_row(row)
+            .unwrap_or_else(|error| Self::Unknown(format!("decode hosted execution: {error}")))
+    }
+
+    fn decode_session_row(row: &PgRow) -> Result<Self, sqlx::Error> {
         let identity: [Option<String>; 4] = [
             row.try_get("provider")?,
             row.try_get("identity_kind")?,
             row.try_get("discord_token_hash")?,
             row.try_get("channel_id")?,
         ];
-        Ok((
-            identity,
-            row.try_get::<Option<Value>, _>("hosted_execution")?,
-            row.try_get::<Option<String>, _>("status")?,
-        ))
-    })();
-    let (identity, raw, status) = match decoded {
-        Ok(decoded) => decoded,
-        Err(error) => return HostedLookup::Unknown(format!("decode hosted execution: {error}")),
-    };
-    let record = HostedRecord::decode(raw.as_ref());
-    if let HostedRecord::Known(known) = &record
-        && !owner_matches_row(&known.owner, &identity)
-    {
-        return HostedLookup::Conflict(SessionIdentityConflictKind::OwnershipMismatch);
+        let raw: Option<Value> = row.try_get("hosted_execution")?;
+        let record = HostedRecord::decode(raw.as_ref());
+        if let HostedRecord::Known(known) = &record
+            && !owner_matches_row(&known.owner, &identity)
+        {
+            return Ok(Self::Conflict(
+                SessionIdentityConflictKind::OwnershipMismatch,
+            ));
+        }
+        Ok(Self::Found(HostedObservation {
+            session_id: row.try_get("id")?,
+            raw,
+            record,
+            status: row.try_get("status")?,
+        }))
     }
-    HostedLookup::Found(HostedObservation {
-        session_id,
-        raw,
-        record,
-        status,
-    })
 }
 
 /// The record states of a live execution.
