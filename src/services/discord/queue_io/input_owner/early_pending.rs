@@ -97,7 +97,7 @@ pub async fn sweep_boot(shared: &SharedData, channel: ChannelId) {
 }
 
 /// A committed queue exit can leave only the persisted early reaction to recover.
-pub(crate) async fn sweep_boot_outside_recovery(
+pub async fn sweep_boot_outside_recovery(
     shared: &SharedData,
     recovering: &HashSet<ChannelId>,
 ) {

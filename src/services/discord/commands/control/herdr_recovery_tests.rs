@@ -38,7 +38,7 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                 user_msg_id: message,
                 source_message_ids: vec![],
                 busy_followup_retry_user_msg_id: message,
-                request_owner: serenity::UserId::new(7),
+                request_owner: poise::serenity_prelude::UserId::new(7),
                 request_owner_name: "author".into(),
                 user_text: "waiting for the owner".into(),
                 reply_to_user_message: false,
