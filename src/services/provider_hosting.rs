@@ -431,7 +431,7 @@ mod tests {
 
         assert!(config.provider_tui_hosting_enabled("claude"));
         assert!(!config.provider_tui_hosting_enabled("codex"));
-        assert!(!config.provider_tui_hosting_enabled("qwen"));
+        assert!(!config.provider_tui_hosting_enabled("antigravity"));
         assert!(!config.provider_tui_hosting_enabled("gemini"));
         assert!(!config.provider_tui_hosting_enabled("opencode"));
     }
@@ -447,7 +447,7 @@ mod tests {
             },
         );
         config.providers.insert(
-            "qwen".to_string(),
+            "antigravity".to_string(),
             ProviderConfig {
                 tui_hosting: Some(true),
                 ..ProviderConfig::default()
@@ -455,7 +455,7 @@ mod tests {
         );
 
         assert!(!config.provider_tui_hosting_enabled("claude"));
-        assert!(config.provider_tui_hosting_enabled("qwen"));
+        assert!(config.provider_tui_hosting_enabled("antigravity"));
     }
 
     #[test]
@@ -608,7 +608,7 @@ mod tests {
             },
         );
         config.providers.insert(
-            "qwen".to_string(),
+            "antigravity".to_string(),
             ProviderConfig {
                 tui_hosting: Some(true),
                 ..ProviderConfig::default()
@@ -616,7 +616,7 @@ mod tests {
         );
         install_provider_hosting_config(&config);
 
-        let selection = resolve_provider_session_selection(&ProviderKind::Qwen);
+        let selection = resolve_provider_session_selection(&ProviderKind::Antigravity);
 
         assert!(selection.requested_tui_hosting);
         assert_eq!(selection.driver, ProviderSessionDriver::LegacyPrompt);

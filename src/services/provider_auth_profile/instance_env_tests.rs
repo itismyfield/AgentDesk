@@ -293,7 +293,7 @@ fn test_instance_provider_rejects_default_unknown_foreign_and_linked_homes() {
                 std::fs::rename(&moved, &home).unwrap();
                 assert!(resolve(provider, Some(&id), None, &catalog).is_ok());
             }
-            assert!(resolve(ProviderKind::Qwen, Some("test-qwen"), None, &catalog).is_err());
+            assert!(resolve(ProviderKind::Antigravity, Some("test-agy"), None, &catalog).is_err());
             let instance = crate::config::test_instance::current().unwrap().unwrap();
             let org = instance.root.join("config/org.yaml");
             let saved = instance.root.join("saved-org.json");

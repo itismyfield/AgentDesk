@@ -28,14 +28,9 @@ mod disk_usage;
 use disk_usage::check_disk_usage;
 mod configuration_audit;
 mod optional_connector_checks;
-mod qwen_checks;
 use crate::cli::dcserver;
 use crate::config;
 use crate::services::provider::{ProviderKind, ProviderRuntimeProbe};
-use qwen_checks::{
-    check_qwen_auth_hints, check_qwen_runtime_artifacts, check_qwen_settings_files, qwen_home_dir,
-    qwen_project_dir,
-};
 use serde::Serialize;
 use serde_json::{Value, json};
 #[derive(Clone, Debug)]
@@ -520,7 +515,6 @@ use herdr_policy::build_core_checks;
 
 fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let configured = configured_provider_names(cfg, snapshot);
-    let qwen_configured = configured.contains("qwen");
     vec![
         runtime_checks::check_runtime_path(),
         check_provider_cli(
@@ -529,10 +523,6 @@ fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec
             snapshot,
         ),
         check_provider_cli(ProviderKind::Codex, configured.contains("codex"), snapshot),
-        check_provider_cli(ProviderKind::Qwen, qwen_configured, snapshot),
-        check_qwen_settings_files(qwen_configured),
-        check_qwen_auth_hints(qwen_configured),
-        check_qwen_runtime_artifacts(qwen_configured),
         provider_bindings::check_provider_bindings(cfg, snapshot),
         check_claude_cswap_global_conflict(),
         check_credential_permissions(cfg),

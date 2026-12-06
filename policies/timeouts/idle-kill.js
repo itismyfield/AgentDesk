@@ -77,7 +77,7 @@ module.exports = function attachIdleKill(timeouts, helpers) {
         "FROM sessions s " +
         effectiveLastSeenJoin +
         "WHERE status = 'idle' " +
-        "AND provider IN ('claude', 'codex', 'qwen') " +
+        "AND provider IN ('claude', 'codex') " +
         "AND active_dispatch_id IS NULL " +
         "AND s.hosted_execution IS NULL " +
         mainChannelSqlGuard +

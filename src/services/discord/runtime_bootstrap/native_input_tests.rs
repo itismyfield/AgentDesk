@@ -665,7 +665,7 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
     assert_eq!(remaining(&claude), 1);
     println!("CLAUDE_STOPPED");
     let late = make_shared(None);
-    let handler = run_bot_spawn_sigterm_handler(&late, ProviderKind::Qwen);
+    let handler = run_bot_spawn_sigterm_handler(&late, ProviderKind::Antigravity);
     await_within(handler, WAIT_CAP).await.unwrap();
     panic!("the final provider returned without exiting the process");
 }

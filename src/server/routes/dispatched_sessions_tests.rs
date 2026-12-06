@@ -68,7 +68,7 @@ async fn retired_provider_session_row_lists_and_reads_as_unsupported_pg() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
     let host = crate::services::platform::hostname_short();
-    for id in ["gemini", "opencode"] {
+    for id in ["gemini", "grok", "opencode", "qwen"] {
         let tmux = format!("AgentDesk-{id}-dev");
         let key = format!("{id}/hash123/{host}:{tmux}");
         sqlx::query(
@@ -106,7 +106,7 @@ async fn retired_provider_session_row_lists_and_reads_as_unsupported_pg() {
         .filter_map(|row| row["provider"].as_str())
         .collect();
     listed.sort_unstable();
-    assert_eq!(listed, ["gemini", "opencode"]);
+    assert_eq!(listed, ["gemini", "grok", "opencode", "qwen"]);
     pool.close().await;
     pg_db.drop().await;
 }

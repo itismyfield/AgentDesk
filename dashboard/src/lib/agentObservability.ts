@@ -302,7 +302,7 @@ const LIMIT_STRICT = [
 
 const LIMIT_LOOSE_REPLY = [
   new RegExp(String.raw`^(you['’]ve|you have) (hit|reached|exceeded) (your|the) [\p{L}\p{N}'’ -]{0,40}?\blimits?(?:${THEN_RESET})`, "iu"),
-  new RegExp(String.raw`^(claude( ai| code)?|codex|gemini|grok|cursor)?\s*((usage|rate|session|weekly|daily|5-hour|five-hour)[ -])+limits? (reached|exceeded|hit)(?:${THEN_RESET})`, "i"),
+  new RegExp(String.raw`^(claude( ai| code)?|codex|gemini|cursor)?\s*((usage|rate|session|weekly|daily|5-hour|five-hour)[ -])+limits? (reached|exceeded|hit)(?:${THEN_RESET})`, "i"),
   new RegExp(String.raw`^(rate|usage) limit(ed)?( (reached|exceeded|hit))?(?:${THEN_RESET})`, "i"),
 ];
 

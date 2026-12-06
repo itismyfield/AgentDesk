@@ -334,7 +334,6 @@ async fn collect_turn_stream_body(
     let mut monitor_auto_turn_preamble_injected = false;
     // Process any complete lines we already have
     let initial_buffer_len = all_data.len();
-    observe_qwen_user_prompts_in_buffer(&all_data, &watcher_provider, &tmux_session_name);
     let turn_terminal_start_offset = turn_identity_for_panel
         .as_ref()
         .and_then(|identity| identity.turn_start_offset)

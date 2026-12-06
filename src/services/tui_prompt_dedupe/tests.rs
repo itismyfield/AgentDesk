@@ -1965,17 +1965,6 @@ fn interrupt_marker_filter_is_claude_scoped_for_direct_observation() {
         "tmux-codex-stop-text",
         42
     ));
-
-    assert_eq!(
-        observe_prompt_by_tmux("qwen", "tmux-qwen-stop-text", marker),
-        PromptObservation::PublishedSshDirect,
-        "Qwen direct input with the same text remains a user prompt"
-    );
-    assert!(clear_external_input_relay_lease(
-        "qwen",
-        "tmux-qwen-stop-text",
-        42
-    ));
 }
 
 #[test]
@@ -2277,7 +2266,7 @@ fn codex_agents_md_context_record_is_not_a_user_prompt() {
 }
 
 #[test]
-fn codex_and_qwen_keep_claude_interrupt_text_as_user_prompt() {
+fn codex_keeps_claude_interrupt_text_as_user_prompt() {
     let marker = "[Request interrupted by user]";
     let codex_json = serde_json::json!({
         "type": "response_item",
@@ -2292,22 +2281,9 @@ fn codex_and_qwen_keep_claude_interrupt_text_as_user_prompt() {
             ]
         }
     });
-    let qwen_json = serde_json::json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": [
-                { "type": "text", "text": marker }
-            ]
-        }
-    });
 
     assert_eq!(
         extract_codex_rollout_user_prompt(&codex_json).as_deref(),
-        Some(marker)
-    );
-    assert_eq!(
-        extract_qwen_jsonl_user_prompt(&qwen_json).as_deref(),
         Some(marker)
     );
 }
@@ -2497,42 +2473,6 @@ fn extracts_non_meta_claude_array_user_message_after_slash_command() {
         PromptObservation::PublishedSshDirect,
         "non-command array user content remains a real user submission"
     );
-}
-
-#[test]
-fn extracts_qwen_jsonl_user_message_text() {
-    let json = serde_json::json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": [
-                { "type": "text", "text": "hello" },
-                { "type": "text", "text": "world" }
-            ]
-        }
-    });
-
-    assert_eq!(
-        extract_qwen_jsonl_user_prompt(&json).as_deref(),
-        Some("hello\nworld")
-    );
-}
-
-#[test]
-fn ignores_qwen_tool_result_user_messages() {
-    let json = serde_json::json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": [{
-                "type": "tool_result",
-                "content": "done",
-                "is_error": false
-            }]
-        }
-    });
-
-    assert_eq!(extract_qwen_jsonl_user_prompt(&json), None);
 }
 
 // ----------------------------------------------------------------------

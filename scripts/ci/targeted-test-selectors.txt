@@ -37,7 +37,6 @@ services::process::stream_child::stream_queue::tests
 services::process::process_group_tests
 services::process::simple_cancel_watcher_tests
 services::provider::cancel_token_cleanup::executor::tests
-accepted_quiet_turn_survives_virtual_day
 accepted_stream_runs_past_virtual_day_until_real_eof
 productive_turns_older_than_four_and_six_hours_defer_cleanup
 quiet_native_turn_resumes_after_virtual_day

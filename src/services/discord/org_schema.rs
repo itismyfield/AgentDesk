@@ -633,7 +633,7 @@ agents:
     /// One leftover entry of a removed provider must not take the whole schema down.
     #[test]
     fn retired_provider_auth_entries_are_dropped_and_the_rest_still_loads() {
-        for retired in ["gemini", "opencode"] {
+        for retired in ["gemini", "grok", "opencode", "qwen"] {
             let schema = parse_org_schema(&format!(
                 r#"
 version: 1

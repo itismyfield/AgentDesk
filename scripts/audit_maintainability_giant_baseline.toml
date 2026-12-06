@@ -813,10 +813,8 @@
 "src/services/dispatches/outbox_route.rs" = 1178
 "src/services/memory/memento.rs" = 1402
 "src/services/onboarding/mod.rs" = 2858
-"src/services/opencode.rs" = 2732
 "src/services/platform/binary_resolver.rs" = 1456
 "src/services/provider.rs" = 1372
-"src/services/qwen.rs" = 1535
 "src/services/routines/agent_executor.rs" = 2134
 "src/services/routines/discord_log.rs" = 1575
 "src/services/routines/store.rs" = 2904
