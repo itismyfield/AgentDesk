@@ -1132,6 +1132,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (209, &["table:decision_publications"]),
+        (216, &["index:idx_routine_runs_owned_tmux_session"]),
     ];
     assert_eq!(
         expected
