@@ -4,6 +4,7 @@ use std::path::Path;
 use tokio::sync::watch;
 
 use super::unless_stopped;
+use crate::services::tui_o::channel_policy;
 use crate::services::tui_o::writer::resume::Backoff;
 
 use crate::services::tui_o::store::ledger::Unsent;
@@ -50,9 +51,11 @@ pub(super) fn recover(
     unsent: Option<&Unsent>,
 ) -> Result<Recovered, Unrecovered> {
     let config = StoreConfig { enabled: true };
-    let store = OStore::open_if_enabled(&config, runtime_root)
-        .map_err(|error| Unrecovered::new(format!("store: {error}"), Some(error.kind())))?
-        .ok_or_else(|| Unrecovered::from("store disabled"))?;
+    let store = OStore::open_for_writer(&config, runtime_root, |channel| {
+        !channel_policy::boot().is_some_and(|boot| boot.provider_conflict(channel))
+    })
+    .map_err(|error| Unrecovered::new(format!("store: {error}"), Some(error.kind())))?
+    .ok_or_else(|| Unrecovered::from("store disabled"))?;
     let era = store
         .read_era()
         .map_err(|error| Unrecovered::of_store("era", &error))?;
