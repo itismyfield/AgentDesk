@@ -204,6 +204,7 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
         env = {key: str(value) for key, value in step["env"].items()}
         self.assertEqual(env.pop("NEEDS_JSON"), "${{ toJSON(needs) }}")
         self.assertEqual(env.pop("PINS_OUTCOME"), "${{ steps.pins.outcome }}")
+        self.assertEqual(env.pop("RUN_CANCELLED"), "${{ steps.cancellation.outputs.cancelled }}")
         command = step["run"]
         if "${{" in command or any("${{" in value for value in env.values()):
             raise AssertionError(f"unmodelled expression in judge step: {step}")

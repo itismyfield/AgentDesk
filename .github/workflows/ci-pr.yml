@@ -32,7 +32,12 @@ jobs:
     name: Changed paths
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     outputs:
+      sweep_cache: ${{ steps.sweep_cache.outcome == 'success' && (steps.sweep_cache.outputs.mode != 'full' || steps.reused_cap.outcome == 'success') && steps.sweep_cache.outputs.mode || '' }}
       dashboard: ${{ steps.filter.outputs.dashboard }}
       # Verified docs/comment-only changes suppress heavy Rust jobs; the judge
       # reads the same effective outputs so expected skips still publish green.
@@ -42,7 +47,9 @@ jobs:
       rust_or_policy: ${{ steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_lint_skip == 'true' && 'false' || steps.filter.outputs.rust_or_policy }}
       # Include readers retain the compile and library lanes. CI metadata keeps the build and plan.
       rust_build: ${{ steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_tests_skip == 'true' && 'false' || steps.filter.outputs.rust_or_policy }}
-      rust_tests: ${{ steps.comment_only.outcome == 'success' && (steps.comment_only.outputs.ci_metadata_only == 'true' || (steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_tests_skip == 'true')) && 'false' || steps.filter.outputs.rust_or_policy }}
+      rust_tests: ${{ steps.sweep_policy.outputs.rust_tests }}
+      single_wave: ${{ steps.sweep_policy.outputs.single_wave }}
+      sweep_proof: ${{ steps.sweep_policy.outputs.sweep_proof }}
       rust_compile: ${{ steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_lint_skip == 'true' && 'false' || steps.filter.outputs.rust_compile }}
       # True when a relay-state-contract anchor file, the contract doc, or the
       # sync gate itself changed. Used to run the compile-existence half
@@ -516,11 +523,52 @@ jobs:
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml
           python3 scripts/ci/comment_only_gate.py
+      - name: Select sweep and evidence policy
+        id: sweep_policy
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          RUST_TESTS: ${{ steps.comment_only.outcome == 'success' && (steps.comment_only.outputs.ci_metadata_only == 'true' || (steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_tests_skip == 'true')) && 'false' || steps.filter.outputs.rust_or_policy }}
+        run: |
+          single_wave=0
+          sweep_proof=false
+          if [[ "$BASE_REF" == main || "$HEAD_REF" == land/* ]]; then
+            single_wave=1
+            if [[ "$RUN_ATTEMPT" == 1 && "$SAME_REPO" == true && "$RUST_TESTS" == true ]]; then
+              sweep_proof=true
+            fi
+          fi
+          printf 'rust_tests=%s\nsingle_wave=%s\nsweep_proof=%s\n' "$RUST_TESTS" "$single_wave" "$sweep_proof" >> "$GITHUB_OUTPUT"
+      - name: Find a successful sweep for this merge tree
+        id: sweep_cache
+        if: github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && steps.sweep_policy.outputs.rust_tests == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          BASH_ENV: /dev/null
+          GH_TOKEN: ${{ github.token }}
+        run: timeout 45s python3 scripts/ci/reuse_pr_sweep.py pr
+      - name: Check current PR cap on a full cache hit
+        id: reused_cap
+        if: steps.sweep_cache.outcome == 'success' && steps.sweep_cache.outputs.mode == 'full'
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        env:
+          PR_CAP_CI: "1"
+          PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}
+          BASH_ENV: /dev/null
+        run: bash scripts/pr_cap_check.sh
+
   # The required `Dashboard (Node 22)` context is published by dashboard_required_context.
   dashboard:
     name: Dashboard (Node 22) runner
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -576,7 +624,7 @@ jobs:
     # Run only when `cross_os_rust` selects a native Windows source surface.
     # Most relay-only PRs still skip it, while the inflight lock primitive is
     # explicitly selected and enforced through the required-context judge.
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
     runs-on: ${{ matrix.os }}
     env:
       # Cross-OS failures need compiler/test diagnostics, not native debug
@@ -650,7 +698,7 @@ jobs:
   check_fast_cross_os_targets:
     name: Windows exact targets (${{ matrix.os }})
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
     runs-on: ${{ matrix.os }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -745,7 +793,7 @@ jobs:
     outputs:
       scope_workers: ${{ steps.plan.outputs.scope_workers }}
       full_workers: ${{ steps.plan.outputs.full_workers }}
-    if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}
     runs-on: >-
       ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
@@ -829,6 +877,7 @@ jobs:
           BASH_ENV: /dev/null
           GH_TOKEN: ${{ github.token }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_FULL_SWEEP: ${{ needs.changes.outputs.single_wave }}
         run: |
           set -euo pipefail
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
@@ -884,7 +933,7 @@ jobs:
   base_compare:
     name: Rust tests base comparison
     needs: [changes, rust_build]
-    if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -969,7 +1018,7 @@ jobs:
   rust_scope:
     name: Rust tests (worker ${{ matrix.worker }})
     needs: [changes, rust_build]
-    if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 75
     strategy:
@@ -1028,7 +1077,7 @@ jobs:
     name: Rust tests (worker ${{ matrix.worker }})
     needs: [changes, rust_build, rust_scope]
     if: >-
-      ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
+      ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
       (needs.rust_scope.result == 'success' ||
       (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
@@ -1089,7 +1138,7 @@ jobs:
   test_evidence:
     name: Rust tests evidence
     needs: [changes, rust_build, rust_scope, rust_tests]
-    if: ${{ !github.event.pull_request.draft && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1161,6 +1210,29 @@ jobs:
           path: ${{ steps.audit.outputs.census_evidence_dir }}
           if-no-files-found: warn
           retention-days: 7
+      - name: Bind reusable evidence to the checkout
+        id: sweep_proof
+        if: steps.audit.outcome == 'success' && needs.changes.outputs.sweep_proof == 'true'
+        continue-on-error: true
+        env:
+          FULL_SCRIPT_CHECKS: ${{ needs.changes.outputs.sweep_proof }}
+        run: python3 scripts/ci/reuse_pr_sweep.py record
+      - name: Upload reusable sweep evidence
+        id: sweep_upload
+        if: steps.sweep_proof.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextest-reuse-${{ steps.sweep_proof.outputs.tree }}
+          path: |
+            ${{ runner.temp }}/nextest/plan/plan.json
+            ${{ runner.temp }}/nextest-results
+          if-no-files-found: error
+          retention-days: 7
+      - name: Confirm reusable sweep publication
+        if: steps.sweep_upload.outcome == 'success' && steps.sweep_upload.outputs.artifact-id != ''
+        run: echo 'Reusable sweep evidence published'
 
   # The one branch-protection check: every context nextest_required.py judges over these needs.
   # always(): a failed or cancelled need fails it; under success() it would skip, and a skip passes.
@@ -1171,6 +1243,7 @@ jobs:
       - rust_build
       - base_compare
       - rust_tests
+      - test_non_lib
       - test_evidence
       - lint
       - scripts
@@ -1213,21 +1286,27 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 848002627c31b8d665a0b1488a436ba1c7df2eedbcfd3a67cd3f14f6105a8000
-          pin scripts/check-ci-runner-hardening.sh 37e0989a073bd16488ca918a70aa45aa58ad9385c3560588d02c780f2a30f5f2
+          pin scripts/ci/nextest_required.py e5c8d05d30694ea63401a60914212bbb32632f5f427bf50f8a790764cb11cb1f
+          pin scripts/check-ci-runner-hardening.sh efb8fdbca4393a5b76da1d244dfce06f7f0c2614b62c193dd9ea91beb8869e82
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
+      - name: Mark cancelled run
+        id: cancellation
+        if: ${{ cancelled() }}
+        run: echo "cancelled=true" >> "$GITHUB_OUTPUT"
       - name: Judge required checks
+        if: ${{ always() }}
         env:
           BASH_ENV: /dev/null
           NEEDS_JSON: ${{ toJSON(needs) }}
           PINS_OUTCOME: ${{ steps.pins.outcome }}
+          RUN_CANCELLED: ${{ steps.cancellation.outputs.cancelled }}
         run: python3 scripts/ci/nextest_ci.py required-gate
 
   pg15_owner_proof:
     name: PostgreSQL 15 owner proof
     needs: [changes, rust_build]
-    if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
@@ -1400,12 +1479,105 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  test_non_lib:
+    name: Non-lib tests
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}
+    runs-on: >-
+      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+      '["self-hosted","linux","x64","adk-wsl-lint"]' || '["ubuntu-latest"]') }}
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Start runner memory sampler
+        continue-on-error: true
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh start
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.1"
+      - name: Setup sccache
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/sccache-or-nothing
+      - name: Cache Cargo dependencies
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          cache-bin: false
+          shared-key: cargo-dependencies-v2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Ensure swap for non-lib tests
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/ensure-swap
+      - name: Disable remote compiler cache
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
+
+      # The nextest workers run every lib test; this runs every non-lib test once, unfiltered,
+      # and the ClaudeBinary compile-fail doctests.
+      - name: Begin runner memory step
+        continue-on-error: true
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+          MEMORY_STEP: "Non-lib tests and doctests"
+        run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
+      - name: Non-lib tests and doctests
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres
+          cargo test --doc ClaudeBinary
+
+      - name: End runner memory step
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh end
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats || true
+      - name: Summarize runner memory
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh finish
+      - name: Upload runner memory
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-memory
+          if-no-files-found: warn
+          retention-days: 7
+
   lint:
     name: Lint runner
     needs: changes
     # Relay-contract changes, doc-only included, run this job too: its clippy
     # compile is the existence proof for the `relay_state_contract_refs` blocks.
-    if: ${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}
     runs-on: ubuntu-latest
     env:
       # Limit simultaneous workspace target checks.
@@ -1538,7 +1710,7 @@ jobs:
   scripts:
     name: Script checks runner
     needs: changes
-    if: ${{ !github.event.pull_request.draft && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
@@ -1634,7 +1806,7 @@ jobs:
           # synthetic merge first parent is the exact immutable base snapshot.
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: cargo
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
@@ -1727,7 +1899,7 @@ jobs:
   scripts_guards:
     name: Script checks runner (guards)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     steps:
@@ -1760,13 +1932,13 @@ jobs:
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: guards
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   scripts_census:
     name: Script checks runner (census)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     steps:
@@ -1799,13 +1971,13 @@ jobs:
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: census
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   scripts_contracts:
     name: Script checks runner (contracts)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 60
     steps:
@@ -1839,7 +2011,7 @@ jobs:
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
       - name: Upload statechart index
@@ -1861,7 +2033,7 @@ jobs:
   scripts_contracts2:
     name: Script checks runner (contracts2)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 60
     steps:
@@ -1894,13 +2066,13 @@ jobs:
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts2
-          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.result }}
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   relay_authority_mutations:
     name: Relay authority mutations (${{ matrix.shard }})
     needs: changes
-    if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 80
     env:

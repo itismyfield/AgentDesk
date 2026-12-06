@@ -83,7 +83,7 @@ def created(days_ago):
 
 def main_run(run_id, days_ago=0.1, event="push", branch="main", workflow="ci-main.yml"):
     return {"databaseId": run_id, "event": event, "createdAt": created(days_ago), "headBranch": branch,
-            "workflow": workflow}
+            "workflow": workflow, "status": "completed", "conclusion": "success"}
 
 
 class TimingsScript(unittest.TestCase):
@@ -156,6 +156,21 @@ class TimingsScript(unittest.TestCase):
         self.assertEqual(args[0::2], ["--timings"] * WORKERS)
         line, _ = self.plan(args)
         self.assertIn("timing timed, known 13, fallback 0", line)
+
+    def test_successful_reuse_supplies_the_original_worker_timings(self):
+        original = worker_artifacts(4)
+        bundle = original.pop("nextest-baseline")
+        bundle.update({f"{name}/junit.xml": files["junit.xml"] for name, files in original.items()})
+        state = {"runs": [{**main_run(9), "conclusion": "failure"}, main_run(8), main_run(7)],
+                 "artifacts": {"9": {"nextest-reused": bundle}, "8": {"nextest-reused": bundle},
+                               "7": worker_artifacts(7)}}
+        rc, args, err, summary = self.run_script(state)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("12 JUnit reports from CI Main run 8", summary)
+        self.assertEqual(args[0::2], ["--timings"] * WORKERS)
+        timings, invalid = nci.load_timings(args[1::2])
+        self.assertEqual(invalid, 0)
+        self.assertEqual([timings[BIN, f"m::t{i}"] for i in range(WORKERS)], [4.0] * WORKERS)
 
     def test_any_gap_prints_no_argument_and_warns_without_failing(self):
         def run7(**changes):
