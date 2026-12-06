@@ -67,7 +67,7 @@ async fn watcher_reacquires_claude_from_current_transcript_without_pane() {
                     &mut LoopPollState {
                         retained_source: &mut None,
                         prompt_too_long_killed: false,
-                        all_data: "",
+                        all_data: &String::new(),
                         utf8_decoder: &mut Utf8ChunkDecoder::default(),
                         completion_footer_idle: &mut WatcherCompletionFooterIdleState::default(),
                         last_activity_heartbeat_at: &mut None,
@@ -116,7 +116,7 @@ async fn watcher_reacquires_claude_from_current_transcript_without_pane() {
         h.append_claude_progress("current turn", "working");
         assert!(poll(before_padding).await.is_none(), "nonoverlapping read");
 
-        let intake = SessionTransitionLease::try_acquire(&h.shared, h.channel).unwrap();
+        let intake = SessionTransitionLease::try_acquire(h.shared.as_ref(), h.channel).unwrap();
         assert!(poll(turn_start).await.is_none(), "intake holds the lease");
         drop(intake);
         let original = format!("{}.original", h.path);
