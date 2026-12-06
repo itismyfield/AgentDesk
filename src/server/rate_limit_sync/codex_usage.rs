@@ -1,3 +1,5 @@
+use crate::server::measured_quota_percent;
+
 pub(in crate::server) async fn fetch_codex_oauth_usage(
     token: &str,
 ) -> Result<Vec<serde_json::Value>, anyhow::Error> {
@@ -19,10 +21,6 @@ pub(in crate::server) async fn fetch_codex_oauth_usage(
 
     let data: serde_json::Value = resp.json().await?;
     Ok(parse_codex_oauth_usage_buckets(&data))
-}
-
-fn measured_quota_percent(value: Option<f64>) -> Option<f64> {
-    value.filter(|value| value.is_finite() && *value >= 0.0)
 }
 
 pub(in crate::server) fn parse_codex_oauth_usage_buckets(

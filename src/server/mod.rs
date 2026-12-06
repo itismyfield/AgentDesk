@@ -1091,6 +1091,10 @@ mod claude_oauth_usage_tests {
     }
 }
 
+fn measured_quota_percent(value: Option<f64>) -> Option<f64> {
+    value.filter(|value| value.is_finite() && *value >= 0.0)
+}
+
 #[cfg(test)]
 mod codex_oauth_usage_tests {
     use super::rate_limit_sync::parse_codex_oauth_usage_buckets;
