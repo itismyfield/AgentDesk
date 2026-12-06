@@ -590,7 +590,17 @@ fn held_front(
 }
 
 #[cfg(test)]
-type DriveResults = std::collections::HashMap<u64, Vec<String>>;
+type DrivePassObserver = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+#[cfg(test)]
+#[derive(Default)]
+struct DriveObservation {
+    results: Vec<String>,
+    pass: Option<DrivePassObserver>,
+}
+
+#[cfg(test)]
+type DriveResults = std::collections::HashMap<u64, DriveObservation>;
 #[cfg(test)]
 static DRIVE_RESULTS: std::sync::LazyLock<Mutex<DriveResults>> =
     std::sync::LazyLock::new(Default::default);
@@ -602,6 +612,7 @@ pub(super) fn note_drive_result(channel: u64, result: &Result<(), String>) {
         .unwrap_or_else(|error| error.into_inner())
         .entry(channel)
         .or_default()
+        .results
         .push(format!("{result:?}"));
 }
 
@@ -612,12 +623,17 @@ pub(super) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option
             let previous = previous.clone();
             Box::pin(async move {
                 previous().await;
-                DRIVE_RESULTS
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .entry(channel)
-                    .or_default()
-                    .push("loop-settled".into());
+                let pass = {
+                    let mut all = DRIVE_RESULTS
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let observed = all.entry(channel).or_default();
+                    observed.results.push("loop-settled".into());
+                    observed.pass.clone()
+                };
+                if let Some(pass) = pass {
+                    pass();
+                }
             })
         });
         observed
@@ -634,8 +650,18 @@ mod probes {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .get(&channel)
-                .cloned()
+                .map(|observed| observed.results.clone())
                 .unwrap_or_default()
+        }
+
+        pub(in crate::services::discord) fn set_drive_pass_observer(
+            channel: u64,
+            observer: Option<DrivePassObserver>,
+        ) -> Option<DrivePassObserver> {
+            let mut all = DRIVE_RESULTS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            std::mem::replace(&mut all.entry(channel).or_default().pass, observer)
         }
 
         #[cfg(test)]
