@@ -77,6 +77,11 @@ impl Observation {
         source: &SourceId,
         known: &[(SourceId, bool)],
     ) {
+        // A verified Codex clear can make the producer absent before the new source is proven.
+        let require_successor = host.provider == ShadowProvider::Codex
+            && crate::services::tui_prompt_dedupe::codex_verified_channel_requires_proof(
+                host.channel,
+            );
         loop {
             if std::fs::metadata(&source.path).is_ok() {
                 break;
@@ -90,18 +95,21 @@ impl Observation {
                 (None, Some(new)) => new.presence == ProducerPresence::Absent,
                 _ => false,
             };
-            let binding_changed =
-                next.binding
-                    .as_ref()
-                    .and_then(|b| b.as_ref())
-                    .is_some_and(|(source, nonce)| match &self.binding {
+            let binding_changed = next.binding.as_ref().and_then(|b| b.as_ref()).is_some_and(
+                |(new_source, nonce)| {
+                    if require_successor && new_source == source {
+                        return false;
+                    }
+                    match &self.binding {
                         Some(old) => old.as_ref().is_none_or(|(old_source, old_nonce)| {
-                            old_source != source || (!nonce.is_empty() && old_nonce != nonce)
+                            old_source != new_source || (!nonce.is_empty() && old_nonce != nonce)
                         }),
-                        None => !known.iter().any(|(id, _)| id == source),
-                    });
+                        None => !known.iter().any(|(id, _)| id == new_source),
+                    }
+                },
+            );
             self.record(next);
-            if presence_changed || binding_changed {
+            if binding_changed || (!require_successor && presence_changed) {
                 break;
             }
             tokio::time::sleep(actor::POLL_INTERVAL).await;

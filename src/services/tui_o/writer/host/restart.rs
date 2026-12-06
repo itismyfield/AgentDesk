@@ -52,7 +52,9 @@ impl<I: HostIo> Hosted<'_, I> {
                     self.io.writer_unavailable(channel);
                     break;
                 }
-                self.allow_fresh(replayed.as_ref());
+                if !retried {
+                    self.allow_fresh(replayed.as_ref());
+                }
                 if replayed.is_some()
                     && !retried
                     && unless_stopped(
@@ -62,16 +64,15 @@ impl<I: HostIo> Hosted<'_, I> {
                     .await
                     .is_some()
                 {
-                    let refreshed = self.replay(&cause);
-                    self.allow_fresh(refreshed.as_ref());
-                    refreshed
+                    self.replay(&cause)
                 } else {
                     None
                 }
             } else {
                 // After the retry even a new transient halt leaves this channel quarantined.
-                let replayed = transient.then(|| self.replay(&cause)).flatten();
-                self.allow_fresh(replayed.as_ref());
+                if transient {
+                    let _ = self.replay(&cause);
+                }
                 None
             };
 
@@ -108,6 +109,7 @@ impl<I: HostIo> Hosted<'_, I> {
     }
 
     async fn quarantine(&self) {
+        self.allow_fresh(None);
         if !*self.stopping.borrow() {
             self.io.writer_unavailable(self.channel);
         }
