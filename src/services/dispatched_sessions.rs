@@ -557,8 +557,17 @@ pub fn selected_provider_resume_selector_for_provider<'a>(
     provider_name: Option<&str>,
     ids: &'a dispatched_sessions_db::ProviderSessionIds,
 ) -> Option<&'a str> {
+    selected_provider_session(provider_name, ids, None)
+}
+
+/// Inspect the same selector evidence used by resume, without changing the watermark.
+pub fn selected_provider_session<'a>(
+    provider_name: Option<&str>,
+    ids: &'a dispatched_sessions_db::ProviderSessionIds,
+    claude_home: Option<&std::path::Path>,
+) -> Option<&'a str> {
     if provider_is_claude(provider_name) {
-        selected_provider_resume_selector_with_claude_home(ids, None)
+        selected_provider_resume_selector_with_claude_home(ids, claude_home)
     } else {
         selected_provider_resume_selector(ids)
     }

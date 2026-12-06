@@ -73,6 +73,10 @@ pub(super) async fn clear(
     if let Some(candidate) = candidate.as_ref() {
         root_replaced::remember_candidate(candidate);
     }
+    let previous = super::super::super::previous_provider_session::for_hosted_execution(
+        pool, provider, channel, &row,
+    )
+    .await;
     let (original, excluded) = original_execution(shared, provider, channel).await;
     let reason = original.err();
     discard_waiting(shared, provider, channel, Some(&logical), &excluded, report).await;
@@ -122,7 +126,7 @@ pub(super) async fn clear(
             )
             .await;
             if super::clear_teardown::note_retired_selector(cleared, report) {
-                commit_conversation_reset(shared, channel, report).await;
+                commit_conversation_reset(shared, channel, previous, report).await;
             }
         } else {
             report.execution = Some(ExecutionCleanup::Pending(
@@ -130,8 +134,7 @@ pub(super) async fn clear(
             ));
             return true;
         }
-    }
-    if result != Recovery::Retired {
+    } else {
         // Recovery may have retired this execution without finishing cleanup; never fence a successor.
         let current = hosted_execution::load_hosted_execution_pg(
             pool,
@@ -173,7 +176,7 @@ pub(super) async fn clear(
         match fenced {
             Ok(true) => {
                 report.conversation_reset = true;
-                commit_conversation_reset(shared, channel, report).await;
+                commit_conversation_reset(shared, channel, previous, report).await;
             }
             Ok(false) => report.fail("provider_resume_fence", "clear execution row moved on"),
             Err(error) => report.fail("provider_resume_fence", &error),
@@ -190,11 +193,12 @@ pub(super) async fn clear(
 async fn commit_conversation_reset(
     shared: &Arc<SharedData>,
     channel: ChannelId,
+    previous: Result<Option<crate::db::session_transcripts::PreviousProviderSession>, String>,
     report: &mut ClearReport,
 ) {
     native::clear_session_memory(shared, channel).await;
     native::clear_process_reset_pending(shared, channel).await;
-    super::clear_teardown::write_boundary(shared, channel, report).await;
+    super::clear_teardown::write_boundary(shared, channel, previous, report).await;
 }
 
 async fn original_execution(
