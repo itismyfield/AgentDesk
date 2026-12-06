@@ -18,7 +18,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedRecord, HostedState, ProcessStamp, record_launch_evidence_pg,
 };
 use crate::services::discord::session_transition::UnplacedLease;
-use crate::services::session_host::{PaneOccupant, START_SLACK, ServerWitness};
+use crate::services::session_host::{PaneOccupant, ServerWitness};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, context_of_env_path, execution_context,
 };
@@ -79,6 +79,7 @@ fn quiet_since(nonce: &str, created: SystemTime, quiet: Duration) -> Result<(), 
 pub struct ChannelPane {
     pub pane_id: String,
     pub label: String,
+    pub token: Option<String>,
     /// Its workspace holds this pane alone in one tab.
     pub pristine: bool,
     pub occupant: PaneOccupant,
@@ -89,28 +90,38 @@ pub struct ChannelPane {
 pub struct Residue {
     pub pane_id: String,
     pub label: String,
+    pub token: Option<String>,
     pub root: ProcessStamp,
     pub witness: ServerWitness,
 }
 
-enum Label {
-    /// The bare logical key a launch before the marker used.
+enum Label<'a> {
+    /// A workspace with the channel's display name and no valid launch token.
     Bare,
-    Marked(String),
+    Marked(&'a str),
 }
 
-fn label_of(logical_key: &str, label: &str) -> Option<Label> {
+fn label_of<'a>(logical_key: &str, label: &'a str, token: Option<&'a str>) -> Option<Label<'a>> {
+    let valid_nonce = |nonce: &str| {
+        nonce.len() == 32
+            && nonce
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    };
     if label == logical_key {
-        return Some(Label::Bare);
+        return Some(
+            token
+                .filter(|nonce| valid_nonce(nonce))
+                .map_or(Label::Bare, Label::Marked),
+        );
     }
     let nonce = label.strip_prefix(logical_key)?.strip_prefix('#')?;
-    let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
-    (nonce.len() == 32 && nonce.chars().all(hex)).then(|| Label::Marked(nonce.to_owned()))
+    valid_nonce(nonce).then_some(Label::Marked(nonce))
 }
 
 /// Whether a workspace label is one a launch of `logical_key` gives; no other pane is read.
 pub(crate) fn candidate_label(logical_key: &str, label: &str) -> bool {
-    label_of(logical_key, label).is_some()
+    label_of(logical_key, label, None).is_some()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,13 +145,12 @@ pub(crate) fn judge(
     panes: &[ChannelPane],
     owner: &HostedOwner,
     nonce: &str,
-    created: SystemTime,
     context_of: &dyn Fn(&Path) -> Result<Option<BindingContext>, String>,
 ) -> Plan {
     let held = |pane: &ChannelPane, why: &str| Plan::Held(format!("pane {}: {why}", pane.pane_id));
     let (mut own, mut orphans, mut residues) = (Vec::new(), Vec::new(), Vec::new());
     for pane in panes {
-        let Some(label) = label_of(&owner.logical_key, &pane.label) else {
+        let Some(label) = label_of(&owner.logical_key, &pane.label, pane.token.as_deref()) else {
             continue;
         };
         match &pane.occupant {
@@ -158,10 +168,17 @@ pub(crate) fn judge(
                 {
                     continue;
                 }
-                // Only N may run under the bare label; any other provider must run under its own marker.
                 match label {
+                    // A distinct token under the same display label can identify another launch.
+                    Label::Marked(marked)
+                        if pane.label == owner.logical_key
+                            && marked != nonce
+                            && ctx.execution_nonce != nonce => {}
                     Label::Marked(marked) if marked != ctx.execution_nonce => {
-                        return held(pane, "the provider runs under another launch's label");
+                        return held(
+                            pane,
+                            "the provider runs under another launch's label or token",
+                        );
                     }
                     _ if ctx.execution_nonce == nonce => own.push(pane),
                     Label::Marked(_) => orphans.push((ctx.execution_nonce, pane.pane_id.clone())),
@@ -170,15 +187,12 @@ pub(crate) fn judge(
                     }
                 }
             }
-            PaneOccupant::LoneShell { root, root_started } => match label {
+            PaneOccupant::LoneShell { root, .. } => match label {
                 Label::Marked(marked) if marked == nonce && pane.pristine => {
                     residues.push((pane, root));
                 }
                 Label::Marked(marked) if marked == nonce => return held(pane, "residue_touched"),
-                Label::Marked(_) => {}
-                // A shell that started before the context did is no one's launch.
-                Label::Bare if *root_started + START_SLACK < created => {}
-                Label::Bare => return held(pane, "legacy_unattributed"),
+                Label::Marked(_) | Label::Bare => {}
             },
         }
     }
@@ -276,7 +290,7 @@ async fn resolve(target: &Unplaced<'_>) -> Resolution {
             Some(Err(why)) => return Resolution::Held(why),
             None => return Resolution::Held("pane read panicked".into()),
         };
-        match judge(&panes, owner, nonce, created, &context_of_env_path) {
+        match judge(&panes, owner, nonce, &context_of_env_path) {
             Plan::Held(why) => return Resolution::Held(why),
             Plan::Orphans(orphans) if closed => {
                 return Resolution::Held(format!(
@@ -296,6 +310,7 @@ async fn resolve(target: &Unplaced<'_>) -> Resolution {
             } => {
                 let residue = Residue {
                     pane_id,
+                    token: (label == owner.logical_key).then(|| nonce.to_owned()),
                     label,
                     root,
                     witness,

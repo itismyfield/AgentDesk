@@ -136,6 +136,10 @@ fn reply(request: &Value, version: &str, scripted: Option<Value>, gone: bool) ->
             "pane_id": LAUNCHED_PANE, "workspace_id": "w2", "tab_id": "w2:1", "revision": 0,
             "cwd": request["params"]["cwd"]
         }}),
+        "workspace.rename" => json!({"type": "workspace_info", "workspace": {
+            "workspace_id": request["params"]["workspace_id"], "label": request["params"]["label"],
+            "pane_count": 1, "tab_count": 1
+        }}),
         _ => json!({"type": "ok"}),
     };
     json!({"id": request["id"], "result": result})

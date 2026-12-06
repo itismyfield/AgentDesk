@@ -36,13 +36,16 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
     let mut workspaces = Vec::new();
     let mut panes = Vec::new();
     let mut processes = std::collections::HashMap::new();
-    let current = [("current-pane".into(), format!("{KEY}#{:032x}", 5))];
+    let current_token = format!("{:032x}", 5);
+    let current = [("current-pane".into(), format!("{KEY}#{current_token}"))];
     for (index, (id, input, output, status, foreground)) in [
         ("expired", 61, 61, "idle", false),
+        ("expired-token", 61, 61, "idle", false),
         ("recent-input", 59, 61, "idle", false),
         ("recent-output", 61, 59, "idle", false),
         ("current-pane", 61, 61, "idle", false),
         ("current-marker", 61, 61, "idle", false),
+        ("current-token", 61, 61, "idle", false),
         ("agent-status", 61, 61, "working", false),
         ("agent-process", 61, 61, "idle", true),
         ("foreign", 61, 61, "idle", false),
@@ -81,11 +84,17 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
         terminals.push((master, slave));
         let label = match id {
             "current-marker" => current[0].1.clone(),
+            "current-token" | "expired-token" => KEY.into(),
             "foreign" => format!("{KEY}-personal"),
             _ => format!("{KEY}#{:032x}", index + 100),
         };
-        workspaces
-            .push(json!({"workspace_id": id, "label": label, "pane_count": 1, "tab_count": 1}));
+        let tokens = match id {
+            "current-token" => json!({"adk_launch": current_token}),
+            "expired-token" => json!({"adk_launch": format!("{:032x}", index + 100)}),
+            _ => Value::Null,
+        };
+        workspaces.push(json!({"workspace_id": id, "label": label, "pane_count": 1,
+            "tab_count": 1, "tokens": tokens}));
         panes.push(json!({"pane_id": id, "workspace_id": id, "tab_id": id, "revision": 1, "agent_status": status}));
         let foreground = if foreground {
             json!([{"pid": 11, "name": "codex"}])
@@ -148,7 +157,7 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
     host.sweep_idle_workspaces(&sweep);
     assert_eq!(
         workspaces.lock().unwrap().len(),
-        8,
+        10,
         "dispatch protects the channel"
     );
 
@@ -166,6 +175,7 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
             "recent-output",
             "current-pane",
             "current-marker",
+            "current-token",
             "agent-status",
             "agent-process",
             "foreign"
@@ -324,6 +334,9 @@ fn answer(
         Some("ping") => pong.lock().unwrap().clone(),
         _ => reply(&request, serving),
     };
+    if result.is_null() {
+        return;
+    }
     let body = json!({"id": request["id"], "result": result});
     let _ = writer.write_all(format!("{body}\n").as_bytes());
     let _ = writer.shutdown(Shutdown::Write);
@@ -412,8 +425,16 @@ fn created_then(cwd: String, on_create: fn(&AtomicU32)) -> Reply {
                 "cwd": cwd
             }})
         }
+        Some("workspace.rename") => renamed(request),
         _ => json!({"type": "ok"}),
     })
+}
+
+fn renamed(request: &Value) -> Value {
+    json!({"type": "workspace_info", "workspace": {
+        "workspace_id": request["params"]["workspace_id"], "label": request["params"]["label"],
+        "pane_count": 1, "tab_count": 1
+    }})
 }
 
 fn created(cwd: String) -> Reply {
@@ -430,6 +451,7 @@ fn verified_request(
     HerdrCreateRequest {
         endpoint,
         label: "AgentDesk-claude-x".into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: cwd.to_path_buf(),
         command: "bash /run/launch.sh".into(),
         restore_off_witness: reading.admitted_witness().expect("E7 off"),
@@ -764,6 +786,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
                 Some("workspace.create") => json!({"type":"workspace_created", "root_pane":{
                     "pane_id":"w1:p1","workspace_id":"w1","tab_id":"w1:t1","revision":0,"cwd":server_cwd
                 }}),
+                Some("workspace.rename") => renamed(request),
                 Some("pane.send_input") => {
                     let owner: Value =
                         serde_json::from_slice(&std::fs::read(&owner_path).unwrap()).unwrap();
@@ -797,9 +820,19 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
             ))
         );
         assert_eq!(server.methods(), before, "unjournaled pane issued RPC");
+        let call = host.call(HerdrRequest::WorkspaceRename {
+            workspace_id: "unowned".into(),
+            label: label.clone(),
+        });
+        assert!(matches!(
+            transport.call_with_witness(&call, &witness),
+            Err(contract::HerdrTransportError::NotSent(_))
+        ));
+        assert_eq!(server.methods(), before, "unjournaled workspace issued RPC");
         let request = HerdrCreateRequest {
             endpoint: endpoint.clone(),
             label: label.clone(),
+            nonce: "0123456789abcdef0123456789abcdef".into(),
             cwd: cwd.clone(),
             command: "bash /run/launch.sh".into(),
             restore_off_witness: witness.clone(),
@@ -960,6 +993,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         let request = HerdrCreateRequest {
             endpoint,
             label,
+            nonce: "0123456789abcdef0123456789abcdef".into(),
             cwd,
             command: "bash /run/launch.sh".into(),
             restore_off_witness: witness,

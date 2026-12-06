@@ -1201,11 +1201,12 @@ pub(crate) mod residue {
     const GONE_POLLS: u32 = 15;
     const GONE_POLL: Duration = Duration::from_millis(200);
 
-    /// The shell a create left: its pane, the workspace label the create gave it, and its root.
+    /// The shell a create left, with its workspace identity and root process.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct CreateResidue {
         pub pane_id: String,
         pub label: String,
+        pub token: Option<String>,
         pub root: ProcessStamp,
     }
 
@@ -1285,19 +1286,23 @@ pub(crate) mod residue {
         deliver_close(transport, witness, &call) == CloseEffect::Acknowledged
     }
 
-    /// Exactly one workspace carries the label, with one tab and one pane, and that pane is the residue.
+    /// The launch identity must name exactly one workspace, with only the residue pane.
     fn untouched(snapshot: &HerdrSnapshot, residue: &CreateResidue) -> bool {
         let Some(workspaces) = &snapshot.workspaces else {
             return false;
         };
-        let labeled: Vec<_> = workspaces
-            .iter()
-            .filter(|workspace| workspace.label == residue.label)
-            .collect();
-        let [workspace] = labeled.as_slice() else {
+        let mut matching = workspaces.iter().filter(|workspace| {
+            workspace.label == residue.label
+                && residue
+                    .token
+                    .as_deref()
+                    .is_none_or(|token| workspace.launch_token() == Some(token))
+        });
+        let Some(workspace) = matching.next() else {
             return false;
         };
-        workspace.pane_count == 1
+        matching.next().is_none()
+            && workspace.pane_count == 1
             && workspace.tab_count == 1
             && snapshot.panes.iter().any(|pane| {
                 pane.pane_id == residue.pane_id && pane.workspace_id == workspace.workspace_id

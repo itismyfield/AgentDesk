@@ -132,8 +132,9 @@ pub struct HerdrLaunchEndpoint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrCreateRequest {
     pub endpoint: HerdrLaunchEndpoint,
-    /// Name of the managed workspace/tab; the pane comes back in the reply.
+    /// Display label to set once the workspace records the execution token.
     pub label: String,
+    pub nonce: String,
     pub cwd: PathBuf,
     pub command: String,
     /// The server that read resume-on-restore off just before; only it may get the create.
@@ -401,8 +402,7 @@ fn pane_location(endpoint: &HerdrLaunchEndpoint, pane_id: String) -> HostedLocat
     }
 }
 
-/// The workspace label a launch creates: the channel's logical key and the execution nonce, so the
-/// pane is the launch's own before any provider runs in it, and after a server restart.
+/// The initial create label and the legacy label for workspaces that predate launch metadata.
 pub fn workspace_marker(logical_key: &str, nonce: &str) -> String {
     format!("{logical_key}#{nonce}")
 }
