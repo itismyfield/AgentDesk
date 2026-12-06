@@ -35,18 +35,18 @@ EXPECTED_COMMANDS = (
 AGGREGATE_SELF_PROTECTION_COMMANDS = EXPECTED_COMMANDS[-2:]
 
 EXPECTED_HARDENING_SNIPPETS = (
-    '''unless execution_contract(script_check_execution, expected_script_check_execution)
-  expected = JSON.generate(canonical_yaml(expected_script_check_execution))
-  found = JSON.generate(canonical_yaml(script_check_execution))
-  warn "#{path}: Script checks aggregate effective execution changed; expected #{expected}; found #{found}"
-  exit 1
-end''',
-    '''unless execution_contract(writer_wiring_execution, expected_writer_wiring_execution)
-  expected = JSON.generate(canonical_yaml(expected_writer_wiring_execution))
-  found = JSON.generate(canonical_yaml(writer_wiring_execution))
-  warn "#{path}: writer gate aggregate wiring effective execution changed; expected #{expected}; found #{found}"
-  exit 1
-end''',
+    '''    unless execution_contract(script_check_execution, expected_script_check_execution)
+      expected = JSON.generate(canonical_yaml(expected_script_check_execution))
+      found = JSON.generate(canonical_yaml(script_check_execution))
+      warn "#{path}: Script checks aggregate effective execution changed; expected #{expected}; found #{found}"
+      return false
+    end''',
+    '''    unless execution_contract(writer_wiring_execution, expected_writer_wiring_execution)
+      expected = JSON.generate(canonical_yaml(expected_writer_wiring_execution))
+      found = JSON.generate(canonical_yaml(writer_wiring_execution))
+      warn "#{path}: writer gate aggregate wiring effective execution changed; expected #{expected}; found #{found}"
+      return false
+    end''',
 )
 
 
