@@ -1,8 +1,13 @@
 //! Cumulative SQLx event counts across all pools. A simple-query batch is one event.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::future::Future;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
+
+use crate::db::postgres::PressureSnapshot;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -21,6 +26,9 @@ const ACQUIRE_TARGET: &str = "sqlx::pool::acquire";
 const PATH_TARGET: &str = "agentdesk::pg_census";
 const MAX_FINGERPRINTS: usize = 4_096;
 const MAX_SUMMARY_BYTES: usize = 128;
+// Four minutes of history at the one-second sampling period.
+const MAX_SAMPLES: usize = 240;
+const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
 
 static PRODUCTION: OnceLock<Census> = OnceLock::new();
 
@@ -28,17 +36,50 @@ pub fn path(path: &'static str) -> Span {
     tracing::debug_span!(target: PATH_TARGET, "pg_path", path)
 }
 
+pub fn record_outcome(path: &'static str, outcome: &'static str) {
+    let mut counts = production().counts();
+    *counts
+        .paths
+        .entry(path.into())
+        .or_default()
+        .outcomes
+        .entry(outcome)
+        .or_default() += 1;
+}
+
+/// Runs `work` while sampling the runtime pool on its own timer. Sampling never borrows a
+/// connection, so samples keep landing while `work` waits in acquire. SQLx 0.9 exposes no waiter count.
+pub async fn sampling_pool_while<T>(pool: &PgPool, work: impl Future<Output = T>) -> T {
+    production().sample_while(pool, SAMPLE_PERIOD, work).await
+}
+
+/// Called where the outbox gate decides to yield, so a pressure burst that clears before the
+/// next timer sample still leaves `last_yield`. The latest write wins; the timer writes only on its own rising edge.
+pub fn record_yield(pool: &PgPool, snapshot: PressureSnapshot) {
+    production().record_yield(pool_key(pool), snapshot);
+}
+
+// Clones of one pool share its connect options; a separately opened pool does not.
+fn pool_key(pool: &PgPool) -> usize {
+    Arc::as_ptr(&pool.connect_options()) as usize
+}
+
+fn production() -> &'static Census {
+    PRODUCTION.get_or_init(|| Census::new(MAX_FINGERPRINTS))
+}
+
 pub(super) fn layer<S>() -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
-    PRODUCTION
-        .get_or_init(|| Census::new(MAX_FINGERPRINTS))
-        .layer()
+    production().layer()
 }
 
 pub fn health_json(pool: Option<&PgPool>) -> Value {
-    let census = PRODUCTION.get();
+    census_json(PRODUCTION.get(), pool)
+}
+
+fn census_json(census: Option<&Census>, pool: Option<&PgPool>) -> Value {
     let counts = census.map(Census::snapshot);
     let sql = counts.as_ref().map(|counts| {
         counts
@@ -54,6 +95,9 @@ pub fn health_json(pool: Option<&PgPool>) -> Value {
             .map(|(path, row)| (path.as_ref(), row))
             .collect::<BTreeMap<_, _>>()
     });
+    let sampled = counts
+        .as_ref()
+        .filter(|c| Some(c.sampled_pool) == pool.map(pool_key));
     let pressure = pool
         .map(crate::db::postgres::pressure_snapshot)
         .map(|snapshot| {
@@ -71,6 +115,8 @@ pub fn health_json(pool: Option<&PgPool>) -> Value {
         "paths": paths,
         "overflow_events": counts.as_ref().map(|counts| counts.overflow_events),
         "pressure_snapshot": pressure,
+        "pool_samples": sampled.map(|counts| &counts.samples),
+        "last_yield": sampled.and_then(|counts| counts.last_yield.as_ref()),
     })
 }
 
@@ -91,6 +137,13 @@ struct Counts {
     sql: HashMap<u64, SqlCounts>,
     paths: HashMap<Arc<str>, PathCounts>,
     overflow_events: u64,
+    // Live pg_path spans per path: callers that are waiting for or using a connection.
+    open: HashMap<Arc<str>, u64>,
+    // Samples and the yield stack belong to this pool; health drops them for any other pool.
+    sampled_pool: usize,
+    samples: VecDeque<Value>,
+    yielding: bool,
+    last_yield: Option<Value>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -108,6 +161,8 @@ struct PathCounts {
     acquires: u64,
     // SQLx measures the complete successful acquire, including a ping or a new connection.
     acquire_wait_us: u64,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    outcomes: BTreeMap<&'static str, u64>,
 }
 
 impl Census {
@@ -141,6 +196,72 @@ impl Census {
             .counts
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    async fn sample_while<T>(
+        &self,
+        pool: &PgPool,
+        period: Duration,
+        work: impl Future<Output = T>,
+    ) -> T {
+        let mut work = pin!(work);
+        let mut ticks = tokio::time::interval(period);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                output = &mut work => return output,
+                _ = ticks.tick() => {
+                    self.sample(pool_key(pool), crate::db::postgres::pressure_snapshot(pool));
+                }
+            }
+        }
+    }
+
+    fn counts_for(&self, pool: usize) -> MutexGuard<'_, Counts> {
+        let mut counts = self.counts();
+        if counts.sampled_pool != pool {
+            (counts.sampled_pool, counts.yielding, counts.last_yield) = (pool, false, None);
+            counts.samples.clear();
+        }
+        counts
+    }
+
+    fn record_yield(&self, pool: usize, snapshot: PressureSnapshot) {
+        Self::write_yield(&mut self.counts_for(pool), snapshot);
+    }
+
+    fn write_yield(counts: &mut Counts, snapshot: PressureSnapshot) {
+        let open = counts.open.iter().filter(|(_, open)| **open > 0);
+        let mut open_paths: Vec<_> = open.map(|(path, &n)| (path.clone(), n)).collect();
+        open_paths.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        // Caller attribution approximates from open pg_path spans, not from acquire state.
+        // Process-wide live caller paths, most open first.
+        counts.last_yield = Some(json!({
+            "sampled_at": Utc::now(),
+            "size": snapshot.pool_size,
+            "idle": snapshot.pool_idle,
+            "in_flight": snapshot.in_flight(),
+            "open_paths": open_paths,
+        }));
+    }
+
+    fn sample(&self, pool: usize, snapshot: PressureSnapshot) {
+        let mut counts = self.counts_for(pool);
+        let yielding = snapshot.should_yield();
+        if yielding && !counts.yielding {
+            Self::write_yield(&mut counts, snapshot);
+        }
+        counts.yielding = yielding;
+        if counts.samples.len() == MAX_SAMPLES {
+            counts.samples.pop_front();
+        }
+        counts.samples.push_back(json!({
+            "sampled_at": Utc::now(),
+            "size": snapshot.pool_size,
+            "idle": snapshot.pool_idle,
+            "max": snapshot.pool_max,
+        }));
     }
 
     fn snapshot(&self) -> Counts {
@@ -239,7 +360,19 @@ where
         let mut path = PathField::default();
         attrs.record(&mut path);
         if let (Some(path), Some(span)) = (path.0, ctx.span(id)) {
+            *self.counts().open.entry(path.0.clone()).or_default() += 1;
             span.extensions_mut().insert(path);
+        }
+    }
+
+    fn on_close(&self, id: Id, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(&id) else { return };
+        if let Some(PgPath(path)) = span.extensions().get::<PgPath>() {
+            let mut counts = self.counts();
+            counts
+                .open
+                .entry(path.clone())
+                .and_modify(|open| *open -= 1);
         }
     }
 
@@ -444,6 +577,129 @@ pub(crate) mod tests {
         assert_eq!(intake_timing::tests::field(timing, "acquires"), "3");
         assert!(!output.contains("sqlx::query"), "{output}");
         assert!(!output.contains("sqlx::pool::acquire"), "{output}");
+    }
+
+    // Health output contract: pool samples and the yield stack cover only the pool health reads.
+    #[tokio::test(flavor = "current_thread")]
+    async fn census_health_reports_runtime_pool_samples_and_yield_stack() {
+        let census = Census::new(16);
+        test_capture::pin_callsite_interest();
+        let _default =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(census.layer()));
+        let lazy = || {
+            PgPoolOptions::new()
+                .max_connections(2)
+                .connect_lazy("postgres://localhost/census")
+                .unwrap()
+        };
+        let (runtime, bridge) = (lazy(), lazy());
+        let _holder = path("test.holder");
+        let snapshot = |pool_idle| PressureSnapshot {
+            pool_size: 2,
+            pool_idle,
+            pool_max: 2,
+            effective_reserve: 1,
+        };
+        census.sample(pool_key(&bridge), snapshot(2));
+        census.sample(pool_key(&runtime), snapshot(0));
+
+        let json = census_json(Some(&census), Some(&runtime));
+        let sample = &json["pool_samples"][0];
+        assert_eq!(
+            (
+                json["pool_samples"].as_array().map(Vec::len),
+                [&sample["size"], &sample["idle"], &sample["max"]],
+                sample["sampled_at"].is_string(),
+                &json["last_yield"]["in_flight"],
+                &json["last_yield"]["open_paths"],
+                json["last_yield"]["sampled_at"].is_string(),
+            ),
+            (
+                Some(1),
+                [&json!(2), &json!(0), &json!(2)],
+                true,
+                &json!(2),
+                &json!([["test.holder", 1]]),
+                true,
+            )
+        );
+        let other = census_json(Some(&census), Some(&bridge));
+        assert_eq!(
+            (&other["pool_samples"], &other["last_yield"]),
+            (&Value::Null, &Value::Null)
+        );
+    }
+
+    // Pool sampling continues while the drain waits for a connection.
+    #[tokio::test(flavor = "current_thread")]
+    async fn census_samples_pool_while_drain_waits_for_a_connection() {
+        let db = TestPostgresDb::create().await;
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&db.database_url)
+            .await
+            .unwrap();
+        let census = Census::new(16);
+        let exhausted = |census: &Census| {
+            let samples = census.snapshot().samples;
+            let busy =
+                |sample: &&Value| (&sample["size"], &sample["idle"]) == (&json!(1), &json!(0));
+            samples.iter().filter(busy).count()
+        };
+        let held = pool.acquire().await.unwrap();
+        // Release only once the waiting drain has been sampled, not after a fixed delay.
+        let release = async {
+            while exhausted(&census) < 5 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            drop(held);
+        };
+        let drain = census.sample_while(&pool, std::time::Duration::from_millis(20), async {
+            pool.acquire().await.map(drop)
+        });
+        let ((), acquired) = tokio::join!(release, drain);
+        acquired.unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert!(exhausted(&census) >= 5);
+    }
+
+    // A gate yield whose burst clears before the next timer sample keeps last_yield.
+    #[tokio::test(flavor = "current_thread")]
+    async fn census_keeps_gate_yield_when_pool_frees_before_next_sample() {
+        let db = TestPostgresDb::create().await;
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&db.database_url)
+            .await
+            .unwrap();
+        let census = Census::new(16);
+        let key = pool_key(&pool);
+        let snap = |pool: &PgPool| PressureSnapshot {
+            effective_reserve: 1,
+            ..crate::db::postgres::pressure_snapshot(pool)
+        };
+        census.sample(key, snap(&pool));
+        let held = [pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
+        let burst = snap(&pool);
+        assert!(burst.should_yield());
+        census.record_yield(key, burst);
+        // Closing returns both slots synchronously; a plain drop returns them on a spawned task.
+        for conn in held {
+            conn.close().await.unwrap();
+        }
+        let after = snap(&pool);
+        assert!(!after.should_yield());
+        census.sample(key, after);
+
+        let json = census_json(Some(&census), Some(&pool));
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(
+            (&json["last_yield"]["size"], &json["last_yield"]["idle"]),
+            (&json!(2), &json!(0)),
+            "{json}"
+        );
     }
 
     #[test]
