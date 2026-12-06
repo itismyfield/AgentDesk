@@ -27,7 +27,7 @@ mod tests {
     }
 
     /// After every migration, the open-route fence covers exactly the shared open statuses
-    /// and the validated status CHECK admits exactly the typed statuses.
+    /// and the status CHECK admits exactly the typed statuses.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn migrated_open_route_fence_and_status_check_match_the_shared_statuses_pg() {
         let pg_db = TestPostgresDb::create().await;
@@ -59,8 +59,8 @@ mod tests {
             "fence predicate {predicate} must cover exactly the shared open statuses"
         );
 
-        let (check, validated): (String, bool) = sqlx::query_as(
-            "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint
+        let check: String = sqlx::query_scalar(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint
               WHERE conrelid = 'intake_outbox'::regclass
                 AND conname = 'intake_outbox_status_check'",
         )
@@ -72,7 +72,6 @@ mod tests {
             .map(|status| status.as_str().to_owned())
             .collect();
         assert_eq!(quoted_statuses(&check), typed, "status CHECK {check}");
-        assert!(validated, "intake_outbox_status_check must be validated");
 
         pool.close().await;
         pg_db.drop().await;

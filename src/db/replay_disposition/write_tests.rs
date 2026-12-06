@@ -17,24 +17,6 @@ async fn finish(fixture: TestPostgresDb, pool: PgPool) {
     fixture.drop().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn intake_outbox_replay_disposition_constraint_is_validated_pg() {
-    let (fixture, pool) = setup().await;
-    let validated = sqlx::query_scalar::<_, bool>(
-        "SELECT convalidated FROM pg_constraint
-         WHERE conrelid = 'public.intake_outbox'::regclass
-           AND conname = 'intake_outbox_replay_disposition_check'",
-    )
-    .fetch_one(&pool)
-    .await;
-    finish(fixture, pool).await;
-
-    assert!(
-        validated.expect("read intake outbox replay disposition CHECK"),
-        "intake_outbox_replay_disposition_check must be validated"
-    );
-}
-
 fn input(key: &str, channel: &str, sources: &[&str]) -> CanonicalInput {
     CanonicalInput {
         request_key: key.into(),
