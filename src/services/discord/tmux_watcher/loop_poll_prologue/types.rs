@@ -45,7 +45,7 @@ pub(in crate::services::discord::tmux::tmux_watcher) enum PollOutcome {
         data: Vec<u8>,
         data_start_offset: u64,
         epoch_snapshot: u64,
-        source_authority: WatcherSourceAuthority,
+        source_authority: Box<WatcherSourceAuthority>,
     },
 }
 

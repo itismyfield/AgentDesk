@@ -562,7 +562,7 @@ pub(super) async fn poll_watcher_output_or_continue(
         data,
         data_start_offset,
         epoch_snapshot,
-        source_authority,
+        source_authority: Box::new(source_authority),
     }
 }
 

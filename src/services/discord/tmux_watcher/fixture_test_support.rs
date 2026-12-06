@@ -707,7 +707,7 @@ exit 0
                     relay_last_offset: None,
                 },
             );
-            self.len()
+            self.transcript_len()
         }
 
         pub fn append_claude_progress(&self, prompt: &str, body: &str) {
@@ -723,7 +723,7 @@ exit 0
             self.append(format!("{user}\n{assistant}\n").as_bytes());
         }
 
-        pub fn len(&self) -> u64 {
+        pub fn transcript_len(&self) -> u64 {
             std::fs::metadata(&self.path).unwrap().len()
         }
 
@@ -839,7 +839,7 @@ exit 0
         /// Waits until the watcher has read through everything appended so far and has come back
         /// to its poll loop after handling that read, then for quiet.
         pub async fn drained(&self, what: &str) -> u64 {
-            let end = self.len();
+            let end = self.transcript_len();
             self.until(what, |h| h.read_ends().iter().any(|&read| read >= end))
                 .await;
             // The watcher stores its heartbeat only while polling for input, not while handling a read.
@@ -871,7 +871,7 @@ exit 0
         }
 
         pub fn observe(&self, bodies: &[&str]) -> Observed {
-            let (channel, tmux, len) = (self.channel, &self.tmux, Some(self.len()));
+            let (channel, tmux, len) = (self.channel, &self.tmux, Some(self.transcript_len()));
             let frontier = delivered_frontier_current_generation(&CLAUDE, channel, tmux, len);
             let row = self.row().map(|row| {
                 let start = row.turn_start_offset.unwrap_or(row.last_offset);

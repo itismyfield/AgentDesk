@@ -109,10 +109,10 @@ async fn watcher_reacquires_claude_from_current_transcript_without_pane() {
         h.append(terminal);
         assert!(poll(earlier_turn_end).await.is_none(), "completed turn");
 
-        let before_padding = h.len();
+        let before_padding = h.transcript_len();
         let padding = "x".repeat(20_000);
         h.append(format!("{{\"type\":\"mode\",\"padding\":\"{padding}\"}}\n").as_bytes());
-        let turn_start = h.len();
+        let turn_start = h.transcript_len();
         h.append_claude_progress("current turn", "working");
         assert!(poll(before_padding).await.is_none(), "nonoverlapping read");
 
@@ -362,7 +362,7 @@ async fn suppressed_poll_keeps_shared_delivery_frontier() {
                 assert!(decoder.has_pending(), "poll retained the incomplete scalar");
                 assert_eq!(
                     decoder
-                        .decode_source(&data, data_start_offset, source_authority)
+                        .decode_source(&data, data_start_offset, *source_authority)
                         .text,
                     "한",
                     "the next decode recovers the original scalar without replacement bytes"
