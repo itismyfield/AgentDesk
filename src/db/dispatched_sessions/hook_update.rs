@@ -53,9 +53,8 @@ async fn update_target(
     expected_actor: Option<(Option<&str>, Option<&str>)>,
     expected_terminal_nonce: Option<&str>,
 ) -> Result<(bool, bool), HookSessionUpsertError> {
-    // Evaluate both fences and update under the session row lock held by the identity resolver.
-    // A stale dispatch must skip the entire UPDATE, including status and heartbeat.
-    // Check background occupancy under the same lock when resolving awaiting_bg.
+    // Under the identity resolver's row lock, check both fences and occupancy for `awaiting_bg`.
+    // A stale dispatch skips the entire locked update, including status and heartbeat.
     let terminal_actor_fenced = expected_terminal_nonce.is_some();
     let release = is_terminal_status(params.status);
     let (fence_matches, stale_reason, current_dispatch_id, card_id, applied): (
