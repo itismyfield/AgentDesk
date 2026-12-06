@@ -1,3 +1,4 @@
+use super::retry_state::merge_catch_up_retry_state;
 use super::*;
 
 // Run unanswered-message recovery after phase one has retained its barriers.
@@ -120,6 +121,28 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         }
         let last_bot_response_id = recent[last_bot_idx].id.get();
         let unanswered_slice = &recent[..slice_end];
+        let Some(shared_delivered_ids) = settled_ledger_consult::shared_delivered_ids(
+            shared.pg_pool.as_ref(),
+            channel_id,
+            unanswered_slice,
+            "phase2",
+        )
+        .await
+        else {
+            let first = recent[slice_end - 1].id.get();
+            let new = CatchUpRetryState::new_at(first - 1, context.scan_instant);
+            let prior = consumed_retry_states_this_cycle.get(&channel_id).copied();
+            let mut state = merge_catch_up_retry_state(prior, new);
+            let first_unread = phase1_read_through
+                .get(&channel_id)
+                .map_or(first, |&read| first.max(read + 1));
+            let last = recent[0].id.get();
+            if first_unread <= last {
+                state.phase2_range = Some((first_unread, last));
+            }
+            rearm_catch_up_retry_after_fetch_failure(shared, channel_id, state);
+            continue;
+        };
         // Notice replies come from the whole fetched page, as in phase 1, not only the slice.
         let noticed = super::classification::noticed_messages(&recent, current_bot_user_id);
 
@@ -143,7 +166,8 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         )
         .await;
         let ledger = settled_ledger_consult::read(provider, channel_id);
-        let settled_ids = ledger.settle(&mailbox, &mut known_arms, &mut existing_ids);
+        let mut settled_ids = ledger.settle(&mailbox, &mut known_arms, &mut existing_ids);
+        settled_ids.extend(&shared_delivered_ids);
         let injected = inject_disposition::scan_view(provider);
         injected.merge(&mut known_arms, &mut existing_ids);
         channel_scan.merge_dispatched(&mut known_arms, &mut existing_ids);
@@ -192,6 +216,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
                 known_arms: &known_arms,
                 existing_ids: &mut existing_ids,
                 settled_ids: &settled_ids,
+                shared_delivered_ids: &shared_delivered_ids,
                 consumed: &consumed,
                 noticed: &noticed,
                 allowed_bot_ids_phase2: &allowed_bot_ids_phase2,
@@ -268,6 +293,7 @@ struct MessageEvidence<'a> {
     known_arms: &'a HashMap<u64, RecoveryKnownIdArm>,
     existing_ids: &'a mut HashSet<u64>,
     settled_ids: &'a HashSet<u64>,
+    shared_delivered_ids: &'a HashSet<u64>,
     consumed: &'a consumed_commands::ConsumedCommands,
     noticed: &'a HashSet<u64>,
     allowed_bot_ids_phase2: &'a [u64],
@@ -340,6 +366,9 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                 );
                 continue;
             }
+            Phase2PreGate::TooOld { age_secs } if evidence.shared_delivered_ids.contains(&mid) => {
+                age_secs
+            }
             Phase2PreGate::TooOld { age_secs } => {
                 progress.stats.skipped += 1;
                 log_catch_up_phase2_age_out(channel_id, msg.id, age_secs);
@@ -364,18 +393,18 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             current_bot_user_id,
             &*evidence.existing_ids,
             evidence.settled_ids,
-            600,
+            phase2::MAX_AGE_SECS,
             evidence.allowed_bot_ids_phase2,
             hold_utility_resolution(
                 phase2_prior.is_some_and(|state| state.hold_expired_at(scan_instant))
-                    && age_secs > 600,
+                    && age_secs > phase2::MAX_AGE_SECS,
                 evidence.announce_resolution_phase2,
                 (utility_view.author_is_bot && utility_view.trimmed_text.starts_with("DISPATCH:"))
                     .then_some(utility_view.author_id),
             ),
             hold_utility_resolution(
                 phase2_prior.is_some_and(|state| state.hold_expired_at(scan_instant))
-                    && age_secs > 600,
+                    && age_secs > phase2::MAX_AGE_SECS,
                 evidence.notify_resolution_phase2,
                 None,
             ),
@@ -420,6 +449,15 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             }
             CatchUpClassificationDecision::Determinate(CatchUpClassification::Recover)
                 if !evidence.consumed.settles(&intervention_text, mid) => {}
+            CatchUpClassificationDecision::Determinate(CatchUpClassification::Settled)
+                if evidence.shared_delivered_ids.contains(&mid) =>
+            {
+                progress.frontier.recovered(mid);
+                progress.phase2_checkpoint =
+                    advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
+                progress.stats.skipped += 1;
+                continue;
+            }
             CatchUpClassificationDecision::Determinate(_) => {
                 progress.stats.skipped += 1;
                 continue;

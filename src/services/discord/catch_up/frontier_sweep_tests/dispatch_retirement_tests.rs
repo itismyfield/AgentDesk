@@ -1,5 +1,120 @@
 use super::*;
+use crate::db::turns::{
+    TerminalOutcome, TurnReceipt, discord_delivery_origin, discord_turn_id, record_turn_receipt,
+};
 use crate::services::discord::catch_up::scan_progress::{self as progress, Origin};
+
+#[tokio::test(flavor = "current_thread")]
+async fn shared_delivery_receipts_preserve_catch_up_frontiers_pg() {
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "catch_up_shared_delivery",
+        "cross-node catch-up delivery",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let connection_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    for phase2 in [false, true] {
+        let mut fx = Fixture::new().await;
+        fx.shared = discord::make_shared_data_for_tests_with_storage(Some(connection_pool.clone()));
+        {
+            let mut settings = fx.shared.settings.write().await;
+            settings.owner_user_id = Some(OWNER_ID);
+            settings.allow_all_users = true;
+        }
+        let channel = ChannelId::new(8_518_041 + u64::from(phase2));
+        let checkpoint = id(1, 800);
+        let completed = id(2, 700);
+        let unproven = id(3, 60);
+        let merged = id(4, 25);
+        let mut receipt = TurnReceipt {
+            turn_id: &discord_turn_id(channel.get(), completed.get()),
+            channel_id: &channel.to_string(),
+            agent_id: None,
+            provider: fx.provider.as_str(),
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &[],
+            outcome: TerminalOutcome::Cancelled,
+            confirmed_at: chrono::Utc::now(),
+        };
+        record_turn_receipt(&pool, &receipt).await.unwrap();
+        let delivery =
+            [completed, merged].map(|id| discord_delivery_origin(channel.get(), id.get()));
+        receipt.consumed_origin_ids = &delivery;
+        receipt.outcome = TerminalOutcome::Completed;
+        record_turn_receipt(&pool, &receipt).await.unwrap();
+        let unproven_turn = discord_turn_id(channel.get(), unproven.get());
+        receipt.turn_id = &unproven_turn;
+        receipt.consumed_origin_ids = &[];
+        record_turn_receipt(&pool, &receipt).await.unwrap();
+
+        let visible_from = usize::from(phase2);
+        fx.seed_checkpoint(channel, checkpoint);
+        let mut api =
+            StrictApi::new(&fx.shared).with_history(channel, vec![own_reply(channel, checkpoint)]);
+        for message in [completed, unproven, merged] {
+            api = api.arriving_at(visible_from, human(channel, message));
+        }
+        fx.sweep(&api).await;
+        let fetches = api.fetch_log();
+        assert!(fetches[visible_from].2.contains(&merged.get()));
+        assert!(!phase2 || !fetches[0].2.contains(&merged.get()));
+        assert_eq!(api.enqueue_log(), [(unproven.get(), true, None)]);
+        assert_eq!(
+            fx.surfaces(channel),
+            (Some(merged.get()), Some(merged.get()))
+        );
+
+        // Exhaust the scan's connection pool while keeping the same mailbox and retry state.
+        let held_connection = connection_pool.acquire().await.unwrap();
+        let late = id(5, 10);
+        let clock = Later(Duration::from_secs(if phase2 { 390 } else { 0 }));
+        let api = StrictApi::new(&fx.shared)
+            .with_history(channel, vec![own_reply(channel, checkpoint)])
+            .arriving_at(visible_from, human(channel, late));
+        let deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&clock);
+        run_catch_up_sweep(deps).await;
+        assert!(api.enqueue_log().is_empty());
+        assert_eq!(
+            fx.surfaces(channel),
+            (Some(merged.get()), Some(merged.get()))
+        );
+        let retry = fx
+            .pending(channel)
+            .expect("unread delivery evidence must arm a retry");
+        assert_eq!(
+            retry.checkpoint,
+            if phase2 { late.get() - 1 } else { merged.get() }
+        );
+        drop(held_connection);
+
+        let api = StrictApi::new(&fx.shared).with_history(
+            channel,
+            vec![own_reply(channel, checkpoint), human(channel, late)],
+        );
+        let pending = HashSet::from([channel]);
+        let deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&clock);
+        run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
+        assert_eq!(api.enqueue_log(), [(late.get(), true, None)]);
+        assert!(fx.pending(channel).is_none());
+    }
+    connection_pool.close().await;
+    pool.close().await;
+    db.drop().await;
+}
+
+struct Later(Duration);
+
+impl super::super::super::clock::CatchUpClock for Later {
+    fn sample(&self) -> (chrono::DateTime<chrono::Utc>, Instant) {
+        (chrono::Utc::now() + self.0, Instant::now() + self.0)
+    }
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {

@@ -262,7 +262,12 @@ async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
     {
         let channel = 7_340_510 + n as u64;
         let ran = run(&pool, channel, ending).await;
-        let execution = format!("discord:{channel}:{}", 7_340_000_000 + channel % 1_000);
+        let message = 7_340_000_000 + channel % 1_000;
+        let execution = format!("discord:{channel}:{message}");
+        let mut origins = vec![ORIGIN.to_string()];
+        if matches!(ending, Ending::Answer) {
+            origins.push(crate::db::turns::discord_delivery_origin(channel, message));
+        }
         assert_eq!(
             ran.running,
             Some(InputResult::Running {
@@ -273,7 +278,7 @@ async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
         );
         assert_eq!(
             ran.receipt,
-            Some((vec![ORIGIN.to_string()], Some(outcome.to_string()))),
+            Some((origins, Some(outcome.to_string()))),
             "{ending:?}"
         );
         assert!(!ran.row_left, "{ending:?}: the execution's row was cleared");
@@ -381,7 +386,8 @@ async fn a_blocked_commit_keeps_the_row_marked_until_admission_records_it_pg() {
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_340_530;
-    let execution = format!("discord:{channel}:{}", 7_340_000_000 + channel % 1_000);
+    let message = 7_340_000_000 + channel % 1_000;
+    let execution = format!("discord:{channel}:{message}");
 
     let ran = run_with(&blocked_pool(), &pool, channel, Ending::Answer).await;
     assert_eq!(ran.receipt, None, "nothing reached the database");
@@ -414,7 +420,13 @@ async fn a_blocked_commit_keeps_the_row_marked_until_admission_records_it_pg() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(recorded.0, vec![ORIGIN.to_string()]);
+    assert_eq!(
+        recorded.0,
+        vec![
+            ORIGIN.to_string(),
+            crate::db::turns::discord_delivery_origin(channel, message)
+        ]
+    );
     assert_eq!(recorded.1, "completed");
     assert_eq!(
         recorded.2.timestamp_micros(),

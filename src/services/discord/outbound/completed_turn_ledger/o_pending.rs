@@ -15,6 +15,8 @@ use tokio::time::Instant;
 struct Pending {
     version: u8,
     id: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    source_ids: Vec<u64>,
     nonce: String,
     session: Option<String>,
     path: Option<PathBuf>,
@@ -187,6 +189,7 @@ fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: 
     let mut captured = Pending {
         version: 1,
         id: row.user_msg_id,
+        source_ids: row.source_message_ids.clone(),
         nonce: nonce.clone(),
         session: row.session_id.clone(),
         path: row.output_path.as_ref().map(PathBuf::from),
@@ -207,13 +210,17 @@ fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: 
             .iter_mut()
             .find(|p| p.id == captured.id && p.nonce == captured.nonce)
         {
-            if old.manifest.is_none()
-                && old.path == captured.path
+            if old.path == captured.path
                 && old.file == captured.file
                 && old.start == captured.start
                 && old.input == captured.input
             {
-                old.manifest = captured.manifest;
+                if old.manifest.is_none() {
+                    old.manifest = captured.manifest;
+                }
+                old.source_ids.extend(captured.source_ids);
+                old.source_ids.sort_unstable();
+                old.source_ids.dedup();
             }
         } else {
             pending.push(captured);
@@ -251,6 +258,41 @@ fn insert(ledger: &mut CompletedTurnLedger, pending: &Pending, posted_ms: u64) {
             },
         );
     }
+}
+
+async fn publish_shared_delivery(
+    pool: &sqlx::PgPool,
+    provider: &ProviderKind,
+    channel: u64,
+    captured: &Pending,
+    posted_ms: u64,
+) -> anyhow::Result<()> {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
+    let origins = crate::services::discord::receipt_settle::delivery_origins(
+        channel,
+        captured.id,
+        &captured.source_ids,
+    )
+    .collect::<Vec<_>>();
+    let confirmed_at = i64::try_from(posted_ms)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .unwrap_or_else(chrono::Utc::now);
+    record_turn_receipt(
+        pool,
+        &TurnReceipt {
+            turn_id: &discord_turn_id(channel, captured.id),
+            channel_id: &channel.to_string(),
+            agent_id: None,
+            provider: provider.as_str(),
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &origins,
+            outcome: TerminalOutcome::Completed,
+            confirmed_at,
+        },
+    )
+    .await
 }
 
 /// Unknowns stay durable until another eligible projection call; quiet sweeps need not call here.
@@ -317,6 +359,22 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
         if proof.is_none() && (stored.is_some() || derived.is_none()) {
             continue;
         }
+        let shared_published = match (shared.pg_pool.as_ref(), proof.as_ref()) {
+            (Some(pool), Some(proof)) => {
+                let publish =
+                    publish_shared_delivery(pool, provider, channel, &captured, proof.posted_ms);
+                let result = tokio::time::timeout_at(deadline, publish).await;
+                if !matches!(&result, Ok(Ok(()))) {
+                    tracing::warn!(
+                        channel_id = channel,
+                        ?result,
+                        "O shared completion retained for retry"
+                    );
+                }
+                matches!(result, Ok(Ok(())))
+            }
+            _ => true,
+        };
         let (path, provider) = (path.clone(), provider.clone());
         let publication = tokio::task::spawn_blocking(move || -> Option<()> {
             let _lock = delivery_record::lock_record_path(&path).ok()?;
@@ -333,8 +391,11 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
             if !matches!(outcome, Ok(Publication::Published(ParentSync::Flushed))) {
                 return None;
             }
-            pending.remove(position);
-            save(&path, &pending)
+            if shared_published {
+                pending.remove(position);
+                save(&path, &pending)?;
+            }
+            Some(())
         })
         .await
         .ok()

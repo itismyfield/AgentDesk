@@ -120,6 +120,21 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
             ControlFlow::Continue(messages) => messages,
             ControlFlow::Break(()) => continue,
         };
+        let Some(shared_delivered_ids) = settled_ledger_consult::shared_delivered_ids(
+            shared.pg_pool.as_ref(),
+            channel_id,
+            &messages,
+            "phase1",
+        )
+        .await
+        else {
+            incomplete_recent_channels.insert(channel_id);
+            let from = scan_checkpoint.unwrap_or_else(|| messages[0].id.get() - 1);
+            let state =
+                retry_state.unwrap_or(CatchUpRetryState::new_at(from, context.scan_instant));
+            rearm_catch_up_retry_after_fetch_failure(shared, channel_id, state);
+            continue;
+        };
         // Phase 1's barrier and retry own every id it read, so phase 2 must not retry them.
         if let Some(newest) = messages.last() {
             phase1_read_through.insert(channel_id, newest.id.get());
@@ -140,7 +155,8 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         )
         .await;
         let ledger = settled_ledger_consult::read(provider, channel_id);
-        let settled_ids = ledger.settle(&known_snapshot, &mut known_arms, &mut existing_ids);
+        let mut settled_ids = ledger.settle(&known_snapshot, &mut known_arms, &mut existing_ids);
+        settled_ids.extend(shared_delivered_ids);
         let injected = inject_disposition::scan_view(provider);
         injected.merge(&mut known_arms, &mut existing_ids);
         channel_scan.merge_dispatched(&mut known_arms, &mut existing_ids);
@@ -478,7 +494,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let scan_wall_time = context.scan_wall_time;
     let scan_instant = context.scan_instant;
     let current_bot_user_id = context.current_bot_user_id;
-    let max_age = context.max_age;
+    let phase2_range = retry_state.and_then(|state| state.phase2_range);
     // Newest id this oldest-first scan durably settled; the first message it
     // leaves open (un-evidenced duplicate, cap, defer) seals it for the scan.
     let mut frontier = SettledFrontier::default();
@@ -522,6 +538,14 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             *msg_ts,
         );
         let age_secs = age_reference.signed_duration_since(*msg_ts).num_seconds();
+        let max_age =
+            if phase2_range.is_some_and(|(first, last)| (first..=last).contains(&msg.id.get())) {
+                context
+                    .max_age
+                    .max(Duration::from_secs(phase2::MAX_AGE_SECS as u64))
+            } else {
+                context.max_age
+            };
         let view = CatchUpMessageView {
             message_id: msg.id.get(),
             author_id: msg.author.id.get(),
