@@ -57,7 +57,7 @@ pub fn detect_provider_credentials_with_overlay(
         return detect_named_overlay_credentials(overlay, spec);
     }
     let provider = provider_id.trim().to_ascii_lowercase();
-    let file_source = detect_provider_file_auth(&provider, spec);
+    let file_source = detect_provider_file_auth(&provider);
     if let Some(source) = file_source {
         return ProviderCredentialStatus::present(source);
     }
