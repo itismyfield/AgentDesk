@@ -39,10 +39,7 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     settle_claude_session_rotations(&f.shared).await;
     let new = Some(NEW.to_string());
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
-    assert_eq!(
-        f.restore().await,
-        (new.clone(), "db_provider_session_restored")
-    );
+    assert_eq!(f.restore().await, (new.clone(), "selector_loaded"));
 
     // While a turn start holds the channel transition, between its selector read and its claim,
     // the settle pass moves nothing; that turn picks the pending rotation itself.
@@ -133,7 +130,7 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
     // A restart rebuilds the cache from the stored selector at the next turn start.
     f.set(None, false, Some(NEW)).await;
-    assert_eq!(f.restore().await, (new, "db_provider_session_restored"));
+    assert_eq!(f.restore().await, (new, "selector_loaded"));
 }
 
 // A reconnected Herdr pane has no watcher, so its rotation keeps waiting for an owner, but its

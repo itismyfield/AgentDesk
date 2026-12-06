@@ -74,7 +74,6 @@ mod session_evidence;
 pub mod settings;
 mod skill_usage_analytics;
 pub mod skills_api;
-pub(crate) mod skills_manifest_audit;
 pub mod stats;
 pub mod termination_events;
 mod transcript_rotation;

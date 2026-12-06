@@ -159,7 +159,6 @@ pub mod services {
     pub mod tmux_diagnostics;
     #[allow(dead_code)]
     pub mod tui_input;
-    mod tui_jsonl_tail;
     #[allow(dead_code)]
     pub mod tui_o {
         pub mod alarm;
