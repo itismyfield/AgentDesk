@@ -44,6 +44,20 @@ def _write(root: Path, rel: str, body: str) -> None:
 
 
 class RoutineStoreSplitTest(unittest.TestCase):
+    def test_routine_metrics_and_decoder_belong_to_metrics_module(self) -> None:
+        routines = REPO_ROOT / "src/services/routines"
+        definition = re.compile(r"\bfn\s+(metrics|get_i64)\s*\(")
+
+        parent, _ = GEN.RustSource.read(routines / "store.rs").active_views
+        self.assertIsNotNone(
+            re.search(r"(?m)^mod\s+metrics\s*;", parent),
+            "store.rs is missing the metrics module declaration",
+        )
+        self.assertEqual(definition.findall(parent), [])
+
+        child, _ = GEN.RustSource.read(routines / "store/metrics.rs").active_views
+        self.assertCountEqual(definition.findall(child), ["metrics", "get_i64"])
+
     def test_owned_session_recording_is_defined_once_in_agent_start(self) -> None:
         parent = REPO_ROOT / "src/services/routines/store.rs"
         children = parent.with_suffix("")
