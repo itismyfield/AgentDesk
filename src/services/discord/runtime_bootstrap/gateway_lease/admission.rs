@@ -79,7 +79,9 @@ pub(super) async fn gateway_execution_available(
 /// `cluster.instance_id` is the same value bootstrap publishes, and we already hold
 /// the config here, so reading it directly removes the race rather than timing
 /// around it. Only an unset (`auto`) id needs to wait for bootstrap to derive one.
-pub(super) async fn resolve_self_instance_id_for_preference(cluster: &crate::config::ClusterConfig) -> String {
+pub(super) async fn resolve_self_instance_id_for_preference(
+    cluster: &crate::config::ClusterConfig,
+) -> String {
     if let Some(configured) = cluster
         .instance_id
         .as_deref()

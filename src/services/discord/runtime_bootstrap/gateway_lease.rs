@@ -15,8 +15,8 @@ use crate::services::tui_o::ownership::release_gateway;
 use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
 
 mod admission;
-use admission::{gateway_execution_available, resolve_self_instance_id_for_preference};
 pub(super) use admission::try_acquire_standby_gateway;
+use admission::{gateway_execution_available, resolve_self_instance_id_for_preference};
 
 #[path = "gateway_lease_expiry.rs"]
 mod expiry;
