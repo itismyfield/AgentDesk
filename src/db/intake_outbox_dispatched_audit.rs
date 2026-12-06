@@ -105,6 +105,21 @@ mod postgres_tests {
     }
 
     #[tokio::test]
+    async fn dispatched_clock_constraint_is_validated_pg() {
+        let (pg_db, pool) = setup().await;
+        let validated: bool = sqlx::query_scalar(
+            "SELECT convalidated FROM pg_constraint
+             WHERE conrelid = 'public.intake_outbox'::regclass
+               AND conname = 'intake_outbox_dispatched_requires_clock'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read the dispatched clock constraint"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+        teardown(pg_db, pool).await;
+        assert!(validated, "the dispatched clock constraint must be validated");
+    }
+
+    #[tokio::test]
     async fn list_dispatched_audit_returns_only_dispatched_rows_pg() {
         let (pg_db, pool) = setup().await;
         let dispatched = seed(
