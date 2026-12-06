@@ -1,8 +1,10 @@
 use super::*;
 use crate::services::discord::queue_io::input_ingress as ingress;
 use crate::services::discord::runtime_store;
+use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 
 const FIRST: &str = "핸드오프 첫 메시지";
+const SECOND: &str = "핸드오프 다른 메시지";
 
 async fn fixture() -> Busy {
     let busy = owner_fixture_with_health(true).await;
@@ -231,4 +233,82 @@ async fn catch_up_then_live_delivers_once_without_warning_pg() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_then_catch_up_delivers_once_without_warning_pg() {
     order(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn distinct_messages_on_one_channel_both_reach_the_pane_pg() {
+    let busy = fixture().await;
+    let rt = &busy.rt;
+    let _path = owner_tmux(&busy.pane, &rt.h._env_lock);
+    let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(format!(
+        "{}/claude-hook",
+        rt.h.proxy
+    ));
+    rt.h.shared
+        .settings
+        .write()
+        .await
+        .allowed_bot_ids
+        .push(ANNOUNCE_ID);
+    native_busy(&busy.pane);
+    owner_install(rt, &busy.pane, true).await;
+    let messages = [fresh_id(), fresh_id()];
+    live(rt, messages[0], FIRST).await;
+    delivered(&busy, &messages[..1]).await;
+    std::fs::remove_file(busy.pane.path("pasted")).unwrap();
+    live(rt, messages[1], SECOND).await;
+    delivered(&busy, &messages).await;
+    let frame = busy.pane.records().join("\n");
+    for text in [FIRST, SECOND] {
+        assert_eq!(frame.matches(text).count(), 1, "{frame}");
+    }
+    no_warning(rt);
+    rt.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_real_queue_write_failure_posts_one_warning_pg() {
+    let busy = fixture().await;
+    let rt = &busy.rt;
+    let _path = owner_tmux(&busy.pane, &rt.h._env_lock);
+    rt.h.shared
+        .settings
+        .write()
+        .await
+        .allowed_bot_ids
+        .push(ANNOUNCE_ID);
+    native_busy(&busy.pane);
+    owner_install(rt, &busy.pane, true).await;
+    let path = runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join("claude")
+        .join(&rt.h.shared.token_hash)
+        .join(format!("{CHANNEL_ID}.json"));
+    let watch = Watch::new(
+        &path,
+        Plan {
+            fail: vec![Step::Write],
+            ..Default::default()
+        },
+    );
+    live(rt, fresh_id(), FIRST).await;
+    assert!(
+        watch
+            .events()
+            .iter()
+            .any(|event| event.step == Step::Write && !event.ok),
+        "the real queue write must reach the injected failure"
+    );
+    assert_eq!(
+        rt.notices()
+            .iter()
+            .filter(|text| text.as_str() == QUEUE_UNKNOWN)
+            .count(),
+        1,
+        "{:?}",
+        rt.notices()
+    );
+    assert!(busy.pane.keys().is_empty());
+    drop(watch);
+    rt.finish().await;
 }

@@ -1296,6 +1296,12 @@ fn rollout_path_is_claimed_for_other_session(
 mod idempotency_tests;
 
 #[cfg(all(unix, test))]
+mod discovery_pass_tests;
+
+#[cfg(all(unix, test))]
+mod child_binding_tests;
+
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
 

@@ -4,6 +4,7 @@ use crate::services::discord::inflight::{
     save_stream_tick_state_if_bridge_authority,
 };
 use crate::services::tui_prompt_dedupe as dedupe;
+use std::sync::atomic::AtomicUsize;
 
 const SESSION: &str = "AgentDesk-codex-5755-idempotency";
 const CHANNEL: u64 = 5755;
@@ -39,6 +40,101 @@ fn rollout(root: &Path, id: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn deferred_codex_pane_blocks_markerless_rollout_publication() {
+    fixture(|root| {
+        let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
+        let (deferred, admitted) = ("AgentDesk-codex-deferred", SESSION);
+        let cwd = root.join("repo");
+        let home = root.join("codex");
+        let sessions_dir = home.join("sessions");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "CODEX_HOME",
+            &home,
+        );
+        let rollout_of = |at| {
+            let id = uuid::Uuid::new_v4().to_string();
+            let path = sessions_dir.join(format!("rollout-2026-10-01T00-00-00-{id}.jsonl"));
+            let header = serde_json::json!({"type": "session_meta",
+                "payload": {"id": id, "cwd": cwd, "originator": "codex-tui", "source": "cli"}});
+            std::fs::write(&path, format!("{header}\n")).unwrap();
+            std::fs::File::open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+            path
+        };
+        let recent = std::time::SystemTime::now();
+        rollout_of(recent - Duration::from_secs(5));
+        let deferred_rollout = rollout_of(recent);
+        assert_eq!(
+            crate::services::codex_tui::rollout_tail::latest_unclaimed_rollout_for_cwd_since(
+                &cwd,
+                std::time::SystemTime::UNIX_EPOCH,
+                &sessions_dir,
+                &HashSet::new(),
+            ),
+            Some(deferred_rollout.clone()),
+        );
+        tmux.live(deferred);
+        tmux.live(admitted);
+        tmux.cwd(&cwd);
+        let names = [deferred.to_owned(), admitted.to_owned()];
+        for name in &names {
+            crate::services::tmux_common::write_tmux_runtime_kind_marker(
+                name,
+                RuntimeHandoffKind::CodexTui,
+            )
+            .unwrap();
+        }
+        let mut hosts = HashMap::from([
+            (
+                names[0].clone(),
+                super::super::super::host_defer_gate::MirrorHost::Deferred,
+            ),
+            (
+                names[1].clone(),
+                MirrorHost::Tmux(TmuxMirrorEpoch::capture(admitted).unwrap()),
+            ),
+        ]);
+        let plan = codex_tui_rehydrate_plan(&names, &mut hosts);
+        let published = rehydrate_codex_tui_binding_transaction(
+            (admitted, &TmuxMirrorEpoch::capture(admitted).unwrap()),
+            CHANNEL,
+            &HashSet::new(),
+            &plan.reserved_rollout_paths,
+            &plan.duplicate_marker_paths,
+            plan.markerless_fallback_allowed_sessions.contains(admitted),
+            || {},
+        );
+        let calls = tmux.take_calls();
+        assert!(
+            calls.iter().all(|call| !call.contains(deferred)),
+            "{calls:?}"
+        );
+        assert!(!plan.markerless_fallback_allowed_sessions.contains(admitted));
+        assert!(
+            published.is_none(),
+            "A's newest rollout must never become B's source"
+        );
+        assert!(dedupe::runtime_binding_for_tmux_session(admitted).is_none());
+
+        let control = rehydrate_codex_tui_binding_transaction(
+            (admitted, &TmuxMirrorEpoch::capture(admitted).unwrap()),
+            CHANNEL,
+            &HashSet::new(),
+            &plan.reserved_rollout_paths,
+            &plan.duplicate_marker_paths,
+            true,
+            || {},
+        )
+        .expect("the legacy fallback would otherwise publish A's rollout for B");
+        assert_eq!(Path::new(&control.output_path), deferred_rollout);
+    });
+}
+
 fn rehydrate(observe: impl FnOnce()) -> Option<dedupe::TuiRuntimeBinding> {
     rehydrate_codex_tui_binding_transaction(
         (SESSION, &TmuxMirrorEpoch::capture(SESSION).unwrap()),
@@ -49,6 +145,31 @@ fn rehydrate(observe: impl FnOnce()) -> Option<dedupe::TuiRuntimeBinding> {
         false,
         observe,
     )
+}
+
+#[test]
+fn codex_idle_scanner_requires_the_user_record_newline() {
+    fixture(|root| {
+        let path = rollout(root, "partial");
+        let boundary = std::fs::metadata(&path).unwrap().len();
+        let partial = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"next prompt\"}]}}";
+        let header = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{header}{partial}")).unwrap();
+        let scan =
+            super::super::idle_transcript_scan::scan_codex_idle_rollout_for_prompt(&path, boundary)
+                .unwrap();
+        assert!(
+            matches!(scan, CodexIdleRolloutScan::NoPrompt { offset, .. } if offset == boundary),
+            "unsealed prompt was admitted: {scan:?}"
+        );
+        std::fs::write(&path, format!("{header}{partial}\n")).unwrap();
+        let scan =
+            super::super::idle_transcript_scan::scan_codex_idle_rollout_for_prompt(&path, boundary)
+                .unwrap();
+        assert!(
+            matches!(scan, CodexIdleRolloutScan::Prompt { prompt, .. } if prompt == "next prompt")
+        );
+    });
 }
 
 #[test]
@@ -117,6 +238,60 @@ fn second_rehydration_is_noop_and_preserves_stream_row_identity() {
     });
 }
 
+#[test]
+fn codex_6903_raw_marker_migrates_once_without_sealing_the_suffix() {
+    fixture(|root| {
+        let path = rollout(root, "raw-marker");
+        let boundary = std::fs::metadata(&path).unwrap().len();
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"partial\"}]}}");
+        std::fs::write(&path, &bytes).unwrap();
+        crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
+            SESSION,
+            &path,
+            Some("raw-marker"),
+            Some(bytes.len() as u64),
+        )
+        .unwrap();
+        let binding = rehydrate(|| {}).unwrap();
+        assert_eq!(binding.last_offset, boundary);
+        assert_eq!(
+            crate::services::codex_tui::session::read_codex_tui_rollout_marker(SESSION)
+                .unwrap()
+                .rollout_start_offset,
+            Some(boundary)
+        );
+        let observed = dedupe::codex_restore_observation_for_tests(SESSION).unwrap();
+        assert_eq!(observed.3.source_bytes, boundary);
+        assert!(rehydrate(|| panic!("repeat publication")).is_none());
+        assert_eq!(
+            dedupe::codex_restore_observation_for_tests(SESSION)
+                .unwrap()
+                .3,
+            observed.3
+        );
+    });
+}
+
+#[test]
+fn live_marker_rotation_replaces_even_when_old_rollout_still_exists() {
+    fixture(|root| {
+        let old = rollout(root, "old");
+        rehydrate(|| {}).unwrap();
+        let new = rollout(root, "new");
+        let replaced = AtomicUsize::new(0);
+        let fresh = rehydrate(|| {
+            replaced.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        assert!(old.exists());
+        assert_eq!(fresh.output_path, new.display().to_string());
+        assert_eq!(fresh.session_id.as_deref(), Some("new"));
+        assert_eq!(replaced.load(Ordering::SeqCst), 1);
+        assert!(rehydrate(|| panic!("same replacement must settle")).is_none());
+    });
+}
+
 #[derive(Clone, Default)]
 struct LogSink(Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -139,6 +314,22 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
     }
 }
 
+/// Pins the Codex periodic pass's tmux view for this thread and clears it on unwind.
+struct PinnedTmuxView;
+
+impl PinnedTmuxView {
+    fn live(sessions: &[&str]) -> Self {
+        CODEX_PASS_TMUX_VIEW.set(Some(sessions.iter().map(ToString::to_string).collect()));
+        Self
+    }
+}
+
+impl Drop for PinnedTmuxView {
+    fn drop(&mut self) {
+        CODEX_PASS_TMUX_VIEW.set(None);
+    }
+}
+
 fn capture_pass_logs(level: tracing::Level, pass: impl FnOnce()) -> String {
     let sink = LogSink::default();
     let subscriber = tracing_subscriber::fmt()
@@ -151,6 +342,15 @@ fn capture_pass_logs(level: tracing::Level, pass: impl FnOnce()) -> String {
     tracing::subscriber::with_default(subscriber, pass);
     let bytes = std::mem::take(&mut *sink.0.lock().unwrap());
     String::from_utf8(bytes).unwrap()
+}
+
+/// Runs one production periodic pass and counts its success logs.
+fn entry_pass_recoveries(shared: &Arc<SharedData>) -> usize {
+    capture_pass_logs(tracing::Level::INFO, || {
+        rehydrate_existing_codex_tui_bindings(shared);
+    })
+    .matches("rehydrated Codex TUI direct relay binding from live rollout")
+    .count()
 }
 
 #[test]
@@ -234,6 +434,148 @@ fn rehydrate_mirror_timeout_warns_once_per_pass_pg() {
             await_within(pool.close(), WAIT_CAP).await;
             await_within(db.drop(), WAIT_CAP).await;
         });
+    });
+}
+
+#[test]
+fn periodic_entry_pass_reports_one_recovery_then_settles() {
+    fixture(|root| {
+        let session = "adk-rehydrate-entry";
+        let _tmux = PinnedTmuxView::live(&[session]);
+        crate::services::tmux_common::write_tmux_runtime_kind_marker(
+            session,
+            RuntimeHandoffKind::CodexTui,
+        )
+        .unwrap();
+        let path = root.join("entry.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"entry\"}}\n",
+        )
+        .unwrap();
+        crate::services::codex_tui::session::write_codex_tui_rollout_marker(
+            session,
+            &path,
+            Some("entry"),
+        )
+        .unwrap();
+        dedupe::register_tmux_channel(session, CHANNEL);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+
+        assert_eq!(
+            entry_pass_recoveries(&shared),
+            1,
+            "missing binding restores"
+        );
+        let mut progressed =
+            dedupe::runtime_binding_for_tmux_session(session).expect("restored binding");
+        assert_eq!(progressed.output_path, path.display().to_string());
+        progressed.last_offset = std::fs::metadata(&path).unwrap().len();
+        progressed.relay_last_offset = Some(11);
+        dedupe::register_tmux_runtime_binding(session, progressed.clone());
+        let written = dedupe::runtime_binding_recorded_at_for_tests(session);
+
+        for _ in 0..3 {
+            assert_eq!(
+                entry_pass_recoveries(&shared),
+                0,
+                "a valid binding must not be reported as rehydrated again"
+            );
+        }
+        assert_eq!(
+            dedupe::runtime_binding_recorded_at_for_tests(session),
+            written,
+            "a settled pass must not rewrite the binding, even with the same value"
+        );
+        assert_eq!(
+            dedupe::runtime_binding_for_tmux_session(session),
+            Some(progressed)
+        );
+    });
+}
+
+#[test]
+fn codex_6903_restore_without_a_floor_preserves_the_complete_boundary_and_ttl() {
+    fixture(|root| {
+        let path = rollout(root, "floor-pending");
+        let b = std::fs::metadata(&path).unwrap().len();
+        std::mem::forget(dedupe::reserve_discord_handoff("codex", SESSION, "origin"));
+        assert_eq!(
+            dedupe::observe_codex_prompt_in_turn_at(
+                SESSION,
+                "parked",
+                None,
+                Some("turn-p"),
+                chrono::Utc::now()
+            ),
+            crate::services::tui_prompt_dedupe::PromptObservation::ParkedForHandoff
+        );
+        let held = root
+            .join("runtime/codex_handoff_held")
+            .join(format!("codex-{SESSION}.json"));
+        let before: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&held).unwrap()).unwrap();
+        dedupe::reset_state_for_tests();
+        let binding = rehydrate(|| {}).unwrap();
+        assert_eq!(binding.last_offset, b);
+        assert_eq!(
+            dedupe::codex_restore_observation_for_tests(SESSION)
+                .unwrap()
+                .2,
+            Some(b)
+        );
+        assert_eq!(
+            dedupe::held_handoff_inputs_for_tests("codex", SESSION),
+            Some(1)
+        );
+        dedupe::drain_expired_handoffs();
+        assert_eq!(
+            dedupe::held_handoff_inputs_for_tests("codex", SESSION),
+            Some(1)
+        );
+        let after: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(held).unwrap()).unwrap();
+        assert_eq!(
+            after["expires_at"], before["expires_at"],
+            "restore must not renew remaining TTL"
+        );
+    });
+}
+
+#[test]
+fn codex_6903_floor_appended_after_bootstrap_starts_at_the_fixed_boundary() {
+    fixture(|root| {
+        let path = rollout(root, "future-floor");
+        let b = std::fs::metadata(&path).unwrap().len();
+        std::mem::forget(dedupe::reserve_discord_handoff("codex", SESSION, "origin"));
+        assert_eq!(
+            dedupe::observe_codex_prompt_in_turn_at(
+                SESSION,
+                "parked",
+                None,
+                Some("turn-p"),
+                chrono::Utc::now()
+            ),
+            crate::services::tui_prompt_dedupe::PromptObservation::ParkedForHandoff
+        );
+        dedupe::reset_state_for_tests();
+        let append = path.clone();
+        BOOTSTRAP_PAUSE.with(|pause| *pause.borrow_mut() = Some(Box::new(move || {
+            use std::io::Write;
+            let pad = serde_json::json!({"type":"padding"}).to_string() + "\n";
+            let user = serde_json::json!({"timestamp":chrono::Utc::now().to_rfc3339(),"type":"response_item",
+                "payload":{"type":"message","role":"user","turn_id":"origin-turn","content":[{"type":"input_text","text":"origin"}]}}).to_string() + "\n";
+            std::fs::OpenOptions::new().append(true).open(append).unwrap().write_all((pad + &user).as_bytes()).unwrap();
+        })));
+        let binding = rehydrate(|| {}).unwrap();
+        assert_eq!(
+            binding.last_offset, b,
+            "future floor must not skip the newly appended prefix"
+        );
+        let seen = dedupe::codex_restore_observation_for_tests(SESSION).unwrap();
+        assert_eq!(seen.0, b);
+        assert_eq!(seen.2, Some(b));
+        assert_eq!(seen.3.source_bytes, b);
     });
 }
 
@@ -422,4 +764,68 @@ fn codex_append_cold_boot_without_parked_custody_joins_and_releases_same_frame()
             "replaying row-a must not publish or move it to B"
         );
     });
+}
+
+#[test]
+fn codex_append_cold_boot_keeps_external_and_obligation_message_ids_optional() {
+    use crate::services::tui_input::human_frame::{self, history::append};
+    use append::{Admission, Decision};
+
+    for source_kind in ["external", "reply-obligation"] {
+        fixture(|root| {
+            let path = rollout(root, source_kind);
+            let target = format!("{source_kind}-target");
+            let row = format!("{source_kind}-row");
+            let frame =
+                human_frame::plain_inject(source_kind, "7504", "ann", "cold-optional", "input");
+            let registration = std::fs::metadata(&path).unwrap().len();
+            append::register(
+                (SESSION, "cold-optional", "7504"),
+                &path,
+                registration,
+                &frame,
+                &target,
+                None,
+                false,
+            )
+            .unwrap();
+            assert!(dedupe::register_injected_steer(
+                "codex",
+                SESSION,
+                "cold-optional",
+                &target,
+                None
+            ));
+            append::mark("cold-optional", &path, Admission::Admitted).unwrap();
+            dedupe::reset_state_for_tests();
+            assert!(!dedupe::codex_restore_has_custody(SESSION).unwrap());
+            let mut rx = dedupe::subscribe_observed_prompts();
+            assert_eq!(
+                append_cold_boot_completion(&path, &row, &target, &frame),
+                registration
+            );
+
+            assert!(
+                super::codex_marker::bootstrap(SESSION, &path, Some(source_kind.into())).is_some()
+            );
+            let restored = append::projection("codex", SESSION, "cold-optional").unwrap();
+            assert_eq!(restored.id, "cold-optional");
+            assert_eq!(restored.target_turn, target);
+            assert_eq!(
+                restored.message_id, None,
+                "{source_kind} has no Discord message id"
+            );
+            assert!(restored.admitted && restored.bound);
+            assert_eq!(restored.row.as_deref(), Some(row.as_str()));
+            assert_eq!(restored.decision, Some(Decision::Joined));
+            assert_eq!(
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .filter(|event| event.tmux_session_name == SESSION)
+                    .count(),
+                0,
+                "{source_kind} restoration must not publish a new input"
+            );
+            assert!(!dedupe::codex_restore_has_custody(SESSION).unwrap());
+        });
+    }
 }

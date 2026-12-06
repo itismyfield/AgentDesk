@@ -10,7 +10,11 @@ pub(super) struct TerminalBarrier {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SourceRace {
     Unchanged,
+    Generation,
+    FileIdentity,
+    Session,
     RevalidationIo,
+    PinGeneration,
     LiveHolder,
 }
 
@@ -40,6 +44,7 @@ fn terminal_ordering_fixture(
             let tmux = "synthetic-terminal-ordering-5833";
             let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
             std::fs::write(&generation_path, b"1").unwrap();
+            let generation_time = std::fs::metadata(&generation_path).unwrap().modified().unwrap();
             let output = temp.path().join("transcript.jsonl");
             let body = if empty_terminal { String::new() } else {
                 "synthetic terminal publication keeps its original actor ".repeat(12)
@@ -157,6 +162,19 @@ fn terminal_ordering_fixture(
                     assert!(!row.terminal_delivery_committed);
                     match race {
                         SourceRace::Unchanged => {}
+                        SourceRace::Generation => {
+                            std::fs::File::open(&generation_path).unwrap().set_times(std::fs::FileTimes::new()
+                                .set_modified(generation_time + Duration::from_secs(1))).unwrap();
+                        }
+                        SourceRace::FileIdentity => {
+                            std::fs::rename(&output, output.with_extension("original")).unwrap();
+                            std::fs::copy(output.with_extension("original"), &output).unwrap();
+                        }
+                        SourceRace::Session => {
+                            let mut binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux).unwrap();
+                            binding.session_id = Some("different-known-session".into());
+                            crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(tmux, binding);
+                        }
                         SourceRace::RevalidationIo => {
                             match std::fs::rename(&lock_path, lock_path.with_extension("saved")) {
                                 Ok(()) => {}
@@ -166,6 +184,13 @@ fn terminal_ordering_fixture(
                             std::fs::create_dir(&lock_path).unwrap();
                             assert!(crate::services::discord::inflight::lock_inflight_state_path(&row_path).is_err(),
                                 "directory collision must fail the actual revalidation lock open");
+                        }
+                        SourceRace::PinGeneration => {
+                            let generation_path = generation_path.clone();
+                            *prepare.as_ref().unwrap().after_revalidation.lock().unwrap() = Some(Box::new(move || {
+                                std::fs::File::open(generation_path).unwrap().set_times(std::fs::FileTimes::new()
+                                    .set_modified(generation_time + Duration::from_secs(1))).unwrap();
+                            }));
                         }
                         SourceRace::LiveHolder => {
                             assert!(cell.try_acquire(holder_key.clone(), holder, 0, metadata.len(),
@@ -279,6 +304,22 @@ fn terminal_ordering_fixture(
                     }
                 }
                 if replace_actor { return; }
+                match race {
+                    SourceRace::Generation | SourceRace::PinGeneration => {
+                        std::fs::File::open(&generation_path).unwrap().set_times(std::fs::FileTimes::new()
+                            .set_modified(generation_time)).unwrap();
+                    }
+                    SourceRace::FileIdentity => {
+                        std::fs::remove_file(&output).unwrap();
+                        std::fs::rename(output.with_extension("original"), &output).unwrap();
+                    }
+                    SourceRace::Session => {
+                        let mut binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux).unwrap();
+                        binding.session_id = Some("native-ordering-session".into());
+                        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(tmux, binding);
+                    }
+                    _ => {}
+                }
                 assert!(crate::services::tui_prompt_dedupe::external_input_relay_lease(
                     provider.as_str(), tmux, channel.get()).is_none(), "the original bridge lease was retired");
                 let http = Arc::new(serenity::Http::new("Bot test-token"));
@@ -416,7 +457,56 @@ fn terminal_ordering_fixture(
 }
 
 #[test]
+fn synthetic_terminal_gateway_retains_original_actor_until_publication() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    terminal_ordering_fixture(false, false, false, None, ProviderKind::Claude);
+    terminal_ordering_fixture(false, false, true, None, ProviderKind::Claude);
+}
+
+#[test]
+fn synthetic_terminal_gateway_preserves_same_nonce_recovery_actor() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    terminal_ordering_fixture(true, false, false, None, ProviderKind::Claude);
+    terminal_ordering_fixture(true, false, true, None, ProviderKind::Claude);
+}
+
+#[test]
 fn synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     terminal_ordering_fixture(false, true, false, None, ProviderKind::Claude);
+}
+
+#[test]
+fn synthetic_terminal_gateway_rejects_lost_admitted_source() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    for race in [
+        SourceRace::Unchanged,
+        SourceRace::Generation,
+        SourceRace::FileIdentity,
+        SourceRace::Session,
+        SourceRace::RevalidationIo,
+        SourceRace::PinGeneration,
+        SourceRace::LiveHolder,
+    ] {
+        terminal_ordering_fixture(false, false, false, Some(race), ProviderKind::Claude);
+    }
+    for race in [
+        SourceRace::FileIdentity,
+        SourceRace::RevalidationIo,
+        SourceRace::PinGeneration,
+    ] {
+        terminal_ordering_fixture(false, false, false, Some(race), ProviderKind::Codex);
+    }
+}
+
+#[test]
+fn synthetic_terminal_gateway_source_loss_preserves_same_nonce_successor() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    for race in [
+        SourceRace::Generation,
+        SourceRace::FileIdentity,
+        SourceRace::Session,
+    ] {
+        terminal_ordering_fixture(true, false, false, Some(race), ProviderKind::Claude);
+    }
 }

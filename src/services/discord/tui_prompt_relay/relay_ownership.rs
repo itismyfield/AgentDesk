@@ -290,6 +290,15 @@ fn resolved_codex_idle_relay_binding_inner(
     )
 }
 
+#[cfg(all(unix, test))]
+pub(super) fn resolved_codex_idle_relay_binding_observing(
+    tmux_session_name: &str,
+    channel_id: ChannelId,
+    observe_before_register: impl FnOnce(),
+) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
+    resolved_codex_idle_relay_binding_inner(tmux_session_name, channel_id, observe_before_register)
+}
+
 pub(super) fn external_input_relay_output_path(
     shared: &Arc<SharedData>,
     provider: &str,

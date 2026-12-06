@@ -14,6 +14,8 @@ pub(in crate::services::discord) use claim::build_tui_direct_synthetic_inflight_
 pub(super) use claim::claim_tui_direct_synthetic_turn;
 pub(super) use claim::claim_tui_direct_synthetic_turn_inner;
 pub(in crate::services::discord) use ownership::synthetic_start_offset_carry_forward;
+#[cfg(test)]
+pub(super) use ownership::tui_direct_synthetic_non_bridge_owner_matches;
 pub(super) use ownership::{
     TuiDirectSyntheticTurnClaim, tui_direct_synthetic_inflight_active_for_prompt,
     tui_direct_synthetic_inflight_matches, tui_direct_synthetic_relay_owner,
