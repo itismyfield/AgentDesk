@@ -18,8 +18,12 @@ use crate::services::discord::session_notice::input_notice;
 use crate::services::tui_input::human_frame::history::{self, ObservedAttempt};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
 pub use crate::services::tui_o::store::ledger::input_notices::NoticeOrigin;
+use crate::services::tui_o::store::ledger::input_notices::RecordId;
 use crate::services::tui_prompt_dedupe;
 pub(crate) use crate::services::tui_prompt_dedupe::ClaudeWriterInput as NativeInput;
+
+// Entries deduplicate logs. Only an active ownership wait has a start time.
+pub(super) type NoticePending = HashMap<RecordId, (String, Option<tokio::time::Instant>)>;
 
 /// The writer derives Claude terminal-input notices only where the channel's transcript turns
 /// were confirmed; other channels keep their live owner.
