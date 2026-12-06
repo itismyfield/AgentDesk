@@ -996,7 +996,7 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb 2f2fe3bffcd7555438f665
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb a0f24653470be255aaa63247a40f93b526b7f0361f01edb78c3931764a58df1a || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml eb2bed4b88d18e067175c1e4055471116da4b9fceb849a16e267dc5fe4686965 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py 386d3beee4a400a3460e3d7ff5b6035c4dd946c6a7a8537125f7ca06ace83f0b || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py 779850fa3c9ba2b5a88f6f7a73b673d1a5fd9ad58d9d79f7ea9d02f8b5100e05 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 ruby scripts/ci/preinstalled_tools_wiring.rb .github/workflows/ci-pr.yml .github/workflows/ci-main.yml || error "self-hosted install-action steps must sit behind a matching preinstalled-tool check"
 validate_runner_memory_wiring
