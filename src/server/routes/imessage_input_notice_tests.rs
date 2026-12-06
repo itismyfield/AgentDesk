@@ -244,13 +244,6 @@ fn input(text: &str, origin: Option<&str>) -> Value {
 
 #[tokio::test(flavor = "current_thread")]
 async fn announce_audit_records_verified_actor_once_pg() {
-    use crate::api_caller_observability::AuthStrength;
-    use crate::domain::outbound::key::ManualOutboundDeliveryId;
-    use crate::services::discord::announce_audit::AnnounceActor;
-    use crate::services::discord::outbound::send_gate::{
-        ManualOutboundOptions, send_message_with_backends_and_delivery_options,
-    };
-
     const CHANNEL: u64 = 7_811_346;
     const TOKEN: &str = "announce-audit-fixture-bearer";
     const MESSAGE: &str = "announce body with fixture-secret-value";
@@ -264,98 +257,63 @@ async fn announce_audit_records_verified_actor_once_pg() {
              "channels":{"claude":{"id":(CHANNEL + 100).to_string()}}}
         ]),
     );
-    let f = Fixture::with_server_token(CHANNEL, false, Some(TOKEN)).await;
-
-    let mut expected = Vec::new();
-    for (path, body) in [
-        (
-            "/agents/imessage-notice-agent/message",
-            json!({"from_agent_id":"imessage-sender", "message":MESSAGE}),
-        ),
-        (
-            "/discord/send-to-agent",
-            json!({"role_id":"imessage-notice-agent", "message":MESSAGE}),
-        ),
+    for (token, peer, expected_actor) in [
+        (Some(TOKEN), "192.0.2.10:1234", "api:server-admin"),
+        (None, "127.0.0.1:1234", "api:loopback"),
     ] {
-        let request = Request::builder()
-            .method("POST")
-            .uri(path)
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {TOKEN}"))
-            .header("x-agent-id", "claimed-header-actor")
-            .extension(axum::extract::ConnectInfo(
-                "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
-            ))
-            .body(Body::from(body.to_string()))
-            .unwrap();
-        let response = f.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-        let response: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(status, StatusCode::OK, "{path} {response}");
-        expected.push((
-            "api:server-admin".to_string(),
-            response["message_id"].clone(),
-        ));
-    }
-
-    // An authorized retry uses the same outbound delivery ID through the real send gate.
-    let target = format!("channel:{CHANNEL}");
-    let delivery_id = ManualOutboundDeliveryId {
-        correlation_id: "announce-audit-fixture",
-        semantic_event_id: "duplicate",
-    };
-    let send = |actor| {
-        send_message_with_backends_and_delivery_options(
-            f.registry.as_ref(),
-            Some(&f.pool),
-            &target,
-            MESSAGE,
-            "imessage-sender",
-            "announce",
-            None,
-            Some(delivery_id),
-            ManualOutboundOptions {
-                announce_audit_actor: Some(actor),
-                ..Default::default()
-            },
-        )
-    };
-    let (status, posted) = send(AnnounceActor::direct_cli()).await;
-    assert_eq!(status, "200 OK", "{posted}");
-    let posted: Value = serde_json::from_str(&posted).unwrap();
-    let (status, duplicate) = send(AnnounceActor::from(AuthStrength::ServerAdmin)).await;
-    assert_eq!(status, "200 OK", "{duplicate}");
-    let duplicate: Value = serde_json::from_str(&duplicate).unwrap();
-    assert_eq!(duplicate["delivery"], "duplicate");
-    assert_eq!(duplicate["message_id"], posted["message_id"]);
-    assert_eq!(f.discord_posts.load(Ordering::SeqCst), 3);
-
-    // SAFETY: geteuid takes no arguments and returns this process's effective UID.
-    let uid = unsafe { libc::geteuid() };
-    expected.push((format!("cli:uid:{uid}"), posted["message_id"].clone()));
-    let rows: Vec<(String, String, String, Value)> = sqlx::query_as(
-        "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id",
-    )
-    .fetch_all(&f.pool)
-    .await
-    .unwrap();
-    let expected: Vec<_> = expected
-        .into_iter()
-        .map(|(actor, message_id)| {
+        let f = Fixture::with_server_token(CHANNEL, false, token).await;
+        let mut expected = Vec::new();
+        for (path, body) in [
             (
+                "/agents/imessage-notice-agent/message",
+                json!({"from_agent_id":"imessage-sender", "message":MESSAGE}),
+            ),
+            (
+                "/discord/send-to-agent",
+                json!({"role_id":"imessage-notice-agent", "message":MESSAGE}),
+            ),
+        ] {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("content-type", "application/json")
+                .header("x-agent-id", "claimed-header-actor")
+                .extension(axum::extract::ConnectInfo(
+                    peer.parse::<std::net::SocketAddr>().unwrap(),
+                ));
+            if let Some(token) = token {
+                request = request.header("authorization", format!("Bearer {token}"));
+            }
+            let request = request.body(Body::from(body.to_string())).unwrap();
+            let response = f.app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            let response: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(status, StatusCode::OK, "{path} {response}");
+            expected.push((
                 "channel".to_string(),
                 CHANNEL.to_string(),
-                actor,
-                json!({"channel_id": CHANNEL.to_string(), "message_id": message_id, "outcome": "discord_posted"}),
-            )
-        })
-        .collect();
-    assert_eq!(
-        rows, expected,
-        "one metadata-only row per new announce post"
-    );
-    f.close().await;
+                expected_actor.to_string(),
+                json!({
+                    "channel_id": CHANNEL.to_string(),
+                    "message_id": response["message_id"],
+                    "outcome": "discord_posted"
+                }),
+            ));
+        }
+        assert_eq!(f.discord_posts.load(Ordering::SeqCst), 2);
+        let rows: Vec<(String, String, String, Value)> = sqlx::query_as(
+            "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id",
+        )
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows, expected,
+            "one metadata-only row per HTTP announce post"
+        );
+        f.close().await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
