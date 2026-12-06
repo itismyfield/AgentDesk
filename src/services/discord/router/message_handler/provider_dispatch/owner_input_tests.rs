@@ -988,3 +988,341 @@ fn busy_native_pin_submitted_write_arms_before_its_answer_observer() {
 
 #[path = "owner_input_busy_race_tests.rs"]
 mod busy_race_tests;
+
+mod early_hourglass {
+    use super::*;
+    use crate::config::TestRuntimeRootGuard;
+    use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
+    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::discord::queue_io::input_owner::ingress::{self, BEFORE_RESUME, Intake};
+    use crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests;
+    use crate::services::discord::turn_view_reconciler::{
+        TurnViewTarget, note_intake_turn_started_current,
+    };
+    use crate::services::discord::{
+        SharedData, make_shared_data_for_tests, queue_dispatch, queue_io,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::{ChannelId, Http, MessageId, UserId};
+    use std::{cell::RefCell, sync::atomic::Ordering};
+    use tokio::sync::oneshot;
+
+    const FIRST: u64 = 100_000_000_839_801;
+    const SECOND: u64 = 100_000_000_839_802;
+
+    async fn ready(channel: ChannelId) -> Arc<SharedData> {
+        let shared = make_shared_data_for_tests();
+        shared.restart.reconcile_done.store(true, Ordering::Release);
+        let persistence = queue_dispatch::persistence_context(&shared, &shared.provider, channel);
+        shared
+            .mailbox(channel)
+            .v2_ensure_channel(&persistence, channel)
+            .await
+            .unwrap();
+        shared
+    }
+
+    struct Wake(ChannelId, Option<Arc<dyn Fn() + Send + Sync>>);
+
+    impl Wake {
+        fn install(channel: ChannelId, wake: impl Fn() + Send + Sync + 'static) -> Self {
+            Self(
+                channel,
+                set_owner_wake_for_tests(channel, Some(Arc::new(wake))),
+            )
+        }
+    }
+
+    impl Drop for Wake {
+        fn drop(&mut self) {
+            set_owner_wake_for_tests(self.0, self.1.take());
+        }
+    }
+
+    async fn accept(shared: &Arc<SharedData>, channel: ChannelId, id: u64) -> Option<Intake> {
+        let request = IntakeRequest {
+            intake_outbox_id: None,
+            channel_id: channel,
+            user_msg_id: MessageId::new(id),
+            source_message_ids: vec![],
+            busy_followup_retry_user_msg_id: MessageId::new(id),
+            request_owner: UserId::new(7),
+            request_owner_name: "author".into(),
+            user_text: format!("question {id}"),
+            reply_to_user_message: false,
+            defer_watcher_resume: false,
+            wait_for_completion: false,
+            merge_consecutive: false,
+            reply_context: None,
+            has_reply_boundary: false,
+            dm_hint: None,
+            turn_kind: TurnKind::Foreground,
+            preserve_on_cancel: true,
+        };
+        ingress::intake(shared, &shared.provider, &request, Vec::new(), false, false).await
+    }
+
+    fn reactions(shared: &SharedData, channel: ChannelId, id: u64) -> Vec<(char, bool)> {
+        let target = TurnViewTarget::intake_user_message(channel, MessageId::new(id));
+        shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.target == target)
+            .map(|op| (op.emoji, op.add))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_only_idle_head_has_reaction_at_wake() {
+        let _root = TestRuntimeRootGuard::new();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        await_within(
+            async {
+                let channel = ChannelId::new(839_801);
+                let shared = ready(channel).await;
+                let (seen, kept) = (Arc::new(Mutex::new(Vec::new())), shared.clone());
+                let _wake = Wake::install(channel, {
+                    let seen = seen.clone();
+                    move || seen.lock().unwrap().push(reactions(&kept, channel, FIRST))
+                });
+                let (entered, reached) = oneshot::channel();
+                let (release, resume) = oneshot::channel();
+                let follower =
+                    tokio::spawn(BEFORE_RESUME.scope(RefCell::new(Some((entered, resume))), {
+                        let shared = shared.clone();
+                        async move { accept(&shared, channel, SECOND).await }
+                    }));
+                reached.await.unwrap();
+                assert_eq!(
+                    accept(&shared, channel, FIRST).await,
+                    Some(Intake::Accepted)
+                );
+                release.send(()).unwrap();
+                assert_eq!(follower.await.unwrap(), Some(Intake::Accepted));
+                assert_eq!(
+                    *seen.lock().unwrap(),
+                    [vec![('⏳', true)], vec![('⏳', true)]]
+                );
+                assert!(reactions(&shared, channel, SECOND).is_empty());
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_handoff_reuses_start_or_restores_mailbox() {
+        let _root = TestRuntimeRootGuard::new();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        await_within(
+            async {
+                let shared = make_shared_data_for_tests();
+                shared.restart.reconcile_done.store(true, Ordering::Release);
+                for (channel, starts) in [(839_811, true), (839_812, false)] {
+                    let channel = ChannelId::new(channel);
+                    let persistence =
+                        queue_dispatch::persistence_context(&shared, &shared.provider, channel);
+                    let mailbox = shared.mailbox(channel);
+                    mailbox
+                        .v2_ensure_channel(&persistence, channel)
+                        .await
+                        .unwrap();
+                    let _wake = Wake::install(channel, || {});
+                    assert_eq!(
+                        accept(&shared, channel, FIRST).await,
+                        Some(Intake::Accepted)
+                    );
+                    let front = mailbox
+                        .v2_request(|slot| {
+                            slot.as_ref()
+                                .and_then(|owner| owner.front())
+                                .ok_or("no waiting head".into())
+                        })
+                        .await
+                        .unwrap();
+                    let runtime = shared.clone();
+                    let idle: Handoff = Arc::new(move |_| {
+                        let runtime = runtime.clone();
+                        Box::pin(async move {
+                            if !starts {
+                                return Err("front waits".into());
+                            }
+                            let http = Arc::new(Http::new("test"));
+                            assert!(
+                                note_intake_turn_started_current(
+                                    &runtime,
+                                    &http,
+                                    channel,
+                                    MessageId::new(FIRST),
+                                    "test_start",
+                                )
+                                .await
+                            );
+                            Ok(())
+                        })
+                    });
+                    let drive = owner_drive(
+                        (mailbox, None),
+                        (ProviderKind::Codex, channel.get()),
+                        idle,
+                        Some(shared.clone()),
+                    );
+                    let result = (drive.handoff)(front).await;
+                    if starts {
+                        assert_eq!(result, Ok(()));
+                        assert_eq!(reactions(&shared, channel, FIRST), [('⏳', true)]);
+                    } else {
+                        assert_eq!(result, Err("front waits".into()));
+                        assert_eq!(
+                            reactions(&shared, channel, FIRST),
+                            [('⏳', true), ('⏳', false), ('📬', true)]
+                        );
+                    }
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_cancel_during_or_after_add_removes_it() {
+        use axum::{
+            Router,
+            extract::Request,
+            http::{Method, StatusCode},
+            response::IntoResponse,
+        };
+        use tokio::sync::{Notify, Semaphore};
+
+        let _root = TestRuntimeRootGuard::new();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        await_within(
+            async {
+                for (channel, overlap) in [(839_821, true), (839_822, false)] {
+                    let channel = ChannelId::new(channel);
+                    let shared = ready(channel).await;
+                    let _wake = Wake::install(channel, || {});
+                    let started = Arc::new(Notify::new());
+                    let allow_add = Arc::new(Semaphore::new(usize::from(!overlap)));
+                    let calls = Arc::new(Mutex::new(Vec::new()));
+                    let app = Router::new().fallback({
+                        let (started, allow_add, calls) =
+                            (started.clone(), allow_add.clone(), calls.clone());
+                        move |request: Request| {
+                            let (started, allow_add, calls) =
+                                (started.clone(), allow_add.clone(), calls.clone());
+                            async move {
+                                let method = request.method().clone();
+                                let first_delete = {
+                                    let mut calls = calls.lock().unwrap();
+                                    let first_delete =
+                                        method == Method::DELETE && !calls.contains(&method);
+                                    calls.push(method.clone());
+                                    first_delete
+                                };
+                                if method == Method::PUT {
+                                    started.notify_one();
+                                    allow_add.acquire().await.unwrap().forget();
+                                }
+                                if !overlap && first_delete {
+                                    return (
+                                        StatusCode::BAD_REQUEST,
+                                        axum::Json(
+                                            json!({"code": 0, "message": "temporary error"}),
+                                        ),
+                                    )
+                                        .into_response();
+                                }
+                                StatusCode::NO_CONTENT.into_response()
+                            }
+                        }
+                    });
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let http = Arc::new(
+                        poise::serenity_prelude::HttpBuilder::new("test")
+                            .proxy(format!("http://{}", listener.local_addr().unwrap()))
+                            .ratelimiter_disabled(true)
+                            .build(),
+                    );
+                    let server =
+                        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                    shared.turn_view_reconciler.use_test_reaction_http(http);
+                    let mut accepting = tokio::spawn({
+                        let shared = shared.clone();
+                        async move { accept(&shared, channel, FIRST).await }
+                    });
+                    if overlap {
+                        started.notified().await;
+                    } else {
+                        assert_eq!((&mut accepting).await.unwrap(), Some(Intake::Accepted));
+                    }
+                    let report =
+                        queue_io::mailbox_cancel_all_waiting(&shared, &shared.provider, channel)
+                            .await;
+                    assert_eq!(report.error, None);
+                    assert_eq!(report.queued.len(), 1);
+                    if overlap {
+                        allow_add.add_permits(1);
+                        assert_eq!(accepting.await.unwrap(), Some(Intake::Accepted));
+                    }
+                    let mut expected = vec![Method::PUT, Method::DELETE];
+                    if !overlap {
+                        expected.push(Method::DELETE);
+                    }
+                    assert_eq!(*calls.lock().unwrap(), expected);
+                    server.abort();
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_boot_clears_expired_front_and_keeps_started_input() {
+        let _root = TestRuntimeRootGuard::with_isolated_config();
+        let first_generation = allocate_and_publish_process_generation_for_tests(true);
+        let channel = ChannelId::new(839_831);
+        let _wake = Wake::install(channel, || {});
+        await_within(
+            async {
+                let before = ready(channel).await;
+                assert_eq!(
+                    accept(&before, channel, FIRST).await,
+                    Some(Intake::Accepted)
+                );
+                let http = Arc::new(Http::new("test"));
+                assert!(
+                    note_intake_turn_started_current(
+                        &before,
+                        &http,
+                        channel,
+                        MessageId::new(SECOND),
+                        "test_start",
+                    )
+                    .await
+                );
+                before
+                    .mailbox(channel)
+                    .v2_request(|slot| {
+                        let owner = slot.as_mut().ok_or("no owner")?;
+                        let front = owner.front().ok_or("no waiting head")?;
+                        owner.hold_readiness(&front, "bootstrap_wait", 1).map(drop)
+                    })
+                    .await
+                    .unwrap();
+                drop(before);
+                drop(first_generation);
+                let _next_generation = allocate_and_publish_process_generation_for_tests(true);
+                let after = make_shared_data_for_tests();
+                super::recover(&after, channel).await;
+                assert_eq!(reactions(&after, channel, FIRST), [('⏳', false)]);
+                assert!(reactions(&after, channel, SECOND).is_empty());
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+}
