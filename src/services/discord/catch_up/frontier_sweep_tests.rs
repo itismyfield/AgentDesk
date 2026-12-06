@@ -47,6 +47,7 @@ type EnqueueRecord = (u64, bool, Option<EnqueueRefusalReason>);
 struct StrictApi {
     unowned: bool,
     fetch_failure: Option<(bool, String)>,
+    before_recent: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
     shared: Arc<SharedData>,
     /// Channel history as `(message, first fetch call index that can see it)`.
     channels: HashMap<ChannelId, Vec<(serenity::Message, usize)>>,
@@ -60,6 +61,7 @@ impl StrictApi {
         Self {
             unowned: false,
             fetch_failure: None,
+            before_recent: Mutex::new(None),
             shared: Arc::clone(shared),
             channels: HashMap::new(),
             hooks: Mutex::new(HashMap::new()),
@@ -120,6 +122,12 @@ impl CatchUpDiscordApi for StrictApi {
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
     ) -> Result<Vec<serenity::Message>, String> {
+        if request.cursor.is_none() {
+            let before_recent = self.before_recent.lock().unwrap().take();
+            if let Some(before_recent) = before_recent {
+                before_recent.await;
+            }
+        }
         if let Some((recent_only, error)) = &self.fetch_failure
             && (!recent_only || request.cursor.is_none())
         {
