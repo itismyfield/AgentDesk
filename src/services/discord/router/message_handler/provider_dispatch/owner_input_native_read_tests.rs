@@ -543,27 +543,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     if let Some(drive) = held_watch {
         observe_held_front(&rig, drive, &mut settled).await;
     } else {
-        let completion = match final_pass {
-            Some(FinalPass::Observe(completion)) => Some(completion),
-            Some(FinalPass::Wake(drive, pass)) => {
-                assert_eq!(origin_receipts(pool, origin).await, ["completed"]);
-                let completion = pass.next_pass();
-                wake(drive);
-                Some(completion)
-            }
-            None => None,
-        };
-        let again = if let Some(completion) = completion {
-            await_within(completion, WAIT_CAP)
-                .await
-                .expect("the observed drive finishes its pass");
-            settled.try_recv().ok()
-        } else {
-            tokio::time::timeout(Duration::from_secs(6), settled.recv())
-                .await
-                .ok()
-                .flatten()
-        };
+        let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
         assert!(again.is_err(), "handed while unreadable: {again:?}");
     }
     assert!(events(&rig.renderer).is_empty());
@@ -712,7 +692,27 @@ async fn runs_once(
         .await
         .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
         .unwrap();
-    let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
+    let completion = match final_pass {
+        Some(FinalPass::Observe(completion)) => Some(completion),
+        Some(FinalPass::Wake(drive, pass)) => {
+            assert_eq!(origin_receipts(pool, origin).await, ["completed"]);
+            let completion = pass.next_pass();
+            wake(drive);
+            Some(completion)
+        }
+        None => None,
+    };
+    let again = if let Some(completion) = completion {
+        await_within(completion, WAIT_CAP)
+            .await
+            .expect("the observed drive finishes its pass");
+        settled.try_recv().ok()
+    } else {
+        tokio::time::timeout(Duration::from_secs(6), settled.recv())
+            .await
+            .ok()
+            .flatten()
+    };
     worker.abort();
     let enters = events(&rig.renderer)
         .iter()
