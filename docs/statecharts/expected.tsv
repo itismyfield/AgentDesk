@@ -375,6 +375,7 @@ input-single-path/ClaudeReadinessCurrentClearIgnoreCertificate.cfg	ClaudeReadine
 input-single-path/ClaudeReadinessCurrentClearInvalid.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessCurrentClearToctou.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessCurrentClearValid.cfg	ClaudeReadiness	-	-
+input-single-path/ClaudeReadinessDiscordCompact.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualBypass.cfg	ClaudeReadiness	ClearAdoptionBeforeKey,PublicReadyDoesNotAdopt	-
 input-single-path/ClaudeReadinessDualCoupled.cfg	ClaudeReadiness	-	PublicLedgerReadyEventually
 input-single-path/ClaudeReadinessDualInvalid.cfg	ClaudeReadiness	-	-
