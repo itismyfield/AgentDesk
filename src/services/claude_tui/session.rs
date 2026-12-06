@@ -291,6 +291,7 @@ pub struct ClaudeTuiLaunchSettings<'a> {
     pub(crate) fast_mode: Option<bool>,
     /// `None` leaves the effort to the environment and the CLI's own settings.
     pub(crate) effort: Option<&'a str>,
+    pub(crate) code_mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,17 +393,21 @@ pub(crate) fn prepare_claude_tui_launch_with_settings(
     fast_mode: Option<bool>,
     effort: Option<&str>,
 ) -> Result<ClaudeTuiSessionFiles, String> {
-    prepare_claude_tui_launch_with_continuation_owner(config, fast_mode, effort, false)
+    let launch = ClaudeTuiLaunchSettings {
+        fast_mode,
+        effort,
+        ..Default::default()
+    };
+    prepare_claude_tui_launch_with_continuation_owner(config, launch, false)
 }
 
 /// Only a verified restart whose C owns the first submission may disable native continuation.
 pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
     config: &ClaudeTuiLaunchConfig,
-    fast_mode: Option<bool>,
-    effort: Option<&str>,
+    launch: ClaudeTuiLaunchSettings<'_>,
     owner_first_submit: bool,
 ) -> Result<ClaudeTuiSessionFiles, String> {
-    let effort = LaunchEffort::parse(effort)?;
+    let effort = LaunchEffort::parse(launch.effort)?;
     let files = config.session_files();
     let result = (|| {
         // A freshly prepared hosted pane must never inherit a disarmed or
@@ -423,7 +428,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
                 session_id: config.session_id.clone(),
                 agentdesk_exe: config.agentdesk_exe.display().to_string(),
             },
-            fast_mode,
+            launch.fast_mode,
             effort.ultracode(),
         )?;
         write_launch_script(
@@ -432,6 +437,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
             &files.hook_settings_path,
             effort,
             owner_first_submit,
+            launch.code_mode,
         )
     })();
     if let Err(error) = result {
@@ -479,6 +485,7 @@ fn write_launch_script(
     hook_settings_path: &Path,
     effort: LaunchEffort<'_>,
     owner_first_submit: bool,
+    code_mode: bool,
 ) -> Result<(), String> {
     // This is the final pre-exec launch artifact. Registering here marks the
     // pane as AgentDesk-launched before it can receive its first prompt, and
@@ -537,6 +544,9 @@ fn write_launch_script(
     // revisited. Track upstream PY6 changes and reflect them in this
     // comment + the unit tests.
     let mut env_exports = String::new();
+    if code_mode {
+        env_exports.push_str("export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\n");
+    }
     // The effort variable outranks `--effort`, so an inherited one would hide the channel's level.
     if effort.explicit() {
         env_exports.push_str("unset CLAUDE_CODE_EFFORT_LEVEL\n");
@@ -670,6 +680,7 @@ mod tests {
             Path::new("/tmp/settings.json"),
             LaunchEffort::default(),
             false,
+            false,
         )
         .unwrap();
         let sonnet_script = std::fs::read_to_string(&launch_script_path).unwrap();
@@ -683,6 +694,7 @@ mod tests {
             &config,
             Path::new("/tmp/settings.json"),
             LaunchEffort::default(),
+            false,
             false,
         )
         .unwrap();
