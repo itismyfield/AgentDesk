@@ -733,7 +733,7 @@ async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
         ("behind a draft", longer.as_str(), "사람 초안\n", true),
         ("repeated", body, "", false),
     ];
-    let channels: Vec<u64> = (0..cases.len() as u64 * 2).map(|i| 7_510_011 + i).collect();
+    let channels: Vec<_> = inject::EARLIER_DRAIN_CHANNELS.collect();
     let registry = HealthRegistry::new();
     let shared = register_inject_runtime(&registry, &channels, Some(pool)).await;
     let mut observed = Vec::new();
