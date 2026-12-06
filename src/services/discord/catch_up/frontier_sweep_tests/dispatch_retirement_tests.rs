@@ -257,7 +257,7 @@ async fn quiet_sweep_retries_shared_o_delivery_for_the_whole_episode_pg() {
             .contains(&primary.get())
     );
     assert!(
-        crate::db::turns::delivered_discord_turn_ids(&pool, &key_refs)
+        crate::db::turns::delivered_discord_turn_ids(&scan_pool, &key_refs)
             .await
             .unwrap()
             .is_empty()
