@@ -342,6 +342,7 @@ pub struct TurnViewReconciler {
     injected: injected::Pending,
     targets: DashMap<TurnViewTarget, AppliedTarget>,
     target_locks: std::sync::Mutex<HashMap<TurnViewTarget, Arc<tokio::sync::Mutex<()>>>>,
+    intake_deferral_logs: std::sync::Mutex<HashMap<TurnViewTarget, (&'static str, time::Instant)>>,
     next_start_attempt: AtomicU64,
     // Bounded history for late notifications. Cold cleanup preserves successful
     // intake reactions when the original view can no longer be loaded.

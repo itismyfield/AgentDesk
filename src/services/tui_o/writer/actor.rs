@@ -362,9 +362,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .iter()
             .filter_map(|item| match item {
                 Derived::Piece(piece) | Derived::Image(piece, _)
-                    if !open.as_ref().is_some_and(|(_, key, index, _)| {
-                        key == &piece.unit_key && *index == piece.index
-                    }) =>
+                    if !self.writer.notice_ownership_pending(piece)
+                        && !open.as_ref().is_some_and(|(_, key, index, _)| {
+                            key == &piece.unit_key && *index == piece.index
+                        }) =>
                 {
                     Some((piece.unit_key.clone(), piece.index))
                 }
@@ -460,8 +461,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             let (legacy, unsealed) = (self.owed.len(), self.deriver.has_unsealed());
             let delivered = |writer: &mut ChannelWriter<P, L, A>, log: &super::owed::OwedLog| {
                 let (retry, owed) = (writer.has_local_retry(), legacy + log.work.len());
+                let notice_pending = writer.notice_pending_progress();
                 let ledger = writer.store().ledger();
-                progress.publish(super::progress::position(owed, retry, ledger, unsealed));
+                progress.publish(super::progress::position(
+                    owed,
+                    retry,
+                    ledger,
+                    unsealed,
+                    notice_pending,
+                ));
             };
             // Legacy retries in `owed` have no provenance, so they stay Unknown here.
             return super::owed::deliver_owed(&mut self.writer, log, delivered).await;
@@ -566,8 +574,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let verified = self.verified.as_ref().map_or(0, |log| log.work.len());
         let (retry, unsealed) = (self.writer.has_local_retry(), self.deriver.has_unsealed());
         let owed = self.owed.len() + verified + self.notice_debt_open();
+        let notice_pending = self.writer.notice_pending_progress();
         let ledger = self.writer.store().ledger();
-        super::progress::position(owed, retry, ledger, unsealed)
+        super::progress::position(owed, retry, ledger, unsealed, notice_pending)
     }
 
     /// Pieces, an open `Prepared`, unsealed units, sources read short of their end, binds not

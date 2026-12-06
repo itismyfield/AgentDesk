@@ -342,13 +342,17 @@ pub fn records_strict(channel_id: u64) -> io::Result<Result<Vec<BindingEvent>, C
     let Some(path) = log_path(channel_id)? else {
         return Ok(Ok(Vec::new()));
     };
+    records_strict_at(&path)
+}
+
+pub(crate) fn records_strict_at(path: &Path) -> io::Result<Result<Vec<BindingEvent>, Corrupt>> {
     let _logs = lock_logs();
-    let bytes = match fs::read(&path) {
+    let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),
     };
-    let strict = crate::utils::parsed_bytes::reuse(&path, bytes, |bytes| Ok(strict_records(bytes)));
+    let strict = crate::utils::parsed_bytes::reuse(path, bytes, |bytes| Ok(strict_records(bytes)));
     Ok(strict.map_err(io::Error::other)?.as_ref().clone())
 }
 

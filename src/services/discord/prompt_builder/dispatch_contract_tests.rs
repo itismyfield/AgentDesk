@@ -58,6 +58,85 @@ fn test_role_binding(role_id: &str) -> RoleBinding {
 }
 
 #[test]
+fn secretary_channel_replaces_peer_directory() {
+    use crate::config::snapshot_reader_support::{Fixture, isolated};
+
+    isolated(|| {
+        let fixture = Fixture::new();
+        let config = "discord: {secretary_channels: ['7378902']}\n\
+                      agents:\n  - {id: triage, name: Triage, provider: claude}\n  \
+                      - {id: build-specialist, name: Build Specialist, provider: claude, peer_keywords: [build-failures]}";
+        fixture.install(config, config);
+        let secretary = ChannelId::new(7_378_902);
+        let mut binding = test_role_binding("triage");
+        let role_prompt = fixture.root().join("triage.md");
+        std::fs::write(&role_prompt, "Triage role prompt").unwrap();
+        binding.prompt_file = role_prompt.display().to_string();
+        let build = |channel, profiles| {
+            build_system_prompt_with_manifest(
+                "ctx",
+                &[],
+                fixture.root().to_str().unwrap(),
+                channel,
+                secretary,
+                "test-token",
+                Some(&binding),
+                false,
+                profiles,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                Some("turn-secretary-guidance"),
+            )
+        };
+
+        for channel in [ChannelId::new(7_378_903), secretary] {
+            let normal = build(channel, PromptProfiles::foreground(DispatchProfile::Full));
+            let inspected = build(channel, PromptProfiles::inspection(DispatchProfile::Full));
+            assert_eq!(normal.system_prompt, inspected.system_prompt);
+            assert_eq!(normal.manifest, inspected.manifest);
+
+            let is_secretary = channel == secretary;
+            let prompt = &normal.system_prompt;
+            for (text, expected) in [
+                ("[Peer Agent Directory]", !is_secretary),
+                ("agentdesk send-to-agent", !is_secretary),
+                ("[Secretary Delegation]", is_secretary),
+                ("POST /api/agents/{id}/handoff", is_secretary),
+                ("\"delegation\": true", is_secretary),
+                ("Build Specialist", true),
+                ("build-failures", true),
+            ] {
+                assert_eq!(prompt.contains(text), expected, "{channel}: {text}");
+            }
+            let manifest = normal.manifest.unwrap();
+            let mut guidance_layers = manifest.layers.iter().filter(|layer| {
+                matches!(
+                    layer.layer_name.as_str(),
+                    "peer_agent_directory" | "secretary_delegation"
+                )
+            });
+            let layer = guidance_layers.next().expect("guidance layer");
+            let expected_layer = if is_secretary {
+                "secretary_delegation"
+            } else {
+                "peer_agent_directory"
+            };
+            assert_eq!(layer.layer_name, expected_layer);
+            assert!(layer.enabled);
+            assert!(prompt.contains(layer.full_content.as_deref().unwrap()));
+            assert!(guidance_layers.next().is_none());
+        }
+    });
+}
+
+#[test]
 fn issue_4310_role_and_sak_layers_survive_memento_health_changes() {
     let temp = tempfile::tempdir().expect("prompt dir");
     let _runtime_guard = crate::config::set_agentdesk_root_for_test(temp.path());

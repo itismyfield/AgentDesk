@@ -373,6 +373,7 @@ pub(crate) async fn cmd_send_to_agent(
                 Some(expect_reply),
                 Some("cli:send-to-agent".to_string()),
                 None,
+                None,
             )
             .await
             .map_err(|error| error.one_line())?;
@@ -932,12 +933,10 @@ pub(crate) async fn cmd_discord_read(
         before: before.map(str::to_string),
         after: after.map(str::to_string),
     };
-    let (status, body) = crate::server::routes::discord::channel_messages(
-        Path(channel_id.to_string()),
-        Query(query),
-    )
-    .await
-    .map_err(|error| error.message().to_string())?;
+    let (status, body) =
+        crate::server::routes::discord::read_channel_messages_direct(channel_id, &query)
+            .await
+            .map_err(|error| error.message().to_string())?;
     let value = route_json(status, body)?;
     print_json(&value);
     Ok(())
@@ -1617,14 +1616,6 @@ fn git_output(dir: &str, args: &[&str]) -> Result<String, String> {
         .map_err(|error| format!("git {}: {error}", args.join(" ")))
 }
 
-fn git_status_output(dir: &str, args: &[&str]) -> Result<bool, String> {
-    match GitCommand::new().repo(dir).args(args).run_output() {
-        Ok(_) => Ok(true),
-        Err(error) if error.status_code().is_some() => Ok(false),
-        Err(error) => Err(format!("git {}: {error}", args.join(" "))),
-    }
-}
-
 fn extract_issue_numbers(text: &str) -> Vec<String> {
     static ISSUE_RE: OnceLock<Regex> = OnceLock::new();
     let regex = ISSUE_RE.get_or_init(|| Regex::new(r"#(\d+)").expect("valid issue regex"));
@@ -1767,15 +1758,19 @@ pub(crate) fn cmd_cherry_merge(branch: &str, close_issue: bool) -> Result<(), St
         None
     };
 
-    let worktree_removed = if let Some(source) = source.as_ref() {
-        if source.path != main_worktree.path {
-            git_status_output(&repo_dir, &["worktree", "remove", "--force", &source.path])?
-        } else {
-            false
-        }
-    } else {
-        false
-    };
+    let worktree_removed = source
+        .filter(|source| source.path != main_worktree.path)
+        .is_some_and(|source| {
+            crate::services::git::worktree_cleanup::cleanup(
+                std::path::Path::new(&source.path),
+                crate::services::git::worktree_cleanup::Removal::Git(
+                    std::path::Path::new(&repo_dir),
+                    true,
+                    None,
+                ),
+            )
+            .is_ok()
+        });
 
     let stash_note = maybe_restore_stash(&main_worktree.path, stash_created)?;
     let value = json!({

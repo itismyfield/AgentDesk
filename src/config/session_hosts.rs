@@ -78,11 +78,16 @@ pub struct HerdrSection {
     /// Discord channel id to endpoint key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<String, String>,
+    /// Close owned workspaces after this many idle minutes. Defaults to 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_workspace_minutes: Option<u64>,
 }
 
 impl HerdrSection {
     pub fn is_empty(&self) -> bool {
-        self.endpoints.is_empty() && self.channels.is_empty()
+        self.endpoints.is_empty()
+            && self.channels.is_empty()
+            && self.idle_workspace_minutes.is_none()
     }
 }
 

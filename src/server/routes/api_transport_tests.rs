@@ -8,6 +8,270 @@ use serde_json::json;
 use std::{io::Read, net::SocketAddr};
 use tower::ServiceExt;
 
+#[test]
+fn quota_contract_projects_local_cli_observations() {
+    use super::local_quotas::local_response;
+    use crate::services::cswap::{ClaudeAccountsResponse, ClaudeAccountsStatus, CswapError};
+
+    let unknown = serde_json::to_value(local_response(
+        "test-node".into(),
+        None,
+        Err(CswapError::NotInstalled),
+        None,
+        None,
+    ))
+    .unwrap();
+    for provider in unknown["providers"].as_array().unwrap() {
+        assert_eq!(provider["status"], "unavailable");
+        assert_eq!(provider["accounts"], json!([]));
+    }
+
+    let now = chrono::Utc::now();
+    let claude = ClaudeAccountsResponse {
+        schema_version: 1,
+        status: ClaudeAccountsStatus::UsageDataStale,
+        hostname: "test-node".into(),
+        instance_id: None,
+        fetched_at: now,
+        served_at: now,
+        cache_ttl_seconds: 60,
+        usage_data_stale: true,
+        stale_reason: Some("token-fixture".into()),
+        active_account_number: Some(3),
+        accounts: serde_json::from_value(json!([{
+            "number": 3, "active": true, "email": "fixture@example.test",
+            "usage": {
+                "fiveHour": {"pct": 0, "resetsAt": "2026-12-04T00:00:00Z"},
+                "scoped": [{"name": "Fable", "pct": 12.5, "resetsAt": "invalid"}]
+            }
+        }]))
+        .unwrap(),
+    };
+    let codex = serde_json::from_value(json!([{
+        "provider": "openai", "type": "codex", "id": "fixture@example.test", "paused": false,
+        "quota": {"shortPercent": 0, "shortWindowSeconds": 18000, "shortResetAt": 1796342400,
+            "weeklyResetAt": 0, "updatedAt": 1_796_342_400_000_i64},
+        "credits": {"balance": "124.75"}, "label": "token-fixture"
+    }]))
+    .unwrap();
+    let antigravity = serde_json::from_value(json!([{
+        "provider": "google-antigravity", "type": "oauth", "id": "fixture-slot", "active": true,
+        "quota": {"fiveHourPercent": 0, "weeklyPercent": 0}
+    }]))
+    .unwrap();
+    let response = serde_json::to_value(local_response(
+        "test-node".into(),
+        Some("fixture-node".into()),
+        Ok(claude),
+        Some(codex),
+        Some(antigravity),
+    ))
+    .unwrap();
+    assert_eq!(response["hostname"], "test-node");
+    assert_eq!(response["instance_id"], "fixture-node");
+    let providers = response["providers"].as_array().unwrap();
+    assert_eq!(providers[0]["status"], "stale");
+    let claude = &providers[0]["accounts"][0];
+    assert_eq!(claude["slot_id"], "3");
+    assert_eq!(claude["label"], "#3");
+    assert!(claude["paused"].is_null());
+    assert_eq!(
+        claude["windows"],
+        json!({
+            "5h": {"unit":"percent", "used":0.0, "resets_at_kst":"2026-12-04T09:00:00+09:00"},
+            "7d": {"unit":"percent", "used":null, "resets_at_kst":null},
+            "fable_7d": {"unit":"percent", "used":12.5, "resets_at_kst":null}
+        })
+    );
+    let codex = &providers[1]["accounts"][0];
+    assert_eq!(codex["paused"], false);
+    assert_eq!(
+        codex["windows"]["credits"],
+        json!({
+            "unit":"credits", "used":null, "balance":124.75, "resets_at_kst":null
+        })
+    );
+    assert_eq!(codex["windows"]["5h"], claude["windows"]["5h"]);
+    assert_eq!(codex["windows"]["7d"], claude["windows"]["7d"]);
+    assert!(codex["measured_at"].is_string());
+    for (entry, name) in providers[2..]
+        .iter()
+        .zip(["antigravity_claude", "antigravity_gemini"])
+    {
+        assert_eq!(entry["provider"], name);
+        assert_eq!(
+            entry["accounts"][0]["windows"]["usage"],
+            json!({
+                "unit":"percent", "used":null, "resets_at_kst":null
+            })
+        );
+        assert!(entry["accounts"][0]["measured_at"].is_null());
+    }
+    for private in ["fixture@example.test", "token-fixture", "fixture-slot"] {
+        assert!(!response.to_string().contains(private));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn quota_overview_preserves_reachable_nodes_when_a_peer_fails() {
+    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use axum::{Json, response::IntoResponse, routing::get};
+    use serde_json::Value;
+
+    const TOKEN: &str = "quota-fixture-token";
+    const PATH: &str = "/api/quotas/overview";
+    const PRIVATE: &str = "quota-fixture@example.test";
+
+    let fixture = await_within(TestPostgresDb::create(), WAIT_CAP).await;
+    let pool = await_within(fixture.connect_and_migrate(), WAIT_CAP).await;
+    let measured =
+        json!({"unit":"percent", "used":0.0, "resets_at_kst":"2026-12-04T09:00:00+09:00"});
+    let unknown = json!({"unit":"percent", "used":null, "resets_at_kst":null});
+    let credits = json!({"unit":"credits", "used":null, "balance":124.75, "resets_at_kst":null});
+    let healthy = json!({
+        "instance_id": "failed-peer", "hostname": PRIVATE, "cli_output": PRIVATE,
+        "providers": [
+            {"provider":"claude", "status":"stale", "accounts":[{
+                "slot_id":"7", "label":PRIVATE, "email":PRIVATE, "active":true,
+                "windows":{"5h":measured, "7d":unknown, (PRIVATE):unknown}
+            }]},
+            {"provider":"codex", "status":"ok", "accounts":[{
+                "slot_id":"a".repeat(64), "label":"#1", "paused":false,
+                "windows":{"5h":measured, "7d":unknown, "credits":credits}
+            }]},
+            {"provider":"antigravity_claude", "status":"ok", "accounts":[{
+                "slot_id":PRIVATE, "label":PRIVATE, "windows":{"usage":unknown}
+            }]},
+            {"provider":"antigravity_gemini", "status":"unavailable", "accounts":[]}
+        ]
+    });
+    for (stall, lookup_status, lookup_error) in [
+        (false, "unsupported", Value::Null),
+        (true, "lookup_failed", json!("timeout")),
+    ] {
+        let listener = await_within(tokio::net::TcpListener::bind("127.0.0.1:0"), WAIT_CAP)
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let _loopback = allow_loopback_for_test(address);
+        let origin = format!("http://{address}");
+        let peer_body = healthy.clone();
+        let peer = Router::new().route(
+            "/api/quotas/local",
+            get(move |headers: HeaderMap| {
+                let peer_body = peer_body.clone();
+                async move {
+                    assert_eq!(
+                        headers[header::AUTHORIZATION].to_str().unwrap(),
+                        format!("Bearer {TOKEN}")
+                    );
+                    assert_eq!(headers["x-agentdesk-forwarded-by"], "local-node");
+                    match headers["x-agentdesk-session-owner"].to_str().unwrap() {
+                        "healthy-peer" => Json(peer_body).into_response(),
+                        "failed-peer" if stall => std::future::pending().await,
+                        "failed-peer" => (StatusCode::NOT_FOUND, PRIVATE).into_response(),
+                        id => panic!("unexpected quota request for {id}"),
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+        let mut state = pg_route_state(pool.clone(), Some(TOKEN));
+        state.cluster_instance_id = Some("local-node".into());
+        let config = Arc::make_mut(&mut state.config);
+        for (id, hostname) in [
+            ("local-node", "local-host"),
+            ("healthy-peer", "healthy-host"),
+            ("failed-peer", "failed-host"),
+        ] {
+            config.cluster.nodes.insert(
+                id.into(),
+                crate::config::ClusterNodeConfig {
+                    trusted_forward_origin: Some(origin.clone()),
+                    allow_private_forwarding: true,
+                    allow_insecure_http_forwarding: true,
+                    ..Default::default()
+                },
+            );
+            await_within(
+                sqlx::query(
+                    "INSERT INTO worker_nodes(instance_id,hostname,status,capabilities,last_heartbeat_at)
+                     VALUES ($1,$2,'online',$3,NOW())
+                     ON CONFLICT (instance_id) DO UPDATE SET capabilities=$3,last_heartbeat_at=NOW()",
+                )
+                .bind(id)
+                .bind(hostname)
+                .bind(json!({"agentdesk_api":{"base_url":origin,"node_probe_v1":true}}))
+                .execute(&pool),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
+        }
+        let app = Router::new().nest("/api", compose_api_router(state.clone()).with_state(state));
+        let mut req = request("GET", PATH, "192.0.2.2:1234", "");
+        req.headers_mut().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {TOKEN}").parse().unwrap(),
+        );
+        let response = await_within(app.clone().oneshot(req), WAIT_CAP)
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let unauthorized = await_within(
+            app.oneshot(request("GET", PATH, "192.0.2.2:1234", "")),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        let bytes = await_within(to_bytes(response.into_body(), 1_000_000), WAIT_CAP)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains(PRIVATE));
+        assert_eq!(body["registry_status"], "ok");
+        let nodes = body["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 3);
+        let node = |id: &str| nodes.iter().find(|node| node["instance_id"] == id).unwrap();
+        assert_eq!(node("local-node")["lookup_status"], "reached");
+        assert_eq!(node("local-node")["providers"].as_array().unwrap().len(), 4);
+        let reached = node("healthy-peer");
+        assert_eq!(reached["hostname"], "healthy-host");
+        assert_eq!(reached["lookup_status"], "reached");
+        let providers = &reached["providers"];
+        assert_eq!(providers[0]["status"], "stale");
+        assert_eq!(providers[0]["accounts"][0]["label"], "#7");
+        assert_eq!(
+            providers[0]["accounts"][0]["windows"],
+            json!({"5h":measured,"7d":unknown})
+        );
+        assert_eq!(
+            providers[1]["accounts"][0]["windows"],
+            json!({"5h":measured,"7d":unknown,"credits":credits})
+        );
+        assert_eq!(providers[2]["accounts"][0]["label"], "#1");
+        assert_eq!(
+            providers[2]["accounts"][0]["windows"],
+            json!({"usage":unknown})
+        );
+        assert_eq!(providers[3]["status"], "unavailable");
+        let failed = node("failed-peer");
+        assert_eq!(failed["hostname"], "failed-host");
+        assert_eq!(failed["lookup_status"], lookup_status);
+        assert_eq!(failed["lookup_error"], lookup_error);
+        assert_eq!(failed.get("providers"), Some(&Value::Null));
+    }
+    await_within(pool.close(), WAIT_CAP).await;
+    await_within(fixture.drop(), WAIT_CAP).await;
+}
+
 pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> AppState {
     let mut config = crate::config::Config::default();
     if let Some(auth_token) = auth_token {
@@ -26,6 +290,69 @@ pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> Ap
         health_registry: None,
         cluster_instance_id: None,
     }
+}
+
+#[tokio::test]
+async fn dispatch_status_patch_without_allowed_from_preserves_terminal_pg() {
+    use crate::dispatch::test_support::DispatchPostgresTestDb;
+
+    let db =
+        DispatchPostgresTestDb::create("agentdesk_terminal_patch", "terminal status PATCH").await;
+    let pool = db.connect_and_migrate().await;
+    let original_result = json!({"summary": "completed successfully"});
+    let times = "2026-12-01T01:02:03Z";
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, status, result, completed_at, updated_at)
+         VALUES ('dispatch-terminal', 'completed', $1, $2::text::timestamptz, $2::text::timestamptz)",
+    )
+    .bind(original_result.to_string())
+    .bind(times)
+    .execute(&pool)
+    .await
+    .expect("seed completed dispatch");
+
+    let state = pg_route_state(pool.clone(), None);
+    let mut receiver = state.broadcast_tx.subscribe();
+    let access = crate::server::dashboard_auth::DashboardAccess::new(&state.config);
+    let response = Router::new()
+        .nest(
+            "/api",
+            api_router_with_dashboard_access(state.clone(), access),
+        )
+        .oneshot(request(
+            "PATCH",
+            "/api/dispatches/dispatch-terminal",
+            "127.0.0.1:12345",
+            r#"{"status":"failed","result":{"error":"late failure"}}"#,
+        ))
+        .await
+        .expect("PATCH completed dispatch");
+
+    let (status, result, timestamps_preserved, events): (String, serde_json::Value, bool, i64) =
+        sqlx::query_as(
+            "SELECT status, result::jsonb,
+                    (completed_at = $1::text::timestamptz AND updated_at = $1::text::timestamptz) IS TRUE,
+                    (SELECT COUNT(*) FROM dispatch_events WHERE dispatch_id = d.id)
+             FROM task_dispatches d WHERE id = 'dispatch-terminal'",
+        )
+        .bind(times)
+        .fetch_one(&pool)
+        .await
+        .expect("load completed dispatch and its events");
+    let event = receiver.try_recv();
+
+    pool.close().await;
+    db.drop().await;
+
+    assert_eq!(status, "completed");
+    assert_eq!(result, original_result);
+    assert!(timestamps_preserved);
+    assert_eq!(events, 0);
+    assert!(matches!(
+        event,
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    assert_eq!(response.status(), StatusCode::CONFLICT);
 }
 
 pub(super) fn pg_policy_engine(pool: sqlx::PgPool) -> PolicyEngine {
@@ -406,6 +733,82 @@ async fn search_requires_auth_and_redacts_results_pg() {
 }
 
 #[tokio::test]
+async fn session_audit_logs_filters_and_counts_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    sqlx::raw_sql(
+        r#"
+        INSERT INTO agents (id, name) VALUES ('audit-agent', 'Audit agent');
+        INSERT INTO kanban_cards (id, title, assigned_agent_id) VALUES
+            ('session-a', 'Audit card', 'audit-agent');
+        INSERT INTO audit_logs (entity_type, entity_id, action, actor, timestamp) VALUES
+            ('session', 'session-a', 'inject', 'api:operator', '2026-12-04 14:59:58+00'),
+            ('session', 'session-a', 'inject', 'api:operator', '2026-12-04 14:59:59+00'),
+            ('session', 'session-a', 'inject', 'api:operator', '2026-12-04 15:00:00+00'),
+            ('session', 'session-a', 'reset', 'api:operator', '2026-12-04 15:00:01+00'),
+            ('session', 'session-b', 'reset', 'api:operator', '2026-12-04 15:00:02+00'),
+            ('session', 'session-a', 'reset', 'api:other', '2026-12-04 15:00:03+00'),
+            ('kanban_card', 'session-a', 'updated', 'api:operator', '2026-12-04 15:00:04+00');
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let app = app(root.path(), pool, Some("fixture-token"), "0.0.0.0");
+    let get = async |path: &str, authenticated: bool| {
+        let mut req = request("GET", path, "192.168.1.7:1", "");
+        if authenticated {
+            req.headers_mut().insert(
+                header::AUTHORIZATION,
+                "Bearer fixture-token".parse().unwrap(),
+            );
+        }
+        app.clone().oneshot(req).await.unwrap()
+    };
+    let path = "/api/audit-logs?entity=session&entityId=session-a&actor=api%3Aoperator&since=2026-12-04T23:59:59%2B09:00&limit=1";
+    assert_eq!(get(path, false).await.status(), StatusCode::UNAUTHORIZED);
+    let response = get(path, true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body["daily_counts"],
+        json!([
+            {"date": "2026-12-04", "count": 1},
+            {"date": "2026-12-05", "count": 2}
+        ])
+    );
+    assert_eq!(body["logs"].as_array().unwrap().len(), 1);
+    assert_eq!(body["logs"][0]["entity_type"], "session");
+    assert_eq!(body["logs"][0]["entity_id"], "session-a");
+    assert_eq!(body["logs"][0]["actor"], "api:operator");
+    assert_eq!(body["logs"][0]["action"], "reset");
+
+    let response = get(
+        "/api/audit-logs?entity=session&since=2026-12-04T23:59:59",
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = get(
+        "/api/audit-logs?entityType=kanban_card&entityId=session-a&agentId=audit-agent",
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["logs"].as_array().unwrap().len(), 1);
+    assert_eq!(body["logs"][0]["entity_type"], "kanban_card");
+    assert_eq!(body["logs"][0]["card_title"], "Audit card");
+    assert_eq!(body["logs"][0]["card_assigned_agent_id"], "audit-agent");
+    fixture.drop().await;
+}
+
+#[tokio::test]
 async fn tailnet_read_and_control_route_matrix_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
@@ -733,4 +1136,424 @@ async fn api_gzip_sse_and_conditional_response_matrix_pg() {
     drop(app);
     pool.close().await;
     fixture.drop().await;
+}
+
+/// `GET /api/telemetry/latency-range` aggregation contract.
+mod telemetry_latency_range {
+    use chrono::{DateTime, Duration, Utc};
+    use serde_json::Value;
+    use sqlx::PgPool;
+
+    use crate::dispatch::test_support::DispatchPostgresTestDb;
+    use crate::server::routes::telemetry_latency::{
+        LatencyRangeResponse, LatencyScope, LatencyWindow, load_latency_range,
+        load_latency_range_observed,
+    };
+
+    /// Linear-interpolation percentile (PG `percentile_cont`) computed app-side.
+    fn reference_percentile(sorted: &[f64], fraction: f64) -> i64 {
+        let position = fraction * (sorted.len() - 1) as f64;
+        let lower = position.floor() as usize;
+        let upper = position.ceil() as usize;
+        let value = sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower as f64);
+        value.round() as i64
+    }
+
+    async fn insert_turn(
+        pool: &PgPool,
+        turn_id: &str,
+        agent_id: &str,
+        channel_id: &str,
+        finished_at: DateTime<Utc>,
+        duration_ms: Option<i64>,
+    ) {
+        sqlx::query(
+            "INSERT INTO turns (turn_id, channel_id, agent_id, started_at, finished_at, duration_ms)
+             VALUES ($1, $2, $3, $4, $4, $5)",
+        )
+        .bind(turn_id)
+        .bind(channel_id)
+        .bind(agent_id)
+        .bind(finished_at)
+        .bind(duration_ms)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn insert_event(
+        pool: &PgPool,
+        event_type: &str,
+        channel_id: &str,
+        turn_id: Option<&str>,
+        created_at: DateTime<Utc>,
+        payload: Value,
+    ) {
+        sqlx::query(
+            "INSERT INTO observability_events (event_type, channel_id, turn_id, payload_json, created_at)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(event_type)
+        .bind(channel_id)
+        .bind(turn_id)
+        .bind(payload)
+        .bind(created_at)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn relay_event(
+        pool: &PgPool,
+        channel_id: &str,
+        turn_id: Option<&str>,
+        at: DateTime<Utc>,
+        ms: i64,
+    ) {
+        let payload = serde_json::json!({ "turn_start_to_first_relay_ms": ms });
+        insert_event(
+            pool,
+            "bridge_latency_spans",
+            channel_id,
+            turn_id,
+            at,
+            payload,
+        )
+        .await;
+    }
+
+    async fn load(
+        pool: &PgPool,
+        window: LatencyWindow,
+        scope: LatencyScope,
+        agent_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Value {
+        let body: LatencyRangeResponse =
+            load_latency_range(pool, window, scope, agent_id.map(str::to_string), now)
+                .await
+                .unwrap();
+        serde_json::to_value(body).unwrap()
+    }
+
+    fn total_count(body: &Value) -> i64 {
+        body["buckets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|bucket| bucket["count"].as_i64().unwrap())
+            .sum()
+    }
+
+    /// Covers `[now - window, now]`, including the partial first bucket and excluding future rows.
+    /// Relay samples stay with the emitting turn's agent when another agent reuses the channel.
+    #[tokio::test]
+    async fn latency_range_contract_buckets_percentiles_and_filters_pg() {
+        let Some(db) = DispatchPostgresTestDb::try_create(
+            "agentdesk_latency_range",
+            "telemetry latency-range contract",
+        )
+        .await
+        else {
+            eprintln!("SOFT-SKIP: telemetry latency-range contract requires PostgreSQL");
+            return;
+        };
+        let pool = db.connect_and_migrate().await;
+        let now: DateTime<Utc> = "2026-12-03T10:30:00Z".parse().unwrap();
+        let current_hour: DateTime<Utc> = "2026-12-03T10:00:00Z".parse().unwrap();
+
+        // a1: 101 turns in the current hour with irregular durations.
+        let mut durations: Vec<f64> = (0..101_i64)
+            .map(|i| ((i * 37) % 101 * 13 + 7) as f64)
+            .collect();
+        for (index, ms) in durations.iter().enumerate() {
+            let at = current_hour + Duration::seconds(index as i64);
+            insert_turn(
+                &pool,
+                &format!("a1-{index}"),
+                "a1",
+                "111",
+                at,
+                Some(*ms as i64),
+            )
+            .await;
+        }
+        durations.sort_by(f64::total_cmp);
+        let turns = [
+            ("a2-recent", "a2", now - Duration::minutes(135), Some(5_000)),
+            (
+                "a2-23h45",
+                "a2",
+                now - Duration::minutes(23 * 60 + 45),
+                Some(777),
+            ),
+            ("a2-25h", "a2", now - Duration::hours(25), Some(9_000)),
+            (
+                "a2-6d23h",
+                "a2",
+                now - Duration::hours(6 * 24 + 23),
+                Some(888),
+            ),
+            (
+                "a2-7d10m",
+                "a2",
+                now - Duration::days(7) - Duration::minutes(10),
+                Some(999),
+            ),
+            ("a2-future", "a2", now + Duration::minutes(10), Some(111)),
+            ("a3-low", "a3", now - Duration::hours(5), Some(100)),
+            ("a3-high", "a3", now - Duration::hours(5), Some(200)),
+            ("a1-null", "a1", now - Duration::hours(3), None),
+        ];
+        for (turn_id, agent_id, at, ms) in turns {
+            insert_turn(&pool, turn_id, agent_id, "222", at, ms).await;
+        }
+
+        // 24h: [now-24h, now] → 25 hourly buckets, the first and last partial.
+        let day = load(&pool, LatencyWindow::Day, LatencyScope::Turn, None, now).await;
+        assert_eq!(day["target_ms"], 60_000);
+        assert_eq!(day["bucket_ms"], 3_600_000);
+        assert_eq!(day["source"], "turns.duration_ms");
+        assert_eq!(day.get("unattributed_count"), Some(&Value::Null));
+        assert_eq!(day["window_start"], "2026-12-02T10:30:00Z");
+        assert_eq!(day["window_end"], "2026-12-03T10:30:00Z");
+        let buckets = day["buckets"].as_array().unwrap();
+        assert_eq!(buckets.len(), 25);
+        assert_eq!(buckets[0]["bucket_start"], "2026-12-02T10:00:00Z");
+        assert_eq!(buckets[24]["bucket_start"], "2026-12-03T10:00:00Z");
+        // 23h45m ago (10:45 yesterday) is inside the window.
+        assert_eq!(buckets[0]["count"], 1);
+        assert_eq!(buckets[0]["max_ms"], 777);
+        // The future row (10:40 today) is outside the window.
+        let latest = &buckets[24];
+        assert_eq!(latest["count"], 101);
+        assert_eq!(latest["p50_ms"], reference_percentile(&durations, 0.5));
+        assert_eq!(latest["p95_ms"], reference_percentile(&durations, 0.95));
+        assert_eq!(latest["max_ms"], *durations.last().unwrap() as i64);
+        assert_eq!(buckets[22]["bucket_start"], "2026-12-03T08:00:00Z");
+        assert_eq!(buckets[22]["count"], 1);
+        // NULL durations skipped; 25h/6d23h/7d10m-old rows outside 24h.
+        assert_eq!(total_count(&day), 101 + 1 + 1 + 2);
+        assert_eq!(buckets[1]["count"], 0);
+        assert!(buckets[1]["p50_ms"].is_null() && buckets[1]["max_ms"].is_null());
+
+        // Interpolated percentiles: [100, 200] → p50 150, p95 195.
+        let a3 = load(
+            &pool,
+            LatencyWindow::Day,
+            LatencyScope::Turn,
+            Some("a3"),
+            now,
+        )
+        .await;
+        assert_eq!(a3["agent_id"], "a3");
+        assert_eq!(total_count(&a3), 2);
+        assert_eq!(a3["buckets"][19]["p50_ms"], 150);
+        assert_eq!(a3["buckets"][19]["p95_ms"], 195);
+
+        // 7d: [now-7d, now] → 29 six-hour buckets aligned to 00/06/12/18 KST.
+        let week = load(&pool, LatencyWindow::Week, LatencyScope::Turn, None, now).await;
+        let week_buckets = week["buckets"].as_array().unwrap();
+        assert_eq!(week["bucket_ms"], 21_600_000);
+        assert_eq!(week_buckets.len(), 29);
+        assert_eq!(week_buckets[0]["bucket_start"], "2026-11-26T09:00:00Z");
+        assert_eq!(week_buckets[28]["bucket_start"], "2026-12-03T09:00:00Z");
+        // 6d23h ago is in; 7d10m ago shares the first bucket but precedes the window.
+        assert_eq!(week_buckets[0]["count"], 1);
+        assert_eq!(week_buckets[0]["max_ms"], 888);
+        assert_eq!(total_count(&week), 101 + 1 + 1 + 1 + 1 + 2);
+
+        // discord_relay: channel 111 is reused by a1 then a2; attribution follows turn_id.
+        for (turn_id, agent_id) in [
+            ("r-a1-1", "a1"),
+            ("r-a1-2", "a1"),
+            ("r-a1-3", "a1"),
+            ("r-a2", "a2"),
+        ] {
+            insert_turn(
+                &pool,
+                turn_id,
+                agent_id,
+                "111",
+                now - Duration::minutes(20),
+                None,
+            )
+            .await;
+        }
+        let relay_at = now - Duration::minutes(10);
+        relay_event(&pool, "111", Some("r-a1-1"), relay_at, 200).await;
+        relay_event(&pool, "111", Some("r-a1-2"), relay_at, 400).await;
+        relay_event(&pool, "333", Some("r-a1-3"), relay_at, 600).await;
+        relay_event(&pool, "111", Some("r-a2"), relay_at, 90_000).await;
+        // Legacy rows (pre turn_id stamping) attribute through the turn whose run
+        // covers them in that channel: 444 was a2's hours earlier, a1's now.
+
+        // In 555, a1 finished just before the row was flushed and a2 started
+        // right after: both could have emitted it, so it stays unattributed.
+        let ms = Duration::milliseconds;
+        for (turn_id, agent_id, channel, started, finished) in [
+            (
+                "legacy-a2",
+                "a2",
+                "444",
+                now - Duration::hours(3),
+                now - Duration::minutes(170),
+            ),
+            (
+                "legacy-a1",
+                "a1",
+                "444",
+                now - Duration::minutes(30),
+                now - Duration::minutes(5),
+            ),
+            (
+                "adjacent-a1",
+                "a1",
+                "555",
+                relay_at - Duration::minutes(2),
+                relay_at - ms(700),
+            ),
+            (
+                "adjacent-a2",
+                "a2",
+                "555",
+                relay_at - ms(600),
+                relay_at + Duration::seconds(19),
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO turns (turn_id, channel_id, agent_id, started_at, finished_at)
+                 VALUES ($1, $5, $2, $3, $4)",
+            )
+            .bind(turn_id)
+            .bind(agent_id)
+            .bind(started)
+            .bind(finished)
+            .bind(channel)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        relay_event(&pool, "444", None, relay_at, 300).await;
+        relay_event(&pool, "555", None, relay_at, 700).await;
+        // No turn covers this legacy row: counted only unfiltered.
+        relay_event(&pool, "111", None, relay_at, 50).await;
+        insert_event(
+            &pool,
+            "bridge_latency_spans",
+            "111",
+            Some("r-a1-1"),
+            relay_at,
+            serde_json::json!({ "turn_start_to_first_relay_ms": null, "turn_start_to_first_output_ms": 5 }),
+        )
+        .await;
+        insert_event(
+            &pool,
+            "relay_delivery",
+            "111",
+            Some("r-a1-1"),
+            relay_at,
+            serde_json::json!({ "turn_start_to_first_relay_ms": 1 }),
+        )
+        .await;
+
+        let relay = load(
+            &pool,
+            LatencyWindow::Day,
+            LatencyScope::DiscordRelay,
+            None,
+            now,
+        )
+        .await;
+        assert_eq!(relay["target_ms"], 30_000);
+        assert_eq!(relay["scope"], "discord_relay");
+        assert_eq!(relay["source"], "turn_bridge.turn_start_to_first_relay_ms");
+        assert_eq!(relay["buckets"][24]["count"], 7);
+        // 111's legacy row has no candidate turn and 555's has two agents.
+        assert_eq!(relay["unattributed_count"], 2);
+        assert_eq!(relay["buckets"][24]["max_ms"], 90_000);
+        let relay_a1 = load(
+            &pool,
+            LatencyWindow::Day,
+            LatencyScope::DiscordRelay,
+            Some("a1"),
+            now,
+        )
+        .await;
+        assert_eq!(relay_a1["buckets"][24]["count"], 4);
+        assert_eq!(relay_a1["unattributed_count"], 2);
+        assert_eq!(relay_a1["buckets"][24]["p50_ms"], 350);
+        assert_eq!(relay_a1["buckets"][24]["max_ms"], 600);
+        let relay_a2 = load(
+            &pool,
+            LatencyWindow::Day,
+            LatencyScope::DiscordRelay,
+            Some("a2"),
+            now,
+        )
+        .await;
+        assert_eq!(total_count(&relay_a2), 1);
+        assert_eq!(relay_a2["buckets"][24]["p50_ms"], 90_000);
+
+        pool.close().await;
+        db.drop().await;
+    }
+
+    /// Retention may delete a legacy relay row between the bucket read and the
+    /// unattributed count; one response must still describe one snapshot.
+    #[tokio::test]
+    async fn latency_range_unattributed_count_matches_buckets_across_retention_pg() {
+        let Some(db) = DispatchPostgresTestDb::try_create(
+            "agentdesk_latency_range_snapshot",
+            "telemetry latency-range snapshot",
+        )
+        .await
+        else {
+            eprintln!("SOFT-SKIP: telemetry latency-range snapshot requires PostgreSQL");
+            return;
+        };
+        // The open snapshot holds one connection while the sweep commits on another.
+        let pool = db.connect_and_migrate_with_max_connections(2).await;
+        let now: DateTime<Utc> = "2026-12-03T10:30:00Z".parse().unwrap();
+        relay_event(&pool, "999", None, now - Duration::days(2), 400).await;
+
+        let sweeper = pool.clone();
+        let racing = load_latency_range_observed(
+            &pool,
+            LatencyWindow::Week,
+            LatencyScope::DiscordRelay,
+            None,
+            now,
+            move || async move {
+                sqlx::query("DELETE FROM observability_events WHERE created_at < $1")
+                    .bind(now - Duration::days(1))
+                    .execute(&sweeper)
+                    .await
+                    .unwrap();
+            },
+        )
+        .await
+        .unwrap();
+        let racing = serde_json::to_value(racing).unwrap();
+        assert_eq!(
+            (total_count(&racing), racing["unattributed_count"].clone()),
+            (1, Value::from(1))
+        );
+
+        let after = load(
+            &pool,
+            LatencyWindow::Week,
+            LatencyScope::DiscordRelay,
+            None,
+            now,
+        )
+        .await;
+        assert_eq!(
+            (total_count(&after), after["unattributed_count"].clone()),
+            (0, Value::from(0))
+        );
+
+        pool.close().await;
+        db.drop().await;
+    }
 }

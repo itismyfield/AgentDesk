@@ -1,6 +1,6 @@
 use super::settings::{
     load_review_tuning_guidance, load_role_prompt, load_shared_prompt_for_profile,
-    render_peer_agent_guidance,
+    render_peer_agent_guidance, render_secretary_delegation,
 };
 use super::*;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest};
@@ -487,7 +487,7 @@ pub fn build_system_prompt_with_manifest(
             }
         }
 
-        // ReviewLite/Lite: skip shared operational context, long-term memory, and peer agents.
+        // ReviewLite/Lite skip long-term memory.
         if profile == DispatchProfile::Full {
             if let Some(catalog) = longterm_catalog
                 && dedupe_tracker.record("longterm_catalog", catalog)
@@ -513,30 +513,12 @@ pub fn build_system_prompt_with_manifest(
                     catalog,
                 ));
             }
-
-            if binding.peer_agents_enabled {
-                if let Some(peer_guidance) = if inspection {
-                    binding.inspection_peer_guidance()
-                } else {
-                    render_peer_agent_guidance(&binding.role_id)
-                } {
-                    system_prompt_owned.push_str("\n\n");
-                    system_prompt_owned.push_str(&peer_guidance);
-                    prompt_manifest_layers.push(prompt_manifest_layer(
-                        "peer_agent_directory",
-                        "settings.render_peer_agent_guidance",
-                        Some(format!("agent_id={}", binding.role_id)),
-                        PromptContentVisibility::AdkProvided,
-                        &peer_guidance,
-                    ));
-                }
-            }
         }
     } else if profile == DispatchProfile::Full {
         if let Some(sak) = shared_knowledge
             && dedupe_tracker.record("shared_knowledge", sak)
         {
-            // No role binding — Full still injects SAK (no LTM/peer agents to worry about)
+            // Full still injects SAK for an unbound channel.
             system_prompt_owned.push_str("\n\n");
             system_prompt_owned.push_str(sak);
             prompt_manifest_layers.push(prompt_manifest_layer(
@@ -545,6 +527,43 @@ pub fn build_system_prompt_with_manifest(
                 Some("unbound_channel".to_string()),
                 PromptContentVisibility::AdkProvided,
                 sak,
+            ));
+        }
+    }
+
+    if profile == DispatchProfile::Full {
+        let role_id = role_binding.map(|binding| binding.role_id.as_str());
+        let guidance = if let Some(section) = render_secretary_delegation(channel_id, role_id) {
+            Some((
+                "secretary_delegation",
+                "settings.render_secretary_delegation",
+                section,
+            ))
+        } else if let Some(binding) = role_binding.filter(|binding| binding.peer_agents_enabled) {
+            let section = if inspection {
+                binding.inspection_peer_guidance()
+            } else {
+                render_peer_agent_guidance(&binding.role_id)
+            };
+            section.map(|section| {
+                (
+                    "peer_agent_directory",
+                    "settings.render_peer_agent_guidance",
+                    section,
+                )
+            })
+        } else {
+            None
+        };
+        if let Some((layer_name, source, section)) = guidance {
+            system_prompt_owned.push_str("\n\n");
+            system_prompt_owned.push_str(&section);
+            prompt_manifest_layers.push(prompt_manifest_layer(
+                layer_name,
+                source,
+                role_id.map(|id| format!("agent_id={id}")),
+                PromptContentVisibility::AdkProvided,
+                &section,
             ));
         }
     }

@@ -917,12 +917,12 @@ mod tests {
             provider: "codex".to_string(),
             channels: AgentChannels::new().with(
                 "claude",
-                AgentChannel::Detailed(AgentChannelConfig {
+                AgentChannel::Detailed(Box::new(AgentChannelConfig {
                     id: Some(channel_id.to_string()),
                     provider: Some("claude".to_string()),
                     runtime: runtime.map(str::to_string),
                     ..AgentChannelConfig::default()
-                }),
+                })),
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
@@ -941,12 +941,12 @@ mod tests {
             provider: "codex".to_string(),
             channels: AgentChannels::new().with(
                 "claude",
-                AgentChannel::Detailed(AgentChannelConfig {
+                AgentChannel::Detailed(Box::new(AgentChannelConfig {
                     id: Some(channel_id.to_string()),
                     provider: Some("claude".to_string()),
                     tui_hosting,
                     ..AgentChannelConfig::default()
-                }),
+                })),
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
