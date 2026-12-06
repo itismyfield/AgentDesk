@@ -97,10 +97,7 @@ pub async fn sweep_boot(shared: &SharedData, channel: ChannelId) {
 }
 
 /// A committed queue exit can leave only the persisted early reaction to recover.
-pub async fn sweep_boot_outside_recovery(
-    shared: &SharedData,
-    recovering: &HashSet<ChannelId>,
-) {
+pub async fn sweep_boot_outside_recovery(shared: &SharedData, recovering: &HashSet<ChannelId>) {
     for target in shared
         .turn_view_reconciler
         .persisted_accept_pending(shared, None)

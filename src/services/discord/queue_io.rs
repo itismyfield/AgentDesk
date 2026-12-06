@@ -119,11 +119,7 @@ pub(in crate::services::discord) async fn clear_exited_early(
     clear_discarded_early(shared, channel, &ids).await;
 }
 
-pub async fn clear_discarded_early(
-    shared: &SharedData,
-    channel: ChannelId,
-    ids: &[MessageId],
-) {
+pub async fn clear_discarded_early(shared: &SharedData, channel: ChannelId, ids: &[MessageId]) {
     #[cfg(unix)]
     Box::pin(input_owner::early_pending::clear_left(
         shared,
