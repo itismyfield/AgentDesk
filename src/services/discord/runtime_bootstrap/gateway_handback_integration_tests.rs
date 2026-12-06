@@ -1313,7 +1313,8 @@ async fn held_gateway_yields_on_the_first_keepalive_after_the_timed_hold_ends_pg
 
     clock.store(expires, Ordering::SeqCst);
     mock::advance_lease_keepalive().await;
-    await_within(fixture.unlock_observation(), WAIT_CAP).await;
+    // Bound real I/O to less than one more keepalive interval.
+    await_within(fixture.unlock_observation(), Duration::from_secs(10)).await;
     let home = await_within(
         try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude),
         WAIT_CAP,
