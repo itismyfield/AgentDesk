@@ -16,7 +16,11 @@ fn rows(turn: &str, text: &str) -> [serde_json::Value; 4] {
     ]
 }
 
-pub(super) fn terminal(path: &Path, turn: &str, text: &str) {
+pub(in crate::services::discord::runtime_bootstrap::o_writer_host) fn terminal(
+    path: &Path,
+    turn: &str,
+    text: &str,
+) {
     let rows = rows(turn, text);
     let message = format!("{turn}-{:x}", Sha256::digest(text.as_bytes()));
     let facts: Vec<_> = rows

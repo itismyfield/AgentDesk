@@ -3,10 +3,10 @@ use serde_json::json;
 
 fn pin(row: &mut InflightTurnState, terminal: &str) {
     let mut encoded = serde_json::to_value(&*row).unwrap();
+    encoded["runtime_kind"] = json!("process_backend");
+    encoded["tmux_session_name"] = serde_json::Value::Null;
     encoded["routine_presentation"] = json!({"policy":"claude_process_c1", "terminal":terminal});
     *row = serde_json::from_value(encoded).unwrap();
-    row.tmux_session_name = None;
-    row.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ProcessBackend);
     crate::services::discord::inflight::save_inflight_state(row).unwrap();
 }
 
@@ -197,12 +197,20 @@ fn i8117_restart_preserves_policy_evidence_and_raw_coordinates() {
     driver.inflight.last_offset = 5678;
     driver.inflight.response_sent_offset = 3;
     pin(&mut driver.inflight, "no_reply");
-    let raw = serde_json::to_value(&driver.inflight).unwrap();
+    let restored = crate::services::discord::inflight::load_inflight_state_read_only(
+        &ProviderKind::Claude,
+        DRIVER_CHANNEL_ID,
+    )
+    .unwrap();
+    assert_eq!(
+        restored.runtime_kind.map(|kind| kind.as_str()),
+        Some("process_backend")
+    );
+    let raw = serde_json::to_value(&restored).unwrap();
     assert_eq!(
         raw["routine_presentation"],
         json!({"policy":"claude_process_c1","terminal":"no_reply"})
     );
-    let restored: InflightTurnState = serde_json::from_value(raw.clone()).unwrap();
     assert_eq!(restored.full_response, "진행\nNO_REPLY");
     assert_eq!(restored.turn_start_offset, Some(1234));
     assert_eq!(restored.last_offset, 5678);

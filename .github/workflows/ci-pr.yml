@@ -1214,7 +1214,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 848002627c31b8d665a0b1488a436ba1c7df2eedbcfd3a67cd3f14f6105a8000
-          pin scripts/check-ci-runner-hardening.sh 7e412e9f5788f605e79b9e500346a5c3e3d2afdad97b5fa894bebaf54f220620
+          pin scripts/check-ci-runner-hardening.sh 28653f9f16ff086dc4f38a8514225a5af1c69d1ba279156acffd49294731c552
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks

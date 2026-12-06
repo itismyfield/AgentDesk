@@ -1,0 +1,50 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionTranscriptEventKind {
+    User,
+    Assistant,
+    Thinking,
+    ToolUse,
+    ToolResult,
+    Result,
+    Error,
+    Task,
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTranscriptEvent {
+    pub kind: SessionTranscriptEventKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id: Option<String>,
+    /// Milliseconds since the opener of the provider run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_ms: Option<i64>,
+}
+
+impl SessionTranscriptEvent {
+    pub fn new(kind: SessionTranscriptEventKind) -> Self {
+        Self {
+            kind,
+            tool_name: None,
+            summary: None,
+            content: String::new(),
+            status: None,
+            is_error: false,
+            span_id: None,
+            offset_ms: None,
+        }
+    }
+}
