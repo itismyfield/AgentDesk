@@ -922,7 +922,7 @@ fn is_read_only_shell(shell: &str) -> Option<bool> {
 
 fn unquote_shell_word(raw: &str) -> (String, bool) {
     let (mut out, mut q, mut it) = (String::new(), None, raw.chars());
-    let mut may_expand = false;
+    let mut may_expand = raw.starts_with('~');
     while let Some(c) = it.next() {
         match (q, c) {
             (None, '\'' | '"') => q = Some(c),
@@ -984,15 +984,18 @@ fn is_read_only_cmd(words: &[&str], sed_re: &regex::Regex) -> bool {
     if cmd == "printf" {
         return is_read_only_printf(raw);
     }
+    if cmd == "rg" {
+        // Expansion can introduce an option, and a preceding option can consume `--`.
+        return raw.iter().all(|word| {
+            let (arg, may_expand) = unquote_shell_word(word);
+            !may_expand && !arg.starts_with("--pre") && !arg.starts_with("--hostname-bin")
+        });
+    }
     let a: Vec<String> = raw.iter().map(|w| unquote_shell_word(w).0).collect();
     let short = |t: &str, ok: &str| {
         t.len() > 1 && t.starts_with('-') && t[1..].chars().all(|c| ok.contains(c))
     };
     match cmd {
-        // A preceding option can consume `--` as its value.
-        "rg" => a
-            .iter()
-            .all(|t| !t.starts_with("--pre") && !t.starts_with("--hostname-bin")),
         "sort" => a.iter().all(|t| match t.strip_prefix("--") {
             Some(l) => matches!(
                 l,
