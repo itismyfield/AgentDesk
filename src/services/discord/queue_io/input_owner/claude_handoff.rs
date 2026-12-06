@@ -323,13 +323,17 @@ fn front_tag(front: &Front) -> String {
     format!("front:{}:{}", front.1.message_id, front.1.queued_generation)
 }
 
-pub(in crate::services::discord) fn retry_now_ms(channel: Channel) -> u64 {
+pub fn now_ms() -> u64 {
+    chrono::Utc::now().timestamp_millis().max(0) as u64
+}
+
+pub fn retry_now_ms(channel: Channel) -> u64 {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(now) = super::drive::test_clock::handoff_now(channel.get()) {
         return now;
     }
     let _ = channel;
-    chrono::Utc::now().timestamp_millis().max(0) as u64
+    now_ms()
 }
 
 /// Retry only after wrapper row and token cleanup; unrelated wakes still check the durable deadline.
