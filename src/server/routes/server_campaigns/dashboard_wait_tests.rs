@@ -461,3 +461,66 @@ mod human_waits {
         assert!(unavailable.get("waits").is_none());
     }
 }
+
+#[tokio::test]
+async fn queue_status_reports_required_and_satisfied_phase_gate_inputs_pg() {
+    let h = Harness::new().await;
+    sqlx::raw_sql(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('gate-agent', 'Gate Agent', 'claude', '999');
+         INSERT INTO auto_queue_runs (id, agent_id, status)
+         VALUES ('queue-run', 'gate-agent', 'active');",
+    )
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let passed =
+        json!({"checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}});
+    let unverified = json!({"verdict":"phase_gate_passed"});
+    let mut gate = crate::phase_gate::resolve_declaration_value("pr-confirm").unwrap();
+    gate["run_id"] = json!("queue-run");
+    for (id, phase, status, result) in [
+        ("passed", 0_i64, "completed", Some(&passed)),
+        ("waiting", 0, "pending", None),
+        ("failed", 0, "failed", Some(&passed)),
+        ("unverified", 0, "completed", Some(&unverified)),
+        ("other-phase", 1, "completed", Some(&passed)),
+    ] {
+        gate["batch_phase"] = json!(phase);
+        sqlx::query(
+            "WITH dispatch AS (
+                 INSERT INTO task_dispatches (id, to_agent_id, dispatch_type, status, context, result)
+                 VALUES ($1, 'gate-agent', 'phase-gate', $2, CAST($3 AS jsonb), CAST($4 AS jsonb))
+                 RETURNING id
+             )
+             INSERT INTO auto_queue_phase_gates (run_id, phase, dispatch_id)
+             SELECT 'queue-run', $5, id FROM dispatch",
+        )
+        .bind(id)
+        .bind(status)
+        .bind(json!({"phase_gate": &gate}).to_string())
+        .bind(result.map(Value::to_string))
+        .bind(phase)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    }
+    let (status, queue) = request(&h.app, "GET", "/queue/status", None).await;
+    assert_eq!(status, StatusCode::OK, "{queue}");
+    h.close().await;
+
+    let gates = queue["phase_gates"].as_array().unwrap();
+    assert_eq!(gates.len(), 5);
+    for gate in &gates[..4] {
+        assert_eq!(gate["phase"], 0);
+        let required = gate["required_inputs"].as_array().unwrap();
+        assert_eq!(required.len(), 4);
+        for id in ["passed", "waiting", "failed", "unverified"] {
+            assert!(required.contains(&json!(id)), "missing {id} in {gate}");
+        }
+        assert_eq!(gate["satisfied_inputs"], json!(["passed"]));
+    }
+    assert_eq!(gates[4]["phase"], 1);
+    assert_eq!(gates[4]["required_inputs"], json!(["other-phase"]));
+    assert_eq!(gates[4]["satisfied_inputs"], json!(["other-phase"]));
+}
