@@ -28,12 +28,89 @@ readonly RUNNER_MEMORY_STEPS_JSON='{
   "Upload runner memory": {"name":"Upload runner memory","if":"always()","continue-on-error":true,"timeout-minutes":2,"uses":"actions/upload-artifact@v4","with":{"name":"runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}","path":"${{ runner.temp }}/runner-memory","if-no-files-found":"warn","retention-days":7}}
 }'
 
-validate_runner_memory_wiring() {
-  if ! ruby - "$RUNNER_MEMORY_STEPS_JSON" "$pr_workflow" "$main_workflow" "$nightly_workflow" <<'RUBY'
+pr_workflow=".github/workflows/ci-pr.yml"
+main_workflow=".github/workflows/ci-main.yml"
+warm_workflow=".github/workflows/ci-windows-cache-warm.yml"
+nightly_workflow=".github/workflows/ci-nightly.yml"
+sccache_action=".github/actions/sccache-or-nothing/action.yml"
+
+early_helper_pins=()
+verify_helper_hash() {
+  early_helper_pins+=("$1" "$2")
+}
+
+verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 2f2fe3bffcd7555438f665eeab62a9c190e9c465fa452ed9072143d9fffb7748 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb af4838fbf9dec52de677a849ccad69fbe03ab7a469f6738c71e8716589ed71fe || exit 1
+verify_helper_hash .github/actions/pr-nextest-setup/action.yml 3a44b4a17d83d9716ac7e65369a802ecddd653538253b33a3e39244412200761 || exit 1
+verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py d2887b4312e2b19b91883b894ea06757c9d94700fb0635506ad3f259c2563edc || exit 1
+verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
+
+if ! command -v ruby >/dev/null 2>&1; then
+  error "ruby is required to validate workflow hardening structurally"
+  exit "$fail"
+fi
+
+# Run all structural checks in one Ruby process after verifying every helper pin.
+if ! ruby - \
+  "$pr_workflow" "$main_workflow" "$warm_workflow" "$nightly_workflow" "$sccache_action" \
+  "$RUNNER_MEMORY_STEPS_JSON" "$REQUIRED_CHECKS_JSON" "$REQUIRED_CHECK_MIRROR_SHA256" \
+  "$WSL_RUST_BUILD_RUNNER" "$WSL_NON_LIB_TEST_RUNNER" \
+  "${early_helper_pins[@]}" <<'RUBY'
 require "yaml"
 require "json"
-specs = JSON.parse(ARGV.shift)
-pr_path, main_path, nightly_path = ARGV
+require "digest"
+
+pr_workflow = ARGV.shift
+main_workflow = ARGV.shift
+warm_workflow = ARGV.shift
+nightly_workflow = ARGV.shift
+sccache_action = ARGV.shift
+runner_memory_steps_json = ARGV.shift
+required_checks_json = ARGV.shift
+required_check_mirror_sha256 = ARGV.shift
+wsl_rust_build_runner = ARGV.shift
+wsl_non_lib_test_runner = ARGV.shift
+early_helper_pins = ARGV.dup
+
+early_helper_pins.each_slice(2) do |helper, expected|
+  unless File.file?(helper)
+    warn "ERROR: missing #{helper}"
+    exit 1
+  end
+  actual = Digest::SHA256.file(helper).hexdigest
+  if actual != expected
+    warn "ERROR: #{helper} content hash mismatch: expected #{expected}, found #{actual}; review the helper and update this pin"
+    exit 1
+  end
+end
+
+require File.expand_path("scripts/ci/pr_nextest_wiring", Dir.pwd)
+require File.expand_path("scripts/ci/generated_artifact_steps", Dir.pwd)
+
+$file_text_cache = {}
+$yaml_doc_cache = {}
+$psych_root_cache = {}
+
+def cached_read(path)
+  $file_text_cache[path] ||= File.read(path)
+end
+
+def cached_yaml(path)
+  return $yaml_doc_cache[path] if $yaml_doc_cache.key?(path)
+
+  $yaml_doc_cache[path] = YAML.safe_load(cached_read(path), aliases: false, filename: path)
+end
+
+def cached_psych_root(path)
+  return $psych_root_cache[path] if $psych_root_cache.key?(path)
+
+  $psych_root_cache[path] = Psych.parse(cached_read(path), filename: path).root
+end
+
+def validate_runner_memory_wiring(memory_json, pr_path, main_path, nightly_path)
+specs = JSON.parse(memory_json)
 phases = {"rust_build" => ["Archive, list, compare and plan"], "base_compare" => ["Compare tests with the comparison base"], "pg15_owner_proof" => ["PostgreSQL 15 exact owner proof"], "lint" => ["just lint"], "scripts" => ["Run script checks"], "relay_authority_mutations" => ["Require relay-authority mutations to be killed"]}
 targets = {
   pr_path => phases,
@@ -42,7 +119,7 @@ targets = {
 }
 errors = []
 targets.each do |path, jobs_with_memory|
-  jobs = YAML.load_file(path).fetch("jobs", {})
+  jobs = cached_yaml(path).fetch("jobs", {})
   jobs.each do |job_id, job|
     steps = Array(job.is_a?(Hash) && job["steps"])
     observer_steps = steps.select { |step| step.is_a?(Hash) && specs.key?(step["name"]) }
@@ -80,40 +157,7 @@ targets.each do |path, jobs_with_memory|
 end
 errors.each { |message| warn message }
 exit(errors.empty? ? 0 : 1)
-RUBY
-  then
-    error "runner memory observers must retain their exact step shapes, jobs and boundaries"
-  fi
-}
-
-verify_helper_hash() {
-  local helper="$1" expected="$2" actual
-  if [ ! -f "$helper" ]; then
-    error "missing $helper"
-    return 1
-  fi
-  if ! actual="$(ruby -rdigest -e 'print Digest::SHA256.file(ARGV.fetch(0)).hexdigest' "$helper")"; then
-    error "cannot hash $helper"
-    return 1
-  fi
-  if [ "$actual" != "$expected" ]; then
-    error "$helper content hash mismatch: expected $expected, found $actual; review the helper and update this pin"
-    return 1
-  fi
-}
-
-validate_pr_debug_envs() {
-  if ! command -v ruby >/dev/null 2>&1; then
-    error "ruby is required to validate $pr_workflow structurally"
-    return
-  fi
-
-  if ! ruby - "$pr_workflow" "$RUNNER_MEMORY_STEPS_JSON" "$WSL_RUST_BUILD_RUNNER" <<'RUBY'
-require "yaml"
-require "json"
-require "digest"
-
-require File.expand_path("scripts/ci/pr_nextest_wiring", Dir.pwd)
+end
 
 def raw_yaml_node(node)
   case node
@@ -291,12 +335,12 @@ def execution_contract(snapshot, expected)
   canonical_yaml(snapshot) == canonical_yaml(expected)
 end
 
-path = ARGV.fetch(0)
-memory_specs = JSON.parse(ARGV.fetch(1))
+def validate_pr_debug_envs(path, memory_json, wsl_rust_build_runner)
+memory_specs = JSON.parse(memory_json)
 gate_sha256 = Digest::SHA256.file("scripts/check-ci-runner-hardening.sh").hexdigest
 begin
-  document = YAML.load_file(path)
-  yaml_root = Psych.parse_file(path).root
+  document = cached_yaml(path)
+  yaml_root = cached_psych_root(path)
   raw_document = raw_yaml_node(yaml_root)
 rescue StandardError => error
   warn "#{path}: cannot parse YAML: #{error.message}"
@@ -770,7 +814,7 @@ jobs.each do |job_id, job|
   end
 end
 
-targets = PrNextestWiring.targets(ARGV.fetch(2)).merge({
+targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
   "check_fast_cross_os" => {
     "label" => "cross-OS job",
     "name" => 'Fast check + non-PG tests (${{ matrix.os }})',
@@ -987,45 +1031,14 @@ end
 
 errors.each { |message| warn "#{path}: #{message}" }
 exit(errors.empty? ? 0 : 1)
-RUBY
-  then
-    error "$pr_workflow must preserve target-job debug stripping without step overrides"
-  fi
-}
+end
 
-pr_workflow=".github/workflows/ci-pr.yml"
-main_workflow=".github/workflows/ci-main.yml"
-warm_workflow=".github/workflows/ci-windows-cache-warm.yml"
-nightly_workflow=".github/workflows/ci-nightly.yml"
-sccache_action=".github/actions/sccache-or-nothing/action.yml"
-verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 2f2fe3bffcd7555438f665eeab62a9c190e9c465fa452ed9072143d9fffb7748 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb af4838fbf9dec52de677a849ccad69fbe03ab7a469f6738c71e8716589ed71fe || exit 1
-verify_helper_hash .github/actions/pr-nextest-setup/action.yml 3a44b4a17d83d9716ac7e65369a802ecddd653538253b33a3e39244412200761 || exit 1
-verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py d2887b4312e2b19b91883b894ea06757c9d94700fb0635506ad3f259c2563edc || exit 1
-verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
-ruby scripts/ci/preinstalled_tools_wiring.rb .github/workflows/ci-pr.yml .github/workflows/ci-main.yml || error "self-hosted install-action steps must sit behind a matching preinstalled-tool check"
-validate_runner_memory_wiring
-validate_main_script_check_shards() {
-  if ! ruby scripts/ci/main_script_check_shards.rb "$main_workflow" "$RUNNER_MEMORY_STEPS_JSON"; then
-    error "$main_workflow must preserve fail-closed giant-file selector and evidence wiring across every script-check shard"
-  fi
-}
-validate_main_script_check_shards
-
-validate_main_lint_and_nextest() {
-  if ! ruby - "$main_workflow" "$pr_workflow" "$nightly_workflow" "$RUNNER_MEMORY_STEPS_JSON" <<'RUBY'
-require "yaml"
-require "json"
-require "digest"
-require File.expand_path("scripts/ci/pr_nextest_wiring", Dir.pwd)
-main_path, pr_path, nightly_path, memory_json = ARGV
+def validate_main_lint_and_nextest(main_path, pr_path, nightly_path, memory_json)
 memory_specs = JSON.parse(memory_json)
-main = YAML.load_file(main_path)
+main = cached_yaml(main_path)
 main_jobs = main.fetch("jobs", {})
-pr_jobs = YAML.load_file(pr_path).fetch("jobs", {})
-nightly_jobs = YAML.load_file(nightly_path).fetch("jobs", {})
+pr_jobs = cached_yaml(pr_path).fetch("jobs", {})
+nightly_jobs = cached_yaml(nightly_path).fetch("jobs", {})
 errors = []
 expected_concurrency = {"group" => 'ci-main-${{ github.ref }}', "cancel-in-progress" => false}
 errors << "main must retain its per-ref concurrency with cancel-in-progress disabled" unless main["concurrency"] == expected_concurrency
@@ -1123,19 +1136,11 @@ lib_run = /cargo nextest|test-postgres|cargo test --lib(?! --no-run)/
 errors << "nightly lib tests run only in rust_build, rust_tests, test_evidence and the native nextest-native.sh steps" unless nightly_jobs.none? { |job_id, job| !%w[rust_build rust_tests test_evidence].include?(job_id) && Array(job.is_a?(Hash) && job["steps"]).any? { |step| step.is_a?(Hash) && step["run"].to_s.match?(lib_run) } }
 errors.each { |message| warn "#{main_path}: #{message}" }
 exit(errors.empty? ? 0 : 1)
-RUBY
-  then
-    error "$main_workflow and $nightly_workflow must keep their lint and nextest contracts"
-  fi
-}
-validate_main_lint_and_nextest
+end
 
-validate_windows_cache_warm() {
-  if ! ruby - "$warm_workflow" "$pr_workflow" "$main_workflow" <<'RUBY'
-require "yaml"
-warm_path, pr_path, ci_main_path = ARGV
-warm = YAML.load_file(warm_path)
-pr = YAML.load_file(pr_path)
+def validate_windows_cache_warm(warm_path, pr_path, ci_main_path)
+warm = cached_yaml(warm_path)
+pr = cached_yaml(pr_path)
 errors = []
 label = "#{warm_path} job windows_cache_warm"
 job = warm.fetch("jobs", {})["windows_cache_warm"]
@@ -1153,7 +1158,7 @@ errors << "#{warm_path}: push paths must be exactly #{warm_paths.inspect}" unles
 errors << "#{warm_path}: must keep exactly one daily schedule (cron \"30 16 * * *\")" unless trigger["schedule"] == [{"cron" => "30 16 * * *"}]
 # The PR side is READ_ONLY on purpose, so these are asserted directly rather than compared.
 errors << "#{warm_path}: sccache must write the shared GHA cache" unless warm.dig("env", "SCCACHE_GHA_ENABLED") == "true" && warm.dig("env", "SCCACHE_GHA_RW_MODE") == "READ_WRITE"
-errors << "#{ci_main_path}: windows_cache_warm moved to #{warm_path}; a second warm would double the Windows minutes" if YAML.load_file(ci_main_path).fetch("jobs", {}).key?("windows_cache_warm")
+errors << "#{ci_main_path}: windows_cache_warm moved to #{warm_path}; a second warm would double the Windows minutes" if cached_yaml(ci_main_path).fetch("jobs", {}).key?("windows_cache_warm")
 
 # rust-cache and sccache hash these env prefixes, so both workflows must agree.
 hashed = ->(env) { (env || {}).select { |key, _| key.to_s.match?(/\A(CARGO|CC|CFLAGS|CXX|CMAKE|RUST)/) } }
@@ -1201,19 +1206,11 @@ errors << "#{label}: must run on windows-latest" unless job["runs-on"] == "windo
 
 errors.each { |message| warn message }
 exit(errors.empty? ? 0 : 1)
-RUBY
-  then
-    error "$warm_workflow must warm the Windows cargo cache the PR Windows jobs restore"
-  fi
-}
-validate_windows_cache_warm
+end
 
 # During a GitHub release outage, sccache falls back to an uncached build and PR ripgrep
 # falls back to the OS package manager. Both fallbacks emit a warning annotation.
-validate_tool_download_fallbacks() {
-  if ! ruby - "$pr_workflow" "$main_workflow" "$sccache_action" <<'RUBY'
-require "yaml"
-pr_path, main_path, action_path = ARGV
+def validate_tool_download_fallbacks(pr_path, main_path, action_path)
 errors = []
 sccache_uses = "mozilla-actions/sccache-action@v0.0.10"
 local_action = "./.github/actions/sccache-or-nothing"
@@ -1251,7 +1248,7 @@ if action
   end
 end
 
-workflow_jobs = [pr_path, main_path].to_h { |path| [path, YAML.load_file(path).fetch("jobs", {})] }
+workflow_jobs = [pr_path, main_path].to_h { |path| [path, cached_yaml(path).fetch("jobs", {})] }
 workflow_jobs.each do |path, jobs|
   jobs.each do |job_id, job|
     Array(job.is_a?(Hash) ? job["steps"] : nil).each do |step|
@@ -1302,51 +1299,8 @@ end
 
 errors.each { |message| warn message }
 exit(errors.empty? ? 0 : 1)
-RUBY
-  then
-    error "$pr_workflow and $main_workflow must keep building when tool downloads fail"
-  fi
-}
-validate_tool_download_fallbacks
-
-workflow_files() {
-  find .github/workflows -maxdepth 1 -type f \
-    \( -name '*.yml' -o -name '*.yaml' \) -print0
-}
-
-validate_workflow_entries() {
-  while IFS= read -r -d '' workflow; do
-    error "$workflow must not be a symlink; workflow hardening requires regular files"
-  done < <(find .github/workflows -type l -print0)
-}
-
-validate_workflow_job_policy() {
-  if ! command -v ruby >/dev/null 2>&1; then
-    error "ruby is required to validate workflow jobs structurally"
-    return
-  fi
-
-  while IFS= read -r -d '' workflow; do
-    if ! ruby - "$workflow" "$main_workflow" "$pr_workflow" "$WSL_RUST_BUILD_RUNNER" "$WSL_NON_LIB_TEST_RUNNER" <<'RUBY'
-require "yaml"
-require "json"
-
-require File.expand_path("scripts/ci/pr_nextest_wiring", Dir.pwd)
-
-path, main_path, pr_path, wsl_rust_build_runner, wsl_non_lib_test_runner = ARGV
-begin
-  # Workflow aliases are intentionally unsupported. Rejecting them keeps every
-  # audited job definition local and explicit instead of expanding YAML graphs.
-  document = YAML.safe_load(File.read(path), aliases: false, filename: path)
-rescue StandardError => error
-  warn "#{path}: cannot parse YAML: #{error.message}"
-  exit 1
 end
-jobs = document.is_a?(Hash) ? document["jobs"] : nil
-unless jobs.is_a?(Hash)
-  warn "#{path}: jobs must be a YAML mapping"
-  exit 1
-end
+
 # Keep this explicit: deriving approval from workflow values would admit custom runners.
 HOSTED_RUNNER_LABELS = %w[ubuntu-latest ubuntu-24.04 ubuntu-22.04 macos-15 macos-latest windows-latest].freeze
 
@@ -1425,6 +1379,21 @@ def hosted_runner?(runner, job)
   end
 end
 
+def validate_workflow_job_policy(path, main_path, pr_path, wsl_rust_build_runner, wsl_non_lib_test_runner)
+begin
+  # Workflow aliases are intentionally unsupported. Rejecting them keeps every
+  # audited job definition local and explicit instead of expanding YAML graphs.
+  document = cached_yaml(path)
+rescue StandardError => error
+  warn "#{path}: cannot parse YAML: #{error.message}"
+  exit 1
+end
+jobs = document.is_a?(Hash) ? document["jobs"] : nil
+unless jobs.is_a?(Hash)
+  warn "#{path}: jobs must be a YAML mapping"
+  exit 1
+end
+
 implicit_retired_reference = jobs.values.any? do |job|
   next false unless job.is_a?(Hash)
 
@@ -1459,7 +1428,7 @@ unless non_string_job_ids.empty?
 end
 ambiguous_plain_job_ids = []
 duplicate_job_ids = []
-yaml_root = Psych.parse(File.read(path)).root
+yaml_root = cached_psych_root(path)
 if yaml_root.is_a?(Psych::Nodes::Mapping)
   jobs_node = yaml_root.children.each_slice(2).find do |key_node, _value_node|
     key_node.is_a?(Psych::Nodes::Scalar) && key_node.value == "jobs"
@@ -1488,32 +1457,7 @@ unless ambiguous_plain_job_ids.empty?
   warn "#{path}: ambiguous YAML plain job keys must be quoted or renamed: #{rendered_ids}"
   exit 1
 end
-RUBY
-    then
-      error "$workflow violates hosted runner or job ID policy"
-    fi
-  done < <(workflow_files)
-}
-
-# The branch-protection check name comes only from the required_contexts judge in ci-pr.yml; any other
-# job, workflow or checks writer could publish a result the judge never saw.
-validate_required_check_publishers() {
-  if ! command -v ruby >/dev/null 2>&1; then
-    error "ruby is required to validate required check publishers structurally"
-    return
-  fi
-
-  local workflows=()
-  while IFS= read -r -d '' workflow; do
-    workflows+=("$workflow")
-  done < <(workflow_files)
-
-  if ! ruby - "$pr_workflow" "$REQUIRED_CHECKS_JSON" "${workflows[@]}" <<'RUBY'
-require "yaml"
-require "json"
-
-pr_path, contexts_json, *workflow_paths = ARGV
-contexts = JSON.parse(contexts_json)
+end
 
 # One matrix substitution is allowed only when its static prefix/suffix cannot
 # render the required check name.
@@ -1542,10 +1486,14 @@ def publishes_context?(job_id, job, context)
     context.start_with?("#{name.strip} (") && context.end_with?(")")
 end
 
+# The branch-protection check name comes only from the required_contexts judge in ci-pr.yml; any other
+# job, workflow or checks writer could publish a result the judge never saw.
+def validate_required_check_publishers(pr_path, contexts_json, workflow_paths)
+contexts = JSON.parse(contexts_json)
 errors = []
 workflow_paths.each do |path|
   begin
-    document = YAML.safe_load(File.read(path), aliases: false, filename: path)
+    document = cached_yaml(path)
   rescue StandardError => error
     errors << "#{path}: cannot parse YAML: #{error.message}"
     next
@@ -1580,34 +1528,104 @@ end
 
 errors.each { |message| warn message }
 exit(errors.empty? ? 0 : 1)
-RUBY
-  then
-    error "$pr_workflow must publish the required check only from the required_contexts judge"
-  fi
-}
+end
 
-if [ ! -f "$pr_workflow" ]; then
-  error "missing $pr_workflow"
-fi
+had_error = false
+record_error = lambda do |message|
+  warn "ERROR: #{message}"
+  had_error = true
+end
+run_check = lambda do |error_message, &block|
+  begin
+    block.call
+  rescue SystemExit => e
+    record_error.call(error_message) unless e.status == 0
+  rescue StandardError => e
+    warn e.full_message
+    record_error.call(error_message)
+  end
+end
+run_script = lambda do |script_path, args, error_message|
+  run_check.call(error_message) do
+    saved = ARGV.dup
+    begin
+      ARGV.replace(args)
+      load File.expand_path(script_path, Dir.pwd)
+    ensure
+      ARGV.replace(saved)
+    end
+  end
+end
 
-verify_helper_hash scripts/required-check-mirror.sh "$REQUIRED_CHECK_MIRROR_SHA256" || true
+run_script.call(
+  "scripts/ci/preinstalled_tools_wiring.rb",
+  [pr_workflow, main_workflow],
+  "self-hosted install-action steps must sit behind a matching preinstalled-tool check",
+)
+run_check.call("runner memory observers must retain their exact step shapes, jobs and boundaries") do
+  validate_runner_memory_wiring(runner_memory_steps_json, pr_workflow, main_workflow, nightly_workflow)
+end
+run_script.call(
+  "scripts/ci/main_script_check_shards.rb",
+  [main_workflow, runner_memory_steps_json],
+  "#{main_workflow} must preserve fail-closed giant-file selector and evidence wiring across every script-check shard",
+)
+run_check.call("#{main_workflow} and #{nightly_workflow} must keep their lint and nextest contracts") do
+  validate_main_lint_and_nextest(main_workflow, pr_workflow, nightly_workflow, runner_memory_steps_json)
+end
+run_check.call("#{warm_workflow} must warm the Windows cargo cache the PR Windows jobs restore") do
+  validate_windows_cache_warm(warm_workflow, pr_workflow, main_workflow)
+end
+run_check.call("#{pr_workflow} and #{main_workflow} must keep building when tool downloads fail") do
+  validate_tool_download_fallbacks(pr_workflow, main_workflow, sccache_action)
+end
 
-validate_workflow_entries
+record_error.call("missing #{pr_workflow}") unless File.file?(pr_workflow)
 
-while IFS= read -r -d '' workflow; do
-  if grep -q 'RUSTC_WRAPPER=' "$workflow" && ! grep -q 'SCCACHE_GHA_ENABLED=' "$workflow"; then
-    error "$workflow clears RUSTC_WRAPPER but not SCCACHE_GHA_ENABLED"
-  fi
-done < <(workflow_files)
+mirror_helper = "scripts/required-check-mirror.sh"
+if !File.file?(mirror_helper)
+  record_error.call("missing #{mirror_helper}")
+else
+  actual_mirror = Digest::SHA256.file(mirror_helper).hexdigest
+  if actual_mirror != required_check_mirror_sha256
+    record_error.call("#{mirror_helper} content hash mismatch: expected #{required_check_mirror_sha256}, found #{actual_mirror}; review the helper and update this pin")
+  end
+end
 
-validate_workflow_job_policy
-validate_required_check_publishers
+Dir.glob(".github/workflows/**/*", File::FNM_DOTMATCH).select { |p| File.symlink?(p) }.sort.each do |workflow|
+  record_error.call("#{workflow} must not be a symlink; workflow hardening requires regular files")
+end
+
+workflows = Dir.glob(".github/workflows/*.{yml,yaml}", File::FNM_DOTMATCH).select { |p| File.file?(p) && !File.symlink?(p) }.sort
+workflows.each do |workflow|
+  content = cached_read(workflow)
+  if content.include?("RUSTC_WRAPPER=") && !content.include?("SCCACHE_GHA_ENABLED=")
+    record_error.call("#{workflow} clears RUSTC_WRAPPER but not SCCACHE_GHA_ENABLED")
+  end
+end
+
+workflows.each do |workflow|
+  run_check.call("#{workflow} violates hosted runner or job ID policy") do
+    validate_workflow_job_policy(workflow, main_workflow, pr_workflow, wsl_rust_build_runner, wsl_non_lib_test_runner)
+  end
+end
+run_check.call("#{pr_workflow} must publish the required check only from the required_contexts judge") do
+  validate_required_check_publishers(pr_workflow, required_checks_json, workflows)
+end
 
 # Superseded PR heads must release hosted runners immediately. Required
 # contexts remain fail-closed on the newest exact SHA; branch protection never
 # consumes the cancelled stale SHA's results.
-if [ -f "$pr_workflow" ]; then
-  validate_pr_debug_envs
+if File.file?(pr_workflow)
+  run_check.call("#{pr_workflow} must preserve target-job debug stripping without step overrides") do
+    validate_pr_debug_envs(pr_workflow, runner_memory_steps_json, wsl_rust_build_runner)
+  end
+end
+
+exit(had_error ? 1 : 0)
+RUBY
+then
+  fail=1
 fi
 
 exit "$fail"

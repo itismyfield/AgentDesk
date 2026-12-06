@@ -1228,6 +1228,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_script_checks_effective_execution_contract_covers_all_yaml_scopes(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
+        root_env = "env:\n  CARGO_TERM_COLOR: always\n"
+        scripts_marker = "  scripts:\n    name: Script checks runner\n"
+
         mutations = {
             "step shell": workflow.replace(
                 "      - name: Run script checks\n        shell: bash\n",
@@ -1239,6 +1242,42 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 "      - name: Run script checks\n"
                 "        working-directory: /tmp\n"
                 "        shell: bash\n",
+                1,
+            ),
+            "step env": workflow.replace(
+                "          PYTHON: python3\n",
+                "          PYTHON: /bin/true\n",
+                1,
+            ),
+            "job defaults shell": workflow.replace(
+                scripts_marker,
+                scripts_marker + "    defaults:\n      run:\n        shell: bash -n {0}\n",
+                1,
+            ),
+            "job defaults working-directory": workflow.replace(
+                scripts_marker,
+                scripts_marker
+                + "    defaults:\n      run:\n        working-directory: /tmp\n",
+                1,
+            ),
+            "job env": workflow.replace(
+                scripts_marker,
+                scripts_marker + "    env:\n      PYTHON: /bin/true\n",
+                1,
+            ),
+            "workflow defaults shell": workflow.replace(
+                root_env,
+                "defaults:\n  run:\n    shell: bash -n {0}\n\n" + root_env,
+                1,
+            ),
+            "workflow defaults working-directory": workflow.replace(
+                root_env,
+                "defaults:\n  run:\n    working-directory: /tmp\n\n" + root_env,
+                1,
+            ),
+            "workflow env": workflow.replace(
+                root_env,
+                "env:\n  PYTHON: /bin/true\n  CARGO_TERM_COLOR: always\n",
                 1,
             ),
             "previous GITHUB_ENV write": workflow.replace(
@@ -2157,14 +2196,36 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         probe = "name: Runner probe\non: push\njobs:\n  probe:\n    runs-on: macos-15\n    steps:\n      - run: echo ok\n"
         variants = {
             "scalar": "    runs-on: self-hosted\n",
+            "multiple-hosted-labels": "    runs-on: [ubuntu-latest, macos-15]\n",
+            "empty-runner-list": "    runs-on: []\n",
+            "group-hosted-label": "    runs-on: {group: macs, labels: macos-15}\n",
+            "nested-label-mapping": "    runs-on: {labels: {labels: macos-15}}\n",
+            "dynamic-axis": (
+                "    runs-on: ${{ matrix.os }}\n"
+                "    strategy:\n      matrix:\n        os: ${{ fromJSON(vars.RUNNERS) }}\n"
+            ),
             "matrix-custom-candidate": (
                 "    runs-on: ${{ matrix.os }}\n"
                 "    strategy:\n      matrix:\n        os: [ubuntu-latest, agentdesk-macos]\n"
+            ),
+            "matrix-list-candidate": (
+                "    runs-on: ${{ matrix.os }}\n"
+                "    strategy:\n      matrix:\n        os: [[ubuntu-latest]]\n"
+            ),
+            "matrix-base-missing-runner": (
+                "    runs-on: ${{ matrix.runner }}\n"
+                "    strategy:\n      matrix:\n        target: [linux]\n"
+                "        include: [{runner: macos-15}]\n"
             ),
             "matrix-policy-include-missing-runner": (
                 "    runs-on: ${{ matrix.runner }}\n"
                 "    strategy:\n      matrix:\n"
                 "        include: [{runner: macos-15}, {target: custom}]\n"
+            ),
+            "matrix-policy-excluded-custom": (
+                "    runs-on: ${{ matrix.os }}\n"
+                "    strategy:\n      matrix:\n        os: [ubuntu-latest, agentdesk-macos]\n"
+                "        exclude: [{os: agentdesk-macos}]\n"
             ),
         }
         # Exercise both workflow filename extensions.
@@ -2186,7 +2247,13 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_accepts_hosted_labels_and_repository_policy_static_matrices(self) -> None:
         variants = {
             "ubuntu-latest": "    runs-on: ubuntu-latest\n",
+            "label-mapping": "    runs-on: {labels: macos-15}\n",
             "label-mapping-singleton-list": "    runs-on: {labels: [ubuntu-latest]}\n",
+            "matrix-include-only": (
+                "    runs-on: ${{ matrix.runner }}\n"
+                "    strategy:\n      matrix:\n"
+                "        include: [{runner: macos-15}, {runner: ubuntu-22.04}]\n"
+            ),
             "matrix-axis-include-exclude": (
                 "    runs-on: ${{ matrix.os }}\n"
                 "    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n"
@@ -2206,7 +2273,13 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_distinguishes_retired_variable_reads_from_prose(self) -> None:
         variants = {
             "variable-prose": ("name", "Explain vars.MACOS_RUNNER retirement", True),
+            "quoted-literal": ("name", "${{ 'vars.MACOS_RUNNER' }}", True),
+            "quoted-if-literal": ("if", "contains('vars.MACOS_RUNNER', 'MACOS_RUNNER')", True),
             "actual-dot-read": ("env", {"RUNNER": "${{ vars.MACOS_RUNNER }}"}, False),
+            "actual-bracket-read": ("env", {"RUNNER": "${{ vars['MACOS_RUNNER'] }}"}, False),
+            "actual-case-read": ("env", {"RUNNER": "${{ VARS.macos_runner }}"}, False),
+            "actual-implicit-if": ("if", "vars.MACOS_RUNNER != ''", False),
+            "quoted-delimiter": ("name", "${{ format('}}', vars.MACOS_RUNNER) }}", False),
         }
         for name, (key, value, accepted) in variants.items():
             with self.subTest(case=name):
@@ -2498,8 +2571,10 @@ jobs:
     def test_fixed_surfaces_use_raw_github_scalar_values(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         judge = job_block(workflow, "required_contexts")
+        mutations = job_block(workflow, "relay_authority_mutations")
         cases = (
             ("plain yes is not the true boolean", judge, "        continue-on-error: true\n", "        continue-on-error: yes\n"),
+            ("job timeout octal alias is not decimal 80", mutations, "    timeout-minutes: 80\n", "    timeout-minutes: 0120\n"),
         )
         for label, job, old, new in cases:
             with self.subTest(case=label):
