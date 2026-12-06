@@ -378,7 +378,9 @@ CENSUS: dict[str, tuple[str, ...]] = {
 # claim: a body is sent here (`claim_then_send`, or a RAW_CLAIM_SITES claim). peek: only read.
 EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     "src/services/discord/queue_io/input_owner/claude_handoff.rs": ("busy_output_ready:peek",),
-    "src/services/discord/tmux_watcher/terminal_relay_plan.rs": ("run_terminal_relay_plan:peek",),
+    "src/services/discord/tmux_watcher/terminal_relay_plan.rs": (
+        "run_terminal_relay_plan_with_evidence_budget:peek",
+    ),
     "src/services/discord/inflight/clear_store/herdr_row_end.rs": ("o_still_owns:peek",),
     "src/services/discord/turn_end_summary.rs": ("post_live:peek",),
     "src/services/discord/footer_view_reconciler/mod.rs": (
