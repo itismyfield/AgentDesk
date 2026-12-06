@@ -331,9 +331,19 @@ async fn restart_cases(phase: &Phase) -> usize {
     assert_eq!(cases.len(), RESTART_CASES);
     let reference = std::env::var_os(REFERENCE).is_some();
     // Keep case numbers stable when the reference run omits cases it cannot compare.
-    let cases: Vec<_> = cases.into_iter().enumerate()
-        .filter(|(_, (_, expect))| !reference || *expect == Expect::Legacy).collect();
-    assert_eq!(cases.len(), if reference { REFERENCE_CASES } else { RESTART_CASES });
+    let cases: Vec<_> = cases
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, expect))| !reference || *expect == Expect::Legacy)
+        .collect();
+    assert_eq!(
+        cases.len(),
+        if reference {
+            REFERENCE_CASES
+        } else {
+            RESTART_CASES
+        }
+    );
     let (mut guards, mut warm) = (Vec::new(), Vec::new());
     for &(n, (kind, _)) in &cases {
         let channel = ChannelId::new(BASE + n as u64);

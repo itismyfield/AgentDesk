@@ -492,7 +492,9 @@ pub fn schedule(shared: Shared, channel: Channel, id: String, failures: u32) {
 }
 async fn wait_retry(channel: Channel, now: u64, delay: u64) {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(wait) = super::drive::test_clock::wait_until(channel.get(), now.saturating_add(delay)) {
+    if let Some(wait) =
+        super::drive::test_clock::wait_until(channel.get(), now.saturating_add(delay))
+    {
         return wait.await;
     }
     let _ = (channel, now);

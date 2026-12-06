@@ -365,7 +365,9 @@ pub mod test_clock {
         Some(start + at.elapsed().as_millis() as u64)
     }
 
-    pub(in crate::services::discord::queue_io::input_owner) fn manual_now(channel: u64) -> Option<u64> {
+    pub(in crate::services::discord::queue_io::input_owner) fn manual_now(
+        channel: u64,
+    ) -> Option<u64> {
         let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
         let Clock::Manual { now, .. } = clocks.get(&channel)? else {
             return None;
@@ -387,17 +389,30 @@ pub mod test_clock {
 
     impl Drop for Manual {
         fn drop(&mut self) {
-            CLOCKS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.channel);
+            CLOCKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.channel);
         }
     }
 
     pub fn manual(channel: u64, start: u64) -> Manual {
         let (now, reader) = watch::channel(start);
         let (deadlines, receiver) = mpsc::unbounded_channel();
-        let clock = Clock::Manual { now: reader, deadlines };
-        let previous = CLOCKS.lock().unwrap_or_else(|e| e.into_inner()).insert(channel, clock);
+        let clock = Clock::Manual {
+            now: reader,
+            deadlines,
+        };
+        let previous = CLOCKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(channel, clock);
         assert!(previous.is_none(), "clock already installed for {channel}");
-        Manual { channel, now, deadlines: receiver }
+        Manual {
+            channel,
+            now,
+            deadlines: receiver,
+        }
     }
 
     pub(in crate::services::discord::queue_io::input_owner) fn wait_until(
