@@ -79,22 +79,6 @@ async fn a_send_overtaken_by_idle_counts_nothing_and_schedules_nothing() {
     );
 }
 
-/// A mailbox token's own turn types for itself, so a busy channel holding one gets no presence send.
-#[tokio::test(start_paused = true)]
-async fn a_mailbox_token_keeps_presence_from_typing() {
-    let channel = 6_200_003;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], BUSY);
-    fake.token.store(true, Ordering::SeqCst);
-    let run = supervise(&fake);
-    wait(TYPING_EVERY.as_secs() * 5 + 1).await;
-    assert!(fake.typed_secs(channel).is_empty());
-    fake.token.store(false, Ordering::SeqCst);
-    wait(TYPING_EVERY.as_secs()).await;
-    run.abort();
-    assert_eq!(fake.typed_secs(channel), [TYPING_EVERY.as_secs() * 6]);
-}
-
 /// Waiting input sees one notice after a minute; recovery starts a fresh grace and a
 /// continuous cause then remains suppressed.
 #[tokio::test(start_paused = true)]

@@ -1,9 +1,13 @@
 use super::legacy_state::DLQ_TASKS;
+use super::terminal_relay_plan::{
+    TERMINAL_EVIDENCE_BUDGET, run_terminal_relay_plan_with_evidence_budget,
+};
 use super::*;
 use crate::services::cluster::stream_relay::RelayProducer;
 use crate::services::discord::inflight::{load_inflight_state, save_inflight_state};
 use crate::services::discord::outbound::o_delivery_evidence::tests::{Fixture, bounded};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 pub async fn flush_dlq_tasks() {
     let tasks = DLQ_TASKS.with(|tasks| std::mem::take(&mut *tasks.borrow_mut()));
@@ -82,7 +86,7 @@ fn production_watcher_nonce(
     nonce
 }
 
-pub async fn plan(
+pub fn plan(
     f: &Fixture,
     shared: &Arc<SharedData>,
     http: &Arc<serenity::Http>,
@@ -91,6 +95,26 @@ pub async fn plan(
     target: &mut Option<SessionBoundRelayAckTarget>,
     mirrored: bool,
     frame: impl Into<EvidenceFrame>,
+) -> impl Future<Output = ()> {
+    plan_with_evidence_budget(
+        f,
+        shared,
+        http,
+        before,
+        producer,
+        target,
+        (mirrored, frame, None),
+    )
+}
+
+pub async fn plan_with_evidence_budget(
+    f: &Fixture,
+    shared: &Arc<SharedData>,
+    http: &Arc<serenity::Http>,
+    before: Option<InflightTurnState>,
+    producer: Option<RelayProducer>,
+    target: &mut Option<SessionBoundRelayAckTarget>,
+    (mirrored, frame, budget): (bool, impl Into<EvidenceFrame>, Option<Duration>),
 ) {
     let EvidenceFrame {
         turn_start,
@@ -173,11 +197,13 @@ pub async fn plan(
         status_panel_msg_id: None,
     };
     let sends = f.sends.load(Ordering::SeqCst);
-    let TerminalRelayPlanOutcome::Proceed(result) = bounded(
-        "run_terminal_relay_plan",
-        run_terminal_relay_plan(&context, locals, &mut state),
-    )
-    .await
+    let relay = Box::pin(run_terminal_relay_plan_with_evidence_budget(
+        &context,
+        locals,
+        &mut state,
+        budget.unwrap_or(TERMINAL_EVIDENCE_BUDGET),
+    ));
+    let TerminalRelayPlanOutcome::Proceed(result) = bounded("run_terminal_relay_plan", relay).await
     else {
         panic!("orphan seam bypassed")
     };
