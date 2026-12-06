@@ -62,6 +62,51 @@ pub fn registration_capabilities(capabilities: &Value) -> Value {
 static GATEWAY_WAITER_PROVIDERS: LazyLock<RwLock<BTreeMap<String, usize>>> =
     LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
+static GATEWAY_CANDIDATES: RwLock<BTreeMap<String, BTreeMap<String, usize>>> =
+    RwLock::new(BTreeMap::new());
+
+/// Advertise a gateway candidate while its startup, serving, or retry task lives.
+pub struct GatewayCandidate {
+    provider: String,
+    token_hash: String,
+}
+
+impl GatewayCandidate {
+    pub fn register(provider: &str, token_hash: &str) -> Self {
+        let mut candidates = GATEWAY_CANDIDATES
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *candidates
+            .entry(provider.to_owned())
+            .or_default()
+            .entry(token_hash.to_owned())
+            .or_default() += 1;
+        Self {
+            provider: provider.to_owned(),
+            token_hash: token_hash.to_owned(),
+        }
+    }
+}
+
+impl Drop for GatewayCandidate {
+    fn drop(&mut self) {
+        let mut candidates = GATEWAY_CANDIDATES
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(tokens) = candidates.get_mut(&self.provider) {
+            if let Some(count) = tokens.get_mut(&self.token_hash) {
+                *count -= 1;
+                if *count == 0 {
+                    tokens.remove(&self.token_hash);
+                }
+            }
+            if tokens.is_empty() {
+                candidates.remove(&self.provider);
+            }
+        }
+    }
+}
+
 pub fn register_intake_worker_provider(provider: &str) {
     let provider = provider.trim().to_ascii_lowercase();
     if provider.is_empty() {
@@ -183,6 +228,13 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     // Only the registration upsert writes this key; a copied config value must not stand in for it.
     capabilities.remove(RUNNING_BUILD_KEY);
     super::readiness::publish(&mut capabilities);
+    let candidates = GATEWAY_CANDIDATES.read().unwrap_or_else(|e| e.into_inner());
+    let token_hashes: BTreeMap<_, _> = candidates
+        .iter()
+        .map(|(provider, tokens)| (provider, tokens.keys().collect::<Vec<_>>()))
+        .collect();
+    capabilities.insert("discord_gateway_candidates".to_owned(), json!(token_hashes));
+    drop(candidates);
     super::machine_resources::publish(&mut capabilities);
     super::execution_capacity::publish(&mut capabilities);
     let providers = active_intake_worker_providers();
