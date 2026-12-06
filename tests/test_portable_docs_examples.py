@@ -68,6 +68,18 @@ class PortableDocsExamplesTests(unittest.TestCase):
                 text = self.read(relative_path)
                 self.assertIsNone(SPECIFIC_USER_HOME.search(text))
 
+    def test_session_naming_probe_uses_synthetic_discord_id(self):
+        text = self.read("docs/session-naming.design.md")
+        appendix = re.search(r"(?ms)^# 부록 D\.[^\n]*\n(.*?)^# 부록 E\.", text)
+        self.assertIsNotNone(appendix, "session naming probe appendix is missing")
+        discord_ids = set(DISCORD_ID.findall(appendix.group(1)))
+        # The long-label probe uses repeated digits to exercise byte limits.
+        discord_ids.difference_update({"1" * 20, "2" * 20})
+        self.assertTrue(
+            discord_ids == {"1234567890123456789"},
+            "the session naming probe must use the synthetic Discord ID throughout",
+        )
+
     def test_health_port_checklist_uses_synthetic_channel(self):
         text = self.read("docs/health-port-unification-checklist.md")
         verification = [
