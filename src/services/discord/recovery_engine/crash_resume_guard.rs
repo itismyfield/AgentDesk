@@ -181,6 +181,8 @@ mod tests {
 
     const REAL_OWNER: u64 = 100_000_000_000_000_022;
 
+    const FIXTURE_CHANNEL: u64 = 1_000_000_000_004_380_001;
+
     /// Build the #4380 stuck-row shape under an isolated `AGENTDESK_ROOT_DIR`
     /// tempdir (`InflightTurnState::new` resolves the runtime generation from the
     /// root and asserts a test never touches the live release store) and run the
@@ -198,7 +200,7 @@ mod tests {
 
         let mut state = InflightTurnState::new(
             ProviderKind::Claude,
-            1_479_671_301_387_059_200,
+            FIXTURE_CHANNEL,
             Some("adk-cc".to_string()),
             REAL_OWNER,
             1_520_972_895_491_325_952,
@@ -224,6 +226,7 @@ mod tests {
     #[test]
     fn resume_required_holds_for_the_readopted_crash_turn() {
         with_readopted_crash_turn(|state, _root| {
+            assert!(state.channel_id == FIXTURE_CHANNEL);
             assert!(
                 state.request_owner_user_id == 100_000_000_000_000_022,
                 "the re-adopted crash turn must use the synthetic requester ID"

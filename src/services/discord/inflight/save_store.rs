@@ -121,6 +121,7 @@ impl std::fmt::Display for CreateNewInflightError {
 mod tests {
     use super::*;
     use crate::domain::lifecycle::InflightRestartMode;
+    use crate::services::discord::inflight::store::population_tests::second_handle_try_lock;
     use crate::services::provider::ProviderKind;
 
     struct EnvReset(Option<std::ffi::OsString>);
