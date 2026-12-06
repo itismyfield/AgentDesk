@@ -8,7 +8,7 @@ use axum::{
 use std::net::SocketAddr;
 
 use super::{AppState, legacy_health_error, parse_status_code};
-use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+use crate::api_caller_observability::RequestPrincipal;
 use crate::error::{AppError, ErrorCode};
 use crate::services::discord::announce_audit::AnnounceActor;
 
@@ -39,18 +39,18 @@ pub async fn send_to_agent_handler(
     principal: Option<Extension<RequestPrincipal>>,
     body: Bytes,
 ) -> Response {
-    let actor = if principal.is_some_and(|p| p.0.auth_strength == AuthStrength::ServerAdmin) {
-        AnnounceActor::ServerAdmin
-    } else if peer_addr.ip().is_loopback() {
-        AnnounceActor::Loopback
-    } else {
+    let actor = AnnounceActor::from_http(
+        principal.as_ref().map(|Extension(principal)| principal),
+        Some(peer_addr),
+    );
+    if matches!(actor, AnnounceActor::Unauthenticated) {
         return legacy_health_error(AppError::new(
             StatusCode::FORBIDDEN,
             ErrorCode::Policy,
             "auth_token required for non-loopback host",
         ))
         .into_response();
-    };
+    }
 
     let Some(registry) = state.health_registry.as_deref() else {
         return legacy_health_error(AppError::new(

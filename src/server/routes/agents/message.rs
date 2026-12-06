@@ -1,13 +1,14 @@
 use axum::{
     Extension, Json,
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::StatusCode,
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::net::SocketAddr;
 
 use super::{AppState, pg_required_response};
-use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+use crate::api_caller_observability::RequestPrincipal;
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 use crate::services::discord::agent_handoff::{AgentAnnounceRequest, send_agent_handoff};
 use crate::services::discord::announce_audit::AnnounceActor;
@@ -32,6 +33,7 @@ pub async fn agent_message(
     State(state): State<AppState>,
     Path(to_agent_id): Path<String>,
     principal: Option<Extension<RequestPrincipal>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<AgentMessageBody>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(pool) = state.pg_pool_ref() else {
@@ -48,7 +50,10 @@ pub async fn agent_message(
         Ok(channel_kind) => channel_kind,
         Err(error) => return bad_request(error),
     };
-    let actor = AnnounceActor::from(principal.map_or(AuthStrength::None, |p| p.0.auth_strength));
+    let actor = AnnounceActor::from_http(
+        principal.as_ref().map(|Extension(principal)| principal),
+        peer.map(|Extension(ConnectInfo(addr))| addr),
+    );
     match send_agent_handoff(
         registry,
         pool,

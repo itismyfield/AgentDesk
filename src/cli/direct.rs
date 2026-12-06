@@ -277,7 +277,7 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
     })
 }
 
-async fn run_command<F, Fut>(
+pub(super) async fn run_command<F, Fut>(
     with_health_registry: bool,
     _writes_db: bool,
     operation: F,
@@ -342,48 +342,46 @@ pub(crate) async fn cmd_send(
 }
 
 pub(crate) async fn cmd_send_to_agent(
+    state: AppState,
     request: crate::services::discord::agent_handoff::AgentAnnounceRequest<'_>,
     start_turn: bool,
-) -> Result<(), String> {
-    run_command(true, false, |state| async move {
-        let registry = state
-            .health_registry
-            .as_ref()
-            .ok_or_else(|| "Discord health registry not available".to_string())?;
-        let pool = state
-            .pg_pool_ref()
-            .ok_or_else(|| "postgres pool unavailable".to_string())?;
-        // #3556 — --start-turn and the default announce post are mutually
-        // exclusive: we either reserve a turn or post a message, never both.
-        if start_turn {
-            let response = crate::services::discord::agent_handoff::start_agent_handoff_turn(
-                registry,
-                pool,
-                request.from_agent_id,
-                request.to_agent_id,
-                request.message,
-                request.channel_kind,
-                request.prefix,
-                request.expect_reply,
-                Some("cli:send-to-agent".to_string()),
-                None,
-                None,
-            )
-            .await
-            .map_err(|error| error.one_line())?;
-            return Ok(response.to_value());
-        }
-        let response = crate::services::discord::agent_handoff::send_agent_handoff(
+) -> Result<Value, String> {
+    let registry = state
+        .health_registry
+        .as_ref()
+        .ok_or_else(|| "Discord health registry not available".to_string())?;
+    let pool = state
+        .pg_pool_ref()
+        .ok_or_else(|| "postgres pool unavailable".to_string())?;
+    // #3556 — --start-turn and the default announce post are mutually
+    // exclusive: we either reserve a turn or post a message, never both.
+    if start_turn {
+        let response = crate::services::discord::agent_handoff::start_agent_handoff_turn(
             registry,
             pool,
-            request,
-            crate::services::discord::announce_audit::AnnounceActor::direct_cli(),
+            request.from_agent_id,
+            request.to_agent_id,
+            request.message,
+            request.channel_kind,
+            request.prefix,
+            request.expect_reply,
+            Some("cli:send-to-agent".to_string()),
+            None,
+            None,
         )
         .await
         .map_err(|error| error.one_line())?;
-        Ok(response.to_value())
-    })
+        return Ok(response.to_value());
+    }
+    let response = crate::services::discord::agent_handoff::send_agent_handoff(
+        registry,
+        pool,
+        request,
+        crate::services::discord::announce_audit::AnnounceActor::direct_cli(),
+    )
     .await
+    .map_err(|error| error.one_line())?;
+    Ok(response.to_value())
 }
 
 pub(crate) async fn cmd_review_verdict(

@@ -1,4 +1,6 @@
-use adk_engine::api_caller_observability::AuthStrength;
+use std::net::SocketAddr;
+
+use adk_engine::api_caller_observability::{AuthStrength, RequestPrincipal};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -13,17 +15,17 @@ pub enum AnnounceActor {
     UnauthenticatedCli,
 }
 
-impl From<AuthStrength> for AnnounceActor {
-    fn from(strength: AuthStrength) -> Self {
-        match strength {
-            AuthStrength::ServerAdmin => Self::ServerAdmin,
-            AuthStrength::Loopback => Self::Loopback,
-            AuthStrength::None | AuthStrength::TailnetPeer => Self::Unauthenticated,
+impl AnnounceActor {
+    pub fn from_http(principal: Option<&RequestPrincipal>, peer: Option<SocketAddr>) -> Self {
+        if principal.is_some_and(|principal| principal.auth_strength == AuthStrength::ServerAdmin) {
+            Self::ServerAdmin
+        } else if peer.is_some_and(|addr| addr.ip().is_loopback()) {
+            Self::Loopback
+        } else {
+            Self::Unauthenticated
         }
     }
-}
 
-impl AnnounceActor {
     pub fn direct_cli() -> Self {
         #[cfg(unix)]
         {

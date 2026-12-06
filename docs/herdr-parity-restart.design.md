@@ -38,7 +38,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | 경로/소비자 | file:line | r1 기준선 동작·값·범위 |
 |---|---|---|
 | 슬래시 등록·인증 | `src/services/discord/commands/restart.rs:352`, `:312`, `:315`, `:318` | `cmd_restart` → auth → slash policy → 공통 `restart_channel` |
-| 텍스트 명령 | `src/services/discord/commands/text_commands.rs:129`, `src/services/discord/commands/restart.rs:336` | 인증된 intake의 `!restart`, 원 명령 메시지에 reply(`:343`) |
+| 텍스트 명령 | `src/services/discord/commands/text_commands.rs:124`, `src/services/discord/commands/restart.rs:336` | 인증된 intake의 `!restart`, 원 명령 메시지에 reply(`:343`) |
 | 공통 restart | `src/services/discord/commands/restart.rs:259`, `:272`, `:293` | 진행 알림 → reset → seed → 결과. host별 orchestration을 나눌 위치 |
 | 메모리 snapshot | `src/services/discord/commands/restart.rs:17`, `:45` | `NoActiveSession / ActiveSessionWithoutSessionId / ActiveSessionResumable`; 표시용 snapshot이지 실행 권한이 아님 |
 | reset 전 herdr 거절 | `src/services/discord/commands/restart.rs:218` | `managed_reset_refusal(...true,true,None)`가 cancel보다 먼저 실행됨 |
@@ -109,7 +109,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | 진입점/모듈 | 현재 file:line | B2a 실제 동작·후속 범위 |
 |---|---|---|
 | slash 등록·인증 | `src/services/discord/commands/restart.rs:380`, `:334`, `:337`, `:346` | interaction ID를 operation으로 사용. 기존 auth/slash policy 유지 |
-| `!restart` | `src/services/discord/commands/text_commands.rs:129`; `src/services/discord/commands/restart.rs:355`, `:371` | 기존 intake 뒤 message ID로 같은 공통 restart, 원 명령 메시지에 reply |
+| `!restart` | `src/services/discord/commands/text_commands.rs:124`; `src/services/discord/commands/restart.rs:355`, `:371` | 기존 intake 뒤 message ID로 같은 공통 restart, 원 명령 메시지에 reply |
 | Herdr 전용 분기 | `src/services/discord/commands/restart.rs:262`, `:283`, `:298`; `src/services/discord/commands/restart/herdr.rs:28` | cfg(unix) Herdr 설정 채널은 기존 tmux reset/seed 전에 child로 분기·return. global managed guard는 유지 |
 | Operation·Gate | `src/services/turn_orchestrator/restart_operation.rs:3`, `:10`; `src/services/discord/commands/restart/herdr.rs:39`, `:43`, `:46`, `:54` | provider/token namespace+channel+요청 ID, 완료 결과 먼저 조회/획득 뒤 재확인. 첫 프로세스 메모리만이며 seedless crash 뒤 영속 같은op 보장0 |
 | detached worker·결과 cache | `src/services/discord/commands/restart/herdr.rs:57`, `:58`, `:59`, `:65`, `:66`; `src/services/discord/queue_io/input_owner/restart_gate.rs:22`, `:76` | snapshot→warn→spawn→종료 결과 저장→Gate 해제. caller 취소에도 worker를 보존하는 범위는 spawn 뒤, warn await 전후까지 무조건 완료라고 주장하지 않음 |
