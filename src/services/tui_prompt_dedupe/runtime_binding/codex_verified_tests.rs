@@ -1696,17 +1696,21 @@ fn actual_fresh_selector_uses_canary_proof_and_other_channels_keep_newest_mtime(
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = std::sync::Arc::new(crate::services::provider::CancelToken::new());
         let deadline_token = cancel.clone();
-        let deadline = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            deadline_token
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::Release);
+        let result = std::thread::scope(|scope| {
+            let (_done, finished) = std::sync::mpsc::channel::<()>();
+            scope.spawn(move || {
+                if finished.recv_timeout(std::time::Duration::from_secs(2))
+                    == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    deadline_token.cancelled.store(true, std::sync::atomic::Ordering::Release);
+                }
+            });
+            crate::services::codex_tui::rollout_tail::tail_latest_rollout_for_cwd_with_handoff_for_tmux(
+                h.root.path(), std::time::UNIX_EPOCH, tx, Some(cancel.clone()), || false,
+                &h.context.tmux_session, Some(PROMPT),
+            )
         });
-        let result = crate::services::codex_tui::rollout_tail::tail_latest_rollout_for_cwd_with_handoff_for_tmux(
-            h.root.path(), std::time::UNIX_EPOCH, tx, Some(cancel), || false,
-            &h.context.tmux_session, Some(PROMPT),
-        );
-        deadline.join().unwrap();
+        assert!(!crate::services::provider::cancel_requested(Some(&cancel)), "selection hit its deadline");
         let result = result.expect("the selected owned source must complete before the deadline");
         let expected = if canary { ID } else { CHILD };
         assert_eq!(

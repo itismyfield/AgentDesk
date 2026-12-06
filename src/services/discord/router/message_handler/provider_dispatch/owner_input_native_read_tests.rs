@@ -1,6 +1,9 @@
 //! A start whose pane's native Claude turn runs or cannot be read waits unclaimed, or unsent once
 //! claimed, with a watch of that pane; when the pane reads idle it runs once as its own turn.
 use super::*;
+use crate::test_support::wait::{WAIT_CAP, await_within};
+use discord::queue_io::input_owner::drive::{Drive, wake};
+use tokio::sync::oneshot;
 
 #[path = "owner_input_codex_native_tests.rs"]
 pub(super) mod codex;
@@ -230,7 +233,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     ));
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{id}"));
     let headless = format!("[session-strategy] channel={id}");
-    let (drive, mut settled) = rig.drive();
+    let (mut drive, mut settled) = rig.drive();
     let held_watch = matches!(case, Read::Nameless | Read::Unlooked).then(|| drive.clone());
     if matches!(case, Read::UnsettledBootInput | Read::RestartedRow) {
         let blocker = RecoveryHold::install(&rig, case).await;
@@ -238,7 +241,10 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
-        use discord::queue_io::input_owner::drive::wake;
+        let final_pass = (case == Read::RestartedRow).then(|| {
+            let pass = DriveCompletion::install(&mut drive);
+            FinalPass::Wake(drive.clone(), pass)
+        });
         // Observe the real handoff on subsequent production wakes as well as on the initial drive.
         let observed = drive.clone();
         discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
@@ -256,7 +262,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         assert!(state["head_injection"].is_null());
 
         blocker.settle(&rig).await;
-        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append, final_pass).await;
         discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
             rig.channel,
             None,
@@ -404,12 +410,15 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         if case == Read::MarkedRow {
             RecoveryHold::install(&rig, case).await;
         }
+        let final_pass = (case == Read::CachedSource).then(|| {
+            FinalPass::Observe(DriveCompletion::install(&mut drive).next_pass())
+        });
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
         crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append, final_pass).await;
         if case == Read::MarkedRow {
             assert_eq!(origin_receipts(&pool, MARKED_ORIGIN).await, ["completed"]);
         }
@@ -459,7 +468,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
-        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append, None).await;
         drop(rig);
         pool.close().await;
         db.drop().await;
@@ -517,7 +526,24 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     if let Some(drive) = held_watch {
         observe_held_front(&rig, drive, &mut settled).await;
     } else {
-        let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
+        let completion = match final_pass {
+        Some(FinalPass::Observe(completion)) => Some(completion),
+        Some(FinalPass::Wake(drive, pass)) => {
+            assert_eq!(origin_receipts(pool, origin).await, ["completed"]);
+            let completion = pass.next_pass();
+            wake(drive);
+            Some(completion)
+        }
+        None => None,
+    };
+    let again = if let Some(completion) = completion {
+        await_within(completion, WAIT_CAP)
+            .await
+            .expect("the observed drive finishes its pass");
+        settled.try_recv().ok()
+    } else {
+        tokio::time::timeout(Duration::from_secs(6), settled.recv()).await.ok().flatten()
+    };
         assert!(again.is_err(), "handed while unreadable: {again:?}");
     }
     assert!(events(&rig.renderer).is_empty());
@@ -533,7 +559,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             shim.composer_ready();
         }
     }
-    runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+    runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append, None).await;
     drop(rig);
     pool.close().await;
     db.drop().await;
@@ -588,6 +614,42 @@ async fn observe_held_front(
     eprintln!("held front observation: {:?}", started.elapsed());
 }
 
+#[derive(Clone, Default)]
+struct DriveCompletion(Arc<std::sync::Mutex<Option<oneshot::Sender<()>>>>);
+
+impl DriveCompletion {
+    fn install(drive: &mut Arc<Drive>) -> Self {
+        let observer = Self::default();
+        let installed = observer.clone();
+        let drive = Arc::get_mut(drive).unwrap();
+        let previous = drive.settled.take();
+        drive.settled = Some(Arc::new(move || {
+            let done = installed.0.lock().unwrap().take();
+            let previous = previous.clone();
+            Box::pin(async move {
+                if let Some(previous) = previous {
+                    previous().await;
+                }
+                if let Some(done) = done {
+                    let _ = done.send(());
+                }
+            })
+        }));
+        observer
+    }
+
+    fn next_pass(&self) -> oneshot::Receiver<()> {
+        let (done, completion) = oneshot::channel();
+        *self.0.lock().unwrap() = Some(done);
+        completion
+    }
+}
+
+enum FinalPass {
+    Observe(oneshot::Receiver<()>),
+    Wake(Arc<Drive>, DriveCompletion),
+}
+
 /// The start, now on an idle pane, runs once as its own turn with no other wake: one Enter, one
 /// completed receipt, and an empty queue.
 async fn runs_once(
@@ -597,6 +659,7 @@ async fn runs_once(
     settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
     bridge: tokio::sync::oneshot::Receiver<()>,
     append: impl Fn(&str),
+    final_pass: Option<FinalPass>,
 ) {
     let outbox = pool.clone();
     let worker = tokio::spawn(async move {
@@ -642,7 +705,7 @@ async fn runs_once(
         "{}",
         rig.trace.text()
     );
-    assert!(!matches!(again, Ok(Some(_))), "a second handoff: {again:?}");
+    assert!(again.is_none(), "a second handoff: {again:?}");
     assert!(rig.state().await["items"].as_array().unwrap().is_empty());
 }
 

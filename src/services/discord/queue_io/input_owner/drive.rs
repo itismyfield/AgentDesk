@@ -337,11 +337,20 @@ pub mod test_clock {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
 
-    static CLOCKS: LazyLock<Mutex<HashMap<u64, (u64, tokio::time::Instant)>>> =
-        LazyLock::new(Mutex::default);
+    use tokio::sync::{mpsc, watch};
+
+    enum Clock {
+        Tokio(u64, tokio::time::Instant),
+        Manual {
+            now: watch::Receiver<u64>,
+            deadlines: mpsc::UnboundedSender<u64>,
+        },
+    }
+
+    static CLOCKS: LazyLock<Mutex<HashMap<u64, Clock>>> = LazyLock::new(Mutex::default);
 
     pub fn pin(channel: u64, start_ms: u64) {
-        let at = (start_ms, tokio::time::Instant::now());
+        let at = Clock::Tokio(start_ms, tokio::time::Instant::now());
         CLOCKS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -350,7 +359,59 @@ pub mod test_clock {
 
     pub(super) fn now(channel: u64) -> Option<u64> {
         let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        let (start, at) = clocks.get(&channel)?;
+        let Clock::Tokio(start, at) = clocks.get(&channel)? else {
+            return None;
+        };
         Some(start + at.elapsed().as_millis() as u64)
+    }
+
+    pub(in crate::services::discord::queue_io::input_owner) fn manual_now(channel: u64) -> Option<u64> {
+        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let Clock::Manual { now, .. } = clocks.get(&channel)? else {
+            return None;
+        };
+        Some(*now.borrow())
+    }
+
+    pub struct Manual {
+        channel: u64,
+        now: watch::Sender<u64>,
+        pub deadlines: mpsc::UnboundedReceiver<u64>,
+    }
+
+    impl Manual {
+        pub fn advance_to(&self, now: u64) {
+            self.now.send_replace(now);
+        }
+    }
+
+    impl Drop for Manual {
+        fn drop(&mut self) {
+            CLOCKS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.channel);
+        }
+    }
+
+    pub fn manual(channel: u64, start: u64) -> Manual {
+        let (now, reader) = watch::channel(start);
+        let (deadlines, receiver) = mpsc::unbounded_channel();
+        let clock = Clock::Manual { now: reader, deadlines };
+        let previous = CLOCKS.lock().unwrap_or_else(|e| e.into_inner()).insert(channel, clock);
+        assert!(previous.is_none(), "clock already installed for {channel}");
+        Manual { channel, now, deadlines: receiver }
+    }
+
+    pub(in crate::services::discord::queue_io::input_owner) fn wait_until(
+        channel: u64,
+        deadline: u64,
+    ) -> Option<impl Future<Output = ()>> {
+        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let Clock::Manual { now, deadlines } = clocks.get(&channel)? else {
+            return None;
+        };
+        let (mut now, deadlines) = (now.clone(), deadlines.clone());
+        Some(async move {
+            let _ = deadlines.send(deadline);
+            let _ = now.wait_for(|now| *now >= deadline).await;
+        })
     }
 }

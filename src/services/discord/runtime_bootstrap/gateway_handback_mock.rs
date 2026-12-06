@@ -5,9 +5,16 @@ use axum::{Json, Router, routing::get};
 
 pub(super) async fn advance_lease_keepalive() {
     // The lease interval is 15s. Resume before observing real PostgreSQL or gateway I/O.
+    struct ResumeTime;
+    impl Drop for ResumeTime {
+        fn drop(&mut self) {
+            tokio::time::resume();
+        }
+    }
+
     tokio::time::pause();
+    let _resume = ResumeTime;
     tokio::time::advance(Duration::from_secs(15)).await;
-    tokio::time::resume();
 }
 
 #[derive(Clone, Default)]
@@ -146,19 +153,12 @@ pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running
     pid
 }
 
-// The current-thread tests can jump the lease clock. Keep the PG observations on real time.
-async fn advance_keepalive_clock() {
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(15)).await;
-    tokio::time::resume();
-}
-
 pub(super) async fn observe_keepalives(fixture: &Fixture, count: usize) -> (i32, Instant) {
     let started = Instant::now();
     let pid = fixture.holder().await.expect("backup holds the lease");
     for _ in 0..count {
         let after = postgres_now(fixture).await;
-        advance_keepalive_clock().await;
+        advance_lease_keepalive().await;
         wait_for_keepalive(fixture, pid, after).await;
     }
     (pid, started)
@@ -186,7 +186,7 @@ pub(super) async fn advance_to_handback(fixture: &Fixture, (pid, started): (i32,
         Some(pid),
         "backup holds until handback"
     );
-    advance_keepalive_clock().await;
+    advance_lease_keepalive().await;
     fixture.unlock_observation().await;
     eprintln!("live waiter observation: {:?}", started.elapsed());
 }
