@@ -56,6 +56,7 @@ async fn a_legacy_key_in_hand_and_a_rowless_thread_decide_without_a_token_pg() {
 #[tokio::test]
 async fn thread_launch_decision_table_pg() {
     use super::super::test_support::InjectedPresenceGuard;
+    use super::super::thread_host::{Execution, NextHost, next_host};
     use super::super::thread_launch::{HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts};
     use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
     use HostPresence::{Missing, Present, ProbeFailed};
@@ -225,6 +226,19 @@ async fn thread_launch_decision_table_pg() {
             assert_eq!(
                 classify(facts.judge_with_fresh_policy(&ProviderKind::Codex, true)),
                 Tmux
+            );
+            // The synchronous caller receives the last judged execution as a separate input.
+            let mut other = endpoint.clone();
+            other.key = "other-endpoint".into();
+            assert_eq!(
+                next_host(channel, &Execution::Herdr(endpoint.clone())),
+                NextHost::Herdr,
+                "cached Herdr at the parent's endpoint"
+            );
+            assert_eq!(
+                next_host(channel, &Execution::Herdr(other)),
+                NextHost::Tmux,
+                "cached Herdr at a different endpoint"
             );
         }
         if entry == "Unread" {

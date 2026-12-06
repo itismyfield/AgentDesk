@@ -237,7 +237,7 @@ Each w1 counterexample was checked against the code coordinates in the table abo
 
 ### S2-J launch judgement
 
-The `S2ExecAll` and `S2ExecMain` results above describe the model. The Rust regression `thread_launch_decision_table_pg` exercises the seven entries and compares the policy with the flag off against the existing keyed decision. The cached decision on the base returns Tmux when the execution row is unreadable.
+The `S2ExecAll` and `S2ExecMain` results above describe the model. The Rust regression `thread_launch_decision_table_pg` exercises the seven entries and compares the policy with the flag off against the existing keyed decision. It also checks the synchronous base answers for cached Herdr executions at the parent's endpoint and at a different endpoint. The cached decision on the base returns Tmux when the execution row is unreadable.
 
 | Model entry or transition | Code and result |
 |---|---|
@@ -246,7 +246,7 @@ The `S2ExecAll` and `S2ExecMain` results above describe the model. The Rust regr
 | `LiveTmuxNoSel` → `LiveTmuxStaysTmux` | `src/services/session_host/tmux_host.rs:218` supplies presence. `src/services/session_host/thread_launch.rs:134` keeps a live session on Tmux even without a selector. |
 | `TmuxParentThread` → `LaunchHost` | `src/services/session_host/thread_host.rs:24` resolves the policy. `src/services/session_host/thread_launch.rs:70` selects Tmux. |
 | `SelUnknown` → `ReadRecovers` | `src/services/turn_host.rs:153` distinguishes missing and unread. `src/services/session_host/thread_launch.rs:86,123,135` holds on an unread row, an unqueried selector required for launch, or a failed tmux probe. |
-| `RetiredNative` → `LaunchHost` | `src/services/session_host/thread_launch.rs:106,134` checks the owner and endpoint before selecting Herdr Fresh. `src/services/turn_host.rs:142` supplies the completed return evidence that lets a retained selector keep Tmux. |
+| `RetiredNative` → `LaunchHost` | `src/services/session_host/thread_launch.rs:106,134` checks the owner before selecting Herdr Fresh and checks the endpoint when the row has a stored location. A Retired row without a location still goes through the tmux presence check. `src/services/turn_host.rs:142` supplies the completed return evidence that lets a retained selector keep Tmux. |
 | `Pending` and `Placed` → `Bound` | `src/services/session_host/thread_launch.rs:95,154` holds Pending and observes the verified Bound pane when enabled. `src/services/session_host/herdr_registry.rs:370` uses the registered read-only host. The flag-off Bound result follows the row verification in `src/services/turn_host.rs:349`. |
 
 | Entry point | S2-J path |
