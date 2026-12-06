@@ -102,14 +102,37 @@ mod greeting {
     };
     use crate::services::codex::herdr_turn::*;
     use crate::services::herdr_launch::{HerdrLaunch, HerdrLaunchEndpoint};
-    use crate::services::tui_o::store::spool::Cursor;
-    use crate::services::tui_prompt_dedupe::binding_events::SourceId;
+    use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
+    use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, CapturedContext, HookBindingEnvelope, PreparedIncarnation,
+    };
+    use crate::services::tui_prompt_dedupe::binding_events::{self, HookSignal, SourceId};
+    use crate::services::claude_tui::hook_server::observation_ingress::IngressOutcome;
+    use crate::services::tui_prompt_dedupe as dedupe;
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use std::path::PathBuf;
 
     const CHANNEL: u64 = 8_128_002;
+    const ENDED_NONCE: &str = "00112233445566778899aabbccddeeff";
+
+    struct BindingRoot(Option<PathBuf>);
+
+    impl BindingRoot {
+        fn enter(root: &Path) -> Self {
+            let restore = Self(binding_events::test_root());
+            binding_events::set_test_root(Some(root));
+            restore
+        }
+    }
+
+    impl Drop for BindingRoot {
+        fn drop(&mut self) {
+            binding_events::set_test_root(self.0.as_deref());
+        }
+    }
 
     pub(super) fn owner() -> HostedOwner {
         HostedOwner {
@@ -129,7 +152,7 @@ mod greeting {
             channel: owner.channel_id.clone(),
             provider: owner.provider.clone(),
             logical_key: owner.logical_key.clone(),
-            execution_nonce: "00112233445566778899aabbccddeeff".into(),
+            execution_nonce: ENDED_NONCE.into(),
             initial_source: None,
             baseline_event_seq: None,
         };
@@ -139,40 +162,117 @@ mod greeting {
         HostedRecord::Known(record)
     }
 
-    /// The ended rollout and the O cursor at `behind` bytes before its EOF.
-    pub(super) fn ended_source(behind: u64) -> (SourceId, PathBuf) {
+    /// Starts the ended rollout and, optionally, a predecessor whose output is still draining.
+    pub(super) fn ended_source(captured: bool, older_draining: bool) -> SourceId {
         let runtime = crate::config::runtime_root().unwrap();
+        let _bindings = BindingRoot::enter(&runtime);
+        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &runtime)
+            .unwrap()
+            .unwrap();
+        store
+            .begin_fixture_era(&[CHANNEL], chrono::Utc::now(), |channel| {
+                Ok(Initialized {
+                    channel,
+                    sources: Vec::new(),
+                    initial_anchor: 0,
+                    build_digest: "restart".into(),
+                    at: chrono::Utc::now(),
+                    policy_parent: None,
+                })
+            })
+            .unwrap();
+        let mut channel = store
+            .open_channel(&store.read_era().unwrap().unwrap(), CHANNEL)
+            .unwrap()
+            .unwrap();
+        if older_draining {
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let (old, _) = record_source(&runtime, &nonce);
+            channel.attach_source(&old).unwrap();
+        }
+        let (source, line) = record_source(&runtime, ENDED_NONCE);
+        channel.attach_source(&source).unwrap();
+        if captured {
+            let end = line.len() as u64 + 1;
+            let hash = hex::encode(Sha256::digest([line.as_slice(), b"\n"].concat()));
+            channel
+                .append_spool(
+                    &CaptureBatch {
+                        source: source.clone(),
+                        records: vec![CapturedRecord {
+                            start: 0,
+                            end,
+                            line,
+                        }],
+                        captured_through: end,
+                    },
+                    &hash,
+                )
+                .unwrap();
+        }
+        source
+    }
+
+    fn record_source(runtime: &Path, nonce: &str) -> (SourceId, Vec<u8>) {
         let native = uuid::Uuid::new_v4().to_string();
         let root = runtime.join("codex/sessions");
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join(format!("rollout-{native}.jsonl"));
-        let line = serde_json::json!({"type":"session_meta","payload":{
-            "id":native,"source":"cli","cwd":"/tmp","originator":"codex_cli_rs"}});
-        let bytes = format!("{line}\n").into_bytes();
-        std::fs::write(&path, &bytes).unwrap();
+        let now = chrono::Utc::now();
+        let line = serde_json::to_vec(&serde_json::json!({
+            "type":"session_meta","timestamp":now,"payload":{
+                "id":native,"timestamp":now,"source":"cli","cwd":"/tmp","originator":"codex_cli_rs"
+            }
+        }))
+        .unwrap();
+        std::fs::write(&path, [line.as_slice(), b"\n"].concat()).unwrap();
         let path = path.canonicalize().unwrap();
         let meta = std::fs::metadata(&path).unwrap();
+        let context = BindingContext {
+            schema: 1,
+            provider: "codex".into(),
+            created_at: now,
+            execution_nonce: nonce.into(),
+            tmux_session: owner().logical_key,
+            channel_id: Some(CHANNEL),
+            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            host: None,
+            launch_mode: "fresh".into(),
+            expected_native_session_id: None,
+            provider_root: Some(root),
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        };
+        let prepared = PreparedIncarnation::create(context.clone()).unwrap();
+        let logical = context.tmux_session.clone();
+        crate::services::tmux_common::stamp_spawn_markers(&logical, Some(&prepared)).unwrap();
+        dedupe::install_herdr_execution(&logical, nonce);
+        dedupe::register_codex_herdr_placeholder(&logical, CHANNEL);
+        let envelope = HookBindingEnvelope {
+            context: CapturedContext::Captured(context.into()),
+            observed: Default::default(),
+        };
+        let hook = HookSignal {
+            event: "session_start".into(),
+            source: Some("startup".into()),
+            transcript_path: Some(path.display().to_string()),
+            received_at: now,
+            published_at: None,
+        };
+        let result = dedupe::observe_codex_herdr_hook(&native, &hook, Some(&envelope));
+        dedupe::release_herdr_execution(&logical, nonce);
+        assert!(
+            matches!(result, Some(IngressOutcome::Durable(_))),
+            "{result:?}"
+        );
         let source = SourceId {
             session_id: native,
             path,
             dev: meta.dev(),
             ino: meta.ino(),
         };
-        let dir = runtime
-            .join("o_store")
-            .join(CHANNEL.to_string())
-            .join("cursor");
-        std::fs::create_dir_all(&dir).unwrap();
-        let cursor = Cursor {
-            source: source.clone(),
-            captured_through: meta.len() - behind,
-            prefix_hash: hex::encode(Sha256::digest(&bytes)),
-            retired: false,
-            transition_cleanup: None,
-        };
-        let file = dir.join("source.json");
-        std::fs::write(&file, serde_json::to_vec(&cursor).unwrap()).unwrap();
-        (source, file)
+        (source, line)
     }
 
     fn launch(row: &HostedRecord, greeting: bool) -> HerdrLaunch {
@@ -184,6 +284,7 @@ mod greeting {
         greeting: bool,
         effort: Option<restart_intent::EffortResume>,
     ) -> Result<HerdrLaunch, String> {
+        let _bindings = BindingRoot::enter(&crate::config::runtime_root().unwrap());
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://unused@127.0.0.1/unused")
             .unwrap();
@@ -225,7 +326,7 @@ mod greeting {
     #[tokio::test]
     async fn only_a_restart_greeting_resumes_the_ended_native_session_at_its_o_boundary() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let (source, _) = ended_source(0);
+        let source = ended_source(true, false);
         let row = retired();
         let ordinary = launch(&row, false);
         assert!(
@@ -263,14 +364,12 @@ mod greeting {
             "no O cursor names an ended session"
         );
         assert!(bare.expected_native_session_id.is_none());
-        let (_, cursor) = ended_source(1);
+        ended_source(false, false);
         let behind = launch(&row, true);
         assert!(
             !behind.resume && behind.resume_start.is_none(),
             "a cursor behind the ended EOF is never resumed from"
         );
-        std::fs::remove_file(cursor).unwrap();
-        ended_source(0);
         let mut live = retired();
         if let HostedRecord::Known(record) = &mut live {
             record.state = HostedState::Bound;
