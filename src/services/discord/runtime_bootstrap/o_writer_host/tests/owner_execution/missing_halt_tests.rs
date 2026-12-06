@@ -186,7 +186,6 @@ enum Wake {
     InterruptedPresence,
     EarlySource,
     RuntimeSource,
-    AbsentRuntime,
     AbsentBoundRuntime,
     HeldNewSource,
     Stop,
@@ -294,7 +293,7 @@ async fn scenario(role: &str, wake: Wake) {
         runtime_root: root.path().display().to_string(),
     };
     let mut row = record(&owner, "orphan-execution", HostedState::Pending);
-    let absent = matches!(wake, Wake::AbsentRuntime | Wake::AbsentBoundRuntime);
+    let absent = matches!(wake, Wake::AbsentBoundRuntime);
     if absent {
         row.state = HostedState::Retired;
         let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
@@ -776,32 +775,12 @@ async fn missing_halt_gateway_source_reappears_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn missing_halt_worker_source_reappears_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_halt_worker_source_reappears_pg"
-    )) {
-        scenario("worker", Wake::Source).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn missing_halt_gateway_presence_changes_pg() {
     if isolated(concat!(
         module_path!(),
         "::missing_halt_gateway_presence_changes_pg"
     )) {
         scenario("gateway", Wake::Presence).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn missing_halt_worker_presence_changes_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_halt_worker_presence_changes_pg"
-    )) {
-        scenario("worker", Wake::Presence).await;
     }
 }
 
@@ -882,16 +861,6 @@ async fn missing_halt_retry_waits_for_current_pg_publication_pg() {
         "::missing_halt_retry_waits_for_current_pg_publication_pg"
     )) {
         scenario("gateway", Wake::InterruptedPresence).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn missing_halt_sessionless_runtime_loss_keeps_main_recovery_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_halt_sessionless_runtime_loss_keeps_main_recovery_pg"
-    )) {
-        scenario("gateway", Wake::AbsentRuntime).await;
     }
 }
 

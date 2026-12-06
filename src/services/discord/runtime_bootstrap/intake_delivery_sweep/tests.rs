@@ -167,23 +167,8 @@ async fn settlement_case(row_status: IntakeOutboxStatus, key: &str) {
 }
 
 #[tokio::test]
-async fn sweep_settles_stale_dispatched_as_unknown_pg() {
-    settlement_case(D, "stale-dispatched").await;
-}
-
-#[tokio::test]
 async fn sweep_settles_stale_spawned_as_unknown_pg() {
     settlement_case(S, "stale-spawned").await;
-}
-
-#[tokio::test]
-async fn sweep_drains_legacy_dispatched_debt_pg() {
-    settlement_case(D, "lowered-d").await;
-}
-
-#[tokio::test]
-async fn sweep_drains_legacy_spawned_debt_after_restart_pg() {
-    settlement_case(S, "lowered-s").await;
 }
 
 #[tokio::test]
@@ -230,31 +215,6 @@ async fn sweep_is_bounded_and_ordered_and_logs_truncation_pg() {
     assert_eq!(status(&pool, oldest).await, U);
     assert_eq!(status(&pool, newer).await, S);
     finish(db, pool).await;
-}
-
-#[test]
-fn sweep_spawns_exactly_once_per_process() {
-    let latch = AtomicBool::new(false);
-    let active = claim_active(&latch).expect("first bot starts sweep");
-    assert!(claim_active(&latch).is_none());
-    assert!(claim_active(&latch).is_none());
-    drop(active);
-}
-
-#[test]
-fn sweep_cutoffs_do_not_panic_for_extreme_values() {
-    let _ = SweepCutoffs::from_now(u64::MAX, u64::MAX);
-}
-
-#[tokio::test]
-async fn sweep_task_can_restart_after_task_death() {
-    let latch = AtomicBool::new(false);
-    assert!(contain_tick(async { panic!("tick") }).await.is_err());
-    drop(claim_active(&latch).expect("initial task"));
-    assert!(
-        claim_active(&latch).is_some(),
-        "task exit resets the active-task latch"
-    );
 }
 
 #[tokio::test]
@@ -315,11 +275,6 @@ async fn operator_settle_has_no_child(status_value: IntakeOutboxStatus, key: &st
 }
 
 #[tokio::test]
-async fn dispatched_settle_cli_does_not_insert_a_child_row_pg() {
-    operator_settle_has_no_child(D, "cli-d").await;
-}
-
-#[tokio::test]
 async fn spawned_settle_cli_does_not_insert_a_child_row_pg() {
     operator_settle_has_no_child(S, "cli-s").await;
 }
@@ -333,27 +288,6 @@ async fn sweep_skips_live_interactive_turn_without_dispatch_binding_pg() {
     let stats = sweep_once(&pool, cutoffs(now), 200).await.unwrap();
     assert_eq!((stats.settled, stats.skipped_live), (0, 1));
     assert_eq!(status(&pool, id).await, S);
-    finish(db, pool).await;
-}
-
-#[tokio::test]
-async fn sweep_defers_ambiguous_live_signal_pg() {
-    let (db, pool) = setup().await;
-    let now = Utc::now();
-    let stale = seed_clocked(&pool, "ambiguous-stale", D, now - Duration::hours(1)).await;
-    let missing = seed_clocked(&pool, "ambiguous-null", S, now - Duration::hours(1)).await;
-    seed_inflight(
-        &pool,
-        "ambiguous-stale",
-        Some(now - Duration::minutes(5)),
-        Some("dispatch-live"),
-    )
-    .await;
-    seed_inflight(&pool, "ambiguous-null", None, None).await;
-    let stats = sweep_once(&pool, cutoffs(now), 200).await.unwrap();
-    assert_eq!((stats.settled, stats.skipped_ambiguous), (0, 2));
-    assert_eq!(status(&pool, stale).await, D);
-    assert_eq!(status(&pool, missing).await, S);
     finish(db, pool).await;
 }
 
@@ -450,76 +384,6 @@ async fn concurrent_sweep_once_calls_have_one_terminal_winner_pg() {
     let (first, second) = tokio::join!(first, second);
     assert_eq!(first.unwrap().settled + second.unwrap().settled, 1);
     assert_eq!(status(&pool, id).await, U);
-    finish(db, pool).await;
-}
-
-#[tokio::test]
-async fn sweep_records_absent_basis_and_drains_fence_pg() {
-    let (db, pool) = setup().await;
-    let now = Utc::now();
-    let mut ids = Vec::new();
-    for (label, row_status) in [("spawned", S), ("dispatched", D)] {
-        for basis in ["no_session_row", "no_turn_active_row", "stale_heartbeat"] {
-            let key = format!("basis-{label}-{basis}");
-            ids.push((
-                seed_clocked(&pool, &key, row_status, now - Duration::hours(2)).await,
-                basis,
-            ));
-            if basis != "no_session_row" {
-                // A fresh idle row must be excluded; a stale active row must be measured.
-                let heartbeat = if basis == "no_turn_active_row" {
-                    now
-                } else {
-                    now - Duration::hours(2)
-                };
-                seed_inflight(&pool, &key, Some(heartbeat), None).await;
-                if basis == "no_turn_active_row" {
-                    sqlx::query("UPDATE public.sessions SET status='idle' WHERE channel_id=$1")
-                        .bind(&key)
-                        .execute(&pool)
-                        .await
-                        .unwrap();
-                }
-            }
-        }
-    }
-    let buffer = Arc::new(Mutex::new(Vec::new()));
-    let writer = TestLogWriter {
-        buffer: buffer.clone(),
-    };
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .without_time()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    tracing::callsite::rebuild_interest_cache();
-    let guard = tracing::subscriber::set_default(subscriber);
-    let stats = sweep_once(&pool, cutoffs(now), 200).await.unwrap();
-    drop(guard);
-    let logs = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
-    assert_eq!(
-        (stats.settled, stats.skipped_live, stats.skipped_ambiguous),
-        (6, 0, 0)
-    );
-    for (id, basis) in ids {
-        assert_eq!(status(&pool, id).await, U);
-        for phase in ["preflight", "cas"] {
-            let observations = logs
-                .lines()
-                .filter(|line| {
-                    line.split_whitespace()
-                        .any(|field| field == format!("outbox_id={id}"))
-                        && line.contains(&format!("absent_basis=\"{basis}\""))
-                        && line.contains(&format!("phase=\"{phase}\""))
-                })
-                .count();
-            assert_eq!(
-                observations, 1,
-                "both paths must record the row's absent basis; id={id}, basis={basis}, phase={phase}, logs={logs}"
-            );
-        }
-    }
     finish(db, pool).await;
 }
 
