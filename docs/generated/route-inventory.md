@@ -324,9 +324,9 @@
 | `GET` | `/api/settings/runtime-config` | `settings::get_runtime_config` | `src/server/routes/settings.rs:63` | `src/server/routes/domains/admin.rs:127` |
 | `PUT` | `/api/settings/runtime-config` | `settings::put_runtime_config` | `src/server/routes/settings.rs:83` | `src/server/routes/domains/admin.rs:127` |
 | `GET` | `/api/skills-trend` | `analytics::skills_trend` | `src/server/routes/analytics.rs:430` | `src/server/routes/domains/analytics.rs:27` |
-| `GET` | `/api/skills/catalog` | `skills_api::catalog` | `src/server/routes/skills_api.rs:368` | `src/server/routes/domains/ops.rs:154` |
-| `POST` | `/api/skills/prune` | `skills_api::prune` | `src/server/routes/skills_api.rs:620` | `src/server/routes/domains/ops.rs:156` |
-| `GET` | `/api/skills/ranking` | `skills_api::ranking` | `src/server/routes/skills_api.rs:470` | `src/server/routes/domains/ops.rs:155` |
+| `GET` | `/api/skills/catalog` | `skills_api::catalog` | `src/server/routes/skills_api.rs:306` | `src/server/routes/domains/ops.rs:154` |
+| `POST` | `/api/skills/prune` | `skills_api::prune` | `src/server/routes/skills_api.rs:558` | `src/server/routes/domains/ops.rs:156` |
+| `GET` | `/api/skills/ranking` | `skills_api::ranking` | `src/server/routes/skills_api.rs:408` | `src/server/routes/domains/ops.rs:155` |
 | `GET` | `/api/stats` | `stats::get_stats` | `src/server/routes/stats.rs:327` | `src/server/routes/domains/admin.rs:117` |
 | `GET` | `/api/stats/memento` | `stats::get_memento_stats` | `src/server/routes/stats.rs:344` | `src/server/routes/domains/admin.rs:118` |
 | `GET` | `/api/telemetry/latency-range` | `telemetry_latency::latency_range` | `src/server/routes/telemetry_latency.rs:328` | `src/server/routes/domains/analytics.rs:28` |
