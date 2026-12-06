@@ -604,6 +604,7 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
         "degraded_reasons": [
             "provider:codex:pending_queue_depth:2",
             "provider:claude:disconnected",
+            "provider:antigravity:recovering_channels:4",
             "provider:qwen:recovering_channels:5",
             "provider:prod-mini-01:customerA:disconnected",
             "db_unavailable"
@@ -614,7 +615,8 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
         json!([
             "provider:codex:pending_queue_depth:2",
             "provider:claude:disconnected",
-            "provider:qwen:recovering_channels:5",
+            "provider:antigravity:recovering_channels:4",
+            "provider:unsupported:recovering_channels:5",
             "provider:unsupported:disconnected",
             "db_unavailable"
         ])

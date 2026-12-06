@@ -464,15 +464,17 @@ mod db_agent_drift_tests {
 
     #[test]
     fn provider_specific_primary_channel_matches_post_sync_db_shape() {
-        let yaml_agent = yaml_agent_with_provider_channel("codex", "codex-channel");
-        let yaml_agents =
-            BTreeMap::from([("codex".to_string(), ComparableAgent::from_yaml(&yaml_agent))]);
+        let yaml_agent = yaml_agent_with_provider_channel("antigravity", "antigravity-channel");
+        let yaml_agents = BTreeMap::from([(
+            "antigravity".to_string(),
+            ComparableAgent::from_yaml(&yaml_agent),
+        )]);
         let post_sync_agents = BTreeMap::from([(
-            "codex".to_string(),
+            "antigravity".to_string(),
             agent_with_primary(
-                "codex",
-                "codex",
-                Some("codex-channel"),
+                "antigravity",
+                "antigravity",
+                Some("antigravity-channel"),
                 Some("claude-channel"),
                 Some("codex-channel"),
             ),

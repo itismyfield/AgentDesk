@@ -209,6 +209,13 @@ fn pricing_for(model: &str) -> Pricing {
             cache_read_factor: 0.0,
             cache_create_factor: 0.0,
         },
+        // Qwen pricing — using $0 until official DashScope rates are confirmed
+        m if m.contains("qwen") || m.contains("coder-model") => Pricing {
+            input_per_m: 0.0,
+            output_per_m: 0.0,
+            cache_read_factor: 0.0,
+            cache_create_factor: 0.0,
+        },
         m if m.contains("opus-4-8") || m.contains("opus-4-6") || m.contains("opus-4-5") => {
             Pricing {
                 input_per_m: 15.0,
@@ -352,6 +359,12 @@ fn shorten_model(model: &str) -> String {
             "Gemini 2.5 Flash".into()
         }
         m if m.contains("gemini") => "Gemini".into(),
+        m if m.contains("qwen3-max") || m.contains("qwen3:max") => "Qwen3 Max".into(),
+        m if m.contains("qwen3.6-plus") || m.contains("qwen3.6:plus") => "Qwen3.6 Plus".into(),
+        m if m.contains("qwen3.5-plus") || m.contains("qwen3.5:plus") => "Qwen3.5 Plus".into(),
+        m if m.contains("qwen3.5-flash") || m.contains("qwen3.5:flash") => "Qwen3.5 Flash".into(),
+        m if m.contains("qwen3.5") && m.contains("397b") => "Qwen3.5 397B".into(),
+        m if m.contains("qwen") || m.contains("coder-model") => "Qwen".into(),
         m if m.contains("opus-4-8") => "Opus 4.8".into(),
         m if m.contains("opus-4-6") => "Opus 4.6".into(),
         m if m.contains("opus-4-5") => "Opus 4.5".into(),
@@ -379,9 +392,8 @@ fn shorten_model(model: &str) -> String {
 /// Build a map from paths → agent names by scanning:
 /// 1. `~/.adk/*/workspaces/` — canonical workspace directories
 /// 2. `~/.adk/*/worktrees/`  — git worktrees, resolved to parent workspace via `.git` file
-fn build_workspace_map() -> HashMap<PathBuf, String> {
+fn build_workspace_map(home: &Path) -> HashMap<PathBuf, String> {
     let mut map = HashMap::new();
-    let home = dirs::home_dir().unwrap_or_default();
     let adk = home.join(".adk");
     let Ok(entries) = fs::read_dir(&adk) else {
         return map;
@@ -801,6 +813,153 @@ fn parse_codex(
     (records, msgs, sid)
 }
 
+fn decode_qwen_project_path(encoded: &str) -> Option<String> {
+    if encoded.is_empty() {
+        return None;
+    }
+
+    let mut decoded = String::new();
+    let mut chars = encoded.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '-' {
+            if chars.peek() == Some(&'-') {
+                chars.next();
+                decoded.push('/');
+                decoded.push('.');
+            } else {
+                decoded.push('/');
+            }
+        } else {
+            decoded.push(ch);
+        }
+    }
+
+    if decoded.is_empty() {
+        None
+    } else {
+        Some(decoded)
+    }
+}
+
+fn normalize_qwen_model(model: &str) -> String {
+    match model {
+        "" => "qwen".into(),
+        "coder-model" => "qwen".into(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_qwen(
+    path: &Path,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    ws_map: &HashMap<PathBuf, String>,
+) -> (Vec<UsageRecord>, u64, Option<String>) {
+    let mut agent_name = path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|project_dir| project_dir.file_name())
+        .and_then(|value| value.to_str())
+        .and_then(decode_qwen_project_path)
+        .and_then(|cwd| {
+            let resolved = resolve_agent(path, Some(&cwd), ws_map, "qwen");
+            (resolved != "qwen").then_some(resolved)
+        });
+    let mut sid: Option<String> = None;
+    let mut records = Vec::new();
+
+    let Ok(file) = fs::File::open(path) else {
+        return (records, 0, None);
+    };
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+
+        if sid.is_none() {
+            sid = v
+                .get("sessionId")
+                .and_then(|value| value.as_str())
+                .map(String::from);
+        }
+
+        if agent_name.is_none() {
+            if let Some(cwd) = v.get("cwd").and_then(|value| value.as_str()) {
+                let resolved = resolve_agent(path, Some(cwd), ws_map, "qwen");
+                if resolved != "qwen" {
+                    agent_name = Some(resolved);
+                }
+            }
+        }
+
+        if v.get("type").and_then(|value| value.as_str()) != Some("assistant") {
+            continue;
+        }
+
+        let Some(timestamp) = v
+            .get("timestamp")
+            .and_then(|value| value.as_str())
+            .and_then(parse_ts)
+        else {
+            continue;
+        };
+        if timestamp < start || timestamp > end {
+            continue;
+        }
+
+        let Some(usage) = v.get("usageMetadata") else {
+            continue;
+        };
+        let prompt_tokens = usage
+            .get("promptTokenCount")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
+        let output_tokens = usage
+            .get("candidatesTokenCount")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
+        let cache_read_tokens = usage
+            .get("cachedContentTokenCount")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
+        let input_tokens = prompt_tokens.saturating_sub(cache_read_tokens);
+        let cache_creation_tokens = usage
+            .get("thoughtsTokenCount")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
+
+        if input_tokens == 0
+            && output_tokens == 0
+            && cache_read_tokens == 0
+            && cache_creation_tokens == 0
+        {
+            continue;
+        }
+
+        records.push(UsageRecord {
+            timestamp,
+            model: normalize_qwen_model(
+                v.get("model")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("qwen"),
+            ),
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_creation_tokens,
+            provider: "Qwen".into(),
+            agent: agent_name.clone().unwrap_or_else(|| "qwen".into()),
+            session_id: sid.clone(),
+        });
+    }
+
+    let msgs = records.len() as u64;
+    (records, msgs, sid)
+}
+
 fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s)
         .map(|dt| dt.with_timezone(&Utc))
@@ -838,11 +997,12 @@ pub async fn ratelimit_window_start_pg(pool: &sqlx::PgPool) -> Option<DateTime<U
 
 // ── Collection entry point ─────────────────────────────────────
 
-fn scan_usage_records(start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageRecord> {
-    let home = dirs::home_dir().unwrap_or_default();
+fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageRecord> {
     let claude_files = written_since(find_jsonl(&home.join(".claude").join("projects")), start);
     let codex_files = written_since(find_jsonl(&home.join(".codex").join("sessions")), start);
-    let ws_map = build_workspace_map();
+    // Retired Qwen sessions remain part of historical usage reports.
+    let qwen_files = written_since(find_jsonl(&home.join(".qwen").join("projects")), start);
+    let ws_map = build_workspace_map(home);
 
     let mut all: Vec<UsageRecord> = Vec::new();
 
@@ -852,6 +1012,10 @@ fn scan_usage_records(start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageReco
     }
     for f in &codex_files {
         let (recs, _, _) = parse_codex(f, start, end, &ws_map);
+        all.extend(recs);
+    }
+    for f in &qwen_files {
+        let (recs, _, _) = parse_qwen(f, start, end, &ws_map);
         all.extend(recs);
     }
     all.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
@@ -1137,7 +1301,7 @@ fn build_heatmap(records: &[UsageRecord], end: DateTime<Utc>) -> Vec<TokenHeatma
 }
 
 pub fn collect(start: DateTime<Utc>, end: DateTime<Utc>, period_label: &str) -> ReceiptData {
-    let records = scan_usage_records(start, end);
+    let records = scan_usage_records(&dirs::home_dir().unwrap_or_default(), start, end);
     build_receipt_data(&records, start, end, period_label)
 }
 
@@ -1157,7 +1321,7 @@ pub fn collect_token_analytics(
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|| start - Duration::days(84));
 
-    let records = scan_usage_records(heatmap_start, end);
+    let records = scan_usage_records(&dirs::home_dir().unwrap_or_default(), heatmap_start, end);
     let filtered: Vec<UsageRecord> = records
         .iter()
         .filter(|record| record.timestamp >= start)
@@ -1206,6 +1370,45 @@ pub fn collect_token_analytics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_preserves_historical_qwen_usage() {
+        let home = tempfile::tempdir().expect("temporary usage home");
+        let chats = home.path().join(".qwen/projects/-tmp-project/chats");
+        fs::create_dir_all(&chats).unwrap();
+        let line = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-10-02T00:00:00Z",
+            "sessionId": "historical-qwen-session",
+            "model": "qwen3.5-plus",
+            "usageMetadata": {
+                "promptTokenCount": 20,
+                "candidatesTokenCount": 5,
+                "cachedContentTokenCount": 8,
+                "thoughtsTokenCount": 3,
+            },
+        });
+        fs::write(chats.join("session.jsonl"), format!("{line}\n")).unwrap();
+
+        let start = "2026-10-01T00:00:00Z".parse().unwrap();
+        let end = "2026-10-30T00:00:00Z".parse().unwrap();
+        let records = scan_usage_records(home.path(), start, end);
+        let receipt = build_receipt_data(&records, start, end, "October");
+
+        assert_eq!(receipt.stats.total_messages, 1);
+        assert_eq!(receipt.stats.total_sessions, 1);
+        let [model] = receipt.models.as_slice() else {
+            panic!(
+                "expected one historical Qwen model, got {:?}",
+                receipt.models
+            );
+        };
+        assert_eq!(model.provider, "Qwen");
+        assert_eq!(model.display_name, "Qwen3.5 Plus");
+        assert_eq!((model.input_tokens, model.cache_read_tokens), (12, 8));
+        assert_eq!(model.total_tokens, 28);
+        assert_eq!(model.cost, 0.0);
+    }
 
     fn usage_line(timestamp: &str) -> String {
         serde_json::json!({
