@@ -533,5 +533,38 @@ class BoundaryProbeTests(unittest.TestCase):
                     self.assertIn("error", M.filesystems()["workspace_target"])
 
 
+class PostgresServiceIsolation(unittest.TestCase):
+    def test_self_hosted_start_and_stop_never_touch_docker_with_shared_defaults(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            docker = root / "docker"
+            docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
+            docker.chmod(0o755)
+            log = root / "docker.log"
+            service = ROOT / "scripts/ci/postgres-service.sh"
+            env = {**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                   "RUNNER_ENVIRONMENT": "self-hosted", "DOCKER_LOG": str(log)}
+            for port, container in (("", "agentdesk-postgres-r3"), ("15433", "")):
+                for action in ("start", "stop"):
+                    with self.subTest(port=port, container=container, action=action):
+                        result = subprocess.run(["bash", str(service), action], capture_output=True, text=True,
+                                                env={**env, "POSTGRES_SERVICE_PORT": port,
+                                                     "POSTGRES_SERVICE_CONTAINER": container})
+                        self.assertEqual(result.returncode, 64, result.stdout + result.stderr)
+                        self.assertFalse(log.exists())
+
+            for runner, port, container in (("github-hosted", "", ""),
+                                            ("self-hosted", "15433", "agentdesk-postgres-r3")):
+                with self.subTest(runner=runner):
+                    log.unlink(missing_ok=True)
+                    configured = {**env, "RUNNER_ENVIRONMENT": runner, "POSTGRES_SERVICE_PORT": port,
+                                  "POSTGRES_SERVICE_CONTAINER": container}
+                    for action in ("start", "stop"):
+                        subprocess.run(["bash", str(service), action], check=True, capture_output=True, env=configured)
+                    expected_container = container or "agentdesk-postgres"
+                    self.assertEqual(read_lines(log).count(f"rm -fv {expected_container}"), 2)
+                    self.assertTrue(any(f"--publish 127.0.0.1:{port or '5432'}:5432" in line for line in read_lines(log)))
+
+
 if __name__ == "__main__":
     unittest.main()

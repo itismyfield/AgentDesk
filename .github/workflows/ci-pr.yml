@@ -1644,9 +1644,15 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          git worktree add --detach "$RUNNER_TEMP/landing-regen-head" "$PR_HEAD_SHA"
+          worktree="$RUNNER_TEMP/landing-regen-head"
+          if [[ ! -e "$worktree" && ! -L "$worktree" ]] &&
+             git worktree list --porcelain | grep -Fx "worktree $worktree" >/dev/null; then
+            git worktree remove "$worktree"
+          fi
+          git worktree add --detach "$worktree" "$PR_HEAD_SHA"
+          trap 'git worktree remove "$worktree"' EXIT
           python3 scripts/landing/regen_after_merge.py --check --pr-head \
-            --worktree "$RUNNER_TEMP/landing-regen-head" --artifact-dir target/landing-regen
+            --worktree "$worktree" --artifact-dir target/landing-regen
       - name: Upload landing regeneration diff
         if: always()
         uses: actions/upload-artifact@v4
