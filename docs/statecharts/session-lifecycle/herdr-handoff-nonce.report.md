@@ -166,7 +166,7 @@ verified record later. Main since `1c4742af92` (#8184) pins that stat from the e
 same-session hook (`claude_source.rs` `promote_registered`), so new executions that got a prompt
 hook are verified; records logged before it, or of an execution that ended before such a hook,
 still need the recovery below.
-Observed 11-15 16:2x (read only): channel 1559670200419352696 (`claude-tui-2-e2e`) has this shape
+Observed 11-15 16:2x (read only): channel `claude-tui-2-e2e` has this shape
 (latest seq 294, own resume start of nonce `8be5…`, unverified; its row names that nonce Retired).
 
 Rule after the change: with no verified pin, the latest record is pinned now when all hold: a
