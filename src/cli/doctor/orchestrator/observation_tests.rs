@@ -1,4 +1,5 @@
 use super::discord_checks::discord_bot_check_from_health;
+use super::report_assembly::build_report;
 use super::*;
 use CheckStatus::{Fail, Pass, Warn};
 use stale_mailbox_repair::apply_stale_mailbox_fixes_with_post;
@@ -475,7 +476,7 @@ fn repair_response_report(response: Value, run_context: RunContext) -> DoctorRep
         });
     assert_eq!(calls, 1, "exactly one initial POST, no retry");
     assert_eq!(actions.len(), 1);
-    build_json_report(&options, &[], &actions)
+    build_report(&options, &[], &actions)
 }
 
 #[test]
@@ -649,7 +650,7 @@ fn reason_aggregation_and_human_checks_preserve_safety_restrictions() {
         "inspect the response",
     )
     .with_fix_safety(FixSafety::SafeIdleTmuxRepair);
-    let report = build_json_report(
+    let report = build_report(
         &repair_response_options(RunContext::ManualCli),
         &[check],
         &[],
@@ -858,7 +859,7 @@ fn unanswered_snapshot_read_withholds_only_the_active_count() {
                 );
                 // `ok` means no failure, so a withheld count leaves it true and stays a warning.
                 let report =
-                    serde_json::to_value(build_json_report(&options, &checks, &actions)).unwrap();
+                    serde_json::to_value(build_report(&options, &checks, &actions)).unwrap();
                 let warned: Vec<_> = report["checks"]
                     .as_array()
                     .unwrap()
