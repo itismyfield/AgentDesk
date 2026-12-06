@@ -459,6 +459,11 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
             let (_, public, _) = http_get(addr, "/api/health").await;
             let (_, detail, _) = http_get(addr, "/api/health/detail").await;
             assert_eq!(public["ok"], !busy, "{public}");
+            assert_eq!(
+                detail["status"],
+                if busy { "degraded" } else { "healthy" },
+                "{detail}"
+            );
             for body in [&public, &detail] {
                 assert_eq!(reasons(body).contains(&vote), busy, "{body}");
                 assert_eq!(
@@ -469,7 +474,10 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
             }
             assert_eq!(public["e2e_cells"]["alarm_count"], 1, "{public}");
             assert_eq!(detail["e2e_cells"]["alarms"][0]["channel_id"], CELL_THREAD);
-            assert_eq!(detail["e2e_cells"]["alarms"][0]["kind"], "relay_verdict_unknown");
+            assert_eq!(
+                detail["e2e_cells"]["alarms"][0]["kind"],
+                "relay_verdict_unknown"
+            );
         }
     }
     db.finish().await;
@@ -504,22 +512,18 @@ async fn registry_body_after(
     let started = Instant::now();
     let registry = state.health_registry.clone().expect("registry arm");
     let snapshot = async {
+        use super::response::RegistrySnapshot;
+        use crate::services::discord::health::{
+            build_health_snapshot, build_public_health_snapshot,
+        };
+
         tokio::time::sleep(delay).await;
         match injected {
-            Some(json) => (
-                crate::services::discord::health::HealthStatus::Healthy,
-                json,
-            ),
+            Some(json) => RegistrySnapshot::Injected(json),
             None if detailed => {
-                let snapshot =
-                    crate::services::discord::health::build_health_snapshot(&registry).await;
-                (snapshot.status(), serde_json::to_value(snapshot).unwrap())
+                RegistrySnapshot::Live(Box::new(build_health_snapshot(&registry).await))
             }
-            None => {
-                let snapshot =
-                    crate::services::discord::health::build_public_health_snapshot(&registry).await;
-                (snapshot.status(), serde_json::to_value(snapshot).unwrap())
-            }
+            None => RegistrySnapshot::Live(Box::new(build_public_health_snapshot(&registry).await)),
         }
     };
     let deadline = super::db_collection::deadline();
