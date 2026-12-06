@@ -18,6 +18,8 @@ use crate::db::dispatched_session_canonical_identity::{
 pub mod http_force;
 #[path = "hosted_execution/legacy_return.rs"]
 pub mod legacy_return;
+#[path = "hosted_execution/resume_plan.rs"]
+pub mod resume_plan;
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
 const HERDR_HOST: &str = "herdr";
@@ -618,8 +620,8 @@ fn plan_state_change(
 
 /// Single-statement CAS on row id, canonical identity and the observed value's jsonb text,
 /// so a numerically equal respelling the decoder reads differently counts as a change.
-async fn compare_and_set_pg(
-    pool: &PgPool,
+async fn compare_and_set_pg<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
     next: &HostedExecution,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
@@ -645,7 +647,7 @@ async fn compare_and_set_pg(
     .bind(&next.owner.provider)
     .bind(&next.owner.discord_token_hash)
     .bind(&next.owner.channel_id)
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(|error| HostedTransitionError::Database(format!("write hosted execution: {error}")))?;
     Ok(if updated.rows_affected() == 1 {

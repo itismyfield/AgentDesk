@@ -67,21 +67,31 @@ pub enum HerdrRefusal {
     ExecutorNotWired,
 }
 
+impl HerdrRefusal {
+    pub fn reason_code(&self) -> &'static str {
+        match self {
+            Self::HostedHerdrUnconfigured { .. } => "hosted_herdr_unconfigured",
+            Self::ProviderUnsupported { .. } => "provider_unsupported",
+            Self::EndpointNotLocal { .. } => "endpoint_not_local",
+            Self::HostedRowUnreadable { .. } => "hosted_row_unreadable",
+            Self::AdmissionStopped { .. } => "admission_stopped",
+            Self::OWriterNotReady => "o_writer_not_ready",
+            Self::ExecutorNotWired => "executor_not_wired",
+        }
+    }
+}
+
 impl std::fmt::Display for HerdrRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("herdr turn refused: ")?;
+        f.write_str(self.reason_code())?;
         match self {
-            Self::HostedHerdrUnconfigured { state } => {
-                write!(f, "hosted_herdr_unconfigured(state={state:?})")
-            }
-            Self::ProviderUnsupported { provider } => {
-                write!(f, "provider_unsupported({provider})")
-            }
-            Self::EndpointNotLocal { node } => write!(f, "endpoint_not_local({node})"),
-            Self::HostedRowUnreadable { detail } => write!(f, "hosted_row_unreadable({detail})"),
-            Self::AdmissionStopped { cause } => write!(f, "admission_stopped({})", cause.as_str()),
-            Self::OWriterNotReady => f.write_str("o_writer_not_ready"),
-            Self::ExecutorNotWired => f.write_str("executor_not_wired"),
+            Self::HostedHerdrUnconfigured { state } => write!(f, "(state={state:?})"),
+            Self::ProviderUnsupported { provider } => write!(f, "({provider})"),
+            Self::EndpointNotLocal { node } => write!(f, "({node})"),
+            Self::HostedRowUnreadable { detail } => write!(f, "({detail})"),
+            Self::AdmissionStopped { cause } => write!(f, "({})", cause.as_str()),
+            Self::OWriterNotReady | Self::ExecutorNotWired => Ok(()),
         }
     }
 }
@@ -201,7 +211,6 @@ fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
 }
 
 /// Reads the selected host and its current row without admission or output-writer gates.
-#[cfg(unix)]
 pub async fn for_observation(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
@@ -211,6 +220,70 @@ pub async fn for_observation(
     resolve(pool, provider, channel_id, session_key, false)
         .await
         .0
+}
+
+/// Whether the session strategy can report a cold resume. This observation grants no launch
+/// authority. The legacy driver keeps its `has-session` answer, including probe failures.
+pub async fn session_start_is_cold(
+    pool: &PgPool,
+    provider: &ProviderKind,
+    channel_id: u64,
+    (session_key, session_name): (Option<&str>, Option<&str>),
+) -> bool {
+    match for_observation(Some(pool), provider, channel_id, session_key).await {
+        TurnHost::Tmux | TurnHost::Return(_) => {
+            let Some(name) = session_name.filter(|name| !name.trim().is_empty()) else {
+                return true;
+            };
+            let name = name.to_owned();
+            use crate::services::session_host::legacy_collapse::tmux_present_bool;
+            tokio::task::spawn_blocking(move || tmux_present_bool(&name))
+                .await
+                .is_ok_and(|present| !present)
+        }
+        #[cfg(unix)]
+        TurnHost::Herdr(plan) => {
+            let owner = expected_owner(provider, channel_id, session_key);
+            herdr_session_start_is_cold(&plan, owner.as_ref()).await
+        }
+        #[cfg(not(unix))]
+        TurnHost::Herdr(_) => false,
+        TurnHost::Refused(_) => false,
+    }
+}
+
+#[cfg(unix)]
+async fn herdr_session_start_is_cold(plan: &HerdrTurnPlan, owner: Option<&HostedOwner>) -> bool {
+    use crate::services::session_host::{
+        HostKind, HostRecover, HostRecovery, SocketHerdrReader, host_for,
+    };
+
+    let record = match plan.row.as_ref().map(|row| &row.record) {
+        None | Some(HostedRecord::Legacy) => return true,
+        Some(HostedRecord::Known(record)) if Some(&record.owner) == owner => record,
+        _ => return false,
+    };
+    match record.state {
+        HostedState::Retired => return true,
+        HostedState::Pending => return false,
+        HostedState::Bound => {}
+    }
+    let endpoint = &plan.endpoint;
+    let on_endpoint = record.location.as_ref().is_some_and(|at| {
+        at.execution_node == endpoint.execution_node
+            && at.endpoint_config_key == endpoint.config_key
+            && at.socket_addr == endpoint.socket_addr
+            && at.named_session == endpoint.herdr_session
+    });
+    let Some(reader) = on_endpoint.then(|| SocketHerdrReader::of(record)).flatten() else {
+        return false;
+    };
+    let record = record.clone();
+    tokio::task::spawn_blocking(move || {
+        host_for(HostKind::Herdr).recover(HostRecover::herdr(&record, &reader))
+    })
+    .await
+    .is_ok_and(|recovery| recovery == HostRecovery::Gone)
 }
 
 /// The turn host, and whether it matched the thread's Bound row at its parent's endpoint.

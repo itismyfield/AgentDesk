@@ -115,7 +115,7 @@ fn herdr_restart_classifies_reconnect_without_restore_banner() {
                 events.claim_session_banner_line(channel, &provider)
             };
             let selected_event =
-                planned_session_strategy_event(true, Some(selected), "selector_loaded", true, None);
+                planned_session_strategy_event(true, Some(selected), "selector_loaded", None);
             assert!(
                 render(selected_event.as_ref()).is_none(),
                 "{provider:?} {activity}: selector on the reconnected execution must not produce a banner"

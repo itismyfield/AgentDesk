@@ -2,6 +2,7 @@
 
 use super::super::input_notices::admission::{NoticeRefusal, admit_notice};
 use super::super::pieces::PieceWork;
+use super::super::progress::NoticePendingProgress;
 use super::super::reply_anchor::ReplyRef;
 use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, SourceId, UnitKind};
@@ -437,14 +438,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 .unresolved
                 .contains_key(&id)
             {
-                self.defer_notice(id, "migration_unresolved");
+                self.defer_notice(id, "migration_unresolved", false);
                 continue;
             }
             let command_row_uuid = evidence.command_row_uuid();
             let (Some(unit_key), Some(payload), Some(origin)) =
                 (evidence.unit_key, evidence.payload, evidence.origin)
             else {
-                self.defer_notice(id, "incomplete_evidence");
+                self.defer_notice(id, "incomplete_evidence", false);
                 continue;
             };
             let piece = PieceWork {
@@ -460,6 +461,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             self.writer.notice_owners = owners;
             match admission {
                 Ok(()) => {
+                    if let Some((_, since)) = self.writer.notice_pending.get_mut(&id) {
+                        *since = None;
+                    }
                     eligible.push(piece);
                 }
                 Err(NoticeRefusal::Store(detail)) => {
@@ -479,15 +483,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                         crate::services::tui_input::human_frame::history::notice_owner::Decision::Pending(reason) => reason,
                         _ => "ownership_pending",
                     };
-                    self.defer_notice(id, reason);
+                    self.defer_notice(id, reason, true);
                     deferred.push(piece.unit_key);
                 }
-                Err(NoticeRefusal::Busy) => self.defer_notice(id, "authority_busy"),
+                Err(NoticeRefusal::Busy) => self.defer_notice(id, "authority_busy", false),
                 Err(NoticeRefusal::Withheld(reason)) => {
                     if settled(self.writer.store().ledger(), &piece.unit_key) {
                         self.writer.notice_pending.remove(&id);
                     } else {
-                        self.defer_notice(id, &reason);
+                        self.defer_notice(id, &reason, false);
                     }
                 }
             }
@@ -550,15 +554,21 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .retain(|key| queued.contains(key));
     }
 
-    fn defer_notice(&mut self, id: (SourceId, u64, u64), reason: &str) {
+    fn defer_notice(&mut self, id: (SourceId, u64, u64), reason: &str, ownership_pending: bool) {
         if reason != "registration_source_mismatch" {
             let transient = self.writer.notice_owners.transient(&id.0);
             self.writer.notice_cache.retry(&id, transient);
         }
+        let previous = self
+            .writer
+            .notice_pending
+            .get(&id)
+            .and_then(|(_, since)| *since);
+        let since = ownership_pending.then(|| previous.unwrap_or_else(tokio::time::Instant::now));
         if self
             .writer
             .notice_pending
-            .insert(id.clone(), reason.into())
+            .insert(id.clone(), (reason.into(), since))
             .is_none()
         {
             #[cfg(any(test, feature = "test-support"))]
@@ -650,5 +660,26 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     pub fn notice_debt_extra_for_test(&mut self) -> usize {
         self.notice_debt_extra()
+    }
+}
+
+impl<P, L, A> ChannelWriter<P, L, A> {
+    pub(super) fn notice_ownership_pending(&self, piece: &PieceWork) -> bool {
+        piece.unit_key.kind == UnitKind::InputNotice
+            && piece.notice_origin.as_deref().is_some_and(|origin| {
+                let record = &origin.record;
+                self.notice_pending
+                    .get(&(record.source.clone(), record.start, record.end))
+                    .is_some_and(|(_, since)| since.is_some())
+            })
+    }
+
+    pub(super) fn notice_pending_progress(&self) -> NoticePendingProgress {
+        let mut progress = NoticePendingProgress::default();
+        for since in self.notice_pending.values().filter_map(|(_, since)| *since) {
+            progress.count += 1;
+            progress.oldest_since = Some(progress.oldest_since.map_or(since, |old| old.min(since)));
+        }
+        progress
     }
 }

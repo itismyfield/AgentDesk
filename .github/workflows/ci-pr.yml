@@ -1214,7 +1214,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 848002627c31b8d665a0b1488a436ba1c7df2eedbcfd3a67cd3f14f6105a8000
-          pin scripts/check-ci-runner-hardening.sh e94a545d7aff8c85b38ad99615c5b80f7e108569ed4e5bf575a9a5da04d6cfff
+          pin scripts/check-ci-runner-hardening.sh f54b7b0aa7b3ea0f7cbae3b3061ccbd501073de75e7a370ae21d824b2942ba83
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
@@ -1656,9 +1656,15 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          git worktree add --detach "$RUNNER_TEMP/landing-regen-head" "$PR_HEAD_SHA"
+          worktree="$RUNNER_TEMP/landing-regen-head"
+          if [[ ! -e "$worktree" && ! -L "$worktree" ]] &&
+             git worktree list --porcelain | grep -Fx "worktree $worktree" >/dev/null; then
+            git worktree remove "$worktree"
+          fi
+          git worktree add --detach "$worktree" "$PR_HEAD_SHA"
+          trap 'git worktree remove "$worktree"' EXIT
           python3 scripts/landing/regen_after_merge.py --check --pr-head \
-            --worktree "$RUNNER_TEMP/landing-regen-head" --artifact-dir target/landing-regen
+            --worktree "$worktree" --artifact-dir target/landing-regen
       - name: Upload landing regeneration diff
         if: always()
         uses: actions/upload-artifact@v4

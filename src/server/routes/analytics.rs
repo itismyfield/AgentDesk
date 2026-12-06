@@ -32,7 +32,7 @@ const ANALYTICS_CACHE_MAX_ENTRIES: usize = 4096;
 const ANALYTICS_CACHE_NAMESPACE: &str = "anon";
 
 #[derive(Clone)]
-struct CachedJson {
+pub(super) struct CachedJson {
     cached_at: Instant,
     body: Value,
     etag: String,
@@ -43,7 +43,7 @@ fn analytics_response_cache() -> &'static Mutex<HashMap<String, CachedJson>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn read_analytics_cache(key: &str) -> Option<CachedJson> {
+pub(super) fn read_analytics_cache(key: &str) -> Option<CachedJson> {
     let cache = analytics_response_cache().lock().ok()?;
     let entry = cache.get(key)?.clone();
     if entry.cached_at.elapsed() > ANALYTICS_CACHE_TTL {
@@ -121,7 +121,7 @@ fn json_response<T: Serialize>(status: StatusCode, body: T) -> (StatusCode, Json
     (status, Json(response_value(body)))
 }
 
-fn build_analytics_response(
+pub(super) fn build_analytics_response(
     request: &HeaderMap,
     entry: &CachedJson,
     cache_state: &'static str,
@@ -138,12 +138,16 @@ fn build_analytics_response(
     response
 }
 
-fn cache_miss_response<T: Serialize>(request: &HeaderMap, cache_key: String, body: T) -> Response {
+pub(super) fn cache_miss_response<T: Serialize>(
+    request: &HeaderMap,
+    cache_key: String,
+    body: T,
+) -> Response {
     let entry = write_analytics_cache(cache_key, response_value(body));
     build_analytics_response(request, &entry, "miss")
 }
 
-fn analytics_error(status: StatusCode, message: String) -> Response {
+pub(super) fn analytics_error(status: StatusCode, message: String) -> Response {
     json_response(status, AnalyticsErrorResponse { error: message }).into_response()
 }
 

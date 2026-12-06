@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 pub mod decision_gate;
@@ -21,10 +20,13 @@ pub use agent_memory::{
     AgentDef, FileMemoryConfig, McpMemoryConfig, MemoryConfig, SharedKnowledgeInjection,
 };
 mod agent_channels;
-pub use agent_channels::{AgentChannelConfig, AgentChannels};
-use agent_channels::{
-    default_true, deserialize_optional_u64, deserialize_optional_u64_vec, normalized_channel_value,
+use agent_channels::default_true;
+pub use agent_channels::{
+    AgentChannel, AgentChannelConfig, AgentChannels, normalize_cache_ttl_minutes,
+    normalize_dispatch_profile,
 };
+mod discord;
+pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
 mod channel_alias;
 pub use channel_alias::resolve_channel_alias;
 pub mod runtime_profile;
@@ -37,7 +39,10 @@ pub use cluster_types::*;
 pub mod session_hosts;
 pub use session_hosts::SessionHostsConfig;
 pub mod config_path;
+mod database_values;
 pub mod disk_write;
+mod github_settings;
+mod mcp_values;
 mod peer_filter;
 pub mod reload_classes;
 pub mod retired_providers;
@@ -46,11 +51,14 @@ mod server_surface;
 mod tool_activity_display;
 pub mod transcript_homes;
 pub use config_path::resolved_config_path;
+pub use database_values::DatabaseConfig;
 pub use disk_write::render_config_for_path;
 pub use disk_write::save_to_path;
+pub use github_settings::GitHubConfig;
+pub use mcp_values::{McpConfig, McpServerAuthConfig, McpServerAuthType, McpServerConfig};
 pub use peer_filter::PeerFilterMode;
 pub use routines_config::RoutinesConfig;
-pub use server_surface::BrowserGuardMode;
+pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
 
 /// The last validated daemon config; absent until boot installs it.
@@ -157,101 +165,6 @@ pub struct Config {
     pub config_hot_reload: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct McpConfig {
-    /// When true, AgentDesk watches the Claude MCP credential / config files
-    /// (`~/.claude.json`, `~/.claude/.mcp.json`, `~/.claude/.credentials.json`,
-    /// honoring `$CLAUDE_CONFIG_DIR` if set) and posts a notification to all
-    /// active Claude sessions when they change so the operator can run
-    /// `/restart` to pick up newly-authenticated MCP servers.
-    #[serde(default = "default_true")]
-    pub watch_credentials: bool,
-    /// Per-channel cooldown between credential-change notifications, in seconds.
-    /// Defaults to 300s (5 minutes).
-    #[serde(default = "default_credential_notify_dedupe_secs")]
-    pub credential_notify_dedupe_secs: u64,
-}
-
-impl Default for McpConfig {
-    fn default() -> Self {
-        Self {
-            watch_credentials: true,
-            credential_notify_dedupe_secs: default_credential_notify_dedupe_secs(),
-        }
-    }
-}
-
-impl McpConfig {
-    pub fn is_default(&self) -> bool {
-        *self == McpConfig::default()
-    }
-}
-
-fn default_credential_notify_dedupe_secs() -> u64 {
-    300
-}
-
-#[derive(Clone, Deserialize, Serialize, PartialEq)]
-pub struct ServerConfig {
-    #[serde(default = "default_port")]
-    pub port: u16,
-    #[serde(default = "default_host")]
-    pub host: String,
-    // Issue #2047 Finding 6 — never echo the bearer token via Serialize or Debug.
-    // The struct is reachable through many tracing call sites and JSON dumps, so
-    // the secret is stripped on the wire and replaced with `<redacted>` in Debug.
-    #[serde(default, skip_serializing)]
-    pub auth_token: Option<String>,
-    /// Issue #3870 — opt-in escape hatch for binding the unauthenticated
-    /// control-plane to a non-loopback interface. When `host` is non-loopback
-    /// (e.g. `0.0.0.0`) and `auth_token` is unset, startup force-binds to
-    /// loopback unless this is `true`. Operators who genuinely want LAN
-    /// exposure without a token must set this explicitly (and accept the risk);
-    /// the recommended path is to set `auth_token` instead.
-    #[serde(default)]
-    pub allow_insecure_nonloopback_bind: bool,
-    /// Socket-peer source filter for every HTTP route (see `web_surface::peer_filter`).
-    #[serde(default, skip_serializing_if = "PeerFilterMode::is_default")]
-    pub peer_filter: PeerFilterMode,
-    /// Host/Origin/body-type guard for browser-borne requests (see `web_surface::browser_guard`).
-    #[serde(default, skip_serializing_if = "BrowserGuardMode::is_default")]
-    pub browser_guard: BrowserGuardMode,
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
-pub struct DiscordConfig {
-    #[serde(default)]
-    pub bots: std::collections::HashMap<String, BotConfig>,
-    #[serde(default)]
-    pub guild_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dm_default_agent: Option<String>,
-    /// Additional channel or thread IDs whose messages may be read through the API.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub message_read_channel_ids: Vec<NonZeroU64>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_u64",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub owner_id: Option<u64>,
-    #[serde(
-        default,
-        alias = "scheduledMessageRequiredMentionUserIds",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub scheduled_message_required_mention_user_ids: Vec<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "decisions::DecisionsConfig::is_default"
-    )]
-    pub decisions: decisions::DecisionsConfig,
-    /// Secretary channel ids whose progress posts and quiet-hour notices skip the push.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secretary_channels: Vec<String>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ProviderConfig {
@@ -279,253 +192,6 @@ impl Config {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
-#[serde(default)]
-pub struct BotConfig {
-    // Issue #2047 Finding 6 — bot token must never leave the process via
-    // Serialize/Debug. Settings.runtime-config and any future debug log
-    // (`tracing::debug!("{:?}", state.config)`) would otherwise echo the raw
-    // Discord secret. `skip_serializing` drops the field from JSON output and
-    // the manual `Debug` impl below masks the value as `<redacted>`.
-    #[serde(default, skip_serializing)]
-    pub token: Option<String>,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
-    #[serde(default, skip_serializing_if = "DiscordBotAuthConfig::is_empty")]
-    pub auth: DiscordBotAuthConfig,
-}
-
-impl std::fmt::Debug for BotConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BotConfig")
-            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
-            .field("description", &self.description)
-            .field("provider", &self.provider)
-            .field("agent", &self.agent)
-            .field("auth", &self.auth)
-            .finish()
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct DiscordBotAuthConfig {
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_u64_vec",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub allowed_channel_ids: Option<Vec<u64>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_u64_vec",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub require_mention_channel_ids: Option<Vec<u64>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_u64_vec",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub allowed_user_ids: Option<Vec<u64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowed_tools: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allow_all_users: Option<bool>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_u64_vec",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub allowed_bot_ids: Option<Vec<u64>>,
-}
-
-impl DiscordBotAuthConfig {
-    pub fn is_empty(&self) -> bool {
-        self.allowed_channel_ids.is_none()
-            && self.require_mention_channel_ids.is_none()
-            && self.allowed_user_ids.is_none()
-            && self.allowed_tools.is_none()
-            && self.allow_all_users.is_none()
-            && self.allowed_bot_ids.is_none()
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct McpServerConfig {
-    #[serde(default)]
-    pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth: Option<McpServerAuthConfig>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct McpServerAuthConfig {
-    #[serde(rename = "type")]
-    pub auth_type: McpServerAuthType,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token_env_var: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum McpServerAuthType {
-    Bearer,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(untagged)]
-#[allow(clippy::large_enum_variant)]
-pub enum AgentChannel {
-    Legacy(String),
-    Detailed(AgentChannelConfig),
-}
-
-impl From<String> for AgentChannel {
-    fn from(value: String) -> Self {
-        Self::Legacy(value)
-    }
-}
-
-impl From<&str> for AgentChannel {
-    fn from(value: &str) -> Self {
-        Self::Legacy(value.to_string())
-    }
-}
-
-impl AgentChannel {
-    pub fn target(&self) -> Option<String> {
-        match self {
-            Self::Legacy(raw) => normalized_channel_value(Some(raw.clone())),
-            Self::Detailed(config) => config.target(),
-        }
-    }
-
-    pub fn channel_id(&self) -> Option<String> {
-        match self {
-            Self::Legacy(raw) => normalized_channel_value(Some(raw.clone()))
-                .filter(|value| value.parse::<u64>().is_ok()),
-            Self::Detailed(config) => config.channel_id(),
-        }
-    }
-
-    pub fn channel_name(&self) -> Option<String> {
-        match self {
-            Self::Legacy(raw) => {
-                let value = normalized_channel_value(Some(raw.clone()))?;
-                (value.parse::<u64>().is_err()).then_some(value)
-            }
-            Self::Detailed(config) => config.channel_name(),
-        }
-    }
-
-    pub fn aliases(&self) -> Vec<String> {
-        match self {
-            Self::Legacy(raw) => normalized_channel_value(Some(raw.clone()))
-                .into_iter()
-                .filter(|value| value.parse::<u64>().is_err())
-                .collect(),
-            Self::Detailed(config) => config.all_names(),
-        }
-    }
-
-    pub fn prompt_file(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.prompt_file.clone()),
-        }
-    }
-
-    pub fn workspace(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.workspace.clone()),
-        }
-    }
-
-    pub fn provider(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.provider.clone()),
-        }
-    }
-
-    pub fn tui_hosting(&self) -> Option<bool> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => config.tui_hosting,
-        }
-    }
-
-    /// Raw runtime override for validation and supported runtime selection.
-    pub fn runtime_mode_raw(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.runtime.clone()),
-        }
-    }
-
-    pub fn model(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.model.clone()),
-        }
-    }
-
-    pub fn reasoning_effort(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.reasoning_effort.clone()),
-        }
-    }
-
-    pub fn peer_agents(&self) -> Option<bool> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => config.peer_agents,
-        }
-    }
-
-    pub fn dispatch_profile(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalize_dispatch_profile(config.dispatch_profile.clone()),
-        }
-    }
-
-    pub fn isolate_override(&self) -> Option<bool> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => config.isolate_override,
-        }
-    }
-
-    /// Returns the configured prompt-cache TTL selector in minutes, but only
-    /// for the retained 5/60 buckets. Subscription Claude automatically
-    /// requests the 1h TTL without an env override, so this value is currently
-    /// inert for native sessions.
-    pub fn cache_ttl_minutes(&self) -> Option<u32> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalize_cache_ttl_minutes(config.cache_ttl_minutes),
-        }
-    }
-}
-
-/// Validate the cache TTL minutes config value (#1088).
-/// Only `Some(5)` and `Some(60)` are accepted; other values return `None`.
-pub fn normalize_cache_ttl_minutes(value: Option<u32>) -> Option<u32> {
-    match value {
-        Some(5) | Some(60) => value,
-        _ => None,
-    }
-}
-
 /// Read the retained global prompt-cache TTL selector from the environment
 /// (#2661).
 ///
@@ -538,34 +204,6 @@ pub fn default_cache_ttl_minutes_from_env() -> Option<u32> {
     let raw = std::env::var("AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES").ok()?;
     let parsed = raw.trim().parse::<u32>().ok()?;
     normalize_cache_ttl_minutes(Some(parsed))
-}
-
-pub fn normalize_dispatch_profile(value: Option<String>) -> Option<String> {
-    match value?.trim().to_ascii_lowercase().as_str() {
-        "lite" => Some("lite".to_string()),
-        "full" | "off" | "default" => Some("full".to_string()),
-        _ => None,
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-pub struct GitHubConfig {
-    #[serde(default)]
-    pub repos: Vec<String>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub repo_dirs: std::collections::BTreeMap<String, String>,
-    #[serde(default = "default_sync_interval")]
-    pub sync_interval_minutes: u64,
-}
-
-impl Default for GitHubConfig {
-    fn default() -> Self {
-        Self {
-            repos: Vec::new(),
-            repo_dirs: std::collections::BTreeMap::new(),
-            sync_interval_minutes: default_sync_interval(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -590,62 +228,6 @@ pub struct DataConfig {
     pub dir: PathBuf,
     #[serde(default = "default_db_name")]
     pub db_name: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct DatabaseConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_database_host")]
-    pub host: String,
-    #[serde(default = "default_database_port")]
-    pub port: u16,
-    #[serde(default = "default_database_name")]
-    pub dbname: String,
-    #[serde(default = "default_database_user")]
-    pub user: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub password: Option<String>,
-    #[serde(default = "default_database_pool_max")]
-    pub pool_max: u32,
-    /// #3651: best-effort advisory headroom (in connections) for foreground
-    /// turn ingestion. Selected high-frequency background chore loops (cluster
-    /// stale-GC, outbox claiming, observability retention/snapshot,
-    /// session-discovery) voluntarily yield their tick whenever doing so would
-    /// push the live in-flight connection count into this band, making
-    /// foreground acquire() much less likely to wait under background bursts.
-    /// This is an advisory momentary snapshot, NOT a semaphore-backed exclusive
-    /// reservation: under churn a few background loops may transiently dip into
-    /// the band (self-healing next tick), and not every DB consumer participates
-    /// — so it reduces, but does not guarantee elimination of, foreground
-    /// starvation. Clamped at startup to keep `pool_max - reserve >= 1`. `0`
-    /// disables the backpressure entirely (behavior identical to pre-#3651).
-    /// Default `6` leaves `pool_max - 6 = 12` connections for background work,
-    /// matching the historical saturation threshold.
-    #[serde(default = "default_database_foreground_reserve")]
-    pub foreground_reserve: u32,
-}
-
-impl Default for DatabaseConfig {
-    /// Manual impl so that `DatabaseConfig::default()` (the `Config::default()`
-    /// path used when no config file is present) agrees with the per-field
-    /// `#[serde(default = ...)]` values used when deserializing a config file.
-    /// In particular `foreground_reserve` must be `6` in both paths — a derived
-    /// `Default` would give `0`, silently disabling #3651 backpressure in the
-    /// no-config-file path.
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            host: default_database_host(),
-            port: default_database_port(),
-            dbname: default_database_name(),
-            user: default_database_user(),
-            password: None,
-            pool_max: default_database_pool_max(),
-            foreground_reserve: default_database_foreground_reserve(),
-        }
-    }
 }
 
 impl ClusterIntakeRoutingConfig {
@@ -1408,17 +990,8 @@ mod compiled_defaults {
     }
 }
 
-fn default_port() -> u16 {
-    compiled_defaults::load().port
-}
-fn default_host() -> String {
-    compiled_defaults::load().host
-}
 fn default_provider() -> String {
     "claude".into()
-}
-fn default_sync_interval() -> u64 {
-    5
 }
 fn default_policies_dir() -> PathBuf {
     PathBuf::from("./policies")
@@ -1447,47 +1020,6 @@ fn default_db_name() -> String {
     // and avoids legacy SQLite filename literals in production sources.
     "agentdesk.db".into()
 }
-fn default_database_host() -> String {
-    "127.0.0.1".into()
-}
-fn default_database_port() -> u16 {
-    5432
-}
-fn default_database_name() -> String {
-    "agentdesk".into()
-}
-fn default_database_user() -> String {
-    "agentdesk".into()
-}
-fn default_database_pool_max() -> u32 {
-    // Sized for the always-on background DB consumers (cluster heartbeat,
-    // dispatch/message outbox claiming, observability flush, session-discovery,
-    // policy-tick, routine recovery) plus foreground turn ingestion. At 12 the
-    // steady-state pool was already near-saturated and any burst (e.g. a
-    // post-restart catch-up sweep coinciding with a turn) pushed it into
-    // sustained `acquire_timeout` errors, delaying message ingestion.
-    //
-    // Upper bound is the shared Postgres `max_connections` (100, minus 3
-    // superuser-reserved = 97 usable). During boot a node runs BOTH the runtime
-    // pool (this value) AND the startup warmup pool (1.5x, see
-    // `startup_pool_settings`) concurrently until boot reconcile drops the
-    // warmup pool — a per-node peak of `2.5 * pool_max`. With two cluster nodes
-    // potentially booting at once (coordinated deploy), the worst case is
-    // `2 * 2.5 * pool_max`, which must stay under 97. 18 → 2*(18+27)=90, leaving
-    // headroom for psql/admin. Going higher requires raising Postgres
-    // `max_connections` or capping the warmup multiplier first.
-    18
-}
-fn default_database_foreground_reserve() -> u32 {
-    // #3651: best-effort advisory headroom held back from selected background
-    // chore loops so foreground turn ingestion is much less likely to wait for
-    // a connection (not a hard guarantee — see DatabaseConfig::foreground_reserve).
-    // With pool_max=18 this leaves 12 connections for background work — the same
-    // level at which the pool was historically near-saturated, so steady-state
-    // background behaviour is unchanged. `0` disables the backpressure
-    // (behaviour-preserving).
-    6
-}
 fn default_cluster_heartbeat_interval_secs() -> u64 {
     10
 }
@@ -1498,32 +1030,6 @@ fn default_cluster_lease_ttl_secs() -> u64 {
 /// a peer; a dead preferred node only delays the gateway by this much.
 fn default_gateway_yield_grace_secs() -> u64 {
     90
-}
-
-impl Default for ServerConfig {
-    fn default() -> Self {
-        Self {
-            port: default_port(),
-            host: default_host(),
-            auth_token: None,
-            allow_insecure_nonloopback_bind: false,
-            peer_filter: PeerFilterMode::default(),
-            browser_guard: BrowserGuardMode::default(),
-        }
-    }
-}
-
-impl ServerConfig {
-    /// Loopback address from `defaults.json` (e.g. "127.0.0.1").
-    /// Used for self-referencing HTTP requests.
-    pub fn loopback() -> String {
-        compiled_defaults::load().loopback
-    }
-
-    /// Build a base URL for self-referencing API calls: `http://{loopback}:{port}`.
-    pub fn local_base_url(&self) -> String {
-        format!("http://{}:{}", Self::loopback(), self.port)
-    }
 }
 
 /// Build a localhost API URL: `http://{loopback}:{port}{path}`.
@@ -1607,6 +1113,8 @@ mod routine_config_unit_tests {
 
     #[test]
     fn database_foreground_reserve_default_is_consistent_across_paths() {
+        use super::database_values::default_database_foreground_reserve;
+
         // #3651: the `Config::default()` path (used when no config file exists)
         // and the serde-deserialization path (used for an on-disk config) must
         // agree on the foreground reserve. A derived `Default` would give 0 here

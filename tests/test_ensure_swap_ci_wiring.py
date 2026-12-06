@@ -120,7 +120,7 @@ def write_tool(directory: Path, name: str, body: str) -> None:
 
 
 class SwapStepWiring(unittest.TestCase):
-    def test_rust_build_and_main_non_lib_tests_route_only_trusted_events_to_wsl(self):
+    def test_rust_jobs_route_only_trusted_events_to_self_hosted_runners(self):
         hosted = ["ubuntu-latest"]
         repo = "owner/project"
         cases = (
@@ -136,16 +136,19 @@ class SwapStepWiring(unittest.TestCase):
         for workflow in DUAL_RUNNER_WORKFLOWS:
             document = yaml.safe_load((REPO_ROOT / workflow).read_text("utf-8"))
             jobs = document["jobs"]
-            self.assertEqual(jobs["rust_tests"]["runs-on"], "ubuntu-latest")
+            is_main = workflow.endswith("ci-main.yml")
             expected_events = (
                 {"push": {"branches": ["main"]}, "workflow_dispatch": None}
-                if workflow.endswith("ci-main.yml")
+                if is_main
                 else {"pull_request": {"types": ["opened", "synchronize", "reopened", "ready_for_review"]}}
             )
             self.assertEqual(document[True], expected_events, workflow)
             runners = {"rust_build": "adk-wsl-rust"}
-            if workflow.endswith("ci-main.yml"):
+            if is_main:
+                self.assertEqual(jobs["rust_tests"]["runs-on"], "ubuntu-latest")
                 runners["test_non_lib"] = "adk-wsl-lint"
+            else:
+                runners.update(rust_scope="adk-test", rust_tests="adk-test")
             for job_id, label in runners.items():
                 expression = re.fullmatch(r"\$\{\{ fromJSON\((.+)\) \}\}", jobs[job_id]["runs-on"])
                 self.assertIsNotNone(expression, (workflow, job_id))
@@ -157,7 +160,8 @@ class SwapStepWiring(unittest.TestCase):
                             "github.event.pull_request.head.repo.full_name": head_repo,
                             "github.repository": repo,
                         })
-                        self.assertEqual(json.loads(selected), expected or ["self-hosted", "linux", "x64", label])
+                        expected_runner = hosted if label == "adk-test" and event != "pull_request" else expected
+                        self.assertEqual(json.loads(selected), expected_runner or ["self-hosted", "linux", "x64", label])
 
     def test_rust_build_uses_only_the_caches_and_swap_for_its_runner(self):
         actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION}
