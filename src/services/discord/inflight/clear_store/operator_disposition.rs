@@ -43,6 +43,7 @@ fn remove_pinned_under_lock(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::discord::inflight::store::population_tests::second_handle_try_lock;
 
     fn row() -> InflightTurnState {
         InflightTurnState::new(
@@ -81,7 +82,7 @@ mod tests {
         assert_eq!(outcome, GuardedClearOutcome::Cleared);
         assert!(removed.unwrap().rebind_origin);
         assert!(!path.exists());
-        assert!(super::super::super::super::second_handle_try_lock(&path).is_err());
+        assert!(second_handle_try_lock(&path).is_err());
     }
 
     #[test]

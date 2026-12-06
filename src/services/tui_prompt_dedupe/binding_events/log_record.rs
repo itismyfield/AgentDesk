@@ -1,6 +1,15 @@
 use super::{BindingEvent, codex};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::{fs, io, path::Path};
+
+pub(super) fn open_for_append(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
 
 /// A log line: the event plus whether its source passed the Claude source check and when its hook
 /// was published. Both sit beside the event so readers of `BindingEvent` see the same record.

@@ -43,6 +43,11 @@ pub fn lock_record_path(record_path: &Path) -> Result<DeliveryRecordLock, String
     }
 }
 
+/// Opens or creates a lock sidecar while preserving its contents.
+pub fn open_lock_sidecar(path: &Path) -> Result<fs::File, String> {
+    open_sidecar(path, true).map_err(|error| error.to_string())
+}
+
 fn open_sidecar(lock_path: &Path, create: bool) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .read(true)
