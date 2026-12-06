@@ -1018,6 +1018,25 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertLess(sum(step["timeout-minutes"] for step in steps), job.get("timeout-minutes", 360))
         self.assertLessEqual(job.get("timeout-minutes", 360), 360)
 
+    def test_nightly_runs_the_platform_checks_deferred_for_landing_prs(self) -> None:
+        nightly = yaml.safe_load(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        pr = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        compile_job = nightly["platform_compile"]
+        self.assertEqual(compile_job["runs-on"], "${{ matrix.os }}")
+        self.assertEqual(compile_job["strategy"]["matrix"]["os"], ["macos-latest", "windows-latest"])
+        self.assertEqual({step["if"]: step["run"] for step in compile_job["steps"] if "run" in step}, {
+            "runner.os == 'macOS'": "cargo check --workspace --lib --tests",
+            "runner.os == 'Windows'": "cargo check --workspace --all-targets",
+        })
+        exact = nightly["windows_exact_targets"]
+        self.assertEqual(exact["runs-on"], "windows-latest")
+        step, = [step for step in exact["steps"] if step.get("run") == "./scripts/ci/run-writer-namespace-windows-targets.sh"]
+        self.assertNotIn("if", step)
+        self.assertFalse(step.get("continue-on-error"))
+        token = nightly["win32_build_token"]
+        self.assertEqual(token["runs-on"], "windows-latest")
+        self.assertEqual(token["steps"], pr["win32_build_token"]["steps"])
+
     def test_relay_authority_contract_job_uses_pinned_recipe(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         mutation = yaml.safe_load(workflow)["jobs"]["relay_authority_mutations"]

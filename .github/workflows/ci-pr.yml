@@ -49,14 +49,26 @@ jobs:
       # (`lint`, whose clippy compiles the `relay_state_contract_refs` blocks)
       # even for doc-only contract changes (#4268).
       relay_contract: ${{ steps.filter.outputs.relay_contract }}
+      landing_platform_deferred: ${{ steps.landing_platform.outputs.deferred }}
       # True when a Rust-compile change touches a source surface that needs
       # native Windows verification. Most relay-only PRs leave this false, but
       # the cross-platform inflight lock primitive is an explicit exception.
       # The judge permits unrelated-path skips and rejects unexpected skips.
-      cross_os_rust: ${{ steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && 'false' || steps.filter.outputs.cross_os_rust }}
-      win32_build_token: ${{ steps.filter.outputs.win32_build_token }}
+      cross_os_rust: ${{ (steps.landing_platform.outputs.deferred == 'true' || (steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true')) && 'false' || steps.filter.outputs.cross_os_rust }}
+      win32_build_token: ${{ steps.landing_platform.outputs.deferred == 'true' && 'false' || steps.filter.outputs.win32_build_token }}
       script_check_files: ${{ steps.filter.outputs.script_check_files_files }}
     steps:
+      - name: Defer platform checks for same-repository landing batches
+        id: landing_platform
+        shell: bash
+        env:
+          PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          deferred=false
+          if [[ "$PR_HEAD_REPOSITORY" == "$GITHUB_REPOSITORY" && "$GITHUB_HEAD_REF" == land/batch-* ]]; then
+            deferred=true
+          fi
+          printf 'deferred=%s\n' "$deferred" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -527,7 +539,7 @@ jobs:
   check_macos_tests:
     name: macOS workspace test compile
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.landing_platform_deferred != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:
