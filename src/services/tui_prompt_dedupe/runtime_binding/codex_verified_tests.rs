@@ -1702,7 +1702,9 @@ fn actual_fresh_selector_uses_canary_proof_and_other_channels_keep_newest_mtime(
                 if finished.recv_timeout(std::time::Duration::from_secs(2))
                     == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                 {
-                    deadline_token.cancelled.store(true, std::sync::atomic::Ordering::Release);
+                    deadline_token
+                        .cancelled
+                        .store(true, std::sync::atomic::Ordering::Release);
                 }
             });
             crate::services::codex_tui::rollout_tail::tail_latest_rollout_for_cwd_with_handoff_for_tmux(
@@ -1710,7 +1712,10 @@ fn actual_fresh_selector_uses_canary_proof_and_other_channels_keep_newest_mtime(
                 &h.context.tmux_session, Some(PROMPT),
             )
         });
-        assert!(!crate::services::provider::cancel_requested(Some(&cancel)), "selection hit its deadline");
+        assert!(
+            !crate::services::provider::cancel_requested(Some(&cancel)),
+            "selection hit its deadline"
+        );
         let result = result.expect("the selected owned source must complete before the deadline");
         let expected = if canary { ID } else { CHILD };
         assert_eq!(

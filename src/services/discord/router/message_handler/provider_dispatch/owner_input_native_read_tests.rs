@@ -262,7 +262,16 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         assert!(state["head_injection"].is_null());
 
         blocker.settle(&rig).await;
-        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append, final_pass).await;
+        runs_once(
+            &rig,
+            &pool,
+            ORIGIN,
+            &mut settled,
+            bridge,
+            append,
+            final_pass,
+        )
+        .await;
         discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
             rig.channel,
             None,
@@ -410,15 +419,23 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         if case == Read::MarkedRow {
             RecoveryHold::install(&rig, case).await;
         }
-        let final_pass = (case == Read::CachedSource).then(|| {
-            FinalPass::Observe(DriveCompletion::install(&mut drive).next_pass())
-        });
+        let final_pass = (case == Read::CachedSource)
+            .then(|| FinalPass::Observe(DriveCompletion::install(&mut drive).next_pass()));
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
         crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append, final_pass).await;
+        runs_once(
+            &rig,
+            &pool,
+            ORIGIN,
+            &mut settled,
+            bridge,
+            append,
+            final_pass,
+        )
+        .await;
         if case == Read::MarkedRow {
             assert_eq!(origin_receipts(&pool, MARKED_ORIGIN).await, ["completed"]);
         }
@@ -527,23 +544,26 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         observe_held_front(&rig, drive, &mut settled).await;
     } else {
         let completion = match final_pass {
-        Some(FinalPass::Observe(completion)) => Some(completion),
-        Some(FinalPass::Wake(drive, pass)) => {
-            assert_eq!(origin_receipts(pool, origin).await, ["completed"]);
-            let completion = pass.next_pass();
-            wake(drive);
-            Some(completion)
-        }
-        None => None,
-    };
-    let again = if let Some(completion) = completion {
-        await_within(completion, WAIT_CAP)
-            .await
-            .expect("the observed drive finishes its pass");
-        settled.try_recv().ok()
-    } else {
-        tokio::time::timeout(Duration::from_secs(6), settled.recv()).await.ok().flatten()
-    };
+            Some(FinalPass::Observe(completion)) => Some(completion),
+            Some(FinalPass::Wake(drive, pass)) => {
+                assert_eq!(origin_receipts(pool, origin).await, ["completed"]);
+                let completion = pass.next_pass();
+                wake(drive);
+                Some(completion)
+            }
+            None => None,
+        };
+        let again = if let Some(completion) = completion {
+            await_within(completion, WAIT_CAP)
+                .await
+                .expect("the observed drive finishes its pass");
+            settled.try_recv().ok()
+        } else {
+            tokio::time::timeout(Duration::from_secs(6), settled.recv())
+                .await
+                .ok()
+                .flatten()
+        };
         assert!(again.is_err(), "handed while unreadable: {again:?}");
     }
     assert!(events(&rig.renderer).is_empty());

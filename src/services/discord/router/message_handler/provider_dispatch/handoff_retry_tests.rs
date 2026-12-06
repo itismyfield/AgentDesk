@@ -7,8 +7,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::codex_tui::busy_inject::{TurnVerdict, read_turn};
-use crate::services::discord::queue_io::input_owner::{drive::test_clock, origin::InputOrigin};
 use crate::services::discord::queue_io::input_owner::{claude_handoff, notice, target};
+use crate::services::discord::queue_io::input_owner::{drive::test_clock, origin::InputOrigin};
 use crate::services::session_host::herdr_socket_rig_tests::NODE;
 use crate::services::tui_prompt_dedupe::{
     TuiRuntimeBinding, clear_tmux_runtime_binding, register_tmux_runtime_binding,
@@ -215,7 +215,9 @@ async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies
                 .unwrap();
         }
         loop {
-            let armed = await_within(clock.deadlines.recv(), WAIT_CAP).await.unwrap();
+            let armed = await_within(clock.deadlines.recv(), WAIT_CAP)
+                .await
+                .unwrap();
             if armed == due {
                 break;
             }
@@ -223,9 +225,15 @@ async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies
             assert!((before..due).contains(&armed), "armed {armed}, due {due}");
             clock.advance_to(armed);
         }
-        mailbox.v2_adopt(path.clone(), namespace.clone()).await.unwrap();
+        mailbox
+            .v2_adopt(path.clone(), namespace.clone())
+            .await
+            .unwrap();
         let restored = state(&mailbox).await;
-        assert_eq!(restored["unfinished_handoff"], snapshot["unfinished_handoff"]);
+        assert_eq!(
+            restored["unfinished_handoff"],
+            snapshot["unfinished_handoff"]
+        );
         assert_eq!(restored["items"][0], snapshot["items"][0]);
 
         clock.advance_to(due - 1);
@@ -244,14 +252,18 @@ async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies
             "an unrelated early wake cannot launch"
         );
         assert!(
-            tokio::time::timeout(Duration::from_millis(100), woke.recv()).await.is_err(),
+            tokio::time::timeout(Duration::from_millis(100), woke.recv())
+                .await
+                .is_err(),
             "an unrelated wake before the deadline cannot trigger a retry"
         );
         clock.advance_to(due);
         assert_eq!(await_within(woke.recv(), WAIT_CAP).await, Some(due));
         if attempt == 4 {
             assert!(
-                tokio::time::timeout(Duration::from_millis(100), woke.recv()).await.is_err(),
+                tokio::time::timeout(Duration::from_millis(100), woke.recv())
+                    .await
+                    .is_err(),
                 "the last retry wakes the owner only once"
             );
         }

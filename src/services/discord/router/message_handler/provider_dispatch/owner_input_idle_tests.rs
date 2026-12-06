@@ -165,7 +165,8 @@ fn write_answer(transcript: &Path, n: &str, terminal_session: Option<&str>) {
     let answer = ASSISTANT.replace("{n}", n);
     writeln!(file, "{answer}").unwrap();
     if let Some(session) = terminal_session {
-        let terminal = json!({"type": "system", "subtype": "stop_hook_summary", "sessionId": session});
+        let terminal =
+            json!({"type": "system", "subtype": "stop_hook_summary", "sessionId": session});
         writeln!(file, "{terminal}").unwrap();
     }
     writeln!(file, "{}", IDLE.trim_end()).unwrap();
@@ -178,10 +179,13 @@ fn assert_turn_completed(
 ) {
     assert_eq!(result, Ok(()), "{turn}'s observer completes once");
     if let Some(session) = terminal_session {
-        let completed: Vec<_> = messages.iter().filter_map(|message| match message {
-            StreamMessage::Done { session_id, .. } => Some(session_id.as_deref()),
-            _ => None,
-        }).collect();
+        let completed: Vec<_> = messages
+            .iter()
+            .filter_map(|message| match message {
+                StreamMessage::Done { session_id, .. } => Some(session_id.as_deref()),
+                _ => None,
+            })
+            .collect();
         assert_eq!(completed, [Some(session)], "{turn}'s terminal record");
     }
 }

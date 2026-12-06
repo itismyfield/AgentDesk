@@ -249,7 +249,10 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
     let start = std::time::Instant::now();
     let now = || start + elapsed.get();
     let wait = |interval| elapsed.set(elapsed.get() + interval);
-    let clock = session_handoff::ResumedStartClock { now: &now, wait: &wait };
+    let clock = session_handoff::ResumedStartClock {
+        now: &now,
+        wait: &wait,
+    };
     let error = execute_streaming_local_tui_tmux(
         "hello",
         Some(session),

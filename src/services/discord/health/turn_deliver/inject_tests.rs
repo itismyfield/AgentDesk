@@ -681,7 +681,9 @@ async fn an_ignored_enter_is_finished_once_and_an_unreceived_paste_stays_unconfi
         pane.set("fold", "");
         let message = MessageId::new(ch + 100);
         let text = "첫 줄\n둘째 줄\n셋째 줄";
-        observed.push(ignored_enter_case(&shared, &pane, message, text, ignored, &busy_inject::TIMING).await);
+        observed.push(
+            ignored_enter_case(&shared, &pane, message, text, ignored, &busy_inject::TIMING).await,
+        );
     }
     assert_eq!(observed, expected_ignored_enters("paste+Enter+Enter"));
 }
@@ -753,7 +755,8 @@ async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
             let mut pane = InjectPane::new(ch, "external");
             pane.stash(draft, false);
             pane.set("fold", "");
-            let first = discord_attempt(&shared, ch, MessageId::new(ch * 10), earlier, &TIMING).await;
+            let first =
+                discord_attempt(&shared, ch, MessageId::new(ch * 10), earlier, &TIMING).await;
             assert_eq!(
                 first,
                 inject::InjectAttempt::Injected { turn_id: None },
