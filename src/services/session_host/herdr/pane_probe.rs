@@ -73,6 +73,10 @@ pub(crate) type PaneProcesses = (
 
 /// OS reads of another process; tests inject a fake.
 pub trait ProcessOs: Send + Sync {
+    #[cfg(unix)]
+    fn has_children(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
+        Err(RestoreUnverified::ProcessUnreadable)
+    }
     fn exists(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
         Err(RestoreUnverified::ProcessUnreadable)
     }
