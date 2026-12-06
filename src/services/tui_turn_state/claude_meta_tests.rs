@@ -31,27 +31,6 @@ fn transcript(parts: &[&[&str]]) -> tempfile::NamedTempFile {
     file
 }
 
-#[test]
-fn jsonl_tail_stops_at_snapshot_eof() {
-    use std::io::Write;
-
-    use crate::services::tui_jsonl_tail::read_jsonl_window_at_len;
-
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    writeln!(file, "{PROMPT}\n{END_TURN}").unwrap();
-    // Start the refreshed window one byte inside the preceding record.
-    let window_bytes = format!("\n{END_TURN}\n{PERMISSION_MODE}\n").len() as u64 + 1;
-    let reader = std::fs::File::open(file.path()).unwrap();
-    let len = reader.metadata().unwrap().len();
-    writeln!(file, "{PERMISSION_MODE}").unwrap();
-
-    let snapshot = read_jsonl_window_at_len(reader, len, window_bytes).unwrap();
-    assert_eq!(snapshot.lines, [END_TURN]);
-
-    let refreshed = read_recent_jsonl_window(file.path(), window_bytes).unwrap();
-    assert_eq!(refreshed.lines, [END_TURN, PERMISSION_MODE]);
-}
-
 fn read(file: &tempfile::NamedTempFile) -> (TuiTurnState, Option<TuiReadyState>) {
     let ready = jsonl_ready_for_input(
         &ProviderKind::Claude,

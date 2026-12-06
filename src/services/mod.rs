@@ -118,6 +118,7 @@ pub use adk_engine::services::scheduled_messages;
 pub(crate) use adk_engine::services::scheduling;
 pub use adk_engine::services::session_activity;
 pub use adk_engine::services::session_resume;
+pub(crate) mod skills_manifest_audit;
 pub use adk_engine::services::slo;
 pub(crate) use adk_engine::services::stale_turn_reconciler;
 #[cfg(test)]
