@@ -422,6 +422,79 @@ async fn slash_clear_commits_and_warns_once_whatever_fails_pg() {
     }
 }
 
+#[tokio::test]
+async fn discord_clear_audits_verified_actor_once_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    await_within(
+        async {
+            let rig = Rig::start().await;
+            let allowed_author = UserId::new(42);
+            rig.shared()
+                .settings
+                .write()
+                .await
+                .allowed_user_ids
+                .push(allowed_author.get());
+
+            let (slash_channel, _) = rig.channel(40, Fault::Publish(1)).await;
+            let session_key = rig.key(slash_channel).await;
+            assert_eq!(rig.clear(Entry::Slash, slash_channel).await.len(), 1);
+
+            let text_channel = ChannelId::new(slash_channel.get() + 1_000);
+            for (offset, author) in [(1, UserId::new(43)), (2, allowed_author)] {
+                let mut message = discord_mock::user_message(
+                    text_channel.get() + offset,
+                    "!clear private-message-body",
+                );
+                message.channel_id = text_channel;
+                message.author.id = author;
+                let event = serenity::FullEvent::Message {
+                    new_message: message,
+                };
+                let handle = crate::services::discord::router::handle_event;
+                Box::pin(handle(&rig.ctx, &event, &rig.data)).await.unwrap();
+                let replies = rig.api.take();
+                let count = replies
+                    .iter()
+                    .filter(|call| call.starts_with("POST "))
+                    .count();
+                assert_eq!(count, usize::from(author == allowed_author));
+            }
+
+            let rows: Vec<(String, String, String, Value)> = sqlx::query_as(
+                "SELECT entity_type, entity_id, actor, detail
+                 FROM audit_logs WHERE action = 'reset' ORDER BY id",
+            )
+            .fetch_all(&rig.pool)
+            .await
+            .unwrap();
+            rig.finish().await;
+
+            assert_eq!(
+                rows,
+                [
+                    (
+                        "session".into(),
+                        session_key,
+                        OWNER.to_string(),
+                        serde_json::json!({"command": "/clear", "outcome": "cleared"}),
+                    ),
+                    (
+                        "channel".into(),
+                        text_channel.get().to_string(),
+                        allowed_author.get().to_string(),
+                        serde_json::json!({"command": "!clear", "outcome": "partial"}),
+                    ),
+                ],
+                "each authorized clear records its verified Discord actor and outcome",
+            );
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
 fn v2_snapshot(channel: ChannelId) -> Value {
     let item = |offset: u64| {
         let id = channel.get() + offset;

@@ -2,7 +2,7 @@ use axum::{
     Json,
     body::Bytes,
     extract::{ConnectInfo, Path, State},
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use poise::serenity_prelude::ChannelId;
@@ -21,6 +21,7 @@ use super::AppState;
 mod db_collection;
 #[cfg(test)]
 mod db_deadline_tests;
+mod discord_control;
 #[cfg(test)]
 mod host_guard_tests;
 #[cfg(all(test, unix))]
@@ -33,6 +34,8 @@ mod session_repair;
 #[cfg(all(test, unix))]
 mod unread_tail_attribution_tests;
 mod writer_readiness;
+use discord_control::discord_control_endpoints_allowed;
+pub use discord_control::send_to_agent_handler;
 use public_projection::public_health_json;
 use runtime_profile::attach_runtime_profile;
 
@@ -140,37 +143,6 @@ fn provider_deferred_hooks_backlog_recovered(
                 .as_str()
                 .is_some_and(crate::cli::doctor::startup::is_provider_deferred_hooks_backlog_reason)
         })
-}
-
-fn bearer_token_matches(config: &crate::config::Config, headers: &HeaderMap) -> bool {
-    let Some(expected_token) = config.server.auth_token.as_deref() else {
-        return false;
-    };
-    if expected_token.is_empty() {
-        return false;
-    }
-
-    let Some(supplied) = headers
-        .get(AUTHORIZATION)
-        .and_then(|header| header.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-    else {
-        return false;
-    };
-
-    crate::utils::auth::constant_time_token_eq(expected_token, supplied)
-}
-
-fn discord_control_endpoints_allowed(
-    config: &crate::config::Config,
-    peer_addr: Option<SocketAddr>,
-    headers: &HeaderMap,
-) -> bool {
-    if peer_addr.is_some_and(|addr| addr.ip().is_loopback()) {
-        return true;
-    }
-
-    bearer_token_matches(config, headers)
 }
 
 fn discord_send_caller_class(peer_addr: SocketAddr, headers: &HeaderMap) -> SendCallerClass {
@@ -1059,47 +1031,6 @@ pub async fn rebind_inflight_handler(
 
     let body_str = String::from_utf8_lossy(&body);
     let (status_str, response_body) = health::handle_rebind_inflight(registry, &body_str).await;
-    let status = parse_status_code(status_str);
-    let json: serde_json::Value =
-        serde_json::from_str(&response_body).unwrap_or(serde_json::json!({"error": "internal"}));
-    (status, Json(json)).into_response()
-}
-
-/// POST /api/discord/send-to-agent — role_id-based agent routing.
-///
-/// Auth and `ConnectInfo` requirements as for `send_handler`.
-pub async fn send_to_agent_handler(
-    State(state): State<AppState>,
-    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !discord_control_endpoints_allowed(&state.config, Some(peer_addr), &headers) {
-        return legacy_health_error(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "auth_token required for non-loopback host",
-        ))
-        .into_response();
-    }
-
-    let Some(registry) = state.health_registry.as_deref() else {
-        return legacy_health_error(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "Discord not available (standalone mode)",
-        ))
-        .into_response();
-    };
-
-    let body_str = String::from_utf8_lossy(&body);
-    let (status_str, response_body) =
-        crate::services::discord::outbound::send_to_agent::handle_send_to_agent(
-            registry,
-            state.pg_pool_ref(),
-            &body_str,
-        )
-        .await;
     let status = parse_status_code(status_str);
     let json: serde_json::Value =
         serde_json::from_str(&response_body).unwrap_or(serde_json::json!({"error": "internal"}));

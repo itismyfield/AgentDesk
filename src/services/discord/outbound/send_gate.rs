@@ -125,6 +125,8 @@ pub fn dm_default_agent_authorizes_unmapped_private_channel(
 
 #[derive(Clone, Debug, Default)]
 pub struct ManualOutboundOptions {
+    /// Set at agent announce entry points using the verified caller identity.
+    pub announce_audit_actor: Option<crate::services::discord::announce_audit::AnnounceActor>,
     pub body_census: Option<serde_json::Value>,
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
