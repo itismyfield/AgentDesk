@@ -452,6 +452,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::db::auto_queue::test_support::TestPostgresDb;
     use crate::logging::{intake_timing, test_capture};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
     use sqlx::postgres::PgPoolOptions;
     use std::collections::BTreeMap;
     use std::future::Future;
@@ -657,7 +658,7 @@ pub(crate) mod tests {
         let drain = census.sample_while(&pool, std::time::Duration::from_millis(20), async {
             pool.acquire().await.map(drop)
         });
-        let ((), acquired) = tokio::join!(release, drain);
+        let ((), acquired) = await_within(async { tokio::join!(release, drain) }, WAIT_CAP).await;
         acquired.unwrap();
         pool.close().await;
         db.drop().await;
