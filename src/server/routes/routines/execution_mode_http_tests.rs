@@ -5,8 +5,8 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::{attach_routine, patch_routine};
-use crate::app_state::AppState;
 use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::server::routes::AppState;
 use crate::server::routes::api_transport_tests::pg_route_state;
 
 async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
