@@ -116,7 +116,10 @@ mod postgres_tests {
         .await
         .expect("read the dispatched clock constraint"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
         teardown(pg_db, pool).await;
-        assert!(validated, "the dispatched clock constraint must be validated");
+        assert!(
+            validated,
+            "the dispatched clock constraint must be validated"
+        );
     }
 
     #[tokio::test]

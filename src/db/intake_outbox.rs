@@ -824,20 +824,18 @@ mod migration_pg_tests {
             "expected named status CHECK violation for future_status, got: {future}"
         );
 
-        for constraint in [
-            "intake_outbox_status_check",
-            "intake_outbox_dispatched_requires_clock",
-        ] {
-            let convalidated: bool = sqlx::query_scalar(
-                "SELECT convalidated FROM pg_constraint
-                 WHERE conrelid = 'intake_outbox'::regclass AND conname = $1",
-            )
-            .bind(constraint)
-            .fetch_one(&pool)
-            .await
-            .expect("read S-R1 CHECK validation state"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-            assert!(!convalidated, "{constraint} must remain NOT VALID in S-R1");
-        }
+        let status_validated: bool = sqlx::query_scalar(
+            "SELECT convalidated FROM pg_constraint
+             WHERE conrelid = 'public.intake_outbox'::regclass
+               AND conname = 'intake_outbox_status_check'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read intake outbox status CHECK validation state"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
+        assert!(
+            !status_validated,
+            "the intake outbox status CHECK must remain NOT VALID"
+        );
         for (index, table, column_or_expression, predicate) in [
             (
                 "idx_intake_outbox_stale_dispatched",
