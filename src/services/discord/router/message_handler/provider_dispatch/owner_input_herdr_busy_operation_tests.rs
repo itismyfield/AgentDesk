@@ -15,20 +15,3 @@ pub(in super::super::super) struct ObservedRegistration {
     pub(in super::super::super) transcript: PathBuf,
     pub(in super::super::super) attempt: Value,
 }
-
-impl ObservedRegistration {
-    pub(in super::super::super) fn observed(
-        mailbox: ChannelMailboxHandle,
-        kind: (&str, InputOrigin, bool),
-        at: (&TurnHost, &str, Option<(&str, Option<&str>)>),
-        original: &PendingQueueItem,
-        until_done: Option<UntilDone>,
-    ) -> Result<Self, String> {
-        let registration = Registration::observed(mailbox, kind, at, original, until_done)?;
-        Ok(Self {
-            phase: registration.phase,
-            transcript: registration.transcript,
-            attempt: registration.attempt,
-        })
-    }
-}

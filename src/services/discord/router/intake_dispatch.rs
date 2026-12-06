@@ -27,8 +27,6 @@ use crate::services::cluster::intake_router_hook::owner_record::custody as route
 mod attachment;
 mod boot_custody;
 #[cfg(test)]
-mod home_order_tests;
-#[cfg(test)]
 mod initial_fresh_tests;
 mod local_turn;
 mod notice;

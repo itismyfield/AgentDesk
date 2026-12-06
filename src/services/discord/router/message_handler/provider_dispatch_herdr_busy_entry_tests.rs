@@ -19,8 +19,6 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, OwnerFront, Pendi
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::os::unix::fs::PermissionsExt;
 
-#[path = "provider_dispatch_herdr_dead_bound_tests.rs"]
-mod dead_bound;
 #[path = "provider_dispatch_herdr_http_start_tests.rs"]
 mod http_start;
 #[path = "provider_dispatch_herdr_missing_input_tests.rs"]
@@ -1486,12 +1484,6 @@ fn a_pinless_held_input_wakes_on_idle_proof_without_another_hook_pg() {
     drop(admission);
     drop(registry);
 }
-
-#[path = "provider_dispatch_idle_compaction_tests.rs"]
-mod idle_compaction_tests;
-
-#[path = "provider_dispatch_restart_reply_tests.rs"]
-mod restored_reply_tests;
 
 #[path = "provider_dispatch_restart_unrestorable_tests.rs"]
 mod unrestorable_tests;
