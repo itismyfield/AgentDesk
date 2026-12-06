@@ -236,7 +236,8 @@ class Win32BuildTokenWorkflowContractTests(unittest.TestCase):
         jobs = document.get("jobs")
         self.assertIsInstance(jobs, dict)
         changes = jobs["changes"]
-        self.assertEqual(changes["outputs"]["win32_build_token"], "${{ steps.filter.outputs.win32_build_token }}")
+        self.assertEqual(changes["outputs"]["win32_build_token"],
+                         "${{ steps.landing_platform.outputs.deferred == 'true' && 'false' || steps.filter.outputs.win32_build_token }}")
         filter_steps = [step for step in changes["steps"] if step.get("id") == "filter"]
         self.assertEqual(len(filter_steps), 1)
         self.assertEqual(filter_steps[0]["uses"], "dorny/paths-filter@v3")

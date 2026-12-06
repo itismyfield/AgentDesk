@@ -51,11 +51,11 @@ pub(in crate::services::discord) async fn restore(
             )
             .await;
             if let Some(restored_session_id) = restored {
-                *state.reason = "db_provider_session_restored";
-                let ts = chrono::Local::now().format("%H:%M:%S");
+                *state.reason = "selector_loaded";
                 tracing::info!(
-                    "  [{ts}] ↻ Restored provider session_id from DB for {}",
-                    key
+                    session_key = key,
+                    reason = *state.reason,
+                    "loaded provider session selector"
                 );
                 let mut data = shared.core.lock().await;
                 if let Some(session) = data.sessions.get_mut(&channel_id) {

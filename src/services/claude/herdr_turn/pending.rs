@@ -66,7 +66,7 @@ pub(super) fn pending_source(
         };
         return Err(refused(cause, detail));
     }
-    attach(turn, runtime, ports, nonce, &session_id)
+    attach(turn, runtime, ports, nonce, (&session_id, false))
 }
 
 /// Pending execution `nonce` read again once its probe recorded the evidence it lacked.

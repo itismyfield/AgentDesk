@@ -1,4 +1,5 @@
 """Conservative production coverage for ambiguous cfg ranges and missing module paths."""
+from collections import defaultdict
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -14,6 +15,19 @@ from ci.rust_test_sources import production_tokens, walk
 
 
 class ModuleLayerMeasurementTests(unittest.TestCase):
+    def test_doctor_api_exposure_does_not_depend_on_server(self):
+        from audit_maintainability.checks.module_layers import EXTERNAL_ROOTS, _crate
+
+        source = "src/cli/doctor/orchestrator/api_exposure.rs"
+        coverage = defaultdict(list, reached_files=set())
+        # The census records written boundary paths without resolving other modules.
+        _, _, census, *_ = _crate(ROOT / source, ROOT, coverage, EXTERNAL_ROOTS, {})
+        self.assertEqual(coverage["read_failures"], [])
+        self.assertEqual(
+            [ref for ref in census if ref["target"] == f"{source}::crate::server"],
+            [],
+        )
+
     def test_workspace_dependency_paths_reach_the_member_that_owns_the_source(self):
         from audit_maintainability.checks.module_layers import analyze
 
@@ -86,6 +100,43 @@ pub fn write() { url::Url::parse("https://example.test/").unwrap(); }
         self.assertEqual(
             [(row["source"], row["path"]) for row in graph["coverage"]["unresolved_references"]],
             [(caller, "direct::queries::missing")],
+        )
+
+    def test_service_server_backflow_reads_workspace_crate_roots(self):
+        from audit_maintainability.checks.service_server_backflow import CHECK
+        from tests.test_audit_maintainability import _FakeSrcTree
+
+        shared_root = "src/db/adk_store_lib.rs"
+        member_root = "crates/extra/library.rs"
+        local_alias = "mod server {}\nuse server as srv;\n"
+        files = {
+            "Cargo.toml": '[workspace]\nmembers = ["crates/adk-store", "crates/extra"]\n',
+            "crates/adk-store/Cargo.toml": f'''
+[package]
+name = "adk-store"
+version = "0.1.0"
+edition = "2024"
+[lib]
+path = "../../{shared_root}"
+''',
+            "crates/extra/Cargo.toml": '''
+[package]
+name = "extra"
+version = "0.1.0"
+edition = "2024"
+[lib]
+path = "library.rs"
+''',
+            shared_root: local_alias + "mod child {\n" + local_alias + "}\nmod sibling;\n",
+            member_root: local_alias,
+            "src/db/sibling.rs": local_alias,
+        }
+        with _FakeSrcTree(files):
+            findings = list(CHECK.runner(set()))
+
+        self.assertEqual(
+            [(finding.rule, finding.file, finding.line) for finding in findings],
+            [("service_server_backflow", root, 2) for root in (member_root, shared_root)],
         )
 
     def test_macro_expression_evidence_keeps_literals_operators_and_balanced_groups(self):

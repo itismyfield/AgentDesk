@@ -188,7 +188,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) notice_owners: crate::services::tui_input::human_frame::history::notice_owner::Batch,
     pub(super) notice_cache:
         crate::services::tui_input::human_frame::history::notice_owner::generation::WorkCache,
-    pub(super) notice_pending: HashMap<(SourceId, u64, u64), String>,
+    pub(super) notice_pending: super::input_notices::NoticePending,
     pub(super) notice_missing: std::collections::HashSet<UnitKey>,
     pub(super) boot: super::boot::Trace,
     pub(super) suspension: super::suspension::Suspension,
@@ -387,7 +387,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.alarms.reconcile_reader_count(self.channel, count);
     }
 
-    pub fn reconcile_retained_readers(&self, reading: usize, retained: &[String]) {
+    pub fn reconcile_retained_readers(&self, reading: usize, retained: &[super::RetainedReader]) {
         self.alarms
             .reconcile_retained_readers(self.channel, reading, retained);
     }

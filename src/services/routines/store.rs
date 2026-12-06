@@ -1,12 +1,16 @@
 use anyhow::{Result, anyhow};
 mod agent_start;
+mod definition_reads;
 mod execution_modes;
+mod hook;
+pub use hook::{HookClaim, hook_token_hash};
 mod recovery;
 mod retirement;
 mod session_interrupt;
 mod thread_choices;
 #[macro_use]
 mod failure_escalation;
+mod run_history;
 use chrono::{DateTime, Utc};
 #[cfg(any(test, feature = "test-support"))]
 pub use failure_escalation::incident_content;
@@ -20,7 +24,6 @@ use uuid::Uuid;
 use crate::domain::automation_contract::PIPELINE_STAGE_ID;
 use crate::services::automation_candidate_contract::has_complete_loop_contract;
 use crate::services::scheduling::{next_due_after, next_due_after_anchor, validate_schedule};
-use crate::utils::api::clamp_api_limit;
 
 use super::execution_mode::ProviderChoice;
 use super::execution_mode::{DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionDefinition};
@@ -628,7 +631,7 @@ impl RoutineStore {
 
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            claimed.push(Self::insert_running_run(&mut tx, candidate).await?);
+            claimed.push(Self::insert_running_run(&mut tx, candidate, false).await?);
         }
 
         tx.commit().await?;
@@ -687,31 +690,6 @@ impl RoutineStore {
         }
 
         Ok(())
-    }
-
-    pub async fn list_routines(
-        &self,
-        agent_id: Option<&str>,
-        status: Option<&str>,
-    ) -> Result<Vec<RoutineRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT id, agent_id, script_ref, name, status, execution_strategy,
-                   schedule, next_due_at, last_run_at, last_result, checkpoint,
-                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
-                   created_at, updated_at
-            FROM routines
-            WHERE ($1::text IS NULL OR agent_id = $1)
-              AND ($2::text IS NULL OR status = $2)
-            ORDER BY created_at DESC, id ASC
-            "#,
-        )
-        .bind(agent_id)
-        .bind(status)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list routines: {e}"))
     }
 
     /// Routines that have been stuck in `paused` since before `threshold`.
@@ -869,69 +847,6 @@ impl RoutineStore {
 
         tx.commit().await?;
         Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn get_routine(&self, routine_id: &str) -> Result<Option<RoutineRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT id, agent_id, script_ref, name, status, execution_strategy,
-                   schedule, next_due_at, last_run_at, last_result, checkpoint,
-                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
-                   created_at, updated_at
-            FROM routines
-            WHERE id = $1
-            "#,
-        )
-        .bind(routine_id)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("get routine {routine_id}: {e}"))
-    }
-
-    pub async fn list_runs(&self, routine_id: &str, limit: i64) -> Result<Vec<RoutineRunRecord>> {
-        let limit = clamp_api_limit(usize::try_from(limit).ok()) as i64;
-        sqlx::query_as(concat!(
-            r#"
-            SELECT id, routine_id, status, action, turn_id, lease_expires_at,
-                   retry_count, next_retry_at, attempts,
-                   result_json, error, discord_log_status, discord_log_error,
-                   discord_message_id, discord_log_sections, run_spec, started_at,
-                   finished_at, created_at, updated_at, "#,
-            failure_incident_projection!(),
-            r#"
-            FROM routine_runs
-            WHERE routine_id = $1
-            ORDER BY started_at DESC, created_at DESC
-            LIMIT $2
-            "#
-        ))
-        .bind(routine_id)
-        .bind(limit)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list routine runs {routine_id}: {e}"))
-    }
-
-    /// The newest run of each listed routine, ordered as `list_runs` orders them.
-    pub async fn latest_runs(&self, routine_ids: &[String]) -> Result<Vec<RoutineRunRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT DISTINCT ON (routine_id)
-                   id, routine_id, status, action, turn_id, lease_expires_at,
-                   retry_count, next_retry_at, attempts,
-                   result_json, error, discord_log_status, discord_log_error,
-                   discord_message_id, discord_log_sections, run_spec, started_at,
-                   finished_at, created_at, updated_at
-            FROM routine_runs
-            WHERE routine_id = ANY($1)
-            ORDER BY routine_id, started_at DESC, created_at DESC
-            "#,
-        )
-        .bind(routine_ids)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list latest routine runs: {e}"))
     }
 
     /// Only a run with its own `turn_id` owns a fresh agent session (#3006).
@@ -1123,53 +1038,6 @@ impl RoutineStore {
                 .try_get("avg_latency_ms")
                 .map_err(|e| anyhow!("decode routine metric avg_latency_ms: {e}"))?,
         })
-    }
-
-    pub async fn search_run_results(
-        &self,
-        query: &str,
-        agent_id: Option<&str>,
-        status: Option<&str>,
-        since: Option<DateTime<Utc>>,
-        limit: i64,
-    ) -> Result<Vec<RoutineRunSearchRecord>> {
-        let limit = clamp_api_limit(usize::try_from(limit).ok()) as i64;
-        let pattern = format!("%{}%", escape_like_pattern(query));
-        sqlx::query_as(
-            r#"
-            SELECT
-                rr.id,
-                rr.routine_id,
-                r.agent_id,
-                r.script_ref,
-                r.name,
-                rr.status,
-                rr.action,
-                rr.result_json,
-                rr.error,
-                rr.started_at,
-                rr.finished_at,
-                rr.created_at,
-                rr.updated_at
-            FROM routine_runs rr
-            JOIN routines r ON r.id = rr.routine_id
-            WHERE rr.result_json IS NOT NULL
-              AND rr.result_json::text ILIKE $1 ESCAPE '\'
-              AND ($2::text IS NULL OR r.agent_id = $2)
-              AND ($3::text IS NULL OR rr.status = $3)
-              AND ($4::timestamptz IS NULL OR rr.created_at >= $4)
-            ORDER BY rr.created_at DESC
-            LIMIT $5
-            "#,
-        )
-        .bind(pattern)
-        .bind(agent_id)
-        .bind(status)
-        .bind(since)
-        .bind(limit)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("search routine run results: {e}"))
     }
 
     /// Fetch recent routine and system signals formatted as bounded observation items.
@@ -2004,6 +1872,7 @@ impl RoutineStore {
             execution,
             headless_failure_notice_limit,
             &choice,
+            None,
         )
         .await
     }
@@ -2014,6 +1883,7 @@ impl RoutineStore {
         execution: Option<&ExecutionDefinition>,
         headless_failure_notice_limit: i32,
         choice: &ProviderChoice,
+        hook_token_sha256: Option<&str>,
     ) -> Result<RoutineRecord> {
         if execution.is_some() {
             new_routine.execution_strategy = "fresh".to_string();
@@ -2033,6 +1903,13 @@ impl RoutineStore {
         } else {
             None
         };
+        let mut runner = execution.map(|definition| definition.runner.clone());
+        if let Some(hash) = hook_token_sha256 {
+            let runner = runner.get_or_insert_with(|| {
+                super::execution_mode::quickjs_runner(&new_routine.script_ref)
+            });
+            runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
+        }
         let id = Uuid::new_v4().to_string();
         sqlx::query_as(
             r#"
@@ -2058,13 +1935,17 @@ impl RoutineStore {
         .bind(new_routine.execution_strategy)
         .bind(schedule)
         .bind(next_due_at)
-        .bind(new_routine.checkpoint)
+        .bind(
+            new_routine
+                .checkpoint
+                .map(super::action::without_engine_state),
+        )
         .bind(discord_thread_id)
         .bind(new_routine.timeout_secs)
         .bind(fallback_agent_id)
         .bind(max_retries)
         .bind(execution.map(|definition| definition.mode.as_str()))
-        .bind(execution.map(|definition| definition.runner.clone()))
+        .bind(runner)
         .bind(headless_failure_notice_limit)
         .bind(&choice.provider)
         .bind(&choice.model)
@@ -2139,7 +2020,9 @@ impl RoutineStore {
                 fallback_agent_id = CASE WHEN $14 THEN $15 ELSE fallback_agent_id END,
                 max_retries = CASE WHEN $16 THEN $17 ELSE max_retries END,
                 execution_mode = COALESCE($18, execution_mode),
-                runner = COALESCE($19, runner),
+                runner = CASE WHEN $19::jsonb IS NOT NULL AND runner ? '$adk'
+                              THEN $19 || jsonb_build_object('$adk', runner->'$adk')
+                              ELSE COALESCE($19, runner) END,
                 headless_failure_notice_limit = COALESCE($20, headless_failure_notice_limit),
                 updated_at = NOW()
             WHERE id = $1
@@ -2159,7 +2042,7 @@ impl RoutineStore {
         .bind(update_next_due_at)
         .bind(next_due_at)
         .bind(patch.checkpoint.is_some())
-        .bind(patch.checkpoint.flatten())
+        .bind(patch.checkpoint.flatten().map(super::action::without_engine_state))
         .bind(discord_thread_id_was_set)
         .bind(discord_thread_id.flatten())
         .bind(timeout_secs_was_set)
@@ -2204,7 +2087,7 @@ impl RoutineStore {
         .map_err(|e| anyhow!("claim run-now routine {routine_id}: select candidate: {e}"))?;
 
         let claimed = match candidate {
-            Some(candidate) => Some(Self::insert_running_run(&mut tx, candidate).await?),
+            Some(candidate) => Some(Self::insert_running_run(&mut tx, candidate, false).await?),
             None => None,
         };
 
@@ -2416,42 +2299,6 @@ impl RoutineStore {
         .execute(&*self.pool)
         .await
         .map_err(|e| anyhow!("schedule routine agent retry {run_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
-    /// Records the concrete tmux session a fresh-strategy run owns (#3022).
-    ///
-    /// Called once the headless agent turn has been started and its backing
-    /// session is up, so the run row carries positive, run-specific ownership
-    /// proof. Boot recovery uses this to reap the exact orphaned fresh session
-    /// after a dcserver restart, instead of guessing the "latest session in the
-    /// routine log thread" — which after a restart can no longer be attributed
-    /// to the run, or could match an unrelated session sharing the thread.
-    ///
-    /// Guarded on `status = 'running'` so a run that already finished (and was
-    /// torn down) is not re-stamped; the in-line completion path tears the
-    /// session down itself, so a late ownership stamp would only be a harmless
-    /// dangling name. Returns `true` when the running run row was updated.
-    pub async fn set_run_owned_tmux_session(
-        &self,
-        run_id: &str,
-        owned_tmux_session: &str,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET owned_tmux_session = $2,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status = 'running'
-            "#,
-        )
-        .bind(run_id)
-        .bind(owned_tmux_session)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("record routine run owned session {run_id}: {e}"))?;
 
         Ok(result.rows_affected() == 1)
     }
@@ -2941,6 +2788,7 @@ impl RoutineStore {
     async fn insert_running_run(
         tx: &mut Transaction<'_, Postgres>,
         candidate: RoutineClaimCandidate,
+        from_hook: bool,
     ) -> Result<ClaimedRoutineRun> {
         let run_id = Uuid::new_v4().to_string();
 
@@ -2980,7 +2828,7 @@ impl RoutineStore {
                 candidate.id
             ));
         }
-        Self::pin_run_spec(tx, &run_id, &candidate.id).await?;
+        Self::pin_run_spec(tx, &run_id, &candidate.id, from_hook).await?;
 
         Ok(ClaimedRoutineRun {
             run_id,
@@ -3102,13 +2950,6 @@ fn checkpoint_size_error(
 fn get_i64(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64> {
     row.try_get(column)
         .map_err(|e| anyhow!("decode routine metric {column}: {e}"))
-}
-
-fn escape_like_pattern(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 #[derive(Debug, Clone, Copy)]
