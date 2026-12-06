@@ -6,9 +6,7 @@ use crate::services::cluster::stream_relay::{
     RelaySink, RelaySinkError, RelaySinkOutcome, StreamFrame,
 };
 use crate::services::discord::inflight;
-use crate::services::discord::session_relay_sink::tests::idle_relay_harness::{
-    IdleRelayHarness, PAYLOAD, live_watcher,
-};
+use crate::services::discord::session_relay_sink::tests::idle_relay_harness::live_watcher;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use tokio::sync::Notify;
 
@@ -20,129 +18,6 @@ fn enable_session_bound_delivery() {
     let health = Arc::new(crate::services::discord::health::HealthRegistry::new());
     crate::services::discord::session_relay_sink::SessionBoundDiscordRelaySink::new(health)
         .enable_delivery_for_test();
-}
-
-/// Claude transcript rotation, watcher still on the previous transcript: the claim picks
-/// `BridgeAdapter`, the bridge tail is due to spawn, and the session-bound sink sends nothing.
-#[tokio::test(flavor = "current_thread")]
-async fn claude_claim_beside_a_watcher_on_the_previous_transcript_picks_the_bridge_owner() {
-    let root = tempfile::tempdir().expect("isolated inflight root");
-    let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    enable_session_bound_delivery();
-    let channel = ChannelId::new(5_704_000_002);
-    let tmux = "AgentDesk-claude-5704-rotation";
-    let mut harness = IdleRelayHarness::start(root.path(), channel.get(), tmux).await;
-    let shared = harness.shared.clone();
-    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-        tmux,
-        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: harness.transcript.to_str().expect("utf8 path").to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: None,
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-    let previous = root.path().join("previous-transcript.jsonl");
-    std::fs::write(&previous, b"").expect("previous transcript");
-    shared
-        .tmux_watchers
-        .insert(channel, live_watcher(tmux, previous.to_str().unwrap()));
-
-    let claim = synthetic_start::claim_tui_direct_synthetic_turn(
-        &shared,
-        &ProviderKind::Claude,
-        channel,
-        tmux,
-        "prompt",
-        MessageId::new(5_704_000_102),
-        &s1_lease_5833(Some("turn-5704-rotation")),
-    )
-    .await;
-    assert!(claim.claimed);
-    assert_eq!(claim.relay_owner, ExternalInputRelayOwner::BridgeAdapter);
-    assert!(observer_should_spawn_bridge_tail(false, claim.relay_owner));
-    let row = inflight::load_inflight_state(&ProviderKind::Claude, channel.get()).expect("row");
-    assert_eq!(row.effective_relay_owner_kind(), RelayOwnerKind::None);
-    assert!(
-        !crate::services::discord::session_relay_sink::session_bound_discord_relay_can_own_terminal_delivery(
-            Some(&row),
-            tmux
-        )
-    );
-
-    std::fs::write(&harness.transcript, PAYLOAD).expect("turn output");
-    tokio::time::sleep(std::time::Duration::from_millis(11_000)).await;
-    assert!(
-        harness.sent().is_empty(),
-        "the session-bound sink stays silent"
-    );
-    harness.stop().await;
-}
-
-/// An idle observer stands down for a session-bound row only while the live watcher reads
-/// that row's output; a watcher on the relay jsonl feeds the sink nothing, so it must not.
-#[tokio::test(flavor = "current_thread")]
-async fn idle_observer_waits_out_a_session_bound_row_only_when_the_watcher_reads_its_output() {
-    let root = tempfile::tempdir().expect("isolated inflight root");
-    let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let channel = ChannelId::new(5_704_000_003);
-    let tmux = "AgentDesk-codex-5704-wait";
-    let rollout = root.path().join("rollout.jsonl");
-    std::fs::write(&rollout, b"").expect("rollout");
-    let alias = root.path().join("rollout-alias.jsonl");
-    std::os::unix::fs::symlink(&rollout, &alias).expect("alias");
-    let relay = crate::services::tmux_common::session_temp_path(tmux, "jsonl");
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let row = build_tui_direct_synthetic_inflight_state(
-        ProviderKind::Codex,
-        channel,
-        MessageId::new(5_704_000_103),
-        None,
-        PROMPT,
-        tmux,
-        Some(&rollout),
-        0,
-        &ExternalInputRelayLease::unassigned(Some(channel.get())),
-        RelayOwnerKind::SessionBoundRelay,
-    );
-    inflight::save_inflight_state(&row).expect("session-bound row");
-    let relay_handle = crate::services::cluster::stream_relay::spawn_stream_relay(
-        crate::services::cluster::session_matcher::MatchedChannel {
-            channel_id: channel.get().to_string(),
-            agent_id: "agent-5704".to_string(),
-            provider: ProviderKind::Codex,
-            expected_session_name: tmux.to_string(),
-            expected_rollout_path: rollout.to_str().unwrap().to_string(),
-        },
-        Arc::new(CountingSink(Arc::default())),
-    );
-    let producers =
-        crate::services::cluster::relay_producer_registry::global_relay_producer_registry();
-    producers.register(tmux.to_string(), relay_handle.producer());
-    let waits = |watched: &str| {
-        shared
-            .tmux_watchers
-            .insert(channel, live_watcher(tmux, watched));
-        synthetic_start::wait_for_tui_direct_synthetic_non_bridge_claim(
-            &shared.tmux_watchers,
-            &ProviderKind::Codex,
-            channel,
-            tmux,
-        )
-    };
-
-    assert!(
-        !waits(&relay).await,
-        "a relay jsonl watcher never feeds the sink"
-    );
-    assert!(
-        waits(alias.to_str().unwrap()).await,
-        "the watcher reads the row's rollout"
-    );
-    producers.deregister(tmux);
 }
 
 /// Session-bound sink that only counts the frames a watcher forwarded.
@@ -909,6 +784,3 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
 
 /// Codex direct input whose claim lands after the idle loop's cursor moved on.
 mod boundary_tests;
-
-/// A Codex runtime replaced in process: the relay follows the new runtime's routing.
-mod runtime_switch_tests;

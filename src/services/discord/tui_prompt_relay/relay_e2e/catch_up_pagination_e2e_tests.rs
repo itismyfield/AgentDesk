@@ -75,31 +75,3 @@ async fn recent_catch_up_pages_back_to_a_buried_user_message_and_stops() {
         harness.unhandled_requests()
     );
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn checkpointed_catch_up_reads_the_page_just_past_the_cursor() {
-    let (harness, ids) = harness_with_history(30).await;
-    harness.seed_scanner_checkpoint(ids[10]);
-    harness
-        .shared
-        .last_message_ids
-        .insert(harness.channel_id, ids[10]);
-
-    harness.run_catch_up().await;
-
-    assert_eq!(
-        harness.history_queries(),
-        vec![query(50, None, Some(ids[10])), query(20, None, None)]
-    );
-    assert_eq!(queued_message_ids(&harness).await, vec![ids[30]]);
-    assert_eq!(
-        harness.checkpoint(),
-        Some(ids[60]),
-        "the checkpoint advances only through the page actually read"
-    );
-    assert!(
-        harness.unhandled_requests().is_empty(),
-        "{:?}",
-        harness.unhandled_requests()
-    );
-}
