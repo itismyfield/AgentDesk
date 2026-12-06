@@ -838,7 +838,7 @@ fn review_lite_and_lite_prompts_omit_tool_feedback_contract() {
 }
 
 fn build_shared_prompt_profile_for_test(
-    binding: &RoleBinding,
+    binding: Option<&RoleBinding>,
     profile: DispatchProfile,
     shared_prompt_profile: SharedPromptProfile,
     shared_knowledge: Option<&str>,
@@ -851,7 +851,7 @@ fn build_shared_prompt_profile_for_test(
         ChannelId::new(1),
         ChannelId::new(1),
         "tok",
-        Some(binding),
+        binding,
         false,
         PromptProfiles::new(profile, shared_prompt_profile),
         (profile == DispatchProfile::ReviewLite).then_some("review"),
@@ -865,6 +865,126 @@ fn build_shared_prompt_profile_for_test(
         None,
         Some(turn_id),
     )
+}
+
+#[test]
+fn runtime_guide_is_rendered_for_new_discord_sessions() {
+    const HEADER: &str = "[AgentDesk Runtime Guide]\n";
+    let root = tempfile::tempdir().expect("runtime root");
+    let _runtime_guard = crate::config::set_agentdesk_root_for_test(root.path());
+    let guide = root.path().join("prompts/agentdesk-runtime-guide.md");
+    let build = |dispatch, shared| {
+        build_shared_prompt_profile_for_test(None, dispatch, shared, None, "guide-test")
+    };
+    let missing = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(!missing.system_prompt.contains(HEADER));
+
+    std::fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../prompts/agentdesk-runtime-guide.md");
+    std::fs::copy(shipped, &guide).expect("install shipped guide");
+    let mut body = std::fs::read_to_string(&guide).unwrap();
+    let oversized = "가".repeat(2_000);
+    body.push_str(&format!(
+        "\n<!-- profile: full -->\nFull guide.\n<!-- /profile -->\n\
+         <!-- profile: review-lite -->\nReview guide.\n<!-- /profile -->\n\
+         <!-- profile: all -->\nOversized section {oversized}\n<!-- /profile -->\n"
+    ));
+    std::fs::write(&guide, body).unwrap();
+
+    let key = "discord_1a7674eb4ee78df7";
+    for (dispatch, shared, expected, excluded) in [
+        (
+            DispatchProfile::Full,
+            SharedPromptProfile::Full,
+            "Full guide.",
+            "Review guide.",
+        ),
+        (
+            DispatchProfile::ReviewLite,
+            SharedPromptProfile::ReviewLite,
+            "Review guide.",
+            "Full guide.",
+        ),
+    ] {
+        let built = build(dispatch, shared);
+        let (_, rendered) = built
+            .system_prompt
+            .split_once(HEADER)
+            .expect("runtime guide");
+        assert!(rendered.contains(&format!(
+            "agentdesk discord-sendfile \"<filepath>\" --channel 1 --key {key}"
+        )));
+        assert!(rendered.contains(expected));
+        assert!(!rendered.contains(excluded));
+        assert!(!rendered.contains("Oversized section"));
+        let section = rendered.split("\n\n").next().unwrap();
+        let echoed = format!("{HEADER}{section}\n\nvisible answer");
+        assert_eq!(
+            super::super::response_sanitizer::sanitize_hidden_context(&echoed),
+            "visible answer"
+        );
+        let manifest = built.manifest.expect("prompt manifest");
+        let mut layers = manifest
+            .layers
+            .iter()
+            .filter(|layer| layer.layer_name == "agentdesk_runtime_guide");
+        let layer = layers.next().expect("runtime guide layer");
+        assert!(layer.enabled && layer.full_content.is_none());
+        assert!(!layer.redacted_preview.as_deref().unwrap().contains(key));
+        assert!(layers.next().is_none());
+    }
+    let headless = build(DispatchProfile::Full, SharedPromptProfile::Headless);
+    assert!(!headless.system_prompt.contains(HEADER));
+
+    let override_path =
+        crate::runtime_layout::config_dir(root.path()).join(guide.file_name().unwrap());
+    std::fs::create_dir_all(override_path.parent().unwrap()).unwrap();
+    std::fs::write(&override_path, "Installation guide.").unwrap();
+    let overridden = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(overridden.system_prompt.contains("Installation guide."));
+    assert!(!overridden.system_prompt.contains("Full guide."));
+
+    std::fs::write(&override_path, "Updated installation guide.").unwrap();
+    let updated = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(
+        updated
+            .system_prompt
+            .contains("Updated installation guide.")
+    );
+
+    let shared_path = crate::runtime_layout::shared_prompt_path(root.path());
+    std::fs::create_dir_all(shared_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &shared_path,
+        "Shared {{agent.id}} {{channel_id}} {{sendfile_key}}",
+    )
+    .unwrap();
+    let role_path = root.path().join("role.md");
+    std::fs::write(
+        &role_path,
+        "Role {{agent.id}} {{channel_id}} {{custom.value}}",
+    )
+    .unwrap();
+    let mut binding = test_role_binding("guide-agent");
+    binding.prompt_file = role_path.display().to_string();
+    let bound = build_shared_prompt_profile_for_test(
+        Some(&binding),
+        DispatchProfile::Full,
+        SharedPromptProfile::Full,
+        None,
+        "guide-bindings-test",
+    );
+    assert!(
+        bound
+            .system_prompt
+            .contains("Shared guide-agent 1 {{sendfile_key}}")
+    );
+    assert!(
+        bound
+            .system_prompt
+            .contains("Role guide-agent 1 {{custom.value}}")
+    );
 }
 
 #[test]
@@ -911,7 +1031,7 @@ fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
         ),
     ] {
         let built = build_shared_prompt_profile_for_test(
-            &binding,
+            Some(&binding),
             dispatch_profile,
             shared_profile,
             None,
@@ -972,7 +1092,7 @@ fn file_backed_shared_rules_obey_prompt_section_dedupe() {
     let binding = test_role_binding("shared-prompt-dedupe-4560");
 
     let built = build_shared_prompt_profile_for_test(
-        &binding,
+        Some(&binding),
         DispatchProfile::Full,
         SharedPromptProfile::Full,
         Some(shared_rules),

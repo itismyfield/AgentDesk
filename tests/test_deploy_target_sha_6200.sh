@@ -371,7 +371,7 @@ check_runtime_guide_deploy() (
     printf 'old guide\n' >"$SEED/$guide"
     git -C "$SEED" add -- "$guide"
     git -C "$SEED" commit --quiet -m 'previous guide'
-    local source_sha guide_sha mixed_sha deleted_sha linked_sha
+    local source_sha guide_sha mixed_sha deleted_sha linked_sha guide_after_code_sha
     source_sha="$(git -C "$SEED" rev-parse HEAD)"
     printf 'guide from the commit\n\nKorean example: 예시' >"$SEED/$guide"
     git -C "$SEED" add -- "$guide"
@@ -387,11 +387,15 @@ check_runtime_guide_deploy() (
     git -C "$SEED" commit --quiet -m linked
     linked_sha="$(git -C "$SEED" rev-parse HEAD)"
     rm "$SEED/$guide"
-    git -C "$SEED" cat-file blob "$guide_sha:$guide" >"$SEED/$guide"
+    printf 'intermediate guide\n' >"$SEED/$guide"
     printf 'code\n' >"$SEED/code"
     git -C "$SEED" add -- code "$guide"
     git -C "$SEED" commit --quiet -m mixed
     mixed_sha="$(git -C "$SEED" rev-parse HEAD)"
+    # The workflow sees a guide-only push, but a release at source_sha is still missing code.
+    git -C "$SEED" cat-file blob "$guide_sha:$guide" >"$SEED/$guide"
+    git -C "$SEED" commit --quiet -am 'guide only after undeployed code'
+    guide_after_code_sha="$(git -C "$SEED" rev-parse HEAD)"
     git -C "$SEED" push --quiet "$ORIGIN" main
     git -C "$LEADER" fetch --quiet origin main
 
@@ -422,7 +426,7 @@ check_runtime_guide_deploy() (
         case "$label" in
             guide-only) guide_only=1; peer_source="$SHA_C" ;;
             mixed) target="$mixed_sha" ;;
-            workflow-mixed) guide_only=1; target="$mixed_sha" ;;
+            workflow-mixed) guide_only=1; target="$guide_after_code_sha" ;;
             force-full) AGENTDESK_DEPLOY_FORCE_FULL=1 ;;
             peer-mixed) peer_source="$SHA_B" ;;
             unknown-source) peer_source=0000000000000000000000000000000000000000 ;;
@@ -461,6 +465,8 @@ check_runtime_guide_deploy() (
             out="$(cat "$leader_root/runtime/self_hosted_deploy/"*.log)"
             grep -qF 'Guide-only target is incompatible' <<<"$out" \
                 || fail_test "$label: the detached child lost guide-only mode: $out"
+            grep -qF 'applied by a regular deployment' <<<"$out" \
+                || fail_test "$label: expected the guide to wait for a regular deployment: $out"
             grep -qF 'DEPLOY FAILED' <<<"$out" \
                 || fail_test "$label: expected a failed detached child: $out"
             rc=1
