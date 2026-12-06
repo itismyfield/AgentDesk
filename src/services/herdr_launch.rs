@@ -443,10 +443,12 @@ pub async fn launch_herdr_session(
     launch_with_preparation(pool, launch, prepare, host, None).await
 }
 
+type ResumeRecheck = Box<dyn Fn(Option<&str>) -> bool + Send + Sync>;
+
 pub(crate) struct ResumePreparation {
     pub observed: HostedObservation,
     pub plan: resume_plan::Preparation,
-    pub recheck: Box<dyn Fn(Option<&str>) -> bool + Send + Sync>,
+    pub recheck: ResumeRecheck,
 }
 
 pub(crate) async fn launch_with_preparation(

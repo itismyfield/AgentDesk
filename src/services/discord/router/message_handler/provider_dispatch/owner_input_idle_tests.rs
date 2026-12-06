@@ -2253,9 +2253,11 @@ pub(crate) enum RootRecoveryDriveEvent {
     },
 }
 
-static ROOT_RECOVERY_DRIVE_PROBES: std::sync::LazyLock<
-    Mutex<std::collections::HashMap<ChannelId, (Sender<RootRecoveryDriveEvent>, bool)>>,
-> = std::sync::LazyLock::new(Default::default);
+type RootRecoveryDriveProbes =
+    std::collections::HashMap<ChannelId, (Sender<RootRecoveryDriveEvent>, bool)>;
+
+static ROOT_RECOVERY_DRIVE_PROBES: std::sync::LazyLock<Mutex<RootRecoveryDriveProbes>> =
+    std::sync::LazyLock::new(Default::default);
 
 pub(crate) struct RootRecoveryDriveProbe {
     channel: ChannelId,
