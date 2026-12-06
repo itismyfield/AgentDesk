@@ -2,6 +2,8 @@ use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+use crate::services::turn_orchestrator::queued_head::v2::routine_settlement::Disposition;
+use crate::services::turn_orchestrator::queued_head::v2_types::PreparedPayload;
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
@@ -351,4 +353,88 @@ async fn stable_ticket_readmission_is_duplicate() {
         handle.v2_admission_status(ticket()).await,
         Ok(TicketStatus::Committed)
     );
+}
+
+#[tokio::test]
+async fn delivered_routines_never_block_an_ordinary_admission_or_its_pending_retry() {
+    const NAMESPACE: &str = "routines";
+    const RECEIPT_CAP: usize = 256;
+    let _root = TestRuntimeRootGuard::new();
+    let channel = 727_383;
+    let path = fixture_path(channel);
+    let (_registry, handle) = ticket_owner(channel, NAMESPACE).await;
+    let (a, b) = (7_969_100, 7_969_200);
+    let known = original(a, "known A");
+    let first = known.clone();
+    handle
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            for n in 0..RECEIPT_CAP as u64 {
+                let input = if n == 0 {
+                    first.clone()
+                } else {
+                    original(7_970_000 + n, &format!("filler {n}"))
+                };
+                let ticket = Ticket::new(&format!("run-{n}"))?;
+                owner
+                    .admit_with_context(&input, ticket, json!({"run_id":n,"origin":"routine"}))
+                    .map_err(|e| format!("{e:?}"))?;
+                let attempt = serde_json::from_value(json!({"nonce":format!("filler-{n}"),"provider":"claude",
+                    "target":{"host":"tmux","owner":"cap-pane","root":"/test","execution_nonce":"e"},
+                    "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}))
+                .map_err(|e| e.to_string())?;
+                let payload = PreparedPayload {
+                    frame: "frame".into(),
+                    digest: "digest".into(),
+                    attribution: json!({}),
+                    followers: Vec::new(),
+                };
+                let key = owner.reserve(attempt, payload)?;
+                drop(owner.arm(&key, 0)?);
+                owner.settle(&key, true, 1)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut whole = original(a, "known A\nfresh B");
+    whole.source_message_ids = vec![a, b];
+    whole.source_text_segments = serde_json::from_value(json!([
+        {"message_id":a,"text":"known A"},{"message_id":b,"text":"fresh B"}]))
+    .unwrap();
+    let watch = Watch::new(
+        &path,
+        Plan {
+            fail: vec![Step::ParentSync],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        handle.v2_admit_ticket(whole.clone(), "run-ab".into()).await,
+        Err(AdmitError::Pending)
+    );
+    drop(watch);
+    assert_eq!(
+        handle.v2_admit_ticket(whole, "run-ab".into()).await,
+        Ok(Admitted::Queued),
+        "the retry resolves the same receipt"
+    );
+    let (texts, held) = held(&handle).await;
+    assert_eq!(texts, ["fresh B"]);
+    assert_eq!(held.len(), RECEIPT_CAP);
+    assert!(held[0].starts_with("tk:run-1:"), "{:?}", &held[..2]);
+    assert!(held.last().unwrap().starts_with("tk:run-ab:"), "{held:?}");
+    let restored = Owner::adopt(path, NAMESPACE.into()).unwrap();
+    assert_eq!(restored.snapshot.admission_receipts, held);
+    let disposition = handle
+        .settle_routine_input(
+            (NAMESPACE.into(), "run-0".into()),
+            known,
+            json!({"run_id":0,"origin":"routine"}),
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(disposition, Disposition::Submitted);
 }
