@@ -426,7 +426,7 @@ while True:
             with transcript().open('a') as out:
                 out.write(answers.read_text().replace('{n}', str(answer_number)))
 "#).unwrap();
-    let command = format!("python3 {} {}", quote(&script), quote(&root));
+    let command = format!("exec python3 {} {}", quote(&script), quote(&root));
     let pane = f.tmux(&[
         "new-session",
         "-d",
@@ -524,7 +524,7 @@ while True:
 "#,
     )
     .unwrap();
-    let command = format!("python3 {} {}", quote(&script), quote(&root));
+    let command = format!("exec python3 {} {}", quote(&script), quote(&root));
     let pane = f.tmux(&[
         "new-session",
         "-d",
