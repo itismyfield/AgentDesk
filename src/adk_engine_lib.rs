@@ -92,6 +92,9 @@ pub(crate) use adk_runtime::pipeline;
 pub(crate) use adk_runtime::runtime_layout;
 pub(crate) use adk_runtime::utils;
 
+#[macro_use]
+mod enum_label_macros;
+
 pub mod api_caller_observability;
 pub mod app_state;
 pub mod compat;

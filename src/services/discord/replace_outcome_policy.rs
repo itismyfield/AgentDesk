@@ -72,22 +72,15 @@ pub(super) struct WatcherTerminalRelayPlan {
     pub(super) retry_offset: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WatcherSendFailureClass {
-    Transient,
-    Permanent,
-    RollbackIncomplete,
-}
-
-impl WatcherSendFailureClass {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Transient => "transient",
-            Self::Permanent => "permanent",
-            Self::RollbackIncomplete => "rollback_incomplete",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum WatcherSendFailureClass {
+        Transient => "transient",
+        Permanent => "permanent",
+        RollbackIncomplete => "rollback_incomplete",
     }
-}
+    pub(super) fn as_str(self) -> &'static str
+);
 
 const WATCHER_SEND_FAILURE_CLASS_PREFIX: &str = "[agentdesk-watcher-send-failure-class:";
 

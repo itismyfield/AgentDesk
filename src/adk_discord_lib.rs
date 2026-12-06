@@ -96,6 +96,9 @@ pub(crate) use adk_test_support::test_support;
 #[cfg(any(test, feature = "test-support"))]
 pub use adk_runtime::config::test_env::panic_probe as test_env_panic_probe;
 
+#[macro_use]
+mod enum_label_macros;
+
 pub mod services {
     pub(crate) use adk_engine::services::agent_channels;
     pub(crate) use adk_engine::services::agents;
