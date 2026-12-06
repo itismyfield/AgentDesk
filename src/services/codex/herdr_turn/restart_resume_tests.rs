@@ -100,16 +100,16 @@ mod greeting {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedOwner, HostedRecord, HostedState, SourceRef,
     };
+    use crate::services::claude_tui::hook_server::observation_ingress::IngressOutcome;
     use crate::services::codex::herdr_turn::*;
     use crate::services::herdr_launch::{HerdrLaunch, HerdrLaunchEndpoint};
     use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
     use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
+    use crate::services::tui_prompt_dedupe as dedupe;
     use crate::services::tui_prompt_dedupe::binding_context::{
         BindingContext, CapturedContext, HookBindingEnvelope, PreparedIncarnation,
     };
     use crate::services::tui_prompt_dedupe::binding_events::{self, HookSignal, SourceId};
-    use crate::services::claude_tui::hook_server::observation_ingress::IngressOutcome;
-    use crate::services::tui_prompt_dedupe as dedupe;
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;

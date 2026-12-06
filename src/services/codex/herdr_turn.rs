@@ -145,6 +145,15 @@ pub fn execute(
 ) -> Result<(), String> {
     let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
     let _launching = clear_epoch::Launching::enter(&turn.owner)?;
+    #[cfg(unix)]
+    let _attempt =
+        (!matches!(turn.row, Some(HostedRecord::Known(row)) if row.state == HostedState::Bound))
+            .then(|| {
+                crate::services::codex_tui::execution_end::attempt::begin(
+                    Some(turn.channel_id),
+                    Some(&turn.owner.logical_key),
+                )
+            });
     // The turn takes its stop state before launch, so a stop is recorded whatever the switch says;
     // a stop that cancelled it first, or another turn's state, leaves it to write nothing.
     if (herdr_stop_settlement_available()
@@ -543,6 +552,10 @@ fn first_prompt(
     lineage: crate::services::claude_tui::owner_input::Lineage,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
+    let created = matches!(
+        lineage,
+        crate::services::claude_tui::owner_input::Lineage::Created
+    );
     let submitted = match crate::services::claude_tui::owner_input::launch_hook() {
         // The owner waiting on this thread writes the first prompt as its own effect.
         Some(hook) => {
@@ -554,7 +567,7 @@ fn first_prompt(
     let Some(submitted) = submitted else {
         return Ok(());
     };
-    first_input::observe(turn, runtime, ports, nonce, sender, submitted)
+    first_input::observe(turn, runtime, ports, nonce, created, sender, submitted)
 }
 
 /// One gated write under the token's submission observation, as a stop delivery reads it; a
@@ -612,6 +625,15 @@ fn record_turn_start(cancel: Option<&CancelToken>, start: HerdrTurnStart) -> Res
     }
 }
 
+#[cfg(unix)]
+fn clear_end_effect() -> Option<clear_epoch::EffectPermit> {
+    clear_epoch::current()?
+        .check_epoch()
+        .ok()?
+        .begin_effect()
+        .ok()
+}
+
 /// A later prompt to a Bound execution: its match, source, launch options and an empty ready
 /// composer are confirmed before one gated write. Only a submitted write ends its hold at once.
 fn followup(
@@ -625,6 +647,14 @@ fn followup(
     let plan = plan_prompt_submit(turn.prompt)?;
     let target = gate(record)?;
     ports.confirm_bound(&turn.owner, record, &target)?;
+    #[cfg(unix)]
+    if let Some(_permit) = clear_end_effect() {
+        crate::services::codex_tui::execution_end::herdr::retry_successor(
+            turn.channel_id,
+            &turn.owner,
+            nonce,
+        );
+    }
     let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(logical)
         .filter(|binding| binding.runtime_kind == RuntimeHandoffKind::CodexTui)
         .filter(|binding| !binding.output_path.is_empty());

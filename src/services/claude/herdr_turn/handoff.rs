@@ -155,7 +155,7 @@ pub(super) fn launched_source(
             working_dir,
             &session_id,
             turn.system_prompt,
-            turn.model,
+            (turn.model, turn.effort),
             hook_endpoint,
             &auth,
         )
