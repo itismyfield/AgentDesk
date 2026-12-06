@@ -61,17 +61,19 @@ pub(crate) mod timestamps;
 pub mod transcript_rotation_requests;
 pub mod turns;
 
-/// A PostgreSQL observation can be repeated after transport, lock, or statement timeout.
+/// A PostgreSQL observation can be repeated after pool, transport, or timeout failures.
 pub fn retryable_pg_read(error: &sqlx::Error) -> bool {
-    matches!(error, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
-        || error
-            .as_database_error()
-            .and_then(|error| error.code())
-            .is_some_and(|code| {
-                code.starts_with("08")
-                    || matches!(
-                        code.as_ref(),
-                        "55P03" | "57014" | "57P01" | "57P02" | "57P03"
-                    )
-            })
+    matches!(
+        error,
+        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed
+    ) || error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .is_some_and(|code| {
+            code.starts_with("08")
+                || matches!(
+                    code.as_ref(),
+                    "55P03" | "57014" | "57P01" | "57P02" | "57P03"
+                )
+        })
 }
