@@ -2,7 +2,7 @@
 
 ## 실행 노드 claim 스냅샷 (#8484)
 
-구현 기준 `5b87f17c19b217618de6df3e210907e5f785694c`. `RoutineRunPlacement.cfg`는 한 루틴과 최대 두 run을 탐색한다. 정의 편집과 레지스트리 상태 변경은 claim 및 종료 사이에 발생할 수 있다. 정기·수동·웹훅 claim은 같은 in-flight 자리를 사용한다. `PlacementPinsImmutable`은 이력과 조회 값이 최초 claim 값과 같은지, `PlacementOneInFlight`는 진행 중 run이 한 개 이하인지 확인한다. `PlacementLegacyExecution`은 기존 실행 진입점의 노드 범위와 웹훅 claim 시점의 준비 상태를 확인한다.
+구현 기준 `e601741e6801942b6e8bcfbce5e1b30884b86e63`. `RoutineRunPlacement.cfg`는 한 루틴과 최대 두 run을 탐색한다. 정의 편집과 레지스트리 상태 변경은 claim 및 종료 사이에 발생할 수 있다. 정기·수동·웹훅 claim은 같은 in-flight 자리를 사용한다. `PlacementPinsImmutable`은 이력과 조회 값이 최초 claim 값과 같은지, `PlacementOneInFlight`는 진행 중 run이 한 개 이하인지 확인한다. `PlacementLegacyExecution`은 기존 실행 진입점의 노드 범위와 웹훅 claim 시점의 준비 상태를 확인한다.
 
 `execution_node`는 nullable 문자열이다. POST에서 생략하면 무지정으로 저장되고, PATCH에서 생략하면 기존 값을 유지한다. `null`과 공백 문자열은 값을 지운다. 정확한 instance ID가 label보다 우선하며, 여러 노드에서 발견된 label은 `ambiguous`로 기록한다. 원격 노드의 heartbeat는 등록 상태를 알려준다. 원격 런타임 준비 여부와 스크립트 로드 전 웹훅 claim의 준비 여부는 `null`로 기록한다. 선택한 노드를 사용하지 못하면 `placement_inactive`를 기록한다.
 
@@ -10,7 +10,7 @@ TLC 1.7.4는 고유 상태 142,350개를 탐색했고 세 불변식을 모두 �
 
 | 모델 전이와 관측 | 구현 진입점 |
 |---|---|
-| `PlacementInit` · 정의 생성 | [POST 핸들러](../../../src/server/routes/routines/handlers.rs)에서 [정의 INSERT](../../../src/services/routines/store/definitions.rs)를 호출한다. [마이그레이션 0210](../../../migrations/postgres/0210_routine_execution_node.sql)은 기존 정의의 값을 NULL로 둔다. |
+| `PlacementInit` · 정의 생성 | [POST 핸들러](../../../src/server/routes/routines/handlers.rs)에서 [정의 INSERT](../../../src/services/routines/store/definitions.rs)를 호출한다. [마이그레이션 0214](../../../migrations/postgres/0214_routine_execution_node.sql)은 기존 정의의 값을 NULL로 둔다. |
 | `PlacementPatch` · 정의 변경 | PATCH 핸들러는 같은 [정의 UPDATE](../../../src/services/routines/store/definitions.rs)에서 해당 필드의 보존 또는 해제를 적용한다. |
 | `PlacementScheduled` · 정기 실행 | [리더 워커 등록](../../../src/server/worker_registry/registry.rs)에서 [루틴 런타임](../../../src/server/routine_runtime.rs)에 claimant ID를 전달한다. |
 | `PlacementManual` · 수동 실행 | [run-now 핸들러](../../../src/server/routes/routines/handlers.rs)가 요청을 받은 서버의 ID로 claim한다. |
