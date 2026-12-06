@@ -1,7 +1,67 @@
 //! `server` surface settings that live outside the giant `config.rs`.
 use serde::{Deserialize, Serialize};
 
-use super::ServerConfig;
+use super::{PeerFilterMode, compiled_defaults};
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+pub struct ServerConfig {
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default = "default_host")]
+    pub host: String,
+    // Issue #2047 Finding 6 — never echo the bearer token via Serialize or Debug.
+    // The struct is reachable through many tracing call sites and JSON dumps, so
+    // the secret is stripped on the wire and replaced with `<redacted>` in Debug.
+    #[serde(default, skip_serializing)]
+    pub auth_token: Option<String>,
+    /// Issue #3870 — opt-in escape hatch for binding the unauthenticated
+    /// control-plane to a non-loopback interface. When `host` is non-loopback
+    /// (e.g. `0.0.0.0`) and `auth_token` is unset, startup force-binds to
+    /// loopback unless this is `true`. Operators who genuinely want LAN
+    /// exposure without a token must set this explicitly (and accept the risk);
+    /// the recommended path is to set `auth_token` instead.
+    #[serde(default)]
+    pub allow_insecure_nonloopback_bind: bool,
+    /// Socket-peer source filter for every HTTP route (see `web_surface::peer_filter`).
+    #[serde(default, skip_serializing_if = "PeerFilterMode::is_default")]
+    pub peer_filter: PeerFilterMode,
+    /// Host/Origin/body-type guard for browser-borne requests (see `web_surface::browser_guard`).
+    #[serde(default, skip_serializing_if = "BrowserGuardMode::is_default")]
+    pub browser_guard: BrowserGuardMode,
+}
+
+fn default_port() -> u16 {
+    compiled_defaults::load().port
+}
+fn default_host() -> String {
+    compiled_defaults::load().host
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            port: default_port(),
+            host: default_host(),
+            auth_token: None,
+            allow_insecure_nonloopback_bind: false,
+            peer_filter: PeerFilterMode::default(),
+            browser_guard: BrowserGuardMode::default(),
+        }
+    }
+}
+
+impl ServerConfig {
+    /// Loopback address from `defaults.json` (e.g. "127.0.0.1").
+    /// Used for self-referencing HTTP requests.
+    pub fn loopback() -> String {
+        compiled_defaults::load().loopback
+    }
+
+    /// Build a base URL for self-referencing API calls: `http://{loopback}:{port}`.
+    pub fn local_base_url(&self) -> String {
+        ["http://", &Self::loopback(), ":", &self.port.to_string()].concat()
+    }
+}
 
 /// `server.browser_guard`: what happens to a request that fails the Host
 /// allowlist, the cross-site rule, or the JSON body type rule.
@@ -89,5 +149,9 @@ mod tests {
         assert!(!rendered.contains("secret-token-value"), "{rendered}");
         assert!(rendered.contains("<redacted>"), "{rendered}");
         assert!(rendered.contains("browser_guard: Enforce"), "{rendered}");
+
+        let yaml = serde_yaml::to_string(&config.server).unwrap();
+        assert!(!yaml.contains("auth_token"), "{yaml}");
+        assert!(!yaml.contains("secret-token-value"), "{yaml}");
     }
 }
