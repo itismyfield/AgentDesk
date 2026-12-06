@@ -4,13 +4,11 @@ fn env_runtime_fixtures_finish_in_parallel() {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
+    // The PG classifier reads each exact child ID from a single-line literal.
     let fixtures = [
-        "services::discord::tui_prompt_relay::tests::synthetic_terminal_ordering_tests::\
-         synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor",
-        "services::discord::tui_prompt_relay::synthetic_start::stale_reclaim::claim_entry_tests::\
-         witnessless_reclaim_records_the_i20_violation_and_a_witnessed_one_does_not",
-        "services::discord::dl_turn_bridge_test_host::codex_replacement_tests::\
-         thread_follow_up_tmux_ready_claim_records_intended_classification_4984",
+        "services::discord::tui_prompt_relay::tests::synthetic_terminal_ordering_tests::synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor",
+        "services::discord::tui_prompt_relay::synthetic_start::stale_reclaim::claim_entry_tests::witnessless_reclaim_records_the_i20_violation_and_a_witnessed_one_does_not",
+        "services::discord::dl_turn_bridge_test_host::codex_replacement_tests::thread_follow_up_tmux_ready_claim_records_intended_classification_4984",
     ];
     let expected_summary = format!("{} passed; 0 failed; 0 ignored", fixtures.len());
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
