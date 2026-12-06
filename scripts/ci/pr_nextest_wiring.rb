@@ -1,5 +1,7 @@
 # Exact PR phase gates and worker wiring. Main and nightly keep their full sweep.
 module PrNextestWiring
+  GCP_PR_RUNNER = %q(${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}).freeze
+  GCP_PR_JOBS = %w[rust_scope rust_tests scripts scripts_guards scripts_census scripts_contracts scripts_contracts2].freeze
   BUILD_GATE = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}"
   TEST_READY = "!github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
   BUILT_GATE = "${{ #{TEST_READY} }}"
@@ -74,8 +76,8 @@ module PrNextestWiring
       },
       "rust_scope" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
-        "needs" => %w[changes rust_build], "if" => SCOPE_GATE, "runs_on" => "ubuntu-latest",
-        "job_timeout_minutes" => 75, "job_sha256" => "9fd6d257c5d4851e8e58cc03969b0bfd2ca9ef4e0caf8bcb824a38f819961b7a", "require_debug_env" => false,
+        "needs" => %w[changes rust_build], "if" => SCOPE_GATE, "runs_on" => GCP_PR_RUNNER,
+        "job_timeout_minutes" => 75, "job_sha256" => "5d1d1775c566be271e062aca1b42f393d66d0b33290af8dbdb0d597ef4ceb35a", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -89,8 +91,8 @@ module PrNextestWiring
       },
       "rust_tests" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
-        "needs" => %w[changes rust_build rust_scope], "if" => SWEEP_GATE, "runs_on" => "ubuntu-latest",
-        "job_timeout_minutes" => 75, "job_sha256" => "2a372be9809653ad974a69acf76149773fc0abce0432e0803467e57dc481b71b", "require_debug_env" => false,
+        "needs" => %w[changes rust_build rust_scope], "if" => SWEEP_GATE, "runs_on" => GCP_PR_RUNNER,
+        "job_timeout_minutes" => 75, "job_sha256" => "7ed19ab8e6185350e1700d79d178d38a79002901f31f1f7673befc38dce1c5f5", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],

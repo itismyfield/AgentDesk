@@ -542,7 +542,7 @@ script_check_execution = effective_execution(
   script_check_step_index,
 )
 expected_script_check_execution = {
-  "runs-on" => "ubuntu-latest",
+  "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
   "protected_step_inventory" => {
     "protected_indices" => [11, 12],
     "steps_between_protected" => [],
@@ -630,13 +630,13 @@ script_check_shard_jobs.each do |job_id, shard|
     "name" => "Script checks runner (#{shard})",
     "needs" => "changes",
     "if" => "${{ !github.event.pull_request.draft && !cancelled() }}",
-    "runs-on" => "ubuntu-latest",
+    "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
     "timeout-minutes" => shard_timeout,
     "steps" => [
       {"uses" => "actions/checkout@v4", "with" => {"fetch-depth" => "0"}},
       {"name" => "Setup Python for script checks", "uses" => "actions/setup-python@v5", "with" => {"python-version" => "3.11"}},
       {"name" => "Install script-test Python deps", "run" => "python3 -m pip install --disable-pip-version-check pyyaml"},
-      {"name" => "Install shellcheck", "run" => "sudo apt-get install -y shellcheck zsh"},
+      {"name" => "Install shellcheck", "run" => "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sudo apt-get install -y shellcheck zsh; fi"},
       {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => expected_shard_step_env},
     ] + GeneratedArtifactSteps.tail(shard, "pr", raw: true),
   }
@@ -667,7 +667,7 @@ writer_wiring_execution = effective_execution(
   writer_wiring_step_index,
 )
 expected_writer_wiring_execution = {
-  "runs-on" => "ubuntu-latest",
+  "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
   "protected_step_inventory" => {
     "protected_indices" => [11, 12],
     "steps_between_protected" => [],
@@ -993,10 +993,10 @@ nightly_workflow=".github/workflows/ci-nightly.yml"
 sccache_action=".github/actions/sccache-or-nothing/action.yml"
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 2f2fe3bffcd7555438f665eeab62a9c190e9c465fa452ed9072143d9fffb7748 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb a0f24653470be255aaa63247a40f93b526b7f0361f01edb78c3931764a58df1a || exit 1
-verify_helper_hash .github/actions/pr-nextest-setup/action.yml eb2bed4b88d18e067175c1e4055471116da4b9fceb849a16e267dc5fe4686965 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb af4838fbf9dec52de677a849ccad69fbe03ab7a469f6738c71e8716589ed71fe || exit 1
+verify_helper_hash .github/actions/pr-nextest-setup/action.yml 3a44b4a17d83d9716ac7e65369a802ecddd653538253b33a3e39244412200761 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py 386d3beee4a400a3460e3d7ff5b6035c4dd946c6a7a8537125f7ca06ace83f0b || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py d2887b4312e2b19b91883b894ea06757c9d94700fb0635506ad3f259c2563edc || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 ruby scripts/ci/preinstalled_tools_wiring.rb .github/workflows/ci-pr.yml .github/workflows/ci-main.yml || error "self-hosted install-action steps must sit behind a matching preinstalled-tool check"
 validate_runner_memory_wiring
@@ -1323,6 +1323,8 @@ validate_workflow_job_policy() {
 require "yaml"
 require "json"
 
+require File.expand_path("scripts/ci/pr_nextest_wiring", Dir.pwd)
+
 path, main_path, pr_path, wsl_rust_build_runner, wsl_non_lib_test_runner = ARGV
 begin
   # Workflow aliases are intentionally unsupported. Rejecting them keeps every
@@ -1427,14 +1429,16 @@ if retired_runner_reference?(document) || implicit_retired_reference
   exit 1
 end
 jobs.each do |job_id, job|
-  wsl_runner = if job_id == "rust_build" && [main_path, pr_path].include?(path)
+  allowed_runner = if path == pr_path && PrNextestWiring::GCP_PR_JOBS.include?(job_id)
+    PrNextestWiring::GCP_PR_RUNNER
+  elsif job_id == "rust_build" && [main_path, pr_path].include?(path)
     wsl_rust_build_runner
   elsif job_id == "test_non_lib" && path == main_path
     wsl_non_lib_test_runner
   end
-  next if job.is_a?(Hash) && wsl_runner && job["runs-on"] == wsl_runner
+  next if job.is_a?(Hash) && allowed_runner && job["runs-on"] == allowed_runner
 
-  unless job.is_a?(Hash) && !wsl_runner && hosted_runner?(job["runs-on"], job)
+  unless job.is_a?(Hash) && !allowed_runner && hosted_runner?(job["runs-on"], job)
     warn "#{path}: jobs.#{job_id}.runs-on violates repository hosted runner policy: use one approved label (scalar or singleton array), optionally under labels, or an explicitly enumerated static matrix runner axis; every include row must specify that axis and exclude cannot approve forbidden candidates; each matrix runner value must be an approved scalar label (#{HOSTED_RUNNER_LABELS.join(', ')})"
     exit 1
   end
