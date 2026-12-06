@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::HealthStatus;
 use crate::config::{self, AgentChannel};
-use crate::services::{discord::session_runtime::known_thread_parent, tui_o::alarm};
+use crate::services::discord::session_runtime::known_thread_parent;
 
 #[derive(Debug, Default, Serialize)]
 pub(super) struct E2eCells {
@@ -79,8 +79,13 @@ impl E2eCells {
         });
     }
 
-    pub(super) fn collect_alarms(&mut self, status: &mut HealthStatus, reasons: &mut Vec<String>) {
-        for reason in alarm::health_reasons() {
+    pub(super) fn collect_alarms(
+        &mut self,
+        alarms: Vec<String>,
+        status: &mut HealthStatus,
+        reasons: &mut Vec<String>,
+    ) {
+        for reason in alarms {
             if let Some(alarm) = self.cell_alarm(&reason) {
                 self.alarms.push(alarm);
             } else {
@@ -97,5 +102,35 @@ impl E2eCells {
             kind: kind.to_owned(),
             channel_id: channel.get(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, sync::Arc, time::Instant};
+
+    use super::*;
+    use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
+
+    #[test]
+    fn provider_conflict_in_e2e_cell_preserves_node_health() {
+        const CHANNEL: u64 = 8_654_003;
+        let health = Arc::new(AlarmHealth::default());
+        let router = AlarmRouter::new(None, None, Arc::clone(&health));
+        router.provider_conflict_for_test(CHANNEL, Path::new("runtime"));
+
+        let mut cells = E2eCells {
+            marked_channels: BTreeSet::from([CHANNEL]),
+            ..E2eCells::default()
+        };
+        let mut status = HealthStatus::Healthy;
+        let mut reasons = Vec::new();
+        cells.collect_alarms(health.current_at(Instant::now()), &mut status, &mut reasons);
+
+        assert_eq!(status, HealthStatus::Healthy, "node reasons: {reasons:?}");
+        assert!(reasons.is_empty());
+        assert_eq!(cells.alarms.len(), 1);
+        assert_eq!(cells.alarms[0].kind, "provider_conflict");
+        assert_eq!(cells.alarms[0].channel_id, CHANNEL);
     }
 }

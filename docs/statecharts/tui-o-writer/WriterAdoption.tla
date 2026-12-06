@@ -722,4 +722,69 @@ AgyShadowRecordOnly == Fix = "shadow" => "o" \notin agy.owners
 AgyRestartResolvesOwner ==
     []((agy.generation = 2 /\ ~agy.retired) =>
        <> (agy.retired \/ (agy.boot = "ready" /\ agy.owners # {})))
+
+\* A provider change takes effect at the next boot. The peer keeps its pane writer.
+SwitchChannels == {"changed", "peer"}
+SwitchBytes == {"first", "second"}
+
+SwitchInit ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E provider \in {"agy", "claude"} :
+        agy = [provider |-> provider, boot |-> "starting", reboots |-> 0,
+               init |-> [ch \in SwitchChannels |-> "absent"], spool |-> "absent",
+               pane |-> {}, writers |-> {}, shadow |-> {}, health |-> {}]
+
+SwitchBoot ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.boot = "starting"
+    /\ LET selected == IF agy.provider = "agy" THEN {"changed"} ELSE {}
+           pane == SwitchChannels \ selected
+           conflicts == {ch \in selected : agy.init[ch] # "absent"}
+       IN agy' = [agy EXCEPT !.boot = "running", !.pane = pane,
+                     !.writers = {ch \in pane : agy.init[ch] # "absent"},
+                     !.shadow = selected \ conflicts, !.health = conflicts]
+
+SwitchRecordSpool ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ "changed" \in agy.shadow /\ agy.spool = "absent"
+    /\ \E bytes \in SwitchBytes : agy' = [agy EXCEPT !.spool = bytes]
+
+SwitchCommit(ch) ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ ch \in agy.pane /\ agy.init[ch] = "absent"
+    /\ \E bytes \in SwitchBytes :
+        agy' = [agy EXCEPT !.init[ch] = bytes, !.writers = @ \cup {ch}]
+
+SwitchReboot ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.boot = "running" /\ agy.reboots < 3
+    /\ agy' = [agy EXCEPT !.provider = IF @ = "agy" THEN "claude" ELSE "agy",
+                   !.boot = "starting", !.reboots = @ + 1,
+                   !.pane = {}, !.writers = {}, !.shadow = {}, !.health = {}]
+
+SwitchNext == SwitchBoot \/ SwitchRecordSpool \/ SwitchReboot
+              \/ (\E ch \in SwitchChannels : SwitchCommit(ch))
+              \/ UNCHANGED <<vars, lateVars, agy>>
+SwitchSpec == SwitchInit /\ [][SwitchNext]_<<vars, lateVars, agy>> /\ WF_agy(SwitchBoot)
+
+SwitchConflictHasNoWriter ==
+    agy.boot = "running" /\ agy.provider = "agy" /\ agy.init["changed"] # "absent" =>
+        /\ "changed" \notin (agy.pane \cup agy.writers \cup agy.shadow)
+        /\ agy.health = {"changed"}
+SwitchReadoptsInit ==
+    agy.boot = "running" /\ agy.provider = "claude" /\ agy.init["changed"] # "absent" =>
+        "changed" \in agy.writers /\ agy.health = {}
+SwitchAgySpoolAllowsClaude ==
+    agy.boot = "running" /\ agy.provider = "claude" /\ agy.spool # "absent" /\
+    agy.init["changed"] = "absent" => "changed" \in agy.pane
+SwitchPeerIndependent ==
+    agy.boot = "running" =>
+        /\ "peer" \in agy.pane /\ "peer" \notin agy.health
+        /\ ("peer" \in agy.writers) <=> (agy.init["peer"] # "absent")
+SwitchPreserve ==
+    /\ \A ch \in SwitchChannels : agy.init[ch] # "absent" => agy.init'[ch] = agy.init[ch]
+    /\ agy.spool # "absent" => agy.spool' = agy.spool
+SwitchStoresPreservedAndBootCompletes ==
+    /\ [][SwitchPreserve]_agy
+    /\ (agy.boot = "starting") ~> (agy.boot = "running")
 ====

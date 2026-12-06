@@ -61,7 +61,7 @@ impl PartialEq for BootChannels {
             let kinds: Vec<_> = kinds.collect();
             (
                 &boot.selected,
-                &boot.agy.channels,
+                &boot.agy.selected,
                 &boot.dormant_channels,
                 kinds,
                 &boot.site,
@@ -304,21 +304,14 @@ impl BootChannels {
         config: &Config,
         stored: impl FnOnce(&BTreeSet<u64>, bool) -> std::io::Result<BTreeMap<u64, Adoption>>,
     ) -> Result<Self> {
-        if self.selected.is_empty() && self.agy.channels.is_empty() {
+        if self.selected.is_empty() && self.agy.selected.is_empty() {
             return Ok(self);
         }
         let alarms = AlarmRouter::for_process(None, None);
         match &self.site {
             Site::Home => {
-                let states = stored(&self.selected, true)?;
-                ensure!(
-                    !self
-                        .agy
-                        .channels
-                        .iter()
-                        .any(|channel| states.contains_key(channel)),
-                    "an agy shadow selection conflicts with a committed pane writer store"
-                );
+                let mut states = stored(&self.selected, true)?;
+                self.agy.isolate_pane_stores(&mut states);
                 let kept: BTreeSet<u64> = states
                     .keys()
                     .filter(|channel| !self.selected.contains(channel))

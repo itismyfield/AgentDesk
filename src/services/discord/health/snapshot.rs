@@ -986,7 +986,11 @@ pub(super) async fn build_health_snapshot_with_options(
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
     }
-    e2e_cells.collect_alarms(&mut status, &mut degraded_reasons);
+    e2e_cells.collect_alarms(
+        crate::services::tui_o::alarm::health_reasons(),
+        &mut status,
+        &mut degraded_reasons,
+    );
     for reason in super::channel_home_seed::health_reasons(registry).await {
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);

@@ -11,7 +11,7 @@ use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::shadow::{MAX_READ_BYTES, ShadowProvider, UnitKey, UnitKind};
 
-use super::{CHECKPOINT, Failure, SEGMENT, STORE_DIR_NAME};
+use super::{AGY_DIR, CHECKPOINT, Failure, SEGMENT, STORE_DIR_NAME, VERSION_DIR};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AgyTarget {
@@ -233,7 +233,7 @@ pub(crate) fn replay(
 pub(crate) fn version_dir(root: &Path, destination: u64) -> io::Result<PathBuf> {
     let store = checked_dir(checked_dir(root.to_owned())?.join(STORE_DIR_NAME))?;
     let destination = checked_dir(store.join(destination.to_string()))?;
-    checked_dir(checked_dir(destination.join("agy"))?.join("v1"))
+    checked_dir(checked_dir(destination.join(AGY_DIR))?.join(VERSION_DIR))
 }
 
 pub(crate) fn checked_dir(path: PathBuf) -> io::Result<PathBuf> {

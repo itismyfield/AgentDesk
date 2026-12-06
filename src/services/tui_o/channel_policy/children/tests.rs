@@ -212,6 +212,114 @@ fn first_init(store: &OStore, channel: u64, host: &Candidate) -> Result<(), Stri
     activate_with(store, channel, facts, || Ok(false), host, || Ok(Vec::new()))
 }
 
+#[test]
+fn provider_switch_isolates_only_conflicting_writer_store() {
+    use crate::services::tui_o::alarm::health_reasons;
+    use crate::services::tui_o::store::agy_spool::{AgyReservation, AgySpool, CHECKPOINT, SEGMENT};
+    use crate::services::tui_o::store::{INIT_FILE, LEDGER_FILE, STORE_DIR_NAME};
+
+    const PEER_PANE: u64 = 44;
+    const PEER_AGY: u64 = 45;
+    const MESSAGE: u64 = 61;
+
+    for (channel, starts_with_agy) in [(8_654_001_u64, false), (8_654_002, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let disk = store_at(root.path());
+        let boot = |provider: &str| {
+            let config = serde_json::from_value(serde_json::json!({
+                "server": {},
+                "agents": [
+                    {"id":"switch","name":"Switch","channels":{
+                        provider: {"id":channel.to_string(),"runtime":"tui"}}},
+                    {"id":"peer","name":"Peer","channels":{
+                        "codex":{"id":PEER_PANE.to_string(),"runtime":"tui"},
+                        "agy":{"id":PEER_AGY.to_string()}}}
+                ],
+                "tui_o":{"writer":{"channels":[channel,PEER_PANE,PEER_AGY]}}
+            }))
+            .unwrap();
+            let configured = BootChannels::validate(&config).unwrap();
+            let boot = seeded_from_store(configured.clone(), &config, Some(root.path()))
+                .unwrap_or_else(|error| panic!("{provider} boot for {channel}: {error:#}"));
+            boot.refuse_explicit_off(&config).unwrap();
+            assert_eq!(boot, configured, "boot must keep the configured selection");
+            boot
+        };
+        let activate = |boot: &BootChannels, id| {
+            let candidate = boot.output_candidate(id).unwrap();
+            first_init(&disk, id, &candidate).unwrap();
+            assert_eq!(candidate.peek(), Adoption::Committed);
+        };
+        let dir = root.path().join(STORE_DIR_NAME).join(channel.to_string());
+        let read_bytes = |paths: &[std::path::PathBuf]| {
+            paths
+                .iter()
+                .map(|path| std::fs::read(path).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let spool_dir = dir.join(format!("agy/v1/{MESSAGE}"));
+        let spool_files = [spool_dir.join(SEGMENT), spool_dir.join(CHECKPOINT)];
+        let spool_bytes = starts_with_agy.then(|| {
+            let agy = boot("agy");
+            assert!(agy.agy_target(channel).is_some());
+            assert!(agy.output_candidate(channel).is_none());
+            let mut spool = AgySpool::reserve(
+                root.path(),
+                AgyReservation {
+                    destination: channel,
+                    logical_channel: channel,
+                    message: MESSAGE,
+                    nonce: uuid::Uuid::new_v4(),
+                    session_key: "provider-switch",
+                    writer_generation: std::num::NonZeroU64::MIN,
+                    resume: None,
+                },
+            )
+            .unwrap();
+            spool.delta("recorded before switching to a pane").unwrap();
+            read_bytes(&spool_files)
+        });
+
+        let claude = boot("claude");
+        assert!(claude.agy_target(channel).is_none());
+        activate(&claude, channel);
+        let child = channel + 100;
+        assert!(claude.resolve_child(child, thread(child, channel), true));
+        activate(&claude, child);
+        let pane_files = [dir.join(INIT_FILE), dir.join(LEDGER_FILE)];
+        let pane_bytes = read_bytes(&pane_files);
+
+        let agy = boot("agy");
+        assert!(agy.agy_target(PEER_AGY).is_some());
+        assert!(agy.agy_target(channel).is_none());
+        assert!(!agy.output_channels().contains(&channel));
+        assert!(agy.output_candidate(channel).is_none());
+        assert!(agy.output_candidate(child).is_none());
+        let agy_thread = serde_json::from_value(serde_json::json!({
+            "id": (channel + 200).to_string(), "parent_id": channel.to_string(),
+            "type": 11, "name": "fixture"
+        }))
+        .unwrap();
+        assert!(!agy.record_agy_thread(&agy_thread));
+        assert!(agy.agy_target(channel + 200).is_none());
+        activate(&agy, PEER_PANE);
+        assert!(health_reasons().contains(&format!("tui_o:provider_conflict:{channel}")));
+        assert_eq!(read_bytes(&pane_files), pane_bytes);
+
+        let claude = boot("claude");
+        for id in [channel, child, PEER_PANE] {
+            assert_eq!(
+                claude.output_candidate(id).unwrap().peek(),
+                Adoption::Committed
+            );
+        }
+        assert_eq!(read_bytes(&pane_files), pane_bytes);
+        if let Some(bytes) = spool_bytes {
+            assert_eq!(read_bytes(&spool_files), bytes);
+        }
+    }
+}
+
 #[tokio::test]
 async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_legacy() {
     const CHILD: u64 = 4_803;
