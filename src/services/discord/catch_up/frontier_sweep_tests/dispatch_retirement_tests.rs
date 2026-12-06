@@ -111,6 +111,178 @@ async fn check_shared_delivery_frontier(phase2: bool) {
     db.drop().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn phase2_pg_retries_preserve_retirement_and_recover_both_unread_pages() {
+    let mut fx = Fixture::new().await;
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "catch_up_phase2_retirement",
+        "Phase 2 retry across shared receipt outages",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let scan_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    fx.shared = discord::make_shared_data_for_tests_with_storage(Some(scan_pool.clone()));
+    {
+        let mut settings = fx.shared.settings.write().await;
+        settings.owner_user_id = Some(OWNER_ID);
+        settings.allow_all_users = true;
+    }
+    let channel = ChannelId::new(8_518_043);
+    let before = id(1, 700);
+    let too_old = id(2, 350);
+    let discarded = id(3, 120);
+    fx.seed_checkpoint(channel, before);
+    let mut history = vec![own_reply(channel, before), human(channel, too_old)];
+    fx.sweep(&StrictApi::new(&fx.shared).with_history(channel, history.clone()))
+        .await;
+    assert_eq!(progress::read(&fx.provider, channel), Some(too_old.get()));
+    history.push(human(channel, discarded));
+    fx.queue(channel, discarded).await;
+    super::super::super::retry_state::clear_channel_discarding_catch_up_backlog(
+        &fx.shared,
+        &fx.provider,
+        channel,
+    )
+    .await;
+    assert_eq!(progress::read(&fx.provider, channel), Some(discarded.get()));
+
+    let held = scan_pool.acquire().await.unwrap();
+    let unread = [id(4, 100), id(5, 80)];
+    let clock = Later(Duration::from_secs(230));
+    let mut pending = HashSet::new();
+    for id in unread {
+        // The recent page sees an input that Phase 1's After request missed.
+        let api = StrictApi::new(&fx.shared)
+            .with_history(channel, history.clone())
+            .arriving_at(1, human(channel, id));
+        let deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&clock);
+        run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
+        assert!(api.enqueue_log().is_empty());
+        pending.insert(channel);
+    }
+    drop(held);
+
+    history.extend(unread.map(|id| human(channel, id)));
+    let recovered = StrictApi::new(&fx.shared).with_history(channel, history);
+    let deps = CatchUpDeps::new(&recovered, &fx.shared, &fx.provider).with_clock(&clock);
+    run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
+    assert_eq!(accepted(&recovered), unread.map(MessageId::get));
+    let losses: Vec<String> = sqlx::query_scalar(
+        "SELECT message_id FROM relay_dead_letter WHERE kind = $1 AND channel_id = $2",
+    )
+    .bind(crate::db::relay_dead_letter::KIND_CATCH_UP_TOO_OLD)
+    .bind(channel.to_string())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(losses, [too_old.to_string()]);
+    scan_pool.close().await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn quiet_sweep_retries_shared_o_delivery_for_the_whole_episode_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::discord::outbound::o_delivery_evidence::tests::Fixture as OFixture;
+    use crate::services::tui_o::cutover::test_override::force_channels;
+
+    let mut fx = Fixture::new().await;
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "catch_up_quiet_o_delivery",
+        "quiet O shared delivery retry",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let scan_pool = sqlx::PgPool::connect_with(
+        (*pool.connect_options())
+            .clone()
+            .options([("lock_timeout", "500ms")]),
+    )
+    .await
+    .unwrap();
+    fx.shared = discord::make_shared_data_for_tests_with_storage(Some(scan_pool.clone()));
+    let channel = ChannelId::new(8_518_044);
+    let _o = force_channels(&[(channel.get(), RuntimeHandoffKind::ClaudeTui)]);
+    let o = OFixture::new(channel.get(), fx.provider.clone(), &["answer"]).await;
+    let (_http, _http_guard) = o.http().await;
+    let mut row = o.row.clone();
+    let primary = MessageId::new(row.user_msg_id);
+    let alias = id(2, 410);
+    row.turn_nonce = Some(
+        absorbed_active_tests::absorb_and_claim(
+            &fx.shared,
+            &fx.provider,
+            channel,
+            &[alias],
+            primary,
+        )
+        .await,
+    );
+    assert!(
+        row.source_message_ids.is_empty(),
+        "only the ledger knows the alias"
+    );
+    completed_turn_ledger::o_pending::capture(&fx.provider, &row).await;
+    discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel).await;
+
+    let before = id(1, 500);
+    let reply = MessageId::new(o.port.messages.lock().unwrap()[0].id);
+    fx.seed_checkpoint(channel, before);
+    let history = vec![
+        own_reply(channel, before),
+        human(channel, alias),
+        human(channel, primary),
+        own_reply(channel, reply),
+    ];
+    let keys = [primary, alias].map(|id| discord_turn_id(channel.get(), id.get()));
+    let key_refs = keys.each_ref().map(String::as_str);
+    // Keep receipt reads available while the worker's write times out.
+    let mut blocked = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE turns IN SHARE MODE")
+        .execute(&mut *blocked)
+        .await
+        .unwrap();
+    fx.sweep(&StrictApi::new(&fx.shared).with_history(channel, history.clone()))
+        .await;
+    assert_eq!(progress::read(&fx.provider, channel), Some(reply.get()));
+    assert!(
+        completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel.get())
+            .contains(&primary.get())
+    );
+    assert!(
+        crate::db::turns::delivered_discord_turn_ids(&pool, &key_refs)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    blocked.rollback().await.unwrap();
+
+    let quiet = StrictApi::new(&fx.shared).with_history(channel, history);
+    fx.sweep(&quiet).await;
+    assert_phase1_read(&quiet, after(reply), &[]);
+    let delivered = crate::db::turns::delivered_discord_turn_ids(&pool, &key_refs)
+        .await
+        .unwrap();
+    assert!(
+        delivered.contains(&keys[0]),
+        "quiet sweep must publish the O receipt"
+    );
+    assert!(
+        delivered.contains(&keys[1]),
+        "O receipt must include the ledger-only alias"
+    );
+    scan_pool.close().await;
+    pool.close().await;
+    db.drop().await;
+}
+
 struct Later(Duration);
 
 impl super::super::super::clock::CatchUpClock for Later {
