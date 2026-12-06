@@ -10,6 +10,11 @@ use crate::services::tui_o::writer::{
 };
 
 impl AlarmRouter {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn provider_conflict_for_test(&self, channel: u64, runtime_root: &Path) {
+        self.provider_conflict(channel, runtime_root);
+    }
+
     pub(crate) fn provider_conflict(&self, channel: u64, runtime_root: &Path) {
         let relative = format!("{STORE_DIR_NAME}/{channel}");
         let reason = format!("tui_o:provider_conflict:{channel}:{relative}");
