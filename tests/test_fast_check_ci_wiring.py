@@ -2082,6 +2082,27 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     self.assert_hosted_sccache_reset(disable["run"].replace(line, "", 1))
 
+    def test_pr_script_checks_use_swap_and_sccache_only_on_github_hosted_runners(self) -> None:
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        steps = jobs["scripts"]["steps"]
+        step = next(step for step in steps if step.get("name") == "Setup sccache for lib inventory")
+        swap = next(step for step in steps if step.get("name") == "Ensure swap for the lib test build")
+        action = yaml.safe_load((REPO_ROOT / SCCACHE_ACTION).read_text(encoding="utf-8"))
+        setup, fallback = action["runs"]["steps"]
+        cases = (("self-hosted", "skipped", False, True),
+                 ("github-hosted", "success", True, False),
+                 ("github-hosted", "failure", True, True))
+        for runner, outcome, installs, clears in cases:
+            with self.subTest(runner=runner, outcome=outcome):
+                runner_context = {"runner.environment": runner}
+                self.assertEqual(eval_expression(swap["if"], runner_context), installs)
+                enabled = eval_expression(step["with"]["enabled"], runner_context)
+                context = {"inputs.enabled": str(enabled).lower(), "steps.sccache.outcome": outcome}
+                self.assertEqual(eval_expression(setup["if"], context), installs)
+                self.assertEqual(eval_expression(fallback["if"], context), clears)
+                if clears:
+                    self.assert_hosted_sccache_reset(fallback["run"])
+
     def test_hardening_rejects_tool_downloads_without_their_fallback(self) -> None:
         # A release outage must leave PR jobs building uncached, not red before the first rustc.
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")

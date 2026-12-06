@@ -257,10 +257,11 @@ class SwapStepWiring(unittest.TestCase):
                     self.assertLess(checkout, swap, "local action needs the checkout")
                     self.assertLess(swap, first_cargo, "swap must exist before the build")
                     first_build = next(s for s in steps if needs_swap(s, jobs[job_id]))
+                    hosted_only = ((relative in DUAL_RUNNER_WORKFLOWS and job_id == "rust_build")
+                                   or (relative.endswith("ci-pr.yml") and job_id == "scripts"))
                     expected_gate = (
                         ("runner.environment == 'github-hosted'",)
-                        if relative in DUAL_RUNNER_WORKFLOWS and job_id == "rust_build"
-                        else (None, first_build.get("if"))
+                        if hosted_only else (None, first_build.get("if"))
                     )
                     self.assertIn(steps[swap].get("if"), expected_gate)
 
