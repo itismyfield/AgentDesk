@@ -231,6 +231,8 @@ mod attached {
         pub(super) transcript: PathBuf,
         pub(super) target: HerdrTarget,
         pub(super) bound: bool,
+        /// The new process emitted its own SessionStart(resume) before this attachment.
+        pub(super) resumed: bool,
         pub(super) awaiting_clear: bool,
         /// The record's socket and pane, which the gate fences as `socket#pane`.
         pub(super) physical: Option<(String, String)>,
@@ -252,6 +254,7 @@ pub fn owned_prompt_for_tests(
         transcript,
         target: gate(record)?,
         bound: true,
+        resumed: false,
         awaiting_clear: false,
         physical: physical(record),
     };
@@ -274,6 +277,7 @@ pub fn observe_cold_prompt_for_tests(
             transcript,
             target: gate(record)?,
             bound: false,
+            resumed: false,
             awaiting_clear: false,
             physical: physical(record),
         },
@@ -336,6 +340,11 @@ pub fn execute(
         if attached.bound {
             runtime.block_on(bind_once_logged(&turn, &attached.nonce));
         }
+        if attached.resumed {
+            let _ = sender.send(StreamMessage::ProviderProcessResumed {
+                session_id: attached.session_id.clone(),
+            });
+        }
         let notice = ports.hold_notice();
         prompt_and_read(&turn, &runtime, attached, (lineage, notice), sender)
     })
@@ -367,6 +376,7 @@ fn bound_source(
         transcript: PathBuf::from(binding.output_path),
         target,
         bound: true,
+        resumed: false,
         awaiting_clear: false,
         physical: physical(record),
     })
@@ -450,6 +460,7 @@ fn cleared_source(
         transcript,
         target,
         bound: true,
+        resumed: false,
         awaiting_clear: true,
         physical: physical(record),
     })
@@ -715,7 +726,7 @@ fn attach(
     runtime: &Handle,
     ports: &dyn HerdrTurnPorts,
     nonce: &str,
-    session_id: &str,
+    (session_id, resumed): (&str, bool),
 ) -> Result<Attached, String> {
     let record = match runtime.block_on(load(turn.pool, &turn.owner)) {
         HostedLookup::Found(found) => match found.record {
@@ -742,6 +753,7 @@ fn attach(
         transcript,
         target,
         bound,
+        resumed,
         awaiting_clear: false,
         physical: physical(&record),
     })

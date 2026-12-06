@@ -665,11 +665,11 @@ async fn start_reserved_headless_turn_admitted(
             )
             .await;
             if let Some(restored_session_id) = restored {
-                session_strategy_reason = "db_provider_session_restored";
-                let ts = chrono::Local::now().format("%H:%M:%S");
+                session_strategy_reason = "selector_loaded";
                 tracing::info!(
-                    "  [{ts}] ↻ Restored provider session_id from DB for headless {}",
-                    key
+                    session_key = key.as_str(),
+                    reason = session_strategy_reason,
+                    "loaded headless provider session selector"
                 );
                 let mut data = shared.core.lock().await;
                 if let Some(session) = data.sessions.get_mut(&channel_id) {
@@ -727,22 +727,13 @@ async fn start_reserved_headless_turn_admitted(
         memento_context_loaded,
     )
     .await;
-    let recovery_message_count = session_retry_context
-        .as_ref()
-        .map(|ctx| ctx.recovery_message_count())
-        .filter(|&count| count > 0);
-    emit_session_strategy_lifecycle(
-        shared,
-        channel_id,
-        &turn_id,
-        adk_session_key.as_deref(),
-        None,
-        session_id.as_deref(),
+    let selected_strategy = (
+        session_id.clone(),
         session_strategy_reason,
-        (&provider, tmux_session_name.as_deref()),
-        recovery_message_count,
-    )
-    .await;
+        session_retry_context
+            .as_ref()
+            .map(|ctx| ctx.recovery_message_count()),
+    );
 
     drop(session_transition_guard);
 
@@ -1001,6 +992,15 @@ async fn start_reserved_headless_turn_admitted(
     let channel_key = headless_session_basis(metadata.as_ref(), label).is_none();
     let host = crate::services::turn_host::for_key;
     let turn_host = host(pool, &provider, channel_id.get(), key, channel_key).await;
+    emit_planned_session_strategy(
+        shared,
+        channel_id,
+        &turn_id,
+        key,
+        None,
+        (&selected_strategy, &turn_host, &provider, tmux_session_name.as_deref()),
+    )
+    .await;
     routine_result_process::pin(
         &replay_request,
         result_thread,

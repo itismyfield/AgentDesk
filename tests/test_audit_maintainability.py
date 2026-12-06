@@ -53,6 +53,7 @@ from audit_maintainability.checks import (  # noqa: E402
 from audit_maintainability.checks import giant_files  # noqa: E402
 from audit_maintainability.checks import giant_file_ratchet  # noqa: E402
 from audit_maintainability.checks import parent_test_residue  # noqa: E402
+from rust_production import _production_text  # noqa: E402
 
 
 def _write(root: Path, rel: str, body: str) -> None:
@@ -717,6 +718,15 @@ class ServiceServerBackflowCheck(unittest.TestCase):
 
 
 class ServiceServerBackflowRegressionCheck(unittest.TestCase):
+    def test_skill_manifest_cli_callers_do_not_depend_on_server(self) -> None:
+        for path in (
+            "src/cli/dcserver/startup.rs",
+            "src/cli/doctor/orchestrator/configuration_audit.rs",
+        ):
+            with self.subTest(path=path):
+                source = _production_text(REPO_ROOT / path)
+                self.assertEqual(service_server_backflow._server_reference_offsets(source), [])
+
     def _fixture_check(self, files, allowlist=None):
         baseline = json.dumps({"schema_version": 1, "total_count": 0, "files": {}})
         allowlist = {} if allowlist is None else allowlist

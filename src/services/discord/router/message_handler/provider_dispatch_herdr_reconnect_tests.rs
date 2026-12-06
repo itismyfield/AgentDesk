@@ -12,10 +12,11 @@ mod root_replaced_recovery_tests;
 #[test]
 fn session_strategy_lifecycle_reports_cold_resumes_pg() {
     use crate::config::session_hosts::{force_config_for_test, force_for_test};
-    use crate::services::discord::router::turn_start::emit_session_strategy_lifecycle;
+    use crate::services::discord::router::turn_start::emit_planned_session_strategy;
     use crate::services::observability::turn_lifecycle::load_latest_session_lifecycle_event;
     use crate::services::session_host::test_support::InjectedPresenceGuard;
     use crate::services::session_host::{HostPresence, HostSessionRef};
+    use crate::services::turn_host;
     use poise::serenity_prelude::ChannelId;
 
     let fx = Fixture::new("strategy-lifecycle", None);
@@ -27,18 +28,24 @@ fn session_strategy_lifecycle_reports_cold_resumes_pg() {
     let restored = "db_provider_session_restored";
     let resumed = Some("session_resumed");
     let native = Some("stored-provider-session");
-    let check = |turn, reason, session, name, expected| {
+    let check = |turn, reason, session: Option<&str>, name, expected| {
         fx.rt.block_on(async {
-            emit_session_strategy_lifecycle(
+            let provider = ProviderKind::Claude;
+            let host = turn_host::for_observation(
+                Some(&fx.pool),
+                &provider,
+                channel.get(),
+                Some(&key),
+            )
+            .await;
+            let selection = (session.map(str::to_owned), reason, None);
+            emit_planned_session_strategy(
                 &shared,
                 channel,
                 turn,
                 Some(&key),
                 None,
-                session,
-                reason,
-                (&ProviderKind::Claude, name),
-                None,
+                (&selection, &host, &provider, name),
             )
             .await;
             let event = load_latest_session_lifecycle_event(&fx.pool, &CHANNEL.to_string(), turn)
@@ -86,13 +93,13 @@ fn session_strategy_lifecycle_reports_cold_resumes_pg() {
     {
         let _presence = InjectedPresenceGuard::set(tmux, HostPresence::Missing);
         check("herdr-warm", cached, native, name, None);
-        check("herdr-db-restore", restored, native, name, resumed);
+        check("herdr-db-restore", restored, native, name, None);
         fx.rig.answer("session.snapshot", json!({"type":"ok"}));
         check("herdr-unreadable", cached, native, name, None);
     }
     let _presence = InjectedPresenceGuard::set(tmux, HostPresence::Present);
     fx.rig.show_panes(&[]);
-    check("herdr-cold", cached, native, name, resumed);
+    check("herdr-cold", cached, native, name, None);
 }
 
 /// A first turn launches the pane and binds it, as T-E1 does; returns the launched nonce and
