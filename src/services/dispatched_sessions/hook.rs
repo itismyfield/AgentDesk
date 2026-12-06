@@ -140,7 +140,8 @@ async fn hook_session_pg<R: ManagedResetPort>(
                 );
             }
 
-            if is_user_wait_status(status)
+            if outcome.applied
+                && is_user_wait_status(status)
                 && let Some(aid) = agent_id.as_ref()
             {
                 spawn_auto_queue_activate_for_agent(state.clone(), aid.clone());

@@ -169,20 +169,20 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.transcript_rotation_soft_bytes` | restart | `src/server/routes/transcript_rotation.rs` (boot config) |
 | `runtime.reset_overrides_on_restart` | restart | `src/services/settings.rs` config_default_seed_actions / seeded_runtime_config_map (consumed only by startup_reseed) |
 | `routines.enabled` | restart | `src/server/worker_registry/registry.rs` start_worker (RoutineRuntime gate) |
-| `routines.dir` | restart | `src/server/mod.rs` routine_runtime_loop (script_dirs captured; hot-reload pass reuses boot dirs) |
-| `routines.additional_dirs` | restart | `src/server/mod.rs` routine_runtime_loop (script_dirs captured) |
+| `routines.dir` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (script_dirs captured; hot-reload pass reuses boot dirs) |
+| `routines.additional_dirs` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (script_dirs captured) |
 | `routines.tick_interval_secs` | restart | `src/server/worker_registry/registry.rs` start_worker (validate_routine_runtime_config -> interval) |
-| `routines.max_due_per_tick` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
-| `routines.max_agent_polls_per_tick` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
-| `routines.default_timezone` | restart | `src/server/mod.rs` routine_runtime_loop (RoutineStore::new_with_timezone_and_checkpoint_limit) |
-| `routines.agent_timeout_secs` | restart | `src/server/mod.rs` routine_runtime_loop (build_routine_agent_executor) |
-| `routines.headless_fresh_agents` | restart | `src/server/mod.rs` routine_runtime_loop (RoutineAgentExecutor::with_headless_fresh_agents) |
-| `routines.max_checkpoint_bytes` | restart | `src/server/mod.rs` routine_runtime_loop (RoutineStore) |
-| `routines.hot_reload` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
-| `routines.stale_paused_alert_secs` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
-| `routines.stale_paused_alert_ttl_secs` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
+| `routines.max_due_per_tick` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
+| `routines.max_agent_polls_per_tick` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
+| `routines.default_timezone` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (RoutineStore::new_with_timezone_and_checkpoint_limit) |
+| `routines.agent_timeout_secs` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (build_routine_agent_executor) |
+| `routines.headless_fresh_agents` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (RoutineAgentExecutor::with_headless_fresh_agents) |
+| `routines.max_checkpoint_bytes` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (RoutineStore) |
+| `routines.hot_reload` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
+| `routines.stale_paused_alert_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
+| `routines.stale_paused_alert_ttl_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
 | `routines.failure_pause_auto_resume_secs` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
-| `routines.startup_grace_secs` | live | `src/server/mod.rs` routine_runtime_loop (after_startup_grace with per-tick value) |
+| `routines.startup_grace_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (after_startup_grace with per-tick value) |
 | `routines.max_consecutive_failures` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
 | `onboarding.guild_id` | restart | `src/services/auto_queue/fsm.rs` AutoQueueActivateDeps::from_state (AppState effective_guild_id) |
 | `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_runtime_config_defaults (current() -> OnboardingConfig::resolve_category) |
