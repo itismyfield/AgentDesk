@@ -63,7 +63,7 @@ pub(crate) fn policy_proven(prompt: &str) -> bool {
 impl NoticeState {
     pub(crate) fn revision(&self, id: &RecordId) -> u64 {
         self.evidence.get(id).map_or(0, |e| {
-            u64::from(e.prompt.is_some())
+            u64::from(e.has_prompt())
                 | (u64::from(e.prompt_sha256.is_some()) << 1)
                 | (u64::from(e.unit_key.is_some()) << 2)
                 | (u64::from(e.payload.is_some()) << 3)
@@ -77,7 +77,7 @@ impl NoticeState {
         &self,
         ledger: &LedgerState,
         id: &RecordId,
-        evidence: &NoticeEvidence,
+        evidence: &RetainedNoticeEvidence,
     ) -> bool {
         self.terminal(ledger, id, evidence)
     }
@@ -86,7 +86,7 @@ impl NoticeState {
         &self,
         ledger: &LedgerState,
         id: &RecordId,
-        evidence: &NoticeEvidence,
+        evidence: &RetainedNoticeEvidence,
     ) -> bool {
         self.settled.contains_key(id)
             || evidence.unit_key.as_ref().is_some_and(|key| {
@@ -107,16 +107,12 @@ impl NoticeState {
             .evidence
             .get(&id)
             .ok_or("settled notice has no evidence")?;
-        evidence.validate()?;
-        let prompt = evidence
-            .prompt
-            .as_deref()
-            .ok_or("settled notice has no prompt")?;
+        let prompt = evidence.prompt()?.ok_or("settled notice has no prompt")?;
         let digest = hex::encode(Sha256::digest(prompt.as_bytes()));
         match &settlement.proof {
             Settled::Policy { prompt_sha256 } => {
                 if *prompt_sha256 != digest
-                    || !policy_proven(prompt)
+                    || !policy_proven(&prompt)
                     || settlement.expired_after.is_some()
                 {
                     return Err("settled notice policy is not a machine or local-only input".into());
