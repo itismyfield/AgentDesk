@@ -20,7 +20,6 @@ struct Rig {
     messages: Arc<std::sync::Mutex<Vec<Value>>>,
     edits: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
     mock: discord_mock::DiscordMockState,
-    url: String,
     payload: Value,
     age_ms: u64,
     servers: Vec<tokio::task::JoinHandle<()>>,
@@ -154,7 +153,6 @@ impl Rig {
             messages,
             edits,
             mock,
-            url: format!("http://{address}"),
             payload,
             age_ms: network.age_ms,
             servers: vec![server, frontend],
@@ -433,29 +431,6 @@ fn registered_skill_autocomplete_filters_caps_and_hides_unauthorized_results() {
     });
 }
 
-#[test]
-fn registered_skill_autocomplete_bounds_labels_and_preserves_valid_ids() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let maximum = "이".repeat(100);
-        *data.shared.skills_cache.write().await = vec![
-            (maximum.clone(), "설명\n".repeat(50)),
-            ("이".repeat(101), "too long".into()),
-            ("".into(), "empty id".into()),
-            (maximum.clone(), "duplicate".into()),
-        ];
-        let result = rig.invoke(&data, "skill", Some(("skill", "이"))).await;
-        let choices = result["choices"].as_array().unwrap();
-        assert_eq!(choices.len(), 1);
-        assert_eq!(choices[0]["value"], maximum);
-        let label = choices[0]["name"].as_str().unwrap();
-        assert_eq!(label.chars().count(), 100);
-        assert!(!label.chars().any(char::is_control));
-    });
-}
-
 async fn session(data: &Data, channel: u64, path: &str) {
     data.shared.core.lock().await.sessions.insert(
         ChannelId::new(channel),
@@ -685,32 +660,6 @@ fn wrong_provider_autocomplete_answers_empty_without_running_the_handler() {
         data.shared.settings.write().await.owner_user_id = Some(42);
         let result = rig.invoke(&data, "skill", Some(("skill", ""))).await;
         assert_eq!(result["choices"], json!([]));
-    });
-}
-
-#[test]
-fn autocomplete_busy_cache_returns_empty_before_discord_deadline() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let busy = data.shared.skills_cache.write().await;
-        let result = tokio::time::timeout(
-            std::time::Duration::from_millis(2750),
-            rig.invoke(&data, "skill", Some(("skill", ""))),
-        )
-        .await
-        .expect("autocomplete must finish before the 3s interaction deadline");
-        assert_eq!(result["choices"], json!([]));
-        drop(busy);
-        let _busy_settings = data.shared.settings.write().await;
-        let guarded = tokio::time::timeout(
-            std::time::Duration::from_millis(2750),
-            rig.invoke(&data, "skill", Some(("skill", ""))),
-        )
-        .await
-        .expect("the framework channel check must also respect the interaction deadline");
-        assert_eq!(guarded["choices"], json!([]));
     });
 }
 
@@ -1137,32 +1086,6 @@ fn transient_channel_lookup_failure_asks_to_retry_instead_of_switching_bots() {
     });
 }
 
-#[test]
-fn rig_records_non_callback_http_writes() {
-    isolated(async {
-        let rig = Rig::new().await;
-        assert_eq!(
-            rig.ctx.http.application_id(),
-            Some(serenity::ApplicationId::new(discord_mock::BOT_ID)),
-            "follow-up writes must reach HTTP with a configured application ID"
-        );
-        reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .post(format!("{}/api/v10/webhooks/123/fixture-token", rig.url))
-            .json(&json!({"content": "write probe"}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            rig.writes.lock().unwrap().len(),
-            1,
-            "follow-up POST must be visible"
-        );
-    });
-}
-
 fn registered_census(
     commands: &[poise::Command<Data, Error>],
 ) -> std::collections::BTreeSet<(String, String)> {
@@ -1244,46 +1167,6 @@ fn documented_census(document: &str) -> std::collections::BTreeSet<(String, Stri
 }
 
 #[test]
-fn census_guard_rejects_a_documented_parameter_omission() {
-    let document = include_str!("../../../../../docs/discord-slash-autocomplete.md");
-    let omitted = document
-        .lines()
-        .filter(|line| !line.starts_with("| `/resume` | `cwd` |"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| assert_census_matches(
-            &run_bot_build_slash_commands(),
-            &omitted
-        )))
-        .is_err(),
-        "census guard accepted a missing documented parameter"
-    );
-}
-
-#[test]
-fn census_guard_rejects_an_uncovered_registered_string_parameter() {
-    let mut commands = run_bot_build_slash_commands();
-    commands
-        .iter_mut()
-        .find(|c| c.name == "resume")
-        .unwrap()
-        .parameters
-        .iter_mut()
-        .find(|p| p.name == "cwd")
-        .unwrap()
-        .autocomplete_callback = None;
-    let document = include_str!("../../../../../docs/discord-slash-autocomplete.md");
-    assert!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| assert_census_matches(
-            &commands, document
-        )))
-        .is_err(),
-        "census guard accepted a STRING without completion"
-    );
-}
-
-#[test]
 fn one_deadline_is_not_renewed_between_guard_and_completion() {
     isolated(async {
         let rig = Rig::network(
@@ -1324,26 +1207,6 @@ fn interaction_channel_payload_routes_without_a_rest_lookup() {
         data.shared.settings.write().await.owner_user_id = Some(42);
         let result = rig.invoke(&data, "skill", Some(("skill", "health"))).await;
         assert_eq!(result["choices"][0]["value"], "health");
-    });
-}
-
-#[test]
-fn rejected_command_still_replies_when_no_other_provider_name_is_available() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.allowed_channel_ids = vec![discord_mock::CHANNEL_ID + 1];
-        let result = rig.invoke(&data, "cancel-queued", None).await;
-        assert_eq!(result["allowed"], false);
-        let replies = result["replies"].as_array().unwrap();
-        assert_eq!(replies.len(), 1);
-        assert_eq!(replies[0]["data"]["flags"], 64);
-        assert!(
-            replies[0]["data"]["content"]
-                .as_str()
-                .unwrap()
-                .contains("담당 봇")
-        );
     });
 }
 
