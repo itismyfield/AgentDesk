@@ -920,39 +920,40 @@ fn is_read_only_shell(shell: &str) -> Option<bool> {
     Some(pos == shell.len() && !expect_cmd && (cur.is_empty() || is_read_only_cmd(&cur, sed)))
 }
 
-fn unquote_shell_word(raw: &str) -> (String, bool) {
-    let (mut out, mut q, mut it) = (String::new(), None, raw.chars());
-    let mut may_expand = false;
-    while let Some(c) = it.next() {
-        match (q, c) {
-            (None, '\'' | '"') => q = Some(c),
-            (Some(o), c) if c == o => q = None,
-            (None, '\\') => out.extend(it.next().filter(|&n| n != '\n')),
-            (Some('"'), '\\') => match it.next() {
+fn literal_shell_word(raw: &str) -> Option<String> {
+    let (mut out, mut quote, mut chars) = (String::new(), None, raw.chars());
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(open), c) if c == open => quote = None,
+            (None, '\\') => out.extend(chars.next().filter(|&n| n != '\n')),
+            (Some('"'), '\\') => match chars.next() {
                 Some(n @ ('"' | '\\')) => out.push(n),
                 Some(n) if n != '\n' => out.extend(['\\', n]),
                 _ => {}
             },
-            (None, '*' | '?' | '[' | '$' | '`' | '{') => {
-                may_expand = true;
-                out.push(c);
-            }
+            (None, '*' | '?' | '[' | '$' | '`' | '{') => return None,
+            // Bash can expand tildes at word starts and in assignment values.
+            (None, '~') if out.is_empty() || out.ends_with(['=', ':']) => return None,
             _ => out.push(c),
         }
     }
-    (out, may_expand)
+    Some(out)
 }
 
 fn is_read_only_printf(raw: &[&str]) -> bool {
-    let args: Vec<_> = raw.iter().copied().map(unquote_shell_word).collect();
-    // Only a leading -- is safe to skip. In particular, -v writes a variable.
-    let format_index = match args.as_slice() {
-        [(end, _), _, ..] if end == "--" => 1,
-        [(format, _), ..] if format == "-" || !format.starts_with('-') => 0,
-        _ => return false,
-    };
+    let mut args = raw.iter().copied().map(literal_shell_word);
     // Expansion can introduce an option or a variable-writing format.
-    if args[..=format_index].iter().any(|(_, expands)| *expands) {
+    let Some(mut format) = args.next().flatten() else {
+        return false;
+    };
+    // Only a leading -- is safe to skip. In particular, -v writes a variable.
+    if format == "--" {
+        let Some(after_options) = args.next().flatten() else {
+            return false;
+        };
+        format = after_options;
+    } else if format != "-" && format.starts_with('-') {
         return false;
     }
     // Bash's %n conversion writes to a shell variable.
@@ -962,7 +963,7 @@ fn is_read_only_printf(raw: &[&str]) -> bool {
             .starts_with('n')
     };
 
-    let mut format = args[format_index].0.as_str();
+    let mut format = format.as_str();
     while let Some((_, conversion)) = format.split_once('%') {
         if let Some(rest) = conversion.strip_prefix('%') {
             format = rest;
@@ -984,16 +985,24 @@ fn is_read_only_cmd(words: &[&str], sed_re: &regex::Regex) -> bool {
     if cmd == "printf" {
         return is_read_only_printf(raw);
     }
-    let a: Vec<String> = raw.iter().map(|w| unquote_shell_word(w).0).collect();
+    // Expansion can introduce options after operands or change an option value.
+    // A preceding option can consume `--` as its value.
+    let Some(args) = raw
+        .iter()
+        .copied()
+        .map(literal_shell_word)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
     let short = |t: &str, ok: &str| {
         t.len() > 1 && t.starts_with('-') && t[1..].chars().all(|c| ok.contains(c))
     };
     match cmd {
-        // A preceding option can consume `--` as its value.
-        "rg" => a
+        "rg" => args
             .iter()
             .all(|t| !t.starts_with("--pre") && !t.starts_with("--hostname-bin")),
-        "sort" => a.iter().all(|t| match t.strip_prefix("--") {
+        "sort" => args.iter().all(|t| match t.strip_prefix("--") {
             Some(l) => matches!(
                 l,
                 "" | "unique" | "reverse" | "numeric-sort" | "ignore-case"
@@ -1001,16 +1010,16 @@ fn is_read_only_cmd(words: &[&str], sed_re: &regex::Regex) -> bool {
             None => !t.strip_prefix('-').is_some_and(|s| s.contains('o')),
         }),
         "uniq" => {
-            !raw.iter().any(|w| w.contains(['*', '?', '[']))
-                && a.iter()
-                    .filter(|t| *t == "-" || !t.starts_with('-'))
-                    .count()
-                    <= 1
-                && a.iter()
+            args.iter()
+                .filter(|t| *t == "-" || !t.starts_with('-'))
+                .count()
+                <= 1
+                && args
+                    .iter()
                     .all(|t| !t.starts_with('-') || t == "-" || short(t, "cdDiuz"))
         }
         "sed" => {
-            let (mut has_n, mut exprs, mut it) = (false, Vec::new(), a.iter());
+            let (mut has_n, mut exprs, mut it) = (false, Vec::new(), args.iter());
             while let Some(t) = it.next() {
                 if t == "--" {
                     if exprs.is_empty() {
