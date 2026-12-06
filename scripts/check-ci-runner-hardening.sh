@@ -711,6 +711,7 @@ setup_specs = {
   },
   "Setup sccache for lib inventory" => {
     "uses" => "./.github/actions/sccache-or-nothing",
+    "enabled" => "${{ runner.environment == 'github-hosted' }}",
   },
   "Cache Cargo dependencies for lib inventory" => {
     "uses" => "Swatinem/rust-cache@v2",
@@ -1222,16 +1223,17 @@ if action
   runs = action.is_a?(Hash) ? action["runs"] : nil
   steps = runs.is_a?(Hash) ? Array(runs["steps"]) : []
   setup, fallback = steps
+  errors << "#{action_path}: sccache must be enabled by default" unless action.is_a?(Hash) && action.dig("inputs", "enabled", "default") == "true"
   errors << "#{action_path}: must be a composite action of exactly the setup and fallback steps" unless runs.is_a?(Hash) && runs["using"] == "composite" && steps.length == 2
-  unless setup == {"name" => "Setup sccache", "id" => "sccache", "continue-on-error" => true, "uses" => sccache_uses}
+  unless setup == {"name" => "Setup sccache", "id" => "sccache", "if" => "inputs.enabled == 'true'", "continue-on-error" => true, "uses" => sccache_uses}
     errors << "#{action_path}: first step must be #{sccache_uses} with id sccache and continue-on-error: true"
   end
   run = fallback.is_a?(Hash) ? fallback["run"].to_s : ""
   cleared = run.scan(/^\s*echo "([A-Za-z_][A-Za-z0-9_]*=[^"]*)"/).flatten.sort
   fallback_ok = fallback.is_a?(Hash) && (fallback.keys - %w[name if shell env run]).empty? &&
-    fallback["if"] == "steps.sccache.outcome != 'success'" && fallback["shell"] == "bash" &&
+    fallback["if"] == "inputs.enabled != 'true' || steps.sccache.outcome != 'success'" && fallback["shell"] == "bash" &&
     (fallback["env"] || {}).keys.all? { |key| key == "SCCACHE_SETUP_OUTCOME" }
-  errors << "#{action_path}: fallback step must run when the setup outcome is not success, in bash, without continue-on-error or other env" unless fallback_ok
+  errors << "#{action_path}: fallback step must run when sccache is disabled or setup fails, in bash, without continue-on-error or other env" unless fallback_ok
   errors << "#{action_path}: fallback must leave a warning annotation" unless run.lines.any? { |line| line.strip.match?(warning) }
   # Only these line shapes may appear, so no other command can write GITHUB_ENV or GITHUB_PATH.
   run_lines = run.lines.map(&:strip).reject(&:empty?)

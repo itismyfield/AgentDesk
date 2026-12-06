@@ -1202,7 +1202,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 848002627c31b8d665a0b1488a436ba1c7df2eedbcfd3a67cd3f14f6105a8000
-          pin scripts/check-ci-runner-hardening.sh f54b7b0aa7b3ea0f7cbae3b3061ccbd501073de75e7a370ae21d824b2942ba83
+          pin scripts/check-ci-runner-hardening.sh b1625bfcd13c29a13b9c9ab408566451013c01dcfb0dc4365cc0f95e420602d0
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
@@ -1548,6 +1548,8 @@ jobs:
 
       - name: Setup sccache for lib inventory
         uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: ${{ runner.environment == 'github-hosted' }}
 
       - name: Cache Cargo dependencies for lib inventory
         uses: Swatinem/rust-cache@v2
