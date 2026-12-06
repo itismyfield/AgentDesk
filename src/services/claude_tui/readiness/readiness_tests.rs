@@ -694,6 +694,11 @@ fn workspace_trust_picker_selects_yes_before_enter() {
             &["Enter", "load", "paste", "Enter"][..],
         ),
         (
+            "scrollback resume above trust",
+            "❯ 1. Yes, I trust this folder\n   2. No, exit",
+            &["Enter", "load", "paste", "Enter"][..],
+        ),
+        (
             "selection missing",
             "  No, exit\n   Yes, I trust this folder",
             &[][..],
@@ -711,10 +716,13 @@ fn workspace_trust_picker_selects_yes_before_enter() {
     ] {
         let r = Rig::new();
         let screen = menu.replace("{rows}", rows);
-        let screen = if sample == "2.1.336" {
-            screen + &"\n".repeat(23)
-        } else {
-            screen
+        let screen = match sample {
+            "2.1.336" => screen + &"\n".repeat(23),
+            "scrollback resume above trust" => format!(
+                "Resume from summary\n{}{screen}",
+                "earlier output\n".repeat(30)
+            ),
+            _ => screen,
         };
         let tmux = ScriptedTmux::new(&screen);
         tmux.set_dead(false);
@@ -767,6 +775,17 @@ esac
             keys.contains(&"paste"),
             "{sample}: {result:?}"
         );
+        if sample == "2.1.336" {
+            assert!(
+                tmux.pane_calls(&r.session)
+                    .iter()
+                    .filter(|call| call.as_str() == "capture-pane")
+                    .count()
+                    >= 2,
+                "{sample}: trust recapture must target ={}:",
+                r.session
+            );
+        }
     }
 }
 
