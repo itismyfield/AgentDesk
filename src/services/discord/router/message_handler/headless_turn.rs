@@ -1157,6 +1157,14 @@ async fn start_reserved_headless_turn_admitted(
             tmux_session_name.as_deref(),
         )
         .await;
+        super::typing_indicator::start_launched_turn(
+            shared,
+            ctx.http.clone(),
+            &provider,
+            &inflight_state,
+            &turn_host,
+            channel_key && !turn_local_session && label.is_none(),
+        );
         tokio::task::spawn_blocking(move || {
             let _original_registration = producer_registration;
             let _upload_lifetime = materialized_uploads;
@@ -1220,14 +1228,6 @@ async fn start_reserved_headless_turn_admitted(
         })
     };
 
-    if !inflight_state.silent_turn {
-        super::typing_indicator::spawn_native_typing_indicator(
-            shared,
-            ctx.http.clone(),
-            channel_id,
-            inflight_state.effective_finalizer_turn_id(),
-        );
-    }
     let completion_tx = process_mailbox.map(|mailbox| mailbox.watch(producer));
     spawn_turn_bridge(
         shared.clone(),
