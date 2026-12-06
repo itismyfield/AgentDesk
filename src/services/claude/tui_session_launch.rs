@@ -606,10 +606,18 @@ mod herdr_env_tests {
 
     #[test]
     fn herdr_launch_child_loses_the_herdr_pane_env_while_tmux_keeps_its_launch_env() {
+        crate::config::snapshot_reader_support::isolated(check_claude_launches);
+    }
+
+    fn check_claude_launches() {
         use super::{prepare_and_create_claude_tui_session, prepare_claude_herdr_launch};
         use crate::config::TestEnvVarGuard as Guard;
+        use crate::services::platform::with_provider_execution_context;
+        use crate::services::provider_cli::ProviderExecutionContext;
         use crate::services::tui_prompt_dedupe::binding_context::{PreparedIncarnation, tests};
         use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        const CODE_MODE: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
         let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let _lock = crate::services::tui_prompt_dedupe::TEST_LOCK
             .lock()
@@ -627,6 +635,10 @@ mod herdr_env_tests {
             "claude",
             &format!(
                 "#!/bin/bash\n[ \"$1\" = --version ] && echo '2.1.0 (Claude Code)' && exit 0\n\
+                 if [[ $CHILD_TAG == *-resume-on && \" ${{*}} \" == *' --resume '* && ${{{CODE_MODE}:-}} != 1 ]]; then\n\
+                   echo \"This session was started in Code Mode (experimental), which is off, so it can't be resumed.\" >&2\n\
+                   exit 1\n\
+                 fi\n\
                  env > {dump}/$CHILD_TAG.env\nprintf '%s\\n' \"$@\" > {dump}/$CHILD_TAG.args\n"
             ),
         );
@@ -656,6 +668,7 @@ mod herdr_env_tests {
                 .args(["-c", command])
                 .current_dir(root.path())
                 .envs(PANE_ENV.map(|key| (key, format!("pane-{key}"))))
+                .env_remove(CODE_MODE)
                 .env("CHILD_TAG", tag)
                 .status()
                 .unwrap();
@@ -683,6 +696,7 @@ mod herdr_env_tests {
         .unwrap();
         assert_eq!(herdr.cwd, root.path());
         let (env, args) = run("herdr", &herdr.command);
+        assert!(!env.contains_key(CODE_MODE));
         let leaked: Vec<_> = env.keys().filter(|key| key.starts_with("HERDR_")).collect();
         assert!(
             leaked.is_empty(),
@@ -716,28 +730,32 @@ mod herdr_env_tests {
             "an exec line inside an argument is left alone: {args:?}"
         );
 
-        let tmux = "AgentDesk-claude-tmux-env";
-        prepare_and_create_claude_tui_session(
-            tmux,
-            &dump.to_string(),
-            root.path(),
-            (id, None),
-            None,
-            Default::default(),
-            "http://127.0.0.1:1".into(),
-            false,
-            &auth,
-            None,
-            None,
-            false,
-            None,
-        )
-        .unwrap();
-        let script = crate::services::tmux_common::session_temp_path(
-            tmux,
-            crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
-        );
-        let (env, _) = run("tmux", &format!("bash {script}"));
+        let run_tmux = |tag: &str, native: (&str, Option<&Path>), channel| {
+            let name = format!("AgentDesk-claude-{tag}");
+            prepare_and_create_claude_tui_session(
+                &name,
+                &dump.to_string(),
+                root.path(),
+                native,
+                None,
+                Default::default(),
+                "http://127.0.0.1:1".into(),
+                native.1.is_some(),
+                &auth,
+                None,
+                channel,
+                false,
+                None,
+            )
+            .unwrap();
+            let script = crate::services::tmux_common::session_temp_path(
+                &name,
+                crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
+            );
+            run(tag, &format!("bash {script}"))
+        };
+        let (env, _) = run_tmux("tmux", (id, None), None);
+        assert!(!env.contains_key(CODE_MODE));
         let kept: Vec<_> = PANE_ENV.iter().filter_map(|key| env.get(*key)).collect();
         assert_eq!(
             kept,
@@ -757,6 +775,81 @@ mod herdr_env_tests {
             env.get("CLAUDE_CONFIG_DIR"),
             Some(&home.display().to_string())
         );
+
+        std::fs::write(
+            root.path().join("config.yaml"),
+            r#"
+server: {}
+agents:
+  - {id: launch-on, name: On, claude: {code_mode: true}, channels: {claude: '75231'}}
+  - {id: launch-off, name: Off, channels: {claude: '75232'}}
+"#,
+        )
+        .unwrap();
+        let code_mode = r#"{"type":"repl-mode","sessionId":"SESSION","replMode":true}"#;
+        let ordinary = r#"{"type":"assistant","sessionId":"SESSION","entrypoint":"cli"}"#;
+        let unknown = r#"{"type":"user","sessionId":"SESSION","entrypoint":"cli"}"#;
+        for (case, agent_id, channel, record, enabled) in [
+            ("resume-on", None, 75232, Some(code_mode), true),
+            ("resume-off", None, 75231, Some(ordinary), false),
+            ("resume-unknown", None, 75231, Some(unknown), true),
+            // A thread can carry the parent agent role without its own YAML channel binding.
+            ("thread-fresh-on", Some("launch-on"), 75233, None, true),
+            ("fresh-off", Some("launch-off"), 75231, None, false),
+        ] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let transcript = root.path().join(format!("{id}.jsonl"));
+            if let Some(record) = record {
+                std::fs::write(&transcript, record.replace("SESSION", &id) + "\n").unwrap();
+            }
+            let native = (id.as_str(), record.map(|_| transcript.as_path()));
+            let selector = if record.is_some() {
+                "--resume"
+            } else {
+                "--session-id"
+            };
+            let channel = Some(channel);
+            let context = ProviderExecutionContext {
+                provider: "claude".into(),
+                agent_id: agent_id.map(str::to_string),
+                channel_id: channel.map(|id: u64| id.to_string()),
+                ..Default::default()
+            };
+            with_provider_execution_context(context, || {
+                let prepared = PreparedIncarnation::prepare(
+                    "claude",
+                    &format!("AgentDesk-claude-herdr-{case}"),
+                    channel,
+                    Some(&id),
+                    native.1.is_some(),
+                )
+                .unwrap();
+                let herdr = prepare_claude_herdr_launch(
+                    &prepared,
+                    root.path(),
+                    id.as_str(),
+                    None,
+                    None,
+                    "http://127.0.0.1:1".into(),
+                    &auth,
+                )
+                .unwrap();
+                for (env, args) in [
+                    run_tmux(&format!("tmux-{case}"), native, channel),
+                    run(&format!("herdr-{case}"), &herdr.command),
+                ] {
+                    assert_eq!(
+                        env.get(CODE_MODE).map(String::as_str),
+                        enabled.then_some("1"),
+                        "{case}"
+                    );
+                    assert!(
+                        args.windows(2).any(|pair| pair == [selector, id.as_str()]),
+                        "{case}: {args:?}"
+                    );
+                }
+            });
+        }
     }
 }
 
