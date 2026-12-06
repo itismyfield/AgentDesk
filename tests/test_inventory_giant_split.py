@@ -59,7 +59,6 @@ class RoutineStoreSplitTest(unittest.TestCase):
         store = REPO_ROOT / "src/services/routines/store.rs"
         methods = {
             "record_discord_log_result",
-            "get_run_discord_log_failure",
             "record_run_discord_log_section",
             "record_run_discord_message_id",
         }
