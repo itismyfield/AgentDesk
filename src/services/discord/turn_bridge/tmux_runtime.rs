@@ -951,18 +951,16 @@ fn is_read_only_printf(raw: &[&str]) -> bool {
         [(format, _), ..] if format == "-" || !format.starts_with('-') => 0,
         _ => return false,
     };
+    // Expansion can introduce an option or a variable-writing format.
+    if args[..=format_index].iter().any(|(_, expands)| *expands) {
+        return false;
+    }
     // Bash's %n conversion writes to a shell variable.
     let writes_variable = |conversion: &str| {
         conversion
             .trim_start_matches(|c: char| c.is_ascii_digit() || "#'-+ .*hjlLtz".contains(c))
             .starts_with('n')
     };
-    // Expansion can change which argument printf treats as its format.
-    if args[..=format_index].iter().any(|(_, expands)| *expands) {
-        return args.iter().all(|(arg, _)| {
-            !arg.starts_with("-v") && !arg.split('%').skip(1).any(writes_variable)
-        });
-    }
 
     let mut format = args[format_index].0.as_str();
     while let Some((_, conversion)) = format.split_once('%') {
