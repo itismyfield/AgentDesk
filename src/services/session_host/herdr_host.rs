@@ -394,11 +394,11 @@ fn idle_workspace_panes<'a>(
     use crate::services::herdr_launch::workspace_marker;
 
     let bare = workspace.label == request.logical_key;
-    let marked_label = workspace
-        .launch_token()
+    let token = workspace.launch_token();
+    let marked_label = token
         .filter(|_| bare)
         .map(|token| workspace_marker(&workspace.label, token));
-    if !candidate_label(request.logical_key, &workspace.label)
+    if !candidate_label(request.logical_key, &workspace.label, token)
         || request.current.iter().any(|(id, label)| {
             label == &workspace.label
                 || marked_label.as_ref() == Some(label)

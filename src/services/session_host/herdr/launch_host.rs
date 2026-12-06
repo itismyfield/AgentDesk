@@ -851,7 +851,8 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         let mut panes = Vec::new();
         for workspace in workspaces
             .iter()
-            .filter(|workspace| candidate_label(logical_key, &workspace.label))
+            // Let the resolver see conflicts between a candidate label and its token.
+            .filter(|workspace| candidate_label(logical_key, &workspace.label, None))
         {
             let pristine = workspace.pane_count == 1 && workspace.tab_count == 1;
             let held = snapshot

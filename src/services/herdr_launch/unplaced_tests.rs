@@ -181,6 +181,7 @@ fn the_untouched_shell_of_the_launch_is_removed_and_other_shells_are_left_alone(
     let expected = Plan::Dispose {
         pane_id: "p1".into(),
         label: marked(N),
+        token: None,
         root: stamp(10),
     };
     assert_eq!(judged(&residue), expected);
@@ -193,6 +194,7 @@ fn the_untouched_shell_of_the_launch_is_removed_and_other_shells_are_left_alone(
         Plan::Dispose {
             pane_id: "p1".into(),
             label: KEY.into(),
+            token: Some(N.into()),
             root: stamp(10),
         }
     );

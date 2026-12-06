@@ -101,7 +101,11 @@ enum Label<'a> {
     Marked(&'a str),
 }
 
-fn label_of<'a>(logical_key: &str, label: &'a str, token: Option<&'a str>) -> Option<Label<'a>> {
+fn label_of<'a>(
+    logical_key: &str,
+    label: &'a str,
+    token: Option<&'a str>,
+) -> Result<Option<Label<'a>>, &'static str> {
     let valid_nonce = |nonce: &str| {
         nonce.len() == 32
             && nonce
@@ -109,19 +113,28 @@ fn label_of<'a>(logical_key: &str, label: &'a str, token: Option<&'a str>) -> Op
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     };
     if label == logical_key {
-        return Some(
+        return Ok(Some(
             token
                 .filter(|nonce| valid_nonce(nonce))
                 .map_or(Label::Bare, Label::Marked),
-        );
+        ));
     }
-    let nonce = label.strip_prefix(logical_key)?.strip_prefix('#')?;
-    valid_nonce(nonce).then_some(Label::Marked(nonce))
+    let Some(nonce) = label
+        .strip_prefix(logical_key)
+        .and_then(|suffix| suffix.strip_prefix('#'))
+        .filter(|nonce| valid_nonce(nonce))
+    else {
+        return Ok(None);
+    };
+    if token.is_some_and(|token| token != nonce) {
+        return Err("workspace label and launch token disagree");
+    }
+    Ok(Some(Label::Marked(nonce)))
 }
 
-/// Whether a workspace label is one a launch of `logical_key` gives; no other pane is read.
-pub(crate) fn candidate_label(logical_key: &str, label: &str) -> bool {
-    label_of(logical_key, label, None).is_some()
+/// Whether a workspace label can belong to `logical_key` given any known token.
+pub(crate) fn candidate_label(logical_key: &str, label: &str, token: Option<&str>) -> bool {
+    matches!(label_of(logical_key, label, token), Ok(Some(_)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +145,7 @@ pub(crate) enum Plan {
     Dispose {
         pane_id: String,
         label: String,
+        token: Option<String>,
         root: ProcessStamp,
     },
     Adopt {
@@ -150,8 +164,10 @@ pub(crate) fn judge(
     let held = |pane: &ChannelPane, why: &str| Plan::Held(format!("pane {}: {why}", pane.pane_id));
     let (mut own, mut orphans, mut residues) = (Vec::new(), Vec::new(), Vec::new());
     for pane in panes {
-        let Some(label) = label_of(&owner.logical_key, &pane.label, pane.token.as_deref()) else {
-            continue;
+        let label = match label_of(&owner.logical_key, &pane.label, pane.token.as_deref()) {
+            Ok(Some(label)) => label,
+            Ok(None) => continue,
+            Err(why) => return held(pane, why),
         };
         match &pane.occupant {
             PaneOccupant::Unreadable(why) => return held(pane, why),
@@ -169,11 +185,6 @@ pub(crate) fn judge(
                     continue;
                 }
                 match label {
-                    // A distinct token under the same display label can identify another launch.
-                    Label::Marked(marked)
-                        if pane.label == owner.logical_key
-                            && marked != nonce
-                            && ctx.execution_nonce != nonce => {}
                     Label::Marked(marked) if marked != ctx.execution_nonce => {
                         return held(
                             pane,
@@ -206,6 +217,7 @@ pub(crate) fn judge(
         return Plan::Dispose {
             pane_id: pane.pane_id.clone(),
             label: pane.label.clone(),
+            token: pane.token.clone(),
             root: root.clone(),
         };
     }
@@ -306,12 +318,13 @@ async fn resolve(target: &Unplaced<'_>) -> Resolution {
             Plan::Dispose {
                 pane_id,
                 label,
+                token,
                 root,
             } => {
                 let residue = Residue {
                     pane_id,
-                    token: (label == owner.logical_key).then(|| nonce.to_owned()),
                     label,
+                    token,
                     root,
                     witness,
                 };

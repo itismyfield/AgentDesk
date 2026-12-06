@@ -536,6 +536,18 @@ python3 scripts/e2e/run_tui_relay.py <common-args> \
 
 근거: `scripts/e2e/tui_relay/herdr_restart.py:12`, `:42`, `:81`.
 
+### 6.3 워크스페이스 이름과 실행 토큰 실기 관측 (#8537)
+
+배포 직후 Herdr 운영 담당자가 배포와 같은 서버·클라이언트 바이너리 및 사이드바 설정을 쓴 격리 세션에서 확인한다. 배포 SHA, 바이너리 버전·해시, 서버 시작 식별, 시험 시각과 workspace ID를 기록한다.
+
+| 시점 | 관측 | 합격선 |
+|---|---|---|
+| 첫 시험 실행 직후 | 실제 소켓의 `workspace.report_metadata` 요청·응답과 `session.snapshot`을 채집하고, 개명된 Space 행을 화면에서 확인한다. | 요청은 `source=agentdesk`와 `adk_launch`를 보내고 `ttl_ms`를 생략한다. 같은 요청 ID의 성공 응답은 `result.type=ok`다. 스냅숏의 같은 workspace ID에 완전한 nonce가 있고, 화면에는 채널 이름만 보인다. 배포 설정의 Space 행에 `$adk_launch`가 없어야 한다. |
+| 60초 TTL 대조 토큰이 만료된 직후와 배포 24시간 뒤 | 격리 워크스페이스에 별도 키를 `ttl_ms=60000`으로 한 번 기록한다. 만료 전후와 다음 날의 스냅숏을 대조한다. | 대조 토큰만 만료되고, `adk_launch`는 재기록 없이 동일한 값으로 남는다. |
+| TTL 관측을 마치고 격리 Herdr를 재시작한 직후 | 같은 세션 상태로 재기동한 뒤 첫 스냅숏을 저장하고 서버 시작 식별과 복원된 workspace를 대조한다. | 새 서버 시작 식별과 workspace 복원을 확인한다. 첫 스냅숏에 원래 토큰이 있어야 영속성 합격이다. workspace가 복원되지 않은 경우 영속성은 미확인으로 기록한다. |
+
+Herdr 0.9.3 소켓 문서는 서버 재시작 시 토큰이 유실된다고 명시한다. 유실 시에는 영속성 실패를 기록하고, 상태 API에서 옛 실행의 Retired 처리와 다음 시험 입력에서의 단일 새 실행을 확인한다. 응답 형식 불일치, UI 노출, 실행 중 토큰 유실은 배포 검증 실패로 기록한다. 운영 기록에는 화면과 비교 결과를 첨부하고 토큰 원문은 가린다. [Herdr 0.9.3 소켓 API](https://github.com/herdrdev/herdr/blob/master/docs/versions/0.9.3/website/src/content/docs/socket-api.mdx), [#8537 사용자 결정](https://github.com/itismyfield/AgentDesk/issues/8537)
+
 ## 7. 아직 운영 경로에 연결되지 않은 stop settlement
 
 현재 생산 빌드의 provider-terminal stop settlement는 hard-false다. `runtime.herdr_cancel_enabled=true`를 설정해도 활성화할 수 없다. stop intent·terminal 정산·중단 안내 재전달 관련 코드를 현재 운영 보장으로 사용하지 않는다.

@@ -1292,11 +1292,7 @@ pub(crate) mod residue {
             return false;
         };
         let mut matching = workspaces.iter().filter(|workspace| {
-            workspace.label == residue.label
-                && residue
-                    .token
-                    .as_deref()
-                    .is_none_or(|token| workspace.launch_token() == Some(token))
+            workspace.label == residue.label && workspace.launch_token() == residue.token.as_deref()
         });
         let Some(workspace) = matching.next() else {
             return false;
