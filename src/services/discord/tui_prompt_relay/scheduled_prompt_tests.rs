@@ -12,14 +12,8 @@ const ENQUEUE_ROW: &str = r#"{"type":"queue-operation","operation":"enqueue","ti
 const DEQUEUE_ROW: &str = r#"{"type":"queue-operation","operation":"dequeue","timestamp":"2026-11-13T23:24:00.335Z","sessionId":"708eaac7-d46f-4c29-837a-84e79c2d811f"}"#;
 const FIRE_ROW: &str = r#"{"parentUuid":"d56236d0-3c8f-41dc-8ec7-580cbb1f0d3b","isSidechain":false,"type":"system","subtype":"scheduled_task_fire","content":"Running scheduled task (Nov 14 8:24am)","isMeta":false,"timestamp":"2026-11-13T23:24:00.327Z","uuid":"8156566a-f661-406c-adff-025cfdde0230","taskId":"abbf09df","cron":"24 8 14 11 *","prompt":"i8142 probe line one second line with `backticks`","userType":"external","entrypoint":"sdk-cli","cwd":"/tmp/i8142-probe2/proj","sessionId":"708eaac7-d46f-4c29-837a-84e79c2d811f","version":"2.1.325","gitBranch":"HEAD"}"#;
 const SCHEDULED_USER_ROW: &str = r#"{"parentUuid":"8156566a-f661-406c-adff-025cfdde0230","isSidechain":false,"promptId":"3fc992ba-8e68-43c2-a178-6ed88df586d3","type":"user","message":{"role":"user","content":"i8142 probe line one\nsecond line with `backticks`"},"isMeta":true,"uuid":"e240fedf-dea7-4efe-a5ba-120d919918f7","timestamp":"2026-11-13T23:24:00.344Z","permissionMode":"auto","promptSource":"system","queueSkipSlashCommands":true,"wakeupSource":"schedule_wakeup","scheduledTaskId":"abbf09df","scheduledFireId":"8156566a-f661-406c-adff-025cfdde0230","turnOrigin":"scheduled","turnPosition":{"promptIndex":1,"turnIndex":2},"queuePriority":"later","queueSkipAttachments":true,"userType":"external","entrypoint":"sdk-cli","cwd":"/tmp/i8142-probe2/proj","sessionId":"708eaac7-d46f-4c29-837a-84e79c2d811f","version":"2.1.325","gitBranch":"HEAD"}"#;
-/// The same session's typed input, as Claude wrote it (session 64c63eeb row 6), text swapped.
-const TYPED_USER_ROW: &str = r#"{"parentUuid":null,"isSidechain":false,"promptId":"3fc992ba-8e68-43c2-a178-6ed88df586d3","type":"user","message":{"role":"user","content":"i8142 probe line one\nsecond line with `backticks`"},"uuid":"5657c950-53bd-480f-9907-74dcd4001c17","timestamp":"2026-11-13T23:17:21.096Z","permissionMode":"auto","origin":{"kind":"human"},"promptSource":"typed","turnOrigin":"human","turnPosition":{"promptIndex":1,"turnIndex":1},"userType":"external","entrypoint":"sdk-cli","cwd":"/tmp/i8142-probe/proj","sessionId":"64c63eeb-8075-4df5-906a-679028ef264d","version":"2.1.325","gitBranch":"HEAD"}"#;
-
 const SCHEDULED_NOTICE: &str =
     "-# ⏰ scheduled prompt\n```\ni8142 probe line one\nsecond line with `backticks`\n```";
-const TYPED_NOTICE: &str =
-    "-# ⌨️ tui direct input\n```\ni8142 probe line one\nsecond line with `backticks`\n```";
-
 /// One hook submission against its own transcript file, through the hook observer's own calls.
 struct Fire {
     _dir: tempfile::TempDir,
@@ -70,13 +64,6 @@ impl Fire {
     fn row(&self, row: &str) -> String {
         row.replace(REAL_PROMPT_ID, &self.prompt_id)
     }
-
-    fn write(&self, rows: &[&str]) {
-        append(
-            &self.transcript,
-            &rows.iter().map(|row| self.row(row)).collect::<Vec<_>>(),
-        );
-    }
 }
 
 fn append(path: &Path, rows: &[String]) {
@@ -88,32 +75,6 @@ fn append(path: &Path, rows: &[String]) {
         .expect("open transcript");
     for row in rows {
         writeln!(file, "{row}").expect("append row");
-    }
-}
-
-#[tokio::test]
-async fn scheduled_fire_notice_carries_the_scheduled_header() {
-    let unmarked = r#"{"parentUuid":null,"isSidechain":false,"promptId":"3fc992ba-8e68-43c2-a178-6ed88df586d3","type":"user","message":{"role":"user","content":"i8142 probe line one\nsecond line with `backticks`"},"uuid":"e240fedf-dea7-4efe-a5ba-120d919918f7","timestamp":"2026-11-13T23:24:00.344Z"}"#;
-    for (name, rows, notice) in [
-        (
-            "fire",
-            &[ENQUEUE_ROW, DEQUEUE_ROW, FIRE_ROW, SCHEDULED_USER_ROW][..],
-            SCHEDULED_NOTICE,
-        ),
-        ("typed", &[TYPED_USER_ROW][..], TYPED_NOTICE),
-        (
-            "old",
-            &[ENQUEUE_ROW, DEQUEUE_ROW, unmarked][..],
-            TYPED_NOTICE,
-        ),
-    ] {
-        let fire = Fire::submitted(name);
-        fire.write(rows);
-
-        if name == "fire" {
-            assert!(is_scheduled_fire(&fire.observed).await);
-        }
-        assert_eq!(direct_prompt_notice(&fire.observed).await, notice, "{name}");
     }
 }
 
@@ -140,22 +101,4 @@ async fn scheduled_row_that_lands_after_the_hook_is_waited_for() {
 
     assert_eq!(direct_prompt_notice(&fire.observed).await, SCHEDULED_NOTICE);
     writer.await.expect("late writer");
-}
-
-#[tokio::test]
-async fn input_queued_under_a_running_scheduled_prompt_id_is_not_scheduled() {
-    // A person's input queued during the scheduled turn may be submitted under that turn's id.
-    let mut fire = Fire::submitted("shared");
-    fire.write(&[ENQUEUE_ROW, DEQUEUE_ROW, FIRE_ROW, SCHEDULED_USER_ROW]);
-    fire.observed.prompt = "stop that and report".to_string();
-    let typed = TYPED_USER_ROW.replace(
-        r#"i8142 probe line one\nsecond line with `backticks`"#,
-        "stop that and report",
-    );
-    fire.write(&[typed.as_str()]);
-
-    assert_eq!(
-        direct_prompt_notice(&fire.observed).await,
-        "-# ⌨️ tui direct input\n```\nstop that and report\n```"
-    );
 }

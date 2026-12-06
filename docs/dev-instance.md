@@ -90,6 +90,31 @@ Discord token·agent-op 자격·Memento key 및 임의 ADK env를 상속하지 �
 HOME/provider 인증, tmux/Herdr socket, launchd label, 공유 Memento 접근 차단의
 실행 증거는 I2 범위다. 같은 UID의 임의 파일읽기를 막는 OS sandbox가 아니다.
 
+## Antigravity ACP 시험 인스턴스
+
+`agy-acp` 프로필은 `agy-headless`와 같은 Test-Antigravity 앱과 `driver` 역할,
+`--agy-login` 전용 로그인 홈을 사용한다. live admission은 `antigravity_bot_token`,
+`announce_bot_token`, `notify_bot_token`을 인증하고, `gemini_api_key`는 선택 사항이다.
+
+`agy-acp`에는 별도의 Discord 시험 채널 ID 하나를 선언하고 `features.tui_writer`를
+`true`로 지정한다. `features.env`의 채널 목록은 이 시험 채널의 부분집합으로 둔다.
+생성된 `config/agentdesk.yaml`은 `agy_acp.enabled: true`와 시험 채널 하나의 writer
+선택을 담는다. `config/org.yaml`도 같은 채널을 Antigravity 시험 에이전트에 연결한다.
+
+헤드리스 인스턴스와 다른 UUID 및 비어 있는 API·PG 포트를 지정해 준비한다.
+예시 포트는 시험 풀에서 실제로 비어 있는 서로 다른 값으로 선택한다.
+
+```sh
+scripts/dev-instance.sh prepare /absolute/clean/worktree \
+  --profile /absolute/agy-acp-profile.json --agy-login \
+  --instance "$ACP_INSTANCE_ID" --api-port "$ACP_API_PORT" --pg-port "$ACP_PG_PORT"
+scripts/dev-instance.sh validate --instance "$ACP_INSTANCE_ID"
+```
+
+PG 데이터·소켓·DB·role은 인스턴스별로 선언된다. 중계 스풀의 경로는
+`<instance root>/o_store/<test channel>/agy/v1`이다. `DECLARATION_VALID`와
+`live_ready: false`는 선언 검증 결과다.
+
 ## 호스트 선언과 기동 전 경계
 
 manifest와 receipt의 `hosts`는 전용 tmux socket·tmpdir·세션 prefix 및 Herdr

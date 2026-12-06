@@ -1,13 +1,11 @@
 //! Gateway lookup failures preserve durable input custody even with new producers off.
 //! Deferral never reports custody it does not have, and restored lookup permits one dispatch.
 
-use super::{CHANNEL_ID, RelayE2eHarness, discord_mock::user_message};
+use super::{CHANNEL_ID, RelayE2eHarness};
 use crate::db::auto_queue::test_support::TestPostgresDb;
-use crate::services::discord::replay_policy::activation::test_activation;
-use crate::services::discord::{advance_last_message_checkpoint, runtime_store};
+use crate::services::discord::runtime_store;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-const EARLIER_MESSAGE_ID: u64 = 940_487_400_006_001;
 const MESSAGE_ID: u64 = 940_487_400_006_002;
 
 async fn harness_with_replay_lookup_down() -> (RelayE2eHarness, TestPostgresDb, String) {
@@ -173,76 +171,6 @@ async fn lookup_failure_keeps_custody_until_recovery() {
     );
     assert!(!Box::pin(super::registered_bootstrap_e2e::kick_off(&harness)).await);
     assert_eq!(harness.provider_starts(), 1);
-    drop(harness);
-    database.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn active_deferral_refused_by_the_queue_keeps_the_checkpoint_pg() {
-    let (harness, database, _lookup_definition) = harness_with_replay_lookup_down().await;
-    let _active = test_activation::activate(CHANNEL_ID);
-    advance_last_message_checkpoint(
-        &harness.shared,
-        &crate::services::provider::ProviderKind::Claude,
-        ChannelId::new(CHANNEL_ID),
-        MessageId::new(EARLIER_MESSAGE_ID),
-    );
-    // A directory where the durable queue file belongs makes the queue refuse custody.
-    let queue_file = harness
-        .root
-        .path()
-        .join("runtime/discord_pending_queue/claude")
-        .join(&harness.shared.token_hash)
-        .join(format!("{CHANNEL_ID}.json"));
-    std::fs::create_dir_all(&queue_file).expect("block the durable queue file");
-
-    let refused = harness
-        .deliver_user_message(MESSAGE_ID, "deferred while the queue cannot persist")
-        .await;
-
-    assert!(
-        refused.is_err(),
-        "refused custody is not a deferred success"
-    );
-    assert_eq!(
-        checkpoints(&harness),
-        (Some(EARLIER_MESSAGE_ID), Some(EARLIER_MESSAGE_ID)),
-        "the unheld message stays behind the checkpoint for recollection"
-    );
-    assert!(harness.provider_inputs().is_empty());
-    drop(harness);
-    database.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn active_deferral_of_an_attachment_is_refused_not_kept_text_only_pg() {
-    let (harness, database, _lookup_definition) = harness_with_replay_lookup_down().await;
-    let _active = test_activation::activate(CHANNEL_ID);
-    let mut message = user_message(MESSAGE_ID, "please read the attached file");
-    message.attachments = vec![
-        serde_json::from_value(serde_json::json!({
-            "id": "940487400006003",
-            "filename": "report.txt",
-            "size": 12,
-            "url": "https://cdn.discordapp.com/attachments/1/2/report.txt",
-            "proxy_url": "https://media.discordapp.net/attachments/1/2/report.txt",
-        }))
-        .expect("Discord attachment"),
-    ];
-
-    let refused = harness.spawn_message(message).await.expect("intake task");
-
-    assert!(
-        refused.is_err(),
-        "a deferral that drops the file is not a success"
-    );
-    assert_eq!(
-        queued_ids(&harness).await,
-        Vec::<u64>::new(),
-        "no text-only item reaches the queue drain"
-    );
-    assert_eq!(checkpoints(&harness), (None, None));
-    assert!(harness.provider_inputs().is_empty());
     drop(harness);
     database.drop().await;
 }

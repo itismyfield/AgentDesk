@@ -1148,7 +1148,7 @@ mod tui_completion_gate_tests {
     #[test]
     fn process_backend_skips_the_gate() {
         assert!(!should_gate_completion_for_tui_quiescence(
-            Some(RuntimeHandoffKind::ProcessBackend),
+            Some(RuntimeHandoffKind::from_str("process_backend").unwrap()),
             false,
             None,
         ));
