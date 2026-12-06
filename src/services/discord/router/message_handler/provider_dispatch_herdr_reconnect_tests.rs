@@ -31,13 +31,9 @@ fn session_strategy_lifecycle_reports_cold_resumes_pg() {
     let check = |turn, reason, session: Option<&str>, name, expected| {
         fx.rt.block_on(async {
             let provider = ProviderKind::Claude;
-            let host = turn_host::for_observation(
-                Some(&fx.pool),
-                &provider,
-                channel.get(),
-                Some(&key),
-            )
-            .await;
+            let host =
+                turn_host::for_observation(Some(&fx.pool), &provider, channel.get(), Some(&key))
+                    .await;
             let selection = (session.map(str::to_owned), reason, None);
             emit_planned_session_strategy(
                 &shared,

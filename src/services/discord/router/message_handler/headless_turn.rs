@@ -998,7 +998,12 @@ async fn start_reserved_headless_turn_admitted(
         &turn_id,
         key,
         None,
-        (&selected_strategy, &turn_host, &provider, tmux_session_name.as_deref()),
+        (
+            &selected_strategy,
+            &turn_host,
+            &provider,
+            tmux_session_name.as_deref(),
+        ),
     )
     .await;
     routine_result_process::pin(
