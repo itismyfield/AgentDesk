@@ -52,20 +52,14 @@ const ORPHAN_PLACEHOLDER_RECLAIM_DELAY_SECS: u64 = ORPHAN_PLACEHOLDER_MIN_AGE_SE
 const ORPHAN_PLACEHOLDER_DELETE_LIMIT: usize = 10;
 const SOURCE: &str = "startup_reclaim_orphan_synthetic_placeholder";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum ReclaimPass {
-    FrozenPanels,
-    OrphanPlaceholders,
-}
-
-impl ReclaimPass {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::FrozenPanels => "frozen_panels",
-            Self::OrphanPlaceholders => "orphan_placeholders",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum ReclaimPass {
+        FrozenPanels => "frozen_panels",
+        OrphanPlaceholders => "orphan_placeholders",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 /// One-shot guard per pass: a `(pass, provider, channel_id)` recorded here has
 /// already been scanned this process lifetime and is never rescanned.
