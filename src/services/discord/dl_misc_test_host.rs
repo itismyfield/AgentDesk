@@ -435,9 +435,6 @@ mod scheduled_turn_restart_tests {
     }
 }
 
-#[path = "tui_direct_pending_start/retirement_recheck_tests.rs"]
-mod retirement_recheck_tests;
-
 #[cfg(unix)]
 #[path = "../tui_o/writer/executed_resume_tests.rs"]
 mod tui_o_executed_resume_tests;
@@ -499,17 +496,15 @@ mod o_recovery_cut_tests {
                 64,
             );
             state.full_response = BODY.into();
-            state.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
             state.turn_nonce = Some("restored".into());
             state.born_generation = 41;
-            inflight::save_inflight_state(&state).unwrap();
-            let root = inflight::inflight_runtime_root().unwrap();
-            let path = inflight::inflight_state_path(&root, &ProviderKind::Claude, CHILD);
             let mut wire = serde_json::to_value(&state).unwrap();
+            wire["runtime_kind"] = serde_json::json!("process_backend");
             wire["routine_presentation"] = serde_json::json!({"isolation": "per_run",
                 "process_thread": {"parent_channel_id": PARENT, "channel_id": CHILD,
                     "provider": "claude", "turn_nonce": "restored"}});
-            std::fs::write(&path, serde_json::to_vec(&wire).unwrap()).unwrap();
+            let state = serde_json::from_value(wire).unwrap();
+            inflight::save_inflight_state(&state).unwrap();
 
             let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
                 Arc::new(pool.clone()),

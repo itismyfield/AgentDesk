@@ -37,7 +37,7 @@ pr_path, main_path, nightly_path = ARGV
 phases = {"rust_build" => ["Archive, list, compare and plan"], "base_compare" => ["Compare tests with the comparison base"], "pg15_owner_proof" => ["PostgreSQL 15 exact owner proof"], "lint" => ["just lint"], "scripts" => ["Run script checks"], "relay_authority_mutations" => ["Require relay-authority mutations to be killed"]}
 targets = {
   pr_path => phases,
-  main_path => phases.slice("rust_build", "lint", "scripts").merge("test_non_lib" => ["Non-lib tests and doctests"]),
+  main_path => phases.slice("lint", "scripts").merge("rust_build" => ["Archive, list and plan"], "test_non_lib" => ["Non-lib tests and doctests"]),
   nightly_path => phases.slice("rust_build").merge("relay_authority_mutations_full" => phases.fetch("relay_authority_mutations"))
 }
 errors = []
@@ -542,7 +542,7 @@ script_check_execution = effective_execution(
   script_check_step_index,
 )
 expected_script_check_execution = {
-  "runs-on" => "ubuntu-latest",
+  "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
   "protected_step_inventory" => {
     "protected_indices" => [11, 12],
     "steps_between_protected" => [],
@@ -630,13 +630,13 @@ script_check_shard_jobs.each do |job_id, shard|
     "name" => "Script checks runner (#{shard})",
     "needs" => "changes",
     "if" => "${{ !github.event.pull_request.draft && !cancelled() }}",
-    "runs-on" => "ubuntu-latest",
+    "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
     "timeout-minutes" => shard_timeout,
     "steps" => [
       {"uses" => "actions/checkout@v4", "with" => {"fetch-depth" => "0"}},
       {"name" => "Setup Python for script checks", "uses" => "actions/setup-python@v5", "with" => {"python-version" => "3.11"}},
       {"name" => "Install script-test Python deps", "run" => "python3 -m pip install --disable-pip-version-check pyyaml"},
-      {"name" => "Install shellcheck", "run" => "sudo apt-get install -y shellcheck zsh"},
+      {"name" => "Install shellcheck", "run" => "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sudo apt-get install -y shellcheck zsh; fi"},
       {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => expected_shard_step_env},
     ] + GeneratedArtifactSteps.tail(shard, "pr", raw: true),
   }
@@ -667,7 +667,7 @@ writer_wiring_execution = effective_execution(
   writer_wiring_step_index,
 )
 expected_writer_wiring_execution = {
-  "runs-on" => "ubuntu-latest",
+  "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
   "protected_step_inventory" => {
     "protected_indices" => [11, 12],
     "steps_between_protected" => [],
@@ -704,6 +704,12 @@ unless execution_contract(writer_wiring_execution, expected_writer_wiring_execut
 end
 
 script_steps = Array(script_checks_job["steps"])
+script_swap = {"name" => "Ensure swap for the lib test build",
+               "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/ensure-swap"}
+unless script_steps.select { |step| step.is_a?(Hash) && step["name"] == script_swap["name"] } == [script_swap]
+  warn "#{path}: Script checks must retain the hosted-only swap step"
+  exit 1
+end
 setup_specs = {
   "Install Rust toolchain for lib inventory" => {
     "uses" => "dtolnay/rust-toolchain@master",
@@ -711,6 +717,7 @@ setup_specs = {
   },
   "Setup sccache for lib inventory" => {
     "uses" => "./.github/actions/sccache-or-nothing",
+    "enabled" => "${{ runner.environment == 'github-hosted' }}",
   },
   "Cache Cargo dependencies for lib inventory" => {
     "uses" => "Swatinem/rust-cache@v2",
@@ -993,10 +1000,10 @@ nightly_workflow=".github/workflows/ci-nightly.yml"
 sccache_action=".github/actions/sccache-or-nothing/action.yml"
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 2f2fe3bffcd7555438f665eeab62a9c190e9c465fa452ed9072143d9fffb7748 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb b3fb029ebc1e2d204a621e241a883e6e7cd5be0869d80d159e43ee1678dce1d5 || exit 1
-verify_helper_hash .github/actions/pr-nextest-setup/action.yml eb2bed4b88d18e067175c1e4055471116da4b9fceb849a16e267dc5fe4686965 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb af4838fbf9dec52de677a849ccad69fbe03ab7a469f6738c71e8716589ed71fe || exit 1
+verify_helper_hash .github/actions/pr-nextest-setup/action.yml 3a44b4a17d83d9716ac7e65369a802ecddd653538253b33a3e39244412200761 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py 386d3beee4a400a3460e3d7ff5b6035c4dd946c6a7a8537125f7ca06ace83f0b || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py e349ab92e7d29e9a5498b7526d6b5e5df72d9f2e988760ee6f1bd4d0ddc66111 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 ruby scripts/ci/preinstalled_tools_wiring.rb .github/workflows/ci-pr.yml .github/workflows/ci-main.yml || error "self-hosted install-action steps must sit behind a matching preinstalled-tool check"
 validate_runner_memory_wiring
@@ -1015,10 +1022,13 @@ require "digest"
 require File.expand_path("scripts/ci/pr_nextest_wiring", Dir.pwd)
 main_path, pr_path, nightly_path, memory_json = ARGV
 memory_specs = JSON.parse(memory_json)
-main_jobs = YAML.load_file(main_path).fetch("jobs", {})
+main = YAML.load_file(main_path)
+main_jobs = main.fetch("jobs", {})
 pr_jobs = YAML.load_file(pr_path).fetch("jobs", {})
 nightly_jobs = YAML.load_file(nightly_path).fetch("jobs", {})
 errors = []
+expected_concurrency = {"group" => 'ci-main-${{ github.ref }}', "cancel-in-progress" => false}
+errors << "main must retain its per-ref concurrency with cancel-in-progress disabled" unless main["concurrency"] == expected_concurrency
 tests_name = "Non-lib tests and doctests"
 {"lint" => "Main lint and non-lib tests", "test_non_lib" => "Main non-lib tests"}.each do |job_id, name|
   job = main_jobs[job_id]
@@ -1089,7 +1099,7 @@ jobs_outside_non_lib.each do |job_id, job|
     errors << "#{job_id} must keep non-lib tests and doctests in the main self-hosted job"
   end
 end
-# Main keeps its full sweep; nightly uses hosted setup and the strict retry policy.
+# Main and Nightly each run a full sweep with their own job layout and retry policy.
 built_gate = "${{ !cancelled() && needs.rust_build.result == 'success' }}"
 baseline_upload = {"name" => "Upload nextest baseline", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-baseline", "path" => "${{ runner.temp }}/nextest/plan/plan.json", "if-no-files-found" => "error", "retention-days" => 14}}
 role_free = ->(job, role_step) { job.reject { |key, _| %w[needs if].include?(key) }.merge("steps" => Array(job["steps"]).reject { |step| role_step && step.is_a?(Hash) && step["name"] == role_step }) }
@@ -1103,25 +1113,8 @@ role_free = ->(job, role_step) { job.reject { |key, _| %w[needs if].include?(key
   main_full = role_free.(main_job, "Upload nextest baseline")
   shape = Digest::SHA256.hexdigest(JSON.generate(canonical_yaml(main_full)))
   errors << "main #{job_id} must retain the full sweep job; found #{shape}" unless shape == PrNextestWiring::MAIN_JOB_SHA.fetch(job_id)
-  nightly_job = nightly_jobs[job_id]
-  expected_nightly = main_full.merge(main_job.slice("needs", "if"))
-  if job_id == "rust_build"
-    hosted_actions = %w[./.github/actions/sccache-or-nothing Swatinem/rust-cache@v2 ./.github/actions/ensure-swap taiki-e/install-action@v2]
-    expected_nightly["runs-on"] = "ubuntu-latest"
-    expected_nightly["steps"] = expected_nightly["steps"].map do |step|
-      next if step.is_a?(Hash) && (step["name"] == "Disable remote compiler cache" || step["id"].to_s.start_with?("preinstalled_"))
-      if step.is_a?(Hash) && step["name"] == "Archive, list, compare and plan"
-        prefix = %q{${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}}
-        queries = /cargo nextest (?:list --archive-file|--version) /
-        next step.merge("run" => step.fetch("run").gsub(/#{Regexp.escape(prefix)}(?=#{queries})/, ""))
-      end
-
-      step.is_a?(Hash) && hosted_actions.include?(step["uses"]) ? step.reject { |key, _| key == "if" } : step
-    end.compact
-  end
-  # Nightly keeps the strict retry policy: its plan differs from main only in that argument.
-  expected_nightly = JSON.parse(JSON.generate(expected_nightly).gsub("--retry-mode all-once", "--retry-mode policy"))
-  errors << "nightly #{job_id} must equal the main job with hosted setup, no baseline upload and --retry-mode policy" unless nightly_job.is_a?(Hash) && nightly_job == expected_nightly
+  nightly_shape = Digest::SHA256.hexdigest(JSON.generate(canonical_yaml(nightly_jobs[job_id])))
+  errors << "nightly #{job_id} must retain the full sweep job; found #{nightly_shape}" unless nightly_shape == PrNextestWiring::NIGHTLY_JOB_SHA.fetch(job_id)
 end
 main_baseline = Array(main_jobs.dig("rust_build", "steps")).select { |step| step.is_a?(Hash) && step["name"] == "Upload nextest baseline" }
 errors << "main rust_build must upload the plan as nextest-baseline for 14 days, exactly once" unless main_baseline == [baseline_upload]
@@ -1132,7 +1125,7 @@ errors.each { |message| warn "#{main_path}: #{message}" }
 exit(errors.empty? ? 0 : 1)
 RUBY
   then
-    error "$main_workflow and $nightly_workflow must keep their lint contract and run the same nextest jobs as $pr_workflow"
+    error "$main_workflow and $nightly_workflow must keep their lint and nextest contracts"
   fi
 }
 validate_main_lint_and_nextest
@@ -1236,16 +1229,17 @@ if action
   runs = action.is_a?(Hash) ? action["runs"] : nil
   steps = runs.is_a?(Hash) ? Array(runs["steps"]) : []
   setup, fallback = steps
+  errors << "#{action_path}: sccache must be enabled by default" unless action.is_a?(Hash) && action.dig("inputs", "enabled", "default") == "true"
   errors << "#{action_path}: must be a composite action of exactly the setup and fallback steps" unless runs.is_a?(Hash) && runs["using"] == "composite" && steps.length == 2
-  unless setup == {"name" => "Setup sccache", "id" => "sccache", "continue-on-error" => true, "uses" => sccache_uses}
+  unless setup == {"name" => "Setup sccache", "id" => "sccache", "if" => "inputs.enabled == 'true'", "continue-on-error" => true, "uses" => sccache_uses}
     errors << "#{action_path}: first step must be #{sccache_uses} with id sccache and continue-on-error: true"
   end
   run = fallback.is_a?(Hash) ? fallback["run"].to_s : ""
   cleared = run.scan(/^\s*echo "([A-Za-z_][A-Za-z0-9_]*=[^"]*)"/).flatten.sort
   fallback_ok = fallback.is_a?(Hash) && (fallback.keys - %w[name if shell env run]).empty? &&
-    fallback["if"] == "steps.sccache.outcome != 'success'" && fallback["shell"] == "bash" &&
+    fallback["if"] == "inputs.enabled != 'true' || steps.sccache.outcome != 'success'" && fallback["shell"] == "bash" &&
     (fallback["env"] || {}).keys.all? { |key| key == "SCCACHE_SETUP_OUTCOME" }
-  errors << "#{action_path}: fallback step must run when the setup outcome is not success, in bash, without continue-on-error or other env" unless fallback_ok
+  errors << "#{action_path}: fallback step must run when sccache is disabled or setup fails, in bash, without continue-on-error or other env" unless fallback_ok
   errors << "#{action_path}: fallback must leave a warning annotation" unless run.lines.any? { |line| line.strip.match?(warning) }
   # Only these line shapes may appear, so no other command can write GITHUB_ENV or GITHUB_PATH.
   run_lines = run.lines.map(&:strip).reject(&:empty?)
@@ -1336,6 +1330,8 @@ validate_workflow_job_policy() {
     if ! ruby - "$workflow" "$main_workflow" "$pr_workflow" "$WSL_RUST_BUILD_RUNNER" "$WSL_NON_LIB_TEST_RUNNER" <<'RUBY'
 require "yaml"
 require "json"
+
+require File.expand_path("scripts/ci/pr_nextest_wiring", Dir.pwd)
 
 path, main_path, pr_path, wsl_rust_build_runner, wsl_non_lib_test_runner = ARGV
 begin
@@ -1441,14 +1437,16 @@ if retired_runner_reference?(document) || implicit_retired_reference
   exit 1
 end
 jobs.each do |job_id, job|
-  wsl_runner = if job_id == "rust_build" && [main_path, pr_path].include?(path)
+  allowed_runner = if path == pr_path && PrNextestWiring::GCP_PR_JOBS.include?(job_id)
+    PrNextestWiring::GCP_PR_RUNNER
+  elsif job_id == "rust_build" && [main_path, pr_path].include?(path)
     wsl_rust_build_runner
   elsif job_id == "test_non_lib" && path == main_path
     wsl_non_lib_test_runner
   end
-  next if job.is_a?(Hash) && wsl_runner && job["runs-on"] == wsl_runner
+  next if job.is_a?(Hash) && allowed_runner && job["runs-on"] == allowed_runner
 
-  unless job.is_a?(Hash) && !wsl_runner && hosted_runner?(job["runs-on"], job)
+  unless job.is_a?(Hash) && !allowed_runner && hosted_runner?(job["runs-on"], job)
     warn "#{path}: jobs.#{job_id}.runs-on violates repository hosted runner policy: use one approved label (scalar or singleton array), optionally under labels, or an explicitly enumerated static matrix runner axis; every include row must specify that axis and exclude cannot approve forbidden candidates; each matrix runner value must be an approved scalar label (#{HOSTED_RUNNER_LABELS.join(', ')})"
     exit 1
   end

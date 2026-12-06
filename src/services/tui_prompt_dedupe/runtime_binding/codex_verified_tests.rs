@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CANARY_CHANNEL: u64 = 1_509_350_778_043_895_902;
+use crate::services::codex_tui::canary::CANARY_CHANNEL;
 const CANARY_TMUX: &str = "AgentDesk-codex-adk-codex-tui-e2e";
 
 const ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";
@@ -1694,19 +1694,12 @@ fn actual_fresh_selector_uses_canary_proof_and_other_channels_keep_newest_mtime(
                 .unwrap();
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let cancel = std::sync::Arc::new(crate::services::provider::CancelToken::new());
-        let deadline_token = cancel.clone();
-        let deadline = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            deadline_token
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::Release);
+        let result = hold_detail_tests::with_selector_deadline(|cancel| {
+            crate::services::codex_tui::rollout_tail::tail_latest_rollout_for_cwd_with_handoff_for_tmux(
+                h.root.path(), std::time::UNIX_EPOCH, tx, Some(cancel), || false,
+                &h.context.tmux_session, Some(PROMPT),
+            )
         });
-        let result = crate::services::codex_tui::rollout_tail::tail_latest_rollout_for_cwd_with_handoff_for_tmux(
-            h.root.path(), std::time::UNIX_EPOCH, tx, Some(cancel), || false,
-            &h.context.tmux_session, Some(PROMPT),
-        );
-        deadline.join().unwrap();
         let result = result.expect("the selected owned source must complete before the deadline");
         let expected = if canary { ID } else { CHILD };
         assert_eq!(

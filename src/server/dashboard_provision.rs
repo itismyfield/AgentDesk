@@ -1,4 +1,22 @@
-use std::path::{Path, PathBuf};
+use std::{
+    convert::Infallible,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+use axum::{
+    Router,
+    extract::Request,
+    http::{HeaderValue, header},
+    middleware::{self, Next},
+    response::Response,
+    routing::any_service,
+};
+use regex::Regex;
+use tower_http::{
+    compression::CompressionLayer,
+    services::{ServeDir, ServeFile},
+};
 
 pub(super) async fn provision_off_runtime(dashboard_dir: PathBuf) {
     let dashboard_dir_for_task = dashboard_dir.clone();
@@ -152,20 +170,51 @@ pub(super) async fn prepare_dashboard(enabled: bool) -> std::path::PathBuf {
 }
 
 /// Attach the SPA fallback only when this profile serves dashboard requests.
-pub(super) fn serve_dashboard(
-    app: axum::Router,
-    directory: &std::path::Path,
-    enabled: bool,
-) -> axum::Router {
-    if enabled {
-        app.fallback_service(
-            tower_http::services::ServeDir::new(directory)
-                .append_index_html_on_directories(true)
-                .fallback(tower_http::services::ServeFile::new(
-                    directory.join("index.html"),
-                )),
-        )
-    } else {
-        app
+pub(super) fn serve_dashboard(app: Router, directory: &Path, enabled: bool) -> Router {
+    if !enabled {
+        return app;
     }
+
+    let index = any_service(ServeFile::new(directory.join("index.html"))).layer(
+        middleware::map_response(|response| async { no_cache_index(response) }),
+    );
+    let files = ServeDir::new(directory)
+        .append_index_html_on_directories(true)
+        .fallback(index);
+    app.fallback_service(
+        any_service(files)
+            .layer::<_, Infallible>(middleware::from_fn(dashboard_cache_control))
+            .layer(CompressionLayer::new()),
+    )
+}
+
+fn no_cache_index(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+async fn dashboard_cache_control(request: Request, next: Next) -> Response {
+    // Vite's default filename suffix is a dash followed by an eight-character hash.
+    static HASHED_ASSET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^/assets/(?:[^/]+/)*[^/]+-[A-Za-z0-9_-]{8}(?:\.[A-Za-z0-9]+)+$")
+            .expect("valid dashboard asset pattern")
+    });
+    let path = request.uri().path();
+    let is_index = matches!(path, "/" | "/index.html");
+    let is_hashed_asset = HASHED_ASSET.is_match(path);
+    let mut response = next.run(request).await;
+    if is_index {
+        return no_cache_index(response);
+    }
+    if is_hashed_asset && response.status().is_success() {
+        response
+            .headers_mut()
+            .entry(header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static(
+                "public, max-age=31536000, immutable",
+            ));
+    }
+    response
 }

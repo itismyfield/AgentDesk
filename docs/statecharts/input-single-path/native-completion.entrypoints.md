@@ -110,7 +110,7 @@ The existing orphan sweep lists prior-generation waiting views with a matching e
 | Late boot result and saved boot retry | `src/services/discord/turn_finalizer/native_supply.rs:331`, `src/services/discord/turn_finalizer/native_restore.rs:106`, `src/services/discord/turn_finalizer/native_restore.rs:215` | Both enter the same recording step. |
 | Shared native completion | `src/services/discord/turn_finalizer/native_completion.rs:22`, `:74`, `src/services/discord/outbound/completed_turn_ledger/o_pending.rs:136` | The durable proof and current row authorize ✅ on the original message. |
 | Bridge completion with O delivery | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:1027`, `src/services/discord/outbound/completed_turn_ledger/o_pending.rs:125` | The bridge still checks current O ownership before marking its input done. |
-| Historical cleanup from the periodic placeholder sweep | `src/services/discord/placeholder_sweeper/tick.rs:93`, `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:21`, `:158` | Removes the old waiting reactions after logging the candidates and rechecking custody under the target lock. |
+| Historical cleanup from the periodic placeholder sweep | `src/services/discord/placeholder_sweeper/tick.rs:93`, `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:25`, `:181` | Rechecks custody under the target lock before removing old waiting reactions. Deferred cleanup is logged with its reason. |
 
 | TLA+ transition | Code coordinate |
 |---|---|
@@ -126,8 +126,8 @@ The existing orphan sweep lists prior-generation waiting views with a matching e
 | `Boot` | `src/services/discord/runtime_bootstrap.rs:312`, `src/services/discord/turn_finalizer/native_restore.rs:423` |
 | `HoldRegistry` | The competing registry write is represented by the lock fixture in `src/services/discord/turn_finalizer/native_completion_hook_test_support.rs:8`. |
 | `ReleaseRegistry` | The held-lock test scope ends in `src/services/discord/turn_finalizer/native_completion.rs:41` and cleanup rechecks through `src/services/tui_input/human_frame/history/v2/native_control.rs:95`. |
-| `ListResidue` | `src/services/tui_input/human_frame/history/v2/native_delivery.rs:79`, `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:85` |
-| `ClearResidue` | `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:124`, `:199`, `:220`, `:256` |
+| `ListResidue` | `src/services/tui_input/human_frame/history/v2/native_delivery.rs:79`, `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:81` |
+| `ClearResidue` | `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:114`, `:220`, `:246`, `:267`. The custody recheck skips a not-sent copy in the settled generation at `:316`. |
 
 | Before suffix | Fixed suffix | Checked reaction rule |
 |---|---|---|
@@ -135,4 +135,5 @@ The existing orphan sweep lists prior-generation waiting views with a matching e
 | `InputReactionBootBefore` | `FixedBootEmptySessionMap` | Boot satisfies the same rule with an empty session map. |
 | `IntakeResidueBefore` | `FixedIntakeResidue` | The listed, settled first input eventually loses its waiting reactions. |
 | | `FixedHeldIntakeResidue`, `FixedUnreadableIntakeResidue` | Ownership or an unreadable V2 recheck preserves the waiting view. |
+| `NotSentCopyHoldsBefore` | `FixedNotSentCopyIntakeResidue` | A not-sent copy in the settled generation never acks cleanup, so it no longer holds the residue (#8487). |
 | | `FixedCancelled`, `FixedFollower`, `FixedClearBeforeRecord`, `FixedUnreadable`, `FixedForeignInputSource` | ✅ requires execution of the exact current first input. |

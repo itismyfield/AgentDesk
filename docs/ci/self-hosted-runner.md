@@ -3,8 +3,11 @@
 The **Rust tests build and plan** job uses the self-hosted `adk-wsl-rust` label
 for pushes to main, manual dispatches, and pull requests from branches in this
 repository. The workflow routes fork pull requests to `ubuntu-latest`.
-Test workers consume the nextest archive on GitHub-hosted runners. **Lint runner**
-in PRs and **Main lint and non-lib tests** on main use `ubuntu-latest`.
+For same-repository PRs, the nextest scope and sweep workers, **Script checks runner**,
+and its guards, census, contracts, and contracts2 shards use the `adk-test` label on gcp3.
+Those jobs use `ubuntu-latest` for fork PRs. Main uses `ubuntu-latest` for nextest
+workers and script checks. **Lint runner** in PRs and **Main lint and non-lib tests**
+on main also use `ubuntu-latest`.
 The separate **Main non-lib tests** job uses the self-hosted `adk-wsl-lint`
 label for main pushes and manual dispatches. It runs the non-lib tests and
 doctests after lint succeeds.
@@ -30,9 +33,12 @@ rejected event fails the hook and causes ordinary success-gated steps to skip.
 An approved fork can supply changes to workflow code and runner selection.
 GitHub's runner still evaluates conditions such as `if: always()` after a hook
 failure. The approval review is therefore part of the trust boundary. The
-start hook adds defense in depth. Deployment depends on a dedicated unprivileged
-runner account with its own home, toolchains, and build target, without access
-to operator credentials, runtime files, or privilege escalation.
+start hook adds defense in depth. Runner services use the dedicated `adk-ci`
+account and keep worktrees and build targets separate per runner. On gcp3 the
+account has Docker access to start PostgreSQL for `adk-test`. Each runner's `.env`
+sets a unique `POSTGRES_SERVICE_PORT` and `POSTGRES_SERVICE_CONTAINER`. Start and stop
+require both settings on self-hosted runners. Hosted jobs default to port 5432
+and container `agentdesk-postgres`.
 
 See [GitHub's fork approval documentation](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)
 and [guidance for self-hosted runners](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners).
@@ -54,6 +60,20 @@ and its `Check preinstalled` step together (`scripts/ci/preinstalled_tools_wirin
 rejects a mismatch). Then install the new prebuilt binary on the host. Until the
 host has it, jobs download it through install-action.
 
-The host cargo shim keeps the last N machine slots for CI jobs when
-`/etc/adk/cargo_ci_reserve` holds N; the WSL host sets 1. CI cargo (runner
-environment with `ADK_CARGO_PRIORITY`) may take any slot, and lane builds use the rest.
+Both shims keep the last slots for CI according to `/etc/adk/cargo_ci_reserve`.
+On WSL, `/etc/adk/cargo_slots` is 3 and `/etc/adk/cargo_ci_reserve` is 1.
+CI can use all three slots. Lane builds share the first two slots even
+after aging. To apply the [#8344 shim patch](../operator-patches/8344-cargo-ci-reserve.patch),
+stage `cargo-shim/cargo` and `test_cargo_shim.py` from the lane skill's
+`scripts/` under `lane/`, and `shim/cargo` from
+`/usr/local/lib/adk-ci-runner/` under `wsl-runner/`. Run `git apply <patch-path>`
+from the staging root.
+
+- **DoD ④.** At 17:57 KST on 2026-12-04, two GCP runners were online and
+  both WSL runners were offline. The [GCP landing build](https://github.com/itismyfield/AgentDesk/actions/runs/47285713037/job/144882047476)
+  logged zero `machine cargo slots busy` waits. WSL lane and CI overlap remains unverified.
+- **DoD ⑤.** After WSL restarts, run a landing PR CI build in the same WSL
+  lock pool while two lane builds hold the shared slots and another lane
+  has waited at least 30 minutes. With memory available, verify that CI takes
+  slot 2 with zero `machine cargo slots busy` waits and that the aged lane
+  starts only after a shared slot opens. Count `HEAVY_BUDGET` waits separately.

@@ -57,6 +57,28 @@ pub fn classify_trigger(
     policy.allows(trigger).then_some(trigger)
 }
 
+const TEMPORARY_USAGE_LIMIT_MARKER: &str = "not your usage limit";
+
+/// Match account quota markers in a lowercased provider error.
+pub fn has_account_quota_marker(lowercase_message: &str) -> bool {
+    // Claude can append "The usage limit has been reached" to this temporary error.
+    if lowercase_message.contains(TEMPORARY_USAGE_LIMIT_MARKER) {
+        return false;
+    }
+    [
+        "quota exceeded",
+        "quota exhausted",
+        "exceeded your current quota",
+        "insufficient_quota",
+        "resource_exhausted",
+        "usage limit",
+        "you've hit your limit",
+        "quota has been exceeded",
+    ]
+    .iter()
+    .any(|marker| lowercase_message.contains(marker))
+}
+
 pub fn trigger_from_error_message(message: &str) -> Option<DetectorSignal> {
     let lower = message.to_ascii_lowercase();
     if lower.contains("produced no output for") {
@@ -69,17 +91,11 @@ pub fn trigger_from_error_message(message: &str) -> Option<DetectorSignal> {
             "rate limit",
             "rate_limit",
             "rate-limit",
-            "quota exceeded",
-            "quota exhausted",
-            "exceeded your current quota",
-            "insufficient_quota",
-            "resource_exhausted",
-            "usage limit",
-            "you've hit your limit",
-            "quota has been exceeded",
+            TEMPORARY_USAGE_LIMIT_MARKER,
         ]
         .iter()
         .any(|marker| lower.contains(marker))
+        || has_account_quota_marker(&lower)
     {
         return Some(DetectorSignal::TurnRateLimit);
     }
@@ -116,6 +132,7 @@ mod tests {
             "You exceeded your current quota",
             "You've hit your limit",
             "usage limit reached",
+            "API Error: Server is temporarily limiting requests (not your usage limit) · The usage limit has been reached",
         ] {
             assert_eq!(
                 trigger_from_error_message(error),

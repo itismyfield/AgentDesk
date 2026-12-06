@@ -9,12 +9,9 @@ use ScheduledTurnOutcome as Outcome;
 
 fn event(kind: Kind) -> SessionTranscriptEvent {
     SessionTranscriptEvent {
-        kind,
-        tool_name: None,
-        summary: None,
         content: "event".to_string(),
-        status: None,
         is_error: kind == Kind::Error,
+        ..SessionTranscriptEvent::new(kind)
     }
 }
 

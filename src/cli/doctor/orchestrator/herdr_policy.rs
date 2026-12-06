@@ -1,11 +1,14 @@
 //! Health observations describe readiness without fixing config or controlling a server.
 
+use super::discord_checks;
+use super::runtime_checks::{check_degraded_reasons, check_runtime_root, check_server_running};
+use super::service_manager::check_service_manager;
 use super::*;
 
 pub(super) fn build_core_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let mut checks = vec![
         check_server_running(snapshot),
-        check_discord_bot(snapshot),
+        discord_checks::check_discord_bot(snapshot),
         check_degraded_reasons(snapshot),
         check_health_db_dashboard(snapshot),
         check_dispatch_outbox(snapshot),
@@ -17,14 +20,14 @@ pub(super) fn build_core_checks(cfg: &config::Config, snapshot: &HealthSnapshot)
         config_dir_checks::check_routine_script_registration(cfg),
         check_tmux(),
         check_service_manager(),
-        check_postgres_connection(cfg),
-        check_db_integrity(cfg),
-        check_stale_zero_byte_db_files(cfg),
+        db_checks::check_postgres_connection(cfg),
+        db_checks::check_db_integrity(cfg),
+        db_checks::check_stale_zero_byte_db_files(cfg),
         check_github_repo_registry(cfg),
         check_disk_usage(),
     ];
     #[cfg(target_os = "macos")]
-    checks.push(check_file_descriptor_headroom());
+    checks.push(fd_headroom::check_file_descriptor_headroom());
     checks.extend(check_mailbox_consistency(snapshot));
     checks.extend(configuration_audit::checks(cfg));
     if let Some(check) = user_default_check(cfg, snapshot) {

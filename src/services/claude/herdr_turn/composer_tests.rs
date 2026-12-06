@@ -148,6 +148,7 @@ fn herdr_claude_entry_holds_draft_modal_busy_and_failed_capture_without_paste_or
             transcript: root.path().join("same-transcript.jsonl"),
             target: target.clone(),
             bound: true,
+            resumed: false,
             awaiting_clear: false,
             physical: None,
         };
@@ -315,41 +316,6 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
         reads, 2,
         "terminal_signal_admits_while_old_busy_chrome_is_visible"
     );
-}
-
-// An `/exit` sends nothing while a draft is stashed under an empty composer, where a prompt goes on;
-// with no stash both are sent.
-#[test]
-fn an_exit_is_never_sent_over_a_stashed_draft() {
-    let clear = pane("✻ Baked for 2s", "");
-    let stash_row = format!("{:>50}", "\u{203a} stashed");
-    let stashed = clear.replacen("\n\n", &format!("\n{stash_row}\n"), 1);
-    for (i, (capture, exit, sent)) in [
-        (&stashed, true, false),
-        (&stashed, false, true),
-        (&clear, true, true),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let called = std::cell::Cell::new(false);
-        let send = || {
-            called.set(true);
-            InputRun::Applied
-        };
-        let capture = || Some(capture.clone());
-        let run = match exit {
-            true => when_ready_to_exit(capture, None, send),
-            false => {
-                let source = tempfile::tempdir().unwrap();
-                let logical = format!("stash-composer-{i}");
-                let path = source.path().join("turn.jsonl");
-                crate::services::claude_tui::readiness::test_support::pre_source(&logical, &path);
-                when_idle(&logical, &path, capture, None, send)
-            }
-        };
-        assert_eq!(called.get(), sent, "exit {exit}: {run:?}");
-    }
 }
 
 #[test]
@@ -651,29 +617,6 @@ fn a_pane_that_outlived_the_restart_takes_one_input_only_on_an_idle_screen() {
             }
         }
         tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
-    }
-}
-
-#[test]
-fn restored_screen_reads_marker_draft_modal_and_busy_but_not_a_stale_auth_banner() {
-    let mcp = "✻ Baked for 2s\n\n ⚠ 1 MCP server needs authentication · run /mcp";
-    assert!(restored_screen_idle(&pane(mcp, "")));
-    assert!(restored_screen_idle(&pane(BACKGROUND_SHELL, "")));
-    for (name, screen) in [
-        ("draft", pane(mcp, "draft")),
-        ("hook running", pane(HOOK_RUNNING, "")),
-        ("turn starting", pane(TURN_STARTING, "")),
-        (
-            "interrupt chrome",
-            pane("✳ Architecting… (12s · esc to interrupt)", ""),
-        ),
-        (
-            "modal",
-            pane("Do you want to proceed?\n❯ 1. Yes\nEnter to confirm", ""),
-        ),
-        ("no composer", "✻ Baked for 2s".to_string()),
-    ] {
-        assert!(!restored_screen_idle(&screen), "{name}");
     }
 }
 

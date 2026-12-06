@@ -42,6 +42,47 @@ pub fn wait(phase: &str, mut ready: impl FnMut() -> bool) {
     eprintln!("fixture phase={phase} reached");
 }
 
+/// Append a scripted answer and its idle marker, optionally with an explicit terminal record.
+pub fn append_turn_answer(transcript: &Path, answer: &str, session: Option<&str>, idle: &str) {
+    use std::io::Write;
+
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(transcript)
+        .unwrap();
+    let stop = session.map_or_else(String::new, |session| {
+        let summary = serde_json::json!({
+            "type": "system", "subtype": "stop_hook_summary", "sessionId": session
+        });
+        format!("{summary}\n")
+    });
+    writeln!(file, "{answer}\n{stop}{}", idle.trim_end()).unwrap();
+}
+
+/// In this fixture only the explicit terminal record supplies the Done event's session ID.
+pub fn assert_turn_completed(
+    (result, messages): (
+        Result<(), String>,
+        Vec<crate::services::agent_protocol::StreamMessage>,
+    ),
+    session: Option<&str>,
+    turn: &str,
+) {
+    use crate::services::agent_protocol::StreamMessage;
+
+    assert_eq!(result, Ok(()), "{turn}'s observer completes once");
+    if let Some(session) = session {
+        let done: Vec<_> = messages
+            .iter()
+            .filter_map(|message| match message {
+                StreamMessage::Done { session_id, .. } => Some(session_id.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(done, [Some(session)], "{turn}'s terminal record");
+    }
+}
+
 /// A scripted `tmux` first on PATH for the managed idle path. Every capture shows `screen`;
 /// each payload write (load, paste, key) is recorded with the durable managed phase it met.
 pub struct ScriptedTmux {
@@ -312,6 +353,8 @@ if mode == 'fresh':
     (root/'composer-ready').write_text('ready')
 pending = b''
 held_queue = []
+answers = root/'answer-turns'
+answer_number = 0
 while True:
     chunk = os.read(0, 65536)
     with (root/'received').open('ab') as out: out.write(chunk)
@@ -378,8 +421,14 @@ while True:
         if (root/'draft-stash').exists(): (root/'draft-stash').rename(root/'draft-bytes')
         if (root/'draft-stash-chip').exists(): (root/'draft-stash-chip').rename(root/'draft-chip')
         render('after'); pending=b''
+        if answers.exists():
+            answer_number += 1
+            # Leave the renderer's evidence before publishing the rows to the observer.
+            event('answer-and-end')
+            with transcript().open('a') as out:
+                out.write(answers.read_text().replace('{n}', str(answer_number)))
 "#).unwrap();
-    let command = format!("python3 {} {}", quote(&script), quote(&root));
+    let command = format!("exec python3 {} {}", quote(&script), quote(&root));
     let pane = f.tmux(&[
         "new-session",
         "-d",
@@ -477,7 +526,7 @@ while True:
 "#,
     )
     .unwrap();
-    let command = format!("python3 {} {}", quote(&script), quote(&root));
+    let command = format!("exec python3 {} {}", quote(&script), quote(&root));
     let pane = f.tmux(&[
         "new-session",
         "-d",

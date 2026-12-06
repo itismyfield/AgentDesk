@@ -687,7 +687,7 @@ mod terminal_committed_reconcile_clear_tests {
             ProviderKind::Claude,
             channel_id,
             Some("adk-cc".to_string()),
-            343_742_347_365_974_026,
+            546_209_001,
             user_msg_id,
             user_msg_id + 1,
             "live prompt".to_string(),
@@ -726,11 +726,11 @@ mod terminal_committed_reconcile_clear_tests {
         unpin_generation();
 
         assert!(!restored, "the committed fast path never reports a restore");
+        let preserved =
+            preserved.expect("a row the running process authored must survive reconcile");
         assert_eq!(
-            preserved
-                .expect("a row the running process authored must survive reconcile")
-                .born_generation,
-            CURRENT_GENERATION
+            (preserved.born_generation, preserved.request_owner_user_id),
+            (CURRENT_GENERATION, 546_209_001)
         );
     }
 
@@ -829,7 +829,7 @@ mod readopted_ledger_record_gate_tests {
             tmp.path(),
         );
         assert!(
-            readopted_ledger_record_allowed(&row(343_742_347_365_974_026, 4_370_160)),
+            readopted_ledger_record_allowed(&row(1_000_000_000_000_437_002, 4_370_160)),
             "a real user turn with a real message id must be recorded"
         );
         assert!(
@@ -841,7 +841,7 @@ mod readopted_ledger_record_gate_tests {
             "the #4018 synthetic relay owner is classified before the marker is read"
         );
         assert!(
-            !readopted_ledger_record_allowed(&row(343_742_347_365_974_026, 0)),
+            !readopted_ledger_record_allowed(&row(1_000_000_000_000_437_002, 0)),
             "an id-0 (injected / task-notification) row would misfire OwnerInflightReplaced on a live turn"
         );
     }

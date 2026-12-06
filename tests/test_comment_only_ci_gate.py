@@ -700,13 +700,18 @@ class WorkflowSimulation:
         run_cancelled: bool = False,
         scope_workers: str = "[]",
         ci_metadata_only: str | None = None,
+        landing_platform_deferred: str = "false",
     ):
         self.run_cancelled = run_cancelled
         self.scope_workers = scope_workers
         self.jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         gate_outputs = {"comment_only": comment_only, "rust_tests_skip": rust_tests_skip,
                         "rust_lint_skip": rust_lint_skip, "ci_metadata_only": ci_metadata_only}
-        steps = {"filter": filters, "comment_only": {k: v for k, v in gate_outputs.items() if v is not None}}
+        steps = {
+            "filter": filters,
+            "comment_only": {k: v for k, v in gate_outputs.items() if v is not None},
+            "landing_platform": {"deferred": landing_platform_deferred},
+        }
         outcomes = {"filter": "success", "comment_only": gate_outcome}
 
         def step_lookup(name: str) -> object:
@@ -788,6 +793,48 @@ CONTEXTS_OF = {
     "check_fast_cross_os": {"Fast check cross OS required context (ubuntu-latest)"},
     "check_fast_cross_os_targets": {"Fast check cross OS required context (ubuntu-latest)"},
 }
+
+
+class LandingPlatformDeferralTests(unittest.TestCase):
+    def test_only_same_repository_landing_prs_defer_the_four_platform_jobs(self) -> None:
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        selector, = [step for step in jobs["changes"]["steps"] if step.get("id") == "landing_platform"]
+        self.assertEqual(selector["env"], {"PR_HEAD_REPOSITORY": "${{ github.event.pull_request.head.repo.full_name }}"})
+        repo = "itismyfield/AgentDesk"
+        platform_jobs = ("check_macos_tests", "check_fast_cross_os", "check_fast_cross_os_targets", "win32_build_token")
+        filters = {**HEAVY_RAW, "win32_build_token": "true"}
+        for head, head_repo, deferred in (
+            ("land/batch-123", repo, True),
+            ("land/batch-123", "contributor/AgentDesk", False),
+            ("feature/platform", repo, False),
+            ("land/BATCH-123", repo, False),
+        ):
+            with self.subTest(head=head, head_repo=head_repo), tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "output"
+                subprocess.run(["bash", "-e", "-c", selector["run"]], check=True, env={
+                    **os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_HEAD_REF": head,
+                    "GITHUB_REPOSITORY": repo, "PR_HEAD_REPOSITORY": head_repo,
+                })
+                _, actual = output.read_text(encoding="utf-8").strip().split("=")
+                self.assertEqual(actual, str(deferred).lower())
+                run = WorkflowSimulation(filters, "false", landing_platform_deferred=actual)
+                for job in platform_jobs:
+                    self.assertEqual(run.results[job], "skipped" if deferred else "success", job)
+                self.assertEqual(run.results["rust_tests"], "success")
+                self.assertEqual(run.gate(), "success")
+
+                mirror, = mirror_steps(run.jobs["win32_build_token_required_context"])
+                self.assertTrue(run.job_runs(run.jobs["win32_build_token_required_context"]))
+                env = {**os.environ, **{key: render(value, run.lookup) for key, value in mirror["env"].items()}}
+                result = subprocess.run(["bash", "-c", mirror["run"]], env=env, cwd=REPO_ROOT,
+                                        text=True, capture_output=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                run.results["check_fast_cross_os_targets"] = "failure" if deferred else "skipped"
+                self.assertEqual(run.gate(), "failure")
+                env["UPSTREAM_RESULT"] = "failure" if deferred else "skipped"
+                rejected = subprocess.run(["bash", "-c", mirror["run"]], env=env, cwd=REPO_ROOT,
+                                          capture_output=True, check=False)
+                self.assertNotEqual(rejected.returncode, 0)
 
 
 class CancelledPathExpressionTests(unittest.TestCase):

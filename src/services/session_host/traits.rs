@@ -33,6 +33,7 @@ pub trait InteractiveSessionHost: Send + Sync {
             .map_err(|reason| (reason, None))?;
         super::idle_cleanup::cleanup(self.kind(), request)
     }
+    fn sweep_idle_workspaces(&self, _request: &super::IdleWorkspaceSweep<'_>) {}
     fn presence(&self, session: HostSessionRef<'_>) -> HostPresence;
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness;
     fn send_text(&self, session: HostSessionRef<'_>, text: &str)

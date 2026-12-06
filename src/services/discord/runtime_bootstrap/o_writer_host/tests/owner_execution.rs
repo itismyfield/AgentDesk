@@ -28,14 +28,18 @@ impl Discord {
                 if uri.path().ends_with("/users/@me") { return axum::Json(json!({"id":"1","username":"fixture","discriminator":"0001","avatar":null,"bot":true})); }
                 if method==axum::http::Method::GET { return axum::Json(json!([])); }
                 assert_eq!(method,axum::http::Method::POST);
-                let payload:Value=serde_json::from_slice(&body).unwrap();recorded.lock().unwrap().push(payload.clone());
-                let first = recorded.lock().unwrap().len() == 1;
-                if first && let Some((entered, release)) = hold {
+                let payload:Value=serde_json::from_slice(&body).unwrap();
+                let id = {
+                    let mut posts = recorded.lock().unwrap();
+                    posts.push(payload.clone());
+                    9000 + posts.len()
+                };
+                if id == 9001 && let Some((entered, release)) = hold {
                     entered.notify_one();
                     release.acquire_owned().await.unwrap().forget();
                 }
                 let channel=uri.path().split('/').nth(4).unwrap();
-                axum::Json(json!({"id":"9001","channel_id":channel,"content":payload["content"],
+                axum::Json(json!({"id":id.to_string(),"channel_id":channel,"content":payload["content"],
                     "author":{"id":"1","username":"fixture","discriminator":"0001","avatar":null,"bot":true},
                     "timestamp":"2026-10-28T00:00:00+00:00","edited_timestamp":null,"tts":false,
                     "mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0}))

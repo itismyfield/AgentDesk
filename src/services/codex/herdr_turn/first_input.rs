@@ -281,6 +281,11 @@ pub(super) fn observe(
     if !ports.attach(&turn.owner, &record, &source, &target)? {
         return Err(format!("herdr turn: codex execution {nonce} is not bound"));
     }
+    if context.resume_start.is_some() {
+        let _ = sender.send(StreamMessage::ProviderProcessResumed {
+            session_id: source.session_id.clone(),
+        });
+    }
     // A resumed source keeps the boundary recorded before its successor started.
     let start = HerdrTurnStart {
         execution_nonce: nonce.to_owned(),

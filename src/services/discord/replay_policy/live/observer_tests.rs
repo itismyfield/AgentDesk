@@ -378,6 +378,8 @@ async fn p2_ordinary_completion_defers_a_stale_error_pg() {
 fn p2_only_owned_direct_runtimes_can_activate() {
     use crate::services::agent_protocol::RuntimeHandoffKind as R;
     use crate::services::provider_hosting::ProviderSessionDriver as D;
+    let process_backend = R::from_str("process_backend");
+    assert!(process_backend.is_some());
     for provider in [
         ProviderKind::Claude,
         ProviderKind::Codex,
@@ -386,7 +388,7 @@ fn p2_only_owned_direct_runtimes_can_activate() {
         for driver in [D::LegacyPrompt, D::TuiHosting] {
             for runtime in [
                 None,
-                Some(R::ProcessBackend),
+                process_backend,
                 Some(R::LegacyTmuxWrapper),
                 Some(R::ClaudeTui),
                 Some(R::CodexTui),
@@ -535,7 +537,7 @@ async fn p2_file_reader_cannot_mint_no_effect_after_wrapper_exit_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(4).await;
     let observed = live(&pool, "claude", "file").await;
-    file_backend(&host, "tool", Arc::clone(&observed));
+    file_backend(&host, Arc::clone(&observed));
     let facts = observed.observation_for_test();
     assert!(
         facts.active_for_test(),
@@ -547,42 +549,31 @@ async fn p2_file_reader_cannot_mint_no_effect_after_wrapper_exit_pg() {
     db.drop().await;
 }
 
-fn file_backend(host: &Host, mode: &str, live: Arc<LiveAttempt>) {
+fn file_backend(host: &Host, live: Arc<LiveAttempt>) {
+    use super::FixtureWrapper;
     use crate::services::provider::SessionProbe;
-    use crate::services::session_backend::{ProcessBackend, SessionBackend, SessionConfig};
+    use std::process::{Command, Stdio};
+
     let case = Case::new(
         host,
-        json!({"records":records("claude",mode),"file":true,"barriers":true,"exit":1}),
+        json!({"records":records("claude","tool"),"file":true,"barriers":true,"exit":1}),
     );
     let output = case.dir.path().join("stream.jsonl");
-    let prompt = case.dir.path().join("prompt");
-    std::fs::write(&prompt, "probe").unwrap();
-    let backend = ProcessBackend::new();
-    let handle = Arc::new(
-        backend
-            .create_session(&SessionConfig {
-                session_name: "u4-process-fixture".into(),
-                working_dir: host.dir.path().display().to_string(),
-                agentdesk_exe: host.dir.path().join("fixture-cli").display().to_string(),
-                output_path: output.display().to_string(),
-                prompt_path: prompt.display().to_string(),
-                wrapper_subcommand: "fixture".into(),
-                wrapper_args: vec![],
-                env_vars: vec![],
-                unset_env: vec![],
-            })
-            .unwrap(),
-    );
+    std::fs::File::create(&output).unwrap();
+    let mut command = Command::new(host.dir.path().join("fixture-cli"));
+    command
+        .arg("--output-file")
+        .arg(&output)
+        .current_dir(case.dir.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    crate::config::test_instance::environment::configure_child_command(&mut command).unwrap();
+    let wrapper = Arc::new(FixtureWrapper::spawn(&mut command));
     case.wait("ready");
-    let stderr_captured = match handle.as_ref() {
-        crate::services::session_backend::SessionHandle::Process { child, .. } => {
-            child.lock().unwrap().as_ref().unwrap().stderr.is_some()
-        }
-        _ => unreachable!(),
-    };
     let (tx, rx) = mpsc::channel();
     let (done, finished) = mpsc::channel();
-    let polled = Arc::clone(&handle);
+    let polled = Arc::downgrade(&wrapper);
     let path = output.display().to_string();
     let tok = token(&live);
     let reader = std::thread::spawn(move || {
@@ -591,7 +582,10 @@ fn file_backend(host: &Host, mode: &str, live: Arc<LiveAttempt>) {
             0,
             tx,
             Some(tok),
-            SessionProbe::new(move || ProcessBackend::new().is_alive(&polled), || false),
+            SessionProbe::new(
+                move || polled.upgrade().is_some_and(|wrapper| wrapper.is_alive()),
+                || false,
+            ),
         );
         done.send(result).unwrap();
     });
@@ -616,16 +610,15 @@ fn file_backend(host: &Host, mode: &str, live: Arc<LiveAttempt>) {
     let after = std::fs::metadata(&output).unwrap().len();
     assert!(
         after > before,
-        "a descendant can append after the wrapper was reaped"
+        "a descendant can append after the wrapper exited"
     );
     case.release("stderr_go");
     case.wait("stderr_closed");
     reader.join().unwrap();
     let messages: Vec<_> = rx.try_iter().collect();
-    assert!(!stderr_captured);
     println!(
         "U4_RESULT {}",
-        json!({"runtime":"ProcessBackend","mode":mode,"starts":case.starts().len(),"stderr_captured":stderr_captured,"read_result":format!("{:?}",result.0),"source_identity":format!("{:?}",result.1.source_file),"late_growth":after-before,"messages":counts(&messages),"facts":format!("{:?}",live.observation_for_test())})
+        json!({"runtime":"file","mode":"tool","starts":case.starts().len(),"read_result":format!("{:?}",result.0),"source_identity":format!("{:?}",result.1.source_file),"late_growth":after-before,"messages":counts(&messages),"facts":format!("{:?}",live.observation_for_test())})
     );
 }
 

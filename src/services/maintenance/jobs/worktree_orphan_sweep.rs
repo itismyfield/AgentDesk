@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use sqlx::PgPool;
 
-use crate::services::git::GitCommand;
+use crate::services::git::worktree_cleanup::{
+    Preservation, PreservedCounts, Removal, RemovalResult, cleanup, log_preserved, record_preserved,
+};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -55,6 +57,7 @@ pub struct SweepReport {
     /// Unowned managed worktrees kept because they are younger than
     /// [`MANAGED_FRESH_PROVISION_MIN_AGE`].
     pub protected_fresh: u64,
+    pub preserved: PreservedCounts,
 }
 
 pub async fn run(config: Config, pg_pool: Option<PgPool>) -> Result<()> {
@@ -73,6 +76,7 @@ pub async fn run(config: Config, pg_pool: Option<PgPool>) -> Result<()> {
         managed_removed = report.managed_removed,
         protected_unmatched = report.protected_unmatched,
         protected_fresh = report.protected_fresh,
+        preserved = ?report.preserved,
         dry_run = config.dry_run,
         "worktree_orphan_sweep completed"
     );
@@ -219,33 +223,33 @@ pub async fn run_inner(config: &Config, pg_pool: Option<PgPool>) -> Result<Sweep
             continue;
         }
 
-        if !should_sweep_worktree(&dir_path, &active_cwds, Some(&live_tmux_paths)) {
+        if let Some(reason) = sweep_preservation(&dir_path, &active_cwds, Some(&live_tmux_paths)) {
+            record_preserved(&mut report.preserved, &dir_path, reason);
             continue;
         }
 
         if !is_runtime_named_worktree(&dir_path) {
             report.protected_unmatched = report.protected_unmatched.saturating_add(1);
+            record_preserved(&mut report.preserved, &dir_path, "unmatched_name");
             continue;
         }
 
         report.orphan_count = report.orphan_count.saturating_add(1);
 
         if config.dry_run {
+            record_preserved(&mut report.preserved, &dir_path, "dry_run");
             continue;
         }
 
         match remove_orphan_worktree(&dir_path).await {
-            Ok(()) => {
-                report.removed_dirs = report.removed_dirs.saturating_add(1);
+            Ok(Ok(())) => report.removed_dirs += 1,
+            Ok(Err(reason)) => {
+                *report.preserved.entry(reason).or_default() += 1;
+                report.errors += u64::from(reason.ends_with("_remove_failed"));
             }
-            Err(error) => {
-                tracing::warn!(
-                    target: "maintenance",
-                    path = %dir_path.display(),
-                    error = %error,
-                    "worktree_orphan_sweep: failed to remove orphan"
-                );
-                report.errors = report.errors.saturating_add(1);
+            Err(_) => {
+                record_preserved(&mut report.preserved, &dir_path, "worker_failed");
+                report.errors += 1;
             }
         }
     }
@@ -267,7 +271,8 @@ async fn sweep_managed_root(
     let children = collect_child_directories_off_runtime(repo_root_dir.to_path_buf()).await?;
     for wt_path in children {
         report.managed_scanned = report.managed_scanned.saturating_add(1);
-        if !should_sweep_worktree(&wt_path, active_cwds, Some(live_tmux_paths)) {
+        if let Some(reason) = sweep_preservation(&wt_path, active_cwds, Some(live_tmux_paths)) {
+            record_preserved(&mut report.preserved, &wt_path, reason);
             continue;
         }
 
@@ -279,12 +284,14 @@ async fn sweep_managed_root(
         .await?
         {
             report.protected_fresh = report.protected_fresh.saturating_add(1);
+            record_preserved(&mut report.preserved, &wt_path, "fresh");
             continue;
         }
 
         report.orphan_count = report.orphan_count.saturating_add(1);
 
         if config.dry_run {
+            record_preserved(&mut report.preserved, &wt_path, "dry_run");
             continue;
         }
 
@@ -296,59 +303,52 @@ async fn sweep_managed_root(
     Ok(())
 }
 
-type CleanupOutcome = (usize, usize);
+type CleanupOutcome = (usize, usize, Option<Preservation>);
 
-fn record_cleanup_outcome(
-    report: &mut SweepReport,
-    path: &Path,
-    cleanup: Result<Option<CleanupOutcome>>,
-) {
-    match cleanup {
-        Ok(Some((_, failed))) if failed > 0 => {
-            tracing::warn!(target: "maintenance", path = %path.display(), failed,
-                "worktree_orphan_sweep: managed cleanup failed");
-            report.errors = report.errors.saturating_add(failed as u64);
+fn record_cleanup_outcome(report: &mut SweepReport, path: &Path, outcome: Result<CleanupOutcome>) {
+    match outcome {
+        Ok((removed, failed, preserved)) => {
+            report.managed_removed += removed as u64;
+            report.errors += failed as u64;
+            if let Some(reason) = preserved {
+                *report.preserved.entry(reason).or_default() += 1;
+            }
         }
-        Ok(Some((removed, _))) if removed > 0 => {
-            report.managed_removed = report.managed_removed.saturating_add(removed as u64);
-        }
-        Ok(Some(_)) => {}
-        Ok(None) => tracing::warn!(target: "maintenance", path = %path.display(),
-            "worktree_orphan_sweep: managed worktree has an unreadable/unresolvable .git pointer — skipping (fail-closed; never force-removed)"),
-        Err(error) => {
-            tracing::warn!(target: "maintenance", path = %path.display(), error = %error,
-                "worktree_orphan_sweep: managed cleanup failed");
-            report.errors = report.errors.saturating_add(1);
+        Err(_) => {
+            record_preserved(&mut report.preserved, path, "worker_failed");
+            report.errors += 1;
         }
     }
 }
 
-async fn cleanup_managed_candidate_off_runtime(path: PathBuf) -> Result<Option<CleanupOutcome>> {
-    run_blocking_filesystem(move || cleanup_managed_candidate(&path)).await?
+async fn cleanup_managed_candidate_off_runtime(path: PathBuf) -> Result<CleanupOutcome> {
+    run_blocking_filesystem(move || cleanup_managed_candidate(&path)).await
 }
 
-fn cleanup_managed_candidate(path: &Path) -> Result<Option<CleanupOutcome>> {
-    let Some(repo_root) = infer_repo_root_from_worktree(path) else {
-        return match git_pointer_state(path) {
-            GitPointerState::Missing if is_old_enough(path, MANAGED_CANCEL_LEAK_BACKSTOP) => {
-                remove_dir_all_plain(path)
-                    .map(|()| Some((1, 0)))
-                    .map_err(|error| {
-                        anyhow::anyhow!(
-                            "age-backstop plain removal of managed worktree {} failed: {error}",
-                            path.display()
-                        )
-                    })
-            }
-            GitPointerState::Missing => Ok(Some((0, 0))),
-            GitPointerState::PresentUnreadable => Ok(None),
-        };
+fn cleanup_managed_candidate(path: &Path) -> CleanupOutcome {
+    if let Some(repo_root) = infer_repo_root_from_worktree(path) {
+        let result = crate::services::git::cleanup_managed_worktree(
+            &repo_root.to_string_lossy(),
+            &path.to_string_lossy(),
+        );
+        return (result.removed, result.failed, result.preserved);
+    }
+    let reason = match git_pointer_state(path) {
+        GitPointerState::Missing if is_old_enough(path, MANAGED_CANCEL_LEAK_BACKSTOP) => {
+            return match remove_dir_all_plain(path) {
+                Ok(()) => (1, 0, None),
+                Err(reason) => (
+                    0,
+                    usize::from(reason == "plain_remove_failed"),
+                    Some(reason),
+                ),
+            };
+        }
+        GitPointerState::Missing => "backstop_age",
+        GitPointerState::PresentUnreadable => "git_pointer_unreadable",
     };
-    let result = crate::services::git::cleanup_managed_worktree(
-        &repo_root.to_string_lossy(),
-        &path.to_string_lossy(),
-    );
-    Ok(Some((result.removed, result.failed)))
+    log_preserved(path, reason);
+    (0, 0, Some(reason))
 }
 
 /// `sessions.cwd` of sessions bound to an active (`pending`/`dispatched`) dispatch.
@@ -566,30 +566,22 @@ pub(crate) fn is_dir_active(dir: &Path, active_cwds: &HashSet<String>) -> bool {
 
 /// Owner check shared by both passes: true only when `dir` has no protected name, the
 /// tmux query succeeded, and no kept cwd or live pane sits at or under it.
-pub(crate) fn should_sweep_worktree(
+fn sweep_preservation(
     dir: &Path,
     kept_cwds: &HashSet<String>,
     live_tmux_paths: Option<&HashSet<String>>,
-) -> bool {
+) -> Option<Preservation> {
     if is_protected_infra_worktree(dir) {
-        tracing::info!(
-            target: "maintenance",
-            job = "storage.worktree_orphan_sweep",
-            path = %dir.display(),
-            "protected infrastructure worktree (name prefix 'release-') — kept regardless of owner (#3276)"
-        );
-        return false;
+        Some("protected_infrastructure")
+    } else if is_dir_active(dir, kept_cwds) {
+        Some("database_owner")
+    } else {
+        match live_tmux_paths {
+            Some(paths) if has_live_tmux_owner(dir, paths) => Some("tmux_owner"),
+            Some(_) => None,
+            None => Some("tmux_unavailable"),
+        }
     }
-    let Some(live_tmux_paths) = live_tmux_paths else {
-        return false;
-    };
-    if is_dir_active(dir, kept_cwds) {
-        return false;
-    }
-    if has_live_tmux_owner(dir, live_tmux_paths) {
-        return false;
-    }
-    true
 }
 
 /// True when a live pane path is `dir` or nested under it. Compares both the raw and
@@ -643,26 +635,17 @@ fn fold_pane_paths(
     Some(paths)
 }
 
-#[allow(clippy::result_large_err)]
-pub(crate) async fn remove_orphan_worktree(path: &Path) -> Result<()> {
+pub(crate) async fn remove_orphan_worktree(path: &Path) -> Result<RemovalResult> {
     let path = path.to_path_buf();
-    run_blocking_filesystem(move || remove_orphan_worktree_blocking(&path)).await?
+    run_blocking_filesystem(move || remove_orphan_worktree_blocking(&path)).await
 }
 
-fn remove_orphan_worktree_blocking(path: &Path) -> Result<()> {
-    // Best effort: if `git worktree remove` fails, `remove_dir_all` below still runs.
-    if let Some(repo_root) = infer_repo_root_from_worktree(path) {
-        let _ = GitCommand::new()
-            .repo(&repo_root)
-            .args(["worktree", "remove", "--force"])
-            .arg(path)
-            .run_output();
+fn remove_orphan_worktree_blocking(path: &Path) -> RemovalResult {
+    if let Some(repo) = infer_repo_root_from_worktree(path) {
+        cleanup(path, Removal::Git(&repo, false, None))
+    } else {
+        remove_dir_all_plain(path)
     }
-
-    if path.exists() {
-        std::fs::remove_dir_all(path)?;
-    }
-    Ok(())
 }
 
 /// `.git` state of a managed worktree whose parent repo could not be resolved. Only
@@ -677,32 +660,31 @@ enum GitPointerState {
 
 /// Classifies `path/.git` by existence only; an I/O error counts as present.
 fn git_pointer_state(path: &Path) -> GitPointerState {
-    match path.join(".git").try_exists() {
-        Ok(false) => GitPointerState::Missing,
-        Ok(true) | Err(_) => GitPointerState::PresentUnreadable,
+    match path.join(".git").symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => GitPointerState::Missing,
+        _ => GitPointerState::PresentUnreadable,
     }
 }
 
 /// Deletes a `.git`-less managed leftover; there is no git state to preserve.
-fn remove_dir_all_plain(path: &Path) -> std::io::Result<()> {
-    if path.exists() {
-        std::fs::remove_dir_all(path)?;
-    }
-    Ok(())
+fn remove_dir_all_plain(path: &Path) -> RemovalResult {
+    cleanup(path, Removal::Plain)
 }
 
 fn infer_repo_root_from_worktree(path: &Path) -> Option<PathBuf> {
     let git_file = path.join(".git");
     let contents = std::fs::read_to_string(&git_file).ok()?;
-    // `gitdir: /abs/path/.git/worktrees/<name>`
     let gitdir = contents
         .lines()
         .find_map(|line| line.strip_prefix("gitdir: "))
         .map(str::trim)?;
-    let gitdir = PathBuf::from(gitdir);
-    // Walk up from `.git/worktrees/<name>` to the repo root.
-    let repo_dot_git = gitdir.parent()?.parent()?;
-    repo_dot_git.parent().map(|p| p.to_path_buf())
+    let gitdir = path.join(gitdir).canonicalize().ok()?;
+    let worktrees = gitdir.parent()?;
+    let repo_dot_git = worktrees.parent()?;
+    if worktrees.file_name()? != "worktrees" || repo_dot_git.file_name()? != ".git" {
+        return None;
+    }
+    repo_dot_git.parent().map(Path::to_path_buf)
 }
 
 #[cfg(test)]
@@ -752,7 +734,7 @@ mod naming_whitelist_tests {
 #[cfg(test)]
 mod phantom_sweep_decision_tests {
     //! Owner-check cases, including a phantom worktree left behind by a rotation.
-    use super::{fold_pane_paths, has_live_tmux_owner, should_sweep_worktree};
+    use super::{fold_pane_paths, has_live_tmux_owner, sweep_preservation};
     use std::collections::HashSet;
     use std::path::Path;
 
@@ -767,7 +749,7 @@ mod phantom_sweep_decision_tests {
         live.insert(ORIGINAL.to_string());
 
         assert!(
-            should_sweep_worktree(Path::new(PHANTOM), &kept, Some(&live)),
+            sweep_preservation(Path::new(PHANTOM), &kept, Some(&live)).is_none(),
             "a phantom worktree that is neither a kept cwd nor a live tmux pane must be swept"
         );
     }
@@ -776,7 +758,7 @@ mod phantom_sweep_decision_tests {
     fn nothing_is_swept_when_tmux_unavailable() {
         let kept: HashSet<String> = HashSet::new();
         assert!(
-            !should_sweep_worktree(Path::new(PHANTOM), &kept, None),
+            sweep_preservation(Path::new(PHANTOM), &kept, None).is_some(),
             "tmux-unavailable (failed query) must suppress ALL deletions, even of phantoms"
         );
     }
@@ -792,7 +774,7 @@ mod phantom_sweep_decision_tests {
             "a live pane nested under the worktree must be recognized as an owner"
         );
         assert!(
-            !should_sweep_worktree(Path::new(ORIGINAL), &kept, Some(&live)),
+            sweep_preservation(Path::new(ORIGINAL), &kept, Some(&live)).is_some(),
             "a worktree whose live pane sits in a subdir must never be swept"
         );
     }
@@ -805,11 +787,7 @@ mod phantom_sweep_decision_tests {
         live.insert(format!("{ORIGINAL}-sibling"));
 
         assert!(!has_live_tmux_owner(Path::new(ORIGINAL), &live));
-        assert!(should_sweep_worktree(
-            Path::new(ORIGINAL),
-            &kept,
-            Some(&live)
-        ));
+        assert!(sweep_preservation(Path::new(ORIGINAL), &kept, Some(&live)).is_none());
     }
 
     #[test]
@@ -831,7 +809,7 @@ mod phantom_sweep_decision_tests {
 
 #[cfg(test)]
 mod deploy_worktree_protection_tests {
-    use super::should_sweep_worktree;
+    use super::sweep_preservation;
     use std::collections::HashSet;
     use std::path::Path;
 
@@ -842,7 +820,7 @@ mod deploy_worktree_protection_tests {
         let kept: HashSet<String> = HashSet::new();
         let live: HashSet<String> = HashSet::new(); // tmux up, zero AgentDesk panes
         assert!(
-            !should_sweep_worktree(Path::new(DEPLOY), &kept, Some(&live)),
+            sweep_preservation(Path::new(DEPLOY), &kept, Some(&live)).is_some(),
             "the release deploy worktree must survive even with no owner in any keep-set"
         );
     }
@@ -1160,7 +1138,7 @@ mod blocking_directory_walk_tests {
             cleanup_managed_candidate_off_runtime(candidate)
                 .await
                 .unwrap(),
-            Some((0, 0))
+            (0, 0, Some("backstop_age"))
         );
         assert_ne!(observed_thread(observer), runtime_thread);
     }
@@ -1171,7 +1149,7 @@ mod blocking_directory_walk_tests {
         record_cleanup_outcome(
             &mut report,
             std::path::Path::new("/managed/worktree"),
-            Ok(Some((0, 1))),
+            Ok((0, 1, Some("git_remove_failed"))),
         );
 
         assert_eq!(report.managed_removed, 0);
@@ -1188,7 +1166,7 @@ mod blocking_directory_walk_tests {
         let temp = tempfile::tempdir().unwrap();
         let observer = install_observer();
 
-        remove_orphan_worktree(&temp.path().join("missing"))
+        let _ = remove_orphan_worktree(&temp.path().join("missing"))
             .await
             .unwrap();
         assert_ne!(observed_thread(observer), runtime_thread);
@@ -1302,6 +1280,7 @@ mod managed_root_recursion_tests {
         assert_root_restored(true, exercise_managed_worktree_root);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn terminal_managed_worktree_is_swept_via_recursion() {
         with_managed_root_env(|repo, worktrees_root, _managed_root, wt| {
@@ -1331,6 +1310,21 @@ mod managed_root_recursion_tests {
         });
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn terminal_managed_worktree_is_preserved_without_cwd_inventory() {
+        with_managed_root_env(|repo, worktrees_root, _managed_root, wt| {
+            let cleanup = crate::services::git::cleanup_managed_worktree(
+                repo.to_str().unwrap(),
+                wt.to_str().unwrap(),
+            );
+            assert_eq!(cleanup.removed, 0);
+            assert_eq!(cleanup.preserved, Some("cwd_query_failed"));
+            assert!(wt.is_dir());
+            assert!(worktrees_root.is_dir());
+        });
+    }
+
     #[test]
     fn dirty_managed_worktree_is_preserved() {
         with_managed_root_env(|repo, _worktrees_root, _managed_root, wt| {
@@ -1351,7 +1345,21 @@ mod managed_root_recursion_tests {
 
 #[cfg(test)]
 mod git_pointer_fallback_tests {
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    use super::remove_dir_all_plain;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use super::remove_orphan_worktree_blocking;
     use super::{GitPointerState, git_pointer_state};
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use crate::services::git::GitCommand;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use crate::services::process::reaping::CommandReapExt;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use std::os::unix::fs::symlink;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use std::path::{Path, PathBuf};
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use std::process::{Command, Stdio};
 
     #[test]
     fn present_git_file_is_classified_present_unreadable() {
@@ -1364,6 +1372,294 @@ mod git_pointer_fallback_tests {
             GitPointerState::PresentUnreadable
         ));
         assert!(dir.exists());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn remove_dir_all_plain_removes_only_existing_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("leftover");
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("file"), b"x").unwrap();
+        remove_dir_all_plain(&dir).expect("plain remove succeeds");
+        assert!(!dir.exists());
+        assert!(remove_dir_all_plain(&dir).is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn plain_cleanup_preserves_directory_without_cwd_inventory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("leftover");
+        std::fs::create_dir(&dir).unwrap();
+        let marker = dir.join("file");
+        std::fs::write(&marker, b"keep").unwrap();
+
+        assert_eq!(remove_dir_all_plain(&dir), Err("cwd_query_failed"));
+        assert_eq!(std::fs::read(marker).unwrap(), b"keep");
+        assert_eq!(
+            remove_dir_all_plain(&tmp.path().join("missing")),
+            Err("path_unavailable")
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn git(cwd: &Path, args: &[&str]) -> String {
+        GitCommand::new()
+            .repo(cwd)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Cleaner test")
+            .env("GIT_AUTHOR_EMAIL", "cleaner@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Cleaner test")
+            .env("GIT_COMMITTER_EMAIL", "cleaner@example.invalid")
+            .run_text()
+            .unwrap()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn with_worktree(test: impl FnOnce(PathBuf)) {
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "--allow-empty", "-qm", "base"]);
+        let path = root.join("claude-cleanup");
+        git(
+            &repo,
+            &["worktree", "add", "-q", "--detach", path.to_str().unwrap()],
+        );
+        test(path);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    type CleanupEvent = (
+        tracing::Level,
+        std::collections::BTreeMap<&'static str, String>,
+    );
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn capture_cleanup_events(path: &Path) -> (Result<(), &'static str>, Vec<CleanupEvent>) {
+        use std::collections::BTreeMap;
+        use std::fmt::Debug;
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing::{Event, Subscriber};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        #[derive(Default)]
+        struct Fields(BTreeMap<&'static str, String>);
+
+        impl Visit for Fields {
+            fn record_str(&mut self, field: &Field, value: &str) {
+                self.0.insert(field.name(), value.to_owned());
+            }
+
+            fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+                self.0.insert(field.name(), format!("{value:?}"));
+            }
+        }
+
+        struct Capture(Arc<Mutex<Vec<CleanupEvent>>>);
+
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                let mut fields = Fields::default();
+                event.record(&mut fields);
+                if fields.0.remove("message").as_deref() == Some("worktree cleanup completed") {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push((*event.metadata().level(), fields.0));
+                }
+            }
+        }
+
+        crate::logging::test_capture::pin_callsite_interest();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(Arc::clone(&events)));
+        let result =
+            tracing::subscriber::with_default(subscriber, || remove_orphan_worktree_blocking(path));
+        let captured = std::mem::take(&mut *events.lock().unwrap());
+        (result, captured)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_logs_branch_and_head_once_on_removal() {
+        for branch in ["audit/topic", "detached"] {
+            with_worktree(|path| {
+                if branch != "detached" {
+                    git(&path, &["switch", "-c", branch]);
+                    git(&path, &["tag", branch]);
+                }
+                let head = git(&path, &["rev-parse", "--verify", "HEAD"]);
+                let (result, events) = capture_cleanup_events(&path);
+
+                assert_eq!(result, Ok(()));
+                assert!(!path.exists());
+                assert_eq!(events.len(), 1);
+                let (level, fields) = &events[0];
+                assert_eq!(*level, tracing::Level::INFO);
+                assert_eq!(fields.get("path"), Some(&path.display().to_string()));
+                assert_eq!(
+                    fields.get("reason").map(String::as_str),
+                    Some("removed_unowned")
+                );
+                assert_eq!(fields.get("branch").map(String::as_str), Some(branch));
+                assert_eq!(fields.get("head").map(String::as_str), Some(head.trim()));
+            });
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_emits_no_success_on_preservation() {
+        for reason in ["live_cwd", "unreachable_head", "git_remove_failed"] {
+            with_worktree(|path| {
+                let child = match reason {
+                    "live_cwd" => Some(
+                        Command::new("/bin/cat")
+                            .current_dir(&path)
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::null())
+                            .spawn_reaping()
+                            .unwrap(),
+                    ),
+                    "unreachable_head" => {
+                        git(&path, &["commit", "--allow-empty", "-qm", "unreferenced"]);
+                        None
+                    }
+                    "git_remove_failed" => {
+                        std::fs::write(path.join("untracked"), b"user work").unwrap();
+                        None
+                    }
+                    _ => unreachable!(),
+                };
+                let (result, events) = capture_cleanup_events(&path);
+
+                assert_eq!(result, Err(reason));
+                assert!(path.is_dir());
+                assert!(events.is_empty(), "{reason}: {events:?}");
+                drop(child);
+            });
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_preserves_untracked_worktree() {
+        with_worktree(|path| {
+            let file = path.join("untracked");
+            std::fs::write(&file, b"user work").unwrap();
+            assert_eq!(
+                remove_orphan_worktree_blocking(&path),
+                Err("git_remove_failed")
+            );
+            assert_eq!(std::fs::read(file).unwrap(), b"user work");
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_preserves_modified_or_locked_worktree() {
+        with_worktree(|path| {
+            let file = path.join("tracked");
+            std::fs::write(&file, b"original").unwrap();
+            git(&path, &["add", "tracked"]);
+            git(&path, &["commit", "-qm", "tracked fixture"]);
+            git(&path, &["tag", "keep-fixture"]);
+            std::fs::write(&file, b"modified").unwrap();
+            assert_eq!(
+                remove_orphan_worktree_blocking(&path),
+                Err("git_remove_failed")
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), b"modified");
+
+            git(&path, &["restore", "tracked"]);
+            let repo = path.with_file_name("repo");
+            git(&repo, &["worktree", "lock", path.to_str().unwrap()]);
+            assert_eq!(
+                remove_orphan_worktree_blocking(&path),
+                Err("git_remove_failed")
+            );
+            assert!(path.is_dir());
+            assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains("\nlocked"));
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_preserves_live_process_cwd() {
+        with_worktree(|path| {
+            let nested = path.join("nested");
+            std::fs::create_dir(&nested).unwrap();
+            let child = Command::new("/bin/cat")
+                .current_dir(&nested)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn_reaping()
+                .unwrap();
+            assert_eq!(remove_orphan_worktree_blocking(&path), Err("live_cwd"));
+            assert!(nested.is_dir());
+
+            let alias = path.with_file_name("claude-alias");
+            symlink(&path, &alias).unwrap();
+            assert_eq!(remove_orphan_worktree_blocking(&alias), Err("live_cwd"));
+            assert!(alias.is_symlink());
+            assert!(nested.is_dir());
+            drop(child);
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_removes_clean_unowned_worktree() {
+        with_worktree(|path| {
+            remove_orphan_worktree_blocking(&path).unwrap();
+            assert!(!path.exists());
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_preserves_unreachable_head() {
+        with_worktree(|path| {
+            git(&path, &["commit", "--allow-empty", "-qm", "unreferenced"]);
+            assert!(git(&path, &["for-each-ref", "--contains=HEAD"]).is_empty());
+            assert_eq!(
+                remove_orphan_worktree_blocking(&path),
+                Err("unreachable_head")
+            );
+            assert!(path.is_dir());
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_preserves_head_only_in_worktree_refs() {
+        with_worktree(|path| {
+            git(&path, &["commit", "--allow-empty", "-qm", "private commit"]);
+            git(&path, &["update-ref", "refs/worktree/keep", "HEAD"]);
+            assert_eq!(
+                remove_orphan_worktree_blocking(&path),
+                Err("unreachable_head")
+            );
+            assert!(path.is_dir());
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn guarded_cleanup_real_pid_inventory_removes_unowned_worktree() {
+        with_worktree(|path| {
+            let alias = path.with_file_name("claude-alias");
+            symlink(&path, &alias).unwrap();
+            remove_orphan_worktree_blocking(&alias).unwrap();
+            assert!(!path.exists());
+        });
     }
 }
 

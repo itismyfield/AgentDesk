@@ -151,7 +151,7 @@ Legacy의 selector: 기존 tmux 연속성. 있으면 Tmux.
 Herdr Retired의 native ID: 기존 Herdr 실행 계열의 연속성. Herdr 후속 실행에 사용한다.
 FreshSubstitution: 이미 Tmux로 선택된 실행의 transcript가 없어 새 UUID를 쓰는 처리. 호스트를 다시 선택하지 않는다.
 
-현재 selector 삭제도 hosted_execution IS NULL인 행을 대상으로 하므로 두 출처를 구별할 근거가 있다(src/db/dispatched_sessions.rs:2093–2126). FreshSubstitution 자체는 claude/tui_session_launch/prepared.rs:119–151이다. 
+현재 selector 삭제도 hosted_execution IS NULL인 행을 대상으로 하므로 두 출처를 구별할 근거가 있다(src/db/dispatched_sessions.rs). FreshSubstitution 자체는 claude/tui_session_launch/prepared.rs:119–151이다. 
 
 S3를 다시 여는 두 경로도 닫는다.
 
@@ -652,7 +652,7 @@ E65~E93 — 정리·복구·출력·배치
 | E74 | herdr_server_replaced.rs:27–44 | 바꿈(공통). 자식의 부모 서버 demand/hold |
 | E75 | hosted_provider 소비자 | 남김. provider switch 의미 유지 |
 | E76 | hosted thread GC·migration 0131 | 남김. Legacy/Retired만 삭제, live Pending/Bound 보존 |
-| E77 | src/db/dispatched_sessions.rs:2086,2123 | 남김. 기존 Legacy selector 삭제 의미; 조회 정본은 Q2에서 확장 |
+| E77 | src/db/dispatched_sessions.rs,2123 | 남김. 기존 Legacy selector 삭제 의미; 조회 정본은 Q2에서 확장 |
 | E78 | auto_queue/runtime.rs:498–507 | 바꿈. future-host가 아닌 actual-release clearance — [w2-P1-6] 해제 판정 뒤 archive. |
 | E79 | 같은 파일 :555–590 | 바꿈. Retired 전용 exact 정산, Legacy gate 유지 — [w2-P1-6] `managed_reset_verdict` 분기 포함. |
 | E80 | tui_prompt_relay.rs:754 | 남김. boot seed 이후 current 소비 — [w2-P1-8] provider·source identity를 넘겨 provider별 현재 실행 조회. |

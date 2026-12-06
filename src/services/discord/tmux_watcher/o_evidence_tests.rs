@@ -5,9 +5,38 @@ use crate::services::discord::inflight::{
     InflightTurnIdentity, load_inflight_state, save_inflight_state,
 };
 use crate::services::discord::outbound::o_delivery_evidence::tests::{
-    Fixture, bounded, force_seam_stall,
+    Fixture, ORPHAN_PG_CHECKED, bounded, force_seam_stall,
 };
 use std::sync::atomic::Ordering;
+
+async fn plan_denial(
+    f: &Fixture,
+    shared: &Arc<SharedData>,
+    http: &Arc<serenity::Http>,
+    before: Option<InflightTurnState>,
+    delivered: bool,
+) {
+    let mut target = None;
+    let run = plan(f, shared, http, before, None, &mut target, false, (0, 0));
+    if delivered {
+        run.await;
+        return;
+    }
+
+    let checked = Arc::new(tokio::sync::Notify::new());
+    let run = ORPHAN_PG_CHECKED.scope(checked.clone(), run);
+    tokio::pin!(run);
+    tokio::select! {
+        () = &mut run => panic!("terminal plan ended before checking the orphan's receipts"),
+        () = checked.notified() => {}
+    }
+    // The exact GET and the empty PG result have both been processed. Expire the evidence
+    // window, then let the plan finish and flush its DLQ writes with a running clock.
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    tokio::time::resume();
+    run.await;
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn i7441b_actual_o_terminal_denials_and_true_orphans_pg() {
@@ -78,7 +107,7 @@ async fn i7441b_actual_o_terminal_denials_and_true_orphans_pg() {
                     .tmux_relay_coord(ChannelId::new(f.row.channel_id))
                     .confirmed_end_offset
                     .load(Ordering::Acquire);
-                plan(&f, &shared, &http, before, None, &mut None, false, (0, 0)).await;
+                plan_denial(&f, &shared, &http, before, delivered).await;
                 assert_eq!(
                     shared
                         .tmux_relay_coord(ChannelId::new(f.row.channel_id))
@@ -124,111 +153,6 @@ async fn i7441b_actual_o_terminal_denials_and_true_orphans_pg() {
     }
     pool.close().await;
     db.drop().await;
-}
-
-/// One real denial-0 terminal plan on its own thread: env lock, PG test DB, O fixture, binding.
-fn run_plan_case(
-    channel: u64,
-    stall: bool,
-    created: std::sync::mpsc::Sender<String>,
-) -> std::thread::Result<()> {
-    std::thread::Builder::new()
-        .name(format!("i7441 plan case {channel}"))
-        .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(async move {
-                let root = tempfile::tempdir().unwrap();
-                let _root = crate::config::set_agentdesk_root_for_test(root.path());
-                let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-                    "i7441_stall",
-                    "seam timeout cleanup",
-                )
-                .await;
-                created.send(db.database_name().to_string()).unwrap();
-                let pool = db.connect_and_migrate().await;
-                let f = Fixture::new(channel, ProviderKind::Claude, &["stalled tail"]).await;
-                let _o = crate::services::tui_o::cutover::test_override::force_channels(&[(
-                    channel,
-                    crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                )]);
-                let (http, _http) = f.http().await;
-                let shared = crate::services::discord::make_shared_data_for_tests_with_storage(
-                    Some(pool.clone()),
-                );
-                save_inflight_state(&f.row).unwrap();
-                crate::services::discord::inflight::clear_inflight_state_for_captured_episode(
-                    &ProviderKind::Claude,
-                    channel,
-                    &InflightTurnIdentity::from_state(&f.row),
-                    f.row.turn_nonce.as_deref(),
-                );
-                if stall {
-                    force_seam_stall(
-                        "run_terminal_relay_plan",
-                        std::time::Duration::from_millis(300),
-                    );
-                }
-                plan(&f, &shared, &http, None, None, &mut None, false, (0, 0)).await;
-                pool.close().await;
-                db.drop().await;
-            })
-        })
-        .unwrap()
-        .join()
-}
-
-/// Whether `database` still exists on the shared PG test server.
-fn test_database_exists(database: &str) -> bool {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let admin_url = crate::dispatch::test_support::postgres_admin_database_url();
-            let admin = crate::db::postgres::connect_test_pool(&admin_url, "stall leak probe")
-                .await
-                .unwrap();
-            let found: bool =
-                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
-                    .bind(database)
-                    .fetch_one(&admin)
-                    .await
-                    .unwrap();
-            admin.close().await;
-            found
-        })
-}
-
-#[test]
-fn i7441_seam_timeout_unwinds_binding_and_test_db_for_the_next_test_pg() {
-    let (channel, session) = (744_900, "test-744900");
-    let (created, names) = std::sync::mpsc::channel();
-    let stalled = run_plan_case(channel, true, created.clone())
-        .expect_err("a stalled seam must fail its test");
-    let message = stalled
-        .downcast_ref::<String>()
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        message.contains("run_terminal_relay_plan did not finish within 300ms"),
-        "{message}"
-    );
-    assert!(
-        crate::services::tui_prompt_dedupe::peek_tmux_runtime_binding(session).is_none(),
-        "the timed-out plan left its tmux runtime binding registered"
-    );
-    let stalled_db = names.recv().unwrap();
-    assert!(
-        !test_database_exists(&stalled_db),
-        "the timed-out test left PG test DB {stalled_db}"
-    );
-
-    run_plan_case(channel, false, created).expect("the next test runs on the released locks");
-    assert!(!test_database_exists(&names.recv().unwrap()));
-    assert!(crate::services::tui_prompt_dedupe::peek_tmux_runtime_binding(session).is_none());
 }
 
 pub(in crate::services::discord) async fn assert_receipted_fixture_suppressed(
@@ -350,102 +274,6 @@ async fn i7441b_watcher_delegated_capture_survives_foreign_row_clear() {
     );
 }
 
-pub(in crate::services::discord) async fn assert_uncovered_fixture_recorded(
-    f: &Fixture,
-    pool: &sqlx::PgPool,
-) {
-    let (http, _guard) = f.http().await;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    plan(
-        f,
-        &shared,
-        &http,
-        None,
-        None,
-        &mut None,
-        false,
-        (
-            f.row.turn_start_offset.unwrap_or(0),
-            f.row.turn_start_offset.unwrap_or(0),
-        ),
-    )
-    .await;
-    let rows: Vec<String> = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let rows: Vec<String> =
-                sqlx::query_scalar("SELECT content FROM relay_dead_letter WHERE channel_id=$1")
-                    .bind(f.row.channel_id.to_string())
-                    .fetch_all(pool)
-                    .await
-                    .unwrap();
-            if !rows.is_empty() {
-                break rows;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(rows, vec![f.body.clone()]);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn i7441b_authorized_direct_drops_unknown_evidence_before_one_second() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let mut f = Fixture::new(744202, ProviderKind::Claude, &["body"]).await;
-    f.row
-        .set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::Watcher);
-    let _o = crate::services::tui_o::cutover::test_override::force_channels(&[(
-        f.row.channel_id,
-        crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-    )]);
-    let _binding = crate::services::tui_o::cutover::test_override::bind_claude_tui_session(
-        f.row.tmux_session_name.as_ref().unwrap(),
-        f.source.path.to_str().unwrap(),
-    );
-    let (http, _http) = f.http().await;
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    save_inflight_state(&f.row).unwrap();
-    f.port.messages.lock().unwrap().clear();
-    let mut target = None;
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        plan(
-            &f,
-            &shared,
-            &http,
-            Some(f.row.clone()),
-            None,
-            &mut target,
-            false,
-            (0, 0),
-        ),
-    )
-    .await
-    .expect("authorized terminal must drop unresolved evidence");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn i7441b_legacy_channel_never_uses_stale_o_receipts_pg() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-        "i7441b_legacy",
-        "stale O receipts",
-    )
-    .await;
-    let pool = db.connect_and_migrate().await;
-    let f = Fixture::new(744204, ProviderKind::Claude, &["body"]).await;
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let reads = f.get_calls.load(Ordering::SeqCst);
-    assert_uncovered_fixture_recorded(&f, &pool).await;
-    assert_eq!(f.get_calls.load(Ordering::SeqCst), reads);
-    pool.close().await;
-    db.drop().await;
-}
-
 /// Records Claude writes after an injected turn's Stop hook summary; none carries a body.
 fn append_after_stop_hook(f: &mut Fixture) {
     use std::io::Write;
@@ -535,34 +363,6 @@ async fn assert_injected_tail_case(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn i7441d_injected_turn_past_stop_hook_records_only_unposted_body_pg() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-        "i7441d_tail",
-        "injected turn tail",
-    )
-    .await;
-    let pool = db.connect_and_migrate().await;
-    for (index, (outside_frame, delivered)) in
-        [(false, true), (false, false), (true, true), (true, false)]
-            .into_iter()
-            .enumerate()
-    {
-        assert_injected_tail_case(
-            &pool,
-            744400 + index as u64,
-            outside_frame,
-            delivered,
-            false,
-        )
-        .await;
-    }
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn i7441d_replayed_leftover_turn_proves_from_turn_start_pg() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
@@ -579,11 +379,40 @@ async fn i7441d_replayed_leftover_turn_proves_from_turn_start_pg() {
     db.drop().await;
 }
 
-async fn residual_frame(replayed: bool, delivered: bool, large: bool) {
-    residual_frame_with_duration(replayed, delivered, large, false).await;
+async fn with_residual_frame_pool(run: impl AsyncFnOnce(&sqlx::PgPool)) {
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "i7441r_large_frame",
+        "long terminal evidence frame",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    eprintln!("RESIDUAL_DB initialized {}", db.database_name());
+    run(&pool).await;
+    pool.close().await;
+    db.drop().await;
 }
 
-async fn residual_frame_with_duration(
+async fn run_duration_residual_frames() {
+    with_residual_frame_pool(async |pool| {
+        for large in [false, true] {
+            for replayed in [false, true] {
+                residual_frame_with_duration(pool, replayed, false, large, true).await;
+            }
+        }
+    })
+    .await;
+}
+
+async fn residual_frame(replayed: bool, delivered: bool, large: bool) {
+    with_residual_frame_pool(async |pool| {
+        residual_frame_with_duration(pool, replayed, delivered, large, false).await
+    })
+    .await;
+}
+
+pub(super) async fn residual_frame_with_duration(
+    pool: &sqlx::PgPool,
     replayed: bool,
     delivered: bool,
     large: bool,
@@ -591,13 +420,10 @@ async fn residual_frame_with_duration(
 ) {
     use std::io::Write;
     let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-        "i7441r_large_frame",
-        "long terminal evidence frame",
-    )
-    .await;
-    let pool = db.connect_and_migrate().await;
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        root.path(),
+    );
     let mut f = Fixture::continued_frame(
         744500
             + u64::from(replayed)
@@ -713,7 +539,7 @@ async fn residual_frame_with_duration(
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT content, reason FROM relay_dead_letter WHERE channel_id=$1")
             .bind(f.row.channel_id.to_string())
-            .fetch_all(&pool)
+            .fetch_all(pool)
             .await
             .unwrap();
     eprintln!(
@@ -734,8 +560,6 @@ async fn residual_frame_with_duration(
         assert_eq!(rows[0].0, f.body);
         assert!(rows[0].1.contains("denial=turn_start_outside_frame"));
     }
-    pool.close().await;
-    db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -744,45 +568,13 @@ async fn i7441r_restart_replay_posted_large_frame_has_no_dead_letter_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn i7441r_live_midturn_posted_large_frame_has_no_dead_letter_pg() {
-    residual_frame(false, true, true).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn i7441r_live_midturn_soft_hint_keeps_late_posted_body_pg() {
     residual_frame(false, true, false).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn i7441r_unposted_large_frames_remain_recorded_pg() {
-    for large in [true, false] {
-        residual_frame(true, false, large).await;
-        residual_frame(false, false, large).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn i7441r1_duration_small_continuation_posted_has_no_dead_letter_pg() {
-    residual_frame_with_duration(false, true, false, true).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn i7441r1_duration_large_live_posted_has_no_dead_letter_pg() {
-    residual_frame_with_duration(false, true, true, true).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn i7441r1_duration_large_replay_posted_has_no_dead_letter_pg() {
-    residual_frame_with_duration(true, true, true, true).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn i7441r1_duration_missing_late_body_remains_recorded_pg() {
-    for large in [false, true] {
-        for replayed in [false, true] {
-            residual_frame_with_duration(replayed, false, large, true).await;
-        }
-    }
+    run_duration_residual_frames().await;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1569,4 +1361,109 @@ async fn renumbered_source_o_posted_terminal_records_nothing_but_unposted_body_r
     }
     pool.close().await;
     db.drop().await;
+}
+
+/// One real denial-0 terminal plan on its own thread: env lock, PG test DB, O fixture, binding.
+fn run_plan_case(
+    channel: u64,
+    stall: bool,
+    created: std::sync::mpsc::Sender<String>,
+) -> std::thread::Result<()> {
+    std::thread::Builder::new()
+        .name(format!("i7441 plan case {channel}"))
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let root = tempfile::tempdir().unwrap();
+                let _root = crate::config::set_agentdesk_root_for_test(root.path());
+                let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+                    "i7441_stall",
+                    "seam timeout cleanup",
+                )
+                .await;
+                created.send(db.database_name().to_string()).unwrap();
+                let pool = db.connect_and_migrate().await;
+                let f = Fixture::new(channel, ProviderKind::Claude, &["stalled tail"]).await;
+                let _o = crate::services::tui_o::cutover::test_override::force_channels(&[(
+                    channel,
+                    crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                )]);
+                let (http, _http) = f.http().await;
+                let shared = crate::services::discord::make_shared_data_for_tests_with_storage(
+                    Some(pool.clone()),
+                );
+                save_inflight_state(&f.row).unwrap();
+                crate::services::discord::inflight::clear_inflight_state_for_captured_episode(
+                    &ProviderKind::Claude,
+                    channel,
+                    &InflightTurnIdentity::from_state(&f.row),
+                    f.row.turn_nonce.as_deref(),
+                );
+                if stall {
+                    force_seam_stall(
+                        "run_terminal_relay_plan",
+                        std::time::Duration::from_millis(300),
+                    );
+                }
+                plan(&f, &shared, &http, None, None, &mut None, false, (0, 0)).await;
+                pool.close().await;
+                db.drop().await;
+            })
+        })
+        .unwrap()
+        .join()
+}
+
+/// Whether `database` still exists on the shared PG test server.
+fn test_database_exists(database: &str) -> bool {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let admin_url = crate::dispatch::test_support::postgres_admin_database_url();
+            let admin = crate::db::postgres::connect_test_pool(&admin_url, "stall leak probe")
+                .await
+                .unwrap();
+            let found: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
+                    .bind(database)
+                    .fetch_one(&admin)
+                    .await
+                    .unwrap();
+            admin.close().await;
+            found
+        })
+}
+
+#[test]
+fn i7441_seam_timeout_unwinds_binding_and_test_db_for_the_next_test_pg() {
+    let (channel, session) = (744_900, "test-744900");
+    let (created, names) = std::sync::mpsc::channel();
+    let stalled = run_plan_case(channel, true, created.clone())
+        .expect_err("a stalled seam must fail its test");
+    let message = stalled
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        message.contains("run_terminal_relay_plan did not finish within 300ms"),
+        "{message}"
+    );
+    assert!(
+        crate::services::tui_prompt_dedupe::peek_tmux_runtime_binding(session).is_none(),
+        "the timed-out plan left its tmux runtime binding registered"
+    );
+    let stalled_db = names.recv().unwrap();
+    assert!(
+        !test_database_exists(&stalled_db),
+        "the timed-out test left PG test DB {stalled_db}"
+    );
+
+    run_plan_case(channel, false, created).expect("the next test runs on the released locks");
+    assert!(!test_database_exists(&names.recv().unwrap()));
+    assert!(crate::services::tui_prompt_dedupe::peek_tmux_runtime_binding(session).is_none());
 }

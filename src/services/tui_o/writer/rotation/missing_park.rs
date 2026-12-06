@@ -9,18 +9,28 @@ impl<B: BindingEvents> Sources<B> {
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,
         cursor: &Cursor,
-        records: &mut u64,
+        replay: &mut ResumeReplay,
+        bindings: Option<&[BindingEvent]>,
     ) -> Result<bool, WriterAlarm> {
         let mut captured_any = false;
-        store
-            .for_each_frame(&cursor.source, |frame, identity_version| {
+        let records = &mut replay.records;
+        replay.costs.spool_calls += 1;
+        add_elapsed(&mut replay.costs.spool, || {
+            store.for_each_frame(&cursor.source, |frame, identity_version| {
                 if let SpoolFrame::Record(record) = frame {
                     *records += 1;
                     captured_any = true;
-                    self.owe(deriver, owed, &cursor.source, &record, identity_version);
+                    self.owe_with_binding_log(
+                        deriver,
+                        owed,
+                        &cursor.source,
+                        &record,
+                        (identity_version, bindings),
+                    );
                 }
             })
-            .map_err(halted("spool replay"))?;
+        })
+        .map_err(halted("spool replay"))?;
         Ok(captured_any)
     }
 
@@ -48,12 +58,9 @@ impl<B: BindingEvents> Sources<B> {
             return false;
         }
         if let Entry::Vacant(entry) = self.rotation.missing_parked.entry(reader.key.clone()) {
-            log_source_parked(
-                self.provider,
-                self.channel,
-                &reader.source,
-                Some(cursor.captured_through),
-            );
+            tracing::warn!(target: super::PARK_LOG_TARGET, channel = self.channel,
+                path = %reader.source.path.display(), captured_through = cursor.captured_through,
+                "[tui_o] missing source parked; later bytes cannot be recovered");
             entry.insert(None);
             self.dirty = true;
         }

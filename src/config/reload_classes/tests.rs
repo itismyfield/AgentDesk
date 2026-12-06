@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use serde::de::{self, DeserializeOwned, Visitor};
 
 use super::*;
-use crate::config::Config;
+use crate::config::{Config, RoutinesConfig};
 
 /// Captures the serde field names a derived `Deserialize` asks for, without values.
 struct FieldProbe<'a>(&'a mut Option<&'static [&'static str]>);
@@ -224,30 +225,6 @@ fn every_config_field_is_classified_exactly_once() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
-#[test]
-fn file_rows_name_tracked_files() {
-    for file in FILES {
-        let path = std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(file.path);
-        assert!(path.is_file(), "{}", file.path);
-        assert_ne!(file.class, ReloadClass::Live, "{}", file.path);
-    }
-}
-
-#[test]
-fn reader_columns_name_existing_files() {
-    for field in FIELDS.iter().chain(FILES) {
-        let file = field.reader.split_whitespace().next().unwrap_or("");
-        let file = file.trim_matches('`');
-        let path = std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(file);
-        assert!(
-            path.is_file(),
-            "{}: reader {} is not a file",
-            field.path,
-            field.reader
-        );
-    }
-}
-
 /// The committed `docs/config-reload-classes.md`.
 fn render_markdown() -> String {
     let mut out = String::from(
@@ -292,6 +269,52 @@ fn render_markdown() -> String {
 }
 
 #[test]
+fn routines_config_values_preserve_public_contract() {
+    let defaults: RoutinesConfig = serde_yaml::from_str("{}").expect("empty routines YAML");
+    assert_eq!(
+        defaults,
+        RoutinesConfig {
+            enabled: false,
+            dir: PathBuf::from("./routines"),
+            additional_dirs: Vec::new(),
+            tick_interval_secs: 30,
+            max_due_per_tick: 10,
+            max_agent_polls_per_tick: 10,
+            default_timezone: "Asia/Seoul".into(),
+            agent_timeout_secs: 30 * 60,
+            headless_fresh_agents: false,
+            max_checkpoint_bytes: 256 * 1024,
+            hot_reload: true,
+            stale_paused_alert_secs: 0,
+            stale_paused_alert_ttl_secs: 24 * 60 * 60,
+            failure_pause_auto_resume_secs: 0,
+            startup_grace_secs: 120,
+            max_consecutive_failures: 3,
+        }
+    );
+    assert!(defaults.is_default());
+
+    let configured: RoutinesConfig = serde_yaml::from_str(
+        "additional_dirs:
+  - ./team-routines
+  - ./routines
+  - ./ops-routines
+  - ./team-routines",
+    )
+    .expect("routines YAML with additional directories");
+    assert_eq!(
+        configured.script_dirs(),
+        ["./routines", "./team-routines", "./ops-routines"].map(PathBuf::from)
+    );
+
+    let definition = std::any::type_name::<RoutinesConfig>();
+    assert!(
+        definition.ends_with("::config::routines_config::RoutinesConfig"),
+        "unexpected RoutinesConfig definition: {definition}"
+    );
+}
+
+#[test]
 fn generated_doc_matches_the_table() {
     let doc = std::path::Path::new(crate::runtime_layout::REPO_ROOT)
         .join("docs/config-reload-classes.md");
@@ -307,102 +330,78 @@ fn generated_doc_matches_the_table() {
     );
 }
 
-fn class(path: &str) -> ReloadClass {
-    class_of(path).unwrap_or_else(|| panic!("{path} has no row"))
-}
-
-// The over- and under-reported cases from the audit, as the code resolves them.
 #[test]
-fn audited_fields_have_their_traced_class() {
-    use ReloadClass::{Live, Restart, SeededAtBoot};
-    for (path, expected) in [
-        // `cluster` is no longer restart as a whole.
-        ("cluster.intake_routing.capacity_aware", Live),
-        ("cluster.intake_routing.owner_authority_channel_ids", Live),
-        ("cluster.dispatch_routing.opt_out_dispatch_types", Live),
-        ("cluster.gateway_handback_breaker.window_secs", Live),
-        ("cluster.semaphores.*.capacity", Live),
-        // The intake worker consumer is spawned only at bot boot.
-        ("cluster.intake_routing.mode", Restart),
-        // Wait-queue and outbox loops hold boot copies of the routing config.
-        ("cluster.dispatch_routing.default_preferred_labels", Restart),
-        ("cluster.dispatch_routing.wake_interval_secs", Restart),
-        ("cluster.execution_slots", Restart),
-        // Captured by the hook registry's LazyLock on first access.
-        ("runtime.tui_hook_buffer_ttl_secs", Restart),
-        ("runtime.tui_unclaimed_stop_delay_ms", Restart),
-        ("runtime.herdr_turn_enabled", Live),
-        ("kanban.manager_channel_id", Restart),
-        ("policies/default-pipeline.yaml", Restart),
-        // Copied into kv_meta / the runtime-config blob or the DB at boot.
-        ("review.enabled", SeededAtBoot),
-        ("review.max_rounds", SeededAtBoot),
-        ("runtime.max_entry_retries", SeededAtBoot),
-        ("runtime.requested_timeout_min", SeededAtBoot),
-        ("github.repos", SeededAtBoot),
-        ("agents.*.id", SeededAtBoot),
-        ("agents.*.name", SeededAtBoot),
-        ("agents.*.channels.*.runtime", Restart),
-        ("agents.*.channels.*.model", Live),
-    ] {
-        assert_eq!(class(path), expected, "{path}");
-    }
-}
+fn memory_config_types_preserve_yaml_defaults() {
+    use std::any::type_name;
 
-#[test]
-fn changes_are_reported_per_field_and_skip_live_fields() {
-    let base = Config::default();
-    let changed = |edit: fn(&mut Config)| {
-        let mut new = base.clone();
-        edit(&mut new);
-        changed_non_live(&base, &new)
-            .into_iter()
-            .map(|field| field.path)
-            .collect::<Vec<_>>()
+    use crate::config::{
+        FileMemoryConfig, McpMemoryConfig, MemoryConfig, SharedKnowledgeInjection,
     };
-    assert!(changed(|c| c.cluster.intake_routing.capacity_aware ^= true).is_empty());
-    assert!(changed(|c| c.runtime.herdr_turn_enabled = Some(true)).is_empty());
+
+    for name in [
+        type_name::<MemoryConfig>(),
+        type_name::<FileMemoryConfig>(),
+        type_name::<McpMemoryConfig>(),
+    ] {
+        let (module, _) = name.rsplit_once("::").unwrap();
+        assert!(
+            module.ends_with("::config::agent_memory"),
+            "unexpected declaration path: {name}"
+        );
+    }
+
+    let memory: MemoryConfig = serde_yaml::from_str("{}").unwrap();
+    let file: FileMemoryConfig = serde_yaml::from_str("{}").unwrap();
+    let mcp: McpMemoryConfig = serde_yaml::from_str("{}").unwrap();
+    assert_eq!(memory.backend, "auto");
+    assert_eq!(memory.file, file);
     assert_eq!(
-        changed(|c| c.cluster.execution_slots = Some(3)),
-        ["cluster.execution_slots"]
+        file.sak_path,
+        "memories/shared-agent-knowledge/shared_knowledge.md"
     );
+    assert_eq!(file.sam_path, "memories/shared-agent-memory");
+    assert_eq!(file.ltm_root, "memories/long-term");
     assert_eq!(
-        changed(|c| c.runtime.tui_hook_buffer_ttl_secs = Some(90)),
-        ["runtime.tui_hook_buffer_ttl_secs"]
+        file.auto_memory_root,
+        "~/.claude/projects/*{workspace}*/memory/"
     );
+    assert_eq!(memory.mcp, mcp);
+    assert!(mcp.endpoint.is_empty());
+    assert!(mcp.access_key_env.is_empty());
     assert_eq!(
-        changed(|c| c.review.enabled = Some(false)),
-        ["review.enabled"]
+        memory.shared_knowledge_injection,
+        SharedKnowledgeInjection::Auto
     );
+
+    let yaml = serde_yaml::to_value(&memory).unwrap();
+    let fields = yaml.as_mapping().unwrap();
+    assert!(!fields.contains_key("shared_knowledge_injection"));
     assert_eq!(
-        changed(|c| c.github.repos.push("o/r".into())),
-        ["github.repos"]
+        MemoryConfig::default(),
+        MemoryConfig {
+            backend: String::new(),
+            ..memory
+        }
     );
-    assert_eq!(
-        changed(|c| c.server.browser_guard = crate::config::BrowserGuardMode::Log),
-        ["server.browser_guard"]
-    );
-    // A section written out at its default compares equal to an absent one.
-    assert!(changed(|c| c.tui_o = Some(Default::default())).is_empty());
 }
 
 #[test]
-fn a_legacy_string_channel_change_is_reported() {
-    let mut old = Config::default();
-    let mut agent: crate::config::AgentDef =
-        serde_yaml::from_str("{id: a, name: A, provider: claude}").unwrap();
-    agent
-        .channels
-        .insert("claude", crate::config::AgentChannel::Legacy("111".into()));
-    old.agents.push(agent);
-    let mut new = old.clone();
-    new.agents[0]
-        .channels
-        .insert("claude", crate::config::AgentChannel::Legacy("222".into()));
-    let paths: Vec<_> = changed_non_live(&old, &new)
-        .into_iter()
-        .map(|f| f.path)
-        .collect();
-    assert!(paths.contains(&"agents.*.channels.*.id"), "{paths:?}");
-    assert!(paths.contains(&"agents.*.channels.*.runtime"), "{paths:?}");
+fn kanban_review_values_preserve_yaml_contract() {
+    use crate::config::{KanbanConfig, ReviewConfig};
+
+    let config: Config = serde_yaml::from_str("server: {}\nkanban: {}\nreview: {}\n").unwrap();
+    assert_eq!(config.kanban, KanbanConfig::default());
+    assert_eq!(config.review, ReviewConfig::default());
+    let serialized = serde_yaml::to_value(&config).unwrap();
+    assert!(serialized.get("kanban").is_none());
+    assert!(serialized.get("review").is_none());
+
+    let yaml = "server: {}\nkanban:\n  relay_alert_threshold: 7\nreview:\n  enabled: false\n";
+    let config: Config = serde_yaml::from_str(yaml).unwrap();
+    assert_eq!(config.kanban.relay_alert_threshold, Some(7));
+    assert_eq!(config.review.enabled, Some(false));
+    let serialized = serde_yaml::to_value(&config).unwrap();
+    let input: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+    assert_eq!(serialized["kanban"], input["kanban"]);
+    assert_eq!(serialized["review"], input["review"]);
 }

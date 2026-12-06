@@ -29,11 +29,11 @@ const FIRST_REPLY: &str = "B1b fresh O first reply";
 const SECOND_REPLY: &str = "clear relaunch completed";
 const OLD_REPLY: &str = "B1b suspended historical reply";
 
-mod discord_mock_tests;
 #[path = "b1b_joint_owner_tests.rs"]
 mod joint_foreign;
 #[path = "b1b_terminal_tests.rs"]
 mod native_output;
+pub(in crate::services::discord::runtime_bootstrap::o_writer_host) use native_output::terminal;
 mod ordinary_restart_tests;
 #[path = "b1b_repeated_absence_tests.rs"]
 mod repeated_absence;
@@ -57,7 +57,6 @@ enum BeforeInput {
 
 struct Discord {
     http: Arc<serenity::Http>,
-    url: String,
     messages: Arc<Mutex<Vec<serde_json::Value>>>,
     server: tokio::task::AbortHandle,
     history_reads: Arc<std::sync::atomic::AtomicUsize>,
@@ -118,7 +117,6 @@ impl Discord {
         let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
         Self {
             http,
-            url: format!("http://127.0.0.1:{port}"),
             messages,
             server: server.abort_handle(),
             history_reads,
@@ -149,7 +147,7 @@ impl Drop for Discord {
     }
 }
 
-fn input() -> IntakeSubmission {
+pub(in crate::services::discord::runtime_bootstrap::o_writer_host) fn input() -> IntakeSubmission {
     let message = serenity::MessageId::new(CANARY_CHANNEL + 101);
     IntakeSubmission::text_for_tests(
         ProviderKind::Codex,

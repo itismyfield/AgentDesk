@@ -1,6 +1,6 @@
 # Change Surfaces
 
-<!-- doc-path-refs: removed src/services/discord/router/message_handler/voice_announcement_scope.rs src/services/discord/router/message_handler/voice_announcement_route.rs src/services/discord/runtime_bootstrap/voice.rs src/voice/turn_link.rs src/services/gemini.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/voice_announcement_scope.rs src/services/discord/router/message_handler/voice_announcement_route.rs src/services/discord/runtime_bootstrap/voice.rs -->
 
 > Source: [`docs/agent-maintenance/index.md`](index.md). For every "where do I
 > add this?" question, consult this page first. The giant-file list is the
@@ -973,8 +973,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     `WatcherTerminalResendAction` + the in-flight-sink-marker gate, the
     `RelaySlotGuard` emission-slot RAII guard, and the ACK delivery wait); split
     into two files only to keep each within the `tmux_watcher/**` 700-line
-    namespace cap, with the moved unit tests in sibling `supervisor_relay_tests.rs`
-    / `session_bound_ack_tests.rs`. The giant ratchet baseline was lowered
+    namespace cap, with the session-bound ACK tests in sibling
+    `session_bound_ack_tests.rs`. The giant ratchet baseline was lowered
     8223 -> 7485 to lock in the shrink (zero logic change). #3479 Phase-1 rank-2
     then lowered the live root 7485 -> 7241 (-244) by extracting two more cohesive
     PURE clusters verbatim (pure move, zero logic change) into `tmux_watcher/`
@@ -2150,7 +2150,7 @@ need not match ordinary LoC churn.
 - `src/services/dispatches/outbox_route.rs` (giant review surface) — dispatch outbox route
   support extracted from the route layer; split before adding non-bugfix
   behavior.
-- `src/services/claude.rs` (giant review surface; +9 net from #4553 replacing dead native cache-TTL launch wiring with guarded gateway-proxy launch decisions and covering the simple-command spawn; -21 from #4113 backend_routing/availability extraction), `src/services/gemini.rs` (giant review surface),
+- `src/services/claude.rs` (giant review surface; +9 net from #4553 replacing dead native cache-TTL launch wiring with guarded gateway-proxy launch decisions and covering the simple-command spawn; -21 from #4113 backend_routing/availability extraction),
   `src/services/qwen.rs` (giant review surface), `src/services/codex.rs` (giant review surface),
   `src/services/provider.rs` (giant review surface; +4 from #4566 publishing the session-generation registry binding as a monotonic max() guard with the token-local tmux-session name kept for SIGINT/pid tracking) —
   provider adapters. (#3034 removed dead non-cancel `execute_command_simple*`
@@ -2372,7 +2372,7 @@ typed terminal resolutions moved to `stream_relay/terminal_resolution.rs`),
 `src/services/qwen_tmux_wrapper.rs`,
 `src/services/discord/session_runtime.rs`,
 `src/services/tui_turn_state.rs`,
-`src/voice/turn_link.rs`, `src/services/discord/commands/config.rs`,
+`src/services/discord/commands/config.rs`,
 `src/services/discord/tui_task_card.rs` (#4055: 1167 -> 818 after durable
 delivery/store authority moved to `task_notification_delivery/`).
 (#3038 S2: 1054 -> 954 after the session-override bookkeeping helpers
@@ -2447,10 +2447,8 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/doctor/orchestrator.rs`
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
-- `src/config.rs`
 - `src/db/auto_queue/entries.rs`
 - `src/db/dispatched_sessions.rs`
-- `src/db/dispatched_sessions/canonical_identity.rs`
 - `src/db/dispatches/mod.rs`
 - `src/db/postgres.rs`
 - `src/dispatch/dispatch_context.rs`
@@ -2474,10 +2472,12 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/auto_queue/activate_command.rs`
 - `src/services/auto_queue/cleanup_tasks.rs`
 - `src/services/claude.rs`
+- `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex.rs`
 - `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
+- `src/services/discord/commands/control.rs`
 - `src/services/discord/health.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/outbound/turn_output_controller.rs`
@@ -2494,8 +2494,8 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_bridge/completion_postlude.rs`
 - `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
+- `src/services/discord/turn_bridge/tmux_runtime.rs`
 - `src/services/discord/turn_presence/activity.rs`
-- `src/services/discord/turn_presence/activity/unbound/live.rs`
 - `src/services/dispatches/discord_delivery/orchestration.rs`
 - `src/services/dispatches/outbox_route.rs`
 - `src/services/engine_runtime/mod.rs`

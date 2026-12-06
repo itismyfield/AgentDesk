@@ -155,7 +155,7 @@ impl Scope {
         drop(state);
         #[cfg(any(test, feature = "test-support"))]
         test_support::point(&self.key, test_support::Point::Checked);
-        Ok(Checked(Arc::clone(self)))
+        Ok(Checked(Arc::clone(self), None))
     }
 
     fn allowed(&self, state: &State) -> Result<(), String> {
@@ -188,7 +188,7 @@ impl Drop for Scope {
     }
 }
 
-pub(crate) struct Checked(Arc<Scope>);
+pub(crate) struct Checked(Arc<Scope>, pub(super) Option<Box<dyn Fn() -> bool + Send>>);
 mod effect_permit {
     use super::*;
 
@@ -202,6 +202,9 @@ pub use effect_permit::EffectPermit;
 
 impl Checked {
     pub(crate) fn begin_effect(&self) -> Result<EffectPermit, String> {
+        if self.1.as_ref().is_some_and(|verify| !verify()) {
+            return Err("resume selection changed before create".into());
+        }
         let mut state = self.0.cell.state.lock().unwrap_or_else(|e| e.into_inner());
         self.0.allowed(&state)?;
         state.effects += 1;

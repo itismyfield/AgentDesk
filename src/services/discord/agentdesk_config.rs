@@ -96,13 +96,13 @@ pub fn ensure_agent_setup_config(
 
 fn agent_channel_for_setup(input: &AgentSetupConfigInput) -> Option<AgentChannel> {
     ProviderKind::from_str(&input.provider)?;
-    Some(AgentChannel::Detailed(AgentChannelConfig {
+    Some(AgentChannel::Detailed(Box::new(AgentChannelConfig {
         id: Some(input.channel_id.clone()),
         prompt_file: Some(input.prompt_file.clone()),
         workspace: Some(input.workspace.clone()),
         provider: Some(input.provider.clone()),
         ..AgentChannelConfig::default()
-    }))
+    })))
 }
 
 fn agent_setup_config_matches(agent: &AgentDef, input: &AgentSetupConfigInput) -> bool {
@@ -180,6 +180,16 @@ pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&s
             AgentChannel::Legacy(_) => true,
         })
         .unwrap_or(true)
+}
+
+pub fn channel_a2ui_enabled(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
+    let Some(config) = load_agentdesk_config() else {
+        return false;
+    };
+    match find_channel_binding(&config, channel_id, channel_name) {
+        Some((_, _, AgentChannel::Detailed(channel))) => channel.a2ui_enabled,
+        _ => false,
+    }
 }
 
 fn effective_channel_provider(provider_key: &str, channel: &AgentChannel) -> Option<ProviderKind> {
@@ -826,13 +836,13 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "100000000000000051"
         name: "adk-cdx"
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(1479671301387059200),
+                ChannelId::new(100000000000000051),
                 Some("adk-cdx"),
             )
             .expect("policy");
@@ -858,20 +868,25 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "100000000000000051"
         name: "adk-cdx"
         isolate_override: false
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(1479671301387059200),
+                ChannelId::new(100000000000000051),
                 Some("adk-cdx"),
             )
             .expect("policy");
 
             assert!(policy.non_main_provider_channel);
             assert_eq!(policy.isolate_override, Some(false));
+            assert_eq!(
+                resolve_worktree_isolation_policy(ChannelId::new(100000000000000051), None)
+                    .and_then(|policy| policy.isolate_override),
+                Some(false)
+            );
         });
     }
 }

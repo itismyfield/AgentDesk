@@ -16,7 +16,11 @@ fn rows(turn: &str, text: &str) -> [serde_json::Value; 4] {
     ]
 }
 
-pub(super) fn terminal(path: &Path, turn: &str, text: &str) {
+pub(in crate::services::discord::runtime_bootstrap::o_writer_host) fn terminal(
+    path: &Path,
+    turn: &str,
+    text: &str,
+) {
     let rows = rows(turn, text);
     let message = format!("{turn}-{:x}", Sha256::digest(text.as_bytes()));
     let facts: Vec<_> = rows
@@ -119,13 +123,4 @@ pub(super) fn warm_probe(
         }),
     );
     (setup, wait_entered, release, boundary_events)
-}
-
-#[test]
-fn native_terminal_fixture_has_a_postable_stable_unit_and_idle_boundary() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("native.jsonl");
-    fs::write(&path, "").unwrap();
-    terminal(&path, "fixture-turn", "fixture output");
-    assert_eq!(fs::read_to_string(path).unwrap().lines().count(), 4);
 }

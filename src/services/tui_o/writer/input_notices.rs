@@ -18,8 +18,12 @@ use crate::services::discord::session_notice::input_notice;
 use crate::services::tui_input::human_frame::history::{self, ObservedAttempt};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
 pub use crate::services::tui_o::store::ledger::input_notices::NoticeOrigin;
+use crate::services::tui_o::store::ledger::input_notices::RecordId;
 use crate::services::tui_prompt_dedupe;
 pub(crate) use crate::services::tui_prompt_dedupe::ClaudeWriterInput as NativeInput;
+
+// Entries deduplicate logs. Only an active ownership wait has a start time.
+pub(super) type NoticePending = HashMap<RecordId, (String, Option<tokio::time::Instant>)>;
 
 /// The writer derives Claude terminal-input notices only where the channel's transcript turns
 /// were confirmed; other channels keep their live owner.
@@ -57,11 +61,6 @@ fn handed_over(channel: u64) -> bool {
 /// Discord input by its frame.
 pub(crate) fn discord_input(prompt: &str) -> bool {
     tui_prompt_dedupe::is_discord_relayed_user_prompt(prompt)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn discord_input_for_test(prompt: &str) -> bool {
-    discord_input(prompt)
 }
 
 pub(crate) fn native_input(row: &serde_json::Value) -> Option<NativeInput> {

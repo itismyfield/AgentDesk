@@ -265,6 +265,49 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         }
     }
 
+    #[cfg(unix)]
+    fn sweep_idle_workspaces(&self, request: &super::IdleWorkspaceSweep<'_>) {
+        use super::herdr_gate::residue::{close_workspace_on, snapshot_on};
+
+        if request.dispatch_in_flight || request.witness.socket != self.endpoint.socket_path() {
+            return;
+        }
+        let snapshot = || snapshot_on(&self.transport, request.witness, &self.next_id).ok();
+        let Some(before) = snapshot() else { return };
+        for workspace in before.workspaces.iter().flatten() {
+            let Some(panes) = idle_workspace_panes(&before, workspace, request) else {
+                continue;
+            };
+            let terminals: Option<Vec<_>> = panes
+                .iter()
+                .map(|pane| self.idle_pane_terminal(&pane.pane_id, request.witness))
+                .collect();
+            let Some(terminals) = terminals else { continue };
+            let Some(fresh) = snapshot() else { break };
+            if !fresh
+                .workspaces
+                .iter()
+                .flatten()
+                .any(|present| present == workspace)
+                || idle_workspace_panes(&fresh, workspace, request).as_ref() != Some(&panes)
+            {
+                continue;
+            }
+            let Some(idle) = workspace_idle_time(&terminals, request.idle_for) else {
+                continue;
+            };
+            if close_workspace_on(
+                &self.transport,
+                request.witness,
+                &self.next_id,
+                &workspace.workspace_id,
+            ) {
+                tracing::info!(workspace = %workspace.label, workspace_id = %workspace.workspace_id,
+                    idle_minutes = idle.as_secs() / 60, reason = "pane_tty_idle", "Herdr workspace closed");
+            }
+        }
+    }
+
     fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
         self.observe_pane(session).0.presence()
     }
@@ -334,6 +377,87 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         let request = |pane_id| HerdrRequest::PaneProcessInfo { pane_id };
         self.exchange(session, request, contract::execution_pid_result)
     }
+}
+
+#[cfg(unix)]
+impl<T: HerdrTransport> HerdrHost<T> {
+    fn idle_pane_terminal(
+        &self,
+        pane: &str,
+        witness: &ServerWitness,
+    ) -> Option<(u32, Option<String>)> {
+        let (call, outcome, answered) = self.call(HerdrRequest::PaneProcessInfo {
+            pane_id: pane.to_owned(),
+        });
+        if answered.as_ref() != Ok(witness) {
+            return None;
+        }
+        let info = contract::process_info_result(&call, outcome, pane).ok()?;
+        let shell = info.shell_pid.filter(|pid| *pid > 0)?;
+        let [foreground] = info.foreground_processes.as_deref()? else {
+            return None;
+        };
+        (foreground.pid == shell).then_some((shell, info.tty))
+    }
+}
+
+#[cfg(unix)]
+fn idle_workspace_panes<'a>(
+    snapshot: &'a super::herdr::model::HerdrSnapshot,
+    workspace: &super::herdr::model::HerdrWorkspace,
+    request: &super::IdleWorkspaceSweep<'_>,
+) -> Option<Vec<&'a super::herdr::model::HerdrPane>> {
+    use crate::services::herdr_launch::unplaced::candidate_label;
+
+    if !candidate_label(request.logical_key, &workspace.label)
+        || request.current.iter().any(|(id, label)| {
+            label == &workspace.label
+                || (workspace.label == request.logical_key
+                    && !snapshot.panes.iter().any(|pane| &pane.pane_id == id))
+        })
+    {
+        return None;
+    }
+    let panes: Vec<_> = snapshot
+        .panes
+        .iter()
+        .filter(|pane| pane.workspace_id == workspace.workspace_id)
+        .collect();
+    (!panes.is_empty()
+        && panes.len() == workspace.pane_count as usize
+        && panes.iter().all(|pane| {
+            !request.current.iter().any(|(id, _)| id == &pane.pane_id)
+                && matches!(
+                    pane.agent_status.as_deref(),
+                    Some("idle" | "done" | "unknown")
+                )
+        }))
+    .then_some(panes)
+}
+
+#[cfg(unix)]
+fn workspace_idle_time(
+    terminals: &[(u32, Option<String>)],
+    minimum_idle: std::time::Duration,
+) -> Option<std::time::Duration> {
+    use std::os::unix::fs::FileTypeExt;
+    use std::time::SystemTime;
+
+    let now = SystemTime::now();
+    let mut idle = std::time::Duration::MAX;
+    for (pid, tty) in terminals {
+        let path = tty
+            .as_ref()
+            .map(PathBuf::from)
+            .or_else(|| super::herdr::provenance::shell_tty(*pid))
+            .filter(|path| path.starts_with("/dev"))?;
+        let meta = std::fs::metadata(path)
+            .ok()
+            .filter(|meta| meta.file_type().is_char_device())?;
+        let youngest = meta.accessed().ok()?.max(meta.modified().ok()?);
+        idle = idle.min(now.duration_since(youngest).ok()?);
+    }
+    (idle > minimum_idle).then_some(idle)
 }
 
 /// What `host_for(Herdr)` returns: no endpoint, so every call fails without I/O.

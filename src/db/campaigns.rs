@@ -378,14 +378,27 @@ pub async fn search_legacy_campaigns(
     .await
 }
 
+macro_rules! campaign_page_sql {
+    ($columns:literal) => {
+        concat!(
+            "SELECT ",
+            $columns,
+            " FROM campaigns ",
+            campaign_page_sql!(@order),
+            " LIMIT $1 OFFSET $2"
+        )
+    };
+    (@order) => {
+        "ORDER BY updated_at DESC, id"
+    };
+}
+
 pub async fn list(pool: &PgPool, limit: i64, offset: i64) -> Result<Vec<Campaign>, CampaignError> {
-    let rows: Vec<Json<Campaign>> = sqlx::query_scalar(
-        "SELECT document FROM campaigns ORDER BY updated_at DESC, id LIMIT $1 OFFSET $2",
-    )
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(pool)
-    .await?;
+    let rows: Vec<Json<Campaign>> = sqlx::query_scalar(campaign_page_sql!("document"))
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool)
+        .await?;
     Ok(rows.into_iter().map(|v| v.0).collect())
 }
 
@@ -667,6 +680,8 @@ async fn store_revision(
     Ok(())
 }
 
+mod digest;
+pub use digest::list_digest;
 pub mod issue_sync;
 
 #[cfg(test)]

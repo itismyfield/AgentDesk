@@ -1,6 +1,6 @@
 //! Read-only checks over the runtime prompt mirror and managed skill manifests.
 use super::{Check, CheckGroup};
-use crate::server::routes::skills_manifest_audit as skills;
+use crate::services::skills_manifest_audit as skills;
 use std::path::Path;
 
 pub(super) fn checks(cfg: &crate::config::Config) -> Vec<Check> {

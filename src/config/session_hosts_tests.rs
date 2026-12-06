@@ -193,8 +193,7 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
     assert!(mismatched.is_empty(), "{mismatched:#?}");
 }
 
-// An old config or env naming the removed Claude guard list still boots and warns once per
-// process; the key is never written back, and any other unknown key still refuses boot.
+// Old Claude guard YAML and env still boot and warn once per process.
 #[test]
 fn retired_claude_guard_key_and_env_boot_with_one_warning() {
     const CHILD: &str = "ADK_RETIRED_GUARD_CHILD";

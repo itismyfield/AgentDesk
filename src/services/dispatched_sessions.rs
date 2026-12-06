@@ -4,9 +4,7 @@ use crate::db::session_agent_resolution::{
     SessionAgentEvidence, normalize_thread_channel_id, parse_thread_channel_id_from_session_key,
     parse_thread_channel_name, resolve_session_agent_pg,
 };
-use crate::db::session_status::{
-    is_live_status, is_user_wait_status, normalize_incoming_session_status,
-};
+use crate::db::session_status::{is_user_wait_status, normalize_incoming_session_status};
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::engine_runtime::health_port::ManagedResetPort;
@@ -27,8 +25,8 @@ pub use idle_candidates::{CandidatePage, CandidateReply, idle_cleanup_candidates
 mod canonical_identity;
 pub mod hosted_cleanup;
 mod listing;
-pub use listing::list_dispatched_sessions;
 pub use listing::list_dispatched_sessions_pg;
+pub use listing::{ListDispatchedSessionsQuery, list_dispatched_sessions};
 mod output;
 #[cfg(all(test, unix))]
 mod resume_fence_api_tests;
@@ -68,24 +66,7 @@ fn spawn_auto_queue_activate_for_agent<R: ManagedResetPort>(state: AppState<R>, 
     });
 }
 
-fn normalize_hook_active_dispatch_id(status: &str, dispatch_id: Option<&str>) -> Option<String> {
-    if !is_live_status(status) {
-        return None;
-    }
-
-    dispatch_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
 // ── Query / Body types ────────────────────────────────────────
-
-#[derive(Debug, Deserialize)]
-pub struct ListDispatchedSessionsQuery {
-    #[serde(rename = "includeMerged")]
-    pub include_merged: Option<String>,
-}
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateDispatchedSessionBody {
