@@ -31,6 +31,16 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertEqual(text.count("shared_prompt:"), 1)
         self.assertNotIn("/IDENTITY.md", text)
 
+    def test_turn_lease_recovery_channel_example_uses_variable(self):
+        path = "docs/turn-lease-recovery.md"
+        self.assertTrue(
+            any(
+                line.startswith("agentdesk turn-lease inspect ") and line.endswith(' --channel-id "$CHANNEL_ID"')
+                for line in self.read(path).splitlines()
+            ),
+            path,
+        )
+
     def test_readme_cluster_snippet_uses_starter_node_names(self):
         text = self.read("README.md")
 

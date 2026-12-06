@@ -495,14 +495,14 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         return rc, output.getvalue().strip()
 
     def test_saved_herdr_run_with_every_body_delivered_is_a_plain_pass(self):
-        rc, line = self.judge_cli(self.saved(SAVED_PASS), driver_rc=0)
-        self.assertEqual(rc, 0, line)
-        self.assertTrue(line.startswith(
+        report = self.saved(SAVED_PASS)
+        self.assertTrue(all(row.get("channel_id") == "940000000050001" for row in (report, *report["scenarios"])))
+        rc, line = self.judge_cli(report, driver_rc=0)
+        self.assertTrue(rc == 0 and line.startswith(
             "relay E-50 cell=claude-tui result=pass path=herdr deliveries T1=1 T2=1 AFTER_CLEAR=1 "), line)
         self.write_config(herdr=False)
-        rc, line = self.judge_cli(self.saved(SAVED_PASS), driver_rc=0)
-        self.assertEqual(rc, 0, line)
-        self.assertIn(" result=pass path=tui ", line)
+        rc, line = self.judge_cli(report, driver_rc=0)
+        self.assertTrue(rc == 0 and " result=pass path=tui " in line, line)
 
     def test_saved_runs_whose_bodies_never_arrived_still_fail(self):
         for name, finding in (("e50-t1-not-committed-20261101T214319Z.json", "T1 body not delivered"),

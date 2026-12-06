@@ -110,6 +110,10 @@ mod tests {
 
         assert_eq!(outcome.action, WatcherClaimAction::SpawnReplacedStale);
         assert_eq!(outcome.owner_channel_id(), channel_b);
+        assert!(
+            outcome.owner_channel_id().get() == 9_400_000_000_084_760_012,
+            "replacement watcher should own the synthetic channel B"
+        );
         assert!(initial_cancel.load(Ordering::Relaxed));
         let watcher = watchers.get(&channel_b).expect("replacement watcher");
         assert_eq!(watcher.output_path, "/tmp/provider-runtime.jsonl");
