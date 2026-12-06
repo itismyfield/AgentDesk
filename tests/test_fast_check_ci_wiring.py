@@ -2890,14 +2890,18 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
         return next(step for step in job["steps"] if step.get("name") == name)
 
     def test_matrix_covers_every_shard_and_does_not_cancel_siblings(self) -> None:
-        self.assertEqual(self.tlc["strategy"], {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3]}})
+        strategy = self.tlc["strategy"]
+        self.assertEqual(strategy, {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6, 7]}})
         self.assertEqual(self.tlc["timeout-minutes"], 45)
         check = self.step(self.tlc, "Check models against expected.tsv")
         self.assertEqual(check["env"]["SHARD_INDEX"], "${{ matrix.shard }}")
-        self.assertIn('--shard-index "$SHARD_INDEX" --shard-count 4', check["run"])
+        self.assertIn('--shard-index "$SHARD_INDEX" --shard-count 8', check["run"])
         self.assertIn("--timeout 300 --jobs 2", check["run"])
         self.assertIn('--report-json "$RUNNER_TEMP/tlc-${SHARD_INDEX}.json"', check["run"])
         self.assertIn('--summary "$GITHUB_STEP_SUMMARY"', check["run"])
+        aggregate = self.step(self.summary, "Verify coverage and summarize all shards")
+        shard_counts = re.findall(r"--shard-count\s+(\d+)\b", check["run"] + "\n" + aggregate["run"])
+        self.assertEqual(shard_counts, [str(len(strategy["matrix"]["shard"]))] * 2)
 
     def test_every_shard_uploads_a_distinct_report_even_on_failure(self) -> None:
         upload = self.step(self.tlc, "Upload shard timings and coverage")
@@ -2916,7 +2920,7 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
         aggregate = self.step(self.summary, "Verify coverage and summarize all shards")
         self.assertEqual(aggregate["if"], "always()")
         self.assertNotIn("continue-on-error", aggregate)
-        self.assertIn('--aggregate-reports "$RUNNER_TEMP/tlc-reports" --shard-count 4', aggregate["run"])
+        self.assertIn('--aggregate-reports "$RUNNER_TEMP/tlc-reports" --shard-count 8', aggregate["run"])
         self.assertEqual(aggregate["env"]["TLC_RESULT"], "${{ needs.tlc.result }}")
         self.assertIn('--upstream-result "$TLC_RESULT"', aggregate["run"])
         for job in (self.tlc, self.summary):

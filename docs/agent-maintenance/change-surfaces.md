@@ -2488,7 +2488,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
 - `src/services/discord/standby_relay.rs`
 - `src/services/discord/tmux_watcher.rs`
-- `src/services/discord/tmux_watcher/streaming_status_tick.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
 - `src/services/discord/turn_bridge/completion_postlude.rs`
 - `src/services/discord/turn_bridge/terminal_controller_cutover.rs`

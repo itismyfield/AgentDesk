@@ -6,6 +6,8 @@ mod attachment;
 
 use std::future::Future;
 use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
+use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, GetMessages, MessageId};
@@ -34,6 +36,8 @@ pub struct GatewayPort {
     reply_to: Option<u64>,
     #[cfg(any(test, feature = "test-support"))]
     repost_base: Option<String>,
+    #[cfg(any(test, feature = "test-support"))]
+    settlement_look_delays: (Duration, Duration),
 }
 
 impl GatewayPort {
@@ -46,6 +50,8 @@ impl GatewayPort {
             reply_to: None,
             #[cfg(any(test, feature = "test-support"))]
             repost_base: None,
+            #[cfg(any(test, feature = "test-support"))]
+            settlement_look_delays: (confirm::FIRST_LOOK, confirm::LAST_LOOK),
         }
     }
 
@@ -60,6 +66,12 @@ impl GatewayPort {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_repost_base(mut self, base: String) -> Self {
         self.repost_base = Some(base);
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_settlement_look_delays(mut self, first: Duration, last: Duration) -> Self {
+        self.settlement_look_delays = (first, last);
         self
     }
 
@@ -130,6 +142,11 @@ fn owner_guarded(
 }
 
 impl DiscordPort for GatewayPort {
+    #[cfg(any(test, feature = "test-support"))]
+    fn settlement_look_delays(&self) -> (Duration, Duration) {
+        self.settlement_look_delays
+    }
+
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         self.owner.as_ref().map(|scope| &scope.pool)
     }

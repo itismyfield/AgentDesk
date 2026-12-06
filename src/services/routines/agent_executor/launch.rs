@@ -76,12 +76,22 @@ impl RoutineAgentExecutor {
             .await?
             .route(agent_id, &choice)?;
         let provider = route.provider.clone();
-        let headless = surface::headless(store, &claimed.run_id).await?;
+        // Use the same claim snapshot for surface selection and diagnostics.
+        let run_mode = store.run_execution_mode(&claimed.run_id).await?;
+        let headless = run_mode.as_deref() == Some("headless");
         let execution_mode = match headless {
             true => surface::headless_backend(&provider, dm_user_id)?,
             false => execution_mode.for_provider(&provider),
         };
         execution_mode.ensure_provider(&provider)?;
+        tracing::info!(
+            run_id = %claimed.run_id,
+            attempt_kind,
+            provider = provider.as_str(),
+            mode = run_mode.as_deref().unwrap_or("legacy"),
+            backend = execution_mode.as_str(),
+            "routine execution backend selected"
+        );
         start_deferral::ensure_provider_registered(runtime, &provider).await?;
         let primary_channel = route.channel.clone();
         let Some(channel_id_num) =
