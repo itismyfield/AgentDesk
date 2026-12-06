@@ -16,6 +16,7 @@ mod cancel_queued;
 use super::super::settings::save_bot_settings;
 use super::super::{Context, Error, SharedData, check_auth, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
+pub(super) mod clear_audit;
 mod clear_report;
 mod clear_teardown;
 pub(in crate::services::discord) use clear_teardown::execution_cleanup;
@@ -714,6 +715,7 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
     .await;
 
     drop(first_pause);
+    report.session_key = session_key;
     Ok(report)
 }
 
@@ -900,14 +902,9 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
         log_command_received!(ctx.channel_id().get(), user_name, "/clear");
 
         let http = ctx.serenity_context().http.clone();
-        let report = match clear_channel_session_state(
-            &http,
-            &ctx.data().shared,
-            &ctx.data().provider,
-            ctx.channel_id(),
-            "/clear",
-        )
-        .await
+        let report = match clear_audit::ClearCommand::Slash
+            .run(&http, ctx.data(), ctx.channel_id(), user_id)
+            .await
         {
             Ok(report) => report,
             Err(error) => {

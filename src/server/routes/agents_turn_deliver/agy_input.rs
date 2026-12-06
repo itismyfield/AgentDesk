@@ -1,10 +1,10 @@
 use axum::http::StatusCode;
-use sqlx::PgPool;
 
 use crate::services::imsg_reply::admission;
 use crate::services::imsg_reply::agy_input::{self, ADMITTED_DELIVERY, Admitted, WriterGate};
 use crate::services::tui_o::store::agy_spool::ImessageSource;
 
+use super::audit::DeliveryAudit;
 use super::*;
 
 pub(in crate::server::routes) fn start_redirect(
@@ -26,13 +26,13 @@ pub(in crate::server::routes) fn start_redirect(
 }
 
 pub(super) async fn deliver(
-    pool: &PgPool,
-    (registry, target): (&HealthRegistry, &AgentTurnTarget),
+    audit: &DeliveryAudit<'_>,
     gate: WriterGate,
     request: HumanInputRequest,
     (agent, origin, notice): (&str, Option<&str>, Option<&str>),
     obligations_enabled: bool,
 ) -> RouteResponse {
+    let (pool, registry, target) = (audit.pool, audit.registry, audit.target);
     if request.source != "imessage" {
         return failure(StatusCode::UNPROCESSABLE_ENTITY, "unsupported_input_origin");
     }
@@ -99,14 +99,9 @@ pub(super) async fn deliver(
             let result = ADMITTED_DELIVERY
                 .scope(admitted, observed_execution(prepared))
                 .await;
-            super::super::imessage_input_notice::delivered(
-                pool,
-                destination,
-                &format!("guid:{origin}"),
-                notice,
-                result,
-            )
-            .await
+            audit
+                .delivered(&format!("guid:{origin}"), notice, result)
+                .await
         },
         |result| delivery_response(destination, result),
     )
