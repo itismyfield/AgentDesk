@@ -619,15 +619,20 @@ fn may_be_tui_transcript(path: &Path) -> bool {
     )
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Runs once between a check, a hook's or a restore's, and the record it leads to.
-    pub(crate) static AFTER_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
+pub(super) mod exports {
+    pub(crate) use super::observe_current_claude_hook;
+    pub use super::{Persisted, Record, reclaim_with_current_prompt};
 
-#[cfg(test)]
-pub(crate) fn after_check() {
-    if let Some(seam) = AFTER_CHECK.with_borrow_mut(Option::take) {
-        seam();
+    #[cfg(test)]
+    thread_local! {
+        /// Runs once between a check, a hook's or a restore's, and the record it leads to.
+        pub(crate) static AFTER_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn after_check() {
+        if let Some(seam) = AFTER_CHECK.with_borrow_mut(Option::take) {
+            seam();
+        }
     }
 }

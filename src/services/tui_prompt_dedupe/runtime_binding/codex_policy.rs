@@ -10,15 +10,14 @@ mod hold_detail;
 pub use hold_detail::codex_verified_hold_detail;
 
 #[derive(Clone)]
-pub(super) struct PinnedIncarnation(BindingContext);
+pub(super) struct PinnedIncarnation(Box<BindingContext>);
 
 impl PinnedIncarnation {
     pub(super) fn into_context(self) -> BindingContext {
-        self.0
+        *self.0
     }
 }
 
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub(super) enum SourcePolicyState {
     Legacy,
@@ -55,7 +54,7 @@ fn judge_observed(
 ) -> SourcePolicyState {
     match codex_verified::observed_context(authority, observed) {
         Ok(Some(context)) => {
-            return SourcePolicyState::VerifiedCurrent(PinnedIncarnation(context));
+            return SourcePolicyState::VerifiedCurrent(PinnedIncarnation(Box::new(context)));
         }
         Err(_) => return SourcePolicyState::VerifiedUnavailable,
         Ok(None) => {}
@@ -237,7 +236,7 @@ fn event_allowed(policy: &SourcePolicyState, event: &binding_events::BindingEven
     let context = match policy {
         SourcePolicyState::Legacy => return true,
         SourcePolicyState::VerifiedUnavailable => return false,
-        SourcePolicyState::VerifiedCurrent(pin) => &pin.0,
+        SourcePolicyState::VerifiedCurrent(pin) => pin.0.as_ref(),
     };
     if event.execution_nonce.as_deref() != Some(&context.execution_nonce)
         || event.channel_id != context.channel_id.unwrap_or(0)
