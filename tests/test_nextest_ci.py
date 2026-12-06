@@ -18,6 +18,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -166,7 +167,7 @@ class Fixture(unittest.TestCase):
 
     def plan(self, names, workers=2, ignored=(), timings=None, out="plan", policy=None,
              order=None, today="2026-10-24", base="base.toml", build=None, sha=SHA, mode=None,
-             member=None, member_ignored=()):
+             member=None, member_ignored=(), pr_scope=False):
         listing = nextest_list(names, ignored, order)
         if member is not None:
             suite = nextest_list(member, member_ignored)["rust-suites"][BIN]
@@ -178,6 +179,8 @@ class Fixture(unittest.TestCase):
                 "--base-config", self.dir / base, "--retry-policy", self.dir / policy,
                 "--today", today, "--output", self.dir / out]
         argv += ["--retry-mode", mode] if mode else []
+        if pr_scope:
+            argv += ["--pr-scope", self.dir / "scope.env"]
         build = BUILD if build is None else build
         argv += [x for key, value in build.items() for x in ([key, value] if value is not None else [])]
         for n, path in enumerate(timings or []):
@@ -216,6 +219,129 @@ class Fixture(unittest.TestCase):
 
     def kinds(self, verdict):
         return {p["kind"] for p in verdict["problems"]}
+
+
+class SweepReuse(Fixture):
+    REPO = "owner/repo"
+    HEAD = "b" * 40
+    BASE = "c" * 40
+    NEW_BASE = "d" * 40
+    LANDED = "e" * 40
+    TREE = "1" * 40
+    BASE_TREE = "2" * 40
+    HEAD_TREE = "3" * 40
+    BRANCH = "feature"
+
+    def setUp(self):
+        super().setUp()
+        import reuse_pr_sweep
+
+        self.sweep = reuse_pr_sweep
+        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": "1"}):
+            self.plan_data = self.plan_ok([f"m::t{i}" for i in range(12)], workers=12, mode="all-once", pr_scope=True)
+            self.worker_artifacts(self.plan_data, results="nextest-results")
+        self.output = self.dir / "github-output"
+        self.repo = {"full_name": self.REPO}
+        self.pr = {"number": 10, "base": {"ref": "main", "sha": self.NEW_BASE, "repo": self.repo},
+                   "head": {"sha": self.HEAD, "ref": self.BRANCH, "repo": self.repo},
+                   "merged_at": "2026-12-07T00:00:00Z", "merge_commit_sha": self.LANDED}
+        self.run = {"id": 7, "event": "pull_request", "path": ".github/workflows/ci-pr.yml",
+                    "repository": self.repo, "head_repository": self.repo, "head_sha": self.HEAD,
+                    "head_branch": self.BRANCH, "run_attempt": 1, "status": "completed", "conclusion": "success"}
+        names = ["Rust tests build and plan", "Rust tests base comparison", "Rust tests evidence",
+                 "Non-lib tests", "Lint runner", "CI required", "Script checks runner",
+                 *(f"Script checks runner ({shard})" for shard in ("guards", "census", "contracts", "contracts2")),
+                 *(f"Rust tests (worker {i})" for i in range(12))]
+        self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
+        self.audit_job = self.jobs[2]
+        self.audit_job["steps"] = [
+            {"name": "Audit worker results", "conclusion": "success"},
+            {"name": "Confirm reusable sweep publication", "conclusion": "success"},
+        ]
+        self.base_tree = self.BASE_TREE
+
+    def bundle(self, pr_number=10, script_checks="full"):
+        data = io.BytesIO()
+        with ZipFile(data, "w") as zipfile:
+            zipfile.write(self.dir / "plan/plan.json", "nextest/plan/plan.json")
+            zipfile.writestr("nextest-results/sweep-context.json",
+                             json.dumps({"pr": pr_number, "script_checks": script_checks}))
+            for path in (self.dir / "nextest-results").glob("worker-*/*"):
+                zipfile.write(path, path.relative_to(self.dir))
+        return data.getvalue()
+
+    def invoke(self, mode, *, bundle=None):
+        self.output.write_text("")
+        data = self.bundle() if bundle is None else bundle
+        name = "nextest-reuse-" + self.TREE
+        artifact = {"id": 8, "name": name, "expired": False, "workflow_run": {"id": 7},
+                    "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+        doc = self.write("event.json", {"pull_request": self.pr, "before": self.NEW_BASE})
+        github = {
+            f"actions/artifacts?name={name}&per_page=30": {"artifacts": [artifact]},
+            "actions/runs/7": self.run,
+            "actions/runs/7/attempts/1/jobs?per_page=100": {"total_count": len(self.jobs), "jobs": self.jobs},
+            f"git/commits/{SHA}": {"sha": SHA, "tree": {"sha": self.TREE},
+                                  "parents": [{"sha": self.BASE}, {"sha": self.HEAD}]},
+            f"git/commits/{self.BASE}": {"sha": self.BASE, "tree": {"sha": self.base_tree}},
+            f"git/commits/{self.HEAD}": {"tree": {"sha": self.HEAD_TREE}},
+            f"compare/{self.BASE}...{self.HEAD}?per_page=1": {"merge_base_commit": {"sha": self.BASE}},
+            f"commits/{self.LANDED}/pulls?per_page=100": [self.pr],
+        }
+        local = {
+            ("rev-list", "--parents", "-n1", "HEAD"): f"{SHA} {self.NEW_BASE} {self.HEAD}",
+            ("rev-parse", "HEAD^{tree}", f"{self.NEW_BASE}^{{tree}}", f"{self.HEAD}^{{tree}}"):
+                f"{self.TREE}\n{self.BASE_TREE}\n{self.HEAD_TREE}",
+            ("merge-base", self.NEW_BASE, self.HEAD): self.NEW_BASE,
+            ("rev-parse", "HEAD", "HEAD^1"): f"{self.LANDED}\n{self.NEW_BASE}",
+            ("rev-parse", "HEAD^{tree}", "HEAD^1^{tree}"): f"{self.TREE}\n{self.BASE_TREE}",
+        }
+
+        def git(*command):
+            return "" if command[0] == "diff" else local[command]
+
+        def github_bytes(repo, endpoint):
+            self.assertEqual(repo, self.REPO)
+            return data if endpoint == "actions/artifacts/8/zip" else json.dumps(github[endpoint]).encode()
+
+        self.out = io.StringIO()
+        with (mock.patch.object(self.sweep, "git", side_effect=git),
+              mock.patch.object(self.sweep, "api_bytes", side_effect=github_bytes),
+              mock.patch.dict(os.environ, GITHUB_REPOSITORY=self.REPO, GITHUB_EVENT_PATH=str(doc),
+                              GITHUB_SHA=SHA if mode == "pr" else self.LANDED, GITHUB_OUTPUT=str(self.output),
+                              GITHUB_STEP_SUMMARY=str(self.dir / "github-summary"), RUNNER_TEMP=str(self.dir)),
+              contextlib.redirect_stdout(self.out)):
+            self.sweep.main(mode)
+        return self.output.read_text()
+
+    def test_pr_reuse_requires_first_attempt_full_evidence_from_the_matching_base(self):
+        self.assertEqual(self.invoke("pr"), "mode=full\n", self.out.getvalue())
+        self.assertEqual(self.invoke("pr", bundle=self.bundle(pr_number=11)), "mode=sweep\n", self.out.getvalue())
+        cases = (
+            ("partial script proof", self.bundle(script_checks="partial"), None, None),
+            ("non-lib failed", None, self.jobs[3], {"conclusion": "failure"}),
+            ("publication skipped", None, self.audit_job["steps"][1], {"conclusion": "skipped"}),
+            ("rerun", None, self.run, {"run_attempt": 2}),
+            ("fork", None, self.run, {"head_repository": {"full_name": "fork/repo"}}),
+        )
+        for label, bundle, target, patch in cases:
+            with self.subTest(label=label):
+                with mock.patch.dict(target if target is not None else {}, patch or {}):
+                    self.assertEqual(self.invoke("pr", bundle=bundle), "", self.out.getvalue())
+        self.base_tree = "4" * 40
+        self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+
+    def test_main_publishes_landed_baseline_and_original_timings_for_every_worker(self):
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        published = self.dir / "nextest-reused"
+        plan = self.sweep.nextest.load_plan(published / "plan.json")
+        self.assertEqual(plan["identity"]["sha"], self.LANDED)
+        self.assertEqual(plan["reused_from"]["sha"], SHA)
+        self.assertEqual(plan["reused_from"]["plan_digest"], self.plan_data["plan_digest"])
+        for worker in range(12):
+            original = self.dir / f"nextest-results/worker-{worker}/junit.xml"
+            reused = published / f"nextest-worker-{worker}-attempt-1/junit.xml"
+            self.assertEqual(reused.read_bytes(), original.read_bytes())
 
 
 class Plan(Fixture):
