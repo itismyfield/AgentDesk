@@ -2,6 +2,84 @@
 use super::*;
 use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
 
+#[tokio::test]
+async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
+    use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
+    use crate::services::discord::{
+        host_teardown_gate::test_support::ResumeOwnerWakeProbe, queue_io::input_ingress,
+        runtime_store::allocate_and_publish_process_generation_for_tests,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _generation = allocate_and_publish_process_generation_for_tests(true);
+    await_within(
+        async {
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            shared
+                .restart
+                .reconcile_done
+                .store(true, std::sync::atomic::Ordering::Release);
+            let (channel, message) = (
+                ChannelId::new(7_340_504),
+                MessageId::new(100_000_000_839_804),
+            );
+            let mailbox = shared.mailbox(channel);
+            let persistence =
+                QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
+            mailbox
+                .v2_ensure_channel(&persistence, channel)
+                .await
+                .unwrap();
+            let (_wake, _seen) = ResumeOwnerWakeProbe::install(&shared, channel, &mailbox);
+            let request = IntakeRequest {
+                intake_outbox_id: None,
+                channel_id: channel,
+                user_msg_id: message,
+                source_message_ids: vec![],
+                busy_followup_retry_user_msg_id: message,
+                request_owner: serenity::UserId::new(7),
+                request_owner_name: "author".into(),
+                user_text: "waiting for the owner".into(),
+                reply_to_user_message: false,
+                defer_watcher_resume: false,
+                wait_for_completion: false,
+                merge_consecutive: false,
+                reply_context: None,
+                has_reply_boundary: false,
+                dm_hint: None,
+                turn_kind: TurnKind::Foreground,
+                preserve_on_cancel: true,
+            };
+            assert_eq!(
+                input_ingress::intake(&shared, &shared.provider, &request, vec![], false, false)
+                    .await,
+                Some(input_ingress::Intake::Accepted),
+            );
+            let mut report = ClearReport::default();
+            discard_waiting(
+                &shared,
+                &shared.provider,
+                channel,
+                None,
+                &BTreeSet::new(),
+                &mut report,
+            )
+            .await;
+            let reactions: Vec<_> = shared
+                .turn_view_reconciler
+                .ops()
+                .into_iter()
+                .filter(|op| op.target.message_id == message)
+                .map(|op| (op.emoji, op.add))
+                .collect();
+            assert_eq!(reactions, [('⏳', true), ('⏳', false)]);
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
 /// An origin the recovery discard removes gets its cancelled receipt and is owed no longer.
 #[tokio::test(flavor = "current_thread")]
 async fn the_recovery_discard_settles_each_removed_origin_pg() {

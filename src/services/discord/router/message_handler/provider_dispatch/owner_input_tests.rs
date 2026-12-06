@@ -1011,7 +1011,10 @@ mod early_hourglass {
     const SECOND: u64 = 100_000_000_839_802;
 
     async fn ready(channel: ChannelId) -> Arc<SharedData> {
-        let shared = make_shared_data_for_tests();
+        ready_with(make_shared_data_for_tests(), channel).await
+    }
+
+    async fn ready_with(shared: Arc<SharedData>, channel: ChannelId) -> Arc<SharedData> {
         shared.restart.reconcile_done.store(true, Ordering::Release);
         let persistence = queue_dispatch::persistence_context(&shared, &shared.provider, channel);
         shared
@@ -1039,8 +1042,8 @@ mod early_hourglass {
         }
     }
 
-    async fn accept(shared: &Arc<SharedData>, channel: ChannelId, id: u64) -> Option<Intake> {
-        let request = IntakeRequest {
+    fn request(channel: ChannelId, id: u64) -> IntakeRequest {
+        IntakeRequest {
             intake_outbox_id: None,
             channel_id: channel,
             user_msg_id: MessageId::new(id),
@@ -1058,7 +1061,11 @@ mod early_hourglass {
             dm_hint: None,
             turn_kind: TurnKind::Foreground,
             preserve_on_cancel: true,
-        };
+        }
+    }
+
+    async fn accept(shared: &Arc<SharedData>, channel: ChannelId, id: u64) -> Option<Intake> {
+        let request = request(channel, id);
         ingress::intake(shared, &shared.provider, &request, Vec::new(), false, false).await
     }
 
@@ -1186,15 +1193,83 @@ mod early_hourglass {
         .await;
     }
 
+    struct ReactionServer {
+        http: Arc<Http>,
+        started: Arc<tokio::sync::Notify>,
+        allow_add: Arc<tokio::sync::Semaphore>,
+        calls: Arc<Mutex<Vec<axum::http::Method>>>,
+        server: tokio::task::AbortHandle,
+    }
+
+    impl ReactionServer {
+        async fn start(overlap: bool) -> Self {
+            use axum::{
+                Router,
+                extract::Request,
+                http::{Method, StatusCode},
+                response::IntoResponse,
+            };
+            use tokio::sync::{Notify, Semaphore};
+
+            let started = Arc::new(Notify::new());
+            let allow_add = Arc::new(Semaphore::new(usize::from(!overlap)));
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let app = Router::new().fallback({
+                let (started, allow_add, calls) =
+                    (started.clone(), allow_add.clone(), calls.clone());
+                move |request: Request| {
+                    let (started, allow_add, calls) =
+                        (started.clone(), allow_add.clone(), calls.clone());
+                    async move {
+                        let method = request.method().clone();
+                        let first = {
+                            let mut calls = calls.lock().unwrap();
+                            let first = !calls.contains(&method);
+                            calls.push(method.clone());
+                            first
+                        };
+                        if method == Method::PUT && first {
+                            started.notify_one();
+                            allow_add.acquire().await.unwrap().forget();
+                        }
+                        if !overlap && method == Method::DELETE && first {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({"code": 0, "message": "temporary error"})),
+                            )
+                                .into_response();
+                        }
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let http = Arc::new(
+                poise::serenity_prelude::HttpBuilder::new("test")
+                    .proxy(format!("http://{}", listener.local_addr().unwrap()))
+                    .ratelimiter_disabled(true)
+                    .build(),
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self {
+                http,
+                started,
+                allow_add,
+                calls,
+                server: server.abort_handle(),
+            }
+        }
+    }
+
+    impl Drop for ReactionServer {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
     #[tokio::test]
     async fn early_hourglass_cancel_during_or_after_add_removes_it() {
-        use axum::{
-            Router,
-            extract::Request,
-            http::{Method, StatusCode},
-            response::IntoResponse,
-        };
-        use tokio::sync::{Notify, Semaphore};
+        use axum::http::Method;
 
         let _root = TestRuntimeRootGuard::new();
         let _generation = allocate_and_publish_process_generation_for_tests(true);
@@ -1204,76 +1279,232 @@ mod early_hourglass {
                     let channel = ChannelId::new(channel);
                     let shared = ready(channel).await;
                     let _wake = Wake::install(channel, || {});
-                    let started = Arc::new(Notify::new());
-                    let allow_add = Arc::new(Semaphore::new(usize::from(!overlap)));
-                    let calls = Arc::new(Mutex::new(Vec::new()));
-                    let app = Router::new().fallback({
-                        let (started, allow_add, calls) =
-                            (started.clone(), allow_add.clone(), calls.clone());
-                        move |request: Request| {
-                            let (started, allow_add, calls) =
-                                (started.clone(), allow_add.clone(), calls.clone());
-                            async move {
-                                let method = request.method().clone();
-                                let first_delete = {
-                                    let mut calls = calls.lock().unwrap();
-                                    let first_delete =
-                                        method == Method::DELETE && !calls.contains(&method);
-                                    calls.push(method.clone());
-                                    first_delete
-                                };
-                                if method == Method::PUT {
-                                    started.notify_one();
-                                    allow_add.acquire().await.unwrap().forget();
-                                }
-                                if !overlap && first_delete {
-                                    return (
-                                        StatusCode::BAD_REQUEST,
-                                        axum::Json(
-                                            json!({"code": 0, "message": "temporary error"}),
-                                        ),
-                                    )
-                                        .into_response();
-                                }
-                                StatusCode::NO_CONTENT.into_response()
-                            }
-                        }
-                    });
-                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                    let http = Arc::new(
-                        poise::serenity_prelude::HttpBuilder::new("test")
-                            .proxy(format!("http://{}", listener.local_addr().unwrap()))
-                            .ratelimiter_disabled(true)
-                            .build(),
-                    );
-                    let server =
-                        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-                    shared.turn_view_reconciler.use_test_reaction_http(http);
+                    let discord = ReactionServer::start(overlap).await;
+                    shared
+                        .turn_view_reconciler
+                        .use_test_reaction_http(discord.http.clone());
                     let mut accepting = tokio::spawn({
                         let shared = shared.clone();
                         async move { accept(&shared, channel, FIRST).await }
                     });
                     if overlap {
-                        started.notified().await;
+                        discord.started.notified().await;
                     } else {
                         assert_eq!((&mut accepting).await.unwrap(), Some(Intake::Accepted));
                     }
-                    let report =
-                        queue_io::mailbox_cancel_all_waiting(&shared, &shared.provider, channel)
-                            .await;
+                    let cancel =
+                        queue_io::mailbox_cancel_all_waiting(&shared, &shared.provider, channel);
+                    let (report, ()) = tokio::join!(cancel, async {
+                        if overlap {
+                            let mailbox = shared.mailbox(channel);
+                            while mailbox
+                                .v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_some()))
+                                .await
+                                .unwrap()
+                            {
+                                tokio::task::yield_now().await;
+                            }
+                            discord.allow_add.add_permits(1);
+                        }
+                    });
                     assert_eq!(report.error, None);
                     assert_eq!(report.queued.len(), 1);
                     if overlap {
-                        allow_add.add_permits(1);
                         assert_eq!(accepting.await.unwrap(), Some(Intake::Accepted));
                     }
                     let mut expected = vec![Method::PUT, Method::DELETE];
                     if !overlap {
                         expected.push(Method::DELETE);
                     }
-                    assert_eq!(*calls.lock().unwrap(), expected);
-                    server.abort();
+                    assert_eq!(*discord.calls.lock().unwrap(), expected);
                 }
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_handoff_return_settles_an_add_still_in_flight() {
+        use crate::services::discord::queue_io::input_owner::early_pending::after_handoff;
+        use axum::http::Method;
+
+        let _root = TestRuntimeRootGuard::new();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        let channel = ChannelId::new(839_826);
+        let _wake = Wake::install(channel, || {});
+        await_within(
+            async {
+                let shared = ready(channel).await;
+                let discord = ReactionServer::start(true).await;
+                shared
+                    .turn_view_reconciler
+                    .use_test_reaction_http(discord.http.clone());
+                let accepting = tokio::spawn({
+                    let shared = shared.clone();
+                    async move { accept(&shared, channel, FIRST).await }
+                });
+                discord.started.notified().await;
+                let refusal = crate::domain::retry_wait::IDLE_UNOBSERVED;
+                let handoff = after_handoff(
+                    Some(shared.clone()),
+                    channel.get(),
+                    FIRST,
+                    std::future::ready(Err(refusal.into())),
+                );
+                // Poll the return path while Discord still holds the initial add.
+                let (outcome, ()) = tokio::join!(biased; handoff, async {
+                    discord.allow_add.add_permits(1);
+                });
+                assert_eq!(outcome, Err(refusal.into()));
+                assert_eq!(accepting.await.unwrap(), Some(Intake::Accepted));
+                assert_eq!(
+                    *discord.calls.lock().unwrap(),
+                    [Method::PUT, Method::DELETE, Method::PUT]
+                );
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_channel_clear_removes_hourglass() {
+        let _root = TestRuntimeRootGuard::new();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        let channel = ChannelId::new(839_823);
+        let _wake = Wake::install(channel, || {});
+        await_within(
+            async {
+                let shared = ready(channel).await;
+                assert_eq!(
+                    accept(&shared, channel, FIRST).await,
+                    Some(Intake::Accepted)
+                );
+                let cleared = crate::services::discord::mailbox_clear_channel(
+                    &shared,
+                    &shared.provider,
+                    channel,
+                )
+                .await;
+                assert!(
+                    cleared
+                        .discarded_message_ids
+                        .contains(&MessageId::new(FIRST))
+                );
+                assert_eq!(
+                    reactions(&shared, channel, FIRST),
+                    [('⏳', true), ('⏳', false)]
+                );
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_worker_wake_distinguishes_routed_live_and_drained_input() {
+        use crate::services::cluster::intake_turn::IntakeExecution;
+        use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
+
+        let _root = TestRuntimeRootGuard::with_isolated_config();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        await_within(
+            async {
+                let http = Arc::new(Http::new("test"));
+                for (channel, queued, expected) in [
+                    (839_824, false, vec![('⏳', true)]),
+                    (839_825, true, vec![]),
+                ] {
+                    let channel = ChannelId::new(channel);
+                    let shared = ready(channel).await;
+                    let (seen, kept) = (Arc::new(Mutex::new(None)), shared.clone());
+                    let _wake = Wake::install(channel, {
+                        let seen = seen.clone();
+                        move || *seen.lock().unwrap() = Some(reactions(&kept, channel, FIRST))
+                    });
+                    let mut request = request(channel, FIRST);
+                    request.reply_context = RetryPromptContext::for_routing(None, queued);
+                    let result = crate::services::discord::execute_intake_turn_core(
+                        &http,
+                        &shared,
+                        "test",
+                        request,
+                        Vec::new(),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(result, IntakeExecution::Executed);
+                    assert_eq!(*seen.lock().unwrap(), Some(expected));
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_boot_clears_settled_empty_queue() {
+        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::services::discord::make_shared_data_for_tests_with_storage;
+        use crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests;
+        use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+        use axum::http::Method;
+
+        let _root = TestRuntimeRootGuard::with_isolated_config();
+        let first_generation = allocate_and_publish_process_generation_for_tests(true);
+        let channel = ChannelId::new(839_832);
+        let _wake = Wake::install(channel, || {});
+        await_within(
+            async {
+                let db = TestPostgresDb::create().await;
+                let pool = db.connect_and_migrate().await;
+                let before = ready_with(
+                    make_shared_data_for_tests_with_storage(Some(pool.clone())),
+                    channel,
+                )
+                .await;
+                let discord = MockDiscord::start_with(Arc::new(|method, _| {
+                    Some(if *method == Method::DELETE {
+                        (400, json!({"code": 0, "message": "temporary error"}))
+                    } else {
+                        (204, json!(null))
+                    })
+                }))
+                .await;
+                before
+                    .turn_view_reconciler
+                    .use_test_reaction_http(discord.http.clone());
+                assert_eq!(
+                    accept(&before, channel, FIRST).await,
+                    Some(Intake::Accepted)
+                );
+                let cancelled =
+                    queue_io::mailbox_cancel_all_waiting(&before, &before.provider, channel).await;
+                assert_eq!(cancelled.queued.len(), 1);
+                assert_eq!(
+                    discord
+                        .calls_for(channel.get())
+                        .iter()
+                        .filter(|call| call.starts_with("DELETE "))
+                        .count(),
+                    3
+                );
+                assert!(
+                    !crate::services::turn_orchestrator::v2_channels(
+                        &before.provider,
+                        &before.token_hash
+                    )
+                    .contains(&channel)
+                );
+                drop(before);
+                drop(first_generation);
+                let _next_generation = allocate_and_publish_process_generation_for_tests(true);
+                let after = make_shared_data_for_tests();
+                restore_queued_and_inflight_for_tests(&discord.http, &after, &after.provider).await;
+                assert_eq!(reactions(&after, channel, FIRST), [('⏳', false)]);
+                pool.close().await;
+                db.drop().await;
             },
             WAIT_CAP,
         )
