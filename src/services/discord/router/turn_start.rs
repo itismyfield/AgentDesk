@@ -12,8 +12,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(test)]
-pub(crate) use crate::services::turn_orchestrator::HeadlessTurnStartStatus;
 pub(crate) use crate::services::turn_orchestrator::{
     HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };

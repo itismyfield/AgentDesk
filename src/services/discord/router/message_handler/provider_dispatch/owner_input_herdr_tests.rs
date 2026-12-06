@@ -13,10 +13,6 @@ use scope::Lineage;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-#[path = "owner_input_herdr_busy_operation_tests.rs"]
-mod busy_operation;
-pub(in super::super) use busy_operation::live_source;
-
 const PROMPT: &str = "owner herdr first prompt";
 
 /// An owner over a real Herdr rig whose provider runs `execution` under the logical session
