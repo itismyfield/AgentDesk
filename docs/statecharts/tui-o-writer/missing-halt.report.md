@@ -65,7 +65,7 @@ A claim stays reserved while the host checks the joined actor's ledger, waits fo
 | `Wake`, `NewEvidence`, `OtherPane` | `src/services/tui_o/writer/host/missing.rs:74` compares identities for the selected channel and source. The same claim restarts through `src/services/tui_o/writer/host/restart.rs:85`. |
 | `Retire` | `src/services/tui_o/writer/host/managed_start.rs:85` retires the execution claim. |
 | `ReadFailure`, `ReadRecovery` | `src/services/tui_o/writer/host/missing.rs:31` waits for a current readable producer and binding before starting. |
-| `RetireOrphan`, `PresenceRecovery` | `src/services/discord/herdr_terminate/root_replaced.rs:353` recovers retired execution. `src/services/discord/turn_presence/activity/unbound/live.rs:968` maps exact absence to its published observation. |
+| `RetireOrphan`, `PresenceRecovery` | `src/services/discord/herdr_terminate/root_replaced.rs:353` recovers retired execution. `src/services/discord/turn_presence/activity/unbound/live.rs` maps exact absence to its published observation. |
 | `NormalInput`, `AttachNewSource` | `src/services/turn_host.rs:491` checks the retired execution's launch and `src/services/tui_o/writer/host/missing.rs:96` observes its durable binding. |
 | `Rest` | `src/services/tui_o/writer/host/missing.rs:125` leaves claim and evidence unchanged while waiting. |
 
