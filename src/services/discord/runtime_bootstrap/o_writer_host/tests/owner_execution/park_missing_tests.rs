@@ -548,33 +548,34 @@ async fn fresh_input_after_halt() {
         gate.lost();
 
         let recovered = store.open_channel(&era, channel).unwrap().unwrap();
-        let posts = discord.posts.lock().unwrap();
-        let matching = |text: &str| {
-            posts
-                .iter()
-                .filter(|post| {
-                    post["content"]
-                        .as_str()
-                        .is_some_and(|body| body.contains(text))
-                })
-                .count()
-        };
-        assert_eq!(matching("previous answer from the ledger"), 0);
-        assert_eq!(matching(reply), usize::from(!rehalt && !unknown_post));
-        assert_eq!(
-            log.count("stage=\"hosted\" status=\"start\""),
-            if unknown_post { 1 } else { 2 }
-        );
-        if unknown_post {
-            assert!(posts.is_empty());
-            assert_eq!(recovered.ledger().unresolved().unwrap().0, 0);
-        } else {
+        {
+            let posts = discord.posts.lock().unwrap();
+            let matching = |text: &str| {
+                posts
+                    .iter()
+                    .filter(|post| {
+                        post["content"]
+                            .as_str()
+                            .is_some_and(|body| body.contains(text))
+                    })
+                    .count()
+            };
+            assert_eq!(matching("previous answer from the ledger"), 0);
+            assert_eq!(matching(reply), usize::from(!rehalt && !unknown_post));
             assert_eq!(
-                recovered.ledger().piece(0).unwrap().outcome,
-                Some(PieceOutcome::Posted(9000))
+                log.count("stage=\"hosted\" status=\"start\""),
+                if unknown_post { 1 } else { 2 }
             );
+            if unknown_post {
+                assert!(posts.is_empty());
+                assert_eq!(recovered.ledger().unresolved().unwrap().0, 0);
+            } else {
+                assert_eq!(
+                    recovered.ledger().piece(0).unwrap().outcome,
+                    Some(PieceOutcome::Posted(9000))
+                );
+            }
         }
-        drop(posts);
         if rehalt {
             let pool = fixture.shared.pg_pool.as_ref().unwrap();
             let target = format!("channel:{}", channel + 1);
