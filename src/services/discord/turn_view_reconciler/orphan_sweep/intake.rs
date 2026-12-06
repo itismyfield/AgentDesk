@@ -221,7 +221,8 @@ async fn clear_locked(
     if let Some(reason) = mailbox_hold(shared, target).await {
         return Err((reason, None));
     }
-    if !terminal && let Some(reason) = native_hold_reason(shared, target, *native_generation).await {
+    if !terminal && let Some(reason) = native_hold_reason(shared, target, *native_generation).await
+    {
         return Err(reason);
     }
     if let Some(reason) = disk_hold(shared, target, record.token_hash.as_deref())
@@ -314,9 +315,10 @@ async fn native_hold_reason(
                     let message = target.message_id.get();
                     let superseded = settled_generation.is_some_and(|generation| {
                         record.settlement.not_sent()
-                            && ticket.owning_episode.as_ref().is_some_and(|episode| {
-                                episode.generation == generation
-                            })
+                            && ticket
+                                .owning_episode
+                                .as_ref()
+                                .is_some_and(|episode| episode.generation == generation)
                     });
                     !record.settlement.cleanup_complete
                         && !superseded
