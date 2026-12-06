@@ -2,9 +2,9 @@
 
 ## 실행 노드 claim 스냅샷 (#8484)
 
-구현 기준 `e601741e6801942b6e8bcfbce5e1b30884b86e63`. `RoutineRunPlacement.cfg`는 한 루틴과 최대 두 run을 탐색한다. 정의 편집과 레지스트리 상태 변경은 claim 및 종료 사이에 발생할 수 있다. 정기·수동·웹훅 claim은 같은 in-flight 자리를 사용한다. `PlacementPinsImmutable`은 이력과 조회 값이 최초 claim 값과 같은지, `PlacementOneInFlight`는 진행 중 run이 한 개 이하인지 확인한다. `PlacementLegacyExecution`은 기존 실행 진입점의 노드 범위와 웹훅 claim 시점의 준비 상태를 확인한다.
+구현 기준 `366dc6447e0dd15d91b78341f241d16babc0e9cb`. `RoutineRunPlacement.cfg`는 한 루틴과 최대 두 run을 탐색한다. 정의 편집과 레지스트리 상태 변경은 claim 및 종료 사이에 발생할 수 있다. 정기·수동·웹훅 claim은 같은 in-flight 자리를 사용한다. `PlacementPinsImmutable`은 이력과 조회 값이 최초 claim 값과 같은지, `PlacementOneInFlight`는 진행 중 run이 한 개 이하인지 확인한다. `PlacementLegacyExecution`은 기존 실행 진입점의 노드 범위와 웹훅 claim 시점의 준비 상태를 확인한다.
 
-`execution_node`는 nullable 문자열이다. POST에서 생략하면 무지정으로 저장되고, PATCH에서 생략하면 기존 값을 유지한다. `null`과 공백 문자열은 값을 지운다. 정확한 instance ID가 label보다 우선하며, 여러 노드에서 발견된 label은 `ambiguous`로 기록한다. 원격 노드의 heartbeat는 등록 상태를 알려준다. 원격 런타임 준비 여부와 스크립트 로드 전 웹훅 claim의 준비 여부는 `null`로 기록한다. 선택한 노드를 사용하지 못하면 `placement_inactive`를 기록한다.
+`execution_node`는 nullable 문자열이다. POST에서 생략하면 무지정으로 저장되고, PATCH에서 생략하면 기존 값을 유지한다. `null`과 공백 문자열은 값을 지운다. 정확한 instance ID가 label보다 우선하며, 단일 활성(로컬 또는 유효 heartbeat의 online) 노드가 일치하면 잔여 offline 행을 무시하고 그 노드를 선택한다. 활성 노드가 둘 이상이거나 활성 노드 없이 여러 offline 노드에서 발견된 label은 `ambiguous`로 기록한다. 원격 노드의 heartbeat는 등록 상태를 알려준다. 원격 런타임 준비 여부와 스크립트 로드 전 웹훅 claim의 준비 여부는 `null`로 기록한다. 선택한 노드를 사용하지 못하면 `placement_inactive`를 기록한다.
 
 TLC 1.7.4는 고유 상태 142,350개를 탐색했고 세 불변식을 모두 통과했다.
 
