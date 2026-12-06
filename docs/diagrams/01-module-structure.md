@@ -198,7 +198,6 @@ package "Providers  (src/services/)" as ProvidersPkg #Cornsilk {
     [gemini.rs] as Gemini
     [provider.rs\n(ProviderKind)] as Provider
     [provider_exec.rs] as ProvExec
-    [provider_runtime.rs] as ProvRT
     [session_backend.rs\n(ProcessBackend)] as SessBackend
     [tmux_wrapper.rs] as TmuxWrap
     [codex_tmux_wrapper.rs] as CodexTmuxWrap

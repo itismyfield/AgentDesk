@@ -1121,7 +1121,7 @@ host_parity:
     verdict: 같음
     owner: '명령 정책, #8120 실기'
     evidence: '`src/services/discord/commands/command_policy.rs:193–216`, `src/services/discord/commands/help.rs:83`, `src/services/discord/commands/session.rs:142`,
-      `src/services/discord/commands/receipt.rs:19`, `src/services/discord/commands/system_prompt.rs:97`, `src/services/discord/commands/skill.rs:307`,
+      `src/services/discord/commands/receipt.rs:19`, `src/services/discord/commands/system_prompt.rs:97`, `src/services/discord/commands/skill.rs`,
       `src/services/discord/commands/node.rs:292`, `src/services/discord/commands/tool_call.rs:180`, `src/services/discord/commands/sidecar.rs:10`,
       `src/services/discord/commands/config.rs:559`'
   - feature_id: null

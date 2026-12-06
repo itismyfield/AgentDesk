@@ -24,7 +24,7 @@ names another host (`host_gate.rs:20-36`), so a failed Herdr create never reads 
 | Path | Code | Model value / action |
 |---|---|---|
 | Claude TUI tmux spawn: host marker, then nonce + context | `claude/tui_session_launch.rs:86,150`; `claude.rs:1833` | Init `marker = t1`, `hostKind = tmux` |
-| Plain tmux provider spawns (nonce only) | `claude.rs:2734`; `codex.rs:1642`; `qwen.rs:62` | same tmux marker; admitted only while `.host_kind` is absent/tmux |
+| Plain tmux provider spawns (nonce only) | `claude.rs:2734`; `codex.rs:1642`; `qwen.rs:62` (removed) | same tmux marker; admitted only while `.host_kind` is absent/tmux |
 | Stat registration of the same source | `tui_prompt_dedupe/runtime_binding.rs:240-251` → `binding_events.rs:874-882` | `ResumeLogged = FALSE` (no record, `recorded = t0`) |
 | Herdr create: row Pending, host marker, nonce | `herdr_launch.rs:482-499` | `Launch` success: `marker = h2`, `hostKind = herdr` |
 | Herdr create failing after its markers | `herdr_launch.rs:531-548` (indeterminate / NotSent) | `Start = "failedcreate"` (`h1`, pane may run) |

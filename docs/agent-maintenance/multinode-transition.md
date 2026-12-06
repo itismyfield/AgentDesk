@@ -489,8 +489,7 @@
   records are keyed by host, `maintenance_job:<job>:<host>:*`, so one node's run never
   defers another's; the shared `maintenance_job:<job>:*` rows stay with leader jobs.
 - Provider CLI and tmux execution: `src/services/claude.rs`
-  (`execute_streaming_local_tmux`), `src/services/codex_tmux_wrapper.rs` (`run`),
-  `src/services/qwen_tmux_wrapper.rs` (`run`).
+  (`execute_streaming_local_tmux`) and `src/services/codex_tmux_wrapper.rs` (`run`).
 - Node-local MCP calls and credentials: `src/services/mcp_config.rs`
   (`provider_has_mcp_server`, `sync_codex_mcp_servers`),
   `src/services/memory/memento.rs` (`initialize_session`),
