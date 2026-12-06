@@ -1066,7 +1066,15 @@ mod early_hourglass {
 
     async fn accept(shared: &Arc<SharedData>, channel: ChannelId, id: u64) -> Option<Intake> {
         let request = request(channel, id);
-        ingress::intake(shared, &shared.provider, &request, Vec::new(), false, false).await
+        ingress::intake(
+            shared,
+            &shared.provider,
+            &request,
+            Vec::new(),
+            ingress::IntakeSource::Live,
+            false,
+        )
+        .await
     }
 
     fn reactions(shared: &SharedData, channel: ChannelId, id: u64) -> Vec<(char, bool)> {

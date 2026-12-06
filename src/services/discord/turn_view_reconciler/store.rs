@@ -12,6 +12,17 @@ impl TurnViewReconciler {
             .clone()
     }
 
+    pub(super) fn existing_target_lock(
+        &self,
+        target: TurnViewTarget,
+    ) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        self.target_locks
+            .lock()
+            .expect("turn view target lock registry")
+            .get(&target)
+            .cloned()
+    }
+
     pub(super) fn discard_target_locked(
         &self,
         target: TurnViewTarget,

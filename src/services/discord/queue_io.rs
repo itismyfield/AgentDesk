@@ -108,26 +108,32 @@ pub(in crate::services::discord) async fn clear_exited_early(
     channel: ChannelId,
     events: &[&crate::services::turn_orchestrator::QueueExitEvent],
 ) {
-    #[cfg(unix)]
-    {
-        // Collect the IDs before awaiting to keep callers' spawned futures Send.
-        let mut ids = Vec::new();
-        for event in events {
-            ids.push(event.intervention.message_id);
-            ids.extend(event.intervention.source_message_ids.iter().copied());
-        }
-        ids.sort_unstable();
-        ids.dedup();
-        Box::pin(input_owner::early_pending::clear_left(
-            shared,
-            channel,
-            ids,
-            "queue_exit_accept_pending",
-        ))
-        .await;
+    // Collect the IDs before awaiting to keep callers' spawned futures Send.
+    let mut ids = Vec::new();
+    for event in events {
+        ids.push(event.intervention.message_id);
+        ids.extend(event.intervention.source_message_ids.iter().copied());
     }
+    ids.sort_unstable();
+    ids.dedup();
+    clear_discarded_early(shared, channel, &ids).await;
+}
+
+pub(in crate::services::discord) async fn clear_discarded_early(
+    shared: &SharedData,
+    channel: ChannelId,
+    ids: &[MessageId],
+) {
+    #[cfg(unix)]
+    Box::pin(input_owner::early_pending::clear_left(
+        shared,
+        channel,
+        ids.iter().copied(),
+        "queue_exit_accept_pending",
+    ))
+    .await;
     #[cfg(not(unix))]
-    let _ = (shared, channel, events);
+    let _ = (shared, channel, ids);
 }
 
 pub struct CancelledInput {

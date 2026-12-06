@@ -56,12 +56,12 @@ impl TurnViewReconciler {
         noted
     }
 
-    /// Returns persisted early inputs in this channel for owner recovery.
+    /// Returns persisted early inputs for this queue namespace, optionally scoped to a channel.
     pub(in crate::services::discord) fn persisted_accept_pending(
         &self,
         shared: &SharedData,
-        channel: ChannelId,
-    ) -> Vec<MessageId> {
+        channel: Option<ChannelId>,
+    ) -> Vec<TurnViewTarget> {
         let Some(root) = runtime_store::discord_turn_view_reconciler_root() else {
             return Vec::new();
         };
@@ -69,19 +69,38 @@ impl TurnViewReconciler {
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
         };
-        let prefix = format!("{}-", channel.get());
+        let prefix = channel.map(|channel| format!("{}-", channel.get()));
         entries
             .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
             .filter_map(|entry| {
+                let file = entry.file_name();
+                let file = file.to_str()?;
+                let (channel, message) = file.strip_suffix(".json")?.split_once('-')?;
+                if prefix
+                    .as_ref()
+                    .is_some_and(|prefix| !file.starts_with(prefix.as_str()))
+                {
+                    return None;
+                }
+                let channel: u64 = channel.parse().ok()?;
+                let message: u64 = message.parse().ok()?;
                 let text = fs::read_to_string(entry.path()).ok()?;
                 let record = serde_json::from_str::<PersistedTargetState>(&text).ok()?;
-                let matches = record.channel_id == channel.get()
+                let matches = channel != 0
+                    && message != 0
+                    && record.channel_id == channel
+                    && record.message_id == message
                     && record.provider == shared.provider.as_str()
+                    && record.token_hash.as_deref() == Some(shared.token_hash.as_str())
                     && record.applied == TurnViewState::Pending.as_str()
                     && record.accept_attempt_id.is_some()
                     && record.accept_attempt_id == record.start_attempt_id;
-                (matches && record.message_id != 0).then(|| MessageId::new(record.message_id))
+                matches.then(|| {
+                    TurnViewTarget::intake_user_message(
+                        ChannelId::new(channel),
+                        MessageId::new(message),
+                    )
+                })
             })
             .collect()
     }
@@ -99,19 +118,24 @@ impl TurnViewReconciler {
     {
         const BACKOFF: time::Duration = time::Duration::from_millis(250);
         for attempt in 0..3 {
-            // A cancellation can pass while the REST add is in flight. Ingress rechecks custody.
-            let recorded = self.targets.get(&target).map(|view| view.early_accept);
-            if !recorded.unwrap_or_else(|| {
-                Self::persisted_target_path(target).is_some_and(|path| path.is_file())
-            }) {
+            // The PUT can hold the target lock before an early view exists in memory or on disk.
+            let lock = self.existing_target_lock(target).or_else(|| {
+                let recorded = self.targets.get(&target).map(|view| view.early_accept);
+                recorded
+                    .unwrap_or_else(|| {
+                        Self::persisted_target_path(target).is_some_and(|path| path.is_file())
+                    })
+                    .then(|| self.target_lock(target))
+            });
+            let Some(lock) = lock else {
                 return;
-            }
+            };
             let done = {
-                let lock = self.target_lock(target);
                 let _guard = lock.lock().await;
                 self.settle_early_locked(shared, target, &desired, source, &lock)
                     .await
             };
+            drop(lock);
             if !self.targets.contains_key(&target) {
                 self.prune_target_lock_if_idle(target);
             }

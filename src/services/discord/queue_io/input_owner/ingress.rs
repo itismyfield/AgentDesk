@@ -396,13 +396,21 @@ pub(crate) async fn owner_will_take(
     Ok(execution.owner_takes(origin) && installed(handle).await?)
 }
 
+/// Local arrivals carry raw reply context. Drains and remote deliveries carry encoded context.
+#[derive(Clone, Copy)]
+pub enum IntakeSource {
+    Live,
+    QueuedDrain,
+    RoutedWorker,
+}
+
 /// The live and worker seam: the owner admits the exact original, never a callback.
 pub async fn intake(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     request: &crate::services::cluster::intake_turn::IntakeRequest,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    durable_context: bool,
+    source: IntakeSource,
     uploads_pending: bool,
 ) -> Option<Intake> {
     if EXISTING_RETRY.try_with(|value| *value).unwrap_or(false) {
@@ -415,6 +423,16 @@ pub async fn intake(
             .await
             .allowed_bot_ids
             .contains(&request.request_owner.get());
+    let (durable_context, live) = match source {
+        IntakeSource::Live => (false, true),
+        IntakeSource::QueuedDrain => (true, false),
+        IntakeSource::RoutedWorker => (
+            true,
+            crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext::is_routed_live(
+                request.reply_context.as_deref(),
+            ),
+        ),
+    };
     let raw = (shared.router_ports.owned_original)(request, bot, uploads, durable_context);
     admit_raw(
         shared,
@@ -422,7 +440,7 @@ pub async fn intake(
         request.channel_id,
         &raw,
         uploads_pending,
-        !durable_context,
+        live,
     )
     .await
 }

@@ -1,5 +1,5 @@
 //! The first live human input of an idle owner gets a Pending reaction before wake.
-use std::{future::Future, sync::Arc};
+use std::{collections::HashSet, future::Future, sync::Arc};
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
@@ -67,15 +67,19 @@ pub(crate) async fn clear_left(
     ids: impl IntoIterator<Item = MessageId>,
     source: &'static str,
 ) {
-    let mailbox = shared.mailbox(channel);
     for message in ids {
         let target = TurnViewTarget::intake_user_message(channel, message);
         Box::pin(shared.turn_view_reconciler.settle_accept_pending(
             shared,
             target,
             || async {
-                matches!(owner_holds(&mailbox, message.get()).await, Ok(false))
-                    .then_some(TurnViewState::None)
+                let left = match shared.mailbox_peek(channel) {
+                    Some(mailbox) => {
+                        matches!(owner_holds(&mailbox, message.get()).await, Ok(false))
+                    }
+                    None => true,
+                };
+                left.then_some(TurnViewState::None)
             },
             source,
         ))
@@ -86,8 +90,45 @@ pub(crate) async fn clear_left(
 pub async fn sweep_boot(shared: &SharedData, channel: ChannelId) {
     let ids = shared
         .turn_view_reconciler
-        .persisted_accept_pending(shared, channel);
+        .persisted_accept_pending(shared, Some(channel))
+        .into_iter()
+        .map(|target| target.message_id);
     clear_left(shared, channel, ids, "boot_accept_pending_sweep").await;
+}
+
+/// A committed queue exit can leave only the persisted early reaction to recover.
+pub(crate) async fn sweep_boot_outside_recovery(
+    shared: &SharedData,
+    recovering: &HashSet<ChannelId>,
+) {
+    for target in shared
+        .turn_view_reconciler
+        .persisted_accept_pending(shared, None)
+    {
+        let channel = target.channel_id;
+        if recovering.contains(&channel) {
+            continue;
+        }
+        let persistence = crate::services::discord::queue_dispatch::persistence_context(
+            shared,
+            &shared.provider,
+            channel,
+        );
+        if shared
+            .mailbox(channel)
+            .v2_adopt_kept_file(&persistence, channel)
+            .await
+            == Ok(true)
+        {
+            clear_left(
+                shared,
+                channel,
+                [target.message_id],
+                "boot_accept_pending_sweep",
+            )
+            .await;
+        }
+    }
 }
 
 async fn owner_holds(handle: &ChannelMailboxHandle, message: u64) -> Result<bool, String> {

@@ -52,8 +52,15 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                 preserve_on_cancel: true,
             };
             assert_eq!(
-                input_ingress::intake(&shared, &shared.provider, &request, vec![], false, false)
-                    .await,
+                input_ingress::intake(
+                    &shared,
+                    &shared.provider,
+                    &request,
+                    vec![],
+                    input_ingress::IntakeSource::Live,
+                    false
+                )
+                .await,
                 Some(input_ingress::Intake::Accepted),
             );
             let mut report = ClearReport::default();
