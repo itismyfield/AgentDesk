@@ -246,26 +246,18 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
     Ok(())
 }
 
-/// How an execution actually ended; a hand-off or retry that keeps the execution is not one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TerminalOutcome {
-    Completed,
-    Cancelled,
-    Failed,
-    Empty,
-}
-
-impl TerminalOutcome {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Completed => "completed",
-            Self::Cancelled => "cancelled",
-            Self::Failed => "failed",
-            Self::Empty => "empty",
-        }
+enum_labels!(
+    /// How an execution actually ended; a hand-off or retry that keeps the execution is not one.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TerminalOutcome {
+        Completed => "completed",
+        Cancelled => "cancelled",
+        Failed => "failed",
+        Empty => "empty",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 /// The receipt an execution leaves on its `turns` row, independent of any answer text.
 pub struct TurnReceipt<'a> {

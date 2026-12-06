@@ -5,7 +5,7 @@ Counterexamples were replayed against that code; dispositions are below. Recheck
 implementation on base `3cbd2b04f9`: `LaunchRefused` now ends the turn, as the launch's refusal does in
 code, instead of holding and arming the front (see "Implementation check").
 
-The Codex canary channel (`codex_tui::canary`, channel 1509350778043895902) runs on Herdr. Its hosted row
+The Codex canary channel (`codex_tui::canary::CANARY_CHANNEL`) runs on Herdr. Its hosted row
 is Retired, its spawn nonce marker is gone, and the binding log still ends its codex ownership records with
 a tmux-era `verified` context. Herdr launches write no ownership record (`source_policy` None), so that pin
 is permanent.
