@@ -1506,10 +1506,11 @@ esac
         start = text.index("EXEMPT = {")
         classifier.write_text(text[:start] + "EXEMPT = {}\n_UNUSED_EXEMPT = {" + text[start + len("EXEMPT = {"):])
 
-    def native(self, ran, exit_code=0, phase=None, reset=True, platform="macos", runner="github-hosted"):
+    def native(self, ran, exit_code=0, phase=None, reset=True, platform="macos", runner="github-hosted",
+               runner_temp=None):
         import shutil
         self.write("junit.xml", junit([(n, "", 0.1) for n in ran]))
-        temp = self.dir / "runner"
+        temp = runner_temp if runner_temp is not None else self.dir / "runner"
         if reset:
             shutil.rmtree(temp, ignore_errors=True)
             temp.mkdir()
@@ -1654,6 +1655,30 @@ esac
         for runner in ("github-hosted", "self-hosted"):
             with self.subTest(runner=runner):
                 self.check_both_archives(runner)
+
+    def test_windows_prepare_plans_both_archives_with_spaces_in_their_paths(self):
+        # Apply Windows default text newlines in the archive CLI subprocess.
+        sitecustomize = self.write("windows-python/sitecustomize.py", r"""
+from pathlib import Path
+import sys
+
+if sys.argv[1:2] == ["archive"]:
+    write_text = Path.write_text
+
+    def windows_write_text(path, text, encoding=None, errors=None, newline=None):
+        newline = "\r\n" if newline is None else newline
+        return write_text(path, text, encoding=encoding, errors=errors, newline=newline)
+
+    Path.write_text = windows_write_text
+""")
+        runner_temp = self.dir / "Windows runner"
+        with mock.patch.dict(os.environ, PYTHONPATH=str(sitecustomize.parent)):
+            rc, out, _ = self.native(["m::a", "m::health_b", "m::health_pg_c"], phase="prepare",
+                                     platform="windows", runner_temp=runner_temp)
+        self.assertEqual(rc, 0, out)
+        plan = json.loads((runner_temp / "nextest/plan/plan.json").read_text())
+        self.assertEqual([archive["file"] for archive in plan["identity"]["archives"]],
+                         ["lib-tests.tar.zst", f"lib-tests-{self.UPPER}.tar.zst"])
 
     def check_both_archives(self, runner):
         self.upper_ran(["moved::up"])
