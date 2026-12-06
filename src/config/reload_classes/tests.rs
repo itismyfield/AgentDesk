@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::de::{self, DeserializeOwned, Visitor};
 
 use super::*;
-use crate::config::{Config, RoutinesConfig};
+use crate::config::{Config, PoliciesConfig, RoutinesConfig};
 
 /// Captures the serde field names a derived `Deserialize` asks for, without values.
 struct FieldProbe<'a>(&'a mut Option<&'static [&'static str]>);
