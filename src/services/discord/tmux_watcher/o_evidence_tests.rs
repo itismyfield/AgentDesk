@@ -5,7 +5,7 @@ use crate::services::discord::inflight::{
     InflightTurnIdentity, load_inflight_state, save_inflight_state,
 };
 use crate::services::discord::outbound::o_delivery_evidence::tests::{
-    Fixture, ORPHAN_PG_CHECKED, bounded, force_seam_stall,
+    Fixture, TERMINAL_READBACK_CHECKED, bounded, force_seam_stall,
 };
 use std::sync::atomic::Ordering;
 
@@ -23,12 +23,14 @@ async fn plan_denial(
         return;
     }
 
-    let checked = Arc::new(tokio::sync::Notify::new());
-    let run = ORPHAN_PG_CHECKED.scope(checked.clone(), run);
+    let (checked, mut readback) = tokio::sync::mpsc::unbounded_channel();
+    let run = TERMINAL_READBACK_CHECKED.scope(checked, run);
     tokio::pin!(run);
     tokio::select! {
         () = &mut run => panic!("terminal plan ended before checking the orphan's receipts"),
-        () = checked.notified() => {}
+        _ = crate::test_support::wait::await_within(
+            readback.recv(), crate::test_support::wait::WAIT_CAP,
+        ) => {}
     }
     // The exact GET and the empty PG result have both been processed. Expire the evidence
     // window, then let the plan finish and flush its DLQ writes with a running clock.
