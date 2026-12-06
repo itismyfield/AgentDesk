@@ -17,6 +17,7 @@ use super::loader::{
     RoutineTickRoutine, RoutineTickRun,
 };
 use super::migrated::{is_migrated_launchd_script_ref, validate_migrated_launchd_activation};
+use super::run_diagnostics::{self, RunEntryPath};
 use super::store::{ClaimedRoutineRun, RoutineStore, terminal_failure_should_pause};
 
 #[derive(Debug, Clone, Serialize)]
@@ -31,19 +32,34 @@ pub struct RoutineRunOutcome {
     pub fresh_context_guaranteed: bool,
 }
 
-pub async fn run_due_tick(
+pub struct DueTickOptions<'a> {
+    pub max_due_per_tick: u32,
+    pub instance_id: Option<&'a str>,
+}
+
+impl From<u32> for DueTickOptions<'_> {
+    fn from(max_due_per_tick: u32) -> Self {
+        Self {
+            max_due_per_tick,
+            instance_id: None,
+        }
+    }
+}
+
+pub async fn run_due_tick<'a>(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
     routine_dirs: &[PathBuf],
     agent_executor: Option<&RoutineAgentExecutor>,
     discord_logger: Option<&RoutineDiscordLogger>,
-    max_due_per_tick: u32,
+    options: impl Into<DueTickOptions<'a>>,
     pause_on_terminal_failure: bool,
 ) -> Result<Vec<RoutineRunOutcome>> {
-    let claimed = store.claim_due_runs(max_due_per_tick).await?;
+    let options = options.into();
+    let claimed = store.claim_due_runs(options.max_due_per_tick).await?;
     let mut outcomes = Vec::with_capacity(claimed.len());
     for run in claimed {
-        super::run_diagnostics::started(store, &run).await;
+        run_diagnostics::started(store, &run, RunEntryPath::Scheduled, options.instance_id).await;
         match execute_claimed_script_run(
             store,
             loader,
@@ -56,7 +72,7 @@ pub async fn run_due_tick(
         .await
         {
             Ok(Some(outcome)) => {
-                super::run_diagnostics::outcome(store, &outcome).await;
+                run_diagnostics::outcome(store, &outcome).await;
                 if let Some(logger) = discord_logger {
                     logger.log_run_outcome(store, &outcome).await;
                 }
@@ -96,7 +112,7 @@ pub async fn poll_agent_turns(
         .poll_agent_runs(store, max_per_tick, pause_on_terminal_failure)
         .await?;
     for outcome in &outcomes {
-        super::run_diagnostics::outcome(store, outcome).await;
+        run_diagnostics::outcome(store, outcome).await;
     }
     Ok(outcomes)
 }

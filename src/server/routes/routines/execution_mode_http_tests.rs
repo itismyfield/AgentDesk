@@ -411,7 +411,14 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
         "",
     )
     .await;
-    assert_eq!(history["runs"].as_array().unwrap().len(), 2);
+    let history = history["runs"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    let run = history.iter().find(|run| run["id"] == run_id).unwrap();
+    let started = run["discord_log_sections"]["started"].as_str().unwrap();
+    assert!(
+        started.lines().any(|line| line == "entry_path: hook"),
+        "{started}"
+    );
     pool.close().await;
     db.drop().await;
 }
