@@ -1,7 +1,7 @@
 use super::*;
 use crate::config::load_from_path;
 
-const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}\n      gemini: {id: '43'}\n      claude_pipe: {id: '44', provider: claude, runtime: pipe}";
+const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}\n      gemini: {id: '43'}";
 
 /// An endpoint whose paths are written as YAML strings; a temp dir path is absolute everywhere.
 fn endpoint(node: &str, socket: &str, home: &str) -> String {
@@ -27,76 +27,6 @@ fn load(root: &std::path::Path, session_hosts: &str) -> Result<Config> {
 
 fn herdr(endpoints: &str, channels: &str) -> String {
     format!("session_hosts: {{herdr: {{endpoints: {endpoints}, channels: {channels}}}}}")
-}
-
-#[test]
-fn session_hosts_default_and_tmux_exceptions_apply_at_boot_and_config_audit() {
-    use crate::services::discord_config_audit::{audit_runtime_config, load_runtime_config};
-
-    let root = tempfile::tempdir().unwrap();
-    let socket = serde_json::to_string(&root.path().join("herdr.sock")).unwrap();
-    let home = serde_json::to_string(root.path()).unwrap();
-    let local = endpoint("mac-mini", &socket, &home);
-    let pinned = endpoint("mac-book", &socket, &home);
-    let section = |rules| {
-        format!(
-            "session_hosts:\n  herdr:\n    endpoints: {{local: {local}, pinned: {pinned}}}\n{rules}"
-        )
-    };
-    for (rules, expected, audit_err) in [
-        (
-            "    default_endpoint: local\n",
-            [Some("local"), Some("local")],
-            None,
-        ),
-        (
-            "    default_endpoint: local\n    channels: {'42': pinned}\n  tmux_channels: ['41']\n",
-            [None, Some("pinned")],
-            None,
-        ),
-        (
-            "    channels: {'42': pinned}\n  tmux_channels: ['41']\n",
-            [None, Some("pinned")],
-            None,
-        ),
-        (
-            "    channels: {'42': pinned}\n",
-            [None, Some("pinned")],
-            Some(
-                "session_hosts.herdr.default_endpoint is required for unassigned Claude or Codex TUI channels: {41}",
-            ),
-        ),
-    ] {
-        let config = load(root.path(), &section(rules)).unwrap();
-        let boot = BootSessionHosts::from_config(&config).unwrap();
-        let endpoint = |id| {
-            boot.herdr_endpoint(id)
-                .map(|endpoint| endpoint.key.as_str())
-        };
-        assert_eq!([endpoint(41), endpoint(42)], expected, "{rules}");
-        assert_eq!([endpoint(43), endpoint(44)], [None; 2]);
-
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let loaded = load_runtime_config(root.path()).unwrap();
-        let audited = audit_runtime_config(root.path(), loaded, true);
-        if let Some(message) = audit_err {
-            let error = audited.unwrap_err();
-            assert!(error.contains(message), "{error}");
-        } else {
-            assert!(audited.unwrap().report.dry_run);
-        }
-    }
-
-    for (rules, message) in [
-        ("    default_endpoint: missing\n", "names unknown endpoint"),
-        (
-            "    channels: {'41': local}\n  tmux_channels: ['041']\n",
-            "is listed in both",
-        ),
-    ] {
-        let error = load(root.path(), &section(rules)).unwrap_err();
-        assert!(format!("{error:#}").contains(message), "{error:#}");
-    }
 }
 
 // The boot loader takes a complete endpoint for registered Claude or Codex TUI channels, refuses

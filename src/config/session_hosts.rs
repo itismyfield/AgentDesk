@@ -208,7 +208,7 @@ fn validate_effective(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>>
 }
 
 /// The explicit config audit requires every Claude or Codex TUI channel to have a host policy.
-pub(crate) fn audit_tui_hosts(config: &Config) -> Result<()> {
+pub fn audit_tui_hosts(config: &Config) -> Result<()> {
     if config.session_hosts.herdr.default_endpoint.is_none() {
         let effective = normalized(config)?;
         let unassigned =
