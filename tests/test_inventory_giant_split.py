@@ -44,6 +44,11 @@ def _write(root: Path, rel: str, body: str) -> None:
 
 
 class RoutineStoreSplitTest(unittest.TestCase):
+    def test_routine_store_run_heartbeat_extraction(self) -> None:
+        store = REPO_ROOT / "src/services/routines/store.rs"
+        prod, _ = GEN.split_prod_test_lines(store.read_text(encoding="utf-8"))
+        self.assertLessEqual(prod, 2950)
+
     def test_owned_session_recording_is_defined_once_in_agent_start(self) -> None:
         parent = REPO_ROOT / "src/services/routines/store.rs"
         children = parent.with_suffix("")
