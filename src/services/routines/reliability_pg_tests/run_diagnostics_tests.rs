@@ -2,6 +2,7 @@ use super::*;
 use crate::services::discord::health::routine_ports::{
     build_routine_agent_executor, build_routine_discord_logger,
 };
+use crate::services::routines::DueTickOptions;
 use serde_json::json;
 
 const COMPLETE_SCRIPT: &str = "agentdesk.routines.register({name:'fixture',tick(ctx){return {action:'complete',result:{ok:true}};}});";
@@ -27,6 +28,20 @@ fn routine_api_state(
         broadcast_tx,
         health_registry: None,
         cluster_instance_id: cluster_instance_id.map(str::to_owned),
+    }
+}
+
+fn assert_run_start(section: &Value, run_id: &str, entry_path: &str, node: &str) {
+    let started = section.as_str().unwrap();
+    for field in [
+        format!("instance_id: {node}"),
+        format!("run_id: {run_id}"),
+        format!("entry_path: {entry_path}"),
+    ] {
+        assert!(
+            started.lines().any(|line| line == field.as_str()),
+            "missing {field}: {started}"
+        );
     }
 }
 
@@ -64,17 +79,12 @@ async fn manual_run_history_records_processing_node_pg() {
     assert_eq!(runs.len(), 1);
     let run = &runs[0];
     assert_eq!(response["outcome"]["run_id"], run["id"]);
-    let started = run["discord_log_sections"]["started"].as_str().unwrap();
-    for field in [
-        format!("instance_id: {node}"),
-        format!("run_id: {}", run["id"].as_str().unwrap()),
-        "entry_path: manual".into(),
-    ] {
-        assert!(
-            started.lines().any(|line| line == field),
-            "missing {field}: {started}"
-        );
-    }
+    assert_run_start(
+        &run["discord_log_sections"]["started"],
+        run["id"].as_str().unwrap(),
+        "manual",
+        node,
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -305,6 +315,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
     std::fs::write(&path, COMPLETE_SCRIPT).unwrap();
     let script = loader.load_script(root.path(), &path).unwrap();
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
+    let scheduled_node = "fixture-scheduled-instance";
     for manual in [false, true] {
         let mut definition =
             new_routine(if manual { "manual" } else { "due" }, None, Some("8117999"));
@@ -327,7 +338,10 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
                     &[root.path().into()],
                     None,
                     Some(&logger),
-                    1,
+                    DueTickOptions {
+                        max_due_per_tick: 1,
+                        instance_id: Some(scheduled_node),
+                    },
                     false
                 )
                 .await
@@ -346,6 +360,12 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
         assert_eq!(updates, 4, "each diagnostic section is stored once");
         let sections = runs[0].discord_log_sections.as_object().unwrap();
         assert_eq!(sections.len(), 4, "{sections:?}");
+        let (entry_path, node) = if manual {
+            ("manual", "unknown")
+        } else {
+            ("scheduled", scheduled_node)
+        };
+        assert_run_start(&sections["started"], &runs[0].id, entry_path, node);
         assert!(
             runs[0].discord_message_id.is_none(),
             "diagnostics have no Discord message"
@@ -357,36 +377,53 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
         assert_eq!(outbox, 0, "successful diagnostics must enqueue no notice");
     }
     insert_boot_agent(&pool).await;
-    let claimed = claim_boot_agent_run(&store).await;
-    crate::services::routines::run_diagnostics::started(&store, &claimed).await;
-    let run_id = claimed.run_id.clone();
-    let routine_id = claimed.routine_id.clone();
+    let mut definition = new_routine("deferred-diagnostics", Some("boot-agent"), None);
+    let path = root.path().join(&definition.script_ref);
+    std::fs::write(
+        &path,
+        "agentdesk.routines.register({name:'deferred',tick(){return {action:'agent',prompt:'fixture'};}});",
+    )
+    .unwrap();
+    definition.script_ref = loader.load_script(root.path(), &path).unwrap();
+    let routine = store.attach_routine(definition).await.unwrap();
     let executor = build_routine_agent_executor(
         Arc::new(pool.clone()),
         Some(Arc::new(HealthRegistry::new())),
         60,
     );
-    let deferred = executor
-        .start_agent_run(
-            &store,
-            claimed,
-            "fixture".into(),
-            None,
-            None,
-            None,
-            None,
-            false,
-        )
-        .await
-        .unwrap();
-    assert_eq!(deferred.status, "deferred");
-    retry_deferred_start(&pool, &run_id, Utc::now() - Duration::minutes(11)).await;
+    let deferred = run_due_tick(
+        &store,
+        &loader,
+        &[root.path().into()],
+        Some(&executor),
+        Some(&logger),
+        1,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(deferred.len(), 1);
+    assert_eq!(deferred[0].status, "deferred");
+    let runs = store.list_runs(&routine.id, 10).await.unwrap();
+    let outcome = runs[0].discord_log_sections["outcome"].as_str().unwrap();
+    assert!(
+        outcome
+            .lines()
+            .any(|line| line == "deferred_reason: provider_not_ready"),
+        "{outcome}"
+    );
+    retry_deferred_start(
+        &pool,
+        &deferred[0].run_id,
+        Utc::now() - Duration::minutes(11),
+    )
+    .await;
     let outcomes = crate::services::routines::poll_agent_turns(&store, &executor, 10, false)
         .await
         .unwrap();
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].status, "failed");
-    let runs = store.list_runs(&routine_id, 10).await.unwrap();
+    let runs = store.list_runs(&routine.id, 10).await.unwrap();
     assert!(
         runs[0].discord_log_sections["outcome"]
             .as_str()
