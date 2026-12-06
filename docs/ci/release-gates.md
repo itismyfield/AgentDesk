@@ -197,7 +197,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 
 ### Always-on (필터 없음)
 
-- **Full tests** / **PostgreSQL tests** / **High-risk recovery** 는 CI Main에서 경로 필터 없이 실행한다. `reuse_pr_sweep`가 검증한 증거를 발행하면 이를 사용하고, 그 외에는 `rust_build`가 계획한 뒤 `rust_tests`와 `test_evidence`가 이어 실행된다. 수동 dispatch는 전체 스윕을 실행한다.
+- **Full tests** / **PostgreSQL tests** / **High-risk recovery** 는 CI Main에서 경로 필터 없이 실행한다. `reuse_pr_sweep`가 검증한 증거를 발행하면 이를 사용하고, 그 외에는 `Rust tests build and plan`(`rust_build`)이 계획한 뒤 `rust_tests`와 `test_evidence`가 이어 실행된다. 수동 dispatch는 전체 스윕을 실행한다.
 - 커밋 경로가 gate를 닫지 않는다. 실패·취소·skip된 worker는 `test_evidence`와 run 결론에서 success로 바뀌지 않는다.
 - main/nightly job 이름은 PR 필수 check `CI required`와 겹치지 않는다. 워크플로 이름은 check 이름을 구분하지 않아 같은 SHA에 경쟁 게시가 생기므로, `check-ci-runner-hardening.sh`가 트리거와 무관하게 유효 이름(job ID·matrix 접미사 포함)으로 강제한다(#5083).
 
