@@ -358,6 +358,7 @@ async fn t1_t8_queue_only_message_holds_both_surfaces_and_keeps_retry_origin() {
         fetch_failures: 1,
         deferred_rearms: 3,
         armed_at,
+        phase2_window: false,
     };
     fx.shared
         .catch_up_retry_pending

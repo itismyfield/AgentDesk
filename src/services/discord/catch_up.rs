@@ -994,6 +994,7 @@ mod catch_up_recovery_tests {
                 fetch_failures: 2,
                 deferred_rearms: 0,
                 armed_at: older_armed_at,
+                phase2_window: false,
             },
         );
 
@@ -1004,6 +1005,7 @@ mod catch_up_recovery_tests {
                 fetch_failures: 1,
                 deferred_rearms: 0,
                 armed_at: newer_armed_at,
+                phase2_window: false,
             },
         )]);
 
@@ -1309,6 +1311,7 @@ mod catch_up_recovery_tests {
                 fetch_failures: 1,
                 deferred_rearms: 0,
                 armed_at,
+                phase2_window: false,
             };
             let retry_checkpoints = HashMap::from([(channel_id, retry_state)]);
 
@@ -1347,6 +1350,7 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT,
             armed_at,
+            phase2_window: false,
         };
         assert!(
             rearm_catch_up_retry_after_defer(
@@ -1376,6 +1380,7 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT - 1,
             armed_at,
+            phase2_window: false,
         };
         assert_eq!(
             rearm_catch_up_retry_after_defer(
@@ -1404,6 +1409,7 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT + 1,
             armed_at: Instant::now(),
+            phase2_window: false,
         };
         shared.catch_up_retry_pending.insert(channel_id, hold);
         let finish = super::retry_state::finish_hold_scan;
