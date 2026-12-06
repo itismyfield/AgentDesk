@@ -13,7 +13,7 @@ use crate::services::claude_tui::composer_lock::{
 use crate::services::claude_tui::startup_dialog::{
     ClaudeStartupDialog, TrustMenu, detect_claude_startup_dialog,
 };
-use crate::services::session_host::{HostKey, KeyOutcome, PinnedInput};
+use crate::services::session_host::{HostKey, KeyOutcome, PinnedInput, TmuxHost};
 use crate::services::tui_input::submission_tmux::guarded::PaneIdentity;
 use std::time::Duration;
 
@@ -163,7 +163,7 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
             if PaneIdentity::observe(session).as_ref() != Some(pin) {
                 return None;
             }
-            let capture = pane.ok(&["capture-pane", "-p", "-t", pane.target(), "-S", "-80"])?;
+            let capture = TmuxHost.capture_bounded(session, -80, Duration::from_secs(5))?;
             (PaneIdentity::observe(session).as_ref() == Some(pin)
                 && detect_claude_startup_dialog(&capture).as_ref() == Some(dialog))
             .then_some(capture)
