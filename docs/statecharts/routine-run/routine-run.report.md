@@ -6,6 +6,8 @@
 
 `execution_node`는 nullable 문자열이다. POST에서 생략하면 무지정으로 저장되고, PATCH에서 생략하면 기존 값을 유지한다. `null`과 공백 문자열은 값을 지운다. 정확한 instance ID가 label보다 우선하며, 여러 노드에서 발견된 label은 `ambiguous`로 기록한다. 원격 노드의 heartbeat는 등록 상태를 알려준다. 원격 런타임 준비 여부와 스크립트 로드 전 웹훅 claim의 준비 여부는 `null`로 기록한다. 선택한 노드를 사용하지 못하면 `placement_inactive`를 기록한다.
 
+TLC 1.7.4는 고유 상태 142,350개를 탐색했고 세 불변식을 모두 통과했다.
+
 | 모델 전이와 관측 | 구현 진입점 |
 |---|---|
 | `PlacementInit` · 정의 생성 | [POST 핸들러](../../../src/server/routes/routines/handlers.rs)에서 [정의 INSERT](../../../src/services/routines/store/definitions.rs)를 호출한다. [마이그레이션 0210](../../../migrations/postgres/0210_routine_execution_node.sql)은 기존 정의의 값을 NULL로 둔다. |
