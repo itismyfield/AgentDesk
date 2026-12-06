@@ -9,10 +9,10 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
 use super::super::SESSION_CLEARED_RESPONSE;
-use super::clear_channel_session_state;
+use super::clear_audit::ClearCommand;
 use super::clear_persist_failure_tests::{queue_len, seed_backlog, session_state};
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
-use crate::services::discord::{SharedData, make_shared_data_for_tests_with_storage};
+use crate::services::discord::{Data, SharedData, make_shared_data_for_tests_with_storage};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::provider_teardown::test_support::FakeTmux;
 use crate::services::tui_o::store::{clear_end, codex_end};
@@ -27,9 +27,36 @@ fn cleared(discarded: usize) -> String {
 
 async fn clear(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) -> String {
     let http = Arc::new(serenity::Http::new(""));
+    let data = Data {
+        shared: shared.clone(),
+        token: String::new(),
+        provider: provider.clone(),
+    };
+    ClearCommand::Slash
+        .run(&http, &data, channel, UserId::new(1))
+        .await
+        .expect("a clear always commits")
+        .reply()
+}
 
-    let clear = clear_channel_session_state(&http, shared, provider, channel, "/clear");
-    clear.await.expect("a clear always commits").reply()
+async fn assert_reset_audit(pool: &sqlx::PgPool, key: &str, channel: ChannelId, outcome: &str) {
+    let audits: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT actor, detail FROM audit_logs
+         WHERE action = 'reset' AND entity_type = 'session' AND entity_id = $1",
+    )
+    .bind(key)
+    .fetch_all(pool)
+    .await
+    .expect("read the reset audit");
+    assert_eq!(
+        audits,
+        [(
+            "1".into(),
+            serde_json::json!({
+                "channel_id": channel.to_string(), "command": "/clear", "outcome": outcome
+            })
+        )]
+    );
 }
 
 async fn stored_selectors(pool: &sqlx::PgPool, key: &str) -> (Option<String>, Option<String>) {
@@ -162,6 +189,7 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
         let reply = clear(&shared, &provider, channel).await;
 
         assert_eq!(reply, cleared(1), "{provider:?}");
+        assert_reset_audit(&pool, &managed.key, channel, "cleared").await;
         assert!(
             token.cancelled.load(Ordering::SeqCst),
             "{provider:?}: the turn stops"
@@ -397,6 +425,7 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
         let reply = clear(&shared, &provider, thread).await;
 
         assert!(reply.contains(END_UNCONFIRMED), "{n}: {reply}");
+        assert_reset_audit(&pool, &managed.key, thread, "partial").await;
         assert!(
             managed.untouched(),
             "{n}: no guessed process end or tmux kill"

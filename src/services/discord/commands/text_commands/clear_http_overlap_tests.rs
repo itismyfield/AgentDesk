@@ -368,11 +368,24 @@ fn overlap(path: &str, orders: &[&str]) {
                 .unwrap_or_default();
             if order == "clear-first" {
                 assert_eq!(detail, "transition busy", "{order}: {reply}");
-                let row = herdr::row(&node.pool, &herdr_key(&node).await).await;
+                let key = herdr_key(&node).await;
+                let row = herdr::row(&node.pool, &key).await;
                 assert_eq!(
                     row.map(|row| row.0),
                     Some(herdr::HostedState::Retired),
                     "{order}"
+                );
+                let audits: Vec<(String, String, String, Value)> = sqlx::query_as(
+                    "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'reset'",
+                )
+                .fetch_all(&node.pool)
+                .await
+                .expect("read clear audit");
+                assert_eq!(
+                    audits,
+                    [("session".into(), key, "1".into(), json!({
+                        "channel_id": CHANNEL.to_string(), "command": "!clear", "outcome": "cleared"
+                    }))],
                 );
             }
             node.finish().await;
