@@ -287,6 +287,7 @@
         "src/services/qwen.rs": 1,
         "src/services/qwen/session_lifecycle.rs": 8,
         "src/services/qwen_tmux_wrapper.rs": 3,
+        "src/services/stream_json_cli/child_ownership/unix.rs": 1,
         "src/services/tmux_common.rs": 7,
         "src/services/tmux_common/spawn_markers.rs": 3,
         "src/services/tmux_diagnostics.rs": 2,

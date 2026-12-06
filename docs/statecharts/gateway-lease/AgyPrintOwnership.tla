@@ -9,7 +9,7 @@ vars == <<generation, phase, record, live, requests, confirmed>>
 Local == 0..1
 Controls == 2..4
 Groups == Local \cup Controls
-Empty == "empty"
+Empty == 5
 
 Init == /\ generation = 0 /\ phase = "boot" /\ record = Empty
         /\ live = Controls /\ requests = {} /\ confirmed = FALSE
