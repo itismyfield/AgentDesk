@@ -268,12 +268,15 @@ async fn publish_shared_delivery(
     posted_ms: u64,
 ) -> anyhow::Result<()> {
     use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
-    let origins = crate::services::discord::receipt_settle::delivery_origins(
-        channel,
-        captured.id,
-        &captured.source_ids,
-    )
-    .collect::<Vec<_>>();
+    let mut sources = read_ledger(provider, channel).map_or_else(Vec::new, |ledger| {
+        ledger.absorbed_by_episode(captured.id, &captured.nonce)
+    });
+    sources.extend(&captured.source_ids);
+    sources.sort_unstable();
+    sources.dedup();
+    let origins =
+        crate::services::discord::receipt_settle::delivery_origins(channel, captured.id, &sources)
+            .collect::<Vec<_>>();
     let confirmed_at = i64::try_from(posted_ms)
         .ok()
         .and_then(chrono::DateTime::from_timestamp_millis)
@@ -295,7 +298,7 @@ async fn publish_shared_delivery(
     .await
 }
 
-/// Unknowns stay durable until another eligible projection call; quiet sweeps need not call here.
+/// Retain captured inputs while proof or receipt publication is pending, including on quiet sweeps.
 pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64) {
     let Some(path) = path(provider, channel) else {
         return;

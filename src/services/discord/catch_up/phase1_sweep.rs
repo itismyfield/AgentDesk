@@ -108,17 +108,24 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
             }
         }
 
-        let messages = match fetch_messages(
+        let messages = fetch_messages(
             context,
             candidate,
             fetch_mode,
             retry_state,
             incomplete_recent_channels,
         )
-        .await
-        {
-            ControlFlow::Continue(messages) => messages,
-            ControlFlow::Break(()) => continue,
+        .await;
+        // An O receipt can become publishable after the last Discord message was scanned.
+        #[cfg(unix)]
+        super::super::outbound::completed_turn_ledger::o_pending::project(
+            shared,
+            provider,
+            channel_id.get(),
+        )
+        .await;
+        let ControlFlow::Continue(messages) = messages else {
+            continue;
         };
         let Some(shared_delivered_ids) = settled_ledger_consult::shared_delivered_ids(
             shared.pg_pool.as_ref(),
@@ -146,14 +153,6 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         let (mut known_arms, mut existing_ids) = recovery_known_arms_and_ids(&known_snapshot);
         let fence = crate::services::discord::queue_io::held_sources::merge_v2_held_sources;
         fence(shared, channel_id, &mut known_arms, &mut existing_ids).await;
-        // The completed-turn ledger prevents DLQ for delivered ids and restores absorbed arms.
-        #[cfg(unix)]
-        super::super::outbound::completed_turn_ledger::o_pending::project(
-            shared,
-            provider,
-            channel_id.get(),
-        )
-        .await;
         let ledger = settled_ledger_consult::read(provider, channel_id);
         let mut settled_ids = ledger.settle(&known_snapshot, &mut known_arms, &mut existing_ids);
         settled_ids.extend(shared_delivered_ids);

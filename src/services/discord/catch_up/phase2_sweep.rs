@@ -121,26 +121,33 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         }
         let last_bot_response_id = recent[last_bot_idx].id.get();
         let unanswered_slice = &recent[..slice_end];
+        let scan_after = scan_progress::read(provider, channel_id);
+        let receipt_end = unanswered_slice
+            .partition_point(|msg| scan_after.is_none_or(|after| msg.id.get() > after));
         let Some(shared_delivered_ids) = settled_ledger_consult::shared_delivered_ids(
             shared.pg_pool.as_ref(),
             channel_id,
-            unanswered_slice,
+            &unanswered_slice[..receipt_end],
             "phase2",
         )
         .await
         else {
-            let first = recent[slice_end - 1].id.get();
-            let new = CatchUpRetryState::new_at(first - 1, context.scan_instant);
-            let prior = consumed_retry_states_this_cycle.get(&channel_id).copied();
-            let mut state = merge_catch_up_retry_state(prior, new);
-            let first_unread = phase1_read_through
-                .get(&channel_id)
-                .map_or(first, |&read| first.max(read + 1));
-            let last = recent[0].id.get();
-            if first_unread <= last {
-                state.phase2_range = Some((first_unread, last));
+            // Phase 1 owns its read range, and /clear can advance the scan floor during the query.
+            let read_through = scan_progress::read(provider, channel_id)
+                .max(scan_after)
+                .max(phase1_read_through.get(&channel_id).copied());
+            if let Some(first_unread) = unanswered_slice[..receipt_end]
+                .iter()
+                .rev()
+                .map(|msg| msg.id.get())
+                .find(|&id| read_through.is_none_or(|read| id > read))
+            {
+                let mut retry = CatchUpRetryState::new_at(first_unread - 1, scan_instant);
+                retry.phase2_range = Some((first_unread, recent[0].id.get()));
+                let prior = consumed_retry_states_this_cycle.get(&channel_id).copied();
+                let state = merge_catch_up_retry_state(prior, retry);
+                rearm_catch_up_retry_after_fetch_failure(shared, channel_id, state);
             }
-            rearm_catch_up_retry_after_fetch_failure(shared, channel_id, state);
             continue;
         };
         // Notice replies come from the whole fetched page, as in phase 1, not only the slice.

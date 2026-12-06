@@ -193,7 +193,12 @@ pub(super) fn merge_catch_up_retry_state(
         fetch_failures: existing.fetch_failures.max(retry_state.fetch_failures),
         deferred_rearms: existing.deferred_rearms.max(retry_state.deferred_rearms),
         armed_at: existing.armed_at.min(retry_state.armed_at),
-        phase2_range: existing.phase2_range.or(retry_state.phase2_range),
+        phase2_range: match (existing.phase2_range, retry_state.phase2_range) {
+            (Some((first, last)), Some((new_first, new_last))) => {
+                Some((first.min(new_first), last.max(new_last)))
+            }
+            (existing, incoming) => existing.or(incoming),
+        },
     }
 }
 
