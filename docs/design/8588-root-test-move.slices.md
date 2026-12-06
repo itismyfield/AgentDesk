@@ -52,9 +52,9 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 - **장착 방식.** 시험 파일은 **제자리에 두고** 상위 lib의 host 모듈이 `#[path]`로 장착한다. 기존 DL host와 같은 방식이다(`src/services/discord/dl_turn_bridge_test_host.rs:3-9`).
   - host가 원래 모듈 경로를 인라인 `mod services { mod discord { … } }`로 재현하면 시험 ID의 전체 이름이 유지된다. 그러면 바뀌는 것은 binary-id(`agentdesk` → `adk-upper-<영역>`)뿐이다. 이렇게 해야 §4의 ID 대조가 binary 열 하나의 역적용으로 끝난다.
   - 인라인 `#[cfg(test)] mod tests { … }`는 먼저 같은 디렉터리의 파일로 빼내는 동일성 이동을 거친다.
-- **초기화.** 각 상위 시험 실행 파일에 기존 `TEST_PROCESS_INIT`/`test_process`를 한 번 장착한다(`src/adk_engine_lib.rs:235-237`).
+- **초기화.** 각 상위 시험 실행 파일에 기존 `TEST_PROCESS_INIT`/`test_process`를 한 번 장착한다(`src/adk_engine_lib.rs`).
 - **묶음 단위.** 공유 시험 harness가 있으므로 크레이트 경계를 모듈 경계에 맞추지 않는다.
-  - harness는 `tui_prompt_relay/relay_e2e`(19,126줄, 장착 `src/services/discord/tui_prompt_relay.rs:839-841`)다. 사용자는 14개 영역 55개 파일이다. 전수 목록과 이동 관문은 §3.4에 있다.
+  - harness는 `tui_prompt_relay/relay_e2e`(19,126줄, 장착 `src/services/discord/tui_prompt_relay.rs:824-826`)다. 사용자는 14개 영역 55개 파일이다. 전수 목록과 이동 관문은 §3.4에 있다.
   - **권고:** `adk-upper-relay` 하나에 relay harness를 쓰는 discord 영역을 모은다. 이 크레이트 자체의 HWM이 10 GiB에 가까워지면 harness를 `adk-upper-harness` lib(비 `cfg(test)`)로 떼어 나눈다. `server/routes`는 `adk-upper-routes`로 따로 둔다.
   - harness를 쓰는 시험이 루트에 하나라도 남아 있는 동안 harness는 루트에 두고 `any(test, feature = "test-support")`로 연다. 이때 harness 줄은 이득에서 빼고(설계 3판 2단계), 마지막 사용자가 떠날 때 harness도 옮긴다.
 
@@ -74,7 +74,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 
 | # | 모듈 | `super::` | 루트 항목(가시성) | 제품 `cfg(test)` | 판정 | 근거 file:line |
 |--:|---|--:|---|--:|---|---|
-| 1 | router | 391 | 51 (pub(in discord) 19, pub(crate) 15, private 5, pub(super) 5, pub(in router) 3, pub 4) | 184 | 가시성 변경 필요 | `super`: `src/services/discord/router/herdr_consent/admission_tests.rs:1` · 시험 전용 재수출: `src/services/discord/router/mod.rs:20-21` · 교차 시험 모듈: `src/services/discord/tui_prompt_relay.rs:841`(relay_e2e) |
+| 1 | router | 391 | 51 (pub(in discord) 19, pub(crate) 15, private 5, pub(super) 5, pub(in router) 3, pub 4) | 184 | 가시성 변경 필요 | `super`: `src/services/discord/router/herdr_consent/admission_tests.rs:1` · 시험 전용 재수출: `src/services/discord/router/mod.rs:20-21` · 교차 시험 모듈: `src/services/discord/tui_prompt_relay.rs`(relay_e2e) |
 | 2 | tui_prompt_relay | 487 | 23 (pub(in discord) 9, private 3, pub(super) 3, …) | 104 | 가시성 변경 필요. 단, `src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs`는 이동만 가능 | `super`: `src/services/discord/tui_prompt_relay/scheduled_prompt_tests.rs:4` · 제품 cfg(test): `src/services/discord/tui_prompt_relay/hook_observer.rs:1` · census는 `adk_runtime`·`adk_discord` 재수출만 사용: `src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs:15-23,51`(→ `src/services/mod.rs:9,104,130`, `src/services/discord/mod.rs:153`) |
 | 3 | server/routes | 208 | 15 (pub(crate) 8, private 3, pub 3, pub(super) 1) | 47 | 가시성 변경 필요 | `super`: `src/server/routes/mod.rs:277` · 루트 항목: `src/server/routes/mod.rs:106`(`HealthRegistry`) · 제품 cfg(test): `src/server/routes/mod.rs:8-9`(`DELIVERY_PROBE_FOR_TEST`) |
 | 4 | health | 257 | 26 (pub(in discord) 9, pub(crate) 7, private 4, …) | 166 | 가시성 변경 필요 + 훅 동등성 점검 | `super`: `src/services/discord/health/headless_turn.rs:390` · 시험 전용 thread_local: `src/services/discord/health/boot_hold.rs:10-11` · 교차 시험 모듈: `src/services/discord/relay_recovery.rs:1037` |
@@ -193,7 +193,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
   - health 4(`health/test_support.rs` 포함)
   - turn_bridge 2
   - herdr_terminate 2
-  - tui_prompt_relay 2(장착점 `src/services/discord/tui_prompt_relay.rs:839-841` 제외 시 1)
+  - tui_prompt_relay 2(장착점 `src/services/discord/tui_prompt_relay.rs:824-826` 제외 시 1)
   - discord 직속 2(`admin_host_guard_tests.rs`, 장착 파일 `tui_prompt_relay.rs`)
   - queue_io 1, recovery_engine 1, session_relay_sink 1, tmux_watcher 1, watchers 1
   - 이 목록은 §2.1 초판의 8개 영역보다 넓다. 초판은 4단계 디렉터리 집계에서 queue_io·recovery_engine·session_relay_sink·tmux_watcher·watchers·discord 직속을 빠뜨렸다.
