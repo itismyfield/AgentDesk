@@ -851,6 +851,15 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 );
                 crate::services::discord::catch_up::classification_order_tests::i7441_tests::assert_aged_o_unsettled(root.path(),&shared,ChannelId::new(row.channel_id),MessageId::new(row.user_msg_id)).await;
             }
+            let turn = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
+            let delivered = crate::db::turns::delivered_discord_turn_ids(&pool, &[&turn])
+                .await
+                .unwrap();
+            assert_eq!(
+                delivered.contains(&turn),
+                covered,
+                "restore mode {mode} variant {variant}: shared proof requires the whole body"
+            );
         }
     }
     pool.close().await;
