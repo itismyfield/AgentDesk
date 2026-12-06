@@ -304,9 +304,8 @@ pub(super) async fn run_terminal_relay_plan_with_evidence_budget<'a>(
         let relay_producer_session_name = cached_relay_producer
             .as_ref()
             .map(|producer| producer.session_name());
-        // #3579: The recorder uses NotAttempted when the watcher owns delivery and skips
-        // the sink ACK wait. MissingTarget means the wait was attempted without a target.
-        // Both outcomes map to DeliveryOutcome::Unknown for the resend decision.
+        // NotAttempted means the watcher owns delivery and skips the sink ACK wait. MissingTarget
+        // means an attempted wait lacked a target. Both map to DeliveryOutcome::Unknown for resends.
         let mut session_bound_ack_outcome = SessionBoundRelayAckOutcome::NotAttempted;
         let session_bound_terminal_delivery_attempted =
             session_bound_relay_should_own_terminal_delivery(
