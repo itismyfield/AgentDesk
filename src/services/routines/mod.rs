@@ -41,7 +41,7 @@ pub use script_refs::registered_routine_script_refs;
 pub use search::search_routines;
 pub use session_control::{RoutineSessionCommand, RoutineSessionController};
 pub use store::{
-    DeleteRoutineResult, NewRoutine, RoutinePatch, RoutineStore,
+    DeleteRoutineResult, HookClaim, NewRoutine, RoutinePatch, RoutineStore, hook_token_hash,
     is_resume_routine_requires_next_due_at, validate_routine_schedule,
 };
 

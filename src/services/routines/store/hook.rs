@@ -57,8 +57,9 @@ impl RoutineStore {
             .bind(runner)
             .execute(&mut *tx)
             .await?;
-        let claimed =
-            Self::insert_running_run(&mut tx, sqlx::FromRow::from_row(&row)?, true).await?;
+        let claimed = self
+            .insert_running_run(&mut tx, sqlx::FromRow::from_row(&row)?, true)
+            .await?;
         tx.commit().await?;
         Ok(HookClaim::Claimed(Box::new(claimed)))
     }
