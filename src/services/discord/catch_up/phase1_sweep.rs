@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use super::retry_state::rebase_retry_to_scan_progress;
 use super::*;
 
 // Run the checkpoint phase before the unanswered-message phase shares its retry state.
@@ -108,17 +109,46 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
             }
         }
 
-        let messages = match fetch_messages(
+        let messages = fetch_messages(
             context,
             candidate,
             fetch_mode,
             retry_state,
             incomplete_recent_channels,
         )
+        .await;
+        // An O receipt can become publishable after the last Discord message was scanned.
+        #[cfg(unix)]
+        super::super::outbound::completed_turn_ledger::o_pending::project(
+            shared,
+            provider,
+            channel_id.get(),
+        )
+        .await;
+        let ControlFlow::Continue(messages) = messages else {
+            continue;
+        };
+        let Some(shared_delivered_ids) = settled_ledger_consult::shared_delivered_ids(
+            shared.pg_pool.as_ref(),
+            channel_id,
+            &messages,
+            "phase1",
+        )
         .await
-        {
-            ControlFlow::Continue(messages) => messages,
-            ControlFlow::Break(()) => continue,
+        else {
+            incomplete_recent_channels.insert(channel_id);
+            channel_scan.rearm_after_receipt_failure(provider, |progress| {
+                let read_through = scan_checkpoint.max(progress);
+                let newest = messages.last()?.id.get();
+                if read_through.is_some_and(|after| newest <= after) {
+                    return None;
+                }
+                let from = read_through.unwrap_or_else(|| messages[0].id.get() - 1);
+                let state = retry_state
+                    .unwrap_or_else(|| CatchUpRetryState::new_at(from, context.scan_instant));
+                Some(rebase_retry_to_scan_progress(state, from))
+            });
+            continue;
         };
         // Phase 1's barrier and retry own every id it read, so phase 2 must not retry them.
         if let Some(newest) = messages.last() {
@@ -131,16 +161,9 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         let (mut known_arms, mut existing_ids) = recovery_known_arms_and_ids(&known_snapshot);
         let fence = crate::services::discord::queue_io::held_sources::merge_v2_held_sources;
         fence(shared, channel_id, &mut known_arms, &mut existing_ids).await;
-        // The completed-turn ledger prevents DLQ for delivered ids and restores absorbed arms.
-        #[cfg(unix)]
-        super::super::outbound::completed_turn_ledger::o_pending::project(
-            shared,
-            provider,
-            channel_id.get(),
-        )
-        .await;
         let ledger = settled_ledger_consult::read(provider, channel_id);
-        let settled_ids = ledger.settle(&known_snapshot, &mut known_arms, &mut existing_ids);
+        let mut settled_ids = ledger.settle(&known_snapshot, &mut known_arms, &mut existing_ids);
+        settled_ids.extend(shared_delivered_ids);
         let injected = inject_disposition::scan_view(provider);
         injected.merge(&mut known_arms, &mut existing_ids);
         channel_scan.merge_dispatched(&mut known_arms, &mut existing_ids);
@@ -478,7 +501,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let scan_wall_time = context.scan_wall_time;
     let scan_instant = context.scan_instant;
     let current_bot_user_id = context.current_bot_user_id;
-    let max_age = context.max_age;
+    let phase2_range = retry_state.and_then(|state| state.phase2_range);
     // Newest id this oldest-first scan durably settled; the first message it
     // leaves open (un-evidenced duplicate, cap, defer) seals it for the scan.
     let mut frontier = SettledFrontier::default();
@@ -522,6 +545,14 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             *msg_ts,
         );
         let age_secs = age_reference.signed_duration_since(*msg_ts).num_seconds();
+        let max_age =
+            if phase2_range.is_some_and(|(first, last)| (first..=last).contains(&msg.id.get())) {
+                context
+                    .max_age
+                    .max(Duration::from_secs(phase2::MAX_AGE_SECS as u64))
+            } else {
+                context.max_age
+            };
         let view = CatchUpMessageView {
             message_id: msg.id.get(),
             author_id: msg.author.id.get(),
