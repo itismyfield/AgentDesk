@@ -193,7 +193,7 @@ impl AlarmHealth {
 
 static PROCESS_HEALTH: LazyLock<Arc<AlarmHealth>> = LazyLock::new(Arc::default);
 
-/// Alarm conditions for this process's health snapshot, keyed by kind and channel.
+/// Alarm conditions in force for this process's health snapshot, as `tui_o:<kind>:<channel>`.
 pub fn health_reasons() -> Vec<String> {
     PROCESS_HEALTH.current_at(Instant::now())
 }

@@ -303,9 +303,7 @@ fn provider_switch_isolates_only_conflicting_writer_store() {
         assert!(!agy.record_agy_thread(&agy_thread));
         assert!(agy.agy_target(channel + 200).is_none());
         activate(&agy, PEER_PANE);
-        assert!(health_reasons().contains(&format!(
-            "tui_o:provider_conflict:{channel}:{STORE_DIR_NAME}/{channel}"
-        )));
+        assert!(health_reasons().contains(&format!("tui_o:provider_conflict:{channel}")));
         assert_eq!(read_bytes(&pane_files), pane_bytes);
 
         let claude = boot("claude");

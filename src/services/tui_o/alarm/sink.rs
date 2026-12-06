@@ -16,13 +16,12 @@ impl AlarmRouter {
     }
 
     pub(crate) fn provider_conflict(&self, channel: u64, runtime_root: &Path) {
-        let relative = format!("{STORE_DIR_NAME}/{channel}");
-        let reason = format!("tui_o:provider_conflict:{channel}:{relative}");
+        let reason = format!("tui_o:provider_conflict:{channel}");
         self.health.activate(&reason);
         if self.health.latch(&reason) {
             tracing::warn!(
                 channel,
-                path = %runtime_root.join(relative).display(),
+                path = %runtime_root.join(STORE_DIR_NAME).join(channel.to_string()).display(),
                 "[tui_o] isolated AGY selection with a preserved pane writer store"
             );
         }
