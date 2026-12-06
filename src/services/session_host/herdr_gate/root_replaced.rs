@@ -23,8 +23,9 @@ impl HerdrTarget {
         previous: Option<&ReplacedRootEnd>,
         marker_missing: bool,
     ) -> Result<ReplacedRootEnd, String> {
+        let expected = self.0.expected.as_ref().ok_or("missing launch evidence")?;
         if record.state != HostedState::Bound
-            || record.expected.as_ref() != Some(&self.0.expected)
+            || record.expected.as_ref() != Some(expected)
             || record.execution_nonce != self.0.nonce
         {
             return Err("stored launch evidence differs".into());
@@ -51,15 +52,15 @@ impl HerdrTarget {
             PaneReading::Present {
                 root,
                 provider: PaneProvider::Exited,
-            } if marker_missing && root == self.0.expected.root => {}
+            } if marker_missing && root == expected.root => {}
             PaneReading::Present {
                 root,
                 provider: PaneProvider::Exited,
-            } if root != self.0.expected.root => {
+            } if root != expected.root => {
                 if marker_missing {
                     pane_probe::original_gone(
                         self.0.os.as_ref(),
-                        &self.0.expected.root,
+                        &expected.root,
                         self.0.rebooted(&witness),
                     )
                     .map_err(|read| format!("original root is not proven absent: {read:?}"))?;
@@ -74,8 +75,8 @@ impl HerdrTarget {
         } else {
             let rebooted = self.0.rebooted(&witness);
             for (name, stamp) in [
-                ("root", &self.0.expected.root),
-                ("provider", &self.0.expected.provider_process),
+                ("root", &expected.root),
+                ("provider", &expected.provider_process),
             ] {
                 pane_probe::original_gone(self.0.os.as_ref(), stamp, rebooted)
                     .map_err(|read| format!("original {name} is not proven absent: {read:?}"))?;

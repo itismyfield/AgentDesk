@@ -21,6 +21,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::TerminationFence;
+use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
 use crate::services::session_host::{HerdrTarget, herdr_endpoints};
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal, terminate_herdr_once,
@@ -41,14 +42,20 @@ type Postlude = Box<
 pub struct ExplicitTerminate {
     request: OperatorTerminate,
     after: Option<Postlude>,
-    by_pane: bool,
+    proof: ExplicitProof,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExplicitProof {
+    Recorded,
+    ByPane,
+    Clear,
 }
 impl From<OperatorTerminate> for ExplicitTerminate {
     fn from(request: OperatorTerminate) -> Self {
         Self {
             request,
             after: None,
-            by_pane: false,
+            proof: ExplicitProof::Recorded,
         }
     }
 }
@@ -57,7 +64,7 @@ impl OperatorTerminate {
     /// proof alone: the pane's root shell, provider and binding nonce must be the recorded ones.
     pub fn verified_by_pane(self) -> ExplicitTerminate {
         ExplicitTerminate {
-            by_pane: true,
+            proof: ExplicitProof::ByPane,
             ..ExplicitTerminate::from(self)
         }
     }
@@ -70,8 +77,15 @@ impl OperatorTerminate {
         ExplicitTerminate {
             request: self,
             after: Some(Box::new(move |held| after(held).boxed())),
-            by_pane: false,
+            proof: ExplicitProof::Recorded,
         }
+    }
+}
+impl ExplicitTerminate {
+    /// A user clear can also prove the end of a placed Claude Pending.
+    pub fn for_clear(mut self) -> Self {
+        self.proof = ExplicitProof::Clear;
+        self
     }
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -359,10 +373,10 @@ pub async fn terminate_explicit_herdr(
     let ExplicitTerminate {
         request,
         after,
-        by_pane,
+        proof,
     } = request.into();
     let resume_retired = after.is_some();
-    match terminate_scoped(request, shared, pool, None, resume_retired, by_pane, None).await {
+    match terminate_scoped(request, shared, pool, None, resume_retired, proof, None).await {
         Ok((exclusion, wake)) => {
             let result = match after {
                 Some(after) => after(exclusion).await,
@@ -397,7 +411,7 @@ async fn terminate_scoped(
     pool: &PgPool,
     expected: Option<http_force::Expected>,
     resume_retired: bool,
-    by_pane: bool,
+    proof: ExplicitProof,
     never_started: Option<&NeverStartedTerminate>,
 ) -> Result<(RetiredExclusion, retired_wake::RetiredWake), TerminationResult> {
     use TerminationResult::{Indeterminate, Refused};
@@ -438,8 +452,12 @@ async fn terminate_scoped(
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
-    // An automatic end settles no turn: any turn holding the channel refuses it before a fence.
-    if never_started.is_some() && turn.is_some() {
+    let placed_pending = record.state == HostedState::Pending
+        && record.expected.is_none()
+        && provider == ProviderKind::Claude
+        && (never_started.is_some() || proof == ExplicitProof::Clear);
+    // A never-started proof is unavailable while any turn holds the channel.
+    if (never_started.is_some() || placed_pending) && turn.is_some() {
         return Err(Refused("turn active".into()));
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -469,27 +487,21 @@ async fn terminate_scoped(
         return Err(Refused("captured turn runs another dispatch".into()));
     }
     let retired = record.state == HostedState::Retired;
-    let target = if retired {
-        None
-    } else {
+    enum CloseTarget {
+        Retired,
+        Recorded(HerdrTarget),
+        Placed(PlacedPendingTarget, std::time::SystemTime),
+    }
+    let (target, fence) = if placed_pending {
+        if let Some(asked) = never_started {
+            asked.qualify(&shared, channel, true).await?;
+        }
         let target = herdr_endpoints()
-            .target(record)
-            .ok_or_else(|| Refused("missing launch evidence".into()))?;
-        Some(if by_pane {
-            target.verified_by_pane()
-        } else {
-            target
-        })
-    };
-    let fence = if let Some(target) = &target {
-        let shut = match never_started {
-            Some(asked) => asked.fence(&shared, channel, record, target).await,
-            None => target
-                .termination_fence()
-                .map_err(|error| Refused(format!("{error:?}"))),
-        };
-        Arc::new(shut?)
-    } else {
+            .placed_pending_target(record)
+            .ok_or_else(|| Refused("missing placed Pending endpoint".into()))?;
+        let (fence, created) = never_started::placed_fence(channel, record, &target)?;
+        (CloseTarget::Placed(target, created), Arc::new(fence))
+    } else if retired {
         let probe = herdr_endpoints()
             .retired_probe(record)
             .ok_or_else(|| Refused("missing retired endpoint".into()))?;
@@ -497,8 +509,7 @@ async fn terminate_scoped(
             .await
             .map_err(|error| Indeterminate(error.to_string()))?
             .map_err(|error| {
-                let retryable = error.retryable();
-                if retryable {
+                if error.retryable() {
                     Indeterminate(format!("{error:?}"))
                 } else {
                     Refused(format!("{error:?}"))
@@ -507,7 +518,23 @@ async fn terminate_scoped(
         if !proof.matches(record) {
             return Err(Refused("retired execution changed".into()));
         }
-        Arc::new(fence)
+        (CloseTarget::Retired, Arc::new(fence))
+    } else {
+        let target = herdr_endpoints()
+            .target(record)
+            .ok_or_else(|| Refused("missing launch evidence".into()))?;
+        let target = if proof == ExplicitProof::ByPane {
+            target.verified_by_pane()
+        } else {
+            target
+        };
+        let shut = match never_started {
+            Some(asked) => asked.fence(&shared, channel, record, &target).await,
+            None => target
+                .termination_fence()
+                .map_err(|error| Refused(format!("{error:?}"))),
+        };
+        (CloseTarget::Recorded(target), Arc::new(shut?))
     };
     let unsent = UnsentClose((!retired).then(|| fence.clone()));
     #[cfg(any(test, feature = "test-support"))]
@@ -520,46 +547,46 @@ async fn terminate_scoped(
         }
         return Err(Refused("row changed under fence".into()));
     }
-    if let Some(target) = target {
-        let read_target = target.clone();
-        match tokio::task::spawn_blocking(move || read_target.revalidate_termination_reads()).await
-        {
-            Ok(Ok(_)) => {}
-            other => {
-                if !retired {
-                    fence.reopen();
+    match target {
+        CloseTarget::Placed(target, created) => {
+            let current = async {
+                if load(pool, &request.session_key).await.as_ref() != Ok(&row) {
+                    return Err(Refused("placed Pending changed under fence".into()));
                 }
-                return Err(Refused(format!("termination provenance: {other:?}")));
-            }
+                if let Some(asked) = never_started {
+                    asked.qualify(&shared, channel, true).await?;
+                }
+                Ok(())
+            };
+            never_started::end_placed(target, created, &fence, unsent, current).await?;
+            retire_confirmed(pool, &row, record).await?;
         }
-        let Some(view) = herdr_endpoints().view(record) else {
-            if !retired {
-                fence.reopen();
-            }
-            return Err(Refused("no local endpoint".into()));
-        };
-        let read = record.clone();
-        let ended =
-            match tokio::task::spawn_blocking(move || view.ended(&read, &view.read_execution()))
+        CloseTarget::Retired => {}
+        CloseTarget::Recorded(target) => {
+            let read_target = target.clone();
+            match tokio::task::spawn_blocking(move || read_target.revalidate_termination_reads())
                 .await
             {
-                Ok(ended) => ended,
-                Err(e) => {
-                    if !retired {
-                        fence.reopen();
-                    }
-                    return Err(Indeterminate(e.to_string()));
+                Ok(Ok(_)) => {}
+                other => {
+                    return Err(Refused(format!("termination provenance: {other:?}")));
                 }
+            }
+            let Some(view) = herdr_endpoints().view(record) else {
+                return Err(Refused("no local endpoint".into()));
             };
-        unsent.disarm();
-        // A retired record was already closed; this branch never runs with `retired` set.
-        if !ended && record.state != HostedState::Retired {
-            close_fenced(&target, &fence).await?;
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        run_probe(&AFTER_CLOSE).await;
-        read_end(target, record.clone()).await?;
-        if record.state != HostedState::Retired {
+            let read = record.clone();
+            let ended =
+                tokio::task::spawn_blocking(move || view.ended(&read, &view.read_execution()))
+                    .await
+                    .map_err(|error| Indeterminate(error.to_string()))?;
+            unsent.disarm();
+            if !ended {
+                close_fenced(&target, &fence).await?;
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            run_probe(&AFTER_CLOSE).await;
+            read_end(target, record.clone()).await?;
             retire_confirmed(pool, &row, record).await?;
         }
     }
@@ -596,6 +623,13 @@ async fn close_fenced(
     })
     .await
     .map_err(|e| TerminationResult::Indeterminate(e.to_string()))?;
+    sent_close(result, fence)
+}
+
+fn sent_close(
+    result: HerdrTerminateResult,
+    fence: &TerminationFence,
+) -> Result<(), TerminationResult> {
     if !matches!(
         result,
         HerdrTerminateResult::Acknowledged | HerdrTerminateResult::Indeterminate(_)
@@ -661,7 +695,7 @@ pub async fn terminate_registered_herdr(
         key: request.request.session_key.clone(),
         nonce: request.request.execution_nonce.clone(),
         reason,
-        verify_by_pane: request.by_pane,
+        verify_by_pane: request.proof == ExplicitProof::ByPane,
         started: std::time::Instant::now(),
     };
     let shared = match runtime_of(registry, &pool, &request.request.session_key).await {

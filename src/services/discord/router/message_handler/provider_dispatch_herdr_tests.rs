@@ -809,7 +809,7 @@ fn pending_on(
 fn never_attached(fx: &Fixture, launcher: &Arc<Launcher>) -> String {
     launcher.unconfirmed.store(true, Ordering::SeqCst);
     let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(launcher), || {});
-    assert!(first.unwrap_err().contains("herdr launch did not complete"));
+    let error = first.unwrap_err();
     launcher.unconfirmed.store(false, Ordering::SeqCst);
     let HostedRecord::Known(pending) = fx.record() else {
         panic!("no stored execution");
@@ -819,6 +819,14 @@ fn never_attached(fx: &Fixture, launcher: &Arc<Launcher>) -> String {
         (HostedState::Pending, None)
     );
     assert!(pending.location.is_some());
+    assert_eq!(
+        crate::services::turn_orchestrator::RetryWaitCause::from_refusal(&error),
+        Some(
+            crate::services::turn_orchestrator::RetryWaitCause::PendingUnproven {
+                nonce: pending.execution_nonce.clone(),
+            }
+        )
+    );
     pending.execution_nonce
 }
 
