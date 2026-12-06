@@ -363,7 +363,7 @@ pub fn claude_transcript_timestamp_at_or_after(
     }
 }
 
-fn claude_transcript_line_timestamp(value: &serde_json::Value) -> Option<DateTime<Utc>> {
+pub fn claude_transcript_line_timestamp(value: &serde_json::Value) -> Option<DateTime<Utc>> {
     let raw = value.get("timestamp")?.as_str()?;
     DateTime::parse_from_rfc3339(raw)
         .ok()
