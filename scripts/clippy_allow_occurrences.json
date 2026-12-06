@@ -560,7 +560,7 @@
     {
       "path": "src/services/discord/tmux_watcher/two_message_panel.rs",
       "lint": "too_many_arguments",
-      "count": 2
+      "count": 1
     },
     {
       "path": "src/services/discord/tui_direct_abort_marker/drain.rs",
