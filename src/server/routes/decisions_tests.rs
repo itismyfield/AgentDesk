@@ -167,7 +167,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     // Another requester's own request, asked under its own capability.
     let mut theirs = ask_body("남의 질문");
     theirs["idempotency_key"] = json!("k3");
-    let (status, _) = call(&app, post, Some(&other), &theirs).await;
+    let (status, other_request) = call(&app, post, Some(&other), &theirs).await;
     assert_eq!(status, StatusCode::ACCEPTED);
     for (who, capability) in [
         ("no capability", None),
@@ -186,6 +186,81 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let missing = format!("/api/decisions/{}", uuid::Uuid::new_v4());
     let (status, _) = call(&app, ("GET", missing.as_str()), Some(&mine), &json!(null)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+
+    use crate::db::decisions::requests::{
+        PublicationOutcome, begin_publication, settle_publication,
+    };
+
+    let request_id = uuid::Uuid::parse_str(&id).unwrap();
+    let other_id = other_request["request_id"].as_str().unwrap();
+    let other_path = format!("/api/decisions/{other_id}");
+    let other_request_id = uuid::Uuid::parse_str(other_id).unwrap();
+    for id in [request_id, other_request_id] {
+        begin_publication(&pool, id, 11, 12, 13).await.unwrap();
+    }
+    let question = ask_body("질문");
+    for (owner, body, path, outcome, expected) in [
+        (
+            &mine,
+            &question,
+            path.as_str(),
+            None,
+            ["posting", "11", "", "", ""],
+        ),
+        (
+            &mine,
+            &question,
+            path.as_str(),
+            Some((
+                request_id,
+                PublicationOutcome::Disabled {
+                    thread_id: 14,
+                    message_id: 15,
+                },
+            )),
+            ["disabled", "11", "14", "15", ""],
+        ),
+        (
+            &other,
+            &theirs,
+            other_path.as_str(),
+            Some((
+                other_request_id,
+                PublicationOutcome::Rejected("decision_post_forbidden"),
+            )),
+            ["post_failed", "11", "", "", "decision_post_forbidden"],
+        ),
+    ] {
+        if let Some((request_id, outcome)) = outcome {
+            settle_publication(&pool, request_id, outcome)
+                .await
+                .unwrap();
+        }
+        for (method, payload, expected_status) in [
+            (post, body, StatusCode::ACCEPTED),
+            (("GET", path), &Value::Null, StatusCode::OK),
+        ] {
+            let (status, response) = call(&app, method, Some(owner), payload).await;
+            assert_eq!(status, expected_status, "{response}");
+            for (field, value) in [
+                "publication",
+                "forum_id",
+                "forum_thread_id",
+                "forum_message_id",
+                "publication_error",
+            ]
+            .into_iter()
+            .zip(expected)
+            {
+                assert_eq!(
+                    response.get(field),
+                    (!value.is_empty()).then(|| json!(value)).as_ref(),
+                    "{response}"
+                );
+            }
+        }
+    }
+
     assert_eq!(
         count(&pool, "SELECT COUNT(*) FROM message_outbox").await,
         0,

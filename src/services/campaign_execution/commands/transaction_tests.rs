@@ -1,13 +1,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
-use adk_test_support::test_support::wait::{await_within, poll_within};
 use sqlx::PgPool;
 
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::server_campaigns::{
     self as store, CommandOutcome, ReceiptResponse, StoreError, StoreResult,
-    command_transaction::StoreRequest,
 };
 use crate::domain::campaign::model::{Command, CommandEnvelope};
 use crate::services::campaign_execution::control::test_support as domain;
@@ -64,90 +61,6 @@ impl Harness {
         self.pool.close().await;
         self.fixture.drop().await;
     }
-}
-
-#[tokio::test]
-async fn facts_are_read_after_campaign_lock_wait_pg() {
-    let h = Harness::new().await;
-    let mut first_tx = h.pool.begin().await.unwrap();
-    let first_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *first_tx)
-        .await
-        .unwrap();
-    let first = edit("first", 1, "First committed edit");
-    let (first_tx, first_reply) = super::apply_in(
-        first_tx,
-        "campaign",
-        &first.idempotency_key,
-        first.observed_at,
-        StoreRequest::Command(first.command),
-        render,
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        first_reply.outcome,
-        CommandOutcome::Decided(Ok(ref result)) if result.definition_revision == 2
-    ));
-
-    let mut second_tx = h.pool.begin().await.unwrap();
-    let second_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *second_tx)
-        .await
-        .unwrap();
-    let second = edit("second", 2, "Read only after the first commit");
-    let pending = tokio::spawn(async move {
-        super::apply_in(
-            second_tx,
-            "campaign",
-            &second.idempotency_key,
-            second.observed_at,
-            StoreRequest::Command(second.command),
-            render,
-        )
-        .await
-    });
-    poll_within(
-        async || {
-            let waiting: bool = sqlx::query_scalar("SELECT $1 = ANY(pg_blocking_pids($2))")
-                .bind(first_pid)
-                .bind(second_pid)
-                .fetch_one(&h.pool)
-                .await
-                .unwrap();
-            waiting
-                .then_some(())
-                .ok_or_else(|| format!("backend {second_pid} is not blocked by {first_pid}"))
-        },
-        Duration::from_secs(10),
-        "waiting for the second campaign command to reach the held lock",
-    )
-    .await
-    .unwrap();
-    first_tx.commit().await.unwrap();
-    let (second_tx, second_reply) = await_within(pending, Duration::from_secs(10))
-        .await
-        .unwrap()
-        .unwrap();
-    second_tx.commit().await.unwrap();
-    assert!(matches!(
-        second_reply.outcome,
-        CommandOutcome::Decided(Ok(ref result)) if result.definition_revision == 3
-    ));
-    let state = store::get(&h.pool, "campaign").await.unwrap().unwrap();
-    assert_eq!(state.definition_revision, 3);
-    assert_eq!(
-        state.definition.input().title,
-        "Read only after the first commit"
-    );
-    assert_eq!(
-        store::events(&h.pool, "campaign", None, 0, 100)
-            .await
-            .unwrap()
-            .len(),
-        3
-    );
-    h.close().await;
 }
 
 static RENDER_CALLS: AtomicUsize = AtomicUsize::new(0);

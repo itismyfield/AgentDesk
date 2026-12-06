@@ -4,6 +4,8 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
+use chrono::Utc;
+use chrono_tz::Asia::Seoul;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -13,7 +15,9 @@ use std::{
 };
 
 use super::{
-    AppState, skill_usage_analytics::collect_skill_usage_pg, skills_api::sync_skills_from_disk_pg,
+    AppState,
+    skill_usage_analytics::{collect_skill_usage_pg, query_skill_usage_matrix_pg},
+    skills_api::sync_skills_from_disk_pg,
 };
 use crate::server::dto::analytics::AnalyticsErrorResponse;
 use crate::services::analytics as analytics_service;
@@ -28,7 +32,7 @@ const ANALYTICS_CACHE_MAX_ENTRIES: usize = 4096;
 const ANALYTICS_CACHE_NAMESPACE: &str = "anon";
 
 #[derive(Clone)]
-struct CachedJson {
+pub(super) struct CachedJson {
     cached_at: Instant,
     body: Value,
     etag: String,
@@ -39,7 +43,7 @@ fn analytics_response_cache() -> &'static Mutex<HashMap<String, CachedJson>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn read_analytics_cache(key: &str) -> Option<CachedJson> {
+pub(super) fn read_analytics_cache(key: &str) -> Option<CachedJson> {
     let cache = analytics_response_cache().lock().ok()?;
     let entry = cache.get(key)?.clone();
     if entry.cached_at.elapsed() > ANALYTICS_CACHE_TTL {
@@ -117,7 +121,7 @@ fn json_response<T: Serialize>(status: StatusCode, body: T) -> (StatusCode, Json
     (status, Json(response_value(body)))
 }
 
-fn build_analytics_response(
+pub(super) fn build_analytics_response(
     request: &HeaderMap,
     entry: &CachedJson,
     cache_state: &'static str,
@@ -134,12 +138,16 @@ fn build_analytics_response(
     response
 }
 
-fn cache_miss_response<T: Serialize>(request: &HeaderMap, cache_key: String, body: T) -> Response {
+pub(super) fn cache_miss_response<T: Serialize>(
+    request: &HeaderMap,
+    cache_key: String,
+    body: T,
+) -> Response {
     let entry = write_analytics_cache(cache_key, response_value(body));
     build_analytics_response(request, &entry, "miss")
 }
 
-fn analytics_error(status: StatusCode, message: String) -> Response {
+pub(super) fn analytics_error(status: StatusCode, message: String) -> Response {
     json_response(status, AnalyticsErrorResponse { error: message }).into_response()
 }
 
@@ -199,17 +207,20 @@ pub struct HeatmapQuery {
 #[derive(Debug, Deserialize)]
 pub struct AuditLogsQuery {
     limit: Option<i64>,
-    #[serde(rename = "entityType")]
+    #[serde(rename = "entityType", alias = "entity")]
     entity_type: Option<String>,
     #[serde(rename = "entityId")]
     entity_id: Option<String>,
     #[serde(rename = "agentId")]
     agent_id: Option<String>,
+    since: Option<String>,
+    actor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct SkillsTrendQuery {
     days: Option<i64>,
+    group_by: Option<String>,
 }
 
 /// GET /api/analytics
@@ -350,26 +361,48 @@ pub async fn activity_heatmap(
     }
 }
 
-/// GET /api/audit-logs?limit=20&entityType=...&entityId=...&agentId=...
+/// GET /api/audit-logs
 pub async fn audit_logs(
     State(state): State<AppState>,
     Query(params): Query<AuditLogsQuery>,
 ) -> (StatusCode, Json<Value>) {
+    let since = match params
+        .since
+        .as_deref()
+        .map(chrono::DateTime::parse_from_rfc3339)
+        .transpose()
+    {
+        Ok(since) => since.map(|timestamp| timestamp.to_utc()),
+        Err(_) => {
+            return analytics_json_error(
+                StatusCode::BAD_REQUEST,
+                "since must be an RFC 3339 timestamp with a UTC offset",
+            );
+        }
+    };
     let Some(pool) = state.pg_pool_ref() else {
         return analytics_json_error(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
     };
 
-    let body = analytics_service::audit_logs_pg(
+    match analytics_service::audit_logs_pg(
         pool,
         analytics_service::AuditLogsParams {
             limit: params.limit.unwrap_or(20),
             entity_type: params.entity_type.as_deref(),
             entity_id: params.entity_id.as_deref(),
             agent_id: params.agent_id.as_deref(),
+            since,
+            actor: params.actor.as_deref(),
         },
     )
-    .await;
-    json_response(StatusCode::OK, body)
+    .await
+    {
+        Ok(body) => json_response(StatusCode::OK, body),
+        Err(error) => {
+            tracing::warn!(%error, "audit log query failed");
+            analytics_json_error(StatusCode::INTERNAL_SERVER_ERROR, "audit log query failed")
+        }
+    }
 }
 
 /// GET /api/machine-status
@@ -393,14 +426,17 @@ pub async fn rate_limits(State(state): State<AppState>) -> (StatusCode, Json<Val
     )
 }
 
-/// GET /api/skills-trend?days=30
+/// GET /api/skills-trend?days=30[&group_by=skill]
 pub async fn skills_trend(
     State(state): State<AppState>,
     Query(params): Query<SkillsTrendQuery>,
     headers: HeaderMap,
 ) -> Response {
     let days = params.days.unwrap_or(30).clamp(1, 90);
-    let cache_key = format!("skills_trend|{}", days);
+    let by_skill = params.group_by.as_deref() == Some("skill");
+    let today = Utc::now().with_timezone(&Seoul).date_naive();
+    let mode = if by_skill { "skill" } else { "total" };
+    let cache_key = namespaced_key(&format!("skills_trend|{mode}|{days}|{today}"));
     if let Some(entry) = read_analytics_cache(&cache_key) {
         return build_analytics_response(&headers, &entry, "hit");
     }
@@ -411,6 +447,16 @@ pub async fn skills_trend(
             "postgres pool unavailable".to_string(),
         );
     };
+
+    if by_skill {
+        return match query_skill_usage_matrix_pg(pool, days, today).await {
+            Ok(body) => cache_miss_response(&headers, cache_key, body),
+            Err(error) => analytics_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("usage query failed: {error}"),
+            ),
+        };
+    }
 
     if let Err(error) = sync_skills_from_disk_pg(pool).await {
         return analytics_error(

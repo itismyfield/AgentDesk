@@ -71,6 +71,15 @@ WARM_WORKFLOW = REPO_ROOT / ".github/workflows/ci-windows-cache-warm.yml"
 NIGHTLY_WORKFLOW = REPO_ROOT / ".github/workflows/ci-nightly.yml"
 SCCACHE_ACTION = Path(".github/actions/sccache-or-nothing/action.yml")
 PR_NEXTEST_SETUP = Path(".github/actions/pr-nextest-setup/action.yml")
+PR_GCP_TEST_RUNNER = (
+    "${{ fromJSON((github.event_name == 'pull_request' && "
+    "github.event.pull_request.head.repo.full_name == github.repository) && "
+    "'[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-latest\"]') }}"
+)
+PR_SCRIPT_TOOLS_SETUP = (
+    "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; "
+    "then sudo apt-get install -y shellcheck zsh; fi"
+)
 PR_NEXTEST_WIRING = "scripts/ci/pr_nextest_wiring.rb"
 PR_NEXTEST_WORKER = "scripts/ci/nextest-pr-worker.sh"
 RUNNER_MEMORY_OBSERVER_NAMES = {
@@ -265,6 +274,29 @@ def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
 
 
 class FastCheckCiWiringTests(unittest.TestCase):
+    def test_gcp_test_runners_require_a_pr_from_the_same_repository(self) -> None:
+        workflow = PR_WORKFLOW.read_text(encoding="utf-8")
+        jobs = yaml.safe_load(workflow)["jobs"]
+        routed = {job_id for job_id, job in jobs.items() if job["runs-on"] == PR_GCP_TEST_RUNNER}
+        self.assertEqual(routed, {"rust_scope", "rust_tests", "scripts", "scripts_guards",
+                                  "scripts_census", "scripts_contracts", "scripts_contracts2"})
+
+    def test_pr_nextest_connection_matches_the_runner_postgres_port(self) -> None:
+        action = yaml.safe_load((REPO_ROOT / PR_NEXTEST_SETUP).read_text(encoding="utf-8"))
+        setup = next(step["run"] for step in action["runs"]["steps"]
+                     if step["name"] == "Configure PostgreSQL connection")
+        with tempfile.TemporaryDirectory() as temp:
+            github_env = Path(temp) / "env"
+            for configured_port, expected_port in (("", "5432"), ("55432", "55432")):
+                github_env.write_text("", encoding="utf-8")
+                subprocess.run(["bash", "-e", "-c", setup], check=True, env={
+                    **os.environ, "GITHUB_ENV": str(github_env), "POSTGRES_SERVICE_PORT": configured_port,
+                })
+                self.assertEqual(github_env.read_text(encoding="utf-8").splitlines(), [
+                    f"PGPORT={expected_port}",
+                    f"POSTGRES_TEST_DATABASE_URL_BASE=postgresql://postgres:postgres@127.0.0.1:{expected_port}",
+                ])
+
     def test_draft_pr_defers_every_runner_except_the_required_judge(self) -> None:
         document = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))
         self.assertEqual(document[True]["pull_request"], {
@@ -429,7 +461,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("rust_build", "--workers 12", "--workers 6", "exact cargo/test command list"),
             # Without CI Main's JUnit times the plan silently splits by test count again.
             ("rust_build", ' "${timings[@]}"\n', "\n", "exact cargo/test command list"),
-            ("rust_build", '          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings" 6)\n', "", "exact cargo/test command list"),
+            ("rust_build", '          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")\n', "", "exact cargo/test command list"),
         )
         for job_id, old, new, reason in mutants:
             with self.subTest(job=job_id, mutation=old):
@@ -450,7 +482,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         # Main pins its full sweep and keeps the baseline available to the PR comparison job.
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
         main_mutants = (
-            ("rust_tests", "worker: [0, 1, 2, 3, 4, 5]", "worker: [0, 1, 2, 3, 4]", "main rust_tests must retain the full sweep job"),
+            ("rust_tests", "worker: ${{ fromJSON(needs.rust_build.outputs.workers) }}", "worker: [0, 1, 2, 3, 4, 5]", "main rust_tests must retain the full sweep job"),
+            ("rust_tests", "    needs: rust_build\n", "    needs: [rust_build, scripts]\n", "main rust_tests must keep needs"),
             ("test_evidence", "    needs: [rust_build, rust_tests]\n", "    needs: rust_build\n", "main test_evidence must keep needs"),
             ("rust_build", "          retention-days: 14\n", "          retention-days: 3\n", "nextest-baseline for 14 days"),
             ("rust_build", "          name: nextest-baseline\n", "          name: nextest-plan-copy\n", "nextest-baseline for 14 days"),
@@ -464,11 +497,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(workflow, extra_workflows={"ci-main.yml": main.replace(original, changed, 1)})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
-        # Nightly runs the same N, and no other nightly job may run lib tests outside it.
+        # Nightly has its own six-worker sweep and strict retry policy.
         nightly = NIGHTLY_WORKFLOW.read_text(encoding="utf-8")
         nightly_mutants = (
-            ("rust_tests", "worker: [0, 1, 2, 3, 4, 5]", "worker: [0, 1]", "nightly rust_tests must equal the main job"),
-            ("rust_build", "--retry-mode policy", "--retry-mode all-once", "nightly rust_build must equal the main job"),
+            ("rust_tests", "worker: [0, 1, 2, 3, 4, 5]", "worker: [0, 1]", "nightly rust_tests must retain the full sweep job"),
+            ("rust_build", "--retry-mode policy", "--retry-mode all-once", "nightly rust_build must retain the full sweep job"),
             ("postgres_full", "cargo test --test e2e -- --test-threads=1", "cargo test --lib high_risk_recovery:: -- --test-threads=1",
              "nightly lib tests run only in"),
         )
@@ -985,6 +1018,25 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertLess(sum(step["timeout-minutes"] for step in steps), job.get("timeout-minutes", 360))
         self.assertLessEqual(job.get("timeout-minutes", 360), 360)
 
+    def test_nightly_runs_the_platform_checks_deferred_for_landing_prs(self) -> None:
+        nightly = yaml.safe_load(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        pr = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        compile_job = nightly["platform_compile"]
+        self.assertEqual(compile_job["runs-on"], "${{ matrix.os }}")
+        self.assertEqual(compile_job["strategy"]["matrix"]["os"], ["macos-latest", "windows-latest"])
+        self.assertEqual({step["if"]: step["run"] for step in compile_job["steps"] if "run" in step}, {
+            "runner.os == 'macOS'": "cargo check --workspace --lib --tests",
+            "runner.os == 'Windows'": "cargo check --workspace --all-targets",
+        })
+        exact = nightly["windows_exact_targets"]
+        self.assertEqual(exact["runs-on"], "windows-latest")
+        step, = [step for step in exact["steps"] if step.get("run") == "./scripts/ci/run-writer-namespace-windows-targets.sh"]
+        self.assertNotIn("if", step)
+        self.assertFalse(step.get("continue-on-error"))
+        token = nightly["win32_build_token"]
+        self.assertEqual(token["runs-on"], "windows-latest")
+        self.assertEqual(token["steps"], pr["win32_build_token"]["steps"])
+
     def test_relay_authority_contract_job_uses_pinned_recipe(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         mutation = yaml.safe_load(workflow)["jobs"]["relay_authority_mutations"]
@@ -1263,20 +1315,22 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ),
             "previous GITHUB_ENV write": workflow.replace(
                 "      - name: Install shellcheck\n"
-                "        run: sudo apt-get install -y shellcheck zsh\n",
+                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
                 "      - name: Install shellcheck\n"
                 "        run: echo \"PYTHON=/bin/true\" >> \"$GITHUB_ENV\"\n",
                 1,
             ),
             "previous GITHUB_PATH write": workflow.replace(
                 "      - name: Install shellcheck\n"
-                "        run: sudo apt-get install -y shellcheck zsh\n",
+                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
                 "      - name: Install shellcheck\n"
                 "        run: echo \"/tmp/injected\" >> \"$GITHUB_PATH\"\n",
                 1,
             ),
             "runs-on": workflow.replace(
-                "  scripts:\n    name: Script checks runner\n    needs: changes\n    if: ${{ !github.event.pull_request.draft && !cancelled() }}\n    runs-on: ubuntu-latest\n",
+                "  scripts:\n    name: Script checks runner\n    needs: changes\n"
+                "    if: ${{ !github.event.pull_request.draft && !cancelled() }}\n"
+                f"    runs-on: {PR_GCP_TEST_RUNNER}\n",
                 "  scripts:\n    name: Script checks runner\n    needs: changes\n    if: ${{ !github.event.pull_request.draft && !cancelled() }}\n    runs-on: macos-latest\n",
                 1,
             ),
@@ -1706,10 +1760,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ),
             "GITHUB_ENV prose without redirection": workflow.replace(
                 "      - name: Install shellcheck\n"
-                "        run: sudo apt-get install -y shellcheck zsh\n",
+                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
                 "      - name: Install shellcheck\n"
                 "        # This prose mentions GITHUB_ENV but performs no write.\n"
-                "        run: sudo apt-get install -y shellcheck zsh\n",
+                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
                 1,
             ),
             "aggregate timeout": workflow.replace(
@@ -1943,10 +1997,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 )
                 # Main, Nightly and PR each accept an explicit boolean false on the archive step.
                 same = {
-                    name: path.read_text(encoding="utf-8").replace(
-                        f"      - name: {step_name}\n", f"      - name: {step_name}\n{insertion}", 1
+                    path.name: path.read_text(encoding="utf-8").replace(
+                        f"      - name: {archive_step}\n", f"      - name: {archive_step}\n{insertion}", 1
                     )
-                    for name, path in (("ci-main.yml", MAIN_WORKFLOW), ("ci-nightly.yml", NIGHTLY_WORKFLOW))
+                    for path, archive_step in ((MAIN_WORKFLOW, "Archive, list and plan"), (NIGHTLY_WORKFLOW, step_name))
                 }
                 result = self.run_hardening_fixture(mutated, same)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -2027,6 +2081,27 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertIn(line, disable["run"])
                 with self.assertRaises(AssertionError):
                     self.assert_hosted_sccache_reset(disable["run"].replace(line, "", 1))
+
+    def test_pr_script_checks_use_swap_and_sccache_only_on_github_hosted_runners(self) -> None:
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        steps = jobs["scripts"]["steps"]
+        step = next(step for step in steps if step.get("name") == "Setup sccache for lib inventory")
+        swap = next(step for step in steps if step.get("name") == "Ensure swap for the lib test build")
+        action = yaml.safe_load((REPO_ROOT / SCCACHE_ACTION).read_text(encoding="utf-8"))
+        setup, fallback = action["runs"]["steps"]
+        cases = (("self-hosted", "skipped", False, True),
+                 ("github-hosted", "success", True, False),
+                 ("github-hosted", "failure", True, True))
+        for runner, outcome, installs, clears in cases:
+            with self.subTest(runner=runner, outcome=outcome):
+                runner_context = {"runner.environment": runner}
+                self.assertEqual(eval_expression(swap["if"], runner_context), installs)
+                enabled = eval_expression(step["with"]["enabled"], runner_context)
+                context = {"inputs.enabled": str(enabled).lower(), "steps.sccache.outcome": outcome}
+                self.assertEqual(eval_expression(setup["if"], context), installs)
+                self.assertEqual(eval_expression(fallback["if"], context), clears)
+                if clears:
+                    self.assert_hosted_sccache_reset(fallback["run"])
 
     def test_hardening_rejects_tool_downloads_without_their_fallback(self) -> None:
         # A release outage must leave PR jobs building uncached, not red before the first rustc.

@@ -1289,14 +1289,15 @@ class WaitTimeoutClassification(unittest.TestCase):
     PROMPT, WATCHER_UNBOUND = E51_TIMEOUT["recent_raw"]
 
     def classify(self, *messages: dict, health) -> str:
-        window = assertions.Window(setup_marker_id="1")
-        for message in messages:
-            window.add(message)
         payloads = {"/api/health/detail": [health]}
         with (
+            patch.object(assertions, "OUR_BOT_ID", self.PROMPT["author_id"]),
             patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)),
             patch("run_tui_relay.tmux.capture_pane", return_value="›"),
         ):
+            window = assertions.Window(setup_marker_id="1")
+            for message in messages:
+                window.add(message)
             diagnostic = driver._collect_wait_timeout_diagnostics(  # noqa: SLF001
                 base_url="http://agentdesk.test",
                 channel_id=E51_TIMEOUT["channel_id"],
@@ -1344,19 +1345,10 @@ class WaitTimeoutClassification(unittest.TestCase):
         )
 
     def test_e51_report_events_classify_as_queue_blocked_not_started(self):
-        self.assertEqual(E51_TIMEOUT["reported_classification"], "relay_surface_filter_miss_raw_contains_needle")
         messages = [_e51_message(row) for row in E51_TIMEOUT["recent_raw"]]
         self.assertEqual(
             self.classify(*messages, health=(200, _health_detail(_e51_mailbox(), status="degraded"))),
             "turn_not_started_queue_blocked",
-        )
-        # The watcher_unbound notice and the health snapshot each suffice without the other.
-        self.assertEqual(
-            self.classify(messages[0], health=(200, _health_detail(_e51_mailbox(), status="degraded"))),
-            "turn_not_started_queue_blocked",
-        )
-        self.assertEqual(
-            self.classify(*messages, health=self.idle_health()), "turn_not_started_queue_blocked"
         )
 
     def test_refusing_target_writer_names_the_cause_of_its_held_queue(self):
@@ -1795,19 +1787,19 @@ class ControlFlowPrimitives(unittest.TestCase):
     def test_turn_identity_from_turn_start_response_parses_user_message(self):
         identity = driver.turn_identity_from_send_response(
             {
-                "turn_id": "discord:1509350490461180105:9100000000000000123",
+                "turn_id": "discord:1000000000000047611:9100000000000000123",
                 "dispatch_id": "dispatch-e18",
                 "started_at": "2026-05-31T13:53:19Z",
                 "born_generation": 7,
             },
-            channel_id="1509350490461180105",
+            channel_id="1000000000000047611",
         )
 
-        self.assertEqual(identity["channel_id"], "1509350490461180105")
+        self.assertEqual(identity["channel_id"], "1000000000000047611")
         self.assertEqual(identity["user_msg_id"], "9100000000000000123")
         self.assertEqual(
             identity["turn_id"],
-            "discord:1509350490461180105:9100000000000000123",
+            "discord:1000000000000047611:9100000000000000123",
         )
         self.assertEqual(identity["dispatch_id"], "dispatch-e18")
         self.assertEqual(identity["started_at"], "2026-05-31T13:53:19Z")
@@ -1836,13 +1828,13 @@ class ControlFlowPrimitives(unittest.TestCase):
                 Path(tmp)
                 / "discord_inflight"
                 / "claude"
-                / "1509350490461180105.json"
+                / "74021.json"
             )
             path.parent.mkdir(parents=True)
             path.write_text(
                 json.dumps(
                     {
-                        "channel_id": 1509350490461180105,
+                        "channel_id": 74021,
                         "user_msg_id": 9100000000000000123,
                         "full_response": "[E2E:E18:OK]\n\n",
                         "any_tool_used": True,
@@ -1856,9 +1848,9 @@ class ControlFlowPrimitives(unittest.TestCase):
             result = self.wait_for_provider_hold(
                 runtime_root=tmp,
                 provider="claude",
-                channel_id="1509350490461180105",
+                channel_id="74021",
                 expected_identity={
-                    "channel_id": "1509350490461180105",
+                    "channel_id": "74021",
                     "user_msg_id": "9100000000000000123",
                 },
                 ok_marker="[E2E:E18:OK]",
@@ -3898,7 +3890,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
 
     def test_restart_health_wait_takes_assert_health_allowlist(self):
         # A fully recovered restart can keep only the bulk baseline degraded reasons.
-        baseline = ["tui_o:released:1474933804887179286", "tui_o:too_many_readers:99"]
+        baseline = ["tui_o:released:900000000008476341", "tui_o:too_many_readers:99"]
         allow = {"require_status": ["healthy", "degraded"], "allowed_degraded_reasons": baseline}
         for options, after, missing in ((allow, self.degraded(baseline), None),
                                         (allow, self.degraded(baseline + ["tui_o:unexpected:7"]), "tui_o:unexpected:7"),

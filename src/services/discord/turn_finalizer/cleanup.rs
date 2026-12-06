@@ -439,16 +439,6 @@ fn schedule_reaction_cleanup(shared: Arc<SharedData>, request: ReactionCleanupRe
             )
             .await;
         }
-        let target = super::super::turn_view_reconciler::TurnViewTarget::intake_user_message(
-            request.channel_id,
-            request.message_id,
-        );
-        let owner = super::super::turn_view_reconciler::turn_view_owner_for_message(
-            request.channel_id,
-            request.message_id,
-            request.generation,
-        );
-        shared.turn_view_reconciler.evict_finalized(target, &owner);
     });
 }
 
@@ -1157,7 +1147,11 @@ mod tests {
                     recorded_actions(&records),
                     vec![(ch.get(), tid, '⏳', false), (ch.get(), tid, '✅', true)]
                 );
-                assert!(records.iter().all(|record| record.source == "finalized"));
+                assert!(
+                    records
+                        .iter()
+                        .all(|record| record.source == "turn_finalizer_cleanup")
+                );
             });
         });
     }

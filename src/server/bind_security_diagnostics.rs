@@ -1,4 +1,5 @@
-use super::routes::{self, BindSecurityDecision};
+use super::routes::BindSecurityDecision;
+use crate::utils::loopback_url::is_loopback_host;
 
 pub(super) fn log_decision(
     config: &crate::config::Config,
@@ -18,7 +19,7 @@ pub(super) fn log_decision(
              or server.allow_insecure_nonloopback_bind=true. See \
              docs/operational-api-trust-boundary.md."
         );
-    } else if !routes::is_loopback_host(&config.server.host)
+    } else if !is_loopback_host(&config.server.host)
         && config
             .server
             .auth_token

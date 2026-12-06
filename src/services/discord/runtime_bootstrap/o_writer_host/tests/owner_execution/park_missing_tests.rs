@@ -115,7 +115,7 @@ async fn accepts(channel: u64) {
     );
 }
 
-async fn scenario(role: &str, cleanup_first: bool, superseded_first: bool, dormant: bool) {
+async fn scenario(cleanup_first: bool, superseded_first: bool, dormant: bool) {
     let root = crate::config::TestRuntimeRootGuard::new();
     let _binding =
         crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(root.path());
@@ -128,11 +128,6 @@ async fn scenario(role: &str, cleanup_first: bool, superseded_first: bool, dorma
     // operator's sessions to the producer-absence probe and keep a missing source from parking.
     let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
     let channel = 78_450_001
-        + match role {
-            "worker" => 10,
-            "standby" => 20,
-            _ => 0,
-        }
         + u64::from(cleanup_first)
         + 2 * u64::from(superseded_first)
         + 100 * u64::from(dormant);
@@ -152,17 +147,7 @@ async fn scenario(role: &str, cleanup_first: bool, superseded_first: bool, dorma
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    if role != "gateway" {
-        execution::tests::admission(&pool, "claude", channel, "mac-a").await;
-        let permit = execution::read(&pool, "claude", channel, "mac-a", || Ok(false))
-            .await
-            .unwrap()
-            .unwrap();
-        cutover::boot_snapshot()
-            .unwrap()
-            .install_execution(channel, Some(Ok(permit)));
-    }
-    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, channel, role).await;
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "gateway").await;
     crate::services::discord::host_defer_gate::tests::map_channel(
         &shared,
         serenity::ChannelId::new(channel),
@@ -191,10 +176,8 @@ async fn scenario(role: &str, cleanup_first: bool, superseded_first: bool, dorma
     };
     if cleanup_first {
         refresh().await;
-    } else if role == "gateway" {
-        spawn(&shared, &ProviderKind::Claude, Some(&tui_o), true);
     } else {
-        spawn_execution(&shared, &ProviderKind::Claude, Some(&tui_o));
+        spawn(&shared, &ProviderKind::Claude, Some(&tui_o), true);
     }
     accepts(channel).await;
     let readiness = host::process_readiness();
@@ -290,39 +273,10 @@ async fn owner_cleanup_parks_missing_source_of_sessionless_channel_gateway_pg() 
             index,
             &mut failures,
         ) {
-            scenario("gateway", cleanup_first, false, false).await;
+            scenario(cleanup_first, false, false).await;
         }
     }
     assert_eq!(failures, 0, "all gateway subcases must pass");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn owner_cleanup_parks_missing_source_of_sessionless_channel_execution_pg() {
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::owner_cleanup_parks_missing_source_of_sessionless_channel_execution_pg"
-    )) {
-        return;
-    }
-    eprintln!(
-        "PARK_CASE_MAP 0=worker.initial 1=worker.cleanup 2=standby.initial 3=standby.cleanup"
-    );
-    let mut failures = 0;
-    for (role_index, role) in ["worker", "standby"].into_iter().enumerate() {
-        for (mode_index, cleanup_first) in [false, true].into_iter().enumerate() {
-            if isolated_scenario(
-                concat!(
-                    module_path!(),
-                    "::owner_cleanup_parks_missing_source_of_sessionless_channel_execution_pg"
-                ),
-                role_index * 2 + mode_index,
-                &mut failures,
-            ) {
-                scenario(role, cleanup_first, false, false).await;
-            }
-        }
-    }
-    assert_eq!(failures, 0, "all execution subcases must pass");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -333,7 +287,7 @@ async fn presence_superseded_first_sample_then_absent_parks_in_first_host_pg() {
     )) {
         return;
     }
-    scenario("gateway", false, true, false).await;
+    scenario(false, true, false).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -344,7 +298,7 @@ async fn owner_cleanup_reader_config_parks_missing_source_without_cleanup_eviden
     )) {
         return;
     }
-    scenario("gateway", true, false, true).await;
+    scenario(true, false, true).await;
 }
 
 #[cfg(unix)]

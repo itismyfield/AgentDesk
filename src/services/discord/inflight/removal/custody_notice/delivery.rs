@@ -1,6 +1,6 @@
 use super::{
     INPUT_NOT_SENT_WARNING, Notice, NoticeKind, episode_markers, needs_notice, notice_or_warn,
-    read_episode_marker,
+    output_replay, read_episode_marker,
 };
 use crate::services::discord::{ProviderKind, runtime_store};
 use crate::services::maintenance::runtime_retention;
@@ -20,6 +20,7 @@ pub(super) enum Verdict {
     Ready(i64),
     Ineligible,
     Unresolved,
+    ReplayPending,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,7 +129,14 @@ pub(super) async fn reconcile(
     notice: &Notice,
     claimed_id: Option<i64>,
 ) -> Result<Verdict, OutboxEnqueueError> {
-    let wanted = needs_notice(pool, notice).await;
+    let mut wanted = needs_notice(pool, notice).await;
+    if wanted && matches!(notice.kind, Some(NoticeKind::BootOutput)) {
+        match output_replay::observe(notice).await {
+            output_replay::Verdict::Pending => return Ok(Verdict::ReplayPending),
+            output_replay::Verdict::Posted => wanted = false,
+            output_replay::Verdict::Unsettled => {}
+        }
+    }
     let mut tx = pool.begin().await?;
     let mut active = lock_notice(&mut tx, notice).await?;
     let registered = if active.is_none() && wanted && claimed_id.is_none() {
@@ -221,6 +229,23 @@ pub async fn fence_custody_notice(
     let allowed = match verdict {
         Verdict::Ready(approved_id) => approved_id == id,
         Verdict::Ineligible => false,
+        Verdict::ReplayPending => {
+            // Release exactly this claim so the normal worker applies the fence again.
+            sqlx::query(
+                "UPDATE message_outbox
+                    SET status='pending', claim_owner=NULL, claimed_at=NULL,
+                        next_attempt_at=NOW() + ($4::bigint * INTERVAL '1 second')
+                  WHERE id=$1 AND status='processing' AND claim_owner=$2 AND claimed_at=$3
+                    AND (delivery_fence_checked_at IS NULL OR delivery_fence_checked_at < claimed_at)",
+            )
+            .bind(id)
+            .bind(lease.0)
+            .bind(lease.1)
+            .bind(output_replay::RECHECK.as_secs() as i64)
+            .execute(pool)
+            .await?;
+            false
+        }
         Verdict::Unresolved => {
             let input_absent = local.as_ref().is_some_and(|local| local.input_absent);
             validate_shared_claim(pool, id, target, session, lease, input_absent).await?

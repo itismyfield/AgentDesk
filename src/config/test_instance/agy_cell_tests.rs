@@ -38,7 +38,7 @@ fn spawn_agy() -> Result<(), String> {
         cancel: None,
         auth_overlay: overlay,
     };
-    let prepared = crate::services::stream_json_cli::dialects::agy::prepare(&request)?;
+    let prepared = crate::services::stream_json_cli::dialects::agy::tests::prepare(&request)?;
     let (sender, _receiver) = std::sync::mpsc::channel();
     crate::services::stream_json_cli::runner::run_prepared(prepared, sender, request.timeout, None)
 }
@@ -133,7 +133,13 @@ fn agy_login_declaration_refuses_foreign_homes_and_profile_mismatch() {
     };
     let (_temp, root, _) = agy_fixture();
     load(&root).unwrap();
-    for case in ["real_home", "symlink_home", "no_login", "tui_live_name"] {
+    for (case, profile) in [
+        ("dedicated_home", "agy-acp"),
+        ("real_home", "agy-acp"),
+        ("symlink_home", "agy-headless"),
+        ("no_login", "agy-acp"),
+        ("dedicated_home", "tui-live"),
+    ] {
         let (_temp, root, home) = agy_fixture();
         if case == "symlink_home" {
             let login = home.join(".adk/dev/agy-login");
@@ -143,16 +149,20 @@ fn agy_login_declaration_refuses_foreign_homes_and_profile_mismatch() {
         for name in ["manifest.json", "receipt.json"] {
             let path = root.join(name);
             let mut value = read_json(&path).unwrap();
+            if name == "manifest.json" {
+                value["profile"]["name"] = json!(profile);
+            }
             match case {
                 "real_home" => value["agy_login"]["login_home"] = json!(home),
                 "no_login" => drop(value.as_object_mut().unwrap().remove("agy_login")),
-                "tui_live_name" if name == "manifest.json" => {
-                    value["profile"]["name"] = json!("tui-live")
-                }
                 _ => {}
             }
             std::fs::write(path, value.to_string()).unwrap();
         }
-        assert!(load(&root).is_err(), "accepted {case}");
+        assert_eq!(
+            load(&root).is_ok(),
+            (case, profile) == ("dedicated_home", "agy-acp"),
+            "{case}/{profile}"
+        );
     }
 }

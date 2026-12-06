@@ -2,7 +2,7 @@
 
 use sqlx::PgPool;
 
-use super::{fetch_codex_oauth_usage, rate_limit_sync};
+use super::rate_limit_sync;
 
 pub(super) async fn upsert_rate_limit_cache_entry(
     pg_pool: &PgPool,
@@ -84,7 +84,9 @@ pub(super) async fn sync_named_profile_rate_limits(pg_pool: &PgPool) {
             crate::services::provider::ProviderKind::Claude => {
                 rate_limit_sync::fetch_claude_oauth_usage(&token).await
             }
-            crate::services::provider::ProviderKind::Codex => fetch_codex_oauth_usage(&token).await,
+            crate::services::provider::ProviderKind::Codex => {
+                rate_limit_sync::fetch_codex_oauth_usage(&token).await
+            }
             crate::services::provider::ProviderKind::Grok => {
                 rate_limit_sync::fetch_grok_billing_usage(&token).await
             }

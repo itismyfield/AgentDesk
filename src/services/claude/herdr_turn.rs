@@ -32,7 +32,8 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey,
-    HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg,
+    HostedOwner, HostedRecord, HostedState, HostedTransitionError, bind_pg,
+    load_hosted_execution_pg,
 };
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::agent_protocol::{
@@ -47,7 +48,7 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchEndpoint,
-    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_herdr_session,
+    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch,
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::cancel_token_claude_interrupt::{
@@ -230,6 +231,8 @@ mod attached {
         pub(super) transcript: PathBuf,
         pub(super) target: HerdrTarget,
         pub(super) bound: bool,
+        /// The new process emitted its own SessionStart(resume) before this attachment.
+        pub(super) resumed: bool,
         pub(super) awaiting_clear: bool,
         /// The record's socket and pane, which the gate fences as `socket#pane`.
         pub(super) physical: Option<(String, String)>,
@@ -251,6 +254,7 @@ pub fn owned_prompt_for_tests(
         transcript,
         target: gate(record)?,
         bound: true,
+        resumed: false,
         awaiting_clear: false,
         physical: physical(record),
     };
@@ -273,6 +277,7 @@ pub fn observe_cold_prompt_for_tests(
             transcript,
             target: gate(record)?,
             bound: false,
+            resumed: false,
             awaiting_clear: false,
             physical: physical(record),
         },
@@ -332,6 +337,14 @@ pub fn execute(
             }
             _ => (launched_source(&turn, &runtime, ports)?, Lineage::Created),
         };
+        if attached.bound {
+            runtime.block_on(bind_once_logged(&turn, &attached.nonce));
+        }
+        if attached.resumed {
+            let _ = sender.send(StreamMessage::ProviderProcessResumed {
+                session_id: attached.session_id.clone(),
+            });
+        }
         let notice = ports.hold_notice();
         prompt_and_read(&turn, &runtime, attached, (lineage, notice), sender)
     })
@@ -363,6 +376,7 @@ fn bound_source(
         transcript: PathBuf::from(binding.output_path),
         target,
         bound: true,
+        resumed: false,
         awaiting_clear: false,
         physical: physical(record),
     })
@@ -446,6 +460,7 @@ fn cleared_source(
         transcript,
         target,
         bound: true,
+        resumed: false,
         awaiting_clear: true,
         physical: physical(record),
     })
@@ -711,7 +726,7 @@ fn attach(
     runtime: &Handle,
     ports: &dyn HerdrTurnPorts,
     nonce: &str,
-    session_id: &str,
+    (session_id, resumed): (&str, bool),
 ) -> Result<Attached, String> {
     let record = match runtime.block_on(load(turn.pool, &turn.owner)) {
         HostedLookup::Found(found) => match found.record {
@@ -738,6 +753,7 @@ fn attach(
         transcript,
         target,
         bound,
+        resumed,
         awaiting_clear: false,
         physical: physical(&record),
     })
@@ -929,10 +945,17 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
         return false;
     };
     let bound = bind_pg(turn.pool, &observed, &turn.owner, nonce).await;
-    if bound != Ok(HostedCasOutcome::Written) {
+    let own_bound = matches!(
+        bound,
+        Ok(HostedCasOutcome::Written)
+            | Err(HostedTransitionError::NotAllowed(Some(HostedState::Bound)))
+    );
+    if !own_bound {
         tracing::warn!(logical, ?bound, "herdr turn: row not bound");
+    } else if let Err(error) = handoff::promote_auth(turn, observed.session_id(), nonce).await {
+        tracing::warn!(logical, %error, "herdr turn: approved auth not published");
     }
-    bound == Ok(HostedCasOutcome::Written)
+    own_bound
 }
 
 mod live_reader;

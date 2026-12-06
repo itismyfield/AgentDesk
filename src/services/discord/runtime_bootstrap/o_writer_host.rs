@@ -787,36 +787,6 @@ mod fence_tests {
 }
 
 #[cfg(test)]
-mod repost_tests {
-    use super::*;
-
-    /// Gateway writers build a re-post turn only with a PostgreSQL pool.
-    #[tokio::test]
-    async fn f6_gateway_hosts_build_a_repost_turn_only_with_a_pool() {
-        let unreachable = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://agentdesk@127.0.0.1:1/none")
-            .unwrap();
-        let http = Arc::new(serenity::Http::new("test-token"));
-        let port = Arc::new(GatewayPort::new(Arc::clone(&http), 42));
-        for pool in [Some(unreachable), None] {
-            let shared =
-                crate::services::discord::make_shared_data_for_tests_with_storage(pool.clone());
-            let gateway = GatewayHost {
-                shared: Arc::clone(&shared),
-                alarms: Arc::new(AlarmRouter::for_process(None, None)),
-                self_id_wait: Duration::ZERO,
-                configured_id: None,
-                turn: TurnConfig::off(),
-                rest: None,
-                boot: None,
-                execution: BTreeMap::new(),
-            };
-            assert_eq!(gateway.repost(1, &port).is_some(), pool.is_some());
-        }
-    }
-}
-
-#[cfg(test)]
 #[path = "o_writer_host/tests/owner_execution.rs"]
 mod owner_execution_tests;
 

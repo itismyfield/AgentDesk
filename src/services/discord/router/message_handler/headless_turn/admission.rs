@@ -3,7 +3,8 @@
 #[cfg(unix)]
 use super::*;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_host::{self, HerdrRefusal};
+use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
+use crate::services::turn_host::{self, HerdrRefusal, TurnHost};
 
 /// How a headless start meets its channel's host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +16,13 @@ pub(super) enum Standing {
 }
 
 impl Standing {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Channel => "channel",
+            Self::Apart => "apart",
+        }
+    }
+
     pub(super) fn of(
         metadata: Option<&serde_json::Value>,
         label: Option<&str>,
@@ -52,6 +60,35 @@ where
             turn_host::refusal_before_turn(pool, provider, channel, key, false).await
         }
     }
+}
+
+pub(super) async fn observe_host(
+    request: &super::replay_start::Request<'_>,
+    standing: Standing,
+    host: Result<&TurnHost, &HerdrRefusal>,
+    process: bool,
+) {
+    if request.source != Some("routine") {
+        return;
+    }
+    let (host, refusal) = match host {
+        Ok(TurnHost::Tmux) if process => ("process", None),
+        Ok(TurnHost::Tmux) => ("tmux", None),
+        Ok(TurnHost::Herdr(_)) => ("herdr", None),
+        Ok(TurnHost::Return(_)) => ("returning_to_tmux", None),
+        Ok(TurnHost::Refused(refusal)) | Err(refusal) => ("herdr", Some(refusal.reason_code())),
+    };
+    observe_agent_start(
+        request.shared.pg_pool.as_ref(),
+        request.metadata,
+        &request.reservation.turn_id(request.channel),
+        AgentObservation::Host {
+            standing: standing.as_str(),
+            host,
+            refusal,
+        },
+    )
+    .await;
 }
 
 #[cfg(unix)]

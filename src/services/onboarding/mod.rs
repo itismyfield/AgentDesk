@@ -1330,7 +1330,7 @@ fn channel_config_from_existing(
     current: Option<crate::config::AgentChannel>,
 ) -> crate::config::AgentChannelConfig {
     match current {
-        Some(crate::config::AgentChannel::Detailed(config)) => config,
+        Some(crate::config::AgentChannel::Detailed(config)) => *config,
         Some(crate::config::AgentChannel::Legacy(raw)) => {
             let mut config = crate::config::AgentChannelConfig::default();
             let trimmed = raw.trim();
@@ -1619,9 +1619,10 @@ fn write_agentdesk_channel_bindings(
         channel.name = Some(mapping.channel_name.clone());
         channel.workspace = Some(workspace);
         channel.provider = Some(provider.to_string());
-        agent
-            .channels
-            .insert(provider, crate::config::AgentChannel::Detailed(channel));
+        agent.channels.insert(
+            provider,
+            crate::config::AgentChannel::Detailed(Box::new(channel)),
+        );
     }
 
     crate::config::save_to_path(&config_path, &config)

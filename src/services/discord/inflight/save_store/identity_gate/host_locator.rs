@@ -60,7 +60,7 @@ mod tests {
             ProviderKind::Claude,
             channel_id,
             Some("adk-hosted".to_string()),
-            343_742_347_365_974_026,
+            3900000000000047601,
             77_010,
             18,
             "hosted binding".to_string(),
@@ -118,6 +118,7 @@ mod tests {
             GuardedSaveOutcome::Saved
         );
         let row = load(root.path(), channel_id);
+        assert_eq!(row.request_owner_user_id, 3900000000000047601);
         assert_eq!(hosted_binding(&row), hosted_binding(&first));
 
         let mut same = row.clone();
