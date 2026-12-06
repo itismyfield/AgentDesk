@@ -378,6 +378,8 @@ async fn p2_ordinary_completion_defers_a_stale_error_pg() {
 fn p2_only_owned_direct_runtimes_can_activate() {
     use crate::services::agent_protocol::RuntimeHandoffKind as R;
     use crate::services::provider_hosting::ProviderSessionDriver as D;
+    let process_backend = R::from_str("process_backend");
+    assert!(process_backend.is_some());
     for provider in [
         ProviderKind::Claude,
         ProviderKind::Codex,
@@ -386,7 +388,7 @@ fn p2_only_owned_direct_runtimes_can_activate() {
         for driver in [D::LegacyPrompt, D::TuiHosting] {
             for runtime in [
                 None,
-                Some(R::ProcessBackend),
+                process_backend,
                 Some(R::LegacyTmuxWrapper),
                 Some(R::ClaudeTui),
                 Some(R::CodexTui),
