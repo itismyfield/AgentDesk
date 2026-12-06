@@ -208,16 +208,23 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             no_prefix,
             expect_reply,
             start_turn,
-        }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send_to_agent(
-            crate::services::discord::agent_handoff::AgentAnnounceRequest {
-                from_agent_id: &from_agent_id,
-                to_agent_id: &to_agent_id,
-                message: &message,
-                channel_kind: agent_handoff_channel_kind(channel_kind),
-                prefix: !no_prefix,
-                expect_reply: Some(expect_reply),
+        }) => exit_for_cli(super::direct::run_async(super::direct::run_command(
+            true,
+            false,
+            |state| {
+                super::direct::cmd_send_to_agent(
+                    state,
+                    crate::services::discord::agent_handoff::AgentAnnounceRequest {
+                        from_agent_id: &from_agent_id,
+                        to_agent_id: &to_agent_id,
+                        message: &message,
+                        channel_kind: agent_handoff_channel_kind(channel_kind),
+                        prefix: !no_prefix,
+                        expect_reply: Some(expect_reply),
+                    },
+                    start_turn,
+                )
             },
-            start_turn,
         ))),
         Commands::ReviewVerdict(ReviewVerdictArgs {
             dispatch_id,
