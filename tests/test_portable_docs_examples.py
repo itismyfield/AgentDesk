@@ -1,3 +1,4 @@
+import hashlib
 import re
 import unittest
 from pathlib import Path
@@ -5,6 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DISCORD_ID = re.compile(r"(?<![0-9])[0-9]{17,20}(?![0-9])")
+SEPARATED_DISCORD_ID = re.compile(r"(?<![0-9_])[0-9](?:_?[0-9]){16,19}(?![0-9_])")
+FORBIDDEN_STARTER_DISCORD_ID_SHA256 = "af5c0ed8868f0b41f4f806c7ce4963b2a8a81875334d6a0762131ff754cc2bcf"
 SPECIFIC_USER_HOME = re.compile(
     r"/Users/(?!REPLACE_ME\b|user\b|me\b|example\b)[A-Za-z0-9._-]+"
 )
@@ -15,12 +18,21 @@ class PortableDocsExamplesTests(unittest.TestCase):
         return (ROOT / relative_path).read_text(encoding="utf-8")
 
     def test_starter_example_config_uses_portable_placeholders(self):
-        text = self.read("agentdesk.example.yaml")
+        path = "agentdesk.example.yaml"
+        text = self.read(path)
 
         self.assertNotIn("mac-mini-release", text)
         self.assertNotIn("mac-book-release", text)
         self.assertNotIn("itismyfield", text)
-        self.assertNotIn("1469870512812462284", text)
+        candidates = set(DISCORD_ID.findall(text))
+        candidates.update(value.replace("_", "") for value in SEPARATED_DISCORD_ID.findall(text))
+        self.assertFalse(
+            any(
+                hashlib.sha256(value.encode()).hexdigest() == FORBIDDEN_STARTER_DISCORD_ID_SHA256
+                for value in candidates
+            ),
+            path,
+        )
         self.assertIn("example-main-node", text)
         self.assertIn("example-worker-node", text)
         self.assertIn("intake_routing:", text)
