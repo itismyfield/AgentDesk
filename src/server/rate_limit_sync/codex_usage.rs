@@ -23,9 +23,7 @@ pub(in crate::server) async fn fetch_codex_oauth_usage(
     Ok(parse_codex_oauth_usage_buckets(&data))
 }
 
-pub(in crate::server) fn parse_codex_oauth_usage_buckets(
-    data: &serde_json::Value,
-) -> Vec<serde_json::Value> {
+pub(super) fn parse_codex_oauth_usage_buckets(data: &serde_json::Value) -> Vec<serde_json::Value> {
     let mut buckets = Vec::new();
 
     if let Some(rl) = data.get("rate_limit") {
@@ -59,4 +57,25 @@ pub(in crate::server) fn parse_codex_oauth_usage_buckets(
     }
 
     buckets
+}
+
+#[cfg(test)]
+mod codex_oauth_usage_tests {
+    use super::parse_codex_oauth_usage_buckets;
+    use serde_json::json;
+
+    #[test]
+    fn quota_contract_preserves_measured_zero_and_unknown_usage() {
+        let buckets = parse_codex_oauth_usage_buckets(&json!({"rate_limit": {
+            "primary_window": {"limit_window_seconds": 18000, "used_percent": 0, "reset_at": 1796342400},
+            "secondary_window": {"limit_window_seconds": 604800, "reset_at": 0}
+        }}));
+        assert_eq!(
+            buckets,
+            vec![
+                json!({"name":"5h", "limit":100, "used":0, "remaining":100, "reset":1796342400}),
+                json!({"name":"7d", "limit":100, "used":null, "remaining":null, "reset":null}),
+            ]
+        );
+    }
 }

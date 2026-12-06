@@ -52,7 +52,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 - **장착 방식.** 시험 파일은 **제자리에 두고** 상위 lib의 host 모듈이 `#[path]`로 장착한다. 기존 DL host와 같은 방식이다(`src/services/discord/dl_turn_bridge_test_host.rs:3-9`).
   - host가 원래 모듈 경로를 인라인 `mod services { mod discord { … } }`로 재현하면 시험 ID의 전체 이름이 유지된다. 그러면 바뀌는 것은 binary-id(`agentdesk` → `adk-upper-<영역>`)뿐이다. 이렇게 해야 §4의 ID 대조가 binary 열 하나의 역적용으로 끝난다.
   - 인라인 `#[cfg(test)] mod tests { … }`는 먼저 같은 디렉터리의 파일로 빼내는 동일성 이동을 거친다.
-- **초기화.** 각 상위 시험 실행 파일에 기존 `TEST_PROCESS_INIT`/`test_process`를 한 번 장착한다(`src/adk_engine_lib.rs`).
+- **초기화.** 각 상위 시험 실행 파일에 기존 `TEST_PROCESS_INIT`/`test_process`를 한 번 장착한다(`src/adk_engine_lib.rs:235-237`).
 - **묶음 단위.** 공유 시험 harness가 있으므로 크레이트 경계를 모듈 경계에 맞추지 않는다.
   - harness는 `tui_prompt_relay/relay_e2e`(19,126줄, 장착 `src/services/discord/tui_prompt_relay.rs:824-826`)다. 사용자는 14개 영역 55개 파일이다. 전수 목록과 이동 관문은 §3.4에 있다.
   - **권고:** `adk-upper-relay` 하나에 relay harness를 쓰는 discord 영역을 모은다. 이 크레이트 자체의 HWM이 10 GiB에 가까워지면 harness를 `adk-upper-harness` lib(비 `cfg(test)`)로 떼어 나눈다. `server/routes`는 `adk-upper-routes`로 따로 둔다.
