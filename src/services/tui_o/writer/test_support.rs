@@ -375,11 +375,8 @@ impl Harness {
         channel_id: u64,
         sources: impl FnOnce(&std::path::Path) -> Vec<InitSource>,
     ) -> Self {
-        let runtime = tempfile::tempdir().unwrap();
-        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
-            .unwrap()
-            .unwrap();
-        let sources = sources(runtime.path());
+        let harness = Self::before_adoption(channel_id);
+        let sources = sources(harness._runtime.path());
         let init = |channel| {
             let (initial_anchor, build_digest, at) = (100, "b".to_string(), Utc::now());
             Ok(Initialized {
@@ -391,8 +388,17 @@ impl Harness {
                 at,
             })
         };
-        store
+        harness
+            .store
             .begin_fixture_era(&[channel_id], Utc::now(), init)
+            .unwrap();
+        harness
+    }
+
+    pub(super) fn before_adoption(channel_id: u64) -> Self {
+        let runtime = tempfile::tempdir().unwrap();
+        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
+            .unwrap()
             .unwrap();
         let port = Arc::new(FakePort::default());
         let ledger = runtime
