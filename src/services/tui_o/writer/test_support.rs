@@ -395,7 +395,7 @@ impl Harness {
         harness
     }
 
-    pub(super) fn before_adoption(channel_id: u64) -> Self {
+    pub fn before_adoption(channel_id: u64) -> Self {
         let runtime = tempfile::tempdir().unwrap();
         let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
             .unwrap()
