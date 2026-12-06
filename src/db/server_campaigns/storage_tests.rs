@@ -909,9 +909,9 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         assert!(row.2);
         assert_eq!(row.1.as_slice(), migration.checksum.as_ref());
     }
-    // Each later file leaves (or, with `!`, drops) at least one object of its own,
+    // Each later file creates, drops (with `!`), or validates a schema object,
     // so a partial apply cannot pass.
-    let expected: [(i64, &[&str]); 45] = [
+    let expected: [(i64, &[&str]); 52] = [
         (
             163,
             &["table:channel_home_preferences", "constraint:chp_mode_home"],
@@ -1132,6 +1132,37 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (209, &["table:decision_publications"]),
+        (
+            210,
+            &["validated_constraint:intake_outbox.intake_outbox_dispatched_requires_clock"],
+        ),
+        (
+            211,
+            &["validated_constraint:message_outbox.message_outbox_cancelled_metadata"],
+        ),
+        (
+            212,
+            &["validated_constraint:intake_outbox.intake_outbox_replay_disposition_check"],
+        ),
+        (
+            213,
+            &["validated_constraint:task_dispatches.task_dispatches_replay_projection_check"],
+        ),
+        (
+            214,
+            &[
+                "validated_constraint:message_outbox.message_outbox_circuit_stamp_complete",
+                "validated_constraint:message_outbox.message_outbox_circuit_stamp_values",
+            ],
+        ),
+        (
+            215,
+            &["validated_constraint:intake_outbox.intake_outbox_status_check"],
+        ),
+        (
+            216,
+            &["validated_constraint:intake_outbox.intake_outbox_admission_kind_check"],
+        ),
     ];
     assert_eq!(
         expected
@@ -1154,6 +1185,12 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                     "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=split_part($1,'.',1) AND column_name=split_part($1,'.',2))"
                 }
                 "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
+                "validated_constraint" => {
+                    "SELECT EXISTS(SELECT 1 FROM pg_constraint
+                     WHERE conrelid = to_regclass('public.' || split_part($1, '.', 1))
+                       AND conname = split_part($1, '.', 2)
+                       AND contype = 'c' AND convalidated)"
+                }
                 "function" => "SELECT EXISTS(SELECT 1 FROM pg_proc WHERE proname=$1)",
                 "index" => {
                     "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname=$1)"
