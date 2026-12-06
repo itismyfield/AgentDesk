@@ -8,6 +8,8 @@ use crate::services::discord::{self as discord, SharedData};
 use crate::services::platform::tmux::health_probe::{HealthTmuxAnswer, HealthTmuxQuery};
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
+#[cfg(unix)]
+use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
 use super::liveness_authority::{CaptureCoordinateObservation, CoordinateStatus};
 
@@ -42,6 +44,40 @@ impl HealthSnapshotOptions {
 pub(super) struct TmuxObservationBudget {
     remaining: std::time::Duration,
     runtime: HealthProbeRuntime,
+}
+
+#[cfg(unix)]
+impl TmuxObservationBudget {
+    /// The same probe runtime with its own `remaining`, charged to no other budget.
+    pub(super) fn with_remaining(&self, remaining: std::time::Duration) -> Self {
+        let runtime = self.runtime.clone();
+        Self { remaining, runtime }
+    }
+}
+
+/// Whether every owner session is witnessed absent: an owner binding outlives its watcher, and
+/// [`SessionEnrichment::tmux_session`] does not name it.
+#[cfg(unix)]
+pub(super) async fn owned_executors_absent(
+    owners: &[String],
+    budget: &mut TmuxObservationBudget,
+) -> bool {
+    for owner in owners {
+        if witness_tmux_session_within(Some(owner), budget).await != ExecutorWitness::Absent {
+            return false;
+        }
+    }
+    true
+}
+
+/// The mailbox has no input owed and no turn held.
+#[cfg(unix)]
+pub(super) fn mailbox_idle(mailbox: &ChannelMailboxSnapshot) -> bool {
+    !mailbox.holds_input()
+        && mailbox.pending_user_dispatch.is_none()
+        && mailbox.cancel_token.is_none()
+        && mailbox.active_request_owner.is_none()
+        && mailbox.recovery_started_at.is_none()
 }
 
 /// What a caller could establish about the execution owner behind a channel.
@@ -270,6 +306,12 @@ pub(super) struct SessionEnrichment {
     pub watcher_output_path: Option<String>,
     pub tmux_session: Option<String>,
     pub inflight_state_present: bool,
+    /// The in-flight row was read and is not there; a failed read is no such proof.
+    #[cfg(unix)]
+    pub inflight_absence_confirmed: bool,
+    /// The registry routes no session to the channel, or each one is witnessed absent.
+    #[cfg(unix)]
+    pub owned_executors_absent: bool,
     pub tmux_session_mismatch: bool,
     pub last_relay_offset: u64,
     pub last_relay_ts_ms: i64,
@@ -300,8 +342,11 @@ impl SessionEnrichment {
         // look freshly advanced. The parsed value is identical either way:
         // `parse_inflight_state_content` still resolves `finalizer_turn_id`
         // in memory, only the write is dropped.
-        let inflight = provider_kind
-            .and_then(|pk| discord::inflight::load_inflight_state_read_only(pk, channel.get()));
+        let inflight_read = provider_kind
+            .map(|pk| discord::inflight::load_inflight_state_read_only_result(pk, channel.get()));
+        #[cfg(unix)]
+        let inflight_absence_confirmed = matches!(inflight_read, Some(Ok(None)));
+        let inflight = inflight_read.and_then(Result::ok).flatten();
         let inflight_tmux_session = inflight
             .as_ref()
             .and_then(|state| state.tmux_session_name.clone());
@@ -408,6 +453,10 @@ impl SessionEnrichment {
             watcher_output_path,
             tmux_session,
             inflight_state_present,
+            #[cfg(unix)]
+            inflight_absence_confirmed,
+            #[cfg(unix)]
+            owned_executors_absent: false,
             tmux_session_mismatch,
             last_relay_offset,
             last_relay_ts_ms,
