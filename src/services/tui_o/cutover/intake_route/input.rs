@@ -125,19 +125,24 @@ fn judge_at(
             return super::writer_unready(channel);
         }
         // The turn host judges the retired row; placement only sees the pin and the vacant pane.
-        if clear_relaunch::herdr_bootstrap::local_eligible(channel).is_ok() {
-            reason = "herdr_retired_bootstrap";
-            if phase == "placement" {
-                tracing::info!(channel, provider, reason, "[tui_o] input admission passed");
-            }
-            return IntakeRoute::Gateway;
-        }
-        if clear_relaunch::input_reason_for_channel(channel).is_some() {
-            IntakeRoute::Gateway
-        } else {
+        let herdr = clear_relaunch::herdr_bootstrap::local_eligible(channel).is_ok();
+        if !herdr && clear_relaunch::input_reason_for_channel(channel).is_none() {
             reason = clear_relaunch::input_hold_reason_for_channel(channel);
-            super::writer_unready(channel)
+            return super::writer_unready(channel);
         }
+        if let Some(refusal) = host::initial_fresh_refusal(channel) {
+            reason = refusal;
+            return super::writer_unready(channel);
+        }
+        if herdr && phase == "placement" {
+            tracing::info!(
+                channel,
+                provider,
+                reason = "herdr_retired_bootstrap",
+                "[tui_o] input admission passed"
+            );
+        }
+        IntakeRoute::Gateway
     });
     note(channel, provider, phase, row, reason, &route);
     route
