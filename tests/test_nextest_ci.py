@@ -2440,13 +2440,15 @@ pub async fn open() { TestPostgresDb::create().await; }
             impl Fixture { pub fn new() -> Self { connect_test_pool(); Self } }
             fn connect_test_pool() {}
             pub fn plain() {}
+            pub fn open_fixture() { connect_test_pool(); }
             macro_rules! fixture {
-                ($name:ident) => {
+                ($name:ident, $open:ident) => {
                     pub struct $name;
                     impl $name { pub fn new() -> Self { connect_test_pool(); Self } }
+                    pub fn $open() { connect_test_pool(); }
                 };
             }
-            fixture!(OpaqueFixture);
+            fixture!(OpaqueFixture, open_opaque);
         }
     }
 }
