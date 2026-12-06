@@ -784,6 +784,7 @@ SwitchPeerIndependent ==
 SwitchPreserve ==
     /\ \A ch \in SwitchChannels : agy.init[ch] # "absent" => agy.init'[ch] = agy.init[ch]
     /\ agy.spool # "absent" => agy.spool' = agy.spool
-SwitchStoresPreserved == [][SwitchPreserve]_agy
-SwitchBootCompletes == (agy.boot = "starting") ~> (agy.boot = "running")
+SwitchStoresPreservedAndBootCompletes ==
+    /\ [][SwitchPreserve]_agy
+    /\ (agy.boot = "starting") ~> (agy.boot = "running")
 ====

@@ -43,7 +43,8 @@ impl AgySelection {
 }
 
 impl BootChannels {
-    pub(crate) fn provider_conflict(&self, channel: u64) -> bool {
+    /// Whether this boot found preserved pane state for a configured AGY channel.
+    pub fn provider_conflict(&self, channel: u64) -> bool {
         self.agy.selected.contains(&channel) && !self.agy_selected(channel)
     }
 
