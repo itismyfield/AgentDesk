@@ -18,7 +18,8 @@ pub(super) async fn routine_runtime_loop(
     lease_ttl_secs: u64,
 ) {
     use crate::services::routines::{
-        RoutineAction, RoutineStore, after_startup_grace, poll_agent_turns, run_due_tick,
+        DueTickOptions, RoutineAction, RoutineStore, after_startup_grace, poll_agent_turns,
+        run_due_tick,
     };
     let boot = tokio::time::Instant::now();
     let Some(tick_interval_secs) = std::num::NonZeroU64::new(tick_interval_secs) else {
@@ -226,7 +227,10 @@ pub(super) async fn routine_runtime_loop(
             &routine_script_dirs,
             Some(&agent_executor),
             Some(&discord_logger),
-            routines_config.max_due_per_tick,
+            DueTickOptions {
+                max_due_per_tick: routines_config.max_due_per_tick,
+                instance_id: Some(instance_id),
+            },
             pause_on_terminal_failure,
         );
         match after_startup_grace(boot.elapsed(), routines_config.startup_grace_secs, due_tick)

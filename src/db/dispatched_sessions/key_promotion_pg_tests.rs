@@ -136,6 +136,75 @@ async fn session_webhook_keeps_newer_active_dispatch_pg() {
 }
 
 #[tokio::test]
+async fn session_webhook_alias_release_requires_the_slot_owner_pg() {
+    let (db, pool, old, new, snapshot) = setup().await;
+    promote(&pool, &snapshot, &new).await.unwrap();
+    sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('webhook-card', 'Webhook card')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, kanban_card_id, created_at) VALUES
+         ('owner', 'webhook-card', '2026-01-01T00:00:00Z'),
+         ('newer', 'webhook-card', '2026-01-01T00:00:01Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut owner = params(&new, "new");
+    owner.status = "turn_active";
+    owner.active_dispatch_id = Some("owner");
+    let outcome = upsert_hook_session_with_identity_pg(&pool, owner, Some(identity()))
+        .await
+        .unwrap();
+    assert!(outcome.applied);
+    let before = state(&pool).await;
+
+    let release = |nonce, active_dispatch_id| HookSessionUpsert {
+        status: "disconnected",
+        active_dispatch_id,
+        ..params(&old, nonce)
+    };
+    let err = upsert_hook_session_with_identity_pg(
+        &pool,
+        release("old", Some("newer")),
+        Some(identity()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err.conflict_kind(),
+        Some(SessionIdentityConflictKind::OwnershipMismatch)
+    );
+    assert_eq!(state(&pool).await, before);
+
+    let outcome = upsert_hook_session_with_identity_pg(
+        &pool,
+        release("new", Some("newer")),
+        Some(identity()),
+    )
+    .await
+    .unwrap();
+    assert!(!outcome.applied);
+    assert_eq!(state(&pool).await, before);
+
+    let outcome =
+        upsert_hook_session_with_identity_pg(&pool, release("new", None), Some(identity()))
+            .await
+            .unwrap();
+    assert!(outcome.applied);
+    let owner: Option<String> =
+        sqlx::query_scalar("SELECT active_dispatch_id FROM sessions WHERE session_key = $1")
+            .bind(&new)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(owner, None);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn key_promotion_recreation_commits_primary_alias_and_outcome_pg() {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let dir = tempfile::tempdir().unwrap();

@@ -699,6 +699,13 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     assert_eq!(placement["requested_node"], "routine-instance");
     assert_eq!(placement["execution_instance_id"], "routine-instance");
     assert_eq!(placement.get("execution_node_ready"), Some(&Value::Null));
+    let started = hook_run["discord_log_sections"]["started"]
+        .as_str()
+        .unwrap();
+    assert!(
+        started.lines().any(|line| line == "entry_path: hook"),
+        "{started}"
+    );
     pool.close().await;
     db.drop().await;
 }
