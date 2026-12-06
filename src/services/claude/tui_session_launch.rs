@@ -417,7 +417,7 @@ pub fn prepare_herdr_for_login_test(
         working_dir_path,
         (resolved_session_id, None),
         system_prompt,
-        model_override,
+        (model_override, None),
         hook_endpoint,
         auth_env_lines,
     )
@@ -432,7 +432,7 @@ pub(crate) fn prepare_claude_herdr_launch(
     working_dir_path: &std::path::Path,
     (resolved_session_id, transcript): (&str, Option<&std::path::Path>),
     system_prompt: Option<&str>,
-    model_override: Option<&str>,
+    (model_override, effort): (Option<&str>, Option<&str>),
     hook_endpoint: String,
     auth_env_lines: &str,
 ) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
@@ -467,6 +467,7 @@ pub(crate) fn prepare_claude_herdr_launch(
         .filter(|_| resume)
         .map(|path| (resolved_session_id, path));
     let launch = ClaudeTuiLaunchSettings {
+        effort,
         code_mode: launch_code_mode(context.channel_id, transcript),
         ..Default::default()
     };
@@ -512,7 +513,7 @@ mod tests {
             root.path(),
             (resolved, None),
             None,
-            None,
+            (None, None),
             "http://localhost/unused".into(),
             "",
         );
@@ -760,7 +761,7 @@ mod herdr_env_tests {
             root.path(),
             (id, None),
             Some(system_prompt),
-            None,
+            (None, Some("ultra")),
             "http://127.0.0.1:1".into(),
             &auth,
         )
@@ -787,11 +788,11 @@ mod herdr_env_tests {
         let settings = args
             .iter()
             .position(|arg| arg == "--settings")
-            .map(|at| &args[at + 1]);
-        assert!(
-            settings.is_some_and(|hooks| std::path::Path::new(hooks).is_file()),
-            "the AgentDesk relay hook settings stay on the command line: {args:?}"
-        );
+            .map(|at| &args[at + 1])
+            .expect("the AgentDesk relay hook settings stay on the command line");
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+        assert_eq!(settings["ultracode"], true);
         assert!(
             args.windows(2).any(|pair| pair == ["--session-id", id]),
             "{args:?}"
@@ -998,7 +999,7 @@ invalid
                     root.path(),
                     native,
                     None,
-                    None,
+                    (None, None),
                     "http://127.0.0.1:1".into(),
                     &auth,
                 )

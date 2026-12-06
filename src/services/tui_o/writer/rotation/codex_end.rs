@@ -211,9 +211,22 @@ impl<B: BindingEvents> Sources<B> {
                         if *resolves_seq == edge.hop_seq && *source == edge.successor)
             }
         };
+        let policy = record.basis.fresh_source_policy();
         if !bound
-            || !native_source(store, &edge.old, &old_context, &record.provider_root)
-            || !native_source(store, &edge.successor, &new_context, &record.provider_root)
+            || !native_source(
+                store,
+                &edge.old,
+                &old_context,
+                &record.provider_root,
+                policy,
+            )
+            || !native_source(
+                store,
+                &edge.successor,
+                &new_context,
+                &record.provider_root,
+                policy,
+            )
         {
             return None;
         }
@@ -226,6 +239,7 @@ fn native_source(
     stored: &SourceId,
     context: &BindingContext,
     root: &std::path::Path,
+    policy: Option<&str>,
 ) -> bool {
     let Some(cursor) = store.cursor(stored) else {
         return false;
@@ -239,5 +253,5 @@ fn native_source(
     let mut source = stored.clone();
     // Reopen proves the stored prefix before a reboot-renumbered dev reaches native validation.
     (source.dev, source.ino) = (fingerprint.dev, fingerprint.ino);
-    identity::verify_source(context, &source).is_ok_and(|observed| observed == root)
+    identity::verify_source_for(context, &source, policy).is_ok_and(|observed| observed == root)
 }

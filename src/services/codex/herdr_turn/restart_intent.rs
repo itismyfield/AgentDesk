@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 
 use super::CodexHerdrTurn;
-use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedExecution, HostedRecord, HostedState,
+};
 use crate::services::tui_o::store::OStore;
 use crate::services::tui_prompt_dedupe::binding_context::ResumeStart;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
@@ -76,29 +78,34 @@ pub(super) fn resume_of(
     Ok(Some((session, start)))
 }
 
-/// The channel's one live O cursor's source: the native session its ended execution read.
-pub fn live_source(channel: u64) -> Result<(OStore, SourceId), String> {
+/// Selects the execution's settled native source even when older O cursors are still live.
+pub fn live_source(
+    channel: u64,
+    execution: &HostedExecution,
+) -> Result<(OStore, SourceId), String> {
+    let source =
+        crate::services::codex_tui::execution_end::herdr::bound_source(channel, execution)?.source;
     let runtime = crate::config::runtime_root().ok_or("no runtime root")?;
     let store = OStore::existing(&runtime).ok_or("no O store")?;
     let cursors = store
         .peek_cursors(channel)
         .map_err(|error| format!("{error:?}"))?;
-    let mut live = cursors.into_iter().filter(|cursor| !cursor.retired);
-    let source = live.next().ok_or("no ended native session")?.source;
-    if live.next().is_some() {
-        return Err("more than one live native source".into());
+    let mut exact = cursors.iter().filter(|cursor| cursor.source == source);
+    if !exact.next().is_some_and(|cursor| !cursor.retired) || exact.next().is_some() {
+        return Err("execution has no unique live cursor for its settled native source".into());
     }
     Ok((store, source))
 }
 
-/// The ended predecessor's one live O cursor names the source; its EOF is the boundary.
+/// The settled source's captured EOF is the ended predecessor's resume boundary.
 fn capture(turn: &CodexHerdrTurn<'_>, operation: String) -> Result<(String, ResumeStart), String> {
-    let retired = matches!(turn.row, Some(HostedRecord::Known(record))
-        if record.state == HostedState::Retired && record.owner == turn.owner);
-    if !retired {
+    let Some(HostedRecord::Known(record)) = turn.row else {
+        return Err("no retired predecessor of this owner".into());
+    };
+    if record.state != HostedState::Retired || record.owner != turn.owner {
         return Err("no retired predecessor of this owner".into());
     }
-    let (store, source) = live_source(turn.channel_id)?;
+    let (store, source) = live_source(turn.channel_id, record)?;
     let start = ResumeStart::capture(operation, turn.channel_id, &source, &store)?;
     Ok((source.session_id, start))
 }

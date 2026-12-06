@@ -158,7 +158,7 @@ pub(super) fn launched_source(
                 resumed.as_ref().map(|source| source.path.as_path()),
             ),
             turn.system_prompt,
-            turn.model,
+            (turn.model, turn.effort),
             hook_endpoint,
             &auth,
         )

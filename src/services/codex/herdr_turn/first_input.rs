@@ -252,6 +252,7 @@ pub(super) fn observe(
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
     nonce: &str,
+    created: bool,
     sender: Sender<StreamMessage>,
     submitted: Submitted,
 ) -> Result<(), String> {
@@ -281,6 +282,19 @@ pub(super) fn observe(
     if !ports.attach(&turn.owner, &record, &source, &target)? {
         return Err(format!("herdr turn: codex execution {nonce} is not bound"));
     }
+    #[cfg(unix)]
+    if let Some(_permit) = clear_end_effect() {
+        crate::services::codex_tui::execution_end::herdr::observe_successor(
+            turn.channel_id,
+            &turn.owner,
+            &turn.endpoint,
+            turn.row.filter(|_| created),
+            &context,
+            &source,
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = created;
     if context.resume_start.is_some() {
         let _ = sender.send(StreamMessage::ProviderProcessResumed {
             session_id: source.session_id.clone(),

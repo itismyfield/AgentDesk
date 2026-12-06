@@ -120,16 +120,12 @@ async fn launch_model(
     (model, cwd)
 }
 
-/// `herdr`: the channel's operation acts on a Herdr execution now.
-fn local_tui(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool) -> bool {
+fn tui_hosting(provider: &ProviderKind, channel: serenity::ChannelId) -> bool {
     use crate::services::provider_hosting::{
         ProviderSessionDriver, resolve_provider_session_selection_with_channel,
     };
-    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-        && !herdr
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
+    resolve_provider_session_selection_with_channel(provider, true, Some(channel.get())).driver
+        == ProviderSessionDriver::TuiHosting
 }
 
 /// Whether `channel`'s operation acts on a Herdr execution now.
@@ -150,16 +146,11 @@ pub(in crate::services::discord) fn herdr_codex(
     channel: serenity::ChannelId,
     herdr: bool,
 ) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
     matches!(provider, ProviderKind::Codex)
         && herdr
         && herdr_codex_thread_refusal(provider, channel, herdr).is_none()
         && crate::services::turn_host::herdr_turn_switched_on_for(provider)
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
+        && tui_hosting(provider, channel)
 }
 
 const THREAD_CODEX_NOT_YET: &str = "Herdr 부모 채널 아래 스레드의 Codex 세션은 아직 /effort 변경을 적용할 수 없습니다. 지금 세션은 그대로 둡니다.";
@@ -192,10 +183,7 @@ async fn read_entry_capability<T: Send + 'static>(
     channel: serenity::ChannelId,
     read: impl FnOnce(&super::super::effort_capability::Capability) -> T + Send + 'static,
 ) -> Result<T, String> {
-    use super::super::effort_capability::{for_model, herdr_claude, refused};
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
+    use super::super::effort_capability::{for_model, refused};
     if let Err(error) = shared.check_settings_owner(provider, channel).await {
         return Ok(read(&refused(error.to_string())));
     }
@@ -207,24 +195,16 @@ async fn read_entry_capability<T: Send + 'static>(
     tokio::task::spawn_blocking(move || {
         let known = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
         let capability = if known && herdr {
-            let driver = resolve_provider_session_selection_with_channel(
-                &provider,
-                true,
-                Some(channel.get()),
-            )
-            .driver;
-            if matches!(provider, ProviderKind::Claude)
-                && driver == ProviderSessionDriver::TuiHosting
+            if (matches!(provider, ProviderKind::Claude) && tui_hosting(&provider, channel))
+                || codex
             {
-                herdr_claude()
-            } else if codex {
                 for_model(&provider, model.as_deref(), channel, cwd.as_deref())
             } else if let Some(reason) = thread_codex {
                 refused(reason.into())
             } else {
                 refused("Herdr /effort는 live Claude TUI pane에서만 지원합니다.".into())
             }
-        } else if known && !local_tui(&provider, channel, herdr) {
+        } else if known && !tui_hosting(&provider, channel) {
             refused(not_local(&provider))
         } else {
             for_model(&provider, model.as_deref(), channel, cwd.as_deref())
@@ -281,8 +261,14 @@ pub(in crate::services::discord) async fn update_channel_effort(
     if let Some(reason) = herdr_codex_thread_refusal(provider, channel, herdr) {
         return Err(io::Error::other(reason));
     }
-    let local = local_tui(provider, channel, herdr);
-    if !local && !herdr_codex(provider, channel, herdr) {
+    let local = !herdr
+        && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+        && tui_hosting(provider, channel);
+    let claude_launch = herdr
+        && matches!(provider, ProviderKind::Claude)
+        && level == "ultra"
+        && tui_hosting(provider, channel);
+    if !local && !claude_launch && !herdr_codex(provider, channel, herdr) {
         return Err(io::Error::other(not_local(provider)));
     }
     if !EFFORT_LEVELS.contains(&level) {
@@ -321,7 +307,7 @@ pub(in crate::services::discord) async fn update_channel_effort(
     candidate
         .channel_effort_levels
         .insert(key.clone(), level.to_string());
-    // A Herdr pane is ended by the command itself; only a local TUI relaunches on the next turn.
+    // Only the tmux path schedules a relaunch here.
     if local {
         candidate.channel_relaunch_pending.insert(key);
     }
