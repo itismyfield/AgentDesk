@@ -540,7 +540,7 @@ class RunnerHardening
              actual="$(sha256sum "$1" | cut -d ' ' -f 1)"
              if [ "$actual" != "$2" ]; then
                echo "::error file=$1::content hash mismatch: expected $2, found $actual; review it and update every pin together"
-               return false
+               exit 1
              fi
            }
            pin scripts/ci/nextest_required.py #{judge_sha256}
