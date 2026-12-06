@@ -10,6 +10,9 @@ use crate::services::discord::outbound::o_delivery_evidence;
 /// An O lookup that spent the shared deadline still leaves the outbox read this long.
 const HEADLESS_OUTBOX_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 
+// Leave 100ms inside the 10s budget for the final terminal decision.
+const TERMINAL_EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_millis(9900);
+
 pub struct TerminalRelayPlanContext<'a> {
     pub http: &'a Arc<serenity::Http>,
     pub shared: &'a Arc<SharedData>,
@@ -135,6 +138,16 @@ pub async fn run_terminal_relay_plan<'a>(
     context: &TerminalRelayPlanContext<'a>,
     locals: TerminalRelayPlanLocals<'a>,
     state: &mut TerminalRelayPlanState<'a>,
+) -> TerminalRelayPlanOutcome<'a> {
+    run_terminal_relay_plan_with_evidence_budget(context, locals, state, TERMINAL_EVIDENCE_BUDGET)
+        .await
+}
+
+pub(super) async fn run_terminal_relay_plan_with_evidence_budget<'a>(
+    context: &TerminalRelayPlanContext<'a>,
+    locals: TerminalRelayPlanLocals<'a>,
+    state: &mut TerminalRelayPlanState<'a>,
+    evidence_budget: std::time::Duration,
 ) -> TerminalRelayPlanOutcome<'a> {
     crate::services::tui_o::cutover::wait_codex_first(
         context.channel_id.get(),
@@ -314,9 +327,7 @@ pub async fn run_terminal_relay_plan<'a>(
                 inflight_before_relay.as_ref(),
                 &tmux_session_name,
             );
-        // Leave 100ms inside the 10s budget for the final terminal decision.
-        let evidence_deadline =
-            tokio::time::Instant::now() + std::time::Duration::from_millis(9900);
+        let evidence_deadline = tokio::time::Instant::now() + evidence_budget;
         let lookup_candidate = relay_decision.should_direct_send
             && !current_response.is_empty()
             && crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel_tmux(

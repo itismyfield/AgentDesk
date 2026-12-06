@@ -125,6 +125,7 @@ async fn mailbox_holds(shared: &SharedData, channel: ChannelId, token: &Arc<Canc
 fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
     let fx = Fixture::new();
     run(async {
+        tokio::time::pause();
         let (shared, registry) = runtime().await;
         let mut n = 0;
         for server in SERVERS {
