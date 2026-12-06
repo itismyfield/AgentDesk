@@ -479,12 +479,7 @@ fn lock_generation_path(path: &Path) -> Result<GenerationFileLock, String> {
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(lock_path)
-        .map_err(|error| error.to_string())?;
+    let file = record_lock::open_lock_sidecar(&lock_path)?;
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
