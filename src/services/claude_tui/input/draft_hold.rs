@@ -163,10 +163,12 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
             if PaneIdentity::observe(session).as_ref() != Some(pin) {
                 return None;
             }
-            let capture = TmuxHost.capture_bounded(session, -80, Duration::from_secs(5))?;
+            let capture = TmuxHost.capture_bounded(pane.target(), -80, Duration::from_secs(5))?;
+            let tail =
+                prompt_readiness_snapshot_from_capture(Some(capture.trim_end()), true).pane_tail;
             (PaneIdentity::observe(session).as_ref() == Some(pin)
-                && detect_claude_startup_dialog(&capture).as_ref() == Some(dialog))
-            .then_some(capture)
+                && detect_claude_startup_dialog(&tail).as_ref() == Some(dialog))
+            .then_some(tail)
         };
         let send = |key| -> Result<(), String> {
             owner_input::ready_payload().map_err(|refusal| format!("{refusal:?}"))?;
