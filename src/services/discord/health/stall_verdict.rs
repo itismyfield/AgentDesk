@@ -530,6 +530,10 @@ mod tests {
                 .then(|| "/tmp/stall-verdict-fixture.jsonl".to_string()),
             tmux_session: attached.then(|| "AgentDesk-codex-fixture".to_string()),
             inflight_state_present: updated_at.is_some(),
+            #[cfg(unix)]
+            inflight_absence_confirmed: false,
+            #[cfg(unix)]
+            owned_executors_absent: false,
             tmux_session_mismatch: false,
             last_relay_offset: 10,
             last_relay_ts_ms: 0,

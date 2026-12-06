@@ -40,6 +40,15 @@ pub struct HealthBarrier {
 impl ChannelMailboxRegistry {
     /// Puts a barrier in front of `channel`'s live actor; it must be called inside a runtime.
     pub fn install_health_barrier_for_test(&self, channel: ChannelId) -> HealthBarrier {
+        self.install_snapshot_barrier(channel, false)
+    }
+
+    /// Holds the first snapshot request before forwarding it to the live actor.
+    pub fn hold_health_snapshot_for_test(&self, channel: ChannelId) -> HealthBarrier {
+        self.install_snapshot_barrier(channel, true)
+    }
+
+    fn install_snapshot_barrier(&self, channel: ChannelId, hold_first: bool) -> HealthBarrier {
         let actor = self
             .peek(channel)
             .expect("a live actor to put the barrier in front of");
@@ -49,6 +58,7 @@ impl ChannelMailboxRegistry {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let live = actor.clone();
         let task = tokio::spawn(async move {
+            let mut released = Some(released);
             let (mut received_tx, mut answered_tx) = (Some(received_tx), Some(answered_tx));
             while let Some(msg) = receiver.recv().await {
                 let ChannelMailboxMsg::Snapshot { reply } = msg else {
@@ -57,6 +67,9 @@ impl ChannelMailboxRegistry {
                 };
                 if let Some(received_tx) = received_tx.take() {
                     let _ = received_tx.send(());
+                    if hold_first && let Some(released) = released.take() {
+                        let _ = released.await;
+                    }
                 }
                 if let Ok(snapshot) = live.try_snapshot().await {
                     let _ = reply.send(snapshot);
@@ -64,7 +77,9 @@ impl ChannelMailboxRegistry {
                 if let Some(answered_tx) = answered_tx.take() {
                     let _ = answered_tx.send(());
                     // Only the permit moves the actor on; a dropped permit also releases it.
-                    let _ = released.await;
+                    if let Some(released) = released.take() {
+                        let _ = released.await;
+                    }
                     break;
                 }
             }
