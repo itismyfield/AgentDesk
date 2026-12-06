@@ -94,6 +94,14 @@ def read_lines(path):
     return path.read_text().splitlines() if path.is_file() else []
 
 
+def run_verifier(directory, *, container=META["container"]):
+    return subprocess.run(
+        [sys.executable, "-B", str(HELPER), "verify", "--directory", str(directory), *IDENTITY],
+        env={**os.environ, "POSTGRES_SERVICE_CONTAINER": container},
+        capture_output=True, text=True, timeout=30,
+    )
+
+
 @contextlib.contextmanager
 def launch(script=None, *, enabled=True, mode="ok", broken=None, container="", cargo_gate=None):
     with tempfile.TemporaryDirectory() as raw:
@@ -334,8 +342,7 @@ print("exited", flush=True)
             p.kill()
             p.wait(timeout=30)
             try:
-                check = subprocess.run([sys.executable, "-B", str(HELPER), "verify", "--directory", directory, *IDENTITY],
-                                       capture_output=True, text=True, timeout=30)
+                check = run_verifier(directory)
                 self.assertEqual(check.returncode, 1)
                 self.assertEqual(len(read_lines(Path(directory, "samples.jsonl"))), 1)
             finally:
@@ -360,16 +367,16 @@ print("exited", flush=True)
                 self.assertEqual(sum(line.startswith("inspect ") for line in o.docker), 1)
                 self.assertTrue(all("--no-stream --format" in line for line in o.docker if line.startswith("stats ")))
                 self.assertNotIn("{{json .State}}", "\n".join(o.docker))
+                self.assertEqual(BoundaryVerifierTests().check(o.records, container=override), 0)
 
 
 class BoundaryVerifierTests(unittest.TestCase):
-    def check(self, records=None, *, raw=None, absent=False):
+    def check(self, records=None, *, raw=None, absent=False, container=META["container"]):
         with tempfile.TemporaryDirectory() as directory:
             if not absent:
                 Path(directory, "samples.jsonl").write_text(raw if raw is not None else ''.join(json.dumps(r)+'\n' for r in records))
             target = str(Path(directory, "absent")) if absent == "directory" else directory
-            p = subprocess.run([sys.executable, "-B", str(HELPER), "verify", "--directory", target, *IDENTITY],
-                               capture_output=True, text=True, timeout=30)
+            p = run_verifier(target, container=container)
             self.assertNotIn("Traceback", p.stderr)
             return p.returncode
 
