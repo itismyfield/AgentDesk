@@ -355,7 +355,9 @@ mod evidence_ack {
                     "the complete terminal decision stays within 10s"
                 );
             } else {
-                finish_at_ack_deadline(decision).await;
+                // Keep the terminal plan's large future off the test worker's stack
+                // while the clock driver polls it through the readback scope.
+                finish_at_ack_deadline(Box::pin(decision)).await;
             }
             assert_eq!(
                 wait_for_session_bound_relay_delivery_ack(
