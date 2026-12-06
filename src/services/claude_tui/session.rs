@@ -546,6 +546,8 @@ fn write_launch_script(
     let mut env_exports = String::new();
     if code_mode {
         env_exports.push_str("export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\n");
+    } else {
+        env_exports.push_str("unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n");
     }
     // The effort variable outranks `--effort`, so an inherited one would hide the channel's level.
     if effort.explicit() {

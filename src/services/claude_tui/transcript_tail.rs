@@ -274,7 +274,7 @@ pub(crate) fn claude_transcript_entrypoint(path: &Path) -> ClaudeTranscriptEntry
 /// Claude keeps the last `repl-mode` record for the native session.
 #[cfg(unix)]
 pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{BufRead, BufReader, Read};
 
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -286,37 +286,31 @@ pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> 
         repl_mode: Option<bool>,
     }
 
-    const PROBE_BYTES: u64 = 2 * 1024 * 1024;
-    let mut file = std::fs::File::open(path).ok()?;
-    let start = file.metadata().ok()?.len().saturating_sub(PROBE_BYTES);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut tail = Vec::new();
-    file.take(PROBE_BYTES).read_to_end(&mut tail).ok()?;
-    if !tail.ends_with(b"\n") {
-        return None;
-    }
-    let records = if start == 0 {
-        &tail[..]
-    } else {
-        // The first line of a bounded suffix may start in the middle of a record.
-        tail.splitn(2, |byte| *byte == b'\n').nth(1)?
-    };
+    let file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut reader = BufReader::new(file.take(len));
+    let mut line = Vec::new();
+    let mut code_mode = None;
     let mut interactive_turn = false;
-    for line in records.rsplit(|byte| *byte == b'\n') {
-        if line.iter().all(u8::is_ascii_whitespace) {
+    loop {
+        line.clear();
+        reader.read_until(b'\n', &mut line).ok()?;
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        let Ok(record) = serde_json::from_slice::<Record>(&line) else {
+            continue;
+        };
+        if record.session_id.as_deref() != Some(session_id) {
             continue;
         }
-        let record: Record = serde_json::from_slice(line).ok()?;
-        let own_session = record.session_id.as_deref() == Some(session_id);
         if record.kind == "repl-mode" {
-            return own_session.then_some(record.repl_mode).flatten();
+            code_mode = record.repl_mode.or(code_mode);
         }
-        interactive_turn |= own_session
-            && record.kind == "assistant"
-            && record.entrypoint.as_deref() == Some("cli");
+        interactive_turn |=
+            record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
     }
-    // A completed interactive turn can establish ordinary mode only if the whole log was read.
-    (start == 0 && interactive_turn).then_some(false)
+    code_mode.or(interactive_turn.then_some(false))
 }
 
 /// True only when the transcript's recorded entrypoint is an SDK one.
