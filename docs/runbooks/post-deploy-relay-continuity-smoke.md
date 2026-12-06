@@ -59,7 +59,15 @@ The wrapper rejects live success unless both `E-9` and `E-19` report
 
 ## Live Smoke
 
-Run this only against the dedicated TUI E2E worker channels:
+Before the first live run with the operator policy, export
+`AGENTDESK_E2E_RELAY_POLICY` from the private deployment configuration.
+Populate `allowed_degraded_reasons` with the 18 entries from the previous E-9
+baseline and compare the exact strings in the private configuration against
+that baseline. Set `e22_channel_id` to the approved Claude TUI worker channel
+for the wider relay suite.
+[Relay policy format](../../tests/e2e/tui_relay/scenarios/README.md#manual-execution)
+
+Run this only against the dedicated TUI E2E worker channels.
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py \
@@ -85,6 +93,13 @@ The smoke passes only when all of these are true:
 - The target mailbox drains to idle with no cancel token, queue, inflight row,
   stale thread proof, relay-dead state, desync, or orphaned callback target.
 - The wrapped driver exits cleanly and reports zero failed scenarios.
+
+During the first post-deploy validation, save the continuity reports and run
+E-53, E-54, E-63 and Claude TUI E-22 in the dedicated live E2E environment with
+the same policy. Record a PASS for each of E-9, E-19, E-53, E-54 and E-63. On
+the configured channel, E-22 must pass with no duplicate or report the supported
+`KNOWN_GAP` in the scenario evidence. Include the outcomes and report paths in
+the release evidence.
 
 The existing E2E driver refuses destructive restart steps when unrelated live
 turns are active outside the tested E2E cell. Do not pass
