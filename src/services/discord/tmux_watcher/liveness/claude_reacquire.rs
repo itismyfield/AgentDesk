@@ -87,29 +87,6 @@ pub(in crate::services::discord::tmux::tmux_watcher) fn reacquire_from_claude_tr
     )
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[allow(clippy::too_many_arguments)]
-pub fn reacquire_watcher_inflight_for_active_stream(
-    provider: &ProviderKind,
-    channel: ChannelId,
-    session: &str,
-    path: &str,
-    start_offset: u64,
-    status_panel: Option<MessageId>,
-    placeholder: Option<MessageId>,
-    injected_prompt: Option<u64>,
-) -> bool {
-    save_reacquired_inflight(
-        provider,
-        channel,
-        session,
-        path,
-        start_offset,
-        (status_panel, placeholder, injected_prompt),
-        || true,
-    )
-}
-
 pub fn build_watcher_reacquire_inflight_state(mut state: InflightTurnState) -> InflightTurnState {
     state.request_owner_user_id = 0;
     state.user_msg_id = 0;
@@ -118,7 +95,7 @@ pub fn build_watcher_reacquire_inflight_state(mut state: InflightTurnState) -> I
     state
 }
 
-fn save_reacquired_inflight(
+pub(super) fn save_reacquired_inflight(
     provider: &ProviderKind,
     channel: ChannelId,
     session: &str,

@@ -378,9 +378,9 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/tmux_restart_handoff.rs:420` | `start_restart_handoff_from_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux_restart_handoff.rs:424` | `start_restart_handoff_from_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux_restart_handoff.rs:426` | `start_restart_handoff_from_state` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/tmux_watcher/liveness.rs:413` | `discard_restored_response_seed_before_no_inflight_terminal_relay` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/tmux_watcher/liveness.rs:411` | `discard_restored_response_seed_before_no_inflight_terminal_relay` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/tmux_watcher/liveness/claude_reacquire.rs:45` | `reacquire_from_claude_transcript` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/tmux_watcher/liveness/claude_reacquire.rs:121` | `save_reacquired_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/tmux_watcher/liveness/claude_reacquire.rs:98` | `save_reacquired_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tmux_watcher/no_result_exits.rs:447` | `handle_no_result_exits` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux_watcher/stall_exit.rs:50` | `finalize_pinned_watcher_exit` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:309` | `run_terminal_commit_epilogue` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |

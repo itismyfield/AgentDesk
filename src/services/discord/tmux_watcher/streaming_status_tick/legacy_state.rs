@@ -55,7 +55,7 @@ pub(super) fn reacquire_streaming(
     );
     if reacquired && !*logged {
         tracing::warn!(
-            channel = %ctx.channel_id, session = %ctx.tmux_session_name,
+            channel_id = %ctx.channel_id, tmux_session_name = %ctx.tmux_session_name,
             "watcher re-acquired inflight from a current Claude transcript during streaming"
         );
         *logged = true;

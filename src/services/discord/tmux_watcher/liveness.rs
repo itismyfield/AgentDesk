@@ -5,11 +5,9 @@ use crate::services::discord::mailbox_blocks_session_idle_commit;
 
 #[path = "liveness/claude_reacquire.rs"]
 mod claude_reacquire;
-pub(super) use claude_reacquire::{ClaudeWatcherRead, reacquire_from_claude_transcript};
 #[cfg(any(test, feature = "test-support"))]
-pub use claude_reacquire::{
-    build_watcher_reacquire_inflight_state, reacquire_watcher_inflight_for_active_stream,
-};
+pub use claude_reacquire::build_watcher_reacquire_inflight_state;
+pub(super) use claude_reacquire::{ClaudeWatcherRead, reacquire_from_claude_transcript};
 
 mod streaming_session_banner;
 pub(super) use streaming_session_banner::*;
@@ -288,7 +286,7 @@ mod tests {
         assert!(!rendered.contains("/tmp/adk-issue-3818-subagent-xml"));
     }
 
-    // Both reacquire callers need a streaming pane, which a Herdr snapshot never reads: no row.
+    // The test-only tmux pane probe is skipped for Herdr. Production recovery uses the transcript.
     #[test]
     fn a_herdr_snapshot_never_reads_a_streaming_pane_so_no_reacquire_runs() {
         use crate::services::discord::tmux::{HostSnapshot, WatchHost};
@@ -515,6 +513,29 @@ fn non_empty_prompt_text(text: &str) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.to_string())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::too_many_arguments)]
+pub fn reacquire_watcher_inflight_for_active_stream(
+    provider: &ProviderKind,
+    channel: ChannelId,
+    session: &str,
+    path: &str,
+    start_offset: u64,
+    status_panel: Option<serenity::MessageId>,
+    placeholder: Option<serenity::MessageId>,
+    injected_prompt: Option<u64>,
+) -> bool {
+    claude_reacquire::save_reacquired_inflight(
+        provider,
+        channel,
+        session,
+        path,
+        start_offset,
+        (status_panel, placeholder, injected_prompt),
+        || true,
+    )
+}
+
 #[cfg(test)]
 mod relay_state_contract_refs {
     //! #4268 — relay-state contract symbol anchors for the watcher/`tmux` sites
@@ -526,7 +547,7 @@ mod relay_state_contract_refs {
     fn contract_symbols_exist() {
         let _ = super::super::loop_poll_prologue::poll_watcher_output_or_continue;
         let _ = super::super::tmux_output_watcher_with_restore;
-        let _ = super::reacquire_from_claude_transcript;
+        let _ = super::claude_reacquire::reacquire_from_claude_transcript;
         let _ = crate::services::discord::tmux::advance_watcher_confirmed_end;
         // I5 turn_delivered producer: the watcher terminal-commit epilogue path.
         let _ = super::super::terminal_commit_epilogue::run_terminal_commit_epilogue;
