@@ -293,18 +293,19 @@ enum Expect {
 #[tokio::test(flavor = "current_thread")]
 async fn a_restart_settles_admitted_kinds_and_leaves_other_turns_as_before_pg() {
     if std::env::var("ADK_ACT7_PHASE").is_err() {
-        legacy_matches_reference(FILTER, RESTART_CASES, 9).await;
+        legacy_matches_reference(FILTER, RESTART_CASES, REFERENCE_CASES).await;
         return;
     }
     let phase = Phase::open().await.unwrap();
-    restart_cases(&phase).await;
-    phase.close(RESTART_CASES).await;
+    let count = restart_cases(&phase).await;
+    phase.close(count).await;
 }
 
 const RESTART_CASES: usize = 16;
+const REFERENCE_CASES: usize = 9;
 
 #[cfg(test)]
-async fn restart_cases(phase: &Phase) {
+async fn restart_cases(phase: &Phase) -> usize {
     use NativeTerminalKind::{Aborted, Completed};
     let stored_body = |n| -> &'static str { Box::leak(stored(n).into_boxed_str()) };
     // (kind, expectation): 3/10 Aborted (10 un-anchored), 4 a stored body, 7 a recorded delivery,
@@ -328,8 +329,20 @@ async fn restart_cases(phase: &Phase) {
         (Some(Completed), Expect::Kept),
     ];
     assert_eq!(cases.len(), RESTART_CASES);
+    let reference = std::env::var_os(REFERENCE).is_some();
+    let expected = if reference {
+        REFERENCE_CASES
+    } else {
+        RESTART_CASES
+    };
+    // Preserve the original case numbers across both phases and both databases.
+    let selected = cases
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, expect))| !reference || *expect == Expect::Legacy);
     let (mut guards, mut warm) = (Vec::new(), Vec::new());
-    for (n, (kind, _)) in cases.into_iter().enumerate() {
+    let mut persisted = 0;
+    for (n, (kind, _)) in selected.clone() {
         let channel = ChannelId::new(BASE + n as u64);
         let name = phase
             .provider
@@ -370,6 +383,7 @@ async fn restart_cases(phase: &Phase) {
                     }
                 })
                 .await;
+            persisted += 1;
             let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {
                 provider: phase.provider.as_str().into(),
                 channel_id: channel.to_string(),
@@ -451,6 +465,12 @@ async fn restart_cases(phase: &Phase) {
             warm.extend(phase.shared.mailbox_peek(channel).map(|_| n));
         }
     }
+    if phase.name == "PERSIST" {
+        assert_eq!(
+            persisted, expected,
+            "cases persisted (reference={reference})"
+        );
+    }
     if phase.name == "RESTORE" {
         let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
         let _registry = rig.registry_on_this_thread();
@@ -459,17 +479,13 @@ async fn restart_cases(phase: &Phase) {
             rig.sends().is_empty(),
             "restart must not replay Escape or another input"
         );
-        let reference = std::env::var_os(REFERENCE).is_some();
-        for (n, (kind, expect)) in cases.into_iter().enumerate() {
+        for (n, (kind, expect)) in selected {
             let channel = ChannelId::new(BASE + n as u64);
             let shown = written(&discord, channel);
             let before = std::fs::read(phase.root.join(format!("{n}.before"))).unwrap();
             let case = format!("case={n} kind={kind:?} expect={expect:?} shown={shown:?}");
             if expect == Expect::Legacy {
                 write_outcome(phase, n, channel, &shown, &before).await;
-                continue;
-            }
-            if reference {
                 continue;
             }
             assert!(
@@ -531,6 +547,7 @@ async fn restart_cases(phase: &Phase) {
         assert!(warm.is_empty(), "a process restart has no warm mailbox");
     }
     drop(guards);
+    expected
 }
 
 /// A restart that stops right after its delivery ack leaves the ack durable; the next process
