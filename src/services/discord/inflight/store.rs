@@ -788,9 +788,10 @@ mod population_tests {
     #[cfg(unix)]
     #[test]
     fn inflight_lock_reopens_replaced_sidecar() {
-        let results = [InflightLockMode::Blocking, InflightLockMode::NonBlocking].map(|mode| {
-            use std::time::{Duration, SystemTime};
+        use super::super::removal::nondestructive_loader_tests::reap_orphan_sidecars;
+        use std::time::{Duration, SystemTime};
 
+        let results = [InflightLockMode::Blocking, InflightLockMode::NonBlocking].map(|mode| {
             let root = tempfile::tempdir().unwrap();
             let provider = ProviderKind::Claude;
             let path = inflight_state_path(root.path(), &provider, 42);
@@ -803,13 +804,7 @@ mod population_tests {
                         .unwrap()
                         .set_modified(SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60))
                         .unwrap();
-                    assert_eq!(
-                        super::super::removal::reap_orphan_sidecars_for_test(
-                            root.path(),
-                            &provider
-                        ),
-                        1
-                    );
+                    assert_eq!(reap_orphan_sidecars(root.path(), &provider), 1);
                 }
             })
             .map_err(TryLockRefusal::detail)

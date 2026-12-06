@@ -830,11 +830,6 @@ pub(in crate::services::discord) use boot_custody::{
 mod boot_reaper;
 pub mod custody_notice;
 pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
-
-#[cfg(all(test, unix))]
-pub(super) fn reap_orphan_sidecars_for_test(root: &Path, provider: &ProviderKind) -> usize {
-    boot_reaper::reap_inflight_rows_at_boot_in_root(root, provider).reaped_orphan_sidecars
-}
 #[cfg(any(test, feature = "test-support"))]
 pub use custody_notice::custody_notice_text;
 pub use custody_notice::fence_custody_notice;
@@ -847,7 +842,7 @@ mod custody_notice_tests;
 #[cfg(test)]
 mod input_fence_reaper_tests;
 #[cfg(test)]
-mod nondestructive_loader_tests {
+pub(super) mod nondestructive_loader_tests {
     use super::boot_reaper::{BootReapOnce, BootReapReport, reap_inflight_rows_at_boot_in_root};
     use super::*;
 
@@ -858,6 +853,14 @@ mod nondestructive_loader_tests {
         fn reap(&self) -> BootReapReport {
             reap_inflight_rows_at_boot_in_root(&self.dir(), &CLAUDE)
         }
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::discord::inflight) fn reap_orphan_sidecars(
+        root: &Path,
+        provider: &ProviderKind,
+    ) -> usize {
+        reap_inflight_rows_at_boot_in_root(root, provider).reaped_orphan_sidecars
     }
 
     // The archive-defer probe of one thread saves no other thread's row, even one a full scan
