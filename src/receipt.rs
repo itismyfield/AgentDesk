@@ -209,13 +209,6 @@ fn pricing_for(model: &str) -> Pricing {
             cache_read_factor: 0.0,
             cache_create_factor: 0.0,
         },
-        // Qwen pricing — using $0 until official DashScope rates are confirmed
-        m if m.contains("qwen") || m.contains("coder-model") => Pricing {
-            input_per_m: 0.0,
-            output_per_m: 0.0,
-            cache_read_factor: 0.0,
-            cache_create_factor: 0.0,
-        },
         m if m.contains("opus-4-8") || m.contains("opus-4-6") || m.contains("opus-4-5") => {
             Pricing {
                 input_per_m: 15.0,
@@ -359,12 +352,6 @@ fn shorten_model(model: &str) -> String {
             "Gemini 2.5 Flash".into()
         }
         m if m.contains("gemini") => "Gemini".into(),
-        m if m.contains("qwen3-max") || m.contains("qwen3:max") => "Qwen3 Max".into(),
-        m if m.contains("qwen3.6-plus") || m.contains("qwen3.6:plus") => "Qwen3.6 Plus".into(),
-        m if m.contains("qwen3.5-plus") || m.contains("qwen3.5:plus") => "Qwen3.5 Plus".into(),
-        m if m.contains("qwen3.5-flash") || m.contains("qwen3.5:flash") => "Qwen3.5 Flash".into(),
-        m if m.contains("qwen3.5") && m.contains("397b") => "Qwen3.5 397B".into(),
-        m if m.contains("qwen") || m.contains("coder-model") => "Qwen".into(),
         m if m.contains("opus-4-8") => "Opus 4.8".into(),
         m if m.contains("opus-4-6") => "Opus 4.6".into(),
         m if m.contains("opus-4-5") => "Opus 4.5".into(),
@@ -814,153 +801,6 @@ fn parse_codex(
     (records, msgs, sid)
 }
 
-fn decode_qwen_project_path(encoded: &str) -> Option<String> {
-    if encoded.is_empty() {
-        return None;
-    }
-
-    let mut decoded = String::new();
-    let mut chars = encoded.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '-' {
-            if chars.peek() == Some(&'-') {
-                chars.next();
-                decoded.push('/');
-                decoded.push('.');
-            } else {
-                decoded.push('/');
-            }
-        } else {
-            decoded.push(ch);
-        }
-    }
-
-    if decoded.is_empty() {
-        None
-    } else {
-        Some(decoded)
-    }
-}
-
-fn normalize_qwen_model(model: &str) -> String {
-    match model {
-        "" => "qwen".into(),
-        "coder-model" => "qwen".into(),
-        other => other.to_string(),
-    }
-}
-
-fn parse_qwen(
-    path: &Path,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    ws_map: &HashMap<PathBuf, String>,
-) -> (Vec<UsageRecord>, u64, Option<String>) {
-    let mut agent_name = path
-        .parent()
-        .and_then(Path::parent)
-        .and_then(|project_dir| project_dir.file_name())
-        .and_then(|value| value.to_str())
-        .and_then(decode_qwen_project_path)
-        .and_then(|cwd| {
-            let resolved = resolve_agent(path, Some(&cwd), ws_map, "qwen");
-            (resolved != "qwen").then_some(resolved)
-        });
-    let mut sid: Option<String> = None;
-    let mut records = Vec::new();
-
-    let Ok(file) = fs::File::open(path) else {
-        return (records, 0, None);
-    };
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-
-        if sid.is_none() {
-            sid = v
-                .get("sessionId")
-                .and_then(|value| value.as_str())
-                .map(String::from);
-        }
-
-        if agent_name.is_none() {
-            if let Some(cwd) = v.get("cwd").and_then(|value| value.as_str()) {
-                let resolved = resolve_agent(path, Some(cwd), ws_map, "qwen");
-                if resolved != "qwen" {
-                    agent_name = Some(resolved);
-                }
-            }
-        }
-
-        if v.get("type").and_then(|value| value.as_str()) != Some("assistant") {
-            continue;
-        }
-
-        let Some(timestamp) = v
-            .get("timestamp")
-            .and_then(|value| value.as_str())
-            .and_then(parse_ts)
-        else {
-            continue;
-        };
-        if timestamp < start || timestamp > end {
-            continue;
-        }
-
-        let Some(usage) = v.get("usageMetadata") else {
-            continue;
-        };
-        let prompt_tokens = usage
-            .get("promptTokenCount")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0);
-        let output_tokens = usage
-            .get("candidatesTokenCount")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0);
-        let cache_read_tokens = usage
-            .get("cachedContentTokenCount")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0);
-        let input_tokens = prompt_tokens.saturating_sub(cache_read_tokens);
-        let cache_creation_tokens = usage
-            .get("thoughtsTokenCount")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0);
-
-        if input_tokens == 0
-            && output_tokens == 0
-            && cache_read_tokens == 0
-            && cache_creation_tokens == 0
-        {
-            continue;
-        }
-
-        records.push(UsageRecord {
-            timestamp,
-            model: normalize_qwen_model(
-                v.get("model")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("qwen"),
-            ),
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_creation_tokens,
-            provider: "Qwen".into(),
-            agent: agent_name.clone().unwrap_or_else(|| "qwen".into()),
-            session_id: sid.clone(),
-        });
-    }
-
-    let msgs = records.len() as u64;
-    (records, msgs, sid)
-}
-
 fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s)
         .map(|dt| dt.with_timezone(&Utc))
@@ -1002,7 +842,6 @@ fn scan_usage_records(start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageReco
     let home = dirs::home_dir().unwrap_or_default();
     let claude_files = written_since(find_jsonl(&home.join(".claude").join("projects")), start);
     let codex_files = written_since(find_jsonl(&home.join(".codex").join("sessions")), start);
-    let qwen_files = written_since(find_jsonl(&home.join(".qwen").join("projects")), start);
     let ws_map = build_workspace_map();
 
     let mut all: Vec<UsageRecord> = Vec::new();
@@ -1013,10 +852,6 @@ fn scan_usage_records(start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageReco
     }
     for f in &codex_files {
         let (recs, _, _) = parse_codex(f, start, end, &ws_map);
-        all.extend(recs);
-    }
-    for f in &qwen_files {
-        let (recs, _, _) = parse_qwen(f, start, end, &ws_map);
         all.extend(recs);
     }
     all.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));

@@ -1,11 +1,8 @@
 //! Stateful StreamJson codecs.
 
-use std::sync::mpsc;
-
 use serde_json::Value;
 
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::session_backend::{StreamLineState, process_stream_line};
 
 mod agy_capture;
 
@@ -20,95 +17,6 @@ pub trait StreamJsonCodec: Send {
     fn start_capture(&mut self, _resume: Option<uuid::Uuid>) {}
     fn captured_body(&mut self) -> Option<(uuid::Uuid, String)> {
         None
-    }
-}
-
-/// Grok `streaming-messages-json` uses the shared Messages accumulator.
-pub struct MessagesJsonCodec {
-    state: StreamLineState,
-    session_id: Option<String>,
-    emitted_done: bool,
-}
-
-impl MessagesJsonCodec {
-    pub fn new() -> Self {
-        Self {
-            state: StreamLineState::new(),
-            session_id: None,
-            emitted_done: false,
-        }
-    }
-}
-
-impl Default for MessagesJsonCodec {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl StreamJsonCodec for MessagesJsonCodec {
-    fn push_stdout_line(&mut self, line: &str) -> Result<Vec<StreamMessage>, String> {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            return Ok(Vec::new());
-        }
-        let json: Value = serde_json::from_str(trimmed)
-            .map_err(|error| format!("malformed StreamJson line: {error}"))?;
-        if let Some(session_id) = json
-            .get("session_id")
-            .or_else(|| json.get("sessionId"))
-            .and_then(Value::as_str)
-        {
-            self.session_id = Some(session_id.to_string());
-        }
-        let (tx, rx) = mpsc::channel();
-        let keep_going = process_stream_line(trimmed, &tx, &mut self.state);
-        drop(tx);
-        let emitted: Vec<StreamMessage> = rx.try_iter().collect();
-        if emitted
-            .iter()
-            .any(|message| matches!(message, StreamMessage::Done { .. }))
-        {
-            self.emitted_done = true;
-        }
-        if !keep_going && emitted.is_empty() {
-            return Err("StreamJson codec stopped without messages".into());
-        }
-        Ok(emitted)
-    }
-
-    fn finish(
-        &mut self,
-        exit_code: Option<i32>,
-        stderr: &str,
-    ) -> Result<Vec<StreamMessage>, String> {
-        if self.emitted_done {
-            return Ok(Vec::new());
-        }
-        if let Some((message, stdout)) = self.state.stdout_error.take() {
-            return Ok(vec![StreamMessage::Error {
-                message,
-                stdout,
-                stderr: stderr.to_string(),
-                exit_code,
-            }]);
-        }
-        if exit_code.unwrap_or(0) != 0 {
-            return Ok(vec![StreamMessage::Error {
-                message: if stderr.trim().is_empty() {
-                    format!("provider exited with status {exit_code:?}")
-                } else {
-                    stderr.trim().to_string()
-                },
-                stdout: String::new(),
-                stderr: stderr.to_string(),
-                exit_code,
-            }]);
-        }
-        if self.session_id.is_none() {
-            return Err("terminal success without a valid session id".into());
-        }
-        Err("StreamJson stream ended without a terminal result".into())
     }
 }
 
@@ -463,65 +371,6 @@ fn is_permission_denial(detail: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn grok_messages_codec_emits_init_and_done() {
-        let mut codec = MessagesJsonCodec::new();
-        let init = codec
-            .push_stdout_line(
-                r#"{"type":"system","subtype":"init","session_id":"01234567-89ab-cdef-0123-456789abcdef"}"#,
-            )
-            .unwrap();
-        assert!(matches!(init.first(), Some(StreamMessage::Init { .. })));
-        let _ = codec
-            .push_stdout_line(
-                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
-            )
-            .unwrap();
-        let done = codec
-            .push_stdout_line(
-                r#"{"type":"result","subtype":"success","is_error":false,"result":"hi","session_id":"01234567-89ab-cdef-0123-456789abcdef"}"#,
-            )
-            .unwrap();
-        assert!(
-            done.iter()
-                .any(|message| matches!(message, StreamMessage::Done { .. }))
-        );
-    }
-
-    #[test]
-    fn grok_messages_codec_rejects_clean_eof_after_init() {
-        let mut codec = MessagesJsonCodec::new();
-        let init = codec
-            .push_stdout_line(
-                r#"{"type":"system","subtype":"init","session_id":"01234567-89ab-cdef-0123-456789abcdef"}"#,
-            )
-            .unwrap();
-        assert!(matches!(init.first(), Some(StreamMessage::Init { .. })));
-        let error = codec.finish(Some(0), "").unwrap_err();
-        assert_eq!(error, "StreamJson stream ended without a terminal result");
-    }
-
-    #[test]
-    fn grok_messages_codec_preserves_terminal_error() {
-        let mut codec = MessagesJsonCodec::new();
-        let _ = codec
-            .push_stdout_line(
-                r#"{"type":"system","subtype":"init","session_id":"01234567-89ab-cdef-0123-456789abcdef"}"#,
-            )
-            .unwrap();
-        let emitted = codec
-            .push_stdout_line(
-                r#"{"type":"result","subtype":"error","is_error":true,"result":"provider rejected the turn","session_id":"01234567-89ab-cdef-0123-456789abcdef"}"#,
-            )
-            .unwrap();
-        assert!(emitted.is_empty());
-        let error = codec.finish(Some(0), "").unwrap();
-        assert!(matches!(
-            error.as_slice(),
-            [StreamMessage::Error { message, .. }] if message == "provider rejected the turn"
-        ));
-    }
 
     #[test]
     fn agy_codec_does_not_duplicate_aggregate_after_delta() {

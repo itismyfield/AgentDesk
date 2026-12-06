@@ -1579,6 +1579,9 @@ adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_warning
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_reports_skips_and_drain_attempts_between_warnings | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_uses_null_until_first_completed_drain | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
+adk-engine services::provider_error_transcript::tests::qwen_terminal_error_requires_latest_complete_wrapper_envelope | removed | #8466 C: The Qwen wrapper error frame is retired
+adk-engine services::qwen::* | removed | #8466 C: The Qwen CLI runtime and session lifecycle are retired
+adk-engine services::qwen_tmux_wrapper::* | removed | #8466 C: The Qwen managed tmux wrapper is retired
 adk-runtime config::config_path::tests::config_file_paths_are_built_only_by_the_resolver | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::config_path::tests::explicit_path_wins_over_every_root | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::config_path::tests::legacy_file_is_read_when_canonical_is_absent | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -1646,12 +1649,15 @@ adk-runtime config::writer_channels_tests::readers_s1b_dormant_disk_loader_defau
 adk-runtime config::writer_channels_tests::readers_s1b_dormant_disk_loader_normalizes_without_granting_ownership | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::writer_channels_tests::writer_channels_disk_loader_normalizes_and_reports_restart_required | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config_live_reload::late_live_reload_tests::default_on_omits_key_and_config_changes_do_not_replace_boot_capability | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime db::agents::tests::resolved_primary_provider_does_not_treat_claude_fallback_as_qwen | removed | #8466 C: The stored binding contract now checks a retired Qwen ID
+adk-runtime db::agents::tests::resolved_primary_provider_preserves_qwen_primary_binding | removed | #8466 C: The stored binding contract now checks a retired Qwen ID
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_cleans_only_skill_symlinks_even_without_managed_skills | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_preserves_dangling_links_mixed_with_user_entries | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_preserves_links_with_non_not_found_metadata_errors | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_preserves_mixed_files_unknown_links_and_directory_aliases | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_dangling_links_alone_or_with_skill_links | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_deleted_directory_symlinks_windows | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
+adk-runtime services::agent_recovery::tests::opencode_restore_is_always_fresh_packet | removed | #8466 C: The retired OpenCode runtime no longer restores
 adk-runtime services::claude::c1_teardown_tests::a_cleared_stale_session_is_relaunched_exactly_once | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::claude::c1_teardown_tests::a_failed_fresh_turn_tears_down_only_under_its_clearance | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::claude::capability_probe::tests::an_unknown_launch_folder_or_binary_is_never_guessed_available | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -1953,12 +1959,22 @@ adk-runtime services::codex::tui_hosting_tests::codex_wrapper_existing_session_a
 adk-runtime services::codex::tui_hosting_tests::codex_wrapper_input_mode_detector_distinguishes_fifo_pipe_and_unknown | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::codex::verified_admission_tests::verified_post_tail_session_death_waits_without_done_or_runtime_ready | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::mcp_config::atomic_write_tests::opencode_publication_failures_keep_config_state_and_observations | removed | renamed to qwen_publication_failures_keep_config_state_and_observations: the same atomic publication contract now runs through the Qwen MCP sync after the OpenCode sync was deleted (#8466 C)
+adk-runtime services::mcp_config::atomic_write_tests::qwen_publication_failures_keep_config_state_and_observations | removed | #8466 C: The Qwen MCP settings writer is retired
 adk-runtime services::mcp_config::retirement_tests::retired_gemini_never_creates_settings_or_sync_state | removed | #8466 C: Gemini CLI MCP retirement cleanup was removed
 adk-runtime services::mcp_config::retirement_tests::retired_gemini_removes_only_recorded_servers_and_keeps_antigravity_bytes | removed | #8466 C: Gemini CLI MCP retirement cleanup was removed and Antigravity MCP sync retains its own tests
 adk-runtime services::opencode::* | removed | opencode provider retired (#8466 C): services/opencode (HTTP serve adapter, warm-server pool, SSE reader) was deleted with the provider; old values read as Unsupported
+adk-runtime services::provider::session_probe::tests::qwen_common_probe_keeps_the_legacy_tmux_alias_only | removed | #8466 C: The Qwen-specific tmux alias probe is retired
+adk-runtime services::provider_auth::tests::env_file_contains_key_requires_non_empty_supported_key | removed | #8466 C: The Qwen credential reader is retired
 adk-runtime services::provider_auth::tests::opencode_auth_store_requires_non_empty_object | removed | opencode provider retired (#8466 C): the OpenCode credential file reader was deleted
 adk-runtime services::provider_auth::tests::opencode_config_api_key_source_accepts_literal_and_resolved_env_template | removed | opencode provider retired (#8466 C): the OpenCode credential file reader was deleted
+adk-runtime services::provider_auth::tests::parse_env_assignment_key_rejects_comments_empty_values_and_bad_names | removed | #8466 C: The Qwen credential reader is retired
+adk-runtime services::provider_auth::tests::qwen_settings_credential_source_reads_env_block_and_model_providers | removed | #8466 C: The Qwen credential reader is retired
 adk-runtime services::provider_auth_profile::tests::opencode_empty_home_creates_xdg_children_only | removed | opencode provider retired (#8466 C): the OpenCode XDG profile home layout was deleted
+adk-runtime services::session_backend::terminal_usage::tests::extract_turn_analytics_adopts_qwen_terminal_usage | removed | #8466 C: The Qwen wrapper is retired. The watcher still covers nested terminal usage
+adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_emits_init_and_done | removed | #8466 C: The Grok wire codec is retired
+adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_preserves_terminal_error | removed | #8466 C: The Grok wire codec is retired
+adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_rejects_clean_eof_after_init | removed | #8466 C: The Grok wire codec is retired
+adk-runtime services::stream_json_cli::dialects::grok::* | removed | #8466 C: The Grok CLI dialect is retired
 adk-runtime services::tui_o::alarm::postgres_tests::suppression_settles_existing_rows_and_errors_retry_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::alarm::postgres_tests::writer_alarm_retries_after_insert_failure_without_another_raise_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::alarm::tests::an_alarm_is_never_sent_to_its_own_channel | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -2763,10 +2779,14 @@ adk-runtime services::tui_o::writer::turn_summary_tests::durable_opening_mark_re
 adk-runtime services::tui_o::writer::turn_summary_tests::empty_and_repeat_only_turns_emit_neither_summary_nor_new_opening_mark | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::turn_summary_tests::missing_invalid_or_negative_timestamps_never_use_duration_metadata | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::turn_summary_tests::scratch_derivation_has_no_summary_or_marks_and_preserves_body_bytes | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime services::tui_prompt_dedupe::tests::codex_and_qwen_keep_claude_interrupt_text_as_user_prompt | removed | #8466 C: Renamed to codex_keeps_claude_interrupt_text_as_user_prompt after retiring Qwen
+adk-runtime services::tui_prompt_dedupe::tests::extracts_qwen_jsonl_user_message_text | removed | #8466 C: The Qwen transcript parser is retired
+adk-runtime services::tui_prompt_dedupe::tests::ignores_qwen_tool_result_user_messages | removed | #8466 C: The Qwen transcript parser is retired
 adk-runtime services::tui_turn_state::claude_meta::tests::jsonl_tail_stops_at_snapshot_eof | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
 adk-store provider_session_prompts::tests::system_prompt_concurrent_starts_remain_bounded_pg | removed | Refs #8462, #8463. Concurrent retention is covered by provider_session_prompts::tests::system_prompt_retention_serial_and_concurrent_pg in a shared isolated PostgreSQL schema.
 adk-store provider_session_prompts::tests::system_prompt_sixth_session_retains_five_and_original_is_immutable_pg | removed | Refs #8462, #8463. Serial retention, immutability, provider and channel isolation, and clock rollback are covered by provider_session_prompts::tests::system_prompt_retention_serial_and_concurrent_pg.
 agentdesk cli::doctor::health::health_classification_tests::opencode_warm_server_reason_codes_classify_without_serve_overlap | removed | opencode provider retired (#8466 C): the warm-server degraded reason codes it classified are no longer emitted
+agentdesk cli::doctor::orchestrator::observation_tests::qwen_checks_keep_doctor_contract | removed | #8466 C: The Qwen doctor checks are retired
 agentdesk ke_services_test_host::claude_first_input::fresh_readiness_exhaustion_keeps_error_and_exact_attempt_budget | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk ke_services_test_host::claude_first_input::fresh_submit_held_never_retries_or_writes_payload | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk ke_services_test_host::claude_herdr_first_input::clear_before_actual_claude_herdr_submit_sends_no_keys | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -2839,7 +2859,10 @@ agentdesk krx_tui_o_tests::transition_automatic::automatic_retention_uses_the_su
 agentdesk krx_tui_o_unix_tests::progress_drain_verified::a_verified_drain_held_on_a_busy_lease_for_300_s_is_a_delivery_stall | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_tui_o_unix_tests::progress_drain_verified::a_verified_drain_posting_every_second_for_300_s_is_no_delivery_stall | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk server::codex_oauth_usage_tests::quota_contract_preserves_measured_zero_and_unknown_usage | removed | i8277-server-codex-usage-fetch-mm-2 (landing train): test removed by the item, justification row restored at assembly
+agentdesk server::routes::health_api::tests::public_health_json_omits_opencode_warm_server_array | removed | #8466 C: The retired OpenCode warm-server producer is gone
+agentdesk server::routes::provider_auth_profiles::tests::unsupported_provider_account_is_not_reported_as_empty_usage | removed | #8466 C: The Qwen-only account usage fallback is retired
 agentdesk server::routes::stats::memento_feedback_stats_pg_tests::kanban_blocked_counts_only_open_cards_pg | removed | renamed to stats_kanban_counts_use_one_statement_pg (#8400): open-only blocked 단언을 같은 픽스처(done-today·cancelled의 needs:human)로 흡수
+agentdesk services::discord::agent_handoff::tests::handoff_turn_target_reaches_grok_mailbox | removed | #8466 C: Renamed to handoff_turn_target_reaches_antigravity_mailbox to keep the primary-channel contract
 agentdesk services::discord::agent_handoff::tests::handoff_turn_target_reaches_opencode_mailbox | removed | renamed to handoff_turn_target_reaches_grok_mailbox: the primary-channel mailbox contract now uses grok because opencode was retired (#8466 C)
 agentdesk services::discord::catch_up::catch_up_recovery_tests::deferred_rearm_accumulates_via_threaded_prior_when_map_entry_absent | removed | keep-catch_up-fx3 (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::catch_up::catch_up_recovery_tests::exhausted_recovery_consumes_reserved_cursor_and_origin_into_actual_hold | removed | keep-catch_up-fx3 (landing train): test removed by the item, justification row restored at assembly

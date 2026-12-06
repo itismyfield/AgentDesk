@@ -922,7 +922,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
         cross_os_paths = paths_filter_definitions(workflow)["cross_os_rust"]
         owners = {
             "src/services/claude/**": "src/services/claude/tui_session_launch.rs",
-            "src/services/qwen/**": "src/services/qwen/session_lifecycle.rs",
             "src/services/session_host/**": "src/services/session_host/tmux_host.rs",
         }
         self.assertTrue(selects(cross_os_paths, "src/services/session_host.rs"))

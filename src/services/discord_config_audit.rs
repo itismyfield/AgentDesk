@@ -464,15 +464,15 @@ mod db_agent_drift_tests {
 
     #[test]
     fn provider_specific_primary_channel_matches_post_sync_db_shape() {
-        let yaml_agent = yaml_agent_with_provider_channel("qwen", "qwen-channel");
+        let yaml_agent = yaml_agent_with_provider_channel("codex", "codex-channel");
         let yaml_agents =
-            BTreeMap::from([("qwen".to_string(), ComparableAgent::from_yaml(&yaml_agent))]);
+            BTreeMap::from([("codex".to_string(), ComparableAgent::from_yaml(&yaml_agent))]);
         let post_sync_agents = BTreeMap::from([(
-            "qwen".to_string(),
+            "codex".to_string(),
             agent_with_primary(
-                "qwen",
-                "qwen",
-                Some("qwen-channel"),
+                "codex",
+                "codex",
+                Some("codex-channel"),
                 Some("claude-channel"),
                 Some("codex-channel"),
             ),

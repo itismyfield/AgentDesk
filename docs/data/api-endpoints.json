@@ -1971,7 +1971,7 @@
         }
       },
       "response": {
-        "error": "provider must be one of claude|codex|qwen"
+        "error": "provider must be one of claude|codex"
       },
       "scenario": "error",
       "status": 400
@@ -2030,8 +2030,7 @@
         "description": "Provider for the agent channel",
         "enum": [
           "claude",
-          "codex",
-          "qwen"
+          "codex"
         ],
         "location": "body",
         "required": true,
@@ -9252,7 +9251,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/qwen)",
+        "description": "Filter by provider id (claude/codex)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -9314,7 +9313,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/qwen)",
+        "description": "Filter by provider id (claude/codex)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -9524,14 +9523,6 @@
                 25.0,
                 25.0
               ]
-            },
-            {
-              "current_pct": null,
-              "provider": "qwen",
-              "reason": "no telemetry yet",
-              "stale": false,
-              "unsupported": true,
-              "values": []
             }
           ],
           "unit": "percent"
@@ -10654,7 +10645,7 @@
   },
   {
     "category": "ops",
-    "description": "List current channel snapshots and migration states for all providers (codex, claude, qwen).",
+    "description": "List current channel snapshots and migration states for all providers (codex, claude).",
     "example": {
       "request": null,
       "response": {
@@ -10709,7 +10700,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Provider id: codex, claude, or qwen",
+        "description": "Provider id: codex or claude",
         "location": "path",
         "required": true,
         "type": "string"
@@ -10862,7 +10853,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Provider id (claude, codex, grok, qwen)",
+        "description": "Provider id (claude, codex, antigravity)",
         "location": "path",
         "required": true,
         "type": "string"

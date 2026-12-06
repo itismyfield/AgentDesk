@@ -662,7 +662,7 @@ mod headless_delivery_tests {
         for provider in [
             ProviderKind::Claude,
             ProviderKind::Codex,
-            ProviderKind::Qwen,
+            ProviderKind::Antigravity,
         ] {
             let bot = headless_delivery_bot_alias(None, &provider);
             assert_eq!(

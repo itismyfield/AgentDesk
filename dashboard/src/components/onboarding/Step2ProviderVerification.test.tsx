@@ -29,16 +29,14 @@ describe("Step2ProviderVerification", () => {
     const commandBots: CommandBotEntry[] = [
       { provider: "claude", token: "tok-1", botInfo: null },
       { provider: "codex", token: "tok-2", botInfo: null },
-      { provider: "qwen", token: "tok-3", botInfo: null },
     ];
     const providerStatuses: Record<string, ProviderStatus> = {
       claude: { installed: true, logged_in: true, version: "1.0.24" },
       codex: { installed: true, logged_in: false, version: "0.9.1" },
-      qwen: { installed: false, logged_in: false },
     };
 
     const statusItems = buildStep2ProviderStatusItems(
-      ["claude", "codex", "qwen"],
+      ["claude", "codex"],
       providerStatuses,
       true,
       ko,
@@ -46,7 +44,6 @@ describe("Step2ProviderVerification", () => {
     expect(statusItems.map((i) => ({ id: i.id, status: i.status, latencyMs: i.latencyMs, days: i.days }))).toEqual([
       { id: "claude", status: "operational", latencyMs: undefined, days: [] },
       { id: "codex", status: "degraded", latencyMs: undefined, days: [] },
-      { id: "qwen", status: "outage", latencyMs: undefined, days: [] },
     ]);
 
     expect(buildStep2ProviderStatusItems(["claude"], {}, true, ko)[0]?.status).toBe("unknown");
@@ -94,12 +91,11 @@ describe("Step2ProviderVerification", () => {
     expect(statusBoard?.textContent).toContain("CLI 프로바이더 준비 현황");
     expect(statusBoard?.textContent).toContain("Claude Code");
     expect(statusBoard?.textContent).toContain("Codex CLI");
-    expect(statusBoard?.textContent).toContain("Qwen Code");
     expect(statusBoard?.textContent).not.toContain("Mistral");
     expect(statusBoard?.textContent).not.toContain("Bedrock");
     expect(statusBoard?.textContent).not.toMatch(/gemini/i);
     expect(statusBoard?.querySelector(".aui-provider-status-bar")).toBeNull();
-    expect(statusBoard?.textContent).toContain("미설치 1 · 확인 필요 1 · 준비됨 1");
+    expect(statusBoard?.textContent).toContain("확인 필요 1 · 준비됨 1");
     expect(statusBoard?.textContent).not.toContain("Refresh in");
 
     await act(async () => {

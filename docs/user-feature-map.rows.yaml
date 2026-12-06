@@ -1115,13 +1115,6 @@ host_parity:
     evidence: '`src/server/routes/domains/runtime.rs:145`, `src/server/routes/agents_crud.rs:1025,1037,1049,1107`, `scripts/_defaults.sh:1800,1812,1835,1847`.
       Agent PATCH는 별도 handler(`src/server/routes/agents_crud.rs:503,545`)'
   - feature_id: null
-    scope: Qwen 관리 세션
-    tmux: Unix에서 tmux 사용 가능하면 기존 Qwen TUI 실행
-    herdr: Herdr turn plan 허용 대상은 Claude·Codex
-    verdict: 다름
-    owner: '#7583 provider 범위에서 추적. #8123 현행 provider 축은 Claude·Codex'
-    evidence: '`src/services/qwen.rs:316,339,342,357`, `src/services/turn_host.rs:390,399,406`, `scripts/generate_user_feature_map.py:31`'
-  - feature_id: null
     scope: 일반 사용자 명령
     tmux: '`/help`, `/pwd`, `/usage`, `/system-prompt`, `/skill`, `/node`, `/tool-call`, `/sidecar`, `/allowall` 공통 handler·정책'
     herdr: 같은 handler·정책. 별도 agent dispatch·host 실행 효과는 해당 기능 행에서 판정

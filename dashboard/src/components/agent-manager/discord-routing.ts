@@ -6,9 +6,7 @@ const PROVIDER_PREFIXES = [
   "claude",
   "codex",
   "gemini",
-  "qwen",
   "copilot",
-  "opencode",
   "antigravity",
   "api",
 ] as const;

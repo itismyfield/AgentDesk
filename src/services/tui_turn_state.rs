@@ -1795,7 +1795,10 @@ mod tests {
             &ProviderKind::Claude,
             Some(RuntimeHandoffKind::LegacyTmuxWrapper)
         ));
-        assert!(pane_ready_fallback_allowed(&ProviderKind::Qwen, None));
+        assert!(pane_ready_fallback_allowed(
+            &ProviderKind::Antigravity,
+            None
+        ));
     }
 
     #[test]
