@@ -815,95 +815,45 @@ async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
             .unwrap(),
     );
     let kst = FixedOffset::east_opt(9 * 3600).unwrap();
-    let scheduled = Some(true);
+    let scheduled = Some((true, true));
+    let manual = Some((false, true));
+    let unrelated = Some((true, false));
     let routine = Some("routine");
-    let quiet_start = (23, 0);
-    let quiet_end = (5, 59);
+    let quiet = (secretary, 23, 0, ProcessBackend);
+    let before_six = (secretary, 5, 59, ClaudeTui);
+    let at_six = (secretary, 6, 0, ProcessBackend);
+    let routine_thread = (thread, 23, 0, ClaudeTui);
     let cases = [
+        ("scheduled at 23:00", routine, scheduled, quiet, true),
         (
-            "scheduled during quiet hours",
-            secretary,
-            quiet_start,
+            "scheduled tmux at 05:59",
             routine,
             scheduled,
-            ProcessBackend,
-            4096,
+            before_six,
+            true,
         ),
+        ("scheduled at 06:00", routine, scheduled, at_six, false),
         (
-            "scheduled tmux result",
-            secretary,
-            quiet_end,
+            "scheduled in a thread",
             routine,
             scheduled,
-            ClaudeTui,
-            4096,
+            routine_thread,
+            false,
         ),
+        ("manual run-now", routine, manual, quiet, false),
+        ("human answer", Some("discord"), None, quiet, false),
+        ("wake-watch", Some("system"), None, quiet, false),
         (
-            "scheduled after quiet hours",
-            secretary,
-            (6, 0),
+            "routine metadata for another turn",
             routine,
-            scheduled,
-            ProcessBackend,
-            0,
+            unrelated,
+            quiet,
+            false,
         ),
-        (
-            "scheduled in a separate thread",
-            thread,
-            quiet_start,
-            routine,
-            scheduled,
-            ClaudeTui,
-            0,
-        ),
-        (
-            "manual run-now",
-            secretary,
-            quiet_start,
-            routine,
-            Some(false),
-            ProcessBackend,
-            0,
-        ),
-        (
-            "human answer",
-            secretary,
-            quiet_start,
-            Some("discord"),
-            None,
-            ProcessBackend,
-            0,
-        ),
-        (
-            "wake-watch",
-            secretary,
-            quiet_start,
-            Some("system"),
-            None,
-            ProcessBackend,
-            0,
-        ),
-        (
-            "unverified routine",
-            secretary,
-            quiet_start,
-            routine,
-            None,
-            ProcessBackend,
-            0,
-        ),
-        (
-            "legacy answer",
-            secretary,
-            quiet_start,
-            None,
-            None,
-            ProcessBackend,
-            0,
-        ),
+        ("legacy answer", None, None, quiet, false),
     ];
 
-    for (index, (body, channel, (hour, minute), source, due, runtime, expected_flags)) in
+    for (index, (body, source, claim, (channel, hour, minute, runtime), silent)) in
         cases.into_iter().enumerate()
     {
         let mut state = test_inflight_state();
@@ -914,7 +864,7 @@ async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
         state.delivery_bot = Some(UtilityBotRole::Notify.alias().into());
         state.turn_nonce = Some(format!("quiet-hours-{index}"));
         let turn_id = format!("discord:{channel}:{}", state.user_msg_id);
-        if let Some(due) = due {
+        let metadata = if let Some((due, owns_turn)) = claim {
             let routine = store
                 .attach_routine(NewRoutine {
                     agent_id: None,
@@ -937,12 +887,14 @@ async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
             } else {
                 store.claim_run_now(&routine.id).await.unwrap().unwrap()
             };
+            let owner_id = state.user_msg_id + u64::from(!owns_turn) * 100;
+            let owned_turn = format!("discord:{channel}:{owner_id}");
             let result = json!({"channel_id": channel.to_string(), "provider": "claude"});
             assert!(
                 store
                     .mark_agent_turn_started(
                         &run.run_id,
-                        &turn_id,
+                        &owned_turn,
                         Some(result),
                         "fixture",
                         "primary",
@@ -950,9 +902,21 @@ async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
                     .await
                     .unwrap()
             );
-        }
+            Some(json!({
+                "routine_id": routine.id,
+                "routine_run_id": run.run_id,
+                "turn_id": turn_id,
+                "parent_channel_id": secretary.to_string(),
+            }))
+        } else {
+            None
+        };
         state.routine_presentation =
             RoutinePresentation::at_start(&ProviderKind::Claude, source, false);
+        state
+            .routine_presentation
+            .pin_scheduled_start(Some(&pool), metadata.as_ref(), &turn_id)
+            .await;
         let state: InflightTurnState =
             serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
         let id = enqueued_id(enqueue_headless_turn_row_for_test(&pg, &state, None, body).await);
@@ -993,11 +957,9 @@ async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
         assert_eq!(posts.len(), 2 * (index + 1), "{body}");
         for ((_, request), route) in posts[2 * index..].iter().zip(["outbox", "direct"]) {
             assert_eq!(request["content"], body, "{route}");
-            assert_eq!(
-                request["flags"].as_u64().unwrap_or(0),
-                expected_flags,
-                "{body} via {route}"
-            );
+            let flags = request["flags"].as_u64().unwrap_or(0);
+            let suppression = poise::serenity_prelude::MessageFlags::SUPPRESS_NOTIFICATIONS.bits();
+            assert_eq!(flags & suppression != 0, silent, "{body} via {route}");
         }
     }
 }
