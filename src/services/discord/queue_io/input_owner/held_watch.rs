@@ -203,6 +203,11 @@ pub(super) fn discard_except(drive: &Drive, message: Option<u64>) {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn discard_for_test(drive: &Drive) {
+    discard_except(drive, None);
+}
+
 /// Watches the pane that held `message` until its screen would submit, then wakes the drive once.
 pub fn watch(drive: Arc<Drive>, message: u64) {
     start(drive, message, None, false);
