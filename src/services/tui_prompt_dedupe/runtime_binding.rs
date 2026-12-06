@@ -2,9 +2,7 @@ use super::*;
 use binding_events::{BindingPersistError, CauseSource, HookSignal, Proposal};
 mod adopt_skip;
 mod claude_source;
-pub(crate) use claude_source::observe_current_claude_hook;
-#[cfg(test)]
-pub(crate) use claude_source::{AFTER_CHECK, BEFORE_AUTHORITY, after_check, before_authority};
+pub(crate) use claude_source::*;
 pub use claude_source::{Persisted, Record, reclaim_with_current_prompt};
 mod binding_access;
 mod codex_cursor;
