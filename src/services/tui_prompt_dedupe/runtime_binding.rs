@@ -10,8 +10,6 @@ mod binding_access;
 mod codex_cursor;
 pub use codex_cursor::exports::*;
 mod codex_policy;
-#[cfg(test)]
-pub(crate) use codex_policy::DISPOSITIONS;
 pub use codex_policy::{
     clear_relaunch, codex_verified_channel_delivery_allowed, codex_verified_channel_requires_proof,
     codex_verified_events_allowed, codex_verified_hold_detail, codex_verified_hold_reason,
