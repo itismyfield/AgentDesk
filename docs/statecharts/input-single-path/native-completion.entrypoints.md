@@ -127,7 +127,7 @@ The existing orphan sweep lists prior-generation waiting views with a matching e
 | `HoldRegistry` | The competing registry write is represented by the lock fixture in `src/services/discord/turn_finalizer/native_completion_hook_test_support.rs:8`. |
 | `ReleaseRegistry` | The held-lock test scope ends in `src/services/discord/turn_finalizer/native_completion.rs:41` and cleanup rechecks through `src/services/tui_input/human_frame/history/v2/native_control.rs:95`. |
 | `ListResidue` | `src/services/tui_input/human_frame/history/v2/native_delivery.rs:79`, `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:81` |
-| `ClearResidue` | `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:114`, `:220`, `:245`, `:266`. The custody recheck skips a not-sent copy in the settled generation at `:315`. |
+| `ClearResidue` | `src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs:114`, `:220`, `:246`, `:267`. The custody recheck skips a not-sent copy in the settled generation at `:316`. |
 
 | Before suffix | Fixed suffix | Checked reaction rule |
 |---|---|---|
