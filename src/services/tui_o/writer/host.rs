@@ -236,6 +236,19 @@ impl Readiness {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn claim_for_test(self: &Arc<Self>, channel: u64) -> impl Drop + use<> {
+        struct Release(Option<ReadinessClaim>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.take().unwrap().release();
+            }
+        }
+        Release(Some(
+            self.claim(channel).expect("channel has no writer claim"),
+        ))
+    }
+
     pub fn is_hosted(&self, channel: u64) -> bool {
         locked(&self.hosted).contains_key(&channel)
     }
