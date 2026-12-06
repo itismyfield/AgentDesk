@@ -48,13 +48,21 @@ async fn i8117_actual_bridge_uses_exact_terminal_not_progress_or_preview() {
                 0,
             );
             row.turn_nonce = fixture.token.turn_nonce().map(str::to_owned);
-            row.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
             let mut encoded = serde_json::to_value(&row).unwrap();
             encoded["routine_presentation"] =
                 json!({"policy":"claude_process_c1", "terminal":"missing"});
             if legacy { encoded.as_object_mut().unwrap().remove("routine_presentation"); }
             row = serde_json::from_value(encoded).unwrap();
             inflight::save_inflight_state(&row).unwrap();
+            let saved = inflight::load_inflight_state_read_only(
+                &fixture.shared.provider,
+                fixture.channel.get(),
+            )
+            .unwrap();
+            assert_eq!(
+                saved.runtime_kind, None,
+                "hostless bridge fixture runtime kind"
+            );
             use crate::services::observability::turn_lifecycle::{
                 SessionStrategyDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
             };

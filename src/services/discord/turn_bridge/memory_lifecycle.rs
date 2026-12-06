@@ -231,20 +231,14 @@ mod background_memory_task_tests {
     fn model_memento_tool_call_transcript() -> Vec<SessionTranscriptEvent> {
         vec![
             SessionTranscriptEvent {
-                kind: SessionTranscriptEventKind::ToolUse,
                 tool_name: Some("mcp__memento__context".to_string()),
-                summary: None,
                 content: "{\"structured\":true}".to_string(),
-                status: None,
-                is_error: false,
+                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
             },
             SessionTranscriptEvent {
-                kind: SessionTranscriptEventKind::ToolResult,
                 tool_name: Some("mcp__memento__context".to_string()),
-                summary: None,
                 content: "{\"fragments\":[]}".to_string(),
-                status: None,
-                is_error: false,
+                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolResult)
             },
         ]
     }
@@ -317,12 +311,9 @@ mod background_memory_task_tests {
     #[test]
     fn turn_without_memento_tool_call_leaves_reflect_disarmed() {
         let events = vec![SessionTranscriptEvent {
-            kind: SessionTranscriptEventKind::ToolUse,
             tool_name: Some("Bash".to_string()),
-            summary: None,
             content: "{}".to_string(),
-            status: None,
-            is_error: false,
+            ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
         }];
         let observed = transcript_contains_explicit_memento_tool_call(&events);
         assert!(!observed, "an unrelated tool must not arm the memento gate");

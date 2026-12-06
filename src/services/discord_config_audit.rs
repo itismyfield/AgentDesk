@@ -146,6 +146,17 @@ pub fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
     })
 }
 
+/// An explicit audit validates TUI host coverage before reconciling configuration.
+pub fn audit_runtime_config(
+    root: &Path,
+    loaded: LoadedRuntimeConfig,
+    dry_run: bool,
+) -> Result<AuditRunOutcome, String> {
+    crate::config::session_hosts::audit_tui_hosts(&loaded.config)
+        .map_err(|err| format!("Invalid config '{}': {err:#}", loaded.path.display()))?;
+    audit_and_reconcile_config_only(root, loaded.config, loaded.path, loaded.existed, dry_run)
+}
+
 pub fn audit_and_reconcile_config_only(
     root: &Path,
     mut config: Config,
@@ -514,6 +525,101 @@ mod db_agent_drift_tests {
 mod config_secret_write_tests {
     use super::*;
     use crate::config::disk_write::test_support::*;
+
+    #[test]
+    fn session_hosts_default_and_tmux_exceptions_apply_at_boot_and_config_audit() {
+        use crate::config::session_hosts::BootSessionHosts;
+
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let path = root.join("agentdesk.yaml");
+        let endpoint = |node| {
+            serde_json::json!({
+                "execution_node": node, "socket_path": root.join("herdr.sock"),
+                "herdr_home": root, "herdr_session": "agentdesk"
+            })
+        };
+        let config = serde_json::json!({
+            "server": {}, "data": {"dir": root.join("data")},
+            "agents": [{"id": "hosts-fixture", "name": "Hosts fixture", "channels": {
+                "claude": {"id": "41", "runtime": "tui"},
+                "codex": {"id": "42", "runtime": "tui"},
+                "gemini": {"id": "43"},
+                "claude_pipe": {"id": "44", "provider": "claude", "runtime": "pipe"}
+            }}],
+            "session_hosts": {"herdr": {"endpoints": {
+                "local": endpoint("mac-mini"), "pinned": endpoint("mac-book")
+            }}}
+        });
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let load = |default, explicit, tmux| {
+            let mut config = config.clone();
+            let hosts = &mut config["session_hosts"];
+            hosts["herdr"]["default_endpoint"] = serde_json::json!(default);
+            hosts["herdr"]["channels"] = serde_json::json!(explicit);
+            hosts["tmux_channels"] = serde_json::json!(tmux);
+            std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+            load_runtime_config(root)
+        };
+        let pinned = BTreeMap::from([("42", "pinned")]);
+        for (default, explicit, tmux, expected, missing) in [
+            (
+                Some("local"),
+                BTreeMap::new(),
+                vec![],
+                [Some("local"), Some("local")],
+                false,
+            ),
+            (
+                Some("local"),
+                pinned.clone(),
+                vec!["41"],
+                [None, Some("pinned")],
+                false,
+            ),
+            (
+                None,
+                pinned.clone(),
+                vec!["41"],
+                [None, Some("pinned")],
+                false,
+            ),
+            (None, pinned, vec![], [None, Some("pinned")], true),
+        ] {
+            let loaded = load(default, explicit, tmux).unwrap();
+            let boot = BootSessionHosts::from_config(&loaded.config).unwrap();
+            let endpoint = |id| {
+                boot.herdr_endpoint(id)
+                    .map(|endpoint| endpoint.key.as_str())
+            };
+            assert_eq!([endpoint(41), endpoint(42)], expected);
+            assert_eq!([endpoint(43), endpoint(44)], [None; 2]);
+            let audited = audit_runtime_config(root, loaded, true);
+            if missing {
+                let error = audited.unwrap_err();
+                assert!(error.contains("default_endpoint is required for unassigned Claude or Codex TUI channels: {41}"), "{error}");
+            } else {
+                assert!(audited.unwrap().report.dry_run);
+            }
+        }
+        for (default, explicit, tmux, message) in [
+            (
+                Some("unknown"),
+                BTreeMap::new(),
+                vec![],
+                "names unknown endpoint",
+            ),
+            (
+                None,
+                BTreeMap::from([("41", "local")]),
+                vec!["041"],
+                "is listed in both",
+            ),
+        ] {
+            let error = load(default, explicit, tmux).unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
+    }
 
     #[test]
     fn runtime_config_write_keeps_disk_secrets() {

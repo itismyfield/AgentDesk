@@ -2449,7 +2449,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/provider_cli/mod.rs`
 - `src/db/auto_queue/entries.rs`
 - `src/db/dispatched_sessions.rs`
-- `src/db/dispatched_sessions/canonical_identity.rs`
 - `src/db/dispatches/mod.rs`
 - `src/db/postgres.rs`
 - `src/dispatch/dispatch_context.rs`
@@ -2495,6 +2494,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_bridge/completion_postlude.rs`
 - `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
+- `src/services/discord/turn_bridge/tmux_runtime.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/dispatches/discord_delivery/orchestration.rs`
 - `src/services/dispatches/outbox_route.rs`

@@ -33,6 +33,7 @@ const OLD_REPLY: &str = "B1b suspended historical reply";
 mod joint_foreign;
 #[path = "b1b_terminal_tests.rs"]
 mod native_output;
+pub(in crate::services::discord::runtime_bootstrap::o_writer_host) use native_output::terminal;
 mod ordinary_restart_tests;
 #[path = "b1b_repeated_absence_tests.rs"]
 mod repeated_absence;
@@ -146,7 +147,7 @@ impl Drop for Discord {
     }
 }
 
-fn input() -> IntakeSubmission {
+pub(in crate::services::discord::runtime_bootstrap::o_writer_host) fn input() -> IntakeSubmission {
     let message = serenity::MessageId::new(CANARY_CHANNEL + 101);
     IntakeSubmission::text_for_tests(
         ProviderKind::Codex,

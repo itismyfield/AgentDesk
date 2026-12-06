@@ -4,8 +4,10 @@ mod definition_reads;
 mod execution_modes;
 mod hook;
 pub use hook::{HookClaim, hook_token_hash};
+mod records;
 mod recovery;
 mod retirement;
+mod run_discord_log;
 mod session_interrupt;
 mod thread_choices;
 #[macro_use]
@@ -14,8 +16,9 @@ mod run_history;
 use chrono::{DateTime, Utc};
 #[cfg(any(test, feature = "test-support"))]
 pub use failure_escalation::incident_content;
+pub use records::{RoutineMetrics, RoutineRecord, RoutineRunRecord, RoutineRunSearchRecord};
 pub use retirement::DeleteRoutineResult;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
@@ -365,96 +368,6 @@ pub struct ClaimedRoutineRun {
     pub discord_thread_id: Option<String>,
     pub timeout_secs: Option<i32>,
     pub lease_expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
-pub struct RoutineRecord {
-    pub id: String,
-    pub agent_id: Option<String>,
-    pub fallback_agent_id: Option<String>,
-    pub max_retries: i32,
-    pub script_ref: String,
-    pub name: String,
-    pub status: String,
-    pub execution_strategy: String,
-    pub schedule: Option<String>,
-    pub next_due_at: Option<DateTime<Utc>>,
-    pub last_run_at: Option<DateTime<Utc>>,
-    pub last_result: Option<String>,
-    pub checkpoint: Option<Value>,
-    pub discord_thread_id: Option<String>,
-    pub timeout_secs: Option<i32>,
-    pub in_flight_run_id: Option<String>,
-    /// Cause of the most recent pause. Set when status transitions to 'paused'.
-    /// - `Some("failure")` → set by `fail_run_and_pause_routine` (run failed/timed-out).
-    /// - `Some("manual")` → set by `pause_routine` (operator-initiated).
-    /// - `Some("migration_invalid")` → set when a migrated-launchd run fails validation.
-    /// - `None` → pre-existing row (unknown cause; treated conservatively as manual).
-    pub pause_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
-pub struct RoutineRunRecord {
-    pub id: String,
-    pub routine_id: String,
-    pub status: String,
-    pub action: Option<String>,
-    pub turn_id: Option<String>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
-    pub retry_count: i32,
-    pub next_retry_at: Option<DateTime<Utc>>,
-    pub attempts: Value,
-    pub result_json: Option<Value>,
-    pub error: Option<String>,
-    pub discord_log_status: Option<String>,
-    pub discord_log_error: Option<String>,
-    pub discord_message_id: Option<String>,
-    pub discord_log_sections: Value,
-    /// Definition pinned at claim; `None` for runs claimed before execution modes existed.
-    pub run_spec: Option<Value>,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    /// Incident state on a headless streak's first failed run; only `list_runs` reads it.
-    #[sqlx(default)]
-    pub failure_incident: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
-pub struct RoutineRunSearchRecord {
-    pub id: String,
-    pub routine_id: String,
-    pub agent_id: Option<String>,
-    pub script_ref: String,
-    pub name: String,
-    pub status: String,
-    pub action: Option<String>,
-    pub result_json: Option<Value>,
-    pub error: Option<String>,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct RoutineMetrics {
-    pub routines_total: i64,
-    pub routines_enabled: i64,
-    pub routines_paused: i64,
-    pub routines_detached: i64,
-    pub runs_total: i64,
-    pub runs_running: i64,
-    pub runs_succeeded: i64,
-    pub runs_failed: i64,
-    pub runs_skipped: i64,
-    pub runs_paused: i64,
-    pub runs_interrupted: i64,
-    pub runs_error: i64,
-    pub avg_latency_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -2490,134 +2403,6 @@ impl RoutineStore {
         .execute(&*self.pool)
         .await
         .map_err(|e| anyhow!("heartbeat routine run {run_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
-    pub async fn record_discord_log_result(
-        &self,
-        run_id: &str,
-        status: &str,
-        error: Option<&str>,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET discord_log_status = CASE
-                    WHEN discord_log_status = 'failed' AND $2 <> 'failed'
-                    THEN discord_log_status
-                    ELSE $2
-                END,
-                discord_log_error = CASE
-                    WHEN discord_log_status = 'failed' AND $2 <> 'failed'
-                    THEN discord_log_error
-                    ELSE $3
-                END,
-                updated_at = NOW()
-            WHERE id = $1
-            "#,
-        )
-        .bind(run_id)
-        .bind(status)
-        .bind(error)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("record routine discord log result {run_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn get_run_discord_log_failure(
-        &self,
-        run_id: &str,
-    ) -> Result<Option<RunDiscordLogFailure>> {
-        let state: Option<RunDiscordLogFailure> = sqlx::query_as(
-            r#"
-            SELECT discord_log_status AS status,
-                   discord_log_error AS error
-            FROM routine_runs
-            WHERE id = $1
-              AND discord_log_status = 'failed'
-            "#,
-        )
-        .bind(run_id)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("load routine run discord log failure {run_id}: {e}"))?;
-        Ok(state)
-    }
-
-    pub async fn record_run_discord_log_section(
-        &self,
-        run_id: &str,
-        section_key: &str,
-        section_text: &str,
-    ) -> Result<RunDiscordLogState> {
-        let mut tx = self.pool.begin().await?;
-        let row: Option<(Option<String>, Value)> = sqlx::query_as(
-            r#"
-            SELECT discord_message_id, discord_log_sections
-            FROM routine_runs
-            WHERE id = $1
-            FOR UPDATE
-            "#,
-        )
-        .bind(run_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("load routine run discord log state {run_id}: {e}"))?;
-
-        let Some((message_id, sections)) = row else {
-            return Err(anyhow!("routine run {run_id} not found for discord log"));
-        };
-
-        let mut object = sections.as_object().cloned().unwrap_or_default();
-        object.insert(
-            section_key.trim().to_string(),
-            Value::String(section_text.to_string()),
-        );
-        let sections = Value::Object(object);
-
-        sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET discord_log_sections = $2,
-                updated_at = NOW()
-            WHERE id = $1
-            "#,
-        )
-        .bind(run_id)
-        .bind(&sections)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("record routine run discord log section {run_id}: {e}"))?;
-
-        tx.commit().await?;
-        Ok(RunDiscordLogState {
-            message_id,
-            sections,
-        })
-    }
-
-    pub async fn record_run_discord_message_id(
-        &self,
-        run_id: &str,
-        message_id: &str,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET discord_message_id = $2,
-                updated_at = NOW()
-            WHERE id = $1
-            "#,
-        )
-        .bind(run_id)
-        .bind(message_id)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("record routine run discord message id {run_id}: {e}"))?;
 
         Ok(result.rows_affected() == 1)
     }
