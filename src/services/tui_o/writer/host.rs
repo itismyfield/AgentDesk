@@ -236,8 +236,8 @@ impl Readiness {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn claim_for_test(self: &Arc<Self>, channel: u64) -> impl Drop + use<> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn claim_for_test(self: &Arc<Self>, channel: u64) -> impl Drop + use<> {
         struct Release(Option<ReadinessClaim>);
         impl Drop for Release {
             fn drop(&mut self) {
