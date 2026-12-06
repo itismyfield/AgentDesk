@@ -100,13 +100,16 @@ struct Rig {
 
 impl Rig {
     async fn start() -> Self {
+        Self::start_with_api(Recorder::start().await).await
+    }
+
+    async fn start_with_api(api: Recorder) -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         shared.settings.write().await.owner_user_id = Some(OWNER);
         shared.settings.write().await.provider = PROVIDER;
-        let api = Recorder::start().await;
         let (_, gateway_url, gateway) =
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
         let rest = format!("http://127.0.0.1:{}", api.port);
@@ -506,8 +509,8 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
          CREATE FUNCTION reject_first_clear_finalization() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
              IF NEW.action = 'reset' AND NEW.detail->>'outcome' = 'cleared'
-                 AND nextval('clear_final_attempt') = 1 THEN
-                 RAISE EXCEPTION 'first clear pending finalization failed';
+                 AND nextval('clear_final_attempt') <= 2 THEN
+                 RAISE EXCEPTION 'clear pending finalization failed';
              END IF;
              RETURN NEW;
          END $$;
@@ -571,6 +574,167 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
         [(
             "session".into(),
             session_key,
+            OWNER.to_string(),
+            "cleared".into()
+        )],
+    );
+}
+
+#[tokio::test]
+async fn clear_survives_audit_outage_and_transient_lookup_pg() {
+    use std::sync::atomic::AtomicUsize;
+
+    let transient_channel = ChannelId::new(1_479_671_305_340_255_000);
+    let transient_name = format!("adk-clear-transient-{}", uuid::Uuid::new_v4().simple());
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let seen_lookups = lookups.clone();
+    let expected_path = format!("/api/v10/channels/{}", transient_channel.get());
+    let name_for_api = transient_name.clone();
+    let api = Recorder::start_with_status(Arc::new(move |method, uri| {
+        if *method == axum::http::Method::GET && uri.path() == expected_path {
+            let attempt = seen_lookups.fetch_add(1, Ordering::SeqCst);
+            if attempt < 2 {
+                return Some((
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({"message": "transient lookup failure"}),
+                ));
+            }
+            return Some((
+                axum::http::StatusCode::OK,
+                serde_json::json!({
+                    "id": transient_channel.get().to_string(),
+                    "type": 0,
+                    "name": name_for_api,
+                    "guild_id": "1",
+                    "position": 0,
+                    "permission_overwrites": [],
+                    "nsfw": false,
+                    "parent_id": null,
+                }),
+            ));
+        }
+        None
+    }))
+    .await;
+
+    let rig = Rig::start_with_api(api).await;
+    let outage_channel = ChannelId::new(1_479_671_305_340_242_000);
+    let outage_name = format!("adk-clear-outage-{}", uuid::Uuid::new_v4().simple());
+    map_channel(rig.shared(), outage_channel, &outage_name).await;
+    let outage_key = rig.key(outage_channel).await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+         VALUES ($1, $2, 'idle', 'sid')",
+    )
+    .bind(&outage_key)
+    .bind(PROVIDER.as_str())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    for (offset, author) in [(1, 7), (2, 8)] {
+        assert!(
+            rig.shared()
+                .mailbox(outage_channel)
+                .enqueue(
+                    input(MessageId::new(outage_channel.get() + offset), author),
+                    rig.persistence(),
+                )
+                .await
+                .enqueued
+        );
+    }
+    let active = Arc::new(CancelToken::new());
+    assert!(
+        crate::services::discord::mailbox_try_start_turn(
+            rig.shared(),
+            outage_channel,
+            active.clone(),
+            UserId::new(OWNER),
+            MessageId::new(outage_channel.get() + 4),
+        )
+        .await
+    );
+    crate::services::discord::increment_global_active(rig.shared(), "outage clear turn");
+
+    sqlx::query(
+        "ALTER TABLE discord_audit_pending ADD CONSTRAINT reject_reset_stage CHECK (action <> 'reset') NOT VALID",
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let replies = rig.clear(Entry::Slash, outage_channel).await;
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+    let snapshot = rig.shared().mailbox(outage_channel).snapshot().await;
+    assert!(snapshot.intervention_queue.is_empty());
+    assert!(snapshot.cancel_token.is_none());
+    assert_eq!(rig.stored_selector(outage_channel).await, None);
+
+    sqlx::query("ALTER TABLE discord_audit_pending DROP CONSTRAINT reject_reset_stage")
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+
+    let transient_key = super::build_fallback_session_key_for_clear(
+        &rig.shared().token_hash,
+        &PROVIDER,
+        &transient_name,
+    );
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+         VALUES ($1, $2, 'idle', 'sid')",
+    )
+    .bind(&transient_key)
+    .bind(PROVIDER.as_str())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    assert!(
+        rig.shared()
+            .mailbox(transient_channel)
+            .enqueue(
+                input(MessageId::new(transient_channel.get() + 1), 9),
+                rig.persistence()
+            )
+            .await
+            .enqueued
+    );
+    let replies = rig.clear(Entry::Slash, transient_channel).await;
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+    assert!(lookups.load(Ordering::SeqCst) >= 3);
+    let transient_selector: Option<String> =
+        sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key = $1")
+            .bind(&transient_key)
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+    assert_eq!(transient_selector, None);
+
+    rig.pool.close().await;
+    let restarted =
+        crate::db::postgres::connect_test_pool(&rig.db.database_url, "outage audit recovery")
+            .await
+            .unwrap();
+    crate::db::discord_audit::publish_pending(&restarted, None)
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT entity_type, entity_id, actor, detail->>'outcome'
+         FROM audit_logs WHERE action = 'reset' AND entity_id = $1",
+    )
+    .bind(&outage_key)
+    .fetch_all(&restarted)
+    .await
+    .unwrap();
+    restarted.close().await;
+    rig.finish().await;
+
+    assert_eq!(
+        rows,
+        [(
+            "session".into(),
+            outage_key,
             OWNER.to_string(),
             "cleared".into()
         )],

@@ -270,8 +270,8 @@ async fn announce_audit_records_verified_actor_once_pg() {
         "CREATE SEQUENCE inject_stage_attempt;
          CREATE FUNCTION reject_first_inject_stage() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
-             IF NEW.action = 'inject' AND nextval('inject_stage_attempt') = 1 THEN
-                 RAISE EXCEPTION 'first inject pending insert failed';
+             IF NEW.action = 'inject' AND nextval('inject_stage_attempt') <= 2 THEN
+                 RAISE EXCEPTION 'inject pending insert failed';
              END IF;
              RETURN NEW;
          END $$;
