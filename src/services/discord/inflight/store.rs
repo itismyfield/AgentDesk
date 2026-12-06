@@ -741,6 +741,8 @@ pub(super) mod population_tests {
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
+            .create(true)
+            .truncate(false)
             .open(inflight_state_lock_path(path))
             .map_err(std::fs::TryLockError::Error)?;
         file.try_lock()
