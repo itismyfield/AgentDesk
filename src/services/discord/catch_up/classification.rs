@@ -1,4 +1,31 @@
 use super::health::UtilityBotUserIdResolution;
+use super::router::{TurnMessageRejection, is_known_turn_bot, turn_message_rejection};
+
+pub(super) fn catch_up_turn_rejection(
+    message: &poise::serenity_prelude::Message,
+    current_bot_id: Option<u64>,
+    commands: Option<&std::collections::HashSet<String>>,
+    allowed_bot_ids: &[u64],
+    announce: UtilityBotUserIdResolution,
+) -> (Option<TurnMessageRejection>, bool) {
+    let rejection = turn_message_rejection(
+        message,
+        current_bot_id,
+        commands,
+        is_known_turn_bot(allowed_bot_ids, announce.user_id(), message.author.id.get()),
+    );
+    // An unresolved announce bot may carry a false Discord bot flag.
+    if matches!(announce, UtilityBotUserIdResolution::Unavailable)
+        && matches!(
+            rejection,
+            Some(TurnMessageRejection::HumanMention | TurnMessageRejection::RegisteredSlash)
+        )
+    {
+        (None, true)
+    } else {
+        (rejection, false)
+    }
+}
 
 /// Messages this bot already answered with a queue-hold notice reply in the scanned history,
 /// possibly from another node on the same bot account; recovering them owes no second notice.
@@ -87,6 +114,7 @@ pub(in crate::services::discord) struct CatchUpMessageView {
     pub message_id: u64,
     pub author_id: u64,
     pub author_is_bot: bool,
+    pub deferred_human_rejection: bool,
     pub age_secs: i64,
     pub trimmed_text: String,
 }
@@ -178,6 +206,13 @@ fn disposition_for_utility_ids(
     notify_bot_id: Option<u64>,
     author_is_authorized: bool,
 ) -> CatchUpDisposition {
+    let is_allowed_automation = is_known_turn_bot(allowed_bot_ids, announce_bot_id, msg.author_id);
+    if msg.deferred_human_rejection && !is_allowed_automation {
+        return CatchUpDisposition {
+            outcome: CatchUpClassification::NotAllowed,
+            actionable_too_old: false,
+        };
+    }
     let mut outcome = classify_catch_up_message(
         msg,
         existing_ids,
@@ -187,8 +222,6 @@ fn disposition_for_utility_ids(
         announce_bot_id,
         notify_bot_id,
     );
-    let is_allowed_automation = allowed_bot_ids.contains(&msg.author_id)
-        || announce_bot_id.is_some_and(|id| id == msg.author_id);
     // TooOld also persists content to the DLQ, so unauthorized humans are excluded.
     if matches!(
         outcome,

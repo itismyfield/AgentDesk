@@ -74,6 +74,7 @@ pub(in crate::services::discord) fn turn_message_rejection(
     message: &serenity::Message,
     current_bot_id: Option<u64>,
     known_slash_commands: Option<&std::collections::HashSet<String>>,
+    known_bot_sender: bool,
 ) -> Option<TurnMessageRejection> {
     use super::serenity::model::channel::MessageType::{InlineReply, Regular};
     if !matches!(message.kind, Regular | InlineReply) {
@@ -82,7 +83,10 @@ pub(in crate::services::discord) fn turn_message_rejection(
     if Some(message.author.id.get()) == current_bot_id {
         return Some(TurnMessageRejection::SelfAuthored);
     }
-    if should_skip_human_slash_message(message.author.bot, &message.content, known_slash_commands) {
+    if message.author.bot || known_bot_sender {
+        return None;
+    }
+    if should_skip_human_slash_message(&message.content, known_slash_commands) {
         return Some(TurnMessageRejection::RegisteredSlash);
     }
     mentions_other_humans(message, current_bot_id).then_some(TurnMessageRejection::HumanMention)
@@ -95,11 +99,10 @@ pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity
 
 /// Discord also lists the authors of replies here; bot reply targets remain eligible.
 fn mentions_other_humans(message: &serenity::Message, current_bot_user_id: Option<u64>) -> bool {
-    !message.author.bot
-        && message
-            .mentions
-            .iter()
-            .any(|user| !user.bot && Some(user.id.get()) != current_bot_user_id)
+    message
+        .mentions
+        .iter()
+        .any(|user| !user.bot && Some(user.id.get()) != current_bot_user_id)
 }
 
 pub(super) fn should_skip_for_missing_required_mention(
@@ -127,7 +130,7 @@ pub(super) fn should_start_attachment_only_turn(text: &str, saved_attachment_cou
     saved_attachment_count > 0 && strip_leading_bot_mention(text).trim().is_empty()
 }
 
-pub(in crate::services::discord) fn bot_author_allowed_for_live_intake(
+pub(in crate::services::discord) fn is_known_turn_bot(
     allowed_bot_ids: &[u64],
     announce_bot_id: Option<u64>,
     author_id: u64,
@@ -190,11 +193,10 @@ pub(super) fn live_sender_excluded_from_human_preservation(
 
 /// Match raw human text against the framework's registered command names.
 fn should_skip_human_slash_message(
-    author_is_bot: bool,
     content: &str,
     known_slash_commands: Option<&std::collections::HashSet<String>>,
 ) -> bool {
-    if author_is_bot || !content.starts_with('/') {
+    if !content.starts_with('/') {
         return false;
     }
 
@@ -238,31 +240,32 @@ mod tests {
             message.content = text.into();
             message.author.bot = false;
             assert_eq!(
-                turn_message_rejection(&message, None, Some(&commands)).is_some(),
+                turn_message_rejection(&message, None, Some(&commands), false).is_some(),
                 expected,
                 "{text}"
             );
-            assert!(turn_message_rejection(&message, None, None).is_none());
+            assert!(turn_message_rejection(&message, None, None, false).is_none());
             message.author.bot = true;
-            assert!(turn_message_rejection(&message, None, Some(&commands)).is_none());
+            assert!(turn_message_rejection(&message, None, Some(&commands), false).is_none());
         }
         let mut person = serenity::User::default();
         person.id = serenity::UserId::new(43);
         message.mentions.push(person);
         message.kind = serenity::model::channel::MessageType::InlineReply;
-        assert!(turn_message_rejection(&message, None, None).is_none());
+        assert!(turn_message_rejection(&message, None, None, false).is_none());
         assert!(matches!(
-            turn_message_rejection(&message, Some(42), None),
+            turn_message_rejection(&message, Some(42), None, false),
             Some(TurnMessageRejection::SelfAuthored)
         ));
         message.author.bot = false;
+        assert!(turn_message_rejection(&message, None, None, true).is_none());
         assert!(matches!(
-            turn_message_rejection(&message, None, None),
+            turn_message_rejection(&message, None, None, false),
             Some(TurnMessageRejection::HumanMention)
         ));
         message.kind = serenity::model::channel::MessageType::ThreadCreated;
         assert!(matches!(
-            turn_message_rejection(&message, None, None),
+            turn_message_rejection(&message, None, None, false),
             Some(TurnMessageRejection::SystemKind)
         ));
     }

@@ -19,13 +19,14 @@ mod queue_effects;
 mod reply_context;
 pub(super) mod stale_turn;
 
-pub(in crate::services::discord) use gate::{TurnMessageRejection, turn_message_rejection};
+pub(in crate::services::discord) use gate::{
+    TurnMessageRejection, is_known_turn_bot, turn_message_rejection,
+};
 
 use gate::{
-    bot_author_allowed_for_live_intake, live_sender_excluded_from_human_preservation,
-    should_admit_turn_message, should_merge_consecutive_messages,
-    should_skip_for_missing_required_mention, should_start_attachment_only_turn,
-    strip_leading_bot_mention,
+    live_sender_excluded_from_human_preservation, should_admit_turn_message,
+    should_merge_consecutive_messages, should_skip_for_missing_required_mention,
+    should_start_attachment_only_turn, strip_leading_bot_mention,
 };
 pub(in crate::services::discord::router) use queue_effects::should_schedule_post_enqueue_idle_drain;
 use queue_effects::{IntakeGateQueueEffects, render_visible_queued_ack};
@@ -312,21 +313,6 @@ pub(in crate::services::discord) async fn handle_event(
             }
 
             let current_bot_id = ctx.cache.current_user().id;
-            if let Some(reason) = turn_message_rejection(
-                new_message,
-                Some(current_bot_id.get()),
-                data.shared.known_slash_commands.get(),
-            ) {
-                tracing::info!(
-                    ?reason,
-                    message_id = new_message.id.get(),
-                    channel_id = new_message.channel_id.get(),
-                    "skipping Discord message before turn intake"
-                );
-                return Ok(());
-            }
-            crate::logging::intake_stage::mark(new_message.id.get(), "intake", None);
-
             let (announce_resolution, notify_resolution) = if let Some(registry) =
                 crate::services::discord::health::registry_for(&data.shared)
             {
@@ -349,24 +335,35 @@ pub(in crate::services::discord) async fn handle_event(
                 )
             };
             let announce_bot_id = announce_resolution.user_id();
+            let settings_snapshot = { data.shared.settings.read().await.clone() };
+            let is_allowed_bot_sender = is_known_turn_bot(
+                &settings_snapshot.allowed_bot_ids,
+                announce_bot_id,
+                new_message.author.id.get(),
+            );
+            if let Some(reason) = turn_message_rejection(
+                new_message,
+                Some(current_bot_id.get()),
+                data.shared.known_slash_commands.get(),
+                is_allowed_bot_sender,
+            ) {
+                tracing::info!(
+                    ?reason,
+                    message_id = new_message.id.get(),
+                    channel_id = new_message.channel_id.get(),
+                    "skipping Discord message before turn intake"
+                );
+                return Ok(());
+            }
+            crate::logging::intake_stage::mark(new_message.id.get(), "intake", None);
 
             // Ignore bot messages, unless they are allowed bot traffic or the
             // announce bot used by agent handoffs. Some utility bot deliveries
             // are identified by explicit author ID even when Discord does not
             // mark the sender as `bot`, so a second text-level gate runs later
             // once we have the full message content.
-            if new_message.author.bot {
-                let allowed = {
-                    let settings = data.shared.settings.read().await;
-                    bot_author_allowed_for_live_intake(
-                        &settings.allowed_bot_ids,
-                        announce_bot_id,
-                        new_message.author.id.get(),
-                    )
-                };
-                if !allowed {
-                    return Ok(());
-                }
+            if new_message.author.bot && !is_allowed_bot_sender {
+                return Ok(());
             }
 
             let user_id = new_message.author.id;
@@ -377,7 +374,6 @@ pub(in crate::services::discord) async fn handle_event(
                 .await
                 .map(|(parent_id, _)| parent_id)
                 .unwrap_or(channel_id);
-            let settings_snapshot = { data.shared.settings.read().await.clone() };
             if validate_live_channel_routing_with_dm_hint(
                 ctx,
                 &data.provider,
@@ -468,11 +464,6 @@ pub(in crate::services::discord) async fn handle_event(
                 );
             let text = sanitized_text.trim();
 
-            let is_allowed_bot_sender = bot_author_allowed_for_live_intake(
-                &settings_snapshot.allowed_bot_ids,
-                announce_bot_id,
-                user_id.get(),
-            );
             if is_allowed_bot_sender
                 && !should_admit_turn_message(
                     &settings_snapshot.allowed_bot_ids,

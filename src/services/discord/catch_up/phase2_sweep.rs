@@ -349,11 +349,14 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             progress.stats.skipped += 1;
             continue;
         }
-        if let Some(reason) = router::turn_message_rejection(
+        let (rejection, deferred_human_rejection) = super::classification::catch_up_turn_rejection(
             msg,
             current_bot_user_id,
             shared.known_slash_commands.get(),
-        ) {
+            evidence.allowed_bot_ids_phase2,
+            evidence.announce_resolution_phase2,
+        );
+        if let Some(reason) = rejection {
             use router::TurnMessageRejection::{HumanMention, RegisteredSlash};
             if matches!(reason, HumanMention | RegisteredSlash) {
                 progress.frontier.recovered(mid);
@@ -400,6 +403,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             message_id: mid,
             author_id: msg.author.id.get(),
             author_is_bot: msg.author.bot,
+            deferred_human_rejection,
             age_secs,
             trimmed_text: o_threads::classification_text(&intervention_text, msg),
         };
@@ -460,6 +464,15 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                 progress.phase2_checkpoint =
                     advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
                 break;
+            }
+            CatchUpClassificationDecision::Determinate(CatchUpClassification::NotAllowed)
+                if deferred_human_rejection =>
+            {
+                progress.frontier.recovered(mid);
+                progress.phase2_checkpoint =
+                    advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
+                progress.stats.skipped += 1;
+                continue;
             }
             CatchUpClassificationDecision::Determinate(CatchUpClassification::Recover)
                 if !evidence.consumed.settles(&intervention_text, mid) => {}

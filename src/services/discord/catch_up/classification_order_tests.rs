@@ -41,6 +41,7 @@ fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> Catch
         message_id: 1_504_813_049_431_724_053,
         author_id,
         author_is_bot,
+        deferred_human_rejection: false,
         age_secs,
         trimmed_text: text.trim().to_string(),
     }
@@ -107,6 +108,24 @@ fn false_flag_non_allowlist_announce_dispatch_is_not_cancel_preserved() {
     assert!(
         !source.preserve_on_cancel,
         "resolved announce identity must override a false Discord bot flag without an allowlist fixture"
+    );
+    let mut mentioned = message;
+    mentioned.deferred_human_rejection = true;
+    assert_eq!(
+        classify_with_resolutions(
+            &mentioned,
+            UtilityBotUserIdResolution::Unavailable,
+            UtilityBotUserIdResolution::Unconfigured,
+        ),
+        CatchUpClassificationDecision::UtilityIdentityUnavailable,
+    );
+    assert_eq!(
+        classify_with_resolutions(
+            &mentioned,
+            UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
+            UtilityBotUserIdResolution::Unconfigured,
+        ),
+        CatchUpClassificationDecision::Determinate(CatchUpClassification::Recover),
     );
 }
 
@@ -991,7 +1010,11 @@ async fn phase2_unauthorized_human_is_not_enqueued() {
 async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let root = scoped_runtime_root();
     let shared = super::super::make_shared_data_for_tests();
-    shared.settings.write().await.owner_user_id = Some(HUMAN_ID);
+    {
+        let mut settings = shared.settings.write().await;
+        settings.owner_user_id = Some(HUMAN_ID);
+        settings.allowed_bot_ids.push(INFO_BOT_ID);
+    }
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(8_776_001 + u64::from(phase2));
     let bot_anchor = message_id_with_age(1, Duration::from_secs(720));
@@ -999,6 +1022,8 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let mention_id = message_id_with_age(1, Duration::from_secs(30));
     let plain_id = MessageId::new(mention_id.get() + 1);
     let bot_mention_id = MessageId::new(mention_id.get() + 2);
+    let announce_id = MessageId::new(mention_id.get() + 3);
+    let allowed_id = MessageId::new(mention_id.get() + 4);
     write_checkpoint(root.path(), &provider, channel, bot_anchor.get());
 
     let mut human = serenity::User::default();
@@ -1009,7 +1034,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let mut aged = discord_message(channel, aged_id, HUMAN_ID, false, "<@9003> old chat");
     aged.mentions.push(human.clone());
     let mut mention = discord_message(channel, mention_id, HUMAN_ID, false, "<@9003> human chat");
-    mention.mentions.push(human);
+    mention.mentions.push(human.clone());
     let plain = discord_message(channel, plain_id, HUMAN_ID, false, "run the normal request");
     let mut bot_mention = discord_message(
         channel,
@@ -1019,7 +1044,25 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         &format!("<@{ANNOUNCE_BOT_ID}> run the bot request"),
     );
     bot_mention.mentions.push(bot);
-    let mut messages = vec![bot_mention, plain, mention, aged];
+    let mut announce = discord_message(
+        channel,
+        announce_id,
+        ANNOUNCE_BOT_ID,
+        false,
+        "<@9003> inspect the handoff",
+    );
+    let mut allowed = discord_message(
+        channel,
+        allowed_id,
+        INFO_BOT_ID,
+        false,
+        "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000 <@9003>",
+    );
+    for message in [&mut announce, &mut allowed] {
+        message.kind = serenity::model::channel::MessageType::InlineReply;
+        message.mentions.push(human.clone());
+    }
+    let mut messages = vec![allowed, announce, bot_mention, plain, mention, aged];
     let api = if phase2 {
         messages.push(discord_message(
             channel,
@@ -1031,7 +1074,8 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         TestCatchUpApi::new(Vec::new()).with_phase2_messages(messages)
     } else {
         TestCatchUpApi::new(messages)
-    };
+    }
+    .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), None);
 
     run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
 
@@ -1041,11 +1085,15 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         .iter()
         .flat_map(|item| item.source_message_ids.iter().copied())
         .collect();
-    assert_eq!(queued, [plain_id, bot_mention_id], "phase2={phase2}");
+    assert_eq!(
+        queued,
+        [plain_id, bot_mention_id, announce_id, allowed_id],
+        "phase2={phase2}"
+    );
     assert!(api.dead_letters.lock().unwrap().is_empty());
     assert_eq!(
         shared.last_message_ids.get(&channel).map(|id| *id),
-        Some(bot_mention_id.get())
+        Some(allowed_id.get())
     );
     assert!(!shared.catch_up_retry_pending.contains_key(&channel));
 }

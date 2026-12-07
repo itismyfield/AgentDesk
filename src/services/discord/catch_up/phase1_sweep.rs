@@ -527,11 +527,14 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let noticed = super::classification::noticed_messages(messages, current_bot_user_id);
 
     for msg in messages {
-        if let Some(reason) = router::turn_message_rejection(
+        let (rejection, deferred_human_rejection) = super::classification::catch_up_turn_rejection(
             msg,
             current_bot_user_id,
             shared.known_slash_commands.get(),
-        ) {
+            evidence.allowed_bot_ids,
+            evidence.announce_resolution,
+        );
+        if let Some(reason) = rejection {
             use router::TurnMessageRejection::{
                 HumanMention, RegisteredSlash, SelfAuthored, SystemKind,
             };
@@ -565,6 +568,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             message_id: msg.id.get(),
             author_id: msg.author.id.get(),
             author_is_bot: msg.author.bot,
+            deferred_human_rejection,
             age_secs,
             trimmed_text: o_threads::classification_text(&intervention_text, msg),
         };
