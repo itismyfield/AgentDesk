@@ -19,16 +19,12 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-#[cfg(test)]
 tokio::task_local! {
-    pub(in crate::services::discord) static ORPHAN_PG_CHECKED: Arc<tokio::sync::Notify>;
+    pub static TERMINAL_READBACK_CHECKED: tokio::sync::mpsc::UnboundedSender<Instant>;
 }
 
-pub(super) fn notify_orphan_pg_checked(_result: &Option<Vec<u64>>) {
-    #[cfg(test)]
-    if _result.as_ref().is_some_and(Vec::is_empty) {
-        let _ = ORPHAN_PG_CHECKED.try_with(|checked| checked.notify_one());
-    }
+pub(super) fn notify_terminal_readback_checked(deadline: Instant) {
+    let _ = TERMINAL_READBACK_CHECKED.try_with(|checked| checked.send(deadline));
 }
 
 pub struct Port {

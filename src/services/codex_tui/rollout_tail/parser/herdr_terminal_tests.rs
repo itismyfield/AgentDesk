@@ -1,15 +1,18 @@
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset;
+use crate::services::codex_tui::rollout_tail::{
+    RolloutTailOptions,
+    following_source::{TailClock, tests::tail_with_clock},
+};
 use crate::services::provider::{CancelToken, ProviderKind, ReadOutputResult};
 use serde_json::json;
+use std::cell::Cell;
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, mpsc};
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LOGICAL: &str = "AgentDesk-codex-herdr-terminal";
 
@@ -54,64 +57,57 @@ fn append(path: &Path, bytes: &str) {
     file.write_all(bytes.as_bytes()).unwrap();
 }
 
-/// The production Herdr reader on its own thread, where the settlement override is set as given.
-fn spawn_tail(
-    path: PathBuf,
-    token: Arc<CancelToken>,
+struct RolloutClock {
+    began: Instant,
+    elapsed: Cell<Duration>,
+}
+
+impl TailClock for RolloutClock {
+    fn now(&self) -> Instant {
+        self.began + self.elapsed.get()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        let elapsed = self.elapsed.get() + duration;
+        assert!(
+            elapsed <= crate::test_support::wait::WAIT_CAP,
+            "tail did not finish"
+        );
+        self.elapsed.set(elapsed);
+    }
+}
+
+fn read_rollout(
+    path: &Path,
+    token: &Arc<CancelToken>,
     settlement: bool,
-    alive: Arc<AtomicBool>,
-    sender: mpsc::Sender<StreamMessage>,
-) -> JoinHandle<Result<ReadOutputResult, String>> {
-    std::thread::spawn(move || {
-        use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
-        HERDR_SETTLEMENT_OVERRIDE.set(settlement);
-        let alive = move || alive.load(Ordering::SeqCst);
-        tail_rollout_file_from_offset(&path, 0, Some("herdr-session"), sender, Some(token), alive)
-    })
-}
+    mut pane_alive: impl FnMut(Duration, &Receiver<StreamMessage>) -> bool,
+) -> (ReadOutputResult, Vec<StreamMessage>) {
+    use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 
-struct Tail {
-    path: PathBuf,
-    alive: Arc<AtomicBool>,
-    frames: Receiver<StreamMessage>,
-    reader: JoinHandle<Result<ReadOutputResult, String>>,
-}
-
-impl Tail {
-    fn start(dir: &Path, name: &str, token: &Arc<CancelToken>, settlement: bool) -> Self {
-        Self::start_with(dir, name, token, settlement, running_turn())
-    }
-
-    fn start_with(
-        dir: &Path,
-        name: &str,
-        token: &Arc<CancelToken>,
-        settlement: bool,
-        body: String,
-    ) -> Self {
-        let path = dir.join(name);
-        std::fs::write(&path, body).unwrap();
-        let alive = Arc::new(AtomicBool::new(true));
-        let (tx, frames) = mpsc::channel();
-        let reader = spawn_tail(path.clone(), token.clone(), settlement, alive.clone(), tx);
-        Self {
-            path,
-            alive,
-            frames,
-            reader,
+    struct SettlementOverride(bool);
+    impl Drop for SettlementOverride {
+        fn drop(&mut self) {
+            HERDR_SETTLEMENT_OVERRIDE.set(self.0);
         }
     }
 
-    /// Waits up to five seconds for the read to end, then reports the pane dead and collects it.
-    fn finish(self) -> (ReadOutputResult, Vec<StreamMessage>) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !self.reader.is_finished() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        self.alive.store(false, Ordering::SeqCst);
-        let result = self.reader.join().unwrap().unwrap();
-        (result, self.frames.try_iter().collect())
-    }
+    let _settlement = SettlementOverride(HERDR_SETTLEMENT_OVERRIDE.replace(settlement));
+    let clock = RolloutClock {
+        began: Instant::now(),
+        elapsed: Cell::new(Duration::ZERO),
+    };
+    let (tx, frames) = mpsc::channel();
+    let (result, _) = tail_with_clock(
+        (path, 0, Some("herdr-session".into())),
+        &tx,
+        Some(token.clone()),
+        || pane_alive(clock.elapsed.get(), &frames),
+        RolloutTailOptions::default(),
+        &clock,
+    )
+    .unwrap();
+    (result, frames.try_iter().collect())
 }
 
 fn terminal_frames(frames: &[StreamMessage]) -> Vec<String> {
@@ -134,21 +130,27 @@ fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let token = herdr_token(false);
 
-    let aborted = Tail::start(dir.path(), "aborted.jsonl", &token, true);
-    std::thread::sleep(Duration::from_millis(1_600));
-    assert!(
-        terminal_frames(&aborted.frames.try_iter().collect::<Vec<_>>()).is_empty(),
-        "past the drain a Herdr turn without its terminal is not done"
-    );
-    assert!(!aborted.reader.is_finished(), "the reader keeps reading");
-    let abort_end = running_turn().len() + event("turn_aborted", Some("t1")).len();
+    let aborted = dir.path().join("aborted.jsonl");
+    let running = running_turn();
+    std::fs::write(&aborted, &running).unwrap();
+    let abort = event("turn_aborted", Some("t1"));
+    let offset = (running.len() + abort.len()) as u64;
     let next_turn = event("task_started", Some("t2")) + &reply("next turn");
-    append(
-        &aborted.path,
-        &(event("turn_aborted", Some("t1")) + &next_turn),
-    );
-    let (result, frames) = aborted.finish();
-    let offset = abort_end as u64;
+    let mut ending = Some(abort + &next_turn);
+    let past_drain = RolloutTailOptions::default().terminal_drain + Duration::from_millis(600);
+    let (result, frames) = read_rollout(&aborted, &token, true, |elapsed, frames| {
+        if elapsed >= past_drain
+            && let Some(ending) = ending.take()
+        {
+            assert!(
+                terminal_frames(&frames.try_iter().collect::<Vec<_>>()).is_empty(),
+                "past the drain a Herdr turn without its terminal is not done"
+            );
+            append(&aborted, &ending);
+        }
+        true
+    });
+    assert!(ending.is_none(), "the reader keeps reading past the drain");
     assert_eq!(result, ReadOutputResult::Completed { offset });
     assert_eq!(terminal_frames(&frames), ["native:Aborted:partial"]);
     let Some(StreamMessage::CodexTuiTerminalDone {
@@ -165,29 +167,33 @@ fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
     assert_eq!(Some(turn_nonce.as_str()), token.turn_nonce());
 
     let stopped = herdr_token(true);
-    let completed = Tail::start(dir.path(), "completed.jsonl", &stopped, true);
-    append(&completed.path, &event("task_complete", Some("t1")));
-    let (result, frames) = completed.finish();
+    let completed = dir.path().join("completed.jsonl");
+    std::fs::write(
+        &completed,
+        running_turn() + &event("task_complete", Some("t1")),
+    )
+    .unwrap();
+    let (result, frames) = read_rollout(&completed, &stopped, true, |_, _| true);
     assert!(matches!(result, ReadOutputResult::Completed { .. }));
     assert_eq!(terminal_frames(&frames), ["native:Completed:partial"]);
 
-    let unnamed = Tail::start(dir.path(), "unnamed.jsonl", &token, true);
-    append(&unnamed.path, &event("turn_aborted", None));
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(
-        !unnamed.reader.is_finished(),
-        "an unnamed abort ends nothing"
-    );
-    unnamed.alive.store(false, Ordering::SeqCst);
-    let (result, frames) = unnamed.finish();
+    let unnamed = dir.path().join("unnamed.jsonl");
+    std::fs::write(&unnamed, running_turn() + &event("turn_aborted", None)).unwrap();
+    let mut checked_unnamed = false;
+    let (result, frames) = read_rollout(&unnamed, &token, true, |elapsed, _| {
+        checked_unnamed = elapsed >= Duration::from_millis(500);
+        !checked_unnamed
+    });
+    assert!(checked_unnamed, "an unnamed abort ends nothing");
     assert!(matches!(result, ReadOutputResult::SessionDied { .. }));
     assert!(
         terminal_frames(&frames).is_empty(),
         "a dead pane is no terminal: {frames:?}"
     );
 
-    let legacy = Tail::start(dir.path(), "legacy.jsonl", &token, false);
-    let (result, frames) = legacy.finish();
+    let legacy = dir.path().join("legacy.jsonl");
+    std::fs::write(&legacy, running_turn()).unwrap();
+    let (result, frames) = read_rollout(&legacy, &token, false, |_, _| true);
     assert!(matches!(result, ReadOutputResult::Completed { .. }));
     assert_eq!(
         terminal_frames(&frames),
@@ -208,7 +214,9 @@ fn a_herdr_reply_never_takes_another_turns_fallback_body() {
         )
     };
     let body = running_turn() + &complete("t0", "foreign answer") + &complete("t1", "own partial");
-    let (result, frames) = Tail::start_with(dir.path(), "fallback", &token, true, body).finish();
+    let fallback = dir.path().join("fallback.jsonl");
+    std::fs::write(&fallback, body).unwrap();
+    let (result, frames) = read_rollout(&fallback, &token, true, |_, _| true);
     assert!(matches!(result, ReadOutputResult::Completed { .. }));
     assert_eq!(terminal_frames(&frames), ["native:Completed:own partial"]);
 }
