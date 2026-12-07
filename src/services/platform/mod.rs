@@ -49,6 +49,8 @@ pub use binary_resolver::{
     probe_provider_binary_version, resolve_provider_binary, with_provider_execution_context,
 };
 pub use dump_tool::capture_process_dump;
+mod instance_identity;
+pub use instance_identity::{SELF_INSTANCE_ID, resolve_self_instance_id_without_config};
 pub use shell::hostname_short;
 
 // Compatibility re-exports while git helpers move out of platform::shell.

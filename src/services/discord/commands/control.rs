@@ -76,12 +76,12 @@ enum PendingAction {
 
 fn managed_session_clear_behavior(provider: &ProviderKind) -> ManagedSessionClearBehavior {
     match provider {
-        // Claude/Codex/Qwen keep reusable local wrapper state; `/clear` must
+        // Claude and Codex keep reusable local wrapper state; `/clear` must
         // drop that process/tmux state instead of sending provider-native keys.
-        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Qwen => {
+        ProviderKind::Claude | ProviderKind::Codex => {
             ManagedSessionClearBehavior::ResetManagedProcess
         }
-        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
+        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
             ManagedSessionClearBehavior::Noop
         }
     }
@@ -90,10 +90,8 @@ fn managed_session_clear_behavior(provider: &ProviderKind) -> ManagedSessionClea
 fn managed_session_reset_behavior(provider: &ProviderKind) -> ManagedSessionResetBehavior {
     match provider {
         ProviderKind::Claude => ManagedSessionResetBehavior::ResetManagedProcess,
-        ProviderKind::Codex | ProviderKind::Qwen => {
-            ManagedSessionResetBehavior::ResetManagedProcess
-        }
-        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
+        ProviderKind::Codex => ManagedSessionResetBehavior::ResetManagedProcess,
+        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
             ManagedSessionResetBehavior::Noop
         }
     }
@@ -698,15 +696,27 @@ async fn clear_channel_session_state_with_audit(
         &mut report,
     )
     .await;
-    clear_teardown::write_boundary(shared, channel_id, &mut report).await;
+    let resolved_session_key =
+        resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+    let session_key = choose_clear_session_key(explicit_session_key, resolved_session_key);
+    let previous = super::super::previous_provider_session::for_channel(
+        shared,
+        provider,
+        channel_id,
+        super::super::previous_provider_session::Selection {
+            key: session_key.as_deref(),
+            logical: tmux_name.as_deref(),
+            ..Default::default()
+        },
+    )
+    .await;
+    clear_teardown::write_boundary(shared, channel_id, previous, &mut report).await;
     native::clear_session_memory(shared, channel_id).await;
     native::clear_process_reset_pending(shared, channel_id).await;
     if !stop_released_turn(provider, cleared.removed_token, clear_source).await {
         report.stop_unconfirmed = true;
     }
 
-    let resolved = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
-    let session_key = choose_clear_session_key(explicit_session_key, resolved);
     if let (Some(audit), Some(session_key)) = (audit.as_deref_mut(), session_key.as_deref()) {
         audit.record_session_key(session_key).await;
     }

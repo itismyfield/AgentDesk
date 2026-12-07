@@ -74,7 +74,9 @@ impl SharedReads {
                         task.abort();
                     }
                     #[cfg(any(test, feature = "test-support"))]
-                    tests::notify_orphan_pg_checked(&result);
+                    if result.as_ref().is_some_and(Vec::is_empty) {
+                        tests::notify_terminal_readback_checked(deadline);
+                    }
                     return result;
                 }
                 Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
@@ -469,6 +471,8 @@ pub(in crate::services::discord) async fn tail(
                 return unavailable(&frame, "source_revalidation", began, None);
             };
             return if current == plan && Instant::now() < deadline {
+                #[cfg(any(test, feature = "test-support"))]
+                tests::notify_terminal_readback_checked(deadline);
                 Some(TailCovered { _private: () })
             } else {
                 unavailable(&frame, "source_changed_or_expired", began, None)

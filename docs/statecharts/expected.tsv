@@ -323,6 +323,7 @@ execution-authority/ExecutionChildViewAlias.cfg	ExecutionChildView	ChildOwnPermi
 execution-authority/ExecutionChildViewBefore.cfg	ExecutionChildView	-	ChildRecordRead
 execution-authority/ExecutionChildViewFixed.cfg	ExecutionChildView	-	-
 execution-authority/ExecutionChildViewRest.cfg	ExecutionChildView	ChildRecordedNoRest	-
+gateway-lease/AgyPrintOwnership.cfg	AgyPrintOwnership	-	-
 gateway-lease/GatewayBootShutdownMultiAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownMultiBefore.cfg	GatewayBootShutdown	NoStartAfterTerm	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiLeaseFail.cfg	GatewayBootShutdown	-	BarrierEnds
@@ -386,6 +387,8 @@ input-single-path/ClaudeReadinessDualInvalid.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualRecovery.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualStaleLedger.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualValid.cfg	ClaudeReadiness	-	-
+input-single-path/ClaudeReadinessTrustBefore.cfg	ClaudeReadiness	TrustNoEnterOnNo	-
+input-single-path/ClaudeReadinessTrustFixed.cfg	ClaudeReadiness	-	-
 input-single-path/CodexHerdrBusySourceFixAnyHostHerdr.cfg	CodexHerdrBusySource	-	-
 input-single-path/CodexHerdrBusySourceFixAnyHostTmux.cfg	CodexHerdrBusySource	NoForeignSourceKey	-
 input-single-path/CodexHerdrBusySourceFixHerdrHerdr.cfg	CodexHerdrBusySource	-	-
@@ -1686,6 +1689,7 @@ routine-run/RoutineRunHeadlessStartedRetry.cfg	RoutineRun	NoDuplicateTurn,Succes
 routine-run/RoutineRunHeadlessWideRowClose.cfg	RoutineRun	PrimaryRowKept	-
 routine-run/RoutineRunNoDeadlineCancel.cfg	RoutineRun	NoLateDispatch,TerminalLeavesNothingQueued	-
 routine-run/RoutineRunNoRecoveryCancel.cfg	RoutineRun	NoLateDispatch,TerminalLeavesNothingQueued	-
+routine-run/RoutineRunPlacement.cfg	RoutineRun	-	-
 routine-run/RoutineRunResendUnknown.cfg	RoutineRun	NoDuplicateTurn,NoLateDispatch,SuccessfulAgentExactlyOne	-
 routine-run/RoutineRunScript.cfg	RoutineRun	-	-
 routine-run/RoutineRunScriptAgent.cfg	RoutineRun	ScriptHasNoAgentTurn	-
@@ -2130,6 +2134,8 @@ session-lifecycle/HerdrSessionNamingWithoutAbsenceGuard.cfg	HerdrSession	LiveOld
 session-lifecycle/HerdrSessionNamingWithoutNonceCAS.cfg	HerdrSession	PrimaryNamesCurrentLogical,PrimaryNotAlias,LateOldHookRejected,NoDeadlock	-
 session-lifecycle/HerdrSessionNamingWithoutPromotion.cfg	HerdrSession	PrimaryNamesCurrentLogical,PrimaryNotAlias,NoDeadlock	-
 session-lifecycle/HerdrSessionNamingWithoutPromotionNonceGuard.cfg	HerdrSession	PromotionNonceWasCurrent	-
+session-lifecycle/HerdrSessionPlacedBefore.cfg	HerdrSession	-	PlacedProgress
+session-lifecycle/HerdrSessionPlacedFixed.cfg	HerdrSession	-	-
 session-lifecycle/HerdrSessionRawAliasFixed.cfg	HerdrSession	-	-
 session-lifecycle/HerdrSessionRawAliasProviderDefault.cfg	HerdrSession	RawProviderFromRecord	-
 session-lifecycle/SessionHostSelection.cfg	SessionHostSelection	-	-
@@ -2373,6 +2379,7 @@ tui-o-writer/WriterAdoptionGateOnly.cfg	WriterAdoption	HeldBodyNotSkipped,RowCle
 tui-o-writer/WriterAdoptionHeadlessMut.cfg	WriterAdoption	HeadlessKept	-
 tui-o-writer/WriterAdoptionMain.cfg	WriterAdoption	NoLegacyBodyOnTui,UnadoptedNotOwned,RowClearedHasEvidence,NoEarlyDispatch	AdoptionSettles
 tui-o-writer/WriterAdoptionOwnedMut.cfg	WriterAdoption	UnadoptedNotOwned,RowClearedHasEvidence	-
+tui-o-writer/WriterAdoptionProviderSwitch.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionStage1.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionUnadoptedOwned.cfg	WriterAdoption	UnadoptedNotOwned,RowClearedHasEvidence	-
 tui-o-writer/WriterAdoptionWatcherNoGuard.cfg	WriterAdoption	NoEarlyDispatch	-
@@ -2563,6 +2570,7 @@ tui-o-writer/WriterWakeMain.cfg	WriterWake	NoQuietReboot	WaitingInputGetsFirstRe
 tui-o-writer/WriterWakePark.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeSupersededMain.cfg	WriterWake	-	NewSourceGetsFirstReply
 tui-o-writer/WriterWakeSupersededPark.cfg	WriterWake	-	-
+tui-o-writer/WriterWakeTransient.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeUnsafeLoss.cfg	WriterWake	-	-
 turn-mailbox/DeleteOwnershipAfterS1b.cfg	DeleteOwnership	-	-
 turn-mailbox/DeleteOwnershipBefore.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-

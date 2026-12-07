@@ -410,6 +410,7 @@ pub(super) async fn actual_fresh_exit(
                     force_fresh: false,
                     system_prompt: None,
                     model: None,
+                    effort: None,
                     hook_endpoint: None,
                     cancel: Some(actor.clone()),
                 },

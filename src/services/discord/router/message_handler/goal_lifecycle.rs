@@ -1,4 +1,8 @@
 use super::*;
+use crate::db::session_transcripts::{
+    RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
+};
+use crate::services::discord::previous_provider_session::{self, Selection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GoalCommandKind {
@@ -189,13 +193,33 @@ pub(super) async fn consume_codex_goal_lifecycle_command(
 
 pub(super) async fn record_fresh_session_context_boundary(
     shared: &Arc<SharedData>,
+    provider: &ProviderKind,
     channel_id: ChannelId,
-) -> anyhow::Result<()> {
-    crate::db::session_transcripts::record_channel_clear_boundary(
+    selection: Selection<'_>,
+) -> anyhow::Result<RecentContextBoundary> {
+    let previous_session =
+        previous_provider_session::for_channel(shared, provider, channel_id, selection)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    channel_id = channel_id.get(),
+                    provider = provider.as_str(),
+                    %error,
+                    "could not capture previous provider session at a fresh-session boundary"
+                );
+                None
+            });
+    let boundary = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::ContextSevered,
+        previous_session,
+    };
+    record_recent_context_boundary(
         shared.pg_pool.as_ref(),
         &channel_id.get().to_string(),
+        &boundary,
     )
-    .await
+    .await?;
+    Ok(boundary)
 }
 
 pub(super) async fn clear_codex_goal_start_provider_session(
@@ -354,12 +378,21 @@ mod fresh_session_boundary_pg_tests {
     /// that does not land must come back as an error the caller stops on.
     #[tokio::test]
     async fn fresh_session_boundary_reports_a_write_that_did_not_land_pg() {
+        use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+        use crate::services::discord::prompt_builder::DispatchProfile;
+        use crate::services::observability::turn_lifecycle::TurnEvent;
+
         let channel = ChannelId::new(5_100_000_001);
         let storeless = crate::services::discord::make_shared_data_for_tests();
         assert!(
-            record_fresh_session_context_boundary(&storeless, channel)
-                .await
-                .is_err(),
+            record_fresh_session_context_boundary(
+                &storeless,
+                &ProviderKind::Codex,
+                channel,
+                Selection::default()
+            )
+            .await
+            .is_err(),
             "without PostgreSQL there is no durable boundary"
         );
 
@@ -376,9 +409,14 @@ mod fresh_session_boundary_pg_tests {
         ] {
             sqlx::query(statement).execute(&pool).await.unwrap();
         }
-        let error = record_fresh_session_context_boundary(&shared, channel)
-            .await
-            .expect_err("a rejected boundary write cannot report success");
+        let error = record_fresh_session_context_boundary(
+            &shared,
+            &ProviderKind::Codex,
+            channel,
+            Selection::default(),
+        )
+        .await
+        .expect_err("a rejected boundary write cannot report success");
         assert!(
             format!("{error:#}").contains("injected fresh boundary failure"),
             "{error:#}"
@@ -389,10 +427,78 @@ mod fresh_session_boundary_pg_tests {
             .execute(&pool)
             .await
             .unwrap();
-        record_fresh_session_context_boundary(&shared, channel)
+        assert!(
+            persist_turn_db(
+                Some(&pool),
+                PersistSessionTranscript {
+                    turn_id: "before-fresh-goal",
+                    session_key: None,
+                    channel_id: Some(&channel.get().to_string()),
+                    agent_id: None,
+                    provider: Some("codex"),
+                    dispatch_id: None,
+                    user_message: "question before fresh goal",
+                    assistant_message: "answer before fresh goal",
+                    events: &[],
+                    duration_ms: None,
+                    turn_started_at_millis: None,
+                },
+            )
             .await
-            .expect("the boundary lands once the store accepts it");
+            .unwrap()
+        );
+        record_fresh_session_context_boundary(
+            &shared,
+            &ProviderKind::Codex,
+            channel,
+            Selection {
+                session_id: Some("old-goal-session"),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the boundary lands once the store accepts it");
         assert_eq!(boundary_generation(&pool, channel).await, Some(1));
+        let recent = crate::services::discord::load_channel_recent_context(
+            Some(&pool),
+            channel,
+            None,
+            true,
+            false,
+            false,
+            DispatchProfile::Full,
+            None,
+            Option::<&()>::None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            recent
+                .rendered_context
+                .contains("question before fresh goal")
+        );
+        assert!(recent.rendered_context.contains("old-goal-session"));
+        let count = super::super::turn_context::panel_history_count(Some(&recent), None);
+        let event = super::super::super::turn_start::planned_session_strategy_event(
+            false,
+            None,
+            "goal_fresh_provider_session",
+            count,
+        );
+        let Some(TurnEvent::SessionFresh(details)) = event else {
+            panic!("fresh goal must produce a fresh session panel event");
+        };
+        let panel = &shared.ui.placeholder_live_events;
+        assert!(panel.set_session_panel_lifecycle_event(
+            channel,
+            None,
+            "session_fresh",
+            &serde_json::to_value(details).unwrap(),
+        ));
+        let line = panel
+            .claim_session_banner_line(channel, &ProviderKind::Codex)
+            .unwrap();
+        assert!(line.contains("(최근 대화 1개를 읽어들였습니다)"));
         pool.close().await;
         db.drop().await;
     }

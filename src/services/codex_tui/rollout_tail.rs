@@ -1,8 +1,7 @@
 mod discovery;
 mod handoff;
 mod options;
-#[cfg(test)]
-pub(crate) use discovery::find_rollout_by_session_id_under;
+pub use discovery::find_rollout_by_session_id_under;
 pub use discovery::{default_codex_home, observe_rollout_turn_state, rollout_file_matches_cwd};
 pub use discovery::{default_codex_sessions_dir, find_rollout_by_session_id};
 use discovery::{latest_rollout_for_cwd_and_session_since, rollout_file_len, same_path};
@@ -1340,9 +1339,10 @@ mod tests {
             rollout: &rollout,
         };
         let (tx, rx) = mpsc::channel();
-        let (result, outcome) = following_source::tail_with_clock(
+        let (result, outcome) = following_source::tests::tail_with_clock(
             (&rollout, 0, None),
             &tx,
+            None,
             || clock.records.get() < 5,
             RolloutTailOptions {
                 terminal_drain: Duration::ZERO,

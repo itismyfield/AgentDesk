@@ -29,7 +29,7 @@ Grant == /\ Queued /\ ~grant /\ grant' = TRUE
          /\ UNCHANGED <<input, session, clock, run, told, sends, awaitRead>>
 \* A reserve with the grant sends the key. Without revoke a stale grant still reaches it.
 Deliver == /\ grant /\ ~awaitRead /\ session = "ready" /\ (Queued \/ (~Revoke /\ input = "retained"))
-           /\ input' = IF Queued THEN "delivered" ELSE input
+           /\ input' \in IF Queued THEN {"delivered", "write-uncertain"} ELSE {input}
            /\ sends' = sends + 1 /\ grant' = FALSE
            /\ UNCHANGED <<session, clock, run, told, awaitRead>>
 \* retain_capped_front: retained unsent, one notice owed, the grant revoked.
@@ -63,11 +63,12 @@ Next == Tick \/ TurnTick \/ TurnStarts \/ TurnEnds \/ Proven \/ Grant \/ Deliver
 Spec == Init /\ [][Next]_vars /\ WF_vars(Tick) /\ WF_vars(CapRetain) /\ WF_vars(Tell)
         /\ WF_vars(Grant) /\ SF_vars(FirstRead) /\ SF_vars(Deliver)
 SpecBug == Init /\ [][Next \/ BootRetain \/ SplitRetain]_vars /\ WF_vars(Tick)
-TypeOK == /\ input \in {"queued", "delivered", "retained"}
+TypeOK == /\ input \in {"queued", "delivered", "retained", "write-uncertain"}
           /\ session \in {"unproven", "turn", "ready"} /\ clock \in 0..CapT /\ run \in 0..CapT
           /\ awaitRead \in BOOLEAN
 OneDelivery == sends <= 1
 NoSendAfterRetain == ~(input = "retained" /\ sends > 0)
+UncertainWasKeyed == input = "write-uncertain" => sends = 1
 ClockCountsOnlyAbnormal == clock <= run
 RetainOnlyAtCap == input = "retained" => run >= CapT
 RetainNotInTurn == input = "retained" => session # "turn"

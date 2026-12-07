@@ -52,11 +52,7 @@ pub(crate) async fn send_agent_handoff(
         .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
         .ok_or_else(|| AgentHandoffError::agent_not_found(to_agent_id))?;
 
-    // Honor an explicit cc/cdx binding when present, but fall back to the
-    // agent's primary channel so single-provider mailboxes that are not a
-    // cc/cdx slot (opencode/gemini/qwen — e.g. monitoring) and cross-provider
-    // sends (claude↔codex) remain reachable instead of erroring "channel_kind
-    // unset". The receiving channel's intake resolves the agent's real provider.
+    // Use the primary channel as a fallback for Antigravity and cross-provider sends.
     let Some(channel_id) =
         channel_for_kind(&bindings, channel_kind).or_else(|| bindings.primary_channel())
     else {

@@ -30,8 +30,7 @@ pub(crate) enum ClaudeStartupDialog {
     /// in the CLI-selected fallback model; it does not change AgentDesk's
     /// agent, authentication profile, channel lease, or recovery policy.
     RateLimitFallback,
-    /// Workspace trust confirmation. Option 1 ("Yes, I trust this folder") is
-    /// pre-highlighted. `workspace` is the path the dialog displays; empty
+    /// Workspace trust confirmation. `workspace` is the path the dialog displays; empty
     /// when the path line could not be located in the capture.
     WorkspaceTrust { workspace: String },
 }
@@ -50,9 +49,12 @@ impl ClaudeStartupDialog {
 pub(crate) enum StartupDialogPlan {
     /// Press Enter to accept the pre-highlighted recommended option.
     DismissWithEnter,
+    ConfirmWorkspaceTrust,
     /// Refuse to auto-trust the displayed workspace and fail readiness fast
     /// with an operator-actionable error instead of burning the full timeout.
-    FailUntrustedWorkspace { workspace: String },
+    FailUntrustedWorkspace {
+        workspace: String,
+    },
 }
 
 pub(crate) fn detect_claude_startup_dialog(pane_tail: &str) -> Option<ClaudeStartupDialog> {
@@ -93,13 +95,66 @@ fn plan_startup_dialog_response_with_home(
         }
         ClaudeStartupDialog::WorkspaceTrust { workspace } => {
             if workspace_trust_auto_accept_allowed(workspace, home) {
-                StartupDialogPlan::DismissWithEnter
+                StartupDialogPlan::ConfirmWorkspaceTrust
             } else {
                 StartupDialogPlan::FailUntrustedWorkspace {
                     workspace: workspace.clone(),
                 }
             }
         }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct TrustMenu<'a> {
+    choices: [&'a str; 2],
+    selected: usize,
+    yes: usize,
+}
+
+impl<'a> TrustMenu<'a> {
+    pub(super) fn read(capture: &'a str) -> Option<Self> {
+        let (body, footer) = capture.rsplit_once(DIALOG_FOOTER_MARKER)?;
+        if footer.lines().skip(1).any(|line| !line.trim().is_empty()) {
+            return None;
+        }
+        let mut rows = body.trim_end().lines().rev().map(str::trim);
+        let (second, first) = (rows.next()?, rows.next()?);
+        if rows.next() != Some("") {
+            return None;
+        }
+        let choices = [first, second].map(|row| row.strip_prefix('❯').unwrap_or(row).trim_start());
+        let labels = choices.map(|choice| {
+            choice
+                .split_once(". ")
+                .filter(|(number, _)| {
+                    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+                })
+                .map_or(choice, |(_, label)| label)
+        });
+        let yes = match labels {
+            ["Yes, I trust this folder", "No, exit"] => 0,
+            ["No, exit", "Yes, I trust this folder"] => 1,
+            _ => return None,
+        };
+        let selected = match (first.starts_with('❯'), second.starts_with('❯')) {
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => return None,
+        };
+        Some(Self {
+            choices,
+            selected,
+            yes,
+        })
+    }
+
+    pub(super) fn selection_order(&self) -> std::cmp::Ordering {
+        self.selected.cmp(&self.yes)
+    }
+
+    pub(super) fn confirmed_by(&self, shown: &Self) -> bool {
+        self.choices == shown.choices && shown.selected == shown.yes
     }
 }
 

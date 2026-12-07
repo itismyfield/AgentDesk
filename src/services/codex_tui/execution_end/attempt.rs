@@ -51,6 +51,7 @@ impl AttemptId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     MaySpawn,
+    SpawnFinished,
     Bound { nonce: String },
     Done,
 }
@@ -143,6 +144,24 @@ pub struct AttemptGuard {
 }
 
 impl AttemptGuard {
+    /// The turn can still bind or seal its source, but cannot create another pane.
+    pub(crate) fn finish_spawn(&self) {
+        let Some((id, true)) = &self.observed else {
+            return;
+        };
+        tc::with_tmux_source_authority(id.pane(), |_| {
+            let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(phase) = registry
+                .scopes
+                .get_mut(&id.scope)
+                .and_then(|entry| entry.active.get_mut(&id.token))
+                && *phase == Phase::MaySpawn
+            {
+                *phase = Phase::SpawnFinished;
+            }
+        });
+    }
+
     fn new(observed: Option<(AttemptId, bool)>) -> Self {
         let current = observed
             .as_ref()
@@ -452,6 +471,17 @@ pub fn install_ticket(
     entry.claims.clear();
     entry.ticket = Some(PendingEndTicket(end_id.to_owned()));
     true
+}
+
+pub(super) fn forget_ticket(channel: u64, authority: &tc::TmuxSourceAuthority<'_>) {
+    let Some(scope) = Scope::new(channel, authority.session()) else {
+        return;
+    };
+    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = registry.scopes.get_mut(&scope) {
+        entry.ticket = None;
+        entry.claims.clear();
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
