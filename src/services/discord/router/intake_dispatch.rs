@@ -25,8 +25,6 @@ impl std::error::Error for QueuedTransitionBusyHandoff {}
 use crate::services::cluster::intake_router_hook::owner_record::custody as routed;
 
 mod admission;
-#[cfg(test)]
-use admission::admission_for_decision;
 pub(in crate::services::discord::router) use admission::turn_mode_uploads;
 pub(crate) use writer_hold::admit_text_intake;
 mod attachment;
