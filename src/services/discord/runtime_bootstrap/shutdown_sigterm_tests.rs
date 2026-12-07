@@ -7,6 +7,7 @@ async fn real_sigterm_persists_state_and_settles_active_agy_before_exit() {
     assert_recorded_agy_shutdown(
         "real_sigterm_persists_state_and_settles_active_agy_before_exit",
         None,
+        false,
     )
     .await;
 }
@@ -17,12 +18,28 @@ async fn deferred_restart_settles_active_agy_before_publishing_receipt() {
     assert_recorded_agy_shutdown(
         "deferred_restart_settles_active_agy_before_publishing_receipt",
         Some("agy-deferred-restart"),
+        false,
     )
     .await;
 }
 
 #[cfg(unix)]
-async fn assert_recorded_agy_shutdown(test_name: &str, restart_nonce: Option<&str>) {
+#[tokio::test]
+async fn deferred_restart_receipt_failure_reopens_agy_admission() {
+    assert_recorded_agy_shutdown(
+        "deferred_restart_receipt_failure_reopens_agy_admission",
+        Some("agy-restart-receipt-failure"),
+        true,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+async fn assert_recorded_agy_shutdown(
+    test_name: &str,
+    restart_nonce: Option<&str>,
+    fail_receipt: bool,
+) {
     use crate::services::dcserver_singleton::Singleton;
     use crate::services::process::{ProcessIdentity, kill_pid_tree_if_identity_matches};
     use crate::services::provider_auth_profile::ProviderAuthOverlay;
@@ -32,7 +49,14 @@ async fn assert_recorded_agy_shutdown(test_name: &str, restart_nonce: Option<&st
     use crate::services::tui_o::store::agy_spool::{AgyReservation, AgySpool};
     use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
     use std::os::unix::fs::PermissionsExt;
-    use std::{fs, num::NonZeroU64, process::Stdio, time::Duration};
+    use std::{
+        fs,
+        num::NonZeroU64,
+        path::{Path, PathBuf},
+        process::Stdio,
+        sync::atomic::Ordering,
+        time::Duration,
+    };
 
     const MARKER: &str = "I3A_B2B_REAL_PROVIDER_SIGTERM";
     const CHANNEL: u64 = 6_325_811;
@@ -67,6 +91,54 @@ async fn assert_recorded_agy_shutdown(test_name: &str, restart_nonce: Option<&st
         }
     }
 
+    fn run_turn(root: PathBuf, message: u64) {
+        let mut spool = AgySpool::reserve(
+            &root,
+            AgyReservation {
+                destination: CHANNEL,
+                logical_channel: CHANNEL,
+                message,
+                nonce: uuid::Uuid::new_v4(),
+                session_key: "discord:sigterm",
+                writer_generation: NonZeroU64::MIN,
+                resume: None,
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        agy::execute_recorded(
+            ProviderTurnRequest {
+                provider: ProviderKind::Antigravity,
+                prompt: "shutdown fixture turn".into(),
+                system_prompt: None,
+                tool_policy: ConfiguredToolPolicy::for_new_stream_json_provider(),
+                model: None,
+                reasoning_effort: None,
+                working_directory: root,
+                session: None,
+                timeout: Duration::ZERO,
+                cancel: None,
+                auth_overlay: ProviderAuthOverlay::default_for(ProviderKind::Antigravity),
+            },
+            tx,
+            &mut spool,
+        )
+        .unwrap();
+    }
+
+    fn committed_terminal(root: &Path, message: u64) -> serde_json::Value {
+        let spool = root.join(format!("o_store/{CHANNEL}/agy/v1/{message}"));
+        let checkpoint: serde_json::Value =
+            serde_json::from_slice(&fs::read(spool.join("committed.json")).unwrap()).unwrap();
+        let segment = fs::read(spool.join(checkpoint["segment"].as_str().unwrap())).unwrap();
+        let committed = &segment[..checkpoint["committed_bytes"].as_u64().unwrap() as usize];
+        serde_json::Deserializer::from_slice(committed)
+            .into_iter::<serde_json::Value>()
+            .last()
+            .unwrap()
+            .unwrap()
+    }
+
     if std::env::var_os(MARKER).is_some() {
         let _environment = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let root = std::env::current_dir().unwrap();
@@ -97,40 +169,31 @@ async fn assert_recorded_agy_shutdown(test_name: &str, restart_nonce: Option<&st
         } else {
             let _handler = run_bot_spawn_sigterm_handler(&shared, ProviderKind::Claude);
         }
-        let _turn = tokio::task::spawn_blocking(move || {
-            let mut spool = AgySpool::reserve(
-                &root,
-                AgyReservation {
-                    destination: CHANNEL,
-                    logical_channel: CHANNEL,
-                    message: CHANNEL + 1,
-                    nonce: uuid::Uuid::new_v4(),
-                    session_key: "discord:sigterm",
-                    writer_generation: NonZeroU64::MIN,
-                    resume: None,
+        let turn_root = root.clone();
+        let turn = tokio::task::spawn_blocking(move || run_turn(turn_root, CHANNEL + 1));
+        if fail_receipt {
+            await_within(turn, WAIT_CAP).await.unwrap();
+            poll_within(
+                async || {
+                    (!shared.restart.restart_pending.load(Ordering::Acquire)
+                        && shared.restart.shutdown_remaining.load(Ordering::Acquire) == 1)
+                        .then_some(())
+                        .ok_or("restart rollback pending")
                 },
+                WAIT_CAP,
+                "deferred restart rollback",
             )
+            .await
             .unwrap();
-            let (tx, _rx) = std::sync::mpsc::channel();
-            agy::execute_recorded(
-                ProviderTurnRequest {
-                    provider: ProviderKind::Antigravity,
-                    prompt: "SIGTERM fixture turn".into(),
-                    system_prompt: None,
-                    tool_policy: ConfiguredToolPolicy::for_new_stream_json_provider(),
-                    model: None,
-                    reasoning_effort: None,
-                    working_directory: root,
-                    session: None,
-                    timeout: Duration::ZERO,
-                    cancel: None,
-                    auth_overlay: ProviderAuthOverlay::default_for(ProviderKind::Antigravity),
-                },
-                tx,
-                &mut spool,
+            assert!(!root.join("restart_persisted").exists());
+            await_within(
+                tokio::task::spawn_blocking(move || run_turn(root, CHANNEL + 2)),
+                WAIT_CAP,
             )
+            .await
             .unwrap();
-        });
+            return;
+        }
         std::future::pending::<()>().await;
         unreachable!();
     }
@@ -145,6 +208,11 @@ async fn assert_recorded_agy_shutdown(test_name: &str, restart_nonce: Option<&st
         r#"#!/bin/sh
 if [ "$1" = --version ]; then
     printf 'agy 1.0.0\n'
+    exit 0
+fi
+if [ -f agy-ready ]; then
+    printf '%s\n' '{"event":"init","conversation_id":"c1c2e570-1f0e-466a-aa13-6aa3dbf604cb"}'
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","conversation_id":"c1c2e570-1f0e-466a-aa13-6aa3dbf604cb","response":"after rollback"}}'
     exit 0
 fi
 /bin/sleep 120 &
@@ -209,37 +277,33 @@ wait
             live_members(group).is_empty(),
             "agy group survived shutdown"
         );
-        let spool = root.join(format!("o_store/{CHANNEL}/agy/v1/{}", CHANNEL + 1));
-        let checkpoint: serde_json::Value =
-            serde_json::from_slice(&fs::read(spool.join("committed.json")).unwrap()).unwrap();
-        let segment = fs::read(spool.join(checkpoint["segment"].as_str().unwrap())).unwrap();
-        let committed = &segment[..checkpoint["committed_bytes"].as_u64().unwrap() as usize];
-        let terminal = serde_json::Deserializer::from_slice(committed)
-            .into_iter::<serde_json::Value>()
-            .last()
-            .unwrap()
-            .unwrap();
+        let terminal = committed_terminal(&root, CHANNEL + 1);
         assert_eq!(terminal["kind"], "failed");
         assert_eq!(terminal["data"]["reason"], "cancelled");
     };
     if let Some(nonce) = restart_nonce {
+        let receipt_path = root.join(format!("restart_persisted.{nonce}"));
+        if fail_receipt {
+            fs::create_dir(&receipt_path).unwrap();
+        }
         let request = root.join(format!("restart_pending.{nonce}"));
         fs::write(&request, format!("nonce={nonce}\n")).unwrap();
         fs::hard_link(request, root.join("restart_pending")).unwrap();
 
-        let receipt_path = root.join(format!("restart_persisted.{nonce}"));
-        let receipt = poll_within(
-            async || fs::read_to_string(&receipt_path).map_err(|error| error.to_string()),
-            WAIT_CAP,
-            "deferred restart receipt",
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            receipt.lines().next(),
-            Some(format!("nonce={nonce}").as_str())
-        );
-        assert_settled();
+        if !fail_receipt {
+            let receipt = poll_within(
+                async || fs::read_to_string(&receipt_path).map_err(|error| error.to_string()),
+                WAIT_CAP,
+                "deferred restart receipt",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                receipt.lines().next(),
+                Some(format!("nonce={nonce}").as_str())
+            );
+            assert_settled();
+        }
     } else {
         assert_eq!(
             unsafe { libc::kill(child.id().unwrap() as i32, libc::SIGTERM) },
@@ -255,8 +319,14 @@ wait
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    if restart_nonce.is_none() {
+    if restart_nonce.is_none() || fail_receipt {
         assert_settled();
+    }
+    if fail_receipt {
+        let nonce = restart_nonce.unwrap();
+        assert!(root.join(format!("restart_persisted.{nonce}")).is_dir());
+        assert!(!root.join("restart_persisted").exists());
+        assert_eq!(committed_terminal(&root, CHANNEL + 2)["kind"], "done");
     }
 
     let checkpoint =
