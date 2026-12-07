@@ -1339,9 +1339,10 @@ mod tests {
             rollout: &rollout,
         };
         let (tx, rx) = mpsc::channel();
-        let (result, outcome) = following_source::tail_with_clock(
+        let (result, outcome) = following_source::tests::tail_with_clock(
             (&rollout, 0, None),
             &tx,
+            None,
             || clock.records.get() < 5,
             RolloutTailOptions {
                 terminal_drain: Duration::ZERO,

@@ -842,9 +842,17 @@ mod custody_notice_tests;
 #[cfg(test)]
 mod input_fence_reaper_tests;
 #[cfg(test)]
-mod nondestructive_loader_tests {
+pub(super) mod nondestructive_loader_tests {
     use super::boot_reaper::{BootReapOnce, BootReapReport, reap_inflight_rows_at_boot_in_root};
     use super::*;
+
+    #[cfg(unix)]
+    pub(in crate::services::discord::inflight) fn reap_orphan_sidecars(
+        root: &Path,
+        provider: &ProviderKind,
+    ) -> usize {
+        reap_inflight_rows_at_boot_in_root(root, provider).reaped_orphan_sidecars
+    }
 
     pub(super) use super::super::stale_read_test_support::{CLAUDE, Env, G, STALE, row};
     use super::super::stale_read_test_support::{seed_retirable, snapshot};
