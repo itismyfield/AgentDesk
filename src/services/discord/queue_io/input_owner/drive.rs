@@ -321,26 +321,97 @@ pub async fn grant_stalled_for_tests(mailbox: ChannelMailboxHandle, channel: u64
     .map(|(front, _)| front)
 }
 
-/// Pins a test channel's owner wall clock to the paused Tokio clock, from `start_ms`.
+/// Channel-scoped clocks for owner deadlines in tests.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_clock {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
+    use tokio::sync::{mpsc, watch};
 
-    static CLOCKS: LazyLock<Mutex<HashMap<u64, (u64, tokio::time::Instant)>>> =
-        LazyLock::new(Mutex::default);
+    enum Clock {
+        Tokio(u64, tokio::time::Instant),
+        Handoff {
+            time: watch::Receiver<u64>,
+            armed: mpsc::UnboundedSender<u64>,
+        },
+    }
 
+    static CLOCKS: LazyLock<Mutex<HashMap<u64, Clock>>> = LazyLock::new(Mutex::default);
+
+    /// Pins this channel's owner wall clock to the paused Tokio clock.
     pub fn pin(channel: u64, start_ms: u64) {
-        let at = (start_ms, tokio::time::Instant::now());
         CLOCKS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(channel, at);
+            .insert(channel, Clock::Tokio(start_ms, tokio::time::Instant::now()));
     }
 
     pub(super) fn now(channel: u64) -> Option<u64> {
         let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        let (start, at) = clocks.get(&channel)?;
+        let Clock::Tokio(start, at) = clocks.get(&channel)? else {
+            return None;
+        };
         Some(start + at.elapsed().as_millis() as u64)
+    }
+
+    pub(in crate::services::discord::queue_io::input_owner) fn handoff_now(
+        channel: u64,
+    ) -> Option<u64> {
+        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let Clock::Handoff { time, .. } = clocks.get(&channel)? else {
+            return None;
+        };
+        Some(*time.borrow())
+    }
+
+    pub struct HandoffClock {
+        channel: u64,
+        time: watch::Sender<u64>,
+        pub armed: mpsc::UnboundedReceiver<u64>,
+    }
+
+    impl HandoffClock {
+        pub fn advance_to(&self, now: u64) {
+            self.time.send_replace(now);
+        }
+    }
+
+    impl Drop for HandoffClock {
+        fn drop(&mut self) {
+            CLOCKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.channel);
+        }
+    }
+
+    /// Advances handoff retries independently of the runtime clock used for PostgreSQL I/O.
+    pub fn handoff(channel: u64, start_ms: u64) -> HandoffClock {
+        let (time, clock) = watch::channel(start_ms);
+        let (armed, registration) = mpsc::unbounded_channel();
+        CLOCKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(channel, Clock::Handoff { time: clock, armed });
+        HandoffClock {
+            channel,
+            time,
+            armed: registration,
+        }
+    }
+
+    pub(in crate::services::discord::queue_io::input_owner) fn handoff_wait(
+        channel: u64,
+        deadline: u64,
+    ) -> Option<impl Future<Output = bool>> {
+        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let Clock::Handoff { time, armed } = clocks.get(&channel)? else {
+            return None;
+        };
+        let (mut time, armed) = (time.clone(), armed.clone());
+        Some(async move {
+            let _ = armed.send(deadline);
+            time.wait_for(|now| *now >= deadline).await.is_ok()
+        })
     }
 }
