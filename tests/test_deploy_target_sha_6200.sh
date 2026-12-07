@@ -417,7 +417,7 @@ check_runtime_guide_deploy() (
     }
     export -f ssh gh cargo launchctl curl tmux
 
-    for label in guide-only mixed workflow-mixed force-full peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry; do
+    for label in guide-only mixed force-full peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry workflow-mixed; do
         target="$guide_sha"
         peer_source="$source_sha"
         allow_dirty=0
@@ -512,6 +512,61 @@ check_runtime_guide_deploy() (
                 && grep -qxF 'last binary deploy' "$root/runtime/release-source.json" \
                 && cmp -s "$root/source.before" "$root/bin/agentdesk.source.json" \
                 || fail_test "$label: changed the local override or release provenance on $root"
+        done
+    done
+
+    # Replay regular activation after the workflow refused to sync onto A.
+    # Stub binary activation and SSH transport while executing the release
+    # guide publisher, cluster completion, and the peer guide CLI.
+    local SCRIPT_DIR="${DEPLOY_SH%/*}" ADK_REL="$leader_root"
+    local DEPLOY_TARGET_SHA="$mixed_sha" DEPLOY_TEST_MODE=0 DEPLOY_ALL_NODES=1
+    local STAGED_SOURCE_ID="$mixed_sha test-target" SCHEMA_PEERS_FIRST_STATE=""
+    local completion
+    completion="$(awk '
+        /^echo "▸ \[timing\] phase=deploy-total / { exit }
+        /^_finish_cluster_stage_with_smoke / { printing = 1 }
+        printing { print }
+    ' "$DEPLOY_SH")"
+    [ -n "$completion" ] || fail_test "regular deploy completion boundary missing"
+    . "$SCRIPT_DIR/lib/deploy_runtime_guide.sh"
+    . "$SCRIPT_DIR/lib/deploy_smoke_order.sh"
+
+    activate_release_fixture() (
+        local ADK_REL="$1"
+        printf 'regular %s\n' "$ADK_REL" >>"$GUIDE_RESTART_CALLS"
+        printf 'new binary\n' >"$ADK_REL/bin/agentdesk"
+        python3 "$SCRIPT_DIR/release_source.py" seal "$ADK_REL/bin/agentdesk" "$DEPLOY_TARGET_SHA" test-target
+        _prepare_release_runtime_guide
+        _publish_release_runtime_guide
+    )
+    _finish_cluster_stage() { activate_release_fixture "$peer_root"; }
+    _run_post_deploy_smoke_stage() { :; }
+    _resolve_deploy_peers() { printf '%s\n' peer-stub; }
+
+    leader_at "$mixed_sha"
+    export GH_STUB_CONCLUSIONS=success
+    for label in catch-up mixed-successor; do
+        if [ "$label" = mixed-successor ]; then
+            printf 'newer code\n' >>"$SEED/code"
+            printf 'newer incompatible guide\n' >"$SEED/$guide"
+            git -C "$SEED" commit --quiet -am 'code and guide after the pinned release'
+            git -C "$SEED" push --quiet "$ORIGIN" main
+            expected_sha="$(git -C "$SEED" cat-file blob "$mixed_sha:$guide" | shasum -a 256 | awk '{print $1}')"
+        fi
+        rm -f "$GH_CALLS_FILE" "$GUIDE_RESTART_CALLS"
+        out="$(
+            _check_repo_remote_freshness
+            activate_release_fixture "$leader_root"
+            eval "$completion"
+        )" || fail_test "$label: regular deploy failed: $out"
+        [[ "$(cat "$GH_CALLS_FILE")" == "run list --workflow ci-main.yml --commit $mixed_sha "* ]] \
+            && [ "$(wc -l <"$GH_CALLS_FILE")" -eq 1 ] \
+            || fail_test "$label: expected only the pinned binary's CI Main query"
+        [ "$(cat "$GUIDE_RESTART_CALLS")" = "$(printf 'regular %s\n' "$leader_root" "$peer_root")" ] \
+            && [ ! -s "$GUIDE_BUILD_CALLS" ] || fail_test "$label: extra restart or build"
+        for root in "$leader_root" "$peer_root"; do
+            [ "$(shasum -a 256 "$root/$guide" | awk '{print $1}')" = "$expected_sha" ] \
+                || fail_test "$label: $root guide has the wrong hash: $out"
         done
     done
     [ "$failures" -eq 0 ]

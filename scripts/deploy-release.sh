@@ -225,6 +225,7 @@ SCHEMA_PEERS_FIRST_FAILED=0
 PEER_LEG_LAUNCHED=0
 PEER_VERDICT_MARKER="unknown"
 DEPLOY_BUILT_SOURCE_SHA=""
+DEPLOY_CI_GREEN_SHA=""
 DEPLOY_FAST="${AGENTDESK_DEPLOY_FAST:-0}"
 # Optional CI-green commit to deploy instead of the origin/main tip. A prebuilt
 # binary is refused with it because nothing ties that binary to the target commit.
@@ -754,6 +755,7 @@ _verify_deploy_target_ci_green() {
         echo "✗ Refusing release deploy: AGENTDESK_DEPLOY_TARGET_SHA (${DEPLOY_TARGET_SHA}) has no successful CI Main run (got: ${conclusions:-none})"
         exit 1
     fi
+    DEPLOY_CI_GREEN_SHA="$DEPLOY_TARGET_SHA"
     echo "▸ Deploy target CI Main: success"
 }
 
@@ -4780,6 +4782,7 @@ _write_release_source_manifest
 # transcript carries NO terminal marker, which is the truth — there is no verdict
 # yet. A refused peer exits non-zero and the EXIT trap prints DEPLOY FAILED instead.
 _finish_cluster_stage_with_smoke "$@" || exit 1
+_sync_deployed_release_guides || exit 1
 echo "▸ [timing] phase=deploy-total seconds=$((SECONDS - DEPLOY_RUN_STARTED))"
 
 echo "═══ Deploy Complete ═══"

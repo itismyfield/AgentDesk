@@ -124,8 +124,7 @@ class SwapStepWiring(unittest.TestCase):
         path = REPO_ROOT / ".github/workflows/ci-main.yml"
         workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
         ignored_paths = workflow["on"]["push"].get("paths-ignore", [])
-        self.assertIsInstance(ignored_paths, list)
-        self.assertIn("prompts/agentdesk-runtime-guide.md", ignored_paths)
+        self.assertEqual(["prompts/agentdesk-runtime-guide.md"], ignored_paths)
 
     def test_rust_jobs_route_only_trusted_events_to_self_hosted_runners(self):
         hosted = ["ubuntu-latest"]
