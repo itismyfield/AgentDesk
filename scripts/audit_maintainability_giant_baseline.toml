@@ -819,6 +819,6 @@
 "src/services/qwen.rs" = 1535
 "src/services/routines/agent_executor.rs" = 2134
 "src/services/routines/discord_log.rs" = 1575
-"src/services/routines/store.rs" = 2050
+"src/services/routines/store.rs" = 701
 "src/services/settings.rs" = 1078
 "src/services/tmux_common.rs" = 2083
