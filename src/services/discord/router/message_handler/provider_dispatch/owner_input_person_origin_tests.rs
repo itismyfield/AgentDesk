@@ -11,6 +11,8 @@ async fn http_start_rechecks_after_active_turn_ends_without_a_wake() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _generation =
+        discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
     let channel = ChannelId::new(7_896_414);
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(channel);
@@ -43,10 +45,8 @@ async fn http_start_rechecks_after_active_turn_ends_without_a_wake() {
         dm: None,
     }
     .json(&turn);
-    assert!(matches!(
-        admission::admit_with_context(&mailbox, &original, ticket, context).await,
-        Admission::Accepted(_)
-    ));
+    let admitted = admission::admit_with_context(&mailbox, &original, ticket, context).await;
+    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
 
     let (sent, mut submissions) = tokio::sync::mpsc::unbounded_channel();
     let submitter = mailbox.clone();
@@ -123,7 +123,8 @@ async fn http_start_rechecks_after_active_turn_ends_without_a_wake() {
             None,
         ))
         .await;
-    assert!(finished.removed_token.is_some() && finished.has_pending);
+    assert!(finished.removed_token.is_some());
+    assert_eq!(mailbox.has_active_turn().await, Ok(false));
     let delivered = async {
         assert_eq!(submissions.recv().await.as_deref(), Some(PROMPT));
         assert_eq!(passes.recv().await, Some(()));
