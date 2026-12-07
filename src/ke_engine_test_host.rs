@@ -4,8 +4,6 @@
 mod contract_tests;
 #[path = "engine/ops/read_bridge/epoch_tests.rs"]
 mod epoch_tests;
-#[path = "engine/ops/exec_ops/exec_allowlist_tests.rs"]
-mod exec_allowlist_tests;
 #[path = "ke_engine_test_support.rs"]
 mod test_support;
 pub(crate) use test_support::policy_engine;

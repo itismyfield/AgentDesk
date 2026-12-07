@@ -5,7 +5,7 @@ Counterexamples were replayed against that code; dispositions are below. Recheck
 implementation on base `3cbd2b04f9`: `LaunchRefused` now ends the turn, as the launch's refusal does in
 code, instead of holding and arming the front (see "Implementation check").
 
-The Codex canary channel (`codex_tui::canary`, channel 1509350778043895902) runs on Herdr. Its hosted row
+The Codex canary channel (`codex_tui::canary::CANARY_CHANNEL`) runs on Herdr. Its hosted row
 is Retired, its spawn nonce marker is gone, and the binding log still ends its codex ownership records with
 a tmux-era `verified` context. Herdr launches write no ownership record (`source_policy` None), so that pin
 is permanent.
@@ -83,7 +83,7 @@ Design and DesignLive reach 1,783 and 2,117 states, over the 500-state chart bud
 
 Boot reaches first_drain, the writer stays blocked by the old pin, the input is held forever. Replay:
 `actor.rs:357-361` resumes only while `sources_allowed()`; with `owed_delivery_ready` false that is
-`deliver.rs:140-148`; `verified_panes` adds the canary pane (`codex_policy.rs:330-342`); `disposition` with an
+`deliver.rs:140-148`; `verified_panes` adds the canary pane (`codex_policy.rs`); `disposition` with an
 absent marker returns VerifiedUnavailable from the durable pin (`:42-58`). Placement holds the input
 (`intake_route/input.rs:97-112`, `fresh_evidence_missing`). Confirmed against the live log.
 

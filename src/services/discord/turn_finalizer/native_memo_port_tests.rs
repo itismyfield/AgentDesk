@@ -14,6 +14,7 @@ type Held<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send 
 struct Counted {
     inner: Arc<dyn EvidencePort>,
     calls: [AtomicUsize; 4],
+    rejected_offers: AtomicUsize,
     stamp: std::sync::Mutex<Option<String>>,
 }
 impl EvidencePort for Counted {
@@ -46,7 +47,13 @@ impl EvidencePort for Counted {
             observed.registrations_fingerprint = stamp.clone();
             current.registrations_fingerprint = stamp;
         }
-        self.inner.offer(observed, current, index, origin)
+        Box::pin(async move {
+            let result = self.inner.offer(observed, current, index, origin).await;
+            if result.is_err() {
+                self.rejected_offers.fetch_add(1, Ordering::SeqCst);
+            }
+            result
+        })
     }
     fn abstain(
         &self,
@@ -131,6 +138,7 @@ impl Rig {
         let counted = Arc::new(Counted {
             inner: real.inner,
             calls: Default::default(),
+            rejected_offers: Default::default(),
             stamp: Default::default(),
         });
         let port = NativePort {
@@ -194,6 +202,40 @@ async fn a_cleanup_left_by_a_failed_submit_is_finished_by_the_kept_ports_retry_p
         (retried + 1, &owed.outcome)
     );
     assert!(done.cleanup_complete && events.try_recv().unwrap().queue_is_eligible());
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_held_native_offer_resumes_after_turn_owner_returns_pg() {
+    use serenity::model::id::{MessageId, UserId};
+
+    let mut rig = Rig::new(83850025, false).await;
+    rig.custody().await;
+    let (key, actor) = &rig.turn;
+    let mailbox = rig.shared.mailbox(key.channel_id);
+    let user = UserId::new(7);
+    let message = MessageId::new(key.user_msg_id);
+    let successor = CancelToken::from_persisted_turn_nonce(actor.turn_nonce().map(str::to_owned));
+    mailbox
+        .restore_active_turn(Arc::new(successor), user, message)
+        .await;
+    let mut events = completions(&rig.shared);
+
+    for _ in 0..3 {
+        poll(&mut rig.capture, &rig.port).await;
+    }
+    assert_eq!(rig.counted.rejected_offers.load(Ordering::SeqCst), 1);
+    assert!(rig.saved().outcome.is_none() && events.try_recv().is_err());
+
+    mailbox
+        .restore_active_turn(actor.clone(), user, message)
+        .await;
+    poll(&mut rig.capture, &rig.port).await;
+    let saved = rig.saved();
+    assert_eq!(saved.outcome.unwrap().disposition, Disposition::Executed);
+    assert!(saved.cleanup_complete && events.try_recv().unwrap().queue_is_eligible());
+    poll(&mut rig.capture, &rig.port).await;
+    assert!(events.try_recv().is_err());
     rig.close().await;
 }
 
@@ -286,6 +328,7 @@ async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
     let counted = Arc::new(Counted {
         inner: real.inner,
         calls: Default::default(),
+        rejected_offers: Default::default(),
         stamp: std::sync::Mutex::new(Some("stale".into())),
     });
     let port = NativePort {

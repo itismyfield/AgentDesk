@@ -679,6 +679,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         model: model_override,
                         fast_mode: fast_mode_enabled,
                         effort,
+                        ..Default::default()
                     };
                     return execute_streaming_local_tui_tmux(
                         prompt,
@@ -3582,7 +3583,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ acknowledged, nothing to run
 ✻ Brewed for 1s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on"

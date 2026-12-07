@@ -9,16 +9,9 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use sqlx::types::Json;
 
-pub(super) fn render(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> {
-    Ok(ReceiptResponse {
-        status: match outcome {
-            CommandOutcome::Decided(Ok(_)) => 200,
-            CommandOutcome::Decided(Err(_)) => 409,
-            CommandOutcome::NotFound => 404,
-        },
-        body: serde_json::to_value(outcome)?,
-    })
-}
+#[path = "storage_test_support.rs"]
+mod storage_test_support;
+use storage_test_support::*;
 
 fn changed_render(_: &CommandOutcome) -> StoreResult<ReceiptResponse> {
     Ok(ReceiptResponse {
@@ -31,7 +24,7 @@ fn failed_render(_: &CommandOutcome) -> StoreResult<ReceiptResponse> {
     Err(StoreError::InconsistentState)
 }
 
-pub(super) async fn create(
+async fn create(
     pool: &PgPool,
     id: &str,
     input: &DefinitionInput,
@@ -39,118 +32,6 @@ pub(super) async fn create(
     observed_at: DateTime<Utc>,
 ) -> StoreResult<CommandReply> {
     commands::create(pool, id, input, key, observed_at, render).await
-}
-
-pub(crate) async fn execute(
-    pool: &PgPool,
-    id: &str,
-    envelope: &CommandEnvelope,
-) -> StoreResult<CommandReply> {
-    commands::execute(pool, id, envelope, render).await
-}
-
-pub(crate) struct Harness {
-    pub fixture: TestPostgresDb,
-    pub pool: PgPool,
-}
-
-impl Harness {
-    pub async fn new() -> Self {
-        let fixture = TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        Self { fixture, pool }
-    }
-
-    // This fixture can seed only its own isolated database, never a caller's pool.
-    pub async fn seed(&self, state: CampaignState) {
-        let mut tx = self.pool.begin().await.unwrap();
-        sqlx::query("INSERT INTO server_campaign_keys (campaign_id) VALUES ($1)")
-            .bind(&state.id)
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        let event = Event {
-            sequence: state.event_sequence,
-            run_id: state.run.as_ref().map(|r| r.id.clone()),
-            command_id: "fixture".into(),
-            observed_at: domain::now(),
-            kind: EventKind::DefinitionCreated,
-        };
-        let result = CommandResult {
-            definition_revision: state.definition_revision,
-            run_id: event.run_id.clone(),
-            control_version: state.run.as_ref().map(|r| r.control_version),
-            event_sequence: state.event_sequence,
-            control: state.control,
-        };
-        persist_for_test(
-            &mut tx,
-            None,
-            &Decision {
-                records: Vec::new(),
-                state,
-                events: vec![event],
-                result,
-            },
-        )
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-    }
-
-    pub async fn reconnect(&mut self) {
-        self.pool.close().await;
-        self.pool = self.fixture.connect_and_migrate().await;
-    }
-
-    pub async fn close(self) {
-        self.pool.close().await;
-        self.fixture.drop().await;
-    }
-}
-
-pub(crate) fn envelope(key: &str, command: Command) -> CommandEnvelope {
-    CommandEnvelope {
-        idempotency_key: key.into(),
-        observed_at: domain::now(),
-        command,
-    }
-}
-
-pub(crate) async fn send(pool: &PgPool, key: &str, command: Command) -> CommandOutcome {
-    execute(pool, "campaign", &envelope(key, command))
-        .await
-        .unwrap()
-        .outcome
-}
-
-pub(crate) fn applied(outcome: CommandOutcome) -> CommandResult {
-    match outcome {
-        CommandOutcome::Decided(Ok(result)) => result,
-        other => panic!("expected decision, got {other:?}"),
-    }
-}
-
-pub(crate) fn rejected(outcome: CommandOutcome, code: RejectionCode) {
-    assert_eq!(outcome, CommandOutcome::Decided(Err(Rejection::new(code))));
-}
-
-pub(super) fn edit(revision: u64, title: &str) -> Command {
-    let mut definition = domain::input();
-    definition.title = title.into();
-    Command::EditDefinition {
-        expected_revision: revision,
-        definition,
-        change: None,
-    }
-}
-
-pub(crate) fn stop(mode: StopMode) -> Command {
-    Command::RequestStop {
-        expected_revision: 1,
-        expected_run: "run".into(),
-        mode,
-    }
 }
 
 #[tokio::test]
@@ -862,7 +743,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     let pool = postgres::connect_test_pool(&fixture.database_url, "main at 0161 upgrade")
         .await
         .unwrap();
-    let embedded = sqlx::migrate!("./migrations/postgres");
+    let embedded = sqlx::migrate!("../../migrations/postgres");
     let campaigns = 161;
     let main = Migrator::with_migrations(
         embedded
@@ -1158,11 +1039,11 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         ),
         (
             216,
-            &["validated_constraint:public.intake_outbox:intake_outbox_status_check"],
+            &["validated_constraint:public.intake_outbox:intake_outbox_admission_kind_check"],
         ),
         (
             217,
-            &["validated_constraint:public.intake_outbox:intake_outbox_admission_kind_check"],
+            &["validated_constraint:public.intake_outbox:intake_outbox_status_check"],
         ),
     ];
     assert_eq!(
@@ -1238,7 +1119,7 @@ async fn migration_upgrades_main_schema_and_preserves_legacy_records_pg() {
     let pool = postgres::connect_test_pool(&fixture.database_url, "server campaign upgrade")
         .await
         .unwrap();
-    let embedded = sqlx::migrate!("./migrations/postgres");
+    let embedded = sqlx::migrate!("../../migrations/postgres");
     let version = 161;
     let main = Migrator::with_migrations(
         embedded
