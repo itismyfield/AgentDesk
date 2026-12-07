@@ -134,12 +134,7 @@ fn lock_path(path: &Path) -> Result<CircuitFileLock, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(path)
-        .map_err(|error| error.to_string())?;
+    let file = super::super::runtime_store::record_lock::open_lock_sidecar(&path)?;
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
