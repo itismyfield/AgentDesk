@@ -167,20 +167,12 @@ async fn held_fifo(capped: bool, capture_failure: bool) {
     );
     let failed_capture = f.root.path().join("failed-capture");
     if capture_failure {
-        let shim = f.root.path().join("tmux");
-        let original = std::fs::read_to_string(&shim).unwrap();
-        let tail = format!(
-            "exec '{}' -L {} -f /dev/null \"$@\"",
-            f.real.display(),
-            f.socket
-        );
         let hook = format!(
             "for arg in \"$@\"; do\n  if [ \"$arg\" = capture-pane ] && [ ! -f '{}' ]; then\n    printf x > '{}'\n    exit 1\n  fi\ndone\n",
             failed_capture.display(),
             failed_capture.display(),
         );
-        assert!(original.contains(&tail));
-        std::fs::write(shim, original.replace(&tail, &(hook + &tail))).unwrap();
+        f.prepend_shim_commands(&hook);
     }
     let dir = pane.clone();
     let idle = path.clone();

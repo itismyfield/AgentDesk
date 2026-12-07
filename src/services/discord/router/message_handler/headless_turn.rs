@@ -156,7 +156,7 @@ async fn start_reserved_headless_turn_admitted(
     let session_key = || headless_session_key(shared, channel_id, &provider, kept, label);
     let pool = shared.pg_pool.as_ref();
     let host = admission::refusal_before_start;
-    let standing = admission::Standing::of(kept, label, owner.is_some());
+    let standing = admission::observe_standing(kept, label, owner.is_some());
     if !prepared_herdr
         && let Some(refusal) = host(pool, &provider, channel_id.get(), session_key, standing).await
     {
@@ -1157,6 +1157,14 @@ async fn start_reserved_headless_turn_admitted(
             tmux_session_name.as_deref(),
         )
         .await;
+        super::typing_indicator::start_launched_turn(
+            shared,
+            ctx.http.clone(),
+            &provider,
+            &inflight_state,
+            &turn_host,
+            channel_key && !turn_local_session && label.is_none(),
+        );
         tokio::task::spawn_blocking(move || {
             let _original_registration = producer_registration;
             let _upload_lifetime = materialized_uploads;
@@ -1220,14 +1228,6 @@ async fn start_reserved_headless_turn_admitted(
         })
     };
 
-    if !inflight_state.silent_turn {
-        super::typing_indicator::spawn_native_typing_indicator(
-            shared,
-            ctx.http.clone(),
-            channel_id,
-            inflight_state.effective_finalizer_turn_id(),
-        );
-    }
     let completion_tx = process_mailbox.map(|mailbox| mailbox.watch(producer));
     spawn_turn_bridge(
         shared.clone(),

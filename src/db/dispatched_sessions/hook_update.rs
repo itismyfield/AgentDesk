@@ -6,6 +6,7 @@ use super::{
     retired_status_fence::retired_revival_fence,
 };
 use crate::db::dispatched_sessions::HookSessionUpsert;
+use crate::db::session_status::is_terminal_status;
 
 pub(super) async fn update_existing(
     tx: &mut Transaction<'_, Postgres>,
@@ -16,27 +17,15 @@ pub(super) async fn update_existing(
     alias_nonce: Option<&str>,
     registration: Option<&key_promotion::RegistrationWitness<'_>>,
 ) -> Result<(HookSessionUpsertOutcome, i64), HookSessionUpsertError> {
-    let stale_dispatch = if let Some(dispatch_id) = params.active_dispatch_id {
-        discard_stale_dispatch_report(tx, target.id, dispatch_id, expected_actor, alias_nonce)
-            .await?
+    let (applied, stale_dispatch) =
+        update_target(tx, target.id, params, identity, expected_actor, alias_nonce).await?;
+    let session_key = if stale_dispatch {
+        target.session_key
+    } else if let Some(witness) = registration {
+        key_promotion::promote_primary(tx, &target, witness).await?
     } else {
-        false
-    };
-    let (session_key, applied) = if stale_dispatch {
-        if expected_actor.is_some() {
-            return Err(actor_state_changed());
-        }
-        (target.session_key, false)
-    } else {
-        let applied =
-            update_target(tx, target.id, params, identity, expected_actor, alias_nonce).await?;
-        let session_key = if let Some(witness) = registration {
-            key_promotion::promote_primary(tx, &target, witness).await?
-        } else {
-            preserve_alias(tx, params.session_key, target.id).await?;
-            target.session_key
-        };
-        (session_key, applied)
+        preserve_alias(tx, params.session_key, target.id).await?;
+        target.session_key
     };
     Ok((
         HookSessionUpsertOutcome {
@@ -47,69 +36,6 @@ pub(super) async fn update_existing(
         },
         target.id,
     ))
-}
-
-async fn discard_stale_dispatch_report(
-    tx: &mut Transaction<'_, Postgres>,
-    session_id: i64,
-    dispatch_id: &str,
-    expected_actor: Option<(Option<&str>, Option<&str>)>,
-    expected_terminal_nonce: Option<&str>,
-) -> Result<bool, HookSessionUpsertError> {
-    // The identity resolver already holds the session row lock.
-    let (current_dispatch_id, active_nonce, status): (
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = sqlx::query_as(
-        "SELECT active_dispatch_id, active_turn_nonce, status FROM sessions WHERE id = $1",
-    )
-    .bind(session_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(database_error)?;
-    let Some(current_dispatch_id) = current_dispatch_id
-        .as_deref()
-        .filter(|id| !id.trim().is_empty() && *id != dispatch_id)
-    else {
-        return Ok(false);
-    };
-
-    // Preserve actor conflicts even when a dispatch check will skip the UPDATE.
-    if expected_actor.is_some_and(|actor| actor != (status.as_deref(), active_nonce.as_deref()))
-        || expected_terminal_nonce.is_some_and(|nonce| Some(nonce) != active_nonce.as_deref())
-    {
-        return Err(actor_state_changed());
-    }
-
-    let (card_id, current_card_id, newer): (Option<String>, Option<String>, Option<bool>) =
-        sqlx::query_as(
-            "SELECT reported.kanban_card_id, linked.kanban_card_id,
-                    reported.created_at > linked.created_at
-             FROM (VALUES ($1::TEXT, $2::TEXT)) AS ids(reported_id, current_id)
-             LEFT JOIN task_dispatches reported ON reported.id = ids.reported_id
-             LEFT JOIN task_dispatches linked ON linked.id = ids.current_id",
-        )
-        .bind(dispatch_id)
-        .bind(current_dispatch_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(database_error)?;
-    let reason = match (card_id.as_deref(), current_card_id.as_deref(), newer) {
-        (Some(reported), Some(current), _) if reported != current => "different_card",
-        (None, _, _) | (_, None, _) => "unknown_card",
-        (_, _, None) => "unknown_creation_time",
-        (_, _, Some(false)) => "not_newer",
-        (_, _, Some(true)) => return Ok(false),
-    };
-    tracing::info!(
-        dispatch_id,
-        card_id = card_id.as_deref().unwrap_or_default(),
-        current_dispatch_id,
-        reason,
-        "discarded stale session webhook dispatch report"
-    );
-    Ok(true)
 }
 
 fn actor_state_changed() -> HookSessionUpsertError {
@@ -126,12 +52,47 @@ async fn update_target(
     identity: Option<CanonicalSessionIdentity<'_>>,
     expected_actor: Option<(Option<&str>, Option<&str>)>,
     expected_terminal_nonce: Option<&str>,
-) -> Result<bool, HookSessionUpsertError> {
-    // Recheck background occupancy under the parent lock so a late terminal
-    // publication cannot restore awaiting_bg after the last child closed.
+) -> Result<(bool, bool), HookSessionUpsertError> {
+    // Under the identity resolver's row lock, check both fences and occupancy for `awaiting_bg`.
+    // A stale dispatch skips the entire locked update, including status and heartbeat.
     let terminal_actor_fenced = expected_terminal_nonce.is_some();
-    let updated = sqlx::query(concat!(
-        "UPDATE sessions SET
+    let release = is_terminal_status(params.status);
+    let (fence_matches, stale_reason, current_dispatch_id, card_id, applied): (
+        bool,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    ) = sqlx::query_as(concat!(
+        "WITH target AS (
+            SELECT active_dispatch_id,
+                   (NOT $19 OR (active_turn_nonce IS NOT DISTINCT FROM $20
+                                AND status IS NOT DISTINCT FROM $21))
+                   AND (NOT $22 OR active_turn_nonce IS NOT DISTINCT FROM $23)
+                   AND ",
+        retired_revival_fence!(),
+        " AS fence_matches
+            FROM sessions WHERE id = $1
+         ), report AS (
+            SELECT target.*, reported.kanban_card_id,
+                   CASE
+                     WHEN active_dispatch_id IS NULL OR active_dispatch_id !~ '[^[:space:]]'
+                       OR active_dispatch_id = $9 THEN NULL
+                     WHEN $9 IS NULL AND (NOT $24 OR $19 OR $22) THEN NULL
+                     WHEN $24 THEN 'stale_release'
+                     WHEN reported.kanban_card_id IS NULL
+                       OR linked.kanban_card_id IS NULL THEN 'unknown_card'
+                     WHEN reported.kanban_card_id <> linked.kanban_card_id THEN 'different_card'
+                     WHEN reported.created_at IS NULL
+                       OR linked.created_at IS NULL THEN 'unknown_creation_time'
+                     WHEN reported.created_at <= linked.created_at THEN 'not_newer'
+                   END AS stale_reason
+            FROM target
+            LEFT JOIN task_dispatches reported ON reported.id = $9
+            LEFT JOIN task_dispatches linked ON linked.id = target.active_dispatch_id
+                                              AND $9 IS NOT NULL AND NOT $24
+         ), updated AS (
+         UPDATE sessions SET
             status = CASE
               WHEN lower($2) = 'awaiting_bg'
                AND COALESCE(active_children, 0) = 0
@@ -151,9 +112,8 @@ async fn update_target(
             tokens_updated_at = CASE WHEN $7 IS NOT NULL THEN NOW() ELSE tokens_updated_at END,
             cwd = COALESCE($8, cwd),
             active_dispatch_id = CASE
-              WHEN lower($2) IN ('disconnected', 'aborted') THEN NULL
-              WHEN $9 IS NOT NULL THEN $9
-              ELSE active_dispatch_id
+              WHEN $24 THEN NULL
+              ELSE COALESCE($9, active_dispatch_id)
             END,
             agent_id = COALESCE(NULLIF(BTRIM($10), ''), NULLIF(BTRIM(agent_id), '')),
             thread_channel_id = COALESCE($11, thread_channel_id),
@@ -174,11 +134,11 @@ async fn update_target(
               ELSE NULL
             END,
             last_heartbeat = NOW()
-         WHERE id = $1 AND (NOT $19 OR (
-             active_turn_nonce IS NOT DISTINCT FROM $20 AND status IS NOT DISTINCT FROM $21))
-           AND (NOT $22 OR active_turn_nonce IS NOT DISTINCT FROM $23)
-           AND ",
-        retired_revival_fence!()
+         WHERE id = $1 AND (SELECT fence_matches AND stale_reason IS NULL FROM report)
+         RETURNING id
+         )
+         SELECT fence_matches, stale_reason, active_dispatch_id, kanban_card_id,
+                EXISTS (SELECT 1 FROM updated) FROM report"
     ))
     .bind(session_id)
     .bind(params.status)
@@ -203,11 +163,27 @@ async fn update_target(
     .bind(expected_actor.and_then(|(status, _)| status))
     .bind(terminal_actor_fenced)
     .bind(expected_terminal_nonce)
-    .execute(&mut **tx)
+    .bind(release)
+    .fetch_one(&mut **tx)
     .await
     .map_err(database_error)?;
-    if (expected_actor.is_some() || terminal_actor_fenced) && updated.rows_affected() != 1 {
+    // Actor-pin callers require an applied write to return a new pin. Alias and terminal nonce
+    // callers may get a no-op for a stale dispatch after their fence has matched.
+    let stale_dispatch = stale_reason.is_some();
+    if !applied
+        && (expected_actor.is_some()
+            || (terminal_actor_fenced && (!fence_matches || !stale_dispatch)))
+    {
         return Err(actor_state_changed());
     }
-    Ok(updated.rows_affected() == 1)
+    if let Some(reason) = stale_reason.as_deref() {
+        tracing::info!(
+            dispatch_id = params.active_dispatch_id,
+            card_id = card_id.as_deref().unwrap_or_default(),
+            current_dispatch_id = current_dispatch_id.as_deref(),
+            reason,
+            "discarded stale session webhook dispatch report"
+        );
+    }
+    Ok((applied, stale_dispatch))
 }

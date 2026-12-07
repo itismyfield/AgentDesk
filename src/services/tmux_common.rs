@@ -3080,7 +3080,7 @@ assistant output
     #[test]
     fn claude_prompt_draft_detector_ignores_submitted_discord_history_prompt() {
         let capture = "\
-❯ [User: 0hbujang (ID: 343742347365974026)] 이전 턴
+❯ [User: 0hbujang (ID: 900000000004865321)] 이전 턴
 ⏺ 처리했습니다.
 ✻ Baked for 2s
   🤖 Opus(H) │ ██░░░░░░░░ │ 24%";

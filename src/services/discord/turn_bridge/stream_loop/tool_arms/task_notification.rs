@@ -88,12 +88,10 @@ pub(super) async fn handle_stream_task_notification(
     push_transcript_event(
         context.transcript_events,
         SessionTranscriptEvent {
-            kind: SessionTranscriptEventKind::Task,
-            tool_name: None,
             summary: Some(summary.clone()),
             content: summary,
             status: Some("info".to_string()),
-            is_error: false,
+            ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Task)
         },
     );
 }

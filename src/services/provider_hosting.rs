@@ -4,20 +4,14 @@ use std::sync::{LazyLock, RwLock};
 use crate::config::{Config, default_provider_tui_hosting};
 use crate::services::provider::ProviderKind;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProviderSessionDriver {
-    LegacyPrompt,
-    TuiHosting,
-}
-
-impl ProviderSessionDriver {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::LegacyPrompt => "legacy-prompt",
-            Self::TuiHosting => "tui-hosting",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ProviderSessionDriver {
+        LegacyPrompt => "legacy-prompt",
+        TuiHosting => "tui-hosting",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 /// Parsed configuration value; retired names never select an execution driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -265,6 +265,8 @@ sys.exit(result.returncode)
                     .await
                     .cancel_token
                     .is_none()
+                // The bridge can release the mailbox before writing the terminal outbox row.
+                && self.shared.restart.finalizing_turns.load(std::sync::atomic::Ordering::Relaxed) == 0
                 && !crate::services::discord::live_bridge::is_live(
                     &self.shared.provider,
                     channel.get(),
@@ -280,12 +282,16 @@ sys.exit(result.returncode)
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "headless turn did not settle; native starts={}; token={}; live={}; diagnostic={}",
+                "headless turn did not settle; native starts={}; token={}; finalizing={}; live={}; diagnostic={}",
                 self.starts(),
                 mailbox_snapshot(&self.shared, channel)
                     .await
                     .cancel_token
                     .is_some(),
+                self.shared
+                    .restart
+                    .finalizing_turns
+                    .load(std::sync::atomic::Ordering::Relaxed),
                 crate::services::discord::live_bridge::is_live(
                     &self.shared.provider,
                     channel.get()

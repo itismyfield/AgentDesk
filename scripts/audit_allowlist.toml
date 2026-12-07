@@ -85,7 +85,6 @@ direct_discord_sends = [
 # and must be removed from this allowlist when the live footer cascade moves into
 # footer_view_reconciler.
 footer_view_writes = [
-  "src/services/discord/tmux_watcher/two_message_panel.rs#footer_view_writes:5337251a73d4d11f",
   # 2026-07-24 #4860 re-fingerprint: same S4-b2-owned live panel write (create);
   # context hash shifted by the singleton re-anchor sequence around the send.
   "src/services/discord/turn_bridge/two_message_panel.rs#footer_view_writes:1e52b256e43e9a29",
