@@ -361,36 +361,7 @@ impl Rig {
         ) -> Result<(), String>,
     ) -> Result<(), String> {
         let host = TurnHost::Tmux;
-        let turn = StreamingTurn {
-            pool: self.pool.get(),
-            registration_origin: None,
-            agy_foreground: None,
-            shared: None,
-            provider,
-            prompt: PROMPT,
-            session_id: None,
-            working_dir: "/tmp",
-            system_prompt: None,
-            allowed_tools: &[],
-            cancel: Arc::new(CancelToken::new()),
-            codex_observation: None,
-
-            tmux_session_name: pane,
-            teardown: None,
-            host: &host,
-            channel_id: self.channel,
-            model: None,
-            native_fast_mode: None,
-            effort: None,
-            codex_goals: None,
-            compact_percent: None,
-            compact_lower_bound_tokens: 0,
-            compact_token_limit: None,
-            cache_ttl_minutes: None,
-            dispatch_type: None,
-            force_fresh: false,
-            submission: None,
-        };
+        let turn = tmux_test_turn(self.pool.get(), provider, &host, self.channel, pane, PROMPT);
         let (sender, _receiver) = std::sync::mpsc::channel();
         let _entered = self.runtime.enter();
         run(turn, sender)
@@ -463,15 +434,6 @@ impl Rig {
         let result = self.handoff(front, provider.clone(), *phase, &self.transcript());
         let _ = reply.send(result.clone());
         Some(result)
-    }
-
-    /// The original kept at the queue front for the next wake with no attempt bound, and no key sent.
-    pub(super) fn waits_not_sent(&self) {
-        let snapshot = self.snapshot();
-        assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-        assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-        assert_eq!(snapshot["items"][0]["text"], PROMPT, "{snapshot}");
-        assert!(self.events().is_empty(), "no key: {:?}", self.events());
     }
 
     /// Content may have gone: the head stays, Unknown, and nothing is queued or sent again.
@@ -844,52 +806,11 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
 
-/// One input admitted, granted and claimed on `channel`'s own owner, carried as the turn the drive's
-/// idle start hands over; the receiver hears that input's settlement.
-pub(in crate::services::discord) async fn claimed_owner_turn(
-    channel: u64,
-    text: &str,
-) -> (
-    OwnerTurn,
-    tokio::sync::oneshot::Receiver<Result<(), String>>,
-) {
-    let registry = Box::leak(Box::new(ChannelMailboxRegistry::default()));
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let path = dir.join(format!("claude/claimed-owner/{channel}.json"));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    mailbox.v2_adopt(path, "input-owner".into()).await.unwrap();
-    let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":channel,"channel_id":channel,"source_message_ids":[channel],
-        "queued_generation":1,"text":text}))
-    .unwrap();
-    let admitted = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    use crate::services::discord::queue_io::input_owner::admission::Admission;
-    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
-    let granted = mailbox.v2_request(|slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        let front = owner.front().ok_or("no front")?;
-        owner.grant_front(&front).map(|_| front)
-    });
-    let front = granted.await.unwrap();
-    let claim = claim_turn(&mailbox, front.1.message_id, &front).await;
-    let claim = claim.unwrap().expect("the granted front's claim");
-    let (settled, answer) = tokio::sync::oneshot::channel();
-    let owner = OwnerTurn {
-        mailbox,
-        runtime: None,
-        claim,
-        settled,
-        origin: InputOrigin::Discord,
-        late: Default::default(),
-        recovery: Default::default(),
-        refusal: Default::default(),
-    };
-    (owner, answer)
-}
-
 #[path = "owner_input_rollback_tests.rs"]
 mod rollback;
+
+#[path = "owner_input_stop_gate_tests.rs"]
+mod stop_gate;
 
 #[path = "owner_start_failure_tests.rs"]
 mod start_failure;
@@ -1546,4 +1467,89 @@ mod early_hourglass {
         )
         .await;
     }
+}
+
+fn tmux_test_turn<'a>(
+    pool: Option<&'a sqlx::PgPool>,
+    provider: &'a ProviderKind,
+    host: &'a TurnHost,
+    channel: u64,
+    pane: Option<&'a str>,
+    prompt: &'a str,
+) -> StreamingTurn<'a> {
+    StreamingTurn {
+        pool,
+        registration_origin: None,
+        agy_foreground: None,
+        shared: None,
+        provider,
+        prompt,
+        session_id: None,
+        working_dir: "/tmp",
+        system_prompt: None,
+        allowed_tools: &[],
+        cancel: Arc::new(CancelToken::new()),
+        codex_observation: None,
+
+        tmux_session_name: pane,
+        teardown: None,
+        host,
+        channel_id: channel,
+        model: None,
+        native_fast_mode: None,
+        effort: None,
+        codex_goals: None,
+        compact_percent: None,
+        compact_lower_bound_tokens: 0,
+        compact_token_limit: None,
+        cache_ttl_minutes: None,
+        dispatch_type: None,
+        force_fresh: false,
+        submission: None,
+    }
+}
+
+async fn execute_cold_retry_for_test(
+    mailbox: ChannelMailboxHandle,
+    claim: FrontClaim,
+    channel: u64,
+    session: String,
+) -> Result<(), String> {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    let (settled, answer) = tokio::sync::oneshot::channel();
+    let cancel = Arc::new(CancelToken::new());
+    let stop = cancel.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        let prompt = claim.front().1.text.clone();
+        let host = TurnHost::Tmux;
+        let mut turn = tmux_test_turn(
+            None,
+            &ProviderKind::Claude,
+            &host,
+            channel,
+            Some(&session),
+            &prompt,
+        );
+        turn.cancel = cancel;
+        let owner = OwnerTurn {
+            mailbox,
+            runtime: None,
+            claim,
+            settled,
+            origin: InputOrigin::Discord,
+            late: Default::default(),
+            recovery: Default::default(),
+            refusal: Default::default(),
+        };
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        execute_owned(turn, sender, owner)
+    });
+    let result = await_within(answer, WAIT_CAP).await;
+    // The fixture has no assistant output. End the response observer after local key settlement.
+    stop.cancelled
+        .store(true, std::sync::atomic::Ordering::Release);
+    let finished = await_within(task, WAIT_CAP)
+        .await
+        .expect("cold turn panicked");
+    result.unwrap_or(finished)
 }

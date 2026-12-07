@@ -59,8 +59,7 @@ fn provider_exec_registry_conformance_invariant() {
                 assert!(provider.compact_env_vars(80).is_empty());
                 assert!(!provider.compact_cli_config(80, 100_000).is_empty());
             }
-            ProviderCompactionAdapter::QwenDisabled
-            | ProviderCompactionAdapter::StreamJsonDisabled(_) => {
+            ProviderCompactionAdapter::StreamJsonDisabled(_) => {
                 assert!(provider.compact_env_vars(80).is_empty());
                 assert!(provider.compact_cli_config(80, 100_000).is_empty());
             }
@@ -93,7 +92,7 @@ fn provider_exec_registry_conformance_invariant() {
     );
     assert_eq!(
         supported_provider_ids(),
-        vec!["claude", "codex", "qwen", "grok", "antigravity"]
+        vec!["claude", "codex", "antigravity"]
     );
     for provider_id in supported_provider_ids() {
         assert_eq!(
@@ -108,17 +107,16 @@ fn provider_exec_registry_conformance_invariant() {
         "codex: ch-cdx\n",
         "gemini: ch-gm\n",
         "opencode: ch-oc\n",
-        "qwen: ch-qw\n",
         "future-cli: ch-future\n",
     );
     let channels: crate::config::AgentChannels =
         serde_yaml::from_str(channels_yaml).expect("provider-keyed channels should deserialize");
     assert_eq!(
         channels
-            .get("qwen")
+            .get("codex")
             .and_then(crate::config::AgentChannel::target)
             .as_deref(),
-        Some("ch-qw")
+        Some("ch-cdx")
     );
     assert_eq!(
         channels
@@ -158,14 +156,8 @@ fn provider_exec_registry_conformance_invariant() {
     assert!(
         catalog
             .iter()
-            .filter(|entry| entry.id != "grok" && entry.id != "antigravity")
+            .filter(|entry| entry.id != "antigravity")
             .all(|entry| entry.context_window_tokens.is_some())
-    );
-    assert!(
-        catalog
-            .iter()
-            .find(|entry| entry.id == "grok")
-            .is_some_and(|entry| entry.context_window_tokens.is_none())
     );
     let encoded_catalog = serde_json::to_string(&catalog).unwrap();
     for secret_field in ["credential_paths", "env_keys", "auth_check_argv"] {
@@ -173,30 +165,8 @@ fn provider_exec_registry_conformance_invariant() {
     }
 
     let expected_counterparts = [
-        (
-            ProviderKind::Claude,
-            vec![ProviderKind::Codex, ProviderKind::Grok, ProviderKind::Qwen],
-        ),
-        (
-            ProviderKind::Codex,
-            vec![ProviderKind::Claude, ProviderKind::Grok, ProviderKind::Qwen],
-        ),
-        (
-            ProviderKind::Qwen,
-            vec![
-                ProviderKind::Codex,
-                ProviderKind::Claude,
-                ProviderKind::Grok,
-            ],
-        ),
-        (
-            ProviderKind::Grok,
-            vec![
-                ProviderKind::Codex,
-                ProviderKind::Claude,
-                ProviderKind::Qwen,
-            ],
-        ),
+        (ProviderKind::Claude, vec![ProviderKind::Codex]),
+        (ProviderKind::Codex, vec![ProviderKind::Claude]),
     ];
     for (provider, mut expected) in expected_counterparts {
         expected.insert(1, ProviderKind::Antigravity);
@@ -212,12 +182,7 @@ fn provider_exec_registry_conformance_invariant() {
     );
     assert_eq!(
         ProviderKind::Antigravity.preferred_counterparts(),
-        vec![
-            ProviderKind::Codex,
-            ProviderKind::Claude,
-            ProviderKind::Grok,
-            ProviderKind::Qwen,
-        ]
+        vec![ProviderKind::Codex, ProviderKind::Claude,]
     );
     let agy = catalog
         .iter()

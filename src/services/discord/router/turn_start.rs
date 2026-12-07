@@ -378,6 +378,13 @@ pub(super) fn put_back_voluntary_feedback_reminder(
     }
 }
 
+pub(super) type PlannedSessionStrategy<'a> = (
+    &'a (Option<String>, &'static str, Option<usize>),
+    &'a crate::services::turn_host::TurnHost,
+    &'a ProviderKind,
+    Option<&'a str>,
+);
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn emit_planned_session_strategy(
     shared: &Arc<SharedData>,
@@ -385,12 +392,7 @@ pub(super) async fn emit_planned_session_strategy(
     turn_id: &str,
     session_key: Option<&str>,
     dispatch_id: Option<&str>,
-    (selection, host, provider, tmux): (
-        &(Option<String>, &'static str, Option<usize>),
-        &crate::services::turn_host::TurnHost,
-        &ProviderKind,
-        Option<&str>,
-    ),
+    (selection, host, provider, tmux): PlannedSessionStrategy<'_>,
 ) {
     use crate::services::turn_host::{TurnHost, session_start_is_cold};
     let Some(pool) = shared.pg_pool.as_ref() else {

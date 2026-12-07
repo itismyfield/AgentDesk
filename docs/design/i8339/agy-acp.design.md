@@ -35,7 +35,7 @@
 | terminal 권위(Consume) | 단계는 `필수 notice·생각·본문·footer Receipt → Consume → Inflight → Release → Queue → Complete`이고, 각 단계는 '다음에 할 일'이다. O만 소비한다. 봉인한 plan에 DB turn ID, identity, 최신 내구 membership 원본 집합, 입력별 결과, notice 참조, terminal outcome, 확정 시각을 고정한다. B 거절과 A 정상은 Failed로 집계한다. DB에는 recorded 전용 검증·쓰기 진입점을 두고, 검증과 쓰기를 한 트랜잭션으로 묶는다. 기존 terminal과 identity·outcome·원본 집합·확정 시각이 맞을 때만 멱등 성공이다. 충돌하면 쓰기 전에 반환한다. 행은 K로 잠가 제거하고 디렉터리 sync까지 확인한다. actor는 정확한 K·revision·token을 제거하는 같은 명령 안에서 active debit을 한다. | r2c-2 §1 r2b P1-2·반박 P1-5·P2-3, §2 'Consume'·'Inflight·Release' | 원본을 합치는 지금 영수증 `src/db/turns.rs:249`(r2c-2 지적: outcome은 유지하고 원본만 합침). 원본 조회 `src/services/agents/input_result.rs:101`. journal `src/services/tui_o/store/agy_delivery.rs:76,152,159`. lease `src/services/turn_orchestrator/lease_release.rs:21,40`, `src/services/turn_orchestrator/episode_identity.rs:180`, `src/services/turn_orchestrator/policy_close.rs:72,446`. 응답 뒤 debit하는 지금 projection `src/services/discord/outbound/o_writer_io/agy.rs:105`. Consume 단계와 DB 진입점은 **S4b에서 생김** | S4b |
 | 행 없는 journal·Queue 완료 | O root의 canonical destination 아래 `agy-delivery/<id>.json`을 독립으로 열거한다. inflight·lease·소켓이 없어도 저장 단계부터 다시 연다. Queue 완료 증거는 `EmptyChecked`(checked 읽기로 대기·인계 모두 없음)와 `DurableHandoff`(같은 원본의 내구 접수·handoff·처분)뿐이다. 메모리 빈 큐, `started=false`, grant, 예약은 증거가 아니다. EIO·파싱 오류·보류는 Held다. V1은 dequeue 전에 전문과 head를 marker에 저장하고, C의 내구 접수·처분·재큐잉 뒤에만 그 marker를 retire한다. V2는 drive가 내구 인계·처분이나 확인된 빈 front를 회신한다. AGY도 REST·standby에서 prepare/refresh와 writer 시작을 받는다. | r2c-2 §1 r2b P1-3·반박 P1-1·P1-3·P1-6·P2-1·P2-2, §2 'journal 독립 발견과 Queue 완료' | journal 위치 `src/services/tui_o/store/agy_delivery.rs:86`, 채널 열거 `src/services/tui_o/store/mod.rs:279`. 예약만 하고 Ok인 wake `src/services/discord/outbound/o_writer_io/agy.rs:166-167`. claim에서 marker를 지우는 자리 `src/services/turn_orchestrator/dispatch_reservation.rs:90`. checked reader `src/services/turn_orchestrator/pending_queue_persistence.rs:721,833`. V2 `src/services/turn_orchestrator/queued_head/v2.rs:481,579`, drive `src/services/discord/queue_io/input_owner/drive.rs:108,117,232`. iMessage `src/services/discord/router/intake_dispatch/queued.rs:273,317`, `src/services/imsg_reply/agy_input.rs:169`. Claude·Codex만 준비하는 자리 `src/services/discord/runtime_bootstrap/owner_execution.rs:70,78-79,150,156-157`. writer host `src/services/discord/runtime_bootstrap/o_writer_host.rs:221,865`, `src/services/discord/runtime_bootstrap/o_writer_host/owner_port.rs:47`. 부팅 reconcile `src/services/discord/runtime_bootstrap/queued_recovery.rs:336`, standby `src/services/discord/runtime_bootstrap.rs:441,466`. `pending_journals`는 **S4c에서 생김** | S4c, S4d |
 | 권한·#8299 | ACP 클라이언트는 `agy acp --dangerously-skip-permissions`로 띄운다. 권한 규칙 파일이나 ACP 권한 요청 처리로 바꾸는 안은 채택하지 않았다. 평소 권한 요청은 0건이다. AgentDesk가 떨어져 있는 동안 온 요청에는 중계가 답하지 않고, 다시 붙은 AgentDesk가 답한다. `--agent` 금지 시험과 `systemPrompt.append` 차감 실측·강제 fallback 스위치는 완료 조건에서 뺐다(공급자가 4배 차감을 되돌림). 상시 지침은 작업 폴더의 `AGENTS.md`·`GEMINI.md`를 우선한다. | 중계 결정 5, 전제 변경 댓글, 조각 2 메모 조건 3 | `src/services/agy_acp/mod.rs:144-149`(argv: `acp`·`--dangerously-skip-permissions`·`--app-data-dir`) | S1(인자는 착지), S2 |
-| 모델 | **미결/옛 판.** r2c-2는 모델에 대해 새 결정을 하지 않았고, 조각 표에서 S3b('재부착·제어·모델·활동')에 넣었다. 옛 판 11절('세션 `configOptions` 안에서만 고르고 `-p`로 되돌아가지 않는다')은 S3b 착수 때 다시 대조한다. | 이슈 본문 S3, r2c-2 §4 | 모델 목록 문구 `src/services/discord/model_catalog.rs:592` | S3b |
+| 모델 | **미결/옛 판.** r2c-2는 모델에 대해 새 결정을 하지 않았고, 조각 표에서 S3b('재부착·제어·모델·활동')에 넣었다. 옛 판 11절('세션 `configOptions` 안에서만 고르고 `-p`로 되돌아가지 않는다')은 S3b 착수 때 다시 대조한다. | 이슈 본문 S3, r2c-2 §4 | 모델 목록 문구 `src/services/discord/model_catalog.rs` (`model_hint`) | S3b |
 | 범위·경로 판정 | 대상은 provider=antigravity로 사람이 대화하는 Discord 채널 전부(`-ag` 채널, 스레드·DM 포함)와 인증 iMessage다. 같은 접수 계약을 쓴다. 자동 용도(루틴·provider_exec·dispatch·봇 입력·위임 작업 입력)의 agy 실행 경로는 바꾸지 않는다. 전역 OFF는 새 admission만 닫고, 기존 journal·relay 복구는 계속한다. | 11-23 결정·범위 정정, r2c-2 §3 '최초 접수·합류', §5 '폐기', §8 | 원본·선택 `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:56,89,138,191,225`, `src/services/discord/router/message_handler/provider_dispatch.rs:303`, `src/services/turn_host.rs:434`. 첫 inflight 저장 `src/services/discord/router/message_handler/intake_turn.rs:1926` | S5 |
 | 6시간 유휴 정리(#8409) | 미완료 Consume·Release·Queue O 의무가 하나라도 있으면 idle 정리 대상에서 빠진다. 나머지 완료 조건은 이슈 본문 'S6' 체크리스트다. | r2c-2 §3 '강제 정지·health·idle', 이슈 본문 | `src/services/discord/session_idle_cleanup.rs:45` | S6 |
 | 계획 재시작·배포·되돌리기 | restart 표지는 K를 보존하고, 정상 종료는 detach다. rollback의 정지 전 검사에 relay wire/log, 절차 해석, O·marker reader 지원을 넣는다. 지원 reader가 없는 rollback은 활성 relay와 미정산 기록이 해소된 뒤에 한다. 사용 중인 중계 바이너리는 실행이 끝날 때까지 보존한다. 옛 inflight v9에 K가 없으면 기존 판정이다. v1 journal은 기존 decoder로 읽고 v1 Complete에 Consume을 소급하지 않는다. recorded 접수부터 v2를 쓴다. | r2c-2 §2 '부팅 소유권' 3, §8 | SIGTERM `src/services/discord/runtime_bootstrap/shutdown.rs:5`, 재시작 표지 `src/services/discord/inflight/restart_mark.rs:60`, rollback 검사 `scripts/deploy-release.sh:1037,1088`, v1 journal 검사 `src/services/tui_o/store/agy_delivery.rs:55-60,106-109` | S3a, S4c, S5 |
@@ -191,8 +191,8 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 
 | 결정 단계(우선순위) | 좌표 | 내용 |
 |---|---|---|
-| 1. 에이전트 채널 바인딩 | `src/services/channel_roles/config_projection.rs:51-79`(`find_channel_binding`), `:81-91`(`binding_provider`), `src/services/channel_roles.rs:35` | `agents[].channels`의 provider 키 → 채널 provider → 에이전트 provider |
-| 2. 채널 이름 접미사 | `src/services/discord/settings/validation.rs:4-33`(`channel_supports_provider`), `src/config.rs:1291`(`provider_from_channel_suffix`), `src/domain/provider/catalog/rows.rs:132`(`-ag`) | 바인딩이 없을 때 쓴다. `-ag` → antigravity |
+| 1. 에이전트 채널 바인딩 | `src/services/channel_roles/config_projection.rs:51-80`(`find_channel_binding`), `:82-92`(`binding_provider`), `src/services/channel_roles.rs:35` | `agents[].channels`의 provider 키 → 채널 provider → 에이전트 provider |
+| 2. 채널 이름 접미사 | `src/services/discord/settings/validation.rs:4-33`(`channel_supports_provider`), `src/config/onboarding.rs:94`(`provider_from_channel_suffix`), `src/domain/provider/catalog/rows.rs:72`(`-ag`) | 바인딩이 없을 때 쓴다. `-ag` → antigravity |
 | 3. 기본 provider | `src/services/provider/runtime.rs:88-110` | org schema가 없을 때만 쓴다 |
 | DM | `validation.rs:10-12` | antigravity 봇 DM이면 provider는 Antigravity다 |
 | 스레드 | `src/services/tui_o/cutover.rs:181,210` | 부모가 antigravity인 스레드는 자기 destination과 세션 키를 갖는다. ACP actor도 destination마다 따로 둔다 |
@@ -220,7 +220,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 
 | # | 좌표 | 역할 | ACP 영향 |
 |---:|---|---|---|
-| 1 | `src/domain/provider/catalog/rows.rs:128-138`, `src/domain/provider/execution.rs:83`, `src/domain/provider/value_methods.rs:106` | 별칭, StreamJsonCli(Agy) 어댑터 | 유지 |
+| 1 | `src/domain/provider/catalog/rows.rs`, `src/domain/provider/execution.rs:83`, `src/domain/provider/value_methods.rs:106` | 별칭, StreamJsonCli(Agy) 어댑터 | 유지 |
 | 2 | 2.1절 표의 결정 경로 | 채널 → provider | 유지(판정 입력) |
 | 3 | `src/services/discord/router/message_handler/intake_turn.rs:1971,2080,2122` | `AgyForeground` 생성, blocking 실행 | 유지. 사람 작성 플래그를 인자로 하나 넘긴다 |
 | 4 | `…/provider_dispatch/stream_json_turn.rs:51-122` | Discord·iMessage 원본 자격 | 보강(사람 작성 플래그) |
@@ -237,11 +237,11 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 | 15 | `src/services/discord/health/turn_deliver/prepared.rs:75`, `src/services/discord/health/turn_deliver.rs:322-355` | HTTP 입력. agy 선택 채널은 주입하지 않는다 | 유지(iMessage는 큐에 남긴다, 6.5절) |
 | 16 | `src/services/discord/commands/control.rs:76-97,544,670,831`, `src/services/turn_lifecycle.rs:98`, `src/server/routes/queue_api.rs:209`, `src/server/routes/kanban.rs:147` | clear·stop·API 취소 | **보강**(clear/reset 때 자식을 닫고 세션을 지운다). 취소는 CancelToken을 통한다 |
 | 17 | `src/services/discord/turn_bridge/retry_state.rs:184`, `src/services/discord/inflight/host_recovery_guard.rs:94` | 세션 리셋 | **보강**(ACP 세션 삭제) |
-| 18 | `src/services/discord/commands/model_picker.rs:192`, `src/services/discord/model_catalog.rs:592` | 모델 | **보강**(세션 `configOptions`) |
+| 18 | `src/services/discord/commands/model_picker.rs:192`, `src/services/discord/model_catalog.rs` (`model_hint`) | 모델 | **보강**(세션 `configOptions`) |
 | 19 | `src/services/discord/turn_bridge/stream_loop/content_arms.rs:339-357`, `…/turn_bridge/response_delivery.rs:116-127`, `src/services/discord/inflight/store.rs:497`, `…/turn_bridge/stream_tick/runtime.rs:222` | #8160 | 유지(9절) |
 | 20 | `src/db/turns.rs:246-285`(`consumed_origin_ids`) | 한 턴이 여러 원본을 소비한 영수증 | 유지. steering 입력의 원본을 여기 더한다 |
 | 21 | `src/services/routines/agent_executor/launch.rs:6-72`, `src/services/provider_exec.rs:102-121`, `src/config/test_instance/agy_cell.rs:42-124`, `scripts/e2e/agy_cell/E-65.yaml` | 루틴, 단순 실행, E2E 셀 | 유지(12절) |
-| 22 | `src/services/discord/turn_bridge/tmux_runtime/interrupt_policy.rs:62,132`, `src/services/provider/registry.rs:155`, `src/services/provider_auth_profile.rs:212,308` | 인터럽트 계획, 바이너리, 인증 overlay | 유지. ACP 자식도 같은 overlay를 쓴다 |
+| 22 | `src/services/discord/turn_bridge/tmux_runtime/interrupt_policy.rs:62,132`, `src/services/provider/registry.rs` (`resolve_kind_runtime_path`), `src/services/provider_auth_profile.rs:212,308` | 인터럽트 계획, 바이너리, 인증 overlay | 유지. ACP 자식도 같은 overlay를 쓴다 |
 
 ### 4. 입구 변환 경계
 
@@ -529,7 +529,7 @@ T3 기준 의미는 다음과 같다(`adapter.ts:566-571`). agy는 실행 중 �
 
 - 일반 외부 클라이언트에는 Gemini 모델만 열린다. `clientInfo` 위장으로 다른 모델을 얻지 않는다.
 - 채널 모델 설정은 "다음 턴 첫 prompt 전 `set_config_option`"으로 동작한다. 목록에 없는 값이면 사용 가능한 목록과 함께 실패를 한 번 게시한다. `-p`로 되돌아가지 않는다.
-- `/model` 목록은 ACP 채널이면 actor가 마지막으로 본 `configOptions`를 쓴다. 세션이 없으면 "첫 대화 뒤 갱신"이라고 표시한다. `model_catalog.rs:592` 문구는 스위치가 꺼졌을 때만 쓴다.
+- `/model` 목록은 ACP 채널이면 actor가 마지막으로 본 `configOptions`를 쓴다. 세션이 없으면 "첫 대화 뒤 갱신"이라고 표시한다. `model_catalog.rs`의 `model_hint` 문구는 스위치가 꺼졌을 때만 쓴다.
 
 ### 12. 자동 용도 현황(그대로 둠)
 

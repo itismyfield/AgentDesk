@@ -138,7 +138,6 @@ fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
         system_prompt: None,
         tool_policy: ConfiguredToolPolicy::Explicit(ToolPolicy::ReadOnly),
         model: None,
-        reasoning_effort: None,
         working_directory: workdir.path().into(),
         session: None,
         timeout: Duration::ZERO,

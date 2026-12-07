@@ -11,8 +11,7 @@
         "src/cli/dcserver.rs": 1,
         "src/server/routes/provider_auth_profiles.rs": 1,
         "src/services/claude.rs": 1,
-        "src/services/codex.rs": 1,
-        "src/services/qwen/session_lifecycle.rs": 1
+        "src/services/codex.rs": 1
       }
     },
     "tmux_input_outside_adapter": {
@@ -21,8 +20,7 @@
         "src/server/routes/provider_auth_profiles.rs": 1,
         "src/services/claude.rs": 2,
         "src/services/codex.rs": 1,
-        "src/services/codex/tui_session_launch/first_input.rs": 1,
-        "src/services/qwen/session_lifecycle.rs": 1
+        "src/services/codex/tui_session_launch/first_input.rs": 1
       }
     },
     "tmux_observe_outside_adapter": {
@@ -284,9 +282,7 @@
         "src/services/memory/memento_writer_guard.rs": 1,
         "src/services/onboarding/mod.rs": 2,
         "src/services/provider_cli/upgrade.rs": 2,
-        "src/services/qwen.rs": 1,
-        "src/services/qwen/session_lifecycle.rs": 8,
-        "src/services/qwen_tmux_wrapper.rs": 3,
+        "src/services/stream_json_cli/child_ownership/unix.rs": 1,
         "src/services/tmux_common.rs": 7,
         "src/services/tmux_common/spawn_markers.rs": 3,
         "src/services/tmux_diagnostics.rs": 2,

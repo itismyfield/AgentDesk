@@ -33,6 +33,7 @@ use native_input::submit;
 
 mod busy_source;
 mod busy_turn;
+mod cold_retry;
 pub(super) mod held_effects;
 #[path = "../intake_turn/owned_busy.rs"]
 pub(in crate::services::discord) mod owned_busy;
@@ -204,8 +205,24 @@ pub(in crate::services::discord) fn owner_drive(
                 hold_start(&mailbox, ChannelId::new(channel), &front).await;
                 return Err(WRITER_HELD.into());
             }
+            #[cfg(unix)]
+            if let Some(settled) =
+                crate::services::discord::router::intake_dispatch::fail_writer_front(
+                    runtime.as_ref(),
+                    &mailbox,
+                    &provider,
+                    channel,
+                    &front,
+                )
+                .await
+            {
+                return settled;
+            }
             if crate::services::discord::router::intake_dispatch::writer_boot_held(
-                &provider, channel,
+                runtime.as_ref(),
+                &provider,
+                channel,
+                poise::serenity_prelude::MessageId::new(front.1.message_id),
             )
             .await
             {
@@ -1065,7 +1082,12 @@ async fn start_idle(
         }
     }
     let turn_mode = crate::services::discord::router::intake_dispatch::TURN_MODE_AWAITED;
+    use crate::services::discord::router::intake_dispatch::TRANSIENT_HELD;
     match (answer.await, started) {
+        (_, Err(error)) if error == TRANSIENT_HELD => {
+            hold_start(&holder, channel, &held).await;
+            Err(error)
+        }
         (_, Err(error)) if error == WRITER_HELD => {
             if let Some(probe) =
                 bootstrap_probe(Some(&shared), &shared.provider, channel.get(), None).await
@@ -1441,7 +1463,7 @@ pub(super) fn execute_front(
         crate::services::discord::inflight::row_removed::watch(turn.provider, turn.channel_id);
     let context = turn.clone();
     let inside = failure.guard_reply(reply.clone(), turn.cancel.clone());
-    let result = match take_owned(&turn, Some(claim), owner, inside) {
+    let result = match cold_retry::take(&turn, &sender, claim, owner, inside) {
         Some(Taken::Done(result)) => result,
         Some(Taken::Launch(guard)) => guard.finish(super::drive(turn, sender)),
         None => Err("NotSent(\"not_owned\")".into()),
@@ -1782,9 +1804,6 @@ fn draft_notice(turn: &StreamingTurn<'_>, sources: &[String]) -> Option<effect::
 #[cfg(test)]
 #[path = "owner_input_codex_tests.rs"]
 mod codex_tests;
-#[cfg(test)]
-#[path = "owner_input_herdr_tests.rs"]
-pub(super) mod herdr_tests;
 #[cfg(test)]
 #[path = "owner_input_tests.rs"]
 pub(super) mod tests;

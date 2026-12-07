@@ -1032,9 +1032,39 @@
       "version": 213
     },
     {
+      "path": "migrations/postgres/0214_channel_clear_recent_context.sql",
+      "sha256": "4af76469276b9b9913cf082bf0c9f64ceb6195fe1213331f19a35bd58bc36de9",
+      "version": 214
+    },
+    {
       "path": "migrations/postgres/0216_intake_outbox_admission_kind_validate.sql",
       "sha256": "8e7721fe5d5daa771caa84e6cc5950af8717ae78754cfe21976400f8d93c2f1c",
       "version": 216
+    },
+    {
+      "path": "migrations/postgres/0217_message_outbox_cancelled_metadata_validate.sql",
+      "sha256": "a962134defefc7858675649fab62716fa120e5029a3acc0c8d75b3b7094c2756",
+      "version": 217
+    },
+    {
+      "path": "migrations/postgres/0218_message_outbox_circuit_stamp_validate.sql",
+      "sha256": "1679a7a13eb1d6d18ea0515f4bbc5d5015a0d272629db250afe3fb9f2b3bd32d",
+      "version": 218
+    },
+    {
+      "path": "migrations/postgres/0219_intake_outbox_status_validate.sql",
+      "sha256": "42d94b4467f8db2e23dca3e693c565b15b667d4a88b16e8bb88131037f531b6d",
+      "version": 219
+    },
+    {
+      "path": "migrations/postgres/0220_routine_execution_node.sql",
+      "sha256": "a85f400d80c89c2f1de2419f8f7baa8751803f754ae6b7b61ea445023ec14a0b",
+      "version": 220
+    },
+    {
+      "path": "migrations/postgres/0221_routine_runs_owned_tmux_session_index.sql",
+      "sha256": "69441b00d0dca0eeb770c08a0eef987f37312462907362c30ff1dd86dea2e8af",
+      "version": 221
     }
   ],
   "version": 1

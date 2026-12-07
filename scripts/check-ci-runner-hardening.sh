@@ -14,10 +14,10 @@ python3 scripts/ci/cargo_test_filters.py || error "main, nightly and Windows war
 readonly REQUIRED_CHECKS_JSON='["CI required"]'
 readonly REQUIRED_CHECK_MIRROR_SHA256="57c78a2ea1d5587ff1c74d5d25e2e32d25814198c5ee966e2297845c6230a30d"
 read -r WSL_RUST_BUILD_RUNNER <<'EXPR'
-${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-latest"]') }}
+${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-latest"]') }}
 EXPR
 readonly WSL_RUST_BUILD_RUNNER
-readonly WSL_NON_LIB_TEST_RUNNER="${WSL_RUST_BUILD_RUNNER/adk-wsl-rust/adk-wsl-lint}"
+readonly WSL_NON_LIB_TEST_RUNNER="${WSL_RUST_BUILD_RUNNER//adk-wsl-rust/adk-wsl-lint}"
 readonly RUNNER_MEMORY_STEPS_JSON='{
   "Start runner memory sampler": {"name":"Start runner memory sampler","continue-on-error":true,"shell":"bash","env":{"BASH_ENV":"/dev/null"},"run":"bash scripts/ci/runner-memory.sh start"},
   "Save runner memory checkpoint": {"name":"Save runner memory checkpoint","continue-on-error":true,"shell":"bash","env":{"BASH_ENV":"/dev/null"},"run":"bash scripts/ci/runner-memory.sh checkpoint"},
@@ -40,10 +40,11 @@ verify_helper_hash() {
 }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 2f2fe3bffcd7555438f665eeab62a9c190e9c465fa452ed9072143d9fffb7748 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb af4838fbf9dec52de677a849ccad69fbe03ab7a469f6738c71e8716589ed71fe || exit 1
-verify_helper_hash .github/actions/pr-nextest-setup/action.yml 3a44b4a17d83d9716ac7e65369a802ecddd653538253b33a3e39244412200761 || exit 1
-verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 6da6fc105132d119971d1f906685d7821b74b8b2350dddc0ea85966990c99c40 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py a241c8ad8afbdf2bca17ff3a7dc893355d9421dc367a04326a57e6251e9f2049 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 4f782c3dc2e972bc2fff795aa8b5c57943bbf56148dd0859fc29934f91b44b99 || exit 1
+verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
+verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py e349ab92e7d29e9a5498b7526d6b5e5df72d9f2e988760ee6f1bd4d0ddc66111 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
@@ -120,7 +121,7 @@ def validate_runner_memory_wiring(memory_json, pr_path, main_path, nightly_path)
 specs = JSON.parse(memory_json)
 phases = {"rust_build" => ["Archive, list, compare and plan"], "base_compare" => ["Compare tests with the comparison base"], "pg15_owner_proof" => ["PostgreSQL 15 exact owner proof"], "lint" => ["just lint"], "scripts" => ["Run script checks"], "relay_authority_mutations" => ["Require relay-authority mutations to be killed"]}
 targets = {
-  pr_path => phases,
+  pr_path => phases.merge("test_non_lib" => ["Non-lib tests and doctests"]),
   main_path => phases.slice("lint", "scripts").merge("rust_build" => ["Archive, list and plan"], "test_non_lib" => ["Non-lib tests and doctests"]),
   nightly_path => phases.slice("rust_build").merge("relay_authority_mutations_full" => phases.fetch("relay_authority_mutations"))
 }
@@ -421,7 +422,7 @@ unless script_checks_job.is_a?(Hash)
   warn "#{path}: Script checks runner job (scripts) must be a YAML mapping"
   exit 1
 end
-unless script_checks_job["if"] == "${{ !github.event.pull_request.draft && !cancelled() }}"
+unless script_checks_job["if"] == PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}")
   warn "#{path}: Script checks runner job must use !cancelled() for producer-failure fallback"
   exit 1
 end
@@ -440,7 +441,7 @@ relay_gate = "${{ !github.event.pull_request.draft && !cancelled() && needs.chan
 cross_os_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
 expected_closure_if = {
   "changes" => "${{ !github.event.pull_request.draft }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
-  "rust_tests" => PrNextestWiring::SWEEP_GATE, "test_evidence" => PrNextestWiring::EVIDENCE_GATE,
+  "rust_tests" => PrNextestWiring::SWEEP_GATE, "test_non_lib" => PrNextestWiring::NON_LIB_GATE, "test_evidence" => PrNextestWiring::EVIDENCE_GATE,
   "lint" => "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}",
   "scripts" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_guards" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_census" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_contracts" => "${{ !github.event.pull_request.draft && !cancelled() }}",
   "scripts_contracts2" => "${{ !github.event.pull_request.draft && !cancelled() }}",
@@ -449,6 +450,16 @@ expected_closure_if = {
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate,
   "required_contexts" => "${{ always() }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 }
+%w[lint scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
+  expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
+end
+changes_job = jobs.fetch("changes")
+cache_steps = Array(changes_job["steps"]).select { |step| step["uses"].to_s.start_with?("actions/checkout") || %w[sweep_policy sweep_cache reused_cap].include?(step["id"]) }
+cache_wiring = [changes_job["permissions"], changes_job.fetch("outputs").slice(*%w[sweep_cache rust_tests single_wave sweep_proof]), cache_steps]
+unless Digest::SHA256.hexdigest(JSON.generate(canonical_yaml(cache_wiring))) == PrNextestWiring::CACHE_LOOKUP_SHA
+  warn "#{path}: changed-paths cache verification must remain exact"
+  exit 1
+end
 closure = []
 frontier = ["required_contexts"]
 until frontier.empty?
@@ -499,8 +510,10 @@ expected_required_job = {
     {"uses" => "actions/checkout@v4"},
     {"name" => "Verify pinned judge and CI structure", "id" => "pins", "continue-on-error" => true,
      "env" => {"BASH_ENV" => "/dev/null"}, "shell" => "bash", "run" => pin_run},
-    {"name" => "Judge required checks",
-     "env" => {"BASH_ENV" => "/dev/null", "NEEDS_JSON" => "${{ toJSON(needs) }}", "PINS_OUTCOME" => "${{ steps.pins.outcome }}"},
+    {"name" => "Mark cancelled run", "id" => "cancellation", "if" => "${{ cancelled() }}",
+     "run" => 'echo "cancelled=true" >> "$GITHUB_OUTPUT"'},
+    {"name" => "Judge required checks", "if" => "${{ always() }}",
+     "env" => {"BASH_ENV" => "/dev/null", "NEEDS_JSON" => "${{ toJSON(needs) }}", "PINS_OUTCOME" => "${{ steps.pins.outcome }}", "RUN_CANCELLED" => "${{ steps.cancellation.outputs.cancelled }}"},
      "run" => "python3 scripts/ci/nextest_ci.py required-gate"},
   ],
 }
@@ -511,7 +524,7 @@ end
 required_key_node = jobs_node.children.each_slice(2).find { |key_node, _| key_node.is_a?(Psych::Nodes::Scalar) && key_node.value == "required_contexts" }&.first
 required_source = required_key_node && raw_job_source(path, required_key_node).gsub(/\b[0-9a-f]{64}\b/, "<sha256>")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "6686e47f2f901d589ee99f3eb9c632d897f92c1bb0b2c9e058aa4c523549e0c5"
+unless required_source_sha256 == "db62a184b0a20bb263ebf95e54cc8b2c314be639e3465ae0f20de9c53e437e86"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end
@@ -593,7 +606,7 @@ script_check_execution = effective_execution(
   script_check_step_index,
 )
 expected_script_check_execution = {
-  "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
+  "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
   "protected_step_inventory" => {
     "protected_indices" => [11, 12],
     "steps_between_protected" => [],
@@ -624,7 +637,7 @@ expected_script_check_execution = {
     "GFP_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",
     "TEST_LANE_BASELINE_REF" => "HEAD^1",
     "SCRIPT_CHECK_SHARD" => "cargo",
-    "SCRIPT_CHECK_CHANGES_RESULT" => "${{ needs.changes.result }}",
+    "SCRIPT_CHECK_CHANGES_RESULT" => PrNextestWiring::FULL_SCRIPT_SELECTOR,
     "SCRIPT_CHECK_CHANGED_FILES" => "${{ needs.changes.outputs.script_check_files }}",
     "ADK_LIB_TEST_ARTIFACT" => "${{ runner.temp }}/lib-test-artifact",
     "CARGO_PROFILE_DEV_DEBUG" => "0",
@@ -643,7 +656,7 @@ expected_script_check_execution = {
     "GFP_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",
     "TEST_LANE_BASELINE_REF" => "HEAD^1",
     "SCRIPT_CHECK_SHARD" => "cargo",
-    "SCRIPT_CHECK_CHANGES_RESULT" => "${{ needs.changes.result }}",
+    "SCRIPT_CHECK_CHANGES_RESULT" => PrNextestWiring::FULL_SCRIPT_SELECTOR,
     "SCRIPT_CHECK_CHANGED_FILES" => "${{ needs.changes.outputs.script_check_files }}",
     "ADK_LIB_TEST_ARTIFACT" => "${{ runner.temp }}/lib-test-artifact",
     "CARGO_PROFILE_DEV_DEBUG" => "0",
@@ -680,8 +693,8 @@ script_check_shard_jobs.each do |job_id, shard|
   expected_raw_shard_job = {
     "name" => "Script checks runner (#{shard})",
     "needs" => "changes",
-    "if" => "${{ !github.event.pull_request.draft && !cancelled() }}",
-    "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
+    "if" => PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}"),
+    "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
     "timeout-minutes" => shard_timeout,
     "steps" => [
       {"uses" => "actions/checkout@v4", "with" => {"fetch-depth" => "0"}},
@@ -718,7 +731,7 @@ writer_wiring_execution = effective_execution(
   writer_wiring_step_index,
 )
 expected_writer_wiring_execution = {
-  "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
+  "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
   "protected_step_inventory" => {
     "protected_indices" => [11, 12],
     "steps_between_protected" => [],
@@ -806,14 +819,15 @@ end
 expected_uploads = {
   "scripts_contracts" => GeneratedArtifactSteps.uploads("pr"),
   "test_evidence" => [{"name" => "Upload PR scope observation", "if" => "${{ !cancelled() }}", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-pr-scope-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/scope-observation.json", "if-no-files-found" => "error", "retention-days" => 14}},
-    {"name" => "Upload census execution evidence", "if" => "${{ steps.audit.outputs.census_evidence_dir != '' }}", "continue-on-error" => true, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "legacy-body-census-test-evidence-${{ github.run_attempt }}", "path" => "${{ steps.audit.outputs.census_evidence_dir }}", "if-no-files-found" => "warn", "retention-days" => 7}}],
+    {"name" => "Upload census execution evidence", "if" => "${{ steps.audit.outputs.census_evidence_dir != '' }}", "continue-on-error" => true, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "legacy-body-census-test-evidence-${{ github.run_attempt }}", "path" => "${{ steps.audit.outputs.census_evidence_dir }}", "if-no-files-found" => "warn", "retention-days" => 7}},
+    PrNextestWiring.proof_upload],
   "rust_build" => [{"name" => "Upload nextest plan", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-plan", "path" => "${{ runner.temp }}/nextest", "if-no-files-found" => "error", "retention-days" => 1}}],
   "rust_tests" => [{"name" => "Upload worker results", "if" => "always()", "timeout-minutes" => 10, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/nextest-result", "if-no-files-found" => "warn", "retention-days" => 7}}],
   "rust_scope" => [{"name" => "Upload worker results", "if" => "always()", "timeout-minutes" => 10, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/nextest-result", "if-no-files-found" => "warn", "retention-days" => 7}}],
 }
 jobs.each do |job_id, job|
   uploads = Array(job["steps"]).select { |step| step.is_a?(Hash) && step["uses"].to_s.start_with?("actions/upload-artifact") }
-  uploads = uploads.reject { |step| (%w[rust_build base_compare pg15_owner_proof lint scripts relay_authority_mutations].include?(job_id) && step == memory_specs.fetch("Upload runner memory")) || (%w[pg15_owner_proof lint].include?(job_id) && step == memory_specs.fetch("Upload runner memory checkpoint")) }
+  uploads = uploads.reject { |step| (%w[rust_build base_compare pg15_owner_proof lint scripts relay_authority_mutations test_non_lib].include?(job_id) && step == memory_specs.fetch("Upload runner memory")) || (%w[pg15_owner_proof lint].include?(job_id) && step == memory_specs.fetch("Upload runner memory checkpoint")) }
   next if job_id == "scripts" || (uploads.empty? && !expected_uploads.key?(job_id))
   unless uploads == expected_uploads[job_id]
     warn "#{path}: artifact uploads must stay in approved jobs with their exact names"
@@ -826,9 +840,9 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "label" => "cross-OS job",
     "name" => 'Fast check + non-PG tests (${{ matrix.os }})',
     "needs" => "changes",
-    "if" => "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}",
+    "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "a684faf2f7569abde75876a770678c3c7208f9f6c3f6f06f4711eb98f469ba6d",
+    "job_sha256" => "1a9430c37b83ee55b411d841144670bdf1699ace19ac19a3d53500dbaf911e92",
     "cargo_steps" => {
       "cargo check" => {
         "commands" => ["cargo check --workspace --all-targets"],
@@ -840,9 +854,9 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "label" => "cross-OS exact targets job",
     "name" => 'Windows exact targets (${{ matrix.os }})',
     "needs" => "changes",
-    "if" => "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}",
+    "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "4d9ff695c9d13d016955896b145475ffb668a8f55568c54809eb2ee0f062bf1c",
+    "job_sha256" => "1f6dc098af3f9055d890d23476d97dd1e5baeaed295dda3efdbab845ee398caa",
     "cargo_steps" => {
       "Writer namespace exact Windows targets" => {
         "commands" => ["./scripts/ci/run-writer-namespace-windows-targets.sh"],
@@ -868,7 +882,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "if" => built_gate,
     "runs_on" => "ubuntu-latest",
     "job_timeout_minutes" => 50,
-    "job_sha256" => "0ba04180c0d6906cac539a3e559e37ca766784e2a5caf1e331038ab55ea74f90",
+    "job_sha256" => "3b1fe7cdcf6917d0026011c3921f546d00defd6ff5243083441253dc02be93f1",
     "cargo_steps" => {
       "Reuse archived lib test binary" => {
         "commands" => ['python3 scripts/ci/lib-test-artifact.py prepare-nextest --source "$RUNNER_TEMP/nextest" --directory "$RUNNER_TEMP/lib-test-artifact"'],
@@ -885,9 +899,9 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "label" => "relay-authority mutations job",
     "name" => "Relay authority mutations (${{ matrix.shard }})",
     "needs" => "changes",
-    "if" => "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}",
+    "if" => PrNextestWiring.cache_gate(relay_gate),
     "runs_on" => "ubuntu-latest",
-    "job_sha256" => "9fca840bff4131995e9c834a78280a86d36236e6780d80ca500eb59d36342085",
+    "job_sha256" => "10b25252f8c361baeca11b48c92b633766da3be9d8c98ff28acadcc815ae0cdf",
     "job_timeout_minutes" => 80,
     "cargo_steps" => {
       "Fetch Cargo dependencies" => {
@@ -1049,6 +1063,8 @@ nightly_jobs = cached_yaml(nightly_path).fetch("jobs", {})
 errors = []
 expected_concurrency = {"group" => 'ci-main-${{ github.ref }}', "cancel-in-progress" => false}
 errors << "main must retain its per-ref concurrency with cancel-in-progress disabled" unless main["concurrency"] == expected_concurrency
+reuse_shape = Digest::SHA256.hexdigest(JSON.generate(canonical_yaml(main_jobs["reuse_pr_sweep"])))
+errors << "main must retain the exact PR sweep verifier and artifact publication" unless reuse_shape == PrNextestWiring::MAIN_REUSE_JOB_SHA
 tests_name = "Non-lib tests and doctests"
 {"lint" => "Main lint and non-lib tests", "test_non_lib" => "Main non-lib tests"}.each do |job_id, name|
   job = main_jobs[job_id]
@@ -1057,7 +1073,10 @@ tests_name = "Non-lib tests and doctests"
     next
   end
   errors << "job #{job_id} must be named #{name.inspect}" unless job["name"] == name
-  %w[needs if continue-on-error strategy].each { |key| errors << "job #{job_id} must not set #{key}" if job.key?(key) }
+  %w[continue-on-error strategy].each { |key| errors << "job #{job_id} must not set #{key}" if job.key?(key) }
+  unless job["needs"] == "reuse_pr_sweep" && job["if"] == PrNextestWiring::MAIN_SWEEP_GATE
+    errors << "job #{job_id} must run when no PR sweep was reused"
+  end
   Array(job["steps"]).each do |step|
     next unless step.is_a?(Hash)
     next if memory_specs.key?(step["name"])
@@ -1111,19 +1130,23 @@ expected_tests = {"name" => tests_name, "shell" => "bash", "env" => {"CARGO_PROF
 test_steps = Array(main_jobs.dig("test_non_lib", "steps"))
 errors << "job test_non_lib must retain the exact non-lib tests and doctests step" unless test_steps.select { |step| step.is_a?(Hash) && step["name"] == tests_name } == [expected_tests]
 errors << "job test_non_lib must cap concurrent Cargo builds at two" unless main_jobs.dig("test_non_lib", "env", "CARGO_BUILD_JOBS") == "2"
+if main_jobs["test_non_lib"].is_a?(Hash)
+  expected_pr = main_jobs["test_non_lib"].merge("name" => "Non-lib tests", "needs" => "changes", "if" => PrNextestWiring::NON_LIB_GATE)
+  errors << "PR non-lib tests and doctests must match the main sweep" unless pr_jobs["test_non_lib"] == expected_pr
+end
 jobs_outside_non_lib = main_jobs.reject { |job_id, _| job_id == "test_non_lib" }.merge("PR lint" => pr_jobs["lint"])
 jobs_outside_non_lib.each do |job_id, job|
   next unless job.is_a?(Hash)
 
   if Array(job["steps"]).any? { |step| step.is_a?(Hash) && (step["name"] == tests_name || step["run"].to_s.match?(/\bcargo test\s+(?:--bins\b|--doc\b)/)) }
-    errors << "#{job_id} must keep non-lib tests and doctests in the main self-hosted job"
+    errors << "#{job_id} must keep non-lib tests and doctests in the dedicated job"
   end
 end
 # Main and Nightly each run a full sweep with their own job layout and retry policy.
 built_gate = "${{ !cancelled() && needs.rust_build.result == 'success' }}"
 baseline_upload = {"name" => "Upload nextest baseline", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-baseline", "path" => "${{ runner.temp }}/nextest/plan/plan.json", "if-no-files-found" => "error", "retention-days" => 14}}
 role_free = ->(job, role_step) { job.reject { |key, _| %w[needs if].include?(key) }.merge("steps" => Array(job["steps"]).reject { |step| role_step && step.is_a?(Hash) && step["name"] == role_step }) }
-{"rust_build" => [nil, nil], "rust_tests" => ["rust_build", built_gate], "test_evidence" => [%w[rust_build rust_tests], built_gate]}.each do |job_id, (needs, gate)|
+{"rust_build" => ["reuse_pr_sweep", PrNextestWiring::MAIN_SWEEP_GATE], "rust_tests" => ["rust_build", built_gate], "test_evidence" => [%w[rust_build rust_tests], built_gate]}.each do |job_id, (needs, gate)|
   main_job, pr_job = main_jobs[job_id], pr_jobs[job_id]
   unless main_job.is_a?(Hash) && pr_job.is_a?(Hash)
     errors << "job #{job_id} must exist in both workflows"
@@ -1413,11 +1436,13 @@ if retired_runner_reference?(document) || implicit_retired_reference
   exit 1
 end
 jobs.each do |job_id, job|
-  allowed_runner = if path == pr_path && PrNextestWiring::GCP_PR_JOBS.include?(job_id)
-    PrNextestWiring::GCP_PR_RUNNER
+  allowed_runner = if path == pr_path && PrNextestWiring::SCRIPT_JOBS.include?(job_id)
+    PrNextestWiring::SCRIPTS_RUNNER
+  elsif path == pr_path && PrNextestWiring::WORKER_JOBS.include?(job_id)
+    PrNextestWiring::WORKER_RUNNER
   elsif job_id == "rust_build" && [main_path, pr_path].include?(path)
     wsl_rust_build_runner
-  elsif job_id == "test_non_lib" && path == main_path
+  elsif job_id == "test_non_lib" && [main_path, pr_path].include?(path)
     wsl_non_lib_test_runner
   end
   next if job.is_a?(Hash) && allowed_runner && job["runs-on"] == allowed_runner

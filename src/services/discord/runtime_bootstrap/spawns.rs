@@ -466,6 +466,14 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                         "  [{ts}] 🔄 restart_pending detected — quick exit after persisting {queue_count} queued item(s)"
                     );
                     if finish_deferred_restart(&shared_for_deferred, shutdown_permit) {
+                        // Settle recorded turns before the receipt lets deployment replace us.
+                        #[cfg(unix)]
+                        let _agy_drain = crate::services::stream_json_cli::child_ownership::drain_for_restart()
+                            .await
+                            .unwrap_or_else(|error| {
+                            tracing::error!(%error, "deferred restart agy shutdown did not settle");
+                            std::process::exit(1);
+                        });
                         match commit_deferred_restart_sentinel(
                             &root,
                             &provider_for_deferred,

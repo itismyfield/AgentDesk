@@ -8,6 +8,7 @@ use crate::services::discord::recovery_engine::herdr_reader::{
 };
 use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+use crate::test_support::wait::recv_within;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 struct IntakeGate {
@@ -273,7 +274,10 @@ fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launc
     fx.finished.store(false, Ordering::SeqCst);
     *fx.cancel.lock().unwrap() = cancel.clone();
     std::thread::scope(|scope| {
-        let executor = scope.spawn(|| {
+        let (completed, completion) = std::sync::mpsc::channel();
+        let running_cancel = cancel.clone();
+        let ports = &ports;
+        scope.spawn(move || {
             let _runtime = runtime.enter();
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(log_root.as_deref());
             let _registry = rig.registry_as_on_this_thread(
@@ -298,46 +302,42 @@ fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launc
                         force_fresh: false,
                         system_prompt: None,
                         model: None,
+                        effort: None,
                         hook_endpoint: Some("http://127.0.0.1:1".into()),
-                        cancel: Some(cancel.clone()),
+                        cancel: Some(running_cancel),
                     },
-                    &ports,
+                    ports,
                     sender,
                 )
             });
             let _: Vec<_> = receiver.try_iter().collect();
             finished.store(true, Ordering::SeqCst);
-            result
+            let _ = completed.send(result);
         });
         let played = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Some(next) = fx.start_provider(&launcher, true) {
-                if wait_for(&fx.finished, "the fresh N2 prompt", || {
+            if let Some(next) = fx.start_provider(&launcher, true)
+                && wait_for(&fx.finished, "the fresh N2 prompt", || {
                     fx.rig.sends().len() == 4
-                }) {
-                    let session = &next.session;
-                    append(
-                        &next.path,
-                        &[
-                            json!({"type":"user", "sessionId":session, "message":{"role":"user", "content":prompt}}),
-                            json!({"type":"assistant", "sessionId":session, "message":{"role":"assistant", "stop_reason":"end_turn", "content":[{"type":"text", "text":"답"}]}}),
-                            json!({"type":"system", "subtype":"turn_duration", "sessionId":session}),
-                        ],
-                    );
-                    *started.lock().unwrap() = Some(next);
-                }
+                })
+            {
+                let session = &next.session;
+                let timestamp = chrono::Utc::now().to_rfc3339();
+                append(
+                    &next.path,
+                    &[
+                        json!({"type":"user", "sessionId":session, "timestamp":timestamp, "message":{"role":"user", "content":prompt}}),
+                        json!({"type":"assistant", "sessionId":session, "message":{"role":"assistant", "stop_reason":"end_turn", "content":[{"type":"text", "text":"답"}]}}),
+                        json!({"type":"system", "subtype":"stop_hook_summary", "sessionId":session}),
+                    ],
+                );
+                *started.lock().unwrap() = Some(next);
             }
+            recv_within(&completion, LIMIT)
         }));
-        let deadline = Instant::now() + LIMIT;
-        while played.is_ok() && !fx.finished.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if played.is_err() || !fx.finished.load(Ordering::SeqCst) {
+        let result = played.unwrap_or_else(|panic| {
             cancel.cancelled.store(true, Ordering::SeqCst);
-        }
-        let result = executor.join().unwrap();
-        if let Err(panic) = played {
             std::panic::resume_unwind(panic);
-        }
+        });
         assert_eq!(result, Ok(()));
     });
     assert_eq!(
@@ -544,6 +544,7 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
         case.fx.rig.sends()[2]["text"],
         format!("\u{1b}[200~{}\u{1b}[201~", dequeued.text)
     );
+    assert_eq!(case.fx.rig.sends()[3]["keys"], json!(["enter"]));
 }
 
 #[path = "root_replaced_recovery_tests/policy_tests.rs"]

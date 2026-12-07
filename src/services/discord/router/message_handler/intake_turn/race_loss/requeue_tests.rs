@@ -1,16 +1,5 @@
 use super::*;
 
-struct EnvReset(Option<std::ffi::OsString>);
-
-impl Drop for EnvReset {
-    fn drop(&mut self) {
-        match self.0.take() {
-            Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-            None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-        }
-    }
-}
-
 fn user_intervention(id: u64, text: &str) -> Intervention {
     Intervention {
         author_id: UserId::new(id),

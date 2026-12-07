@@ -37,14 +37,28 @@ pub fn path(path: &'static str) -> Span {
 }
 
 pub fn record_outcome(path: &'static str, outcome: &'static str) {
+    production().counts().record_outcome(path, outcome);
+}
+
+pub fn record_owner_refresh(
+    path: &'static str,
+    outcome: &'static str,
+    pool_wait_us: u64,
+    execution_us: Option<u64>,
+) {
     let mut counts = production().counts();
-    *counts
-        .paths
-        .entry(path.into())
-        .or_default()
-        .outcomes
-        .entry(outcome)
-        .or_default() += 1;
+    counts.record_outcome(path, outcome);
+    let counts = &mut counts.owner_refresh;
+    let timed_out = u64::from(outcome == "timeout");
+    counts.attempts += 1;
+    counts.pool_wait_us += pool_wait_us;
+    if let Some(execution_us) = execution_us {
+        counts.executions += 1;
+        counts.execution_us += execution_us;
+        counts.execution_timeouts += timed_out;
+    } else {
+        counts.pool_timeouts += timed_out;
+    }
 }
 
 /// Runs `work` while sampling the runtime pool on its own timer. Sampling never borrows a
@@ -117,6 +131,7 @@ fn census_json(census: Option<&Census>, pool: Option<&PgPool>) -> Value {
         "pressure_snapshot": pressure,
         "pool_samples": sampled.map(|counts| &counts.samples),
         "last_yield": sampled.and_then(|counts| counts.last_yield.as_ref()),
+        "owner_refresh": counts.as_ref().map(|counts| counts.owner_refresh).unwrap_or_default(),
     })
 }
 
@@ -137,6 +152,7 @@ struct Counts {
     sql: HashMap<u64, SqlCounts>,
     paths: HashMap<Arc<str>, PathCounts>,
     overflow_events: u64,
+    owner_refresh: OwnerRefreshCounts,
     // Live pg_path spans per path: callers that are waiting for or using a connection.
     open: HashMap<Arc<str>, u64>,
     // Samples and the yield stack belong to this pool; health drops them for any other pool.
@@ -144,6 +160,28 @@ struct Counts {
     samples: VecDeque<Value>,
     yielding: bool,
     last_yield: Option<Value>,
+}
+
+impl Counts {
+    fn record_outcome(&mut self, path: &'static str, outcome: &'static str) {
+        *self
+            .paths
+            .entry(path.into())
+            .or_default()
+            .outcomes
+            .entry(outcome)
+            .or_default() += 1;
+    }
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+struct OwnerRefreshCounts {
+    attempts: u64,
+    executions: u64,
+    pool_wait_us: u64,
+    execution_us: u64,
+    pool_timeouts: u64,
+    execution_timeouts: u64,
 }
 
 #[derive(Clone, Default, Serialize)]

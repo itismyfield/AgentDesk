@@ -251,7 +251,7 @@ Herdr는 본문 paste+Enter를 이미 지원하며 owner용 busy leaf도 이미 
 기존 GREEN 증거는 **이 레인에서 실행하지 않았고 소스 계약만 조사**했다.
 
 - `effect/herdr_tests.rs:222 owner_herdr_busy_claude_writes_the_bound_pane_once`; `:237 owner_herdr_enter_without_receipt_is_delivered_once`; `:251 owner_herdr_foreign_pane_gets_no_content`; `:281 owner_herdr_parks_a_visible_draft_before_the_payload_starts`; `:306 owner_herdr_modal_holds_the_front_without_a_key`; `:347 the_tmux_owner_parks_only_what_the_herdr_owner_parks`.
-- `provider_dispatch/owner_input_herdr_tests.rs`의 `owned_herdr_claude_idle_writes_the_bound_source_once`(시험 정리로 삭제됨)는 provider hook 직접 시험. 실제 execute_owned late registration의 Herdr busy 진입은 덮지 않는다.
+- `owned_herdr_claude_idle_writes_the_bound_source_once`(시험 정리로 삭제됨)는 provider hook 직접 시험. 실제 execute_owned late registration의 Herdr busy 진입은 덮지 않는다.
 - 수정 전 RED 새 계약: real Herdr socket rig+V2 owner로 `execute_owned` 실제 경로 진입, Bound+same nonce verified source, busy JSONL+empty busy ANSI 준비. native end 레코드를 절대 추가하지 않고 1 paste+1 Enter, settled/empty original queue, 또 wake해도 추가 send 0. 현재 코드에서는 HerdrIdle→composer 10초 거부/0 sends가 되어 RED.
 - intake early busy에 대한 RED: Herdr bound busy diagnostic이 생긴 뒤 `into_busy_pane`를 호출하는 실제 intake seam, 동일 no-native-end/2 sends 단언. 단순 `queued_head_covers=true` 단위시험은 결함을 잡지 못한다.
 - race 계약: initially idle→등록 직전 native busy; formerly busy→send 직전 idle; unknown/missing transcript; old binding/new nonce; modal recover while native turn stays busy; restart restore original before actor registry exists; post-paste gate refusal/ACK loss는 재전송 0.

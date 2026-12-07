@@ -533,9 +533,7 @@ pub fn parse_restart_dcserver_report_context(
             "--report-provider" => {
                 let raw = args
                     .get(i + 1)
-                    .ok_or_else(|| {
-                        "--report-provider requires one of: claude, codex, qwen".to_string()
-                    })?
+                    .ok_or_else(|| "--report-provider requires one of: claude, codex".to_string())?
                     .clone();
                 report_provider = Some(raw);
                 i += 2;
@@ -566,7 +564,7 @@ pub fn parse_restart_dcserver_report_context(
         (Some(provider_raw), Some(channel_id), current_msg_id) => {
             let provider = ProviderKind::from_str(&provider_raw).ok_or_else(|| {
                 format!(
-                    "invalid value for --report-provider: {} (expected claude, codex, or qwen)",
+                    "invalid value for --report-provider: {} (expected claude or codex)",
                     provider_raw
                 )
             })?;
@@ -900,7 +898,7 @@ pub fn handle_dcserver(token: Option<String>) {
         std::process::exit(1)
     });
     #[cfg(unix)]
-    let replay_restart = singleton.recovery_root();
+    let replay_restart = startup::initialize_agy_ownership(&singleton);
     #[cfg(not(unix))]
     let replay_restart = None;
 

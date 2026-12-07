@@ -3,15 +3,6 @@
 //! prompt at the producer and bridge.
 
 use super::super::*;
-use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-
-/// The Discord, API and workspace fixtures every cell of one creator shares.
-struct Fixture<'a> {
-    mock: &'a discord_mock::DiscordMockState,
-    api: &'a crate::services::discord::admin_host_guard::tests::Recorder,
-    shared: &'a Arc<SharedData>,
-    workspace: &'a std::path::Path,
-}
 
 type OwnerReport = (
     u64,

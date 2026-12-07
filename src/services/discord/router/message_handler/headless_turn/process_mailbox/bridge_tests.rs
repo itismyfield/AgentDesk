@@ -86,11 +86,12 @@ impl TurnGateway for RecordingDirectGateway {
 }
 
 /// After two agy rollover parts, a Done starting with them (newlines aside) sends only the rest and
-/// ends the turn; one that changed them is replayed whole. Grok's last-message Done keeps the stream.
+/// ends the turn; one that changed them is replayed whole.
 #[tokio::test]
 async fn stream_json_long_done_keeps_frozen_parts_only_when_it_starts_with_them() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let cases: [(ProviderKind, fn(&str) -> String, bool); 6] = [
+    type DoneCase = (ProviderKind, fn(&str) -> String, bool);
+    let cases: [DoneCase; 5] = [
         (ProviderKind::Antigravity, |b| b.to_owned(), false),
         (
             ProviderKind::Antigravity,
@@ -108,7 +109,6 @@ async fn stream_json_long_done_keeps_frozen_parts_only_when_it_starts_with_them(
             |b| b.replacen("\n05 ", "\n    05 ", 1),
             true,
         ),
-        (ProviderKind::Grok, |_| "SHORT".into(), false),
     ];
     for (provider, done, replay) in cases {
         with_isolated_runtime_root(|| long_done_after_frozen_parts(provider, done, replay)).await;

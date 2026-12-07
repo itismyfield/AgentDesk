@@ -418,12 +418,15 @@ async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg(
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let (provider, channel) = (ProviderKind::Grok, serenity::ChannelId::new(8_518_101));
+    let (provider, channel) = (
+        ProviderKind::Antigravity,
+        serenity::ChannelId::new(8_518_101),
+    );
     set_preferred(&pool, "offline", 45, &[]).await;
     armed_tenure(&shared, &provider);
     let (message, queued) =
         sweep::history_sweep_for_tests(root.path(), &shared, &provider, channel).await;
-    set_preferred(&pool, "online", 0, &["grok"]).await;
+    set_preferred(&pool, "online", 0, &["antigravity"]).await;
     let asked_back = !tenure_gate::sweep_allowed(&shared, &provider).await;
     let persisted = hand_back(&shared, &provider, channel.get()).await;
     pool.close().await;
@@ -486,7 +489,7 @@ async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let (provider, channel) = (ProviderKind::Qwen, serenity::ChannelId::new(8_518_111));
+    let (provider, channel) = (ProviderKind::Codex, serenity::ChannelId::new(8_518_111));
     set_preferred(&pool, "online", 5, &[]).await;
     armed_tenure(&shared, &provider);
     let (message, _) =

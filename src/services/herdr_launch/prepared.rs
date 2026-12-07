@@ -35,7 +35,8 @@ pub(super) async fn create(
         let witness = permit.witness().clone();
         let request = UserDefaultCreateRequest {
             endpoint: endpoint.clone(),
-            label: workspace_marker(&owner.logical_key, nonce),
+            label: owner.logical_key.clone(),
+            nonce: nonce.to_owned(),
             cwd: command.cwd,
             command: command.command,
             permit,
@@ -63,7 +64,8 @@ pub(super) async fn create(
         let witness = restore_off_witness.clone();
         let request = HerdrCreateRequest {
             endpoint: endpoint.clone(),
-            label: workspace_marker(&owner.logical_key, nonce),
+            label: owner.logical_key.clone(),
+            nonce: nonce.to_owned(),
             cwd: command.cwd,
             command: command.command,
             restore_off_witness,

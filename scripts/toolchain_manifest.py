@@ -193,21 +193,6 @@ def tool_inventory() -> tuple[ToolSpec, ...]:
     specs.extend(
         [
             ToolSpec(
-                "opencode",
-                "opencode",
-                "installer",
-                "hygiene",
-                "command",
-                ("opencode", "--version"),
-                "npm",
-                "opencode-ai",
-                "command",
-                ("opencode", "upgrade"),
-                "opencode",
-                "only update hosts where the optional provider is installed",
-                "https://github.com/anomalyco/opencode/releases",
-            ),
-            ToolSpec(
                 "memento-mcp",
                 "memento MCP",
                 "remote-service",

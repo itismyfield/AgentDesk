@@ -90,8 +90,10 @@ ResumePerson == Mode \in {"ready-resume-person-after", "ready-resume-no-quiet",
                           "ready-resume-restart-person", "ready-resume-restart-any-timeout",
                           "ready-resume-restart-durable-person", "ready-resume-restart-durable-no-quiet",
                           "ready-resume-restart-durable-turn", "ready-resume-restart-durable-turn-no-quiet"}
-Fresh == InputPreSource \/ ResumeHistory \/ Mode \in {"ready-fresh", "ready-clear", "ready-resume", "ready-late-dialog", "ready-preflight-only"}
-Dialog == Mode \in {"ready-late-dialog", "ready-preflight-only"}
+TrustBefore == Mode = "ready-trust-before"
+Trust == TrustBefore \/ Mode = "ready-trust-fixed"
+Dialog == Trust \/ Mode \in {"ready-late-dialog", "ready-preflight-only"}
+Fresh == InputPreSource \/ ResumeHistory \/ Dialog \/ Mode \in {"ready-fresh", "ready-clear", "ready-resume"}
 Permission == Mode \in {"ready-permission-later", "ready-permission-poison"}
 Race == Mode \in {"ready-race", "ready-no-revalidate"}
 Blind == Mode \in {"ready-unread", "ready-permanent-unread", "ready-draft-bypass", "ready-clear-unread"}
@@ -149,6 +151,7 @@ Initial ==
      stashRoundTrips |-> 0,
      badIdleRunning |-> FALSE, badDraft |-> FALSE, badEarly |-> FALSE,
      dialog |-> IF Dialog THEN "Boot" ELSE "None", dialogKeys |-> 0,
+     trustNoEnter |-> FALSE, trustMoves |-> 0,
      permissionStage |-> 0, poisoned |-> FALSE,
      badCompact |-> FALSE, badContinuation |-> FALSE,
      ledgerCurrent |-> Mode # "ready-dual-stale-ledger",
@@ -217,11 +220,28 @@ ClearRetire ==
                      !.oldBinding = IF Mode = "ready-clear-split" THEN FALSE ELSE @,
                      !.oldCursor = IF Mode = "ready-clear-drop-cursor" THEN 0 ELSE @,
                      !.badClear = @ \/ ~r.clearProof]
-PollDialog ==
-    /\ Dialog /\ r.phase = "Booting"
+PollStartup ==
+    /\ ~Trust
     /\ r.dialog = "Boot" \/ (r.dialog = "Picker" /\ Mode # "ready-preflight-only")
     /\ r' = [r EXCEPT !.dialog = IF @ = "Boot" THEN "Picker" ELSE "Dismissed",
                      !.dialogKeys = IF r.dialog = "Picker" THEN @ + 1 ELSE @]
+PollTrust ==
+    /\ Trust
+    /\ CASE r.dialog = "Boot" ->
+               \E shown \in {"No", "Yes", "Unread"} : r' = [r EXCEPT !.dialog = shown]
+         [] r.dialog = "No" ->
+               IF TrustBefore
+               THEN r' = [r EXCEPT !.dialog = "Exited", !.dialogKeys = @ + 1, !.trustNoEnter = TRUE]
+               ELSE IF r.trustMoves < 5
+                    THEN r' = [r EXCEPT !.dialog = "Moved", !.trustMoves = @ + 1]
+                    ELSE r' = [r EXCEPT !.dialog = "Unread"]
+         [] r.dialog = "Moved" ->
+               \E shown \in {"Yes", "No", "Unread", "Replaced"} : r' = [r EXCEPT !.dialog = shown]
+         [] r.dialog = "Yes" -> r' = [r EXCEPT !.dialog = "Dismissed", !.dialogKeys = @ + 1]
+         [] OTHER -> FALSE
+PollDialog ==
+    /\ Dialog /\ r.phase = "Booting"
+    /\ PollStartup \/ PollTrust
 PermissionRecord ==
     /\ Permission /\ r.permissionStage < 3 /\ r.phase = "Running"
     /\ r' = [r EXCEPT !.permissionStage = @ + 1, !.terminal = 0,
@@ -570,6 +590,11 @@ ManagedDraftPreserved == ManagedStash =>
     (r.human /\ r.draft = "Person" /\
      r.stashRoundTrips = Cardinality({i \in Ids : r.effects[i] > 0}))
 NoEarlyInput == ~r.badEarly
+TrustNoEnterOnNo == ~r.trustNoEnter
+TrustConfirmAtMostOnce == r.dialogKeys <= 1
+TrustNoPayloadBeforeConfirm == Trust =>
+    (r.dialog # "Dismissed" => \A i \in Ids : r.writes[i] = 0)
+TrustConfirmedEventuallySends == Trust => (r.dialog = "Dismissed" ~> r.writes[1] = 1)
 NoClearAuthorityViolation == ~r.badClear
 CompactAfterStopIdle == ~r.badCompact
 CompactKeysUseApprovedExecution == r.compactKeys > 0 => r.compactKeyEpoch = r.compactEpoch

@@ -22,16 +22,15 @@ pub struct CheckProviderBody {
 }
 
 /// POST /api/onboarding/check-provider
-/// Checks if a CLI provider (claude/codex/qwen) is installed and authenticated.
+/// Checks if a CLI provider (claude/codex) is installed and authenticated.
 pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<serde_json::Value>) {
     let cmd = match body.provider.as_str() {
         "claude" => "claude",
         "codex" => "codex",
-        "qwen" => "qwen",
         _ => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": "provider must be 'claude', 'codex', or 'qwen'"})),
+                Json(json!({"error": "provider must be 'claude' or 'codex'"})),
             );
         }
     };
@@ -78,10 +77,8 @@ pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<serde_
         .map(|home| {
             let config_dir = if cmd == "claude" {
                 home.join(".claude")
-            } else if cmd == "codex" {
-                home.join(".codex")
             } else {
-                home.join(".qwen")
+                home.join(".codex")
             };
             config_dir.is_dir()
         })
@@ -111,14 +108,17 @@ pub struct GeneratePromptBody {
     pub provider: Option<String>,
 }
 
+fn prompt_generation_provider(requested: Option<&str>) -> ProviderKind {
+    requested
+        .filter(|provider| !provider.trim().is_empty())
+        .map(ProviderKind::from_str_or_unsupported)
+        .unwrap_or(ProviderKind::Claude)
+}
+
 /// POST /api/onboarding/generate-prompt
 /// Generates a system prompt for a custom agent using the local CLI.
 pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<serde_json::Value>) {
-    let provider = body
-        .provider
-        .as_deref()
-        .and_then(ProviderKind::from_str)
-        .unwrap_or(ProviderKind::Claude);
+    let provider = prompt_generation_provider(body.provider.as_deref());
 
     let instruction = format!(
         "다음 AI 에이전트의 시스템 프롬프트를 한국어로 작성해줘.\n\
@@ -164,4 +164,19 @@ pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<serd
         StatusCode::OK,
         Json(json!({ "prompt": fallback, "source": "template" })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_generation_rejects_explicit_retired_providers_at_execution_boundary() {
+        for requested in ["qwen", "grok"] {
+            let provider = prompt_generation_provider(Some(requested));
+            assert_eq!(provider, ProviderKind::Unsupported(requested.to_string()));
+            assert!(provider.execution_adapter().is_none());
+        }
+        assert_eq!(prompt_generation_provider(None), ProviderKind::Claude);
+    }
 }
