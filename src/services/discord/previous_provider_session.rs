@@ -5,9 +5,9 @@ use poise::serenity_prelude::ChannelId;
 use super::{SharedData, session_locator};
 use crate::db::dispatched_sessions::{ProviderSessionIds, load_provider_session_ids_pg};
 use crate::db::session_transcripts::PreviousProviderSession;
-use crate::services::dispatched_sessions::selected_provider_session;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{binding_context, hosted_source};
+use adk_engine::services::session_selector_validity::selected_provider_session;
 
 #[derive(Default)]
 pub(super) struct Selection<'a> {
