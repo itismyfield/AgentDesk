@@ -32,7 +32,9 @@ use crate::services::session_host::herdr_registry_for_test::{
 };
 
 pub use super::herdr_termination_rig_socket::{LAUNCHED_PANE, SINGLE_PANE_TERMINATION};
-use super::herdr_termination_rig_socket::{PANE, PROVIDER, SHELL, Server, join_for_cleanup, serve};
+use super::herdr_termination_rig_socket::{
+    PANE, PROVIDER, PlacedWorkspace, SHELL, Server, join_for_cleanup, serve,
+};
 
 pub const NODE: &str = "mac-mini";
 pub const EXECUTION: &str = NONCE;
@@ -494,9 +496,15 @@ impl P11TerminationRig {
         *self.server.process_info.lock().unwrap() = Some(reply);
     }
 
-    pub fn show_placed(&self, logical: &str, nonce: &str, live: bool) {
-        let label = crate::services::herdr_launch::workspace_marker(logical, nonce);
-        *self.server.workspace_label.lock().unwrap() = Some(label);
+    pub fn show_placed(&self, logical: &str, nonce: &str, token: Option<&str>, live: bool) {
+        let label = match token {
+            Some(_) => logical.to_owned(),
+            None => crate::services::herdr_launch::workspace_marker(logical, nonce),
+        };
+        *self.server.placed_workspace.lock().unwrap() = Some(PlacedWorkspace {
+            label,
+            token: token.map(str::to_owned),
+        });
         self.server.gone.store(false, Ordering::SeqCst);
         let env = if live {
             let context =

@@ -272,6 +272,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
     let request = HerdrCreateRequest {
         endpoint: launch.clone(),
         label: "foreign-workspace".into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: scratch.path().into(),
         command: "bash /run/launch.sh".into(),
         restore_off_witness: witness.clone(),
@@ -287,6 +288,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
     let residue = Residue {
         pane_id: "foreign-pane".into(),
         label: "foreign-workspace".into(),
+        token: None,
         root: crate::db::dispatched_sessions::hosted_execution::ProcessStamp {
             pid: 42,
             start: "darwin:1000.0".into(),
