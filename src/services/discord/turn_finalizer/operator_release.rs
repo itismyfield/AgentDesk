@@ -71,6 +71,7 @@ pub struct OperatorRelease {
     pub request: ReleaseRequest,
     pub mailbox: Option<ChannelMailboxHandle>,
     pub observed_before: Instant,
+    pub hold_bound_receipt: Option<std::path::PathBuf>,
     pub clear_outcome: Arc<OnceLock<inflight::GuardedClearOutcome>>,
 }
 
@@ -238,7 +239,7 @@ pub async fn release_on(
     channel: ChannelId,
     request: ReleaseRequest,
 ) -> Result<serde_json::Value, LeaseError> {
-    release_on_actor(shared, provider, channel, request, None).await
+    release_on_actor(shared, provider, channel, request, None, None).await
 }
 
 #[cfg(unix)]
@@ -265,14 +266,22 @@ pub async fn release_for_hold_bound(
     channel: ChannelId,
     mailbox: &ChannelMailboxHandle,
     expected: LeaseIdentity,
+    receipt: std::path::PathBuf,
 ) -> Result<bool, String> {
     let request = ReleaseRequest {
         expected,
         reason: "input_hold_bound".into(),
     };
-    let response = release_on_actor(shared, provider, channel, request, Some(mailbox))
-        .await
-        .map_err(|error| error.to_string())?;
+    let response = release_on_actor(
+        shared,
+        provider,
+        channel,
+        request,
+        Some(mailbox),
+        Some(receipt),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     Ok(response["released"].as_bool() == Some(true))
 }
 
@@ -282,6 +291,7 @@ async fn release_on_actor(
     channel: ChannelId,
     request: ReleaseRequest,
     mailbox: Option<&ChannelMailboxHandle>,
+    hold_bound_receipt: Option<std::path::PathBuf>,
 ) -> Result<serde_json::Value, LeaseError> {
     if request.reason.trim().is_empty() {
         return Err("operator reason is required".into());
@@ -333,6 +343,7 @@ async fn release_on_actor(
     let event = TerminalEvent::OperatorRelease(Box::new(OperatorRelease {
         request,
         mailbox: mailbox.cloned(),
+        hold_bound_receipt,
         observed_before: Instant::now(),
         clear_outcome: clear_outcome.clone(),
     }));
@@ -438,6 +449,7 @@ impl OperatorRelease {
         if strict && !is_current_actor(shared, key.channel_id, &handle) {
             return None;
         }
+        let commit = self.hold_bound_commit(provider, key, row.as_ref());
         let result = handle
             .release_turn_lease_if_matches(
                 MessageId::new(key.user_msg_id),
@@ -448,11 +460,38 @@ impl OperatorRelease {
                     provider,
                     key.channel_id,
                 ),
+                commit,
             )
             .await;
+        if let Some(error) = &result.persistence_error {
+            tracing::warn!(channel_id = key.channel_id.get(), %error, "operator lease release refused");
+        }
         result.removed_token.as_ref()?;
         handle.recovery_done().mark_done();
-        let cleared = match row.as_ref() {
+        let cleared = if let Some(outcome) = self.clear_outcome.get() {
+            *outcome
+        } else {
+            self.clear_projection(provider, key, row.as_ref(), strict)
+        };
+        let _ = self.clear_outcome.set(cleared);
+        #[cfg(any(test, feature = "test-support"))]
+        pause_operator_claim().await;
+        tracing::warn!(channel_id = key.channel_id.get(), turn_id = key.user_msg_id,
+            turn_nonce = %self.request.expected.turn_nonce, generation = key.generation,
+            reason = %self.request.reason, inflight_clear = ?cleared,
+            settlement = "operator_released", provider_terminal_confirmed = false,
+            "operator_turn_lease_released");
+        Some(result)
+    }
+
+    fn clear_projection(
+        &self,
+        provider: &ProviderKind,
+        key: TurnKey,
+        row: Option<&inflight::InflightTurnState>,
+        strict: bool,
+    ) -> inflight::GuardedClearOutcome {
+        match row {
             Some(row) => inflight::clear_inflight_state_for_captured_episode(
                 provider,
                 key.channel_id.get(),
@@ -470,16 +509,39 @@ impl OperatorRelease {
                 &self.request.expected.turn_nonce,
                 strict,
             ),
-        };
-        let _ = self.clear_outcome.set(cleared);
-        #[cfg(any(test, feature = "test-support"))]
-        pause_operator_claim().await;
-        tracing::warn!(channel_id = key.channel_id.get(), turn_id = key.user_msg_id,
-            turn_nonce = %self.request.expected.turn_nonce, generation = key.generation,
-            reason = %self.request.reason, inflight_clear = ?cleared,
-            settlement = "operator_released", provider_terminal_confirmed = false,
-            "operator_turn_lease_released");
-        Some(result)
+        }
+    }
+
+    fn hold_bound_commit(
+        &self,
+        provider: &ProviderKind,
+        key: TurnKey,
+        row: Option<&inflight::InflightTurnState>,
+    ) -> Option<crate::services::turn_orchestrator::ReleaseCommit> {
+        #[cfg(unix)]
+        {
+            let receipt = self.hold_bound_receipt.clone()?;
+            let provider = provider.clone();
+            let nonce = self.request.expected.turn_nonce.clone();
+            let outcome = self.clear_outcome.clone();
+            let expected = row.map(inflight::InflightTurnIdentity::from_state);
+            Some(Box::new(move || {
+                let cleared = inflight::clear_store::identity::commit_hold_bound_release(
+                    &provider,
+                    key.channel_id.get(),
+                    (key.user_msg_id, &nonce),
+                    expected.as_ref(),
+                    &receipt,
+                )?;
+                let _ = outcome.set(cleared);
+                Ok(())
+            }))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (provider, key, row);
+            None
+        }
     }
 }
 

@@ -194,24 +194,6 @@ pub fn fsync_parent_and_ancestors(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Sync the contents before the caller commits, then publish and sync the directories.
-pub fn prepare_durable_publish<'a>(
-    path: &'a Path,
-    data: &str,
-) -> Result<impl FnOnce() -> Result<(), String> + use<'a>, String> {
-    let error = |failure: crate::domain::atomic_write::NotPublished| {
-        super::classify_io_error(failure.stage.prefix(), failure.error)
-    };
-    let prepared = crate::domain::atomic_write::prepare(path, data).map_err(error)?;
-    Ok(move || {
-        prepared.publish().map_err(error)?;
-        if let Err(error) = fsync_parent_and_ancestors(path) {
-            tracing::warn!(path = %path.display(), %error, "published file directory sync failed");
-        }
-        Ok(())
-    })
-}
-
 /// Flushes the parent after a successful removal so a crash cannot bring the file back; a
 /// failure is only logged, because the removal already happened.
 pub fn sync_removed(path: &Path) {

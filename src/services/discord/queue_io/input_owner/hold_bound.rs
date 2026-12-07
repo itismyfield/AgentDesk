@@ -355,7 +355,7 @@ async fn release_and_record(
         tracing::warn!(channel_id = channel, message_id = input.message_id, %error, "hold bound notice preparation failed");
         Retry("notice_storage", None)
     };
-    let notice = released_notice::Pending::new(
+    let notice = released_notice::Pending::stage(
         shared,
         &hold.provider,
         channel,
@@ -363,19 +363,18 @@ async fn release_and_record(
         &input.text,
     )
     .map_err(storage_unavailable)?;
-    let prepared = notice.prepare().map_err(storage_unavailable)?;
     match turn_lease::release_for_hold_bound(
         shared,
         &hold.provider,
         id,
         &hold.mailbox,
         expected.clone(),
+        notice.path(),
     )
     .await
     {
         Ok(true) => {
-            let publication = prepared();
-            notice.confirm(shared, &hold.provider, publication);
+            notice.enqueue(shared, &hold.provider);
             Ok((expected, host))
         }
         Ok(false) => Err(Reset("lease_changed")),

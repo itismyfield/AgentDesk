@@ -367,6 +367,7 @@ async fn operator_release_cas_then_successor_keeps_new_turn_and_row() {
             request: request.clone(),
             mailbox: None,
             observed_before: Instant::now(),
+            hold_bound_receipt: None,
             clear_outcome: Default::default(),
         };
         let finish = operator.claim(&shared, &PROVIDER, key).await.unwrap();
@@ -646,6 +647,7 @@ async fn restart_mode_row_still_refuses_operator_inspect_and_release() {
             request,
             mailbox: None,
             observed_before: Instant::now(),
+            hold_bound_receipt: None,
             clear_outcome: Default::default(),
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
@@ -706,6 +708,7 @@ async fn rebind_origin_row_still_refuses_operator_inspect_and_release() {
             request,
             mailbox: None,
             observed_before: Instant::now(),
+            hold_bound_receipt: None,
             clear_outcome: Default::default(),
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
@@ -773,6 +776,7 @@ async fn restart_mode_pinned_token_still_refuses_release_without_any_row() {
             request,
             mailbox: None,
             observed_before: Instant::now(),
+            hold_bound_receipt: None,
             clear_outcome: Default::default(),
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
@@ -904,6 +908,7 @@ async fn claim_refuses_unbound_message_id_without_panic() {
             },
             mailbox: None,
             observed_before: Instant::now(),
+            hold_bound_receipt: None,
             clear_outcome: Default::default(),
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
@@ -981,6 +986,7 @@ async fn operator_release_follow_up_never_latches_a_successor_recovery() {
             request,
             mailbox: None,
             observed_before: Instant::now(),
+            hold_bound_receipt: None,
             clear_outcome: Default::default(),
         };
         let claim = operator.claim(&shared, &PROVIDER, key);

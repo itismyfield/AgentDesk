@@ -287,6 +287,90 @@ mod restart_notice_tests {
     }
 
     #[test]
+    fn hold_bound_target_incident_herdr_replays_notice_after_finalizer_ack_loss_pg() {
+        use crate::services::discord::turn_finalizer::operator_release::OPERATOR_CLAIM_PAUSE;
+        use std::sync::Arc;
+        use std::time::Duration;
+        use tokio::sync::Notify;
+
+        let _root = TestRuntimeRootGuard::with_isolated_config();
+        let channel = 84_346;
+        let capture = Capture::new(channel, WitnessSample::at("herdr", CLAUDE_IDLE));
+        let logs = Logs::default();
+        let _dispatch = tracing::dispatcher::set_default(&logs.dispatch());
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+
+        let first = runtime();
+        let db = first.block_on(async {
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let rig = Rig::open(channel, ProviderKind::Claude, Some(pool.clone()), true).await;
+            let barrier = Arc::new((Notify::new(), Notify::new()));
+            rig.lease(Some(OLD_MESSAGE)).await;
+            tokio::time::pause();
+            rig.hold().await;
+            OPERATOR_CLAIM_PAUSE.with(|slot| *slot.borrow_mut() = Some(barrier.clone()));
+            step(BOUND).await;
+            three_looks().await;
+            let reached = tokio::time::timeout(Duration::from_secs(3), barrier.0.notified()).await;
+            OPERATOR_CLAIM_PAUSE.with(|slot| *slot.borrow_mut() = None);
+            reached.expect("the finalizer did not reach its post-cleanup barrier");
+            assert!(!rig.mailbox.has_active_turn().await.unwrap());
+            assert!(rig.row().is_none());
+            assert_eq!(rig.mailbox.snapshot().await.queue_depth(), 1);
+            assert_eq!(rig.delivered(), 0);
+            tokio::time::resume();
+            assert!(notice_rows(&pool, rig.channel).await.is_empty());
+            assert!(!logs.read().contains("input_hold_bound_released"));
+            pool.close().await;
+            db
+        });
+        drop(first);
+
+        runtime().block_on(async {
+            let pool = db.connect_and_migrate().await;
+            let rig = Rig::open(channel, ProviderKind::Claude, Some(pool.clone()), false).await;
+            let mut events = turn_completion_events::subscribe_turn_completion_events(&rig.shared);
+            super::drive::wake(rig.drive.clone());
+            rig.assert_delivered().await;
+            let successor_message = FRONT_MESSAGE + 1;
+            let successor = rig.lease(Some(successor_message)).await;
+            let before = serde_json::to_value(rig.row()).unwrap();
+
+            crate::services::discord::hold_bound::spawn_notice_recovery(&rig.shared, &rig.provider);
+            until_async(
+                || async { !notice_rows(&pool, rig.channel).await.is_empty() },
+                "the restarted runtime lost the release notice before finalizer ACK",
+            )
+            .await;
+
+            let rows = notice_rows(&pool, rig.channel).await;
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0].1, "hold_bound.released");
+            assert!(rows[0].2.contains(INPUT), "{rows:?}");
+            assert!(rows[0].3, "{rows:?}");
+            let snapshot = rig.mailbox.snapshot().await;
+            assert_eq!(
+                snapshot.active_user_message_id.map(|id| id.get()),
+                Some(successor_message)
+            );
+            assert!(successor.matches_episode_nonce(snapshot.active_turn_nonce.as_deref()));
+            assert_eq!(serde_json::to_value(rig.row()).unwrap(), before);
+            assert_eq!(rig.delivered(), 1);
+            assert_eq!(capture.reads(), 3);
+            assert!(events.try_recv().is_err());
+            assert!(!logs.read().contains("operator_turn_lease_released"));
+            pool.close().await;
+            db.drop().await;
+        });
+    }
+
+    #[test]
     fn hold_bound_target_restart_waiting_notice_persistent_dedupe_pg() {
         let _root = TestRuntimeRootGuard::with_isolated_config();
         let channel = 84_342;

@@ -39,13 +39,11 @@ async fn deliver(pool: &sqlx::PgPool, provider: &str, path: &Path, receipt: &Rec
     )
     .await
     {
-        Ok(_) => match crate::runtime_layout::remove_file_if_present(path) {
-            Ok(true) => runtime_store::sync_removed(path),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "hold bound notice receipt removal failed")
+        Ok(_) => {
+            if let Err(error) = acknowledge(path) {
+                tracing::warn!(path = %path.display(), %error, "hold bound notice receipt removal failed");
             }
-        },
+        }
         Err(error) => tracing::warn!(
             channel_id = receipt.channel, message_id = receipt.message_id, %error,
             "hold bound notice enqueue failed"
@@ -53,14 +51,29 @@ async fn deliver(pool: &sqlx::PgPool, provider: &str, path: &Path, receipt: &Rec
     }
 }
 
+fn acknowledge(path: &Path) -> std::io::Result<()> {
+    if crate::runtime_layout::remove_file_if_present(path)? {
+        runtime_store::sync_removed(path);
+    }
+    if path
+        .extension()
+        .is_some_and(|extension| extension == "pending")
+    {
+        let proof = path.with_extension("released");
+        if crate::runtime_layout::remove_file_if_present(&proof)? {
+            runtime_store::sync_removed(&proof);
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct Pending {
     path: PathBuf,
     receipt: Receipt,
-    data: String,
 }
 
 impl Pending {
-    pub(super) fn new(
+    pub(super) fn stage(
         shared: &SharedData,
         provider: &ProviderKind,
         channel: u64,
@@ -75,59 +88,48 @@ impl Pending {
             excerpt: retained_notice::hold_bound_excerpt(text),
         };
         let data = serde_json::to_string(&receipt).map_err(|error| error.to_string())?;
-        let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
-        Ok(Self {
-            path,
-            receipt,
-            data,
-        })
-    }
-
-    pub(super) fn prepare(&self) -> Result<impl FnOnce() -> Result<(), String> + '_, String> {
-        runtime_store::durable_publish::prepare_durable_publish(&self.path, &self.data)
-    }
-
-    pub(super) fn confirm(
-        self,
-        shared: &SharedData,
-        provider: &ProviderKind,
-        publication: Result<(), String>,
-    ) {
-        let published = match publication {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::error!(path = %self.path.display(), %error, "hold bound notice receipt publish failed");
-                false
-            }
-        };
-        let pool = shared.pg_pool.clone();
-        if published && pool.is_none() {
-            return;
+        let path = dir.join(format!("{}.pending", uuid::Uuid::new_v4()));
+        let status = runtime_store::durable_publish::critical_publish_status(
+            &path,
+            &data,
+            runtime_store::AtomicWriteContext::new(STORE),
+        )?;
+        if !matches!(status, runtime_store::durable_publish::FlushStatus::Flushed) {
+            return Err("hold bound notice staging was not synced".into());
         }
+        Ok(Self { path, receipt })
+    }
+
+    pub(super) fn path(&self) -> PathBuf {
+        self.path.clone()
+    }
+
+    pub(super) fn enqueue(self, shared: &SharedData, provider: &ProviderKind) {
+        let Some(pool) = shared.pg_pool.clone() else {
+            return;
+        };
         let provider = provider.as_str().to_owned();
         crate::services::discord::task_supervisor::spawn_observed(
             "hold_bound_notice",
             async move {
-                if !published {
-                    self.retry_persist().await;
-                }
-                if let Some(pool) = &pool {
-                    deliver(pool, &provider, &self.path, &self.receipt).await;
+                let path = if self.path.with_extension("released").is_file() {
+                    self.path
+                } else {
+                    self.path.with_extension("json")
+                };
+                if path.is_file() {
+                    deliver(&pool, &provider, &path, &self.receipt).await;
                 }
             },
         );
     }
+}
 
-    async fn retry_persist(&self) {
-        while runtime_store::critical_publish(
-            &self.path,
-            &self.data,
-            runtime_store::AtomicWriteContext::new(STORE),
-        )
-        .is_err()
-        {
-            tokio::time::sleep(RETRY).await;
-        }
+async fn committed(path: &Path) -> std::io::Result<bool> {
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some("json") => Ok(true),
+        Some("pending") => tokio::fs::try_exists(path.with_extension("released")).await,
+        _ => Ok(false),
     }
 }
 
@@ -139,7 +141,15 @@ async fn drain(pool: &sqlx::PgPool, provider: &str, dir: &Path) -> std::io::Resu
     };
     while let Some(entry) = entries.next_entry().await? {
         let path = entry.path();
-        if path.extension().is_none_or(|extension| extension != "json") {
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "released")
+            && !tokio::fs::try_exists(path.with_extension("pending")).await?
+        {
+            acknowledge(&path)?;
+            continue;
+        }
+        if !committed(&path).await? {
             continue;
         }
         let receipt = tokio::fs::read(&path).await.and_then(|data| {

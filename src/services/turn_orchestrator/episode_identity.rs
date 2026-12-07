@@ -34,6 +34,8 @@ pub(super) fn turn_nonce_guard_matches(
     }
 }
 
+pub type ReleaseCommit = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
 impl ChannelMailboxHandle {
     /// One policy close on this actor incarnation only; a lost send and a lost reply stay
     /// apart, and neither is retried on another actor.
@@ -106,14 +108,18 @@ impl ChannelMailboxHandle {
         expected_turn_nonce: String,
         active_started_before: Instant,
         persistence: QueuePersistenceContext,
+        commit: Option<ReleaseCommit>,
     ) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            expected_actor: None,
-            expected_user_message_id,
-            active_started_before: Some(active_started_before),
-            turn_nonce_guard: TurnNonceGuard::exact(Some(expected_turn_nonce)),
-            preserve_queue: true,
-            persistence,
+            request: Box::new(FinishIfMatches {
+                expected_actor: None,
+                expected_user_message_id,
+                active_started_before: Some(active_started_before),
+                turn_nonce_guard: TurnNonceGuard::exact(Some(expected_turn_nonce)),
+                preserve_queue: true,
+                commit,
+                persistence,
+            }),
             reply,
         })
         .await
@@ -154,12 +160,15 @@ impl ChannelMailboxHandle {
         persistence: QueuePersistenceContext,
     ) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            expected_actor,
-            expected_user_message_id,
-            active_started_before: Some(active_started_before),
-            turn_nonce_guard: TurnNonceGuard::exact(expected_turn_nonce),
-            preserve_queue: false,
-            persistence,
+            request: Box::new(FinishIfMatches {
+                expected_actor,
+                expected_user_message_id,
+                active_started_before: Some(active_started_before),
+                turn_nonce_guard: TurnNonceGuard::exact(expected_turn_nonce),
+                preserve_queue: false,
+                commit: None,
+                persistence,
+            }),
             reply,
         })
         .await
@@ -183,12 +192,15 @@ impl ChannelMailboxHandle {
         persistence: QueuePersistenceContext,
     ) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            expected_actor: None,
-            expected_user_message_id,
-            active_started_before: None,
-            turn_nonce_guard: TurnNonceGuard::Ignore,
-            preserve_queue: false,
-            persistence,
+            request: Box::new(FinishIfMatches {
+                expected_actor: None,
+                expected_user_message_id,
+                active_started_before: None,
+                turn_nonce_guard: TurnNonceGuard::Ignore,
+                preserve_queue: false,
+                commit: None,
+                persistence,
+            }),
             reply,
         })
         .await
@@ -215,12 +227,15 @@ impl ChannelMailboxHandle {
         persistence: QueuePersistenceContext,
     ) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            expected_actor: None,
-            expected_user_message_id,
-            active_started_before: Some(active_started_before),
-            turn_nonce_guard: TurnNonceGuard::Ignore,
-            preserve_queue: false,
-            persistence,
+            request: Box::new(FinishIfMatches {
+                expected_actor: None,
+                expected_user_message_id,
+                active_started_before: Some(active_started_before),
+                turn_nonce_guard: TurnNonceGuard::Ignore,
+                preserve_queue: false,
+                commit: None,
+                persistence,
+            }),
             reply,
         })
         .await
@@ -238,6 +253,7 @@ impl ChannelMailboxHandle {
 pub(super) struct FinishIfMatches {
     pub(super) expected_actor: Option<Arc<CancelToken>>,
     pub(super) preserve_queue: bool,
+    pub(super) commit: Option<ReleaseCommit>,
     pub(super) expected_user_message_id: MessageId,
     pub(super) active_started_before: Option<Instant>,
     pub(super) turn_nonce_guard: TurnNonceGuard,
@@ -256,6 +272,7 @@ pub(super) fn finish_turn_if_matches(
     let FinishIfMatches {
         expected_actor,
         preserve_queue,
+        commit,
         expected_user_message_id,
         active_started_before,
         turn_nonce_guard,
@@ -270,7 +287,7 @@ pub(super) fn finish_turn_if_matches(
         active_started_before,
         &turn_nonce_guard,
     );
-    if !matches {
+    if !matches || (commit.is_some() && state.cancel_token.is_none()) {
         let has_pending =
             (state.intervention_queue.iter()).any(|item| item.mode == InterventionMode::Soft);
         let unchanged = FinishTurnResult {
@@ -283,7 +300,10 @@ pub(super) fn finish_turn_if_matches(
         reply(unchanged, Vec::new());
         return;
     }
-    if let Err(error) = super::policy_close::admit_control(state, channel_id, preserve_queue) {
+    // Commit only after the actor owns the exact match. No other message can run before token removal.
+    let allowed = super::policy_close::admit_control(state, channel_id, preserve_queue)
+        .and_then(|()| commit.map_or(Ok(()), |commit| commit()));
+    if let Err(error) = allowed {
         reply(
             FinishTurnResult {
                 removed_token: None,
