@@ -840,6 +840,11 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 use crate::services::discord::{queue_io::input_ingress, runtime_store};
                 use crate::test_support::wait::poll_within;
 
+                let _trace = tracing::subscriber::set_default(
+                    tracing_subscriber::fmt()
+                        .with_max_level(tracing::Level::INFO)
+                        .finish(),
+                );
                 prepare_gateway(f).await;
                 f.release.add_permits(1);
                 poll_within(
@@ -909,7 +914,13 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                     "retry even while SELECT 1 succeeds",
                 )
                 .await
-                .unwrap();
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{error}; lookup attempts: {}; SQL: {:?}",
+                        attempts(),
+                        proxy.executions()
+                    )
+                });
                 let previous = attempts();
                 let started = tokio::time::Instant::now();
                 poll_within(
