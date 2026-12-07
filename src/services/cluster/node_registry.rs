@@ -1117,10 +1117,13 @@ mod tests {
             let capabilities = super::super::session_routing::node_capabilities(&config);
             let mut tick = tokio::time::interval(Duration::from_secs(BACKUP_SECS));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // Let the first sample expire, then resume the preferred node's slower cadence.
-            for elapsed in 0..=7 + PREFERRED_SECS {
+            // Observe the first expiry at 8s, then skip the second expiry before publication at 17s.
+            for elapsed in 0..=20 {
                 tick.tick().await;
-                if matches!(elapsed, 0 | 7) || elapsed == 7 + PREFERRED_SECS {
+                if matches!(elapsed, 5..=7 | 14..=16) {
+                    continue;
+                }
+                if matches!(elapsed, 0 | 9 | 17 | 20) {
                     upsert_worker_node(
                         &pool,
                         preferred_id,
@@ -1136,11 +1139,8 @@ mod tests {
                     .unwrap();
                 }
                 backup.on_heartbeat(&pool, backup_id, BACKUP_SECS).await;
-                assert_eq!(
-                    backup_active.load(Ordering::Acquire),
-                    elapsed < 7 + PREFERRED_SECS,
-                    "backup leadership at tick {elapsed}"
-                );
+                let active = backup_active.load(Ordering::Acquire);
+                assert_eq!(active, elapsed < 20, "backup leadership at tick {elapsed}");
             }
         };
         await_within(futures::future::join(acquire, handback), WAIT_CAP).await;
