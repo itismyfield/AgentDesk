@@ -37,6 +37,10 @@ fn in_flight() -> MutexGuard<'static, HashMap<String, Option<Instant>>> {
     IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub fn launch_in_flight(nonce: &str) -> bool {
+    matches!(in_flight().get(nonce), Some(None))
+}
+
 /// One launch's client work; it ends when the launch and every worker it started drop their clone.
 pub(crate) struct LaunchInFlight(String);
 

@@ -1,11 +1,16 @@
 //! Operator-close proof and replies; only the parent can issue the proof.
 
-use crate::services::session_host::{HerdrGateRefusal, HerdrTarget};
+use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingClose;
+use crate::services::session_host::{HerdrGateRefusal, HerdrTarget, TerminationFence};
 
 /// Explicit operator intent bound to one gate; a cancel warrant cannot convert into it.
 pub struct OperatorTerminateWarrant<'a> {
-    pub(super) target: HerdrTarget,
-    pub(super) fence: Option<&'a crate::services::session_host::TerminationFence>,
+    pub(super) proof: OperatorCloseProof<'a>,
+}
+
+pub(crate) enum OperatorCloseProof<'a> {
+    Recorded(HerdrTarget, Option<&'a TerminationFence>),
+    Placed(PlacedPendingClose, &'a TerminationFence),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24,12 +29,7 @@ pub enum HerdrTerminateResult {
 }
 
 impl<'a> OperatorTerminateWarrant<'a> {
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        HerdrTarget,
-        Option<&'a crate::services::session_host::TerminationFence>,
-    ) {
-        (self.target, self.fence)
+    pub(crate) fn into_proof(self) -> OperatorCloseProof<'a> {
+        self.proof
     }
 }
