@@ -1012,10 +1012,29 @@ pub use liveness::tests as liveness_tests;
 
 /// Probe a session's pane liveness as a three-state answer (see [`PaneLiveness`]).
 pub fn pane_liveness(session_name: &str) -> PaneLiveness {
+    pane_liveness_with_command(session_name, || tmux_command().ok())
+}
+
+fn pane_liveness_with_command(
+    session_name: &str,
+    prepare: impl FnMut() -> Option<Command>,
+) -> PaneLiveness {
     if is_blank_session_name(session_name) {
         return PaneLiveness::DeadOrAbsent;
     }
-    liveness::pane_liveness_using(session_name, || tmux_command().ok(), wait_for_tmux_output)
+    liveness::pane_liveness_using(session_name, prepare, wait_for_tmux_output)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn pane_liveness_with_program_for_tests(
+    session_name: &str,
+    program: &std::path::Path,
+) -> PaneLiveness {
+    pane_liveness_with_command(session_name, || {
+        let mut command = Command::new(program);
+        command.arg("-u");
+        Some(command)
+    })
 }
 
 /// Observe pane liveness within one shared budget, using only a ready PATH.

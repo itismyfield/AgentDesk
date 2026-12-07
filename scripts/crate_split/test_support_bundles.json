@@ -206,13 +206,8 @@
    {"file": "src/services/codex/tui_session_launch.rs", "item": "fn prepare_codex_tui_launch_script", "cfg": "all(test, unix)"}
   ]},
   {"name": "lock_unpoisoned", "class": "A", "why": "step-e errors: src/services/discord/runtime_store.rs:393 E0425; src/services/discord/runtime_store.rs:783 E0425; src/services/discord/runtime_store.rs:784 E0425; src/services/discord/runtime_store.rs:786 E0425", "items": [
-   {"file": "src/services/discord/runtime_store.rs", "item": "fn allocate_process_generation_binding > stmt { if let Some(generation) = *test_generation_override() {", "cfg": "test"},
    {"file": "src/services/discord/runtime_store.rs", "item": "fn lock_unpoisoned", "cfg": "test"},
-   {"file": "src/services/discord/runtime_store.rs", "item": "fn process_generation > stmt { if let Some(generation) = *test_generation_override() {", "cfg": "test"},
-   {"file": "src/services/discord/runtime_store.rs", "item": "fn process_generation_binding > stmt { if let Some(generation) = *test_generation_override() {", "cfg": "test"},
    {"file": "src/services/discord/runtime_store.rs", "item": "fn set_process_generation_for_tests", "cfg": "test"},
-   {"file": "src/services/discord/runtime_store.rs", "item": "fn test_allocation_memo", "cfg": "test"},
-   {"file": "src/services/discord/runtime_store.rs", "item": "fn test_generation_override", "cfg": "test"},
    {"file": "src/services/discord/runtime_store.rs", "item": "mod test_generation_publication", "cfg": "test"}
   ]},
   {"name": "checker", "class": "A", "why": "step-e errors: src/services/session_host/herdr/launch_host.rs:460 E0609", "items": [

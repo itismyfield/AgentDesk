@@ -247,6 +247,7 @@ fn create_request(
     HerdrCreateRequest {
         endpoint: server.launch_endpoint(),
         label: "adk-real".into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: server.dir.join("work"),
         command,
         restore_off_witness: witness,

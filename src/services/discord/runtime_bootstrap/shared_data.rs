@@ -499,12 +499,12 @@ mod tests {
 
     #[tokio::test]
     async fn engine_runtime_both_constructors_preserve_pool_and_policy_pg() {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let restore =
-            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
         let base = crate::db::postgres::postgres_test_database_url_base().expect(
             "POSTGRES_TEST_DATABASE_URL_BASE required for the SharedData constructor PG test",
         ); // agentdesk-audit: allow-unwrap — test-only fixture requires an explicitly configured PostgreSQL base
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let restore =
+            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
         let database =
             std::env::var("POSTGRES_TEST_ADMIN_DB").unwrap_or_else(|_| "postgres".into());
         let pool = crate::db::postgres::connect_test_pool_with_max_connections(

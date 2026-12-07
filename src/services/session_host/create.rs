@@ -127,7 +127,8 @@ impl CreateOutcome {
             HerdrCreateOutcome::Indeterminate(detail) => {
                 HostCreation::Indeterminate(detail.clone())
             }
-            HerdrCreateOutcome::CreatedUnconfirmed { pane_id, detail } => {
+            HerdrCreateOutcome::CreatedWithoutCommand { pane_id, detail }
+            | HerdrCreateOutcome::CreatedUnconfirmed { pane_id, detail } => {
                 HostCreation::Indeterminate(format!("pane {pane_id}: {detail}"))
             }
         };
@@ -220,6 +221,7 @@ fn admit_recorded(kind: HostKind, relay: &RelayLaunch, inner: &Request<'_>) -> R
         Request::Herdr(_, request) => CreateView {
             endpoint: &request.endpoint,
             label: &request.label,
+            nonce: &request.nonce,
             cwd: &request.cwd,
             command: &request.command,
             witness: &request.restore_off_witness,
@@ -227,6 +229,7 @@ fn admit_recorded(kind: HostKind, relay: &RelayLaunch, inner: &Request<'_>) -> R
         Request::HerdrUserDefault(_, request) => CreateView {
             endpoint: &request.endpoint,
             label: &request.label,
+            nonce: &request.nonce,
             cwd: &request.cwd,
             command: &request.command,
             witness: request.permit.witness(),
@@ -291,7 +294,8 @@ mod tests {
                 socket_addr: "/adk/herdr.sock".into(),
                 herdr_session: "agentdesk".into(),
             },
-            label: "AgentDesk-claude-hosted#n1".into(),
+            label: "AgentDesk-claude-hosted".into(),
+            nonce: "0123456789abcdef0123456789abcdef".into(),
             cwd: "/tmp".into(),
             command: "bash launch.sh".into(),
             restore_off_witness: ServerWitness::for_test(1),
@@ -353,7 +357,6 @@ mod tests {
         use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, HostedState};
         use crate::services::agy_acp::lifecycle_tests::fake_launch;
         use crate::services::agy_acp::plan::RecordedStdio;
-        use crate::services::herdr_launch::workspace_marker;
 
         const CHANNEL: &str = "1479671301387059405";
 
@@ -396,7 +399,8 @@ mod tests {
         fn request(relay: &RelayLaunch) -> HerdrCreateRequest {
             HerdrCreateRequest {
                 endpoint: endpoint(),
-                label: workspace_marker(&owner(CHANNEL).logical_key, &relay.plan().nonce()),
+                label: owner(CHANNEL).logical_key,
+                nonce: relay.plan().nonce(),
                 cwd: relay.cwd().into(),
                 command: relay.command().into(),
                 restore_off_witness: ServerWitness::for_test(1),
@@ -576,7 +580,11 @@ mod tests {
                 ..planned.clone()
             };
             let other_owner = HerdrCreateRequest {
-                label: workspace_marker("AgentDesk-claude-other", &relay.plan().nonce()),
+                label: "AgentDesk-claude-other".into(),
+                ..planned.clone()
+            };
+            let other_execution = HerdrCreateRequest {
+                nonce: uuid::Uuid::new_v4().simple().to_string(),
                 ..planned.clone()
             };
             let herdr = host_for(HostKind::Herdr);
@@ -584,6 +592,10 @@ mod tests {
                 let created = create(herdr, &host, request, &relay);
                 assert!(matches!(created, HostCreation::NotSent(_)), "{request:?}");
             }
+            assert_eq!(
+                create(herdr, &host, &other_execution, &relay),
+                HostCreation::NotSent("relay create nonce differs from the plan".into())
+            );
             let tmux = create(&TmuxHost, &host, &planned, &relay);
             assert_eq!(tmux, HostCreation::NotSent(KIND_MISMATCH.into()));
             assert!(host.1.lock().unwrap().is_empty());
