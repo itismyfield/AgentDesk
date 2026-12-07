@@ -21,7 +21,7 @@ pub(crate) struct RestartDcserverArgs {
     /// Discord channel ID for restart completion report
     #[arg(long)]
     pub(crate) report_channel_id: Option<u64>,
-    /// Provider for restart report (claude, codex, or qwen)
+    /// Provider for restart report (claude or codex)
     #[arg(long, value_enum)]
     pub(crate) report_provider: Option<ReportProvider>,
     /// Existing message ID to edit for restart report
@@ -274,40 +274,6 @@ pub(crate) struct CodexTmuxWrapperArgs {
     /// Auto-compact token limit (absolute token count)
     #[arg(long)]
     pub(crate) compact_token_limit: Option<u64>,
-}
-
-#[derive(Args)]
-pub(crate) struct QwenTmuxWrapperArgs {
-    /// Path to the output capture file
-    #[arg(long)]
-    pub(crate) output_file: String,
-    /// Path to the input FIFO
-    #[arg(long)]
-    pub(crate) input_fifo: String,
-    /// Path to the prompt file
-    #[arg(long)]
-    pub(crate) prompt_file: String,
-    /// Path to qwen binary
-    #[arg(long)]
-    pub(crate) qwen_bin: String,
-    /// Optional qwen model override
-    #[arg(long)]
-    pub(crate) qwen_model: Option<String>,
-    /// Qwen built-in core tool allowlist entry
-    #[arg(long = "qwen-core-tool")]
-    pub(crate) qwen_core_tools: Vec<String>,
-    /// Optional resume session id for the first turn
-    #[arg(long)]
-    pub(crate) resume_session_id: Option<String>,
-    /// Force the first turn to start without reusing provider session state
-    #[arg(long)]
-    pub(crate) fresh_session: bool,
-    /// Working directory (defaults to ".")
-    #[arg(long, default_value = ".")]
-    pub(crate) cwd: String,
-    /// Input mode: fifo on Unix or pipe on all platforms
-    #[arg(long, value_enum, default_value_t = InputModeArg::default())]
-    pub(crate) input_mode: InputModeArg,
 }
 
 #[derive(Args)]

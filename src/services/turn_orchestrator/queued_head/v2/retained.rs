@@ -217,6 +217,7 @@ impl Owner {
         if self.routine_delivery_closed(key) {
             return self.refuse_not_sent(key, proof);
         }
+        let cold_pane = proof.cold_pane_held();
         proof.into_reason(&serde_json::to_value(key).map_err(|e| e.to_string())?)?;
         let mut next = self.snapshot.clone();
         let head = next
@@ -225,8 +226,27 @@ impl Owner {
             .ok_or("stale held attempt")?;
         let message = head.original.message_id;
         if wait == HeldWait::Readiness {
-            let cause = crate::services::claude_tui::input::PreparationHold::IDLE_EVIDENCE_PENDING;
-            next.remember_readiness_hold(head.members(), cause, now);
+            use crate::services::claude_tui::input::PreparationHold;
+            let cause = if cold_pane {
+                PreparationHold::COLD_PANE_UNOBSERVED
+            } else {
+                PreparationHold::IDLE_EVIDENCE_PENDING
+            };
+            let saved = next.remember_readiness_hold(head.members(), cause, now);
+            if cold_pane {
+                let hold = next
+                    .readiness_holds
+                    .iter_mut()
+                    .find(|hold| **hold == saved)
+                    .ok_or("cold pane readiness hold missing")?;
+                let pane = hold.cold_pane.get_or_insert_with(|| ColdPaneHold {
+                    attempt: key.attempt.clone(),
+                    epoch: None,
+                });
+                if pane.epoch.is_none() {
+                    pane.epoch = head.resolved_target.clone();
+                }
+            }
         }
         if pre_key_hold {
             next.remember_unkeyed_attempt(key, now);
@@ -377,8 +397,10 @@ impl RetainedInput {
 
 /// Refusals that no later look can turn into a submit; their originals stay retained.
 pub fn permanent_no_key(reason: &str) -> bool {
-    matches!(reason, "vetoed: frame_mismatch" | "vetoed: InvalidInput")
-        || reason.starts_with("vetoed: invalid_prompt:")
+    matches!(
+        reason,
+        "vetoed: frame_mismatch" | "vetoed: InvalidInput" | "vetoed: cold pane identity mismatch"
+    ) || reason.starts_with("vetoed: invalid_prompt:")
 }
 
 /// Whether the owner refused a retained input for a reason no later look clears.

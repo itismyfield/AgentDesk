@@ -219,8 +219,6 @@ pub async fn acquire_unstamped(pool: &PgPool, channel: &str) -> Result<EffectGua
     let mut identities = [
         ProviderKind::Claude,
         ProviderKind::Codex,
-        ProviderKind::Qwen,
-        ProviderKind::Grok,
         ProviderKind::Antigravity,
     ]
     .map(|provider| OwnerIdentity::new(provider.as_str(), channel));

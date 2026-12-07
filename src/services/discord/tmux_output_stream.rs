@@ -357,7 +357,7 @@ fn scan_watcher_lines_for_turn(
                                             // continuation, mid-inline-code span, or — r2,
                                             // folded into the predicate itself — inside an
                                             // open ``` code fence). content_block_delta
-                                            // (line ~360, qwen intra-block streaming) must
+                                            // (intra-block streaming) must
                                             // stay a bare push_str — a separator there would
                                             // fracture a single sentence.
                                             if !full_response.is_empty()
@@ -515,7 +515,7 @@ fn scan_watcher_lines_for_turn(
                     // gating: the Codex legacy wrapper's terminal accounting is
                     // known-cumulative (top-level `input_tokens`/`output_tokens`
                     // marker) and is suppressed so CTW renders honest "unknown"
-                    // instead of a fabricated full window; Qwen-shaped per-call
+                    // instead of a fabricated full window; nested per-call
                     // usage is adopted unchanged. See
                     // `session_backend::adopt_terminal_result_usage`.
                     crate::services::session_backend::adopt_terminal_result_usage(&val, state);
@@ -1343,14 +1343,14 @@ mod tests {
     }
 
     /// #3344 fallback regression: a provider that legitimately reports per-call
-    /// token counts solely on the terminal `result.usage` (Qwen's tmux wrapper)
+    /// token counts solely on the terminal `result.usage`
     /// must keep flowing through the fallback unchanged — the cumulative-shape
     /// guard never trips for sane per-call magnitudes.
     #[test]
     fn process_watcher_lines_keeps_per_call_terminal_usage_fallback() {
         let mut buffer = concat!(
-            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"qwen reply\"}]}}\n",
-            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"qwen reply\",\"session_id\":\"sess-qwen\",\"duration_ms\":7,\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":300,\"cache_creation_input_tokens\":80,\"output_tokens\":256}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"assistant reply\"}]}}\n",
+            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"assistant reply\",\"session_id\":\"session-fixture\",\"duration_ms\":7,\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":300,\"cache_creation_input_tokens\":80,\"output_tokens\":256}}\n",
         )
         .to_string();
         let mut state = StreamLineState::new();

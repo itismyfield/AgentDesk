@@ -760,6 +760,7 @@ pub mod regression_tests {
                 force_fresh: false,
                 system_prompt: None,
                 model: None,
+                effort: None,
                 hook_endpoint: None,
                 cancel: Some(token),
             };

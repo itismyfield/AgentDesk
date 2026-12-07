@@ -13,7 +13,7 @@ pub enum StartEntry {
 }
 
 /// Sets `headless_process_start` when the start runs on a process driver: an explicit process
-/// backend, or a provider without a managed tmux backend (agy, grok, opencode). TUI/Herdr stay false.
+/// backend, or a provider without a managed tmux backend (Antigravity). TUI/Herdr stay false.
 pub fn stamp_process_driver_start(
     state: &mut InflightTurnState,
     host: &TurnHost,

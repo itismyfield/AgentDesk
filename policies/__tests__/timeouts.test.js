@@ -599,7 +599,7 @@ test("timeouts idle-kill module calls kill-tmux API for expired idle sessions", 
         ]
       },
       {
-        match: "FROM sessions WHERE provider IN ('claude', 'codex', 'qwen') AND (agent_id IS NULL OR TRIM(agent_id) = '')",
+        match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')",
         result: []
       },
       {
@@ -652,7 +652,7 @@ test("timeouts idle-kill module leaves active-dispatch sessions to dispatch clea
     config: { server_port: 8791 },
     dbQuery: createSqlRouter([
       { match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents", result: [] },
-      { match: "FROM sessions WHERE provider IN ('claude', 'codex', 'qwen') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
+      { match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
       {
         match(sql) {
           return sql.includes("WHERE status = 'idle'") &&
@@ -705,7 +705,7 @@ test("timeouts idle-kill module does not let zombie (already-gone tmux) rows sta
         result: []
       },
       {
-        match: "FROM sessions WHERE provider IN ('claude', 'codex', 'qwen') AND (agent_id IS NULL OR TRIM(agent_id) = '')",
+        match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')",
         result: []
       },
       {
@@ -766,7 +766,7 @@ test("timeouts idle-kill module does not count live-activity guard skips toward 
     config: { server_port: 8791 },
     dbQuery: createSqlRouter([
       { match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents", result: [] },
-      { match: "FROM sessions WHERE provider IN ('claude', 'codex', 'qwen') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
+      { match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
       { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("INTERVAL '6 hours'"), result: [...guardKeys.map(row), row(liveKey)] },
       { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NOT NULL") && sql.includes("INTERVAL '24 hours'"), result: [] }
     ]),
@@ -807,7 +807,7 @@ test("timeouts idle-kill module does not count provider busy, unknown or host-re
     config: { server_port: 8791 },
     dbQuery: createSqlRouter([
       { match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents", result: [] },
-      { match: "FROM sessions WHERE provider IN ('claude', 'codex', 'qwen') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
+      { match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
       { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("INTERVAL '6 hours'"), result: [...guardKeys.map(row), row(liveKey)] },
       { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NOT NULL") && sql.includes("INTERVAL '24 hours'"), result: [] }
     ]),
@@ -849,7 +849,7 @@ test("timeouts idle-kill module counts genuine kill failures (tmux alive but kil
     config: { server_port: 8791 },
     dbQuery: createSqlRouter([
       { match: "SELECT id, name, name_ko, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx FROM agents", result: [] },
-      { match: "FROM sessions WHERE provider IN ('claude', 'codex', 'qwen') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
+      { match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')", result: [] },
       { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NULL") && sql.includes("INTERVAL '6 hours'"), result: failKeys.map(row) },
       { match: (sql) => sql.includes("WHERE status = 'idle'") && sql.includes("active_dispatch_id IS NOT NULL") && sql.includes("INTERVAL '24 hours'"), result: [] }
     ]),
@@ -884,7 +884,7 @@ test("timeouts idle-kill module excludes thread idle rows from the main batch", 
         ]
       },
       {
-        match: "FROM sessions WHERE provider IN ('claude', 'codex', 'qwen') AND (agent_id IS NULL OR TRIM(agent_id) = '')",
+        match: "FROM sessions WHERE provider IN ('claude', 'codex') AND (agent_id IS NULL OR TRIM(agent_id) = '')",
         result: []
       },
       {
