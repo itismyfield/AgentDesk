@@ -24,20 +24,14 @@ impl SessionPanelKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TmuxPanelState {
-    Kept,
-    New,
-}
-
-impl TmuxPanelState {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Kept => "kept",
-            Self::New => "new",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum TmuxPanelState {
+        Kept => "kept",
+        New => "new",
     }
-}
+    const fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SessionPanelSnapshot {

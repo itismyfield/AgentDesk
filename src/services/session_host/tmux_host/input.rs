@@ -179,7 +179,23 @@ pub(in crate::services::session_host) fn submit(
         SubmitPayload::BracketedText(_) => {
             SubmitOutcome::output(Err("bracketed text requires a Herdr target".into()))
         }
-        SubmitPayload::Pinned { input, codex } => pinned(mode, session, &target, input, codex),
+        SubmitPayload::Pinned { input, codex } => pinned(
+            mode,
+            session,
+            &target,
+            input,
+            codex,
+            crate::services::claude_tui::owner_input::pinned(),
+        ),
+        #[cfg(unix)]
+        SubmitPayload::PinnedControl { input, pin } => pinned(
+            mode,
+            session,
+            &target,
+            input,
+            false,
+            Ok(Some(pin.control_condition())),
+        ),
         SubmitPayload::LoadText { buffer, text } => {
             if matches!(mode, TmuxInputMode::Platform) {
                 return SubmitOutcome::output(tmux::load_buffer(buffer, text));
@@ -287,6 +303,7 @@ fn pinned(
     target: &str,
     input: PinnedInput<'_>,
     codex: bool,
+    pin: Result<Option<(String, String)>, String>,
 ) -> SubmitOutcome {
     let args = |target: &str| -> Vec<String> {
         match input {
@@ -298,23 +315,23 @@ fn pinned(
             PinnedInput::Enter => ["send-keys", "-t", target, "Enter"]
                 .map(String::from)
                 .into(),
-            PinnedInput::StartupKey { key, .. } => ["send-keys", "-t", target, tmux_key_name(key)]
-                .map(String::from)
-                .into(),
+            PinnedInput::StartupKey { key, .. } => vec![
+                "send-keys".into(),
+                "-t".into(),
+                // The if-shell branch is parsed again. Keep the literal session ID.
+                format!("'{target}'"),
+                tmux_key_name(key).into(),
+            ],
         }
     };
-    let pin = crate::services::claude_tui::owner_input::pinned();
     let startup = matches!(input, PinnedInput::StartupKey { .. });
     let pin = match input {
-        PinnedInput::StartupKey { pane, .. } => pin.and_then(|owner| {
+        PinnedInput::StartupKey { pane, .. } => pin.map(|owner| {
             let prior = owner.as_ref().map_or("1", |(_, condition)| condition);
-            Ok(Some((pane.pane_id().to_owned(), pane.condition(prior))))
+            Some((pane.target(), pane.condition(prior)))
         }),
         _ => pin,
     };
-    if codex && matches!(pin, Ok(None)) {
-        return pinned(mode, session, target, input, false);
-    }
     let result = match pin {
         Err(_) => KeyOutcome::Held,
         Ok(None) => {

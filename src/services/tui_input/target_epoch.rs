@@ -58,13 +58,12 @@ impl LiveEpoch {
         {
             return Err("epoch changed".into());
         }
-        Ok(physical_condition(&self.0.physical, previous))
+        Ok(tmux_condition(&self.0.physical, previous))
     }
 }
 
-pub(crate) fn physical_condition(physical: &[String; 5], previous: &str) -> String {
-    let names = ["pid", "session_id", "window_id", "pane_id", "pane_pid"];
-    names
+pub(crate) fn tmux_condition(physical: &[String; 5], previous: &str) -> String {
+    ["pid", "session_id", "window_id", "pane_id", "pane_pid"]
         .iter()
         .zip(physical)
         .fold(previous.to_owned(), |condition, (name, value)| {

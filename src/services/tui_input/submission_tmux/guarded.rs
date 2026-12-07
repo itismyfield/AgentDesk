@@ -170,12 +170,18 @@ fn read_capture(mut output: Output, geometry: &Geometry) -> Option<String> {
 pub mod transport_tests;
 
 impl PaneIdentity {
-    pub(crate) fn pane_id(&self) -> &str {
-        &self.pane
+    pub(crate) fn target(&self) -> String {
+        format!("{}:{}.{}", self.session, self.window, self.pane)
     }
 
     pub(crate) fn condition(&self, previous: &str) -> String {
-        crate::services::tui_input::target_epoch::physical_condition(&self.epoch_fields(), previous)
+        crate::services::tui_input::target_epoch::tmux_condition(&self.epoch_fields(), previous)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn control_condition(&self) -> (String, String) {
+        let live = "#{&&:#{==:#{pane_dead},0},#{==:#{pane_in_mode},0}}";
+        (self.pane.clone(), self.condition(live))
     }
 
     pub(crate) fn epoch_fields(&self) -> [String; 5] {

@@ -541,12 +541,7 @@ mod chunk_forward {
     use crate::services::provider::ProviderKind;
 
     fn authority() -> WatcherSourceAuthority {
-        WatcherSourceAuthority {
-            source_file: SourceFileIdentity::Unavailable,
-            generation_mtime_ns: 0,
-            reset_incarnation: 0,
-            source_stamp: None,
-        }
+        WatcherSourceAuthority::for_test(SourceFileIdentity::Unavailable, 0, 0, None)
     }
 
     fn binding(channel: &str) -> MatchedChannel {

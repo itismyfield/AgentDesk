@@ -591,10 +591,12 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
     use crate::services::cluster::intake_worker_capabilities::{
         capabilities_with_runtime_state, node_awaits_gateway,
     };
+    use crate::services::cluster::readiness::ScopedExecutionProbe;
     use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
     use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
     let (_guards, instance) = configure_preferred_node(dir);
+    let _readiness = ScopedExecutionProbe::install(&[("claude", true)]);
     let database = std::fs::read_to_string(dir.join("test-database")).unwrap();
     let base = crate::db::postgres::postgres_test_database_url_base().unwrap();
     let pool = crate::db::postgres::connect_test_pool_with_max_connections(

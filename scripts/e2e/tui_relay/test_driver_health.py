@@ -3625,6 +3625,7 @@ class FeatureOutcomeContract(_OutcomeFixture, unittest.TestCase):
         self.client.send_prompt.side_effect = send_prompt
         return rows
 
+    @patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": '{"allowed_degraded_reasons":[]}'})
     def test_e9_e15_require_summary_and_reject_retired_panels_without_feature_gates(self):
         self.stub(driver, "restart_dcserver_for_e2e", return_value={"before": "a", "after": "b"})
         self.stub(driver, "assert_health", return_value={"status": "healthy"})
@@ -3912,26 +3913,48 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
         self.assertIn("kickstart refused", row["reason"])
 
     def test_bulk_baseline_scenarios_hold_through_final_health(self):
-        # Real scenario health options: the steady bulk baseline passes to the end; a new reason or
-        # an unfinished startup recovery in the last health read still fails.
         load = lambda name: driver.yaml.safe_load((ROOT / "tests/e2e/tui_relay/scenarios" / f"{name}.yaml").read_text())
-        baseline = next(step["assert_health"] for step in load("E-54-discord-stop-active-and-idle")["steps"]
-                        if "assert_health" in step)["allowed_degraded_reasons"]
+        baseline = ["tui_o:released:41", "tui_o:too_many_readers:42", "relay_verdict_unknown_codex_43"]
+        environment = {"AGENTDESK_E2E_RELAY_POLICY": json.dumps({"allowed_degraded_reasons": baseline})}
         for name in ("E-9-restart-mid-stream", "E-19-session-continuity-after-restart",
-                     "E-53-claude-autonomous-background-turn", "E-54-discord-stop-active-and-idle"):
+                     "E-53-claude-autonomous-background-turn", "E-54-discord-stop-active-and-idle",
+                     "E-63-input-order-across-restart"):
             data = load(name)
             driver.validate_scenario_schema(data)
             steps = [step for step in data["steps"] if {"restart_dcserver", "assert_health"} & step.keys()]
             steady = {**self.degraded(baseline), "global_active": 0, "global_finalizing": 0}
             lead = [steady] * (len(steps) - 1)
-            for last, missing in ((steady, None), ({**steady, "degraded_reasons": baseline + ["tui_o:unexpected:7"]},
-                                                   "tui_o:unexpected:7"),
+            for last, missing in ((steady, None), ({**steady, "degraded_reasons": baseline + ["tui_o:released:44"]},
+                                                   "tui_o:released:44"),
                                   ({**steady, "fully_recovered": False}, "fully_recovered=false")):
-                with self.subTest(name=name, missing=missing):
+                with self.subTest(name=name, missing=missing), patch.dict("os.environ", environment):
                     row = self.health_steps_result(data["id"], steps, lead + [last])
                     self.assertEqual(row["status"], "fail" if missing else "pass", row.get("reason"))
                     if missing:
                         self.assertIn(missing, row["reason"])
+
+    def test_invalid_operator_policy_fails_before_discord(self):
+        baseline = self.scenario(steps=[{"assert_health": {"allowed_degraded_reasons": "operator_baseline"}}])
+        e22 = self.scenario("E-22")
+        e22["assertions"] = [{"no_duplicate_marker_with_known_gap": {
+            "marker": driver.known_gap.PRE, "known_gap": driver.known_gap.PROFILE,
+        }}]
+        cases = (
+            (baseline, "null", "AGENTDESK_E2E_RELAY_POLICY"),
+            (baseline, '{"allowed_degraded_reasons":["tui_o:released:*"]}', "allowed_degraded_reasons"),
+            (baseline, '{"allowed_degraded_reasons":["target_mailbox:claude:pending_queue_depth<=2"]}',
+             "allowed_degraded_reasons"),
+            (e22, '{}', "e22_channel_id"),
+            (e22, '{"e22_channel_id":42}', "e22_channel_id"),
+            (e22, '{"e22_channel_id":"042"}', "e22_channel_id"),
+        )
+        for scenario, policy, error_field in cases:
+            with self.subTest(policy=policy), patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": policy}):
+                rc, report, _ = self.main_result(scenario)
+                row, = report["scenarios"]
+                self.assertEqual((rc, row["status"], row["failure_attribution"]["source"]), (1, "fail", "config"))
+                self.assertIn(error_field, row["reason"])
+                self.client.send_control.assert_not_called()
 
     def test_safety_recheck_precedes_mode_gates_without_teardown(self):
         for source in ("harness", "safety"):
@@ -4171,6 +4194,7 @@ class RestartTargetParameterized(_OutcomeFixture, unittest.TestCase):
                     with self.subTest(path=path.name):
                         self.assertNotIn("target", step["restart_dcserver"] or {})
 
+    @patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": '{"allowed_degraded_reasons":[]}'})
     def test_restart_scenarios_restart_the_server_under_test(self):
         restart = self.stub(driver, "restart_dcserver_for_e2e", return_value={"before": "a", "after": "b"})
         for base_url, override, expected in (("http://127.0.0.1:8791", None, "release"),

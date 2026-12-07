@@ -43,15 +43,6 @@ pub(super) fn watcher_live_events_dirty_should_force_status_update(
     )
 }
 
-// Separate-panel creation is retired; the legacy panel path removal drops this gate.
-pub(super) fn watcher_should_create_separate_status_panel(
-    _single_message_panel_footer_mode: bool,
-    _status_panel_present: bool,
-    _panel_eligible_turn: bool,
-) -> bool {
-    false
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_watcher_single_message_panel_status_block(
     shared: &Arc<SharedData>,

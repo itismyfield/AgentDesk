@@ -229,8 +229,6 @@ pub fn observe_binding_hook(
     if pane_registration_failed(command, envelope.as_ref()) {
         return IngressOutcome::Unavailable(UnavailableReason::PaneRegistrationFailed);
     }
-    #[cfg(test)]
-    crate::services::tui_prompt_dedupe::before_authority(command);
     match adoption_retry::adopt_from_enveloped_hook(
         command,
         payload_session,

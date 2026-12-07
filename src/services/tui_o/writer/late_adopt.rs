@@ -210,7 +210,7 @@ async fn attempt<I: HostIo>(
             );
             let reserved =
                 candidate.child_surface().is_some() && claude::thread::is_protected(&events);
-            let looked = match (&floor, reserved) {
+            let mut looked = match (&floor, reserved) {
                 (Ok(floor), _) => claude::look(&at, &events, *floor).await,
                 (Err(_), true) => {
                     claude::look(
@@ -227,6 +227,11 @@ async fn attempt<I: HostIo>(
                     claude::Look::Pass(format!("old source completion unproven: {detail}"))
                 }
             };
+            if let claude::Look::Pass(_) = &looked
+                && let Some(first) = claude::look_first_successor(&at, &events, sends).await
+            {
+                looked = first;
+            }
             if let Some(reason) = looked.adoption_reason() {
                 candidate.observe_late_adoption_reason(reason);
             }

@@ -651,7 +651,79 @@ exit 0
             file.write_all(bytes).unwrap();
         }
 
-        pub fn len(&self) -> u64 {
+        pub fn bind_claude_transcript(&mut self) -> u64 {
+            use crate::services::tui_prompt_dedupe::{
+                self as dedupe, binding_context as context, binding_events as events,
+            };
+            use serde_json::json;
+
+            let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
+            events::set_test_root(Some(&root));
+            let projects = root.join("projects");
+            let project = projects.join("fixture");
+            std::fs::create_dir_all(&project).unwrap();
+            let native = uuid::Uuid::new_v4().to_string();
+            let path = project.join(format!("{native}.jsonl"));
+            let binding: context::BindingContext = serde_json::from_value(json!({
+                "schema": 1, "provider": "claude", "created_at": chrono::Utc::now(),
+                "execution_nonce": uuid::Uuid::new_v4().simple().to_string(),
+                "tmux_session": self.tmux, "channel_id": self.channel.get(),
+                "owner_runtime_root": "fixture", "expected_native_session_id": native,
+                "launch_mode": "fresh", "provider_root": projects,
+            }))
+            .unwrap();
+            context::PreparedIncarnation::create(binding.clone()).unwrap();
+            let nonce = crate::services::tmux_common::session_temp_path(&self.tmux, "spawn_nonce");
+            std::fs::write(nonce, &binding.execution_nonce).unwrap();
+            let seed = std::fs::read_to_string(&self.path).unwrap();
+            let first = json!({"type": "mode", "sessionId": native});
+            std::fs::write(&path, format!("{first}\n{seed}")).unwrap();
+            self.path = path.to_str().unwrap().to_owned();
+            let pin = crate::services::tui_o::shadow::binding_reader::source_id_for(&native, &path)
+                .unwrap();
+            events::record_verified(
+                &events::Proposal {
+                    channel_id: self.channel.get(),
+                    provider: "claude",
+                    tmux_session: &self.tmux,
+                    session_id: Some(&native),
+                    path: &self.path,
+                    replaced: None,
+                    cause: events::CauseSource::Hook(events::BindingCause::Startup),
+                    hook: None,
+                },
+                &pin,
+            )
+            .unwrap();
+            dedupe::register_tmux_runtime_binding(
+                &self.tmux,
+                dedupe::TuiRuntimeBinding {
+                    runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                    output_path: self.path.clone(),
+                    session_id: Some(native),
+                    last_offset: 0,
+                    relay_output_path: None,
+                    input_fifo_path: None,
+                    relay_last_offset: None,
+                },
+            );
+            self.transcript_len()
+        }
+
+        pub fn append_claude_progress(&self, prompt: &str, body: &str) {
+            let now = chrono::Utc::now();
+            let user = serde_json::json!({
+                "type": "user", "uuid": uuid::Uuid::new_v4(), "timestamp": now,
+                "message": {"role": "user", "content": prompt},
+            });
+            let assistant = serde_json::json!({
+                "type": "assistant", "timestamp": now, "message": {"role": "assistant",
+                "content": [{"type": "text", "text": body}]},
+            });
+            self.append(format!("{user}\n{assistant}\n").as_bytes());
+        }
+
+        pub fn transcript_len(&self) -> u64 {
             std::fs::metadata(&self.path).unwrap().len()
         }
 
@@ -767,7 +839,7 @@ exit 0
         /// Waits until the watcher has read through everything appended so far and has come back
         /// to its poll loop after handling that read, then for quiet.
         pub async fn drained(&self, what: &str) -> u64 {
-            let end = self.len();
+            let end = self.transcript_len();
             self.until(what, |h| h.read_ends().iter().any(|&read| read >= end))
                 .await;
             // The watcher stores its heartbeat only while polling for input, not while handling a read.
@@ -799,7 +871,7 @@ exit 0
         }
 
         pub fn observe(&self, bodies: &[&str]) -> Observed {
-            let (channel, tmux, len) = (self.channel, &self.tmux, Some(self.len()));
+            let (channel, tmux, len) = (self.channel, &self.tmux, Some(self.transcript_len()));
             let frontier = delivered_frontier_current_generation(&CLAUDE, channel, tmux, len);
             let row = self.row().map(|row| {
                 let start = row.turn_start_offset.unwrap_or(row.last_offset);

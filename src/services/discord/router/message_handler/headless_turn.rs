@@ -85,7 +85,7 @@ async fn start_reserved_headless_turn_admitted(
             .unwrap_or_default()
     };
     let early_thread_parent =
-        super::super::super::resolve_thread_parent(&ctx.http, channel_id).await;
+        session_runtime::resolve_thread_parent_and_record(&ctx.http, channel_id).await;
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
         let (channel_name, _) = resolve_channel_category(&ctx.http, None, channel_id).await;
@@ -156,7 +156,7 @@ async fn start_reserved_headless_turn_admitted(
     let session_key = || headless_session_key(shared, channel_id, &provider, kept, label);
     let pool = shared.pg_pool.as_ref();
     let host = admission::refusal_before_start;
-    let standing = admission::Standing::of(kept, label, owner.is_some());
+    let standing = admission::observe_standing(kept, label, owner.is_some());
     if !prepared_herdr
         && let Some(refusal) = host(pool, &provider, channel_id.get(), session_key, standing).await
     {
@@ -947,6 +947,10 @@ async fn start_reserved_headless_turn_admitted(
             source,
             routine_metadata::routine_process_turn(metadata.as_ref()),
         );
+    inflight_state
+        .routine_presentation
+        .pin_scheduled_start(pool, metadata.as_ref(), &turn_id)
+        .await;
     if isolated_run.is_some() {
         inflight_state.routine_presentation = inflight_state.routine_presentation.isolate_run();
     }
