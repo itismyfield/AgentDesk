@@ -41,7 +41,7 @@ fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> Catch
         message_id: 1_504_813_049_431_724_053,
         author_id,
         author_is_bot,
-        deferred_human_rejection: false,
+        deferred_human_rejection: Default::default(),
         age_secs,
         trimmed_text: text.trim().to_string(),
     }
@@ -110,7 +110,7 @@ fn false_flag_non_allowlist_announce_dispatch_is_not_cancel_preserved() {
         "resolved announce identity must override a false Discord bot flag without an allowlist fixture"
     );
     let mut mentioned = message;
-    mentioned.deferred_human_rejection = true;
+    mentioned.deferred_human_rejection = super::classification::DeferredHumanRejection::Sender;
     assert_eq!(
         classify_with_resolutions(
             &mentioned,
@@ -1054,6 +1054,41 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         message.mentions.push(bot);
         message
     };
+    let notify_reply = reply((NOTIFY_BOT_ID, notify_mention_id));
+    let anchor = || {
+        discord_message(
+            channel,
+            bot_anchor,
+            CURRENT_BOT_ID,
+            true,
+            "previous bot response",
+        )
+    };
+    let unavailable = if phase2 {
+        TestCatchUpApi::new(Vec::new()).with_phase2_messages(vec![notify_reply, anchor()])
+    } else {
+        TestCatchUpApi::new(vec![notify_reply])
+    }
+    .with_utility_bot_resolutions(
+        UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
+        UtilityBotUserIdResolution::Unavailable,
+    );
+    run_catch_up_sweep(CatchUpDeps::new(&unavailable, &shared, &provider)).await;
+    assert!(
+        super::super::mailbox_snapshot(&shared, channel)
+            .await
+            .intervention_queue
+            .is_empty()
+    );
+    assert!(unavailable.dead_letters.lock().unwrap().is_empty());
+    assert!(
+        shared
+            .last_message_ids
+            .get(&channel)
+            .is_none_or(|id| *id < notify_mention_id.get())
+    );
+    assert!(shared.catch_up_retry_pending.contains_key(&channel));
+
     let mut announce = discord_message(
         channel,
         announce_id,
@@ -1076,20 +1111,18 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     messages.extend(targets.into_iter().rev().map(reply));
     messages.extend([plain, mention, aged]);
     let api = if phase2 {
-        messages.push(discord_message(
-            channel,
-            bot_anchor,
-            CURRENT_BOT_ID,
-            true,
-            "previous bot response",
-        ));
+        messages.push(anchor());
         TestCatchUpApi::new(Vec::new()).with_phase2_messages(messages)
     } else {
         TestCatchUpApi::new(messages)
     }
     .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
 
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+    let retry_channels = HashSet::from([channel]);
+    run_catch_up_sweep(
+        CatchUpDeps::new(&api, &shared, &provider).with_pending_retry_channels(&retry_channels),
+    )
+    .await;
 
     let mailbox = super::super::mailbox_snapshot(&shared, channel).await;
     let queued: Vec<_> = mailbox

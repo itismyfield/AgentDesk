@@ -8,7 +8,7 @@ pub(super) fn catch_up_turn_rejection(
     allowed_bot_ids: &[u64],
     announce: UtilityBotUserIdResolution,
     notify: UtilityBotUserIdResolution,
-) -> (Option<TurnMessageRejection>, bool) {
+) -> (Option<TurnMessageRejection>, DeferredHumanRejection) {
     let rejection = turn_message_rejection(
         message,
         current_bot_id,
@@ -19,16 +19,19 @@ pub(super) fn catch_up_turn_rejection(
             notify: notify.user_id(),
         },
     );
-    // An unresolved announce bot may carry a false Discord bot flag.
-    if matches!(announce, UtilityBotUserIdResolution::Unavailable)
-        && matches!(
-            rejection,
-            Some(TurnMessageRejection::HumanMention | TurnMessageRejection::RegisteredSlash)
-        )
-    {
-        (None, true)
-    } else {
-        (rejection, false)
+    match rejection {
+        Some(TurnMessageRejection::HumanMention {
+            single_target: true,
+        }) if notify == UtilityBotUserIdResolution::Unavailable => {
+            (None, DeferredHumanRejection::Mention)
+        }
+        // An unresolved announce bot may carry a false Discord bot flag.
+        Some(TurnMessageRejection::HumanMention { .. } | TurnMessageRejection::RegisteredSlash)
+            if announce == UtilityBotUserIdResolution::Unavailable =>
+        {
+            (None, DeferredHumanRejection::Sender)
+        }
+        _ => (rejection, DeferredHumanRejection::None),
     }
 }
 
@@ -119,9 +122,17 @@ pub(in crate::services::discord) struct CatchUpMessageView {
     pub message_id: u64,
     pub author_id: u64,
     pub author_is_bot: bool,
-    pub deferred_human_rejection: bool,
+    pub deferred_human_rejection: DeferredHumanRejection,
     pub age_secs: i64,
     pub trimmed_text: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::services::discord) enum DeferredHumanRejection {
+    #[default]
+    None,
+    Sender,
+    Mention,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,7 +228,7 @@ fn disposition_for_utility_ids(
         notify: notify_bot_id,
     }
     .is_known_sender(msg.author_id);
-    if msg.deferred_human_rejection && !is_allowed_automation {
+    if msg.deferred_human_rejection == DeferredHumanRejection::Sender && !is_allowed_automation {
         return CatchUpDisposition {
             outcome: CatchUpClassification::NotAllowed,
             actionable_too_old: false,
@@ -263,6 +274,18 @@ fn decision_for_utility_resolution(
     let announce_bot_id = announce_resolution.user_id();
     let notify_bot_id = notify_resolution.user_id();
     let observed = disposition_for_ids(announce_bot_id, notify_bot_id);
+    if msg.deferred_human_rejection == DeferredHumanRejection::Mention
+        && matches!(
+            observed.outcome,
+            CatchUpClassification::Recover | CatchUpClassification::TooOld
+        )
+    {
+        return if notify_resolution == UtilityBotUserIdResolution::Unavailable {
+            CatchUpClassificationDecision::UtilityIdentityUnavailable
+        } else {
+            CatchUpClassificationDecision::Determinate(CatchUpClassification::NotAllowed)
+        };
+    }
 
     let announce_alternative =
         matches!(announce_resolution, UtilityBotUserIdResolution::Unavailable)

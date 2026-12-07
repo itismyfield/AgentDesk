@@ -822,7 +822,7 @@ mod catch_up_recovery_tests {
             message_id: 1504813049431724099,
             author_id: notice_bot_id,
             author_is_bot: true,
-            deferred_human_rejection: false,
+            deferred_human_rejection: Default::default(),
             age_secs: 3600, // far beyond max_age — would be TooOld without the guard
             trimmed_text: notice_text,
         };
@@ -873,7 +873,7 @@ mod catch_up_recovery_tests {
             message_id: 1504813049431724100,
             author_id: 990000000000000102,
             author_is_bot: false,
-            deferred_human_rejection: false,
+            deferred_human_rejection: Default::default(),
             age_secs: 60,
             trimmed_text: "어제 '⚠️ 재시작 공백으로' 카드 왜 떴어?".to_string(),
         };
@@ -892,7 +892,7 @@ mod catch_up_recovery_tests {
             message_id: 1504813049431724054,
             author_id: announce_id,
             author_is_bot: true,
-            deferred_human_rejection: false,
+            deferred_human_rejection: Default::default(),
             age_secs: 60,
             trimmed_text: "PM triage: claude, please pick up #42".to_string(),
         };

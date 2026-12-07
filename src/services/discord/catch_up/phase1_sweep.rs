@@ -542,7 +542,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             let outcome = match reason {
                 SystemKind => CatchUpClassification::SystemKind,
                 SelfAuthored => CatchUpClassification::SelfAuthored,
-                HumanMention | RegisteredSlash => CatchUpClassification::NotAllowed,
+                HumanMention { .. } | RegisteredSlash => CatchUpClassification::NotAllowed,
             };
             frontier.record_skipped(msg.id.get(), outcome, None);
             stats.record(outcome);

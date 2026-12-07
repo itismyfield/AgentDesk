@@ -359,7 +359,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         );
         if let Some(reason) = rejection {
             use router::TurnMessageRejection::{HumanMention, RegisteredSlash};
-            if matches!(reason, HumanMention | RegisteredSlash) {
+            if matches!(reason, HumanMention { .. } | RegisteredSlash) {
                 progress.frontier.recovered(mid);
                 progress.phase2_checkpoint =
                     advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
@@ -467,7 +467,8 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
             CatchUpClassificationDecision::Determinate(CatchUpClassification::NotAllowed)
-                if deferred_human_rejection =>
+                if deferred_human_rejection
+                    != super::classification::DeferredHumanRejection::None =>
             {
                 progress.frontier.recovered(mid);
                 progress.phase2_checkpoint =

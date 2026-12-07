@@ -66,7 +66,7 @@ pub(in crate::services::discord) enum TurnMessageRejection {
     SystemKind,
     SelfAuthored,
     RegisteredSlash,
-    HumanMention,
+    HumanMention { single_target: bool },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -106,25 +106,20 @@ pub(in crate::services::discord) fn turn_message_rejection(
     if should_skip_human_slash_message(&message.content, known_slash_commands) {
         return Some(TurnMessageRejection::RegisteredSlash);
     }
-    mentions_other_humans(message, current_bot_id, bot_ids)
-        .then_some(TurnMessageRejection::HumanMention)
+    // Discord includes the author of a reply target in its mention list.
+    let mut people = message.mentions.iter().filter(|user| {
+        let id = user.id.get();
+        !user.bot && Some(id) != current_bot_id && !bot_ids.is_known_target(id)
+    });
+    let first = people.next()?;
+    Some(TurnMessageRejection::HumanMention {
+        single_target: people.all(|user| user.id == first.id),
+    })
 }
 
 pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity::UserId) -> bool {
     let raw_id = user_id.get();
     content.contains(&format!("<@{raw_id}>")) || content.contains(&format!("<@!{raw_id}>"))
-}
-
-/// Discord also lists the authors of replies here; bot reply targets remain eligible.
-fn mentions_other_humans(
-    message: &serenity::Message,
-    current_bot_user_id: Option<u64>,
-    bot_ids: TurnBotIds<'_>,
-) -> bool {
-    message.mentions.iter().any(|user| {
-        let id = user.id.get();
-        !user.bot && Some(id) != current_bot_user_id && !bot_ids.is_known_target(id)
-    })
 }
 
 pub(super) fn should_skip_for_missing_required_mention(
@@ -306,11 +301,15 @@ mod tests {
                     ..Default::default()
                 }
             ),
-            Some(TurnMessageRejection::HumanMention)
+            Some(TurnMessageRejection::HumanMention {
+                single_target: true
+            })
         ));
         assert!(matches!(
             turn_message_rejection(&message, None, None, TurnBotIds::default()),
-            Some(TurnMessageRejection::HumanMention)
+            Some(TurnMessageRejection::HumanMention {
+                single_target: true
+            })
         ));
         message.kind = serenity::model::channel::MessageType::ThreadCreated;
         assert!(matches!(
