@@ -292,18 +292,13 @@ pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> 
     let mut block = [0; BLOCK_BYTES];
     let mut reversed_line = Vec::new();
     let mut interactive_turn = false;
-    let mut at_end = true;
+    let mut skipping_tail = true;
     while offset > 0 {
         let len = offset.min(BLOCK_BYTES as u64) as usize;
         offset -= len as u64;
         let bytes = &mut block[..len];
         file.seek(SeekFrom::Start(offset)).ok()?;
         file.read_exact(bytes).ok()?;
-        if at_end && !bytes.ends_with(b"\n") {
-            return None;
-        }
-        at_end = false;
-
         // Keep a split record across blocks and flush the first row at offset zero.
         for byte in bytes
             .iter()
@@ -311,24 +306,31 @@ pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> 
             .copied()
             .chain((offset == 0).then_some(b'\n'))
         {
+            // Bytes after the last newline may belong to a record still being written.
+            if skipping_tail {
+                skipping_tail = byte != b'\n';
+                continue;
+            }
             if byte != b'\n' {
                 reversed_line.push(byte);
                 continue;
             }
-            if reversed_line.iter().all(u8::is_ascii_whitespace) {
-                reversed_line.clear();
+            reversed_line.reverse();
+            let record = serde_json::from_slice::<Record>(&reversed_line);
+            reversed_line.clear();
+            let Ok(record) = record else {
+                continue;
+            };
+            if record.session_id.as_deref() != Some(session_id) {
                 continue;
             }
-            reversed_line.reverse();
-            let record: Record = serde_json::from_slice(&reversed_line).ok()?;
-            reversed_line.clear();
-            if record.session_id.as_deref() == Some(session_id) {
-                if record.kind == "repl-mode" {
-                    return record.repl_mode;
-                }
-                interactive_turn |=
-                    record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
+            if record.kind == "repl-mode"
+                && let Some(mode) = record.repl_mode
+            {
+                return Some(mode);
             }
+            interactive_turn |=
+                record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
         }
     }
     interactive_turn.then_some(false)

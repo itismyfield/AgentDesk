@@ -784,7 +784,7 @@
 "src/pipeline.rs" = 1173
 "src/receipt.rs" = 1842
 "src/reconcile.rs" = 1616
-"src/server/mod.rs" = 1299
+"src/server/mod.rs" = 1009
 "src/server/routes/agents.rs" = 1141
 "src/server/routes/agents_crud.rs" = 1044
 "src/server/routes/agents_setup.rs" = 1357
@@ -817,6 +817,6 @@
 "src/services/provider.rs" = 1372
 "src/services/routines/agent_executor.rs" = 2134
 "src/services/routines/discord_log.rs" = 1575
-"src/services/routines/store.rs" = 2555
+"src/services/routines/store.rs" = 2508
 "src/services/settings.rs" = 1078
 "src/services/tmux_common.rs" = 2083

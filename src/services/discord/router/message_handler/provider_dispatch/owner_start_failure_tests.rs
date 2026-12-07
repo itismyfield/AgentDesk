@@ -313,7 +313,7 @@ async fn fixture(
             &ProviderKind::Claude,
             &request(channel, id),
             Vec::new(),
-            false,
+            input_ingress::IntakeSource::Live,
             false,
         )
         .await;

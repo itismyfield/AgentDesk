@@ -199,6 +199,12 @@ fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
         cancel: Some(cancel),
         auth_overlay: ProviderAuthOverlay::default_for(ProviderKind::Antigravity),
     };
+    // With the boot switch off the plan is `-p` with no relay, whatever the live config says.
+    let planned = ExecutionPlan {
+        driver: Driver::Print,
+        recorded: None,
+    };
+    assert_eq!(execution_plan(StreamJsonDialectId::Agy, &turn), planned);
     let (tx, rx) = std::sync::mpsc::channel();
     let error = execute_request(StreamJsonDialectId::Agy, &turn, request, tx).unwrap_err();
     assert_eq!(
