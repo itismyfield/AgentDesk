@@ -204,8 +204,24 @@ pub(in crate::services::discord) fn owner_drive(
                 hold_start(&mailbox, ChannelId::new(channel), &front).await;
                 return Err(WRITER_HELD.into());
             }
+            #[cfg(unix)]
+            if let Some(settled) =
+                crate::services::discord::router::intake_dispatch::fail_writer_front(
+                    runtime.as_ref(),
+                    &mailbox,
+                    &provider,
+                    channel,
+                    &front,
+                )
+                .await
+            {
+                return settled;
+            }
             if crate::services::discord::router::intake_dispatch::writer_boot_held(
-                &provider, channel,
+                runtime.as_ref(),
+                &provider,
+                channel,
+                poise::serenity_prelude::MessageId::new(front.1.message_id),
             )
             .await
             {
@@ -1065,7 +1081,12 @@ async fn start_idle(
         }
     }
     let turn_mode = crate::services::discord::router::intake_dispatch::TURN_MODE_AWAITED;
+    use crate::services::discord::router::intake_dispatch::TRANSIENT_HELD;
     match (answer.await, started) {
+        (_, Err(error)) if error == TRANSIENT_HELD => {
+            hold_start(&holder, channel, &held).await;
+            Err(error)
+        }
         (_, Err(error)) if error == WRITER_HELD => {
             if let Some(probe) =
                 bootstrap_probe(Some(&shared), &shared.provider, channel.get(), None).await
