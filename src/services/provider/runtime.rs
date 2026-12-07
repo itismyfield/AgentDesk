@@ -93,14 +93,6 @@ impl ProviderRuntimeExt for ProviderKind {
             .cloned()
             .filter(|provider| Self::from_str_or_retired(provider.as_str()).is_some())
             .or_else(|| channel_name.and_then(Self::from_channel_suffix))
-            .or_else(|| {
-                // Unmapped legacy channels still carry their retired provider identity.
-                let name = channel_name?;
-                [("-qw", "qwen"), ("-gx", "grok"), ("-oc", "opencode")]
-                    .into_iter()
-                    .find(|(suffix, _)| name.ends_with(suffix))
-                    .and_then(|(_, provider)| Self::from_str_or_retired(provider))
-            })
             .or_else(Self::default_channel_provider)
     }
 
