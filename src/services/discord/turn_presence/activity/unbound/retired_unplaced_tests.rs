@@ -56,17 +56,27 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
     assert_eq!(row.record, HostedRecord::Known(retired(&owner)));
     let result = read(&owner, &key, &found, &Ok(None));
     assert_eq!(result, Scope::HerdrRetired);
-    let host = HostScope {
+    let host = || HostScope {
         channel: CHANNEL,
         provider: ProviderKind::Claude,
         name: owner.logical_key.clone(),
-        result,
+        result: result.clone(),
     };
     let names = candidates(Some("s0u-host"), &[], vec![], None);
-    let inventory = Inventory::ProbeFailed("tmux unsupported".into());
+    for inventory in [
+        Inventory::ProbeFailed("tmux unsupported".into()),
+        Inventory::Sessions(vec![ProviderKind::Codex.build_tmux_session_name("orphan")]),
+        Inventory::Sessions(vec![ProviderKind::Claude.build_tmux_session_name("orphan")]),
+    ] {
+        assert_eq!(
+            decide_unbound(names.clone(), host(), &inventory, &BTreeMap::new()),
+            Verdict::Absent(Absence::HerdrRetired)
+        );
+    }
+    let inventory = Inventory::Sessions(vec![owner.logical_key.clone()]);
     assert_eq!(
-        decide_unbound(names, host, &inventory, &BTreeMap::new()),
-        Verdict::Absent(Absence::HerdrRetired)
+        decide_unbound(names, host(), &inventory, &BTreeMap::new()),
+        Verdict::Hold("watcher_unbound")
     );
     pool.close().await;
     db.drop().await;
