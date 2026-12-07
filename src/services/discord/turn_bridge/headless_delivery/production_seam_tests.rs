@@ -188,53 +188,30 @@ async fn durable_test_pool(
     Some((pg_db, pool))
 }
 
-async fn durable_enqueue_with(
-    pool: &sqlx::PgPool,
-    content: &str,
-    target: &str,
-    owner: Option<u64>,
-    session_key: Option<&str>,
-    provider: &ProviderKind,
-    generation: u64,
-    enabled: bool,
-) -> OutboxEnqueueOutcome {
-    durable_outbox::enqueue_headless_outbox_with_rollout(
-        pool,
-        OutboxMessage {
-            target,
-            content,
-            bot: "claude",
-            source: "headless_turn",
-            reason_code: Some("headless.delivery"),
-            session_key,
-        },
-        owner.map(MessageId::new),
-        provider,
-        generation,
-        None,
-        (enabled, None),
-    )
-    .await
-    .unwrap()
-}
-
 async fn durable_enqueue(
     pool: &sqlx::PgPool,
     content: &str,
     owner: u64,
     session_key: Option<&str>,
 ) -> OutboxEnqueueOutcome {
-    durable_enqueue_with(
+    durable_outbox::enqueue_headless_outbox_with_rollout(
         pool,
-        content,
-        "channel:5191",
-        Some(owner),
-        session_key,
+        OutboxMessage {
+            target: "channel:5191",
+            content,
+            bot: "claude",
+            source: "headless_turn",
+            reason_code: Some("headless.delivery"),
+            session_key,
+        },
+        Some(MessageId::new(owner)),
         &ProviderKind::Claude,
         7,
-        true,
+        None,
+        (true, None),
     )
     .await
+    .unwrap()
 }
 
 fn enqueued_id(outcome: OutboxEnqueueOutcome) -> i64 {
