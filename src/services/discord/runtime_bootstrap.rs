@@ -235,6 +235,30 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     let boot_config = bot_boot_settings();
     let modules = boot_config.cluster.runtime_profile.modules();
 
+    let _gateway_candidate = if let Some(pool) = pg_pool.as_ref().filter(|_| modules.gateway) {
+        let candidate =
+            crate::services::cluster::intake_worker_capabilities::GatewayCandidate::register(
+                provider.as_str(),
+                &token_hash,
+            );
+        if boot_config.cluster.enabled {
+            let instance_id =
+                crate::services::cluster::node_registry::resolve_instance_id(&boot_config.cluster);
+            if let Err(error) =
+                crate::services::cluster::node_registry::refresh_worker_node_runtime_capabilities(
+                    pool,
+                    &instance_id,
+                )
+                .await
+            {
+                tracing::warn!(%error, "GATEWAY-LEASE: could not publish startup candidate");
+            }
+        }
+        Some(candidate)
+    } else {
+        None
+    };
+
     // Cleanup stale Discord uploads on process start
     cleanup_old_uploads(UPLOAD_MAX_AGE);
 

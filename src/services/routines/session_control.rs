@@ -20,20 +20,14 @@ use crate::services::turn_lifecycle::{ForceKillRow, TurnLifecycleStopResult, Tur
 use super::agent_executor::routine_agent_session_name;
 use super::store::RoutineRecord;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoutineSessionCommand {
-    Reset,
-    Kill,
-}
-
-impl RoutineSessionCommand {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Reset => "reset",
-            Self::Kill => "kill",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RoutineSessionCommand {
+        Reset => "reset",
+        Kill => "kill",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 pub enum RuntimeResetOutcome {
     Applied,

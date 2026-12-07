@@ -657,22 +657,15 @@ fn outcome(state: &RolloutParseState, source_start: u64, path: &Path) -> Rollout
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RolloutFinalizePath {
-    Hook,
-    Envelope,
-    Heuristic,
-}
-
-impl RolloutFinalizePath {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Hook => "hook",
-            Self::Envelope => "envelope",
-            Self::Heuristic => "heuristic",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RolloutFinalizePath {
+        Hook => "hook",
+        Envelope => "envelope",
+        Heuristic => "heuristic",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 fn observe_codex_completion_hooks(
     hook_events: &mut tokio::sync::broadcast::Receiver<

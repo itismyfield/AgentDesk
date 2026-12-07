@@ -15,6 +15,7 @@ use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::Intervention;
 
 const ORIGIN: &str = "G-bridge-origin";
+const FOLLOWER_OFFSET: u64 = 1_000;
 
 /// A Discord gateway that delivers directly and always succeeds, so an answer is committed.
 struct DirectGateway;
@@ -132,6 +133,7 @@ async fn run_with(
     );
     row.turn_nonce = cancel.turn_nonce().map(str::to_owned);
     row.input_origin_ids = vec![ORIGIN.to_string()];
+    row.source_message_ids = vec![message, message + FOLLOWER_OFFSET];
     let (channel_id, message_id) = (ChannelId::new(channel), MessageId::new(message));
     let start = discord::mailbox_try_start_turn(
         &shared,
@@ -243,7 +245,7 @@ async fn run_with(
 }
 
 /// Each real ending of a managed execution commits one receipt naming the consumed origin,
-/// whether or not any answer text exists, and the origin lookup follows the row to it.
+/// and only an answer proves delivery for the merged inputs.
 #[tokio::test(flavor = "current_thread")]
 async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
     let root = tempfile::tempdir().unwrap();
@@ -262,7 +264,16 @@ async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
     {
         let channel = 7_340_510 + n as u64;
         let ran = run(&pool, channel, ending).await;
-        let execution = format!("discord:{channel}:{}", 7_340_000_000 + channel % 1_000);
+        let message = 7_340_000_000 + channel % 1_000;
+        let execution = format!("discord:{channel}:{message}");
+        let mut origins = vec![ORIGIN.to_string()];
+        if matches!(ending, Ending::Answer) {
+            origins.extend(
+                [message, message + FOLLOWER_OFFSET]
+                    .map(|id| crate::db::turns::discord_delivery_origin(channel, id)),
+            );
+        }
+        origins.sort_unstable();
         assert_eq!(
             ran.running,
             Some(InputResult::Running {
@@ -271,9 +282,13 @@ async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
             }),
             "{ending:?}: the running row names the origin"
         );
+        let mut receipt = ran.receipt;
+        if let Some((actual_origins, _)) = &mut receipt {
+            actual_origins.sort_unstable();
+        }
         assert_eq!(
-            ran.receipt,
-            Some((vec![ORIGIN.to_string()], Some(outcome.to_string()))),
+            receipt,
+            Some((origins, Some(outcome.to_string()))),
             "{ending:?}"
         );
         assert!(!ran.row_left, "{ending:?}: the execution's row was cleared");
@@ -381,7 +396,8 @@ async fn a_blocked_commit_keeps_the_row_marked_until_admission_records_it_pg() {
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_340_530;
-    let execution = format!("discord:{channel}:{}", 7_340_000_000 + channel % 1_000);
+    let message = 7_340_000_000 + channel % 1_000;
+    let execution = format!("discord:{channel}:{message}");
 
     let ran = run_with(&blocked_pool(), &pool, channel, Ending::Answer).await;
     assert_eq!(ran.receipt, None, "nothing reached the database");
@@ -406,7 +422,7 @@ async fn a_blocked_commit_keeps_the_row_marked_until_admission_records_it_pg() {
     .await;
     assert!(settled, "admission records the mark");
     assert!(inflight::load_inflight_state(&ProviderKind::Codex, channel).is_none());
-    let recorded: (Vec<String>, String, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+    let mut recorded: (Vec<String>, String, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
         "SELECT consumed_origin_ids, terminal_outcome, terminal_confirmed_at FROM turns
          WHERE turn_id = $1",
     )
@@ -414,7 +430,14 @@ async fn a_blocked_commit_keeps_the_row_marked_until_admission_records_it_pg() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(recorded.0, vec![ORIGIN.to_string()]);
+    recorded.0.sort_unstable();
+    let mut expected_origins = vec![
+        ORIGIN.to_string(),
+        crate::db::turns::discord_delivery_origin(channel, message),
+        crate::db::turns::discord_delivery_origin(channel, message + FOLLOWER_OFFSET),
+    ];
+    expected_origins.sort_unstable();
+    assert_eq!(recorded.0, expected_origins);
     assert_eq!(recorded.1, "completed");
     assert_eq!(
         recorded.2.timestamp_micros(),
