@@ -1,4 +1,4 @@
-use crate::config::session_hosts::approval_store::{ApprovalStore, FileApprovalStore};
+use crate::config::session_hosts::approval_store::{ApprovalStore, FileApprovalStore, Loaded};
 use crate::config::session_hosts::migration::{self, NoHoldStore, PgRows, RowSource};
 use crate::config::session_hosts::{self, BootSessionHosts};
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
@@ -128,9 +128,15 @@ fn boot_entries_select_approved_hosts_pg() {
                 .get_mut("herdr.default")
                 .unwrap()
                 .execution_node = " test-node ".into();
-            for (raw, padded) in [("41", " 41"), ("42", "42 ")] {
-                let endpoint = herdr.channels.remove(raw).unwrap();
-                herdr.channels.insert(padded.into(), endpoint);
+            if scenario == "first" {
+                herdr.channels.clear();
+                herdr.default_endpoint = Some("herdr.default".into());
+                old_config.session_hosts.tmux_channels.push("42".into());
+            } else {
+                for (raw, padded) in [("41", " 41"), ("42", "42 ")] {
+                    let endpoint = herdr.channels.remove(raw).unwrap();
+                    herdr.channels.insert(padded.into(), endpoint);
+                }
             }
         }
         let mut candidate = old_config.clone();
@@ -157,6 +163,12 @@ fn boot_entries_select_approved_hosts_pg() {
         }
         if matches!(scenario, "refused" | "removed-agent") {
             seed(&pool, &root, HostedState::Bound, true, 41).await;
+        }
+        if scenario == "refused" {
+            let herdr = &mut candidate.session_hosts.herdr;
+            herdr.channels.clear();
+            herdr.default_endpoint = Some("herdr.default".into());
+            candidate.session_hosts.tmux_channels.push("42".into());
         }
         if scenario == "removed-agent" {
             candidate.agents.clear();
@@ -246,6 +258,34 @@ fn boot_entries_select_approved_hosts_pg() {
         });
         let health = herdr_health(&candidate, &pool).await;
         assert_eq!(health["restart_required"], false);
+        if scenario == "first" {
+            use crate::services::provider::ProviderKind::{Claude, Codex};
+            use crate::services::session_host::surface_policy::{
+                Relation, force_relation_for_test,
+            };
+            use crate::services::turn_host::{TurnHost, for_observation};
+            let vacant = Some("no-such-session");
+            assert_eq!(health["configured_channels"], serde_json::json!(["41"]));
+            assert!(matches!(
+                for_observation(Some(&pool), &Claude, 41, vacant).await,
+                TurnHost::Herdr(_)
+            ));
+            assert!(matches!(
+                for_observation(Some(&pool), &Codex, 42, vacant).await,
+                TurnHost::Tmux
+            ));
+            let _thread = force_relation_for_test(43, Relation::Child { parent: 41 });
+            assert!(matches!(
+                for_observation(Some(&pool), &Claude, 43, vacant).await,
+                TurnHost::Tmux
+            ));
+            if entry != "cli" {
+                let Loaded::Known(approved, None) = store.load() else {
+                    panic!("boot did not save the resolved default assignment");
+                };
+                assert_eq!(approved.channels(), old.channels());
+            }
+        }
         match scenario {
             "first" | "unchanged" => {
                 assert!(health.get("migration").is_none());
@@ -282,6 +322,21 @@ fn boot_entries_select_approved_hosts_pg() {
                 };
                 assert_eq!(health["migration_refused"], entry != "cli");
                 assert_eq!(health["migration"]["reason"], reason);
+                if scenario == "refused" {
+                    assert_eq!(
+                        health["configured_channels"],
+                        serde_json::json!(["41", "42"])
+                    );
+                    assert_eq!(
+                        health["candidate_channels"],
+                        serde_json::json!({"41": "herdr.default"})
+                    );
+                    let mut edited = candidate.clone();
+                    edited.agents.clear();
+                    assert_eq!(herdr_health(&edited, &pool).await["restart_required"], true);
+                } else {
+                    assert_eq!(health["candidate_channels"], serde_json::json!({}));
+                }
                 let before = std::fs::read(store.0.as_ref().unwrap().join("current.json")).unwrap();
                 let cli = migration::select(
                     BootSessionHosts::from_config(&candidate).unwrap(),

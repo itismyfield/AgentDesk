@@ -1,5 +1,6 @@
 pub mod cancel_run;
 pub mod cleanup_tasks;
+mod phase_gate_status;
 pub mod route;
 pub mod runtime;
 pub mod transactions;
@@ -183,16 +184,7 @@ pub struct AutoQueueRunView {
     pub thread_group_count: i64,
 }
 
-#[derive(Debug, Serialize)]
-pub struct PhaseGateView {
-    pub id: i64,
-    pub phase: i64,
-    pub status: String,
-    pub dispatch_id: Option<String>,
-    pub failure_reason: Option<String>,
-    pub created_at: Option<String>,
-    pub updated_at: Option<String>,
-}
+pub use phase_gate_status::PhaseGateView;
 
 #[derive(Debug, Serialize)]
 pub struct AutoQueueStatusEntryView {
@@ -663,7 +655,14 @@ async fn build_status_response_pg(
         entries.push(build_entry_view_pg(pool, record, guild_id, &mut agent_bindings_cache).await?);
     }
 
-    let phase_gates = query_phase_gates_pg(pool, &run.id).await?;
+    let phase_gates = phase_gate_status::query_phase_gates_pg(pool, &run.id)
+        .await
+        .map_err(|error| {
+            ServiceError::internal(format!("load phase gates: {error}"))
+                .with_code(ErrorCode::Database)
+                .with_operation("query_phase_gates_pg")
+                .with_context("run_id", &run.id)
+        })?;
     // #2034: count active turns across impl + review + review-decision + rework
     // + create-pr (excluding phase-gate sidecar dispatches) for this run's
     // agent(s) so dashboards can show "active / max_concurrent_threads".
@@ -698,52 +697,6 @@ async fn build_status_response_pg(
     );
     response.active_turn_count = active_turn_count;
     Ok(response)
-}
-
-async fn query_phase_gates_pg(pool: &PgPool, run_id: &str) -> ServiceResult<Vec<PhaseGateView>> {
-    let rows = sqlx::query(
-        "SELECT id::BIGINT AS id,
-                phase::BIGINT AS phase,
-                status,
-                dispatch_id,
-                failure_reason,
-                created_at::text AS created_at,
-                updated_at::text AS updated_at
-         FROM auto_queue_phase_gates
-         WHERE run_id = $1
-         ORDER BY phase ASC",
-    )
-    .bind(run_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| {
-        ServiceError::internal(format!("load phase gates: {error}"))
-            .with_code(ErrorCode::Database)
-            .with_operation("query_phase_gates_pg")
-            .with_context("run_id", run_id)
-    })?;
-
-    rows.into_iter()
-        .map(|row| {
-            Ok(PhaseGateView {
-                id: row.try_get("id").map_err(map_phase_gate_row_error)?,
-                phase: row.try_get("phase").map_err(map_phase_gate_row_error)?,
-                status: row.try_get("status").map_err(map_phase_gate_row_error)?,
-                dispatch_id: row
-                    .try_get("dispatch_id")
-                    .map_err(map_phase_gate_row_error)?,
-                failure_reason: row
-                    .try_get("failure_reason")
-                    .map_err(map_phase_gate_row_error)?,
-                created_at: row
-                    .try_get("created_at")
-                    .map_err(map_phase_gate_row_error)?,
-                updated_at: row
-                    .try_get("updated_at")
-                    .map_err(map_phase_gate_row_error)?,
-            })
-        })
-        .collect()
 }
 
 async fn build_entry_view_pg(
@@ -1086,12 +1039,6 @@ fn assemble_status_response(
         active_turn_count: 0,
         diagnostics,
     }
-}
-
-fn map_phase_gate_row_error(error: sqlx::Error) -> ServiceError {
-    ServiceError::internal(format!("decode phase gate row: {error}"))
-        .with_code(ErrorCode::Database)
-        .with_operation("query_phase_gates_pg.decode_row")
 }
 
 fn enqueueable_states_for(pipeline: &crate::pipeline::PipelineConfig) -> Vec<String> {
@@ -1677,19 +1624,19 @@ mod tests {
         let valid = thread_link_view(
             "work",
             "work".to_string(),
-            Some(1485506232256168011),
+            Some(900_000_000_000_084_761),
             "1501968633650483271",
-            Some("1490141479707086938"),
+            Some("1111111111111111111"),
         );
         assert_eq!(
             valid.url.as_deref(),
-            Some("https://discord.com/channels/1490141479707086938/1501968633650483271")
+            Some("https://discord.com/channels/1111111111111111111/1501968633650483271")
         );
 
         let bad_guild = thread_link_view(
             "work",
             "work".to_string(),
-            Some(1485506232256168011),
+            Some(900_000_000_000_084_761),
             "1501968633650483271",
             Some("123"),
         );
@@ -1698,9 +1645,9 @@ mod tests {
         let bad_thread = thread_link_view(
             "work",
             "work".to_string(),
-            Some(1485506232256168011),
+            Some(900_000_000_000_084_761),
             "thread-work-completed",
-            Some("1490141479707086938"),
+            Some("1111111111111111111"),
         );
         assert!(bad_thread.url.is_none());
         assert_eq!(bad_thread.thread_id, "thread-work-completed");

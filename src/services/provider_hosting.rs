@@ -4,20 +4,14 @@ use std::sync::{LazyLock, RwLock};
 use crate::config::{Config, default_provider_tui_hosting};
 use crate::services::provider::ProviderKind;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProviderSessionDriver {
-    LegacyPrompt,
-    TuiHosting,
-}
-
-impl ProviderSessionDriver {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::LegacyPrompt => "legacy-prompt",
-            Self::TuiHosting => "tui-hosting",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ProviderSessionDriver {
+        LegacyPrompt => "legacy-prompt",
+        TuiHosting => "tui-hosting",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 /// Parsed configuration value; retired names never select an execution driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -923,12 +917,12 @@ mod tests {
             provider: "codex".to_string(),
             channels: AgentChannels::new().with(
                 "claude",
-                AgentChannel::Detailed(AgentChannelConfig {
+                AgentChannel::Detailed(Box::new(AgentChannelConfig {
                     id: Some(channel_id.to_string()),
                     provider: Some("claude".to_string()),
                     runtime: runtime.map(str::to_string),
                     ..AgentChannelConfig::default()
-                }),
+                })),
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
@@ -937,6 +931,7 @@ mod tests {
             avatar_emoji: None,
             preferred_intake_node_labels: None,
             memory_group: None,
+            claude: Default::default(),
         }
     }
     fn test_agent_with_claude_channel(channel_id: &str, tui_hosting: Option<bool>) -> AgentDef {
@@ -947,12 +942,12 @@ mod tests {
             provider: "codex".to_string(),
             channels: AgentChannels::new().with(
                 "claude",
-                AgentChannel::Detailed(AgentChannelConfig {
+                AgentChannel::Detailed(Box::new(AgentChannelConfig {
                     id: Some(channel_id.to_string()),
                     provider: Some("claude".to_string()),
                     tui_hosting,
                     ..AgentChannelConfig::default()
-                }),
+                })),
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
@@ -961,6 +956,7 @@ mod tests {
             avatar_emoji: None,
             preferred_intake_node_labels: None,
             memory_group: None,
+            claude: Default::default(),
         }
     }
 }

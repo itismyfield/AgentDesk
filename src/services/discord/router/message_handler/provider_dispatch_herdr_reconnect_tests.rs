@@ -9,6 +9,95 @@ use crate::services::discord::recovery_engine::herdr_reader::{
 #[path = "root_replaced_recovery_tests.rs"]
 mod root_replaced_recovery_tests;
 
+#[test]
+fn session_strategy_lifecycle_reports_cold_resumes_pg() {
+    use crate::config::session_hosts::{force_config_for_test, force_for_test};
+    use crate::services::discord::router::turn_start::emit_planned_session_strategy;
+    use crate::services::observability::turn_lifecycle::load_latest_session_lifecycle_event;
+    use crate::services::session_host::test_support::InjectedPresenceGuard;
+    use crate::services::session_host::{HostPresence, HostSessionRef};
+    use crate::services::turn_host;
+    use poise::serenity_prelude::ChannelId;
+
+    let fx = Fixture::new("strategy-lifecycle", None);
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+    let channel = ChannelId::new(CHANNEL);
+    let key = session_key(&fx.owner);
+    let cached = "runtime_cached_provider_session";
+    let restored = "db_provider_session_restored";
+    let resumed = Some("session_resumed");
+    let native = Some("stored-provider-session");
+    let check = |turn, reason, session: Option<&str>, name, expected| {
+        fx.rt.block_on(async {
+            let provider = ProviderKind::Claude;
+            let host =
+                turn_host::for_observation(Some(&fx.pool), &provider, channel.get(), Some(&key))
+                    .await;
+            let selection = (session.map(str::to_owned), reason, None);
+            emit_planned_session_strategy(
+                &shared,
+                channel,
+                turn,
+                Some(&key),
+                None,
+                (&selection, &host, &provider, name),
+            )
+            .await;
+            let event = load_latest_session_lifecycle_event(&fx.pool, &CHANNEL.to_string(), turn)
+                .await
+                .unwrap();
+            assert_eq!(
+                event.as_ref().map(|event| event.kind.as_str()),
+                expected,
+                "{turn}"
+            );
+        });
+    };
+    let tmux = HostSessionRef::tmux(fx.logical());
+    let name = Some(fx.logical());
+    let _hosts = force_for_test(Some(NODE), &[]);
+    for (turn, state, expected) in [
+        ("tmux-warm", HostPresence::Present, None),
+        ("tmux-cold", HostPresence::Missing, resumed),
+        ("tmux-probe-failed", HostPresence::ProbeFailed, resumed),
+    ] {
+        let _presence = InjectedPresenceGuard::set(tmux, state);
+        check(turn, cached, native, name, expected);
+    }
+    {
+        let _presence = InjectedPresenceGuard::set(tmux, HostPresence::Present);
+        check("tmux-no-name", cached, native, None, resumed);
+        check("tmux-db-restore", restored, native, name, resumed);
+        check("fresh", cached, None, name, Some("session_fresh"));
+    }
+
+    let config = serde_json::from_value(json!({
+        "server": {}, "cluster": {"instance_id": NODE},
+        "agents": [{"id":"strategy", "name":"Strategy", "channels": {
+            "claude": {"id": CHANNEL.to_string(), "runtime":"tui"}}}],
+        "session_hosts": {"herdr": {
+            "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
+                "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
+            "channels": {(CHANNEL.to_string()): KEY}}}
+    }))
+    .unwrap();
+    let _hosts = force_config_for_test(&config);
+    let _registry = fx.rig.registry_on_this_thread();
+    fx.store_bound();
+    fx.rig.show_panes(&[PANE]);
+    {
+        let _presence = InjectedPresenceGuard::set(tmux, HostPresence::Missing);
+        check("herdr-warm", cached, native, name, None);
+        check("herdr-db-restore", restored, native, name, None);
+        fx.rig.answer("session.snapshot", json!({"type":"ok"}));
+        check("herdr-unreadable", cached, native, name, None);
+    }
+    let _presence = InjectedPresenceGuard::set(tmux, HostPresence::Present);
+    fx.rig.show_panes(&[]);
+    check("herdr-cold", cached, native, name, None);
+}
+
 /// A first turn launches the pane and binds it, as T-E1 does; returns the launched nonce and
 /// session.
 pub(super) fn launch(fx: &Fixture, launcher: &Arc<Launcher>) -> (String, Started) {

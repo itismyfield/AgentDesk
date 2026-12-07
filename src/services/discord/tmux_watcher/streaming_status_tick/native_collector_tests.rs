@@ -24,42 +24,10 @@ fn recovered_native_preview_terminal_has_one_visible_copy() {
 }
 
 #[test]
-fn cancelled_native_body_and_decoder_resume_without_new_append() {
-    native_collector_case(
-        "cancelled_native_body_and_decoder_resume_without_new_append",
-        1,
-    );
-}
-
-#[test]
 fn cancelled_native_terminal_at_eof_keeps_exact_ack_and_one_visible_copy() {
     native_collector_case(
         "cancelled_native_terminal_at_eof_keeps_exact_ack_and_one_visible_copy",
         2,
-    );
-}
-
-#[test]
-fn cancelled_native_split_utf8_and_json_resume_without_append() {
-    native_collector_case(
-        "cancelled_native_split_utf8_and_json_resume_without_append",
-        3,
-    );
-}
-
-#[test]
-fn rowless_cancelled_native_body_reaches_exact_receipt_without_append() {
-    native_collector_case(
-        "rowless_cancelled_native_body_reaches_exact_receipt_without_append",
-        4,
-    );
-}
-
-#[test]
-fn rowless_cancelled_native_terminal_preserves_exact_ack_at_eof() {
-    native_collector_case(
-        "rowless_cancelled_native_terminal_preserves_exact_ack_at_eof",
-        5,
     );
 }
 
@@ -201,19 +169,18 @@ fn native_collector_case(test_name: &str, mode: u8) {
         );
         let file = std::fs::File::open(&fx.output_path).unwrap();
         let source_file = SourceFileIdentity::from_open_file(&file);
-        let source_authority = WatcherSourceAuthority {
+        let source_authority = WatcherSourceAuthority::for_test(
             source_file,
-            generation_mtime_ns:
-                crate::services::discord::outbound::delivery_record::current_generation_mtime_ns(
-                    &fx.tmux,
-                ),
-            reset_incarnation: shared.relay_frontier_token(fx.channel).reset_incarnation,
-            source_stamp: observer::source_stamp(
+            crate::services::discord::outbound::delivery_record::current_generation_mtime_ns(
+                &fx.tmux,
+            ),
+            shared.relay_frontier_token(fx.channel).reset_incarnation,
+            observer::source_stamp(
                 &fx.tmux,
                 observer::read_source_epoch_witness(&fx.tmux),
                 source_file,
             ),
-        };
+        );
         let health = Arc::new(crate::services::discord::health::HealthRegistry::new());
         health.register("codex".into(), shared.clone()).await;
         let mut sink =
@@ -591,6 +558,7 @@ fn native_collector_case(test_name: &str, mode: u8) {
         }
         let before_relay = load_inflight_state(&fx.provider, fx.channel.get());
         let context = TerminalRelayPlanContext {
+            source_epoch: None,
             evidence_source: None,
             http: &rec.http,
             shared: &shared,

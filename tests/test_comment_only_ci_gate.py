@@ -37,6 +37,7 @@ SKIPPED_WHEN_COMMENT_ONLY = (
     "rust_build",
     "base_compare",
     "rust_tests",
+    "test_non_lib",
     "lint",
     "relay_authority_mutations",
     "pg15_owner_proof",
@@ -45,7 +46,7 @@ SKIPPED_WHEN_COMMENT_ONLY = (
 )
 KEPT_WHEN_COMMENT_ONLY = ("scripts", "scripts_guards", "scripts_census", "scripts_contracts",
                           "scripts_contracts2", "test_evidence")
-KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "lint",
+KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "test_non_lib", "lint",
                           "relay_authority_mutations", "pg15_owner_proof"}
 REQUIRED_CONTEXTS = (
     "Lint",
@@ -345,6 +346,34 @@ class GateProcessTests(unittest.TestCase):
         result, output = self.run_gate(self.commit("Rust comment only"))
         self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=false\n", result.stdout)
 
+    def test_runtime_guide_only_skips_rust_but_mixed_changes_keep_checks(self) -> None:
+        guide = "prompts/agentdesk-runtime-guide.md"
+        self.write(guide, "# Guide\n")
+        self.write("src/runtime.rs", f'fn load() {{ std::fs::read_to_string("{guide}").unwrap(); }}\n')
+        self.write("tests/fixtures/decision.json", "{}\n")
+        self.write("src/decision.rs", "fn capture() -> impl Copy + use<> { 0 }\n"
+                   'fn fixture() -> &\'static str { include_str!("../tests/fixtures/decision.json") }\n')
+        base = self.commit("runtime guide reader")
+        self.write(guide, "# Updated guide\n")
+        guide_only = self.commit("update runtime guide")
+        result, output = self.run_gate(guide_only, base, json.dumps(outputs(script_check_files=[guide])))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
+
+        self.write("src/lib.rs", "pub fn one() -> u32 { 2 }\n")
+        mixed = self.commit("update Rust code too")
+        result, output = self.run_gate(
+            mixed, base, json.dumps(outputs(script_check_files=[guide, "src/lib.rs"], rust_or_policy=["src/lib.rs"]))
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("comment_only=false", output)
+
+        self.git("rm", "-q", guide)
+        deleted = self.commit("delete runtime guide")
+        result, output = self.run_gate(deleted, mixed, json.dumps(outputs(script_check_files=[guide])))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n")
+
     def test_markdown_path_changes_reach_literal_only_rust_readers(self) -> None:
         self.write("docs/deleted.md", "# deleted\n")
         self.write("docs/renamed.md", "# renamed\n")
@@ -594,6 +623,9 @@ def evaluate(expr: str, lookup) -> object:
     whole = re.fullmatch(r"\$\{\{(.*)\}\}", expr, re.S)
     if whole:
         expr = whole.group(1).strip()
+    cache_guard = re.search(r" && (needs\.changes\.outputs\.sweep_cache (?:!= 'full'|== ''))", expr)
+    if cache_guard:
+        return truthy(evaluate(cache_guard[1], lookup)) and evaluate(expr.replace(cache_guard[0], "", 1), lookup)
     guarded_needs = re.search(r"\b[A-Za-z_][\w]*\s*\(", expr) and re.search(r"\bneeds\.", expr)
     if guarded_needs and expr not in PR_SCOPE_CONDITIONS:
         return cancelled_path_gate(expr, lookup)
@@ -700,14 +732,20 @@ class WorkflowSimulation:
         run_cancelled: bool = False,
         scope_workers: str = "[]",
         ci_metadata_only: str | None = None,
+        landing_platform_deferred: str = "false",
     ):
         self.run_cancelled = run_cancelled
         self.scope_workers = scope_workers
         self.jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         gate_outputs = {"comment_only": comment_only, "rust_tests_skip": rust_tests_skip,
                         "rust_lint_skip": rust_lint_skip, "ci_metadata_only": ci_metadata_only}
-        steps = {"filter": filters, "comment_only": {k: v for k, v in gate_outputs.items() if v is not None}}
-        outcomes = {"filter": "success", "comment_only": gate_outcome}
+        steps = {
+            "filter": filters,
+            "comment_only": {k: v for k, v in gate_outputs.items() if v is not None},
+            "landing_platform": {"deferred": landing_platform_deferred},
+            "sweep_cache": {"mode": ""},
+        }
+        outcomes = {"filter": "success", "comment_only": gate_outcome, "sweep_cache": "skipped", "reused_cap": "skipped"}
 
         def step_lookup(name: str) -> object:
             parts = name.split(".")
@@ -716,6 +754,8 @@ class WorkflowSimulation:
             _steps, step, _outputs, key = parts
             return steps[step].get(key, "")
 
+        policy = next(step for step in self.jobs["changes"]["steps"] if step.get("id") == "sweep_policy")
+        steps["sweep_policy"] = {"rust_tests": render(policy["env"]["RUST_TESTS"], step_lookup)}
         self.changes = {key: render(value, step_lookup) for key, value in self.jobs["changes"]["outputs"].items()}
         self.results = {"changes": "success"}
         forced = forced or {}
@@ -775,7 +815,7 @@ HEAVY_RAW = outputs(
 )
 OVERRIDDEN = {"high_risk_recovery": "high_risk_recovery", "cross_os_rust": "cross_os_rust",
               "rust_build": "rust_or_policy", "rust_tests": "rust_or_policy"}
-N_JOBS = ("rust_build", "base_compare", "rust_tests", "test_evidence")
+N_JOBS = ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")
 # The contexts each upstream job decides, written here independently of the judge's table.
 CONTEXTS_OF = {
     **{job: set(REQUIRED_CONTEXTS) for job in N_JOBS},
@@ -788,6 +828,48 @@ CONTEXTS_OF = {
     "check_fast_cross_os": {"Fast check cross OS required context (ubuntu-latest)"},
     "check_fast_cross_os_targets": {"Fast check cross OS required context (ubuntu-latest)"},
 }
+
+
+class LandingPlatformDeferralTests(unittest.TestCase):
+    def test_only_same_repository_landing_prs_defer_the_four_platform_jobs(self) -> None:
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        selector, = [step for step in jobs["changes"]["steps"] if step.get("id") == "landing_platform"]
+        self.assertEqual(selector["env"], {"PR_HEAD_REPOSITORY": "${{ github.event.pull_request.head.repo.full_name }}"})
+        repo = "itismyfield/AgentDesk"
+        platform_jobs = ("check_macos_tests", "check_fast_cross_os", "check_fast_cross_os_targets", "win32_build_token")
+        filters = {**HEAVY_RAW, "win32_build_token": "true"}
+        for head, head_repo, deferred in (
+            ("land/batch-123", repo, True),
+            ("land/batch-123", "contributor/AgentDesk", False),
+            ("feature/platform", repo, False),
+            ("land/BATCH-123", repo, False),
+        ):
+            with self.subTest(head=head, head_repo=head_repo), tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "output"
+                subprocess.run(["bash", "-e", "-c", selector["run"]], check=True, env={
+                    **os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_HEAD_REF": head,
+                    "GITHUB_REPOSITORY": repo, "PR_HEAD_REPOSITORY": head_repo,
+                })
+                _, actual = output.read_text(encoding="utf-8").strip().split("=")
+                self.assertEqual(actual, str(deferred).lower())
+                run = WorkflowSimulation(filters, "false", landing_platform_deferred=actual)
+                for job in platform_jobs:
+                    self.assertEqual(run.results[job], "skipped" if deferred else "success", job)
+                self.assertEqual(run.results["rust_tests"], "success")
+                self.assertEqual(run.gate(), "success")
+
+                mirror, = mirror_steps(run.jobs["win32_build_token_required_context"])
+                self.assertTrue(run.job_runs(run.jobs["win32_build_token_required_context"]))
+                env = {**os.environ, **{key: render(value, run.lookup) for key, value in mirror["env"].items()}}
+                result = subprocess.run(["bash", "-c", mirror["run"]], env=env, cwd=REPO_ROOT,
+                                        text=True, capture_output=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                run.results["check_fast_cross_os_targets"] = "failure" if deferred else "skipped"
+                self.assertEqual(run.gate(), "failure")
+                env["UPSTREAM_RESULT"] = "failure" if deferred else "skipped"
+                rejected = subprocess.run(["bash", "-c", mirror["run"]], env=env, cwd=REPO_ROOT,
+                                          capture_output=True, check=False)
+                self.assertNotEqual(rejected.returncode, 0)
 
 
 class CancelledPathExpressionTests(unittest.TestCase):

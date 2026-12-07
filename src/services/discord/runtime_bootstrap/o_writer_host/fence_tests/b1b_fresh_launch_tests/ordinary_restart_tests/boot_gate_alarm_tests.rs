@@ -208,6 +208,31 @@ async fn boot_wait(ending: Ending) {
     if let Err(error) = result {
         std::panic::resume_unwind(error);
     }
+    if matches!(ending, Ending::Terminal) {
+        drop(channel);
+        let prepared = parts_with_rest(&fixture.shared, &ProviderKind::Codex, None, None);
+        prepared.gate.acquired();
+        let mut hosts = host::start_managed(
+            ShadowProvider::Codex,
+            true,
+            cutover::boot_ownership(),
+            || prepared,
+        );
+        assert_eq!(hosts.len(), 1);
+        crate::test_support::wait::poll_within(
+            async || {
+                (host::channel_startup_failure(CANARY_CHANNEL).as_deref()
+                    == Some("store_selection_unready"))
+                .then_some(())
+                .ok_or_else(|| "terminal metadata refusal was not recorded".into())
+            },
+            Duration::from_secs(5),
+            "record the real host's metadata failure",
+        )
+        .await
+        .unwrap();
+        hosts.pop().unwrap().stop_and_join().await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

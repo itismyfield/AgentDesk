@@ -171,12 +171,8 @@ pub(crate) const REDACTED_THINKING_STATUS_LINE: &str = "💭 Thinking...";
 
 pub(crate) fn redacted_thinking_transcript_event() -> SessionTranscriptEvent {
     SessionTranscriptEvent {
-        kind: SessionTranscriptEventKind::Thinking,
-        tool_name: None,
-        summary: None,
-        content: String::new(),
         status: Some("info".to_string()),
-        is_error: false,
+        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Thinking)
     }
 }
 

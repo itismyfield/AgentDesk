@@ -1,18 +1,18 @@
 //! What the UNAUTHENTICATED `/api/health` body is allowed to carry.
 //!
 //! `super::public_health_json` is an explicit allowlist; the disclosure decisions it
-//! delegates (provider-id redaction, the expired-ledger vector) live here.
+//! delegates (provider-id redaction and relay abstentions) live here.
 
-/// Re-project the expired reachability ledgers for the public body.
+/// Carry the names of abstaining relays onto the public body.
 ///
 /// Stands in for the channels kept out of `degraded_reasons`, so they do not vanish from
 /// the credential-free body. Always an array, so a counting reader never has to tell a
 /// missing key from an empty one. Strings only, and never fed into `degraded_reasons`,
-/// `degraded` or `status`. The `relay_verdict_expired_{provider}_{channel_id}` shape is
-/// already public for non-expired verdicts, so nothing new is disclosed.
-pub(super) fn expired_relay_ledgers(json: &serde_json::Value) -> serde_json::Value {
+/// `degraded` or `status`. The `relay_verdict_{verdict}_{provider}_{channel_id}` shape is
+/// already public for voting verdicts.
+pub(super) fn withdrawn_relays(json: &serde_json::Value, field: &str) -> serde_json::Value {
     let entries: Vec<serde_json::Value> = json
-        .get("expired_relay_ledgers")
+        .get(field)
         .and_then(serde_json::Value::as_array)
         .map(|entries| {
             entries
@@ -85,14 +85,20 @@ const PROVIDER_COUNTED_REASONS: &[&str] = &[
     "recovering_channels",
 ];
 
-/// Sanitize one `provider:<name>:<reason>` string for public exposure.
+/// Expose the fixed native boot refusal code for supported providers and discard error details.
+/// Parse probe suffixes from the right because operator-controlled names may contain `:`.
 ///
-/// `<name>` is operator-controlled and may contain `:`, so a first-colon split or a
-/// known-id prefix check leaks part of it. Anchor on the fixed reason vocabulary from the
-/// RIGHT instead: the name survives only if it is exactly a supported id (those never
-/// contain `:`), else it is replaced wholesale with `unsupported`. Only the reason keyword
-/// and an all-digits count can survive; any other shape fails closed to `provider:unsupported`.
+/// Keep exact supported IDs, known probe reasons, and their optional numeric counts.
+/// Unknown or malformed reasons fall back to `provider:unsupported`.
 fn sanitize_provider_reason(rest: &str, supported: &[&str]) -> String {
+    if let Some((name, reason)) = rest.split_once(':')
+        && supported.contains(&name)
+        && let Some(detail) = reason.strip_prefix("native_boot_refused:")
+        && !detail.is_empty()
+    {
+        return format!("provider:{name}:native_boot_refused");
+    }
+
     let segments: Vec<&str> = rest.split(':').collect();
     // Counted reason: `<name...> : <keyword> : <digits>`.
     if segments.len() >= 3 {
@@ -151,6 +157,20 @@ pub(super) fn sanitize_public_degraded_reasons(reasons: serde_json::Value) -> se
     serde_json::Value::Array(sanitized)
 }
 
+fn e2e_cells_summary(cells: &serde_json::Value) -> serde_json::Value {
+    let mut alarm_kinds = std::collections::BTreeMap::new();
+    for alarm in cells["alarms"].as_array().into_iter().flatten() {
+        if let Some(kind) = alarm["kind"].as_str() {
+            *alarm_kinds.entry(kind).or_insert(0usize) += 1;
+        }
+    }
+    serde_json::json!({
+        "alarm_count": alarm_kinds.values().sum::<usize>(),
+        "alarm_kinds": alarm_kinds,
+        "gateway_only_channel_count": cells["gateway_only_channels"].as_array().map_or(0, Vec::len),
+    })
+}
+
 pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     let status = json
         .get("status")
@@ -202,7 +222,8 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
             .cloned()
             .unwrap_or_else(|| serde_json::json!([])),
     );
-    let expired_relay_ledgers = expired_relay_ledgers(&json);
+    let expired_relay_ledgers = withdrawn_relays(&json, "expired_relay_ledgers");
+    let idle_unobserved_relays = withdrawn_relays(&json, "idle_unobserved_relays");
     let tui_output_gateway_channels = tui_output_gateway_channels(&json);
     let role_expected = role_expected_projection(&json);
     let mut public = serde_json::json!({
@@ -220,6 +241,7 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
         "degraded": degraded,
         "degraded_reasons": degraded_reasons,
         "expired_relay_ledgers": expired_relay_ledgers,
+        "idle_unobserved_relays": idle_unobserved_relays,
     });
     if let Some(startup_status) = startup_status {
         public["startup_status"] = startup_status;
@@ -244,6 +266,9 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     }
     if !tui_output_gateway_channels.is_empty() {
         public["tui_output_gateway_channels"] = tui_output_gateway_channels.into();
+    }
+    if let Some(cells) = json.get("e2e_cells") {
+        public["e2e_cells"] = e2e_cells_summary(cells);
     }
     for (field, value) in role_expected {
         public[field] = value;

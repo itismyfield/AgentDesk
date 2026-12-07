@@ -103,14 +103,14 @@ impl Fixture {
         fixture
     }
 
-    /// Writes the config file with a legacy binding and returns that boot candidate.
+    /// Writes a legacy default endpoint and returns the resolved boot candidate.
     fn legacy(&self, socket: &str) -> BootSessionHosts {
         let path = crate::runtime_layout::config_file_path(self.runtime.path());
         let config = json!({"server":{},"cluster":{"instance_id":"node"},
             "agents":[{"id":"return-consent","name":"Return fixture","provider":"claude",
                 "channels":{"claude":{"id":CHANNEL.to_string(),"name":"return-consent-cc","workspace":self.workspace.path(),"runtime":"tui"}}}],
             "session_hosts":{"herdr":{"endpoints":{"node-endpoint":{"execution_node":"node","socket_path":socket,
-                "herdr_home":"/adk/herdr","herdr_session":"agentdesk"}},"channels":{CHANNEL.to_string():"node-endpoint"}}}});
+                "herdr_home":"/adk/herdr","herdr_session":"agentdesk"}},"default_endpoint":"node-endpoint"}}});
         std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
         BootSessionHosts::from_config(&crate::config::load().unwrap()).unwrap()
     }
@@ -419,7 +419,7 @@ async fn returned_inputs_roll_back_twice_and_each_original_runs_once_in_fifo() {
         hold_denied(a, 17);
         let held = hold_denied(b, 18);
         let first = f.legacy(SOCKET);
-        let digest = |hosts: &BootSessionHosts| migration::binding_digest(hosts.config(), CHANNEL);
+        let digest = |hosts: &BootSessionHosts| migration::binding_digest(hosts, CHANNEL);
         let refused = Some("session_hosts_migration_refused");
         assert_eq!(
             boot(&mut slot, &approvals, &first, false, true).await,

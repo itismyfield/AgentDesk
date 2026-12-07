@@ -296,24 +296,18 @@ mod recovery_retry_backoff_tests {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecoveryPhase {
-    Pending,
-    WatcherReattach,
-    InflightRestore,
-    Done,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RecoveryPhase {
+        Pending => "pending",
+        WatcherReattach => "watcher_reattach",
+        InflightRestore => "inflight_restore",
+        Done => "done",
+    }
+    pub fn as_str(&self) -> &'static str
+);
 
 impl RecoveryPhase {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::WatcherReattach => "watcher_reattach",
-            Self::InflightRestore => "inflight_restore",
-            Self::Done => "done",
-        }
-    }
-
     pub(crate) fn from_str(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),

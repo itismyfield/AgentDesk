@@ -39,7 +39,9 @@ pub(crate) fn split_payload(
     identity_version: u32,
 ) -> (Vec<(String, usize)>, bool) {
     match content {
-        UnitContent::Payload(text) => (split_for_shadow(text.trim()), false),
+        UnitContent::Payload(text) | UnitContent::Progress(text) => {
+            (split_for_shadow(text.trim()), false)
+        }
         UnitContent::Thinking(text) => split_thinking(text, identity_version),
         UnitContent::Excluded(_) => (Vec::new(), false),
     }
@@ -47,19 +49,21 @@ pub(crate) fn split_payload(
 
 /// The pieces and whether the first carries the display label under these identity rules.
 pub fn split_thinking(text: &str, identity_version: u32) -> (Vec<(String, usize)>, bool) {
-    let mut pieces = split_for_shadow(text.trim());
+    let text = text.trim();
+    let mut pieces = split_for_shadow(text);
     if identity_version < THINKING_LABEL_VERSION {
         return (pieces, false);
     }
     let label_units = discord_message_units(THINKING_LABEL);
-    if pieces
-        .first()
-        .is_some_and(|(_, units)| units + label_units > DISCORD_MSG_LIMIT)
-    {
+    let Some((_, first_units)) = pieces.first() else {
+        return (pieces, false);
+    };
+    if first_units + label_units > DISCORD_MSG_LIMIT {
         if identity_version < THINKING_FENCE_REPAIR_VERSION {
             return (pieces, false);
         }
-        pieces = split_for_shadow_with_prefix_budget(text.trim(), label_units);
+        // Preserve the deployed split when replaying an overflowing thinking record.
+        pieces = split_for_shadow_with_prefix_budget(text, label_units);
     }
     let Some((first, units)) = pieces.first_mut() else {
         return (pieces, false);

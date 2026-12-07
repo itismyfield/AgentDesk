@@ -2007,20 +2007,14 @@ mod tests {
 
     #[test]
     fn ledger_append_keys_by_delivery_channel_not_watcher_owner_4564() {
-        // #4564 channel-split silent-loss regression (counter-model finding). A
-        // recovered/reused-watcher bridge delivers channel Y's answered turn while
-        // reusing channel X's tmux session, so the funnel is invoked with
-        // `channel = watcher_owner_channel_id = X` even though the delivered turn
-        // belongs to Y. X still holds a PRESERVED, UNANSWERED inflight row
-        // (user_msg_id = B). The completed-turn ledger MUST key by the delivery
-        // channel Y and record Y's EXPLICIT user_msg_id (A) — it must NOT reload X's
-        // row and false-Settle B (which would make catch-up skip B's recovery on the
-        // next restart = silent loss, the #4600 class re-introduced by a new vector).
+        // The bridge delivers Y's turn through X's tmux session. Only Y's turn
+        // settles, leaving X's unanswered turn available for recovery.
         let _root = IsolatedRoot::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let provider = ProviderKind::Codex;
         let watcher_owner_x = ChannelId::new(4_564_100); // offset-authority / session owner
         let delivery_y = ChannelId::new(4_564_200); // where the answered user msg lives
+        let requester_id = 42_001;
         let unanswered_b: u64 = 88_000_001; // X's preserved, un-delivered turn
         let answered_a: u64 = 99_000_002; // Y's delivered turn
 
@@ -2029,7 +2023,7 @@ mod tests {
             provider.clone(),
             watcher_owner_x.get(),
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            requester_id,
             unanswered_b,
             0,
             "미답변 메시지".to_string(),
@@ -2063,23 +2057,24 @@ mod tests {
             Some(answered_a), // explicit inbound turn id from Y's snapshot
         );
 
-        // (b) Y's answered turn is recorded under Y.
         assert!(
             completed_turn_ledger::settled_user_msg_ids(&provider, delivery_y.get())
                 .contains(&answered_a),
             "the answered turn's user_msg_id must be recorded under the delivery channel Y"
         );
-        // (a) X's UNANSWERED turn must NOT be false-Settled.
-        let x_settled =
-            completed_turn_ledger::settled_user_msg_ids(&provider, watcher_owner_x.get());
         assert!(
-            !x_settled.contains(&unanswered_b),
-            "MUTATION: reverting to a commit-time reload of `channel`=X would append X's \
-             unanswered B here — silently losing B on restart (#4600 class)"
+            completed_turn_ledger::settled_user_msg_ids(&provider, watcher_owner_x.get())
+                .is_empty(),
+            "the watcher owner channel must have no settled turns"
         );
-        assert!(
-            x_settled.is_empty(),
-            "no ledger entry may be written under the offset-authority channel X"
+        let x_row = crate::services::discord::inflight::load_inflight_state_read_only(
+            &provider,
+            watcher_owner_x.get(),
+        )
+        .expect("the watcher owner's unanswered turn must remain in flight");
+        assert_eq!(
+            (x_row.user_msg_id, x_row.request_owner_user_id),
+            (unanswered_b, requester_id)
         );
     }
 
@@ -2099,15 +2094,14 @@ mod tests {
     /// settled-evidence source — so catch-up re-collected already-answered messages
     /// and re-submitted their prompts verbatim.
     ///
-    /// The `range`/`user_msg_id`/`channel_id` values below are the ones observed in
-    /// the reported incident (issue #5154 WARN line at 20:53:32.847Z, channel
-    /// 1479671298497183835, `range=(0, 42675) generation_mtime_ns=0`).
+    /// Reproduces `range=(0, 42675) generation_mtime_ns=0` on a synthetic channel
+    /// shared by the owner and delivery.
     #[test]
     fn unknown_generation_confirmed_delivery_settles_ledger_without_frontier_5154() {
         let _root = IsolatedRoot::new();
         let provider = ProviderKind::Claude;
-        let owner = ChannelId::new(1_479_671_298_497_183_835);
-        let delivery = ChannelId::new(1_479_671_298_497_183_835);
+        let owner = ChannelId::new(100_000_000_000_000_053);
+        let delivery = ChannelId::new(100_000_000_000_000_053);
         let tmux = "AgentDesk-claude-5154-unknown-incarnation";
         let pinned_user_msg_id = 1_534_665_637_186_765_043_u64;
 
@@ -2164,7 +2158,7 @@ mod tests {
         // JSONL incarnation. Collapsing the settlement append back into the frontier
         // guard's early return fails HERE, on this assertion.
         assert!(
-            completed_turn_ledger::settled_user_msg_ids(&provider, delivery.get())
+            completed_turn_ledger::settled_user_msg_ids(&provider, 100_000_000_000_000_053)
                 .contains(&pinned_user_msg_id),
             "#5154 MUTATION: the answered user message must remain settled evidence \
              even when the JSONL incarnation is unknown — otherwise catch-up \

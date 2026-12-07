@@ -21,4 +21,15 @@ impl TurnContext<'_> {
     }
 }
 
+pub(super) fn panel_history_count(
+    recent: Option<&ChannelRecentContextManifestInput>,
+    retry: Option<&super::super::turn_start::FormattedSessionRetryContext>,
+) -> Option<usize> {
+    recent
+        .map(|context| context.pair_count)
+        .filter(|&count| count > 0)
+        .or_else(|| retry.map(|context| context.recovery_message_count()))
+        .filter(|&count| count > 0)
+}
+
 pub(in crate::services::discord::router) use super::input_payload::render_input_chunks;

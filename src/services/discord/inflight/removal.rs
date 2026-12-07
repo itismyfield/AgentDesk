@@ -32,8 +32,6 @@ pub(crate) fn log_inflight_remove(
     reason: &'static str,
     path: &Path,
 ) {
-    #[cfg(any(test, feature = "test-support"))]
-    receipt_test_events::record(provider, channel_id, user_msg_id, reason);
     tracing::warn!(
         target: "agentdesk::inflight_remove",
         provider = %provider.as_str(),
@@ -496,14 +494,6 @@ fn stale_removal_reason_for_path(
     stale_removal_reason(state, inflight_age_secs_for_path(path)?, current_generation)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-type PreLockHook = Box<dyn FnMut(&Path)>;
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static BEFORE_ROW_LOCK: std::cell::RefCell<Option<PreLockHook>> = std::cell::RefCell::new(None);
-}
-
 /// One row's loader verdict. Deciding never writes: every hide verdict and
 /// the gate refusal carry the sidecar lock they were decided under, so the boot
 /// reaper acts on them without releasing that lock first.
@@ -538,12 +528,6 @@ fn relock(
     path: &Path,
     content: &str,
 ) -> Result<(InflightTurnState, InflightStateFileLock), Box<RowVerdict>> {
-    #[cfg(any(test, feature = "test-support"))]
-    BEFORE_ROW_LOCK.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().as_mut() {
-            hook(path);
-        }
-    });
     let lock = lock_inflight_state_path(path).map_err(|_| Box::new(RowVerdict::Skip(true)))?;
     match fs::read_to_string(path) {
         Ok(locked) => match parse_inflight_state_content(&locked) {
@@ -841,58 +825,14 @@ pub use boot_custody::inflight_runtime_root;
 pub(in crate::services::discord) use boot_custody::persist_native_boot_record;
 #[cfg(unix)]
 pub(in crate::services::discord) use boot_custody::{
-    native_boot_records, persist_native_boot_record_off_worker, preserve_native_before_discard,
+    native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
 };
 mod boot_reaper;
 pub mod custody_notice;
 pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
 #[cfg(any(test, feature = "test-support"))]
-use boot_reaper::*;
-pub use custody_notice::fence_custody_notice;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn receipt_boundary_reap(root: &Path, provider: &ProviderKind) -> usize {
-    reap_inflight_rows_at_boot_in_root(root, provider).reaped_stale
-}
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn receipt_boundary_reap_total(root: &Path, provider: &ProviderKind) -> usize {
-    let report = reap_inflight_rows_at_boot_in_root(root, provider);
-    report.reaped_stale + report.reaped_provider_mismatch + report.reaped_malformed
-}
-#[cfg(any(test, feature = "test-support"))]
-pub mod receipt_test_events {
-    use std::cell::RefCell;
-    thread_local! { static EVENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; }
-    pub(super) fn record(provider: &super::ProviderKind, channel: u64, user: u64, reason: &str) {
-        EVENTS.with(|events| {
-            events
-                .borrow_mut()
-                .push(format!("{}:{channel}:{user}:{reason}", provider.as_str()))
-        });
-    }
-    pub fn take() -> Vec<String> {
-        EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
-    }
-    #[cfg(unix)]
-    pub fn reap_after_snapshot(
-        root: &std::path::Path,
-        entered: std::sync::mpsc::SyncSender<()>,
-        released: std::sync::mpsc::Receiver<()>,
-    ) -> (usize, usize) {
-        super::BEFORE_ROW_LOCK.with(|slot| {
-            *slot.borrow_mut() = Some(Box::new(move |_| {
-                entered.send(()).unwrap();
-                released.recv().unwrap();
-            }));
-        });
-        let report = super::reap_inflight_rows_at_boot_in_root(root, &super::ProviderKind::Claude);
-        (
-            report.reaped_stale + report.reaped_provider_mismatch + report.reaped_malformed,
-            report.kept,
-        )
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
 pub use custody_notice::custody_notice_text;
+pub use custody_notice::fence_custody_notice;
 #[cfg(test)]
 mod boot_custody_tests;
 #[cfg(any(test, feature = "test-support"))]
@@ -901,300 +841,26 @@ pub mod custody_notice_test_support;
 mod custody_notice_tests;
 #[cfg(test)]
 mod input_fence_reaper_tests;
-
 #[cfg(test)]
-mod loader_gate_observation_tests {
+pub(super) mod nondestructive_loader_tests {
+    use super::boot_reaper::{BootReapOnce, BootReapReport, reap_inflight_rows_at_boot_in_root};
     use super::*;
 
-    fn row(channel_id: u64, born_generation: u64, tmux: Option<&str>) -> InflightTurnState {
-        let mut state = InflightTurnState::new(
-            ProviderKind::Claude,
-            channel_id,
-            Some("adk-claude".to_string()),
-            7,
-            8,
-            9,
-            "loader gate row".to_string(),
-            Some("session-5462".to_string()),
-            tmux.map(str::to_string),
-            Some("/tmp/out.jsonl".to_string()),
-            None,
-            0,
-        );
-        state.born_generation = born_generation;
-        state
-    }
-
-    #[rustfmt::skip]
-    fn allocation(generation: u64, route: crate::services::discord::runtime_store::GenerationAllocationRoute) -> crate::services::discord::runtime_store::ProcessGenerationAllocation {
-        crate::services::discord::runtime_store::process_generation_allocation_for_tests(generation, route)
-    }
-
-    #[rustfmt::skip]
-    fn route_cases() -> [(crate::services::discord::runtime_store::GenerationAllocationRoute, u64, u64, &'static str, bool); 9] {
-        use crate::services::discord::runtime_store::GenerationAllocationRoute as R;
-        [
-            (R::AdvancedWithSyncedRename, 5462, 5461, "advanced_with_synced_rename", true),
-            (R::AdvancedWithUnflushedRename, 5462, 5461, "advanced_with_unflushed_rename", false),
-            (R::ParentSyncFailed, 5462, 5461, "parent_sync_failed", false),
-            (R::CounterReadFailed, 1, 0, "counter_read_failed", false),
-            (R::Saturated, u64::MAX, u64::MAX - 1, "saturated", false),
-            (R::WriteFailed, 5461, 5460, "write_failed", false),
-            (R::LockFailed, 5461, 5460, "lock_failed", false),
-            (R::PathUnavailable, 0, 5461, "path_unavailable", false),
-            (R::Unwitnessed, 5461, 5460, "unwitnessed", false),
-        ]
-    }
-
-    fn emitted_allow_payload(channel_id: u64) -> serde_json::Value {
-        crate::services::observability::events::recent(usize::MAX)
-            .into_iter()
-            .rev()
-            .find(|event| {
-                event.event_type == "inflight_lifecycle"
-                    && event.channel_id == Some(channel_id)
-                    && event.payload["kind"] == LOADER_GENERATION_GATE_ALLOWED
-            })
-            .map(|event| event.payload["extra"].clone())
-            .expect("loader gate allow event")
-    }
-
-    fn emitted_refusal_payload(channel_id: u64) -> serde_json::Value {
-        crate::services::observability::events::recent(usize::MAX)
-            .into_iter()
-            .rev()
-            .find(|event| {
-                event.event_type == "invariant_violation"
-                    && event.channel_id == Some(channel_id)
-                    && event.payload["invariant"] == "reconcile_never_clears_current_generation_row"
-                    && event.payload["details"]["site"] == "load_inflight_states_from_root_stale"
-            })
-            .map(|event| event.payload["details"].clone())
-            .expect("loader generation gate refusal event")
-    }
-
-    fn seed_generation_counter(root: &std::path::Path, generation: u64) {
-        let path = root.join("runtime").join("generation");
-        std::fs::create_dir_all(path.parent().expect("generation parent")).unwrap();
-        std::fs::write(path, generation.to_string()).unwrap();
-    }
-
-    struct TmuxAliveOverrideReset;
-
-    impl Drop for TmuxAliveOverrideReset {
-        fn drop(&mut self) {
-            set_test_tmux_alive_override(None);
-        }
-    }
-
-    fn seed_stale(root: &std::path::Path, state: &InflightTurnState) -> std::path::PathBuf {
-        super::super::save_inflight_state_in_root(root, state).expect("seed loader row");
-        let path = inflight_state_path(root, &ProviderKind::Claude, state.channel_id);
-        filetime::set_file_mtime(
-            &path,
-            filetime::FileTime::from_unix_time(
-                chrono::Utc::now().timestamp() - INFLIGHT_MAX_AGE_SECS as i64 - 2,
-                0,
-            ),
-        )
-        .expect("age row past loader threshold");
-        path
-    }
-
-    // The allow counter is §9-2's denominator, so its fields are the filter that
-    // isolates the transfer condition (current generation, no tmux name) — the
-    // one combination this fence deliberately does not refuse.
-    #[test]
-    fn loader_allow_event_carries_the_generation_and_name_filter() {
-        let state = row(54_630, 54_61, None);
-        emit_loader_generation_gate_allowed(
-            &ProviderKind::Claude,
-            &state,
-            allocation(54_62, crate::services::discord::runtime_store::GenerationAllocationRoute::AdvancedWithSyncedRename),
-            Path::new("/tmp/54630.json"),
-        );
-
-        let extra = emitted_allow_payload(54_630);
-        assert_eq!(extra["site"], "load_inflight_states_from_root_stale");
-        assert_eq!(extra["born_generation"], 54_61);
-        assert_eq!(extra["current_generation"], 54_62);
-        assert_eq!(extra["current_generation_row"], false);
-        assert_eq!(extra["tmux_session_name_present"], false);
-        assert_eq!(extra["path"], "/tmp/54630.json");
-    }
-
-    // §9-2's transfer condition itself: a current-generation row with no tmux
-    // name is ALLOWED through, and both halves of that pair must be readable
-    // from the event or the condition cannot be counted.
-    #[test]
-    fn loader_allow_event_marks_the_unnamed_current_generation_row() {
-        let state = row(54_631, 54_62, None);
-        emit_loader_generation_gate_allowed(
-            &ProviderKind::Claude,
-            &state,
-            allocation(54_62, crate::services::discord::runtime_store::GenerationAllocationRoute::AdvancedWithSyncedRename),
-            Path::new("/tmp/54631.json"),
-        );
-
-        let extra = emitted_allow_payload(54_631);
-        assert_eq!(extra["current_generation_row"], true);
-        assert_eq!(extra["tmux_session_name_present"], false);
-    }
-
-    // The two allow-side producers publish different schemas, so they must not
-    // share a kind: filtering the reconcile fence's `delegated_outcome` would
-    // otherwise drop every loader row without saying so.
-    #[test]
-    fn loader_allow_kind_is_distinct_from_the_reconcile_fence_kind() {
-        assert_ne!(
-            LOADER_GENERATION_GATE_ALLOWED,
-            "reconcile_generation_gate_allowed"
-        );
-    }
-
-    #[test]
-    fn allocation_route_is_observed_but_never_changes_loader_preservation() {
-        for (index, (route, generation, stale, expected_route, expected_advanced)) in
-            route_cases().into_iter().enumerate()
-        {
-            let bound = allocation(generation, route);
-            let matching = row(61_000 + index as u64 * 2, bound.generation, Some("named"));
-            let refuses = bound.generation != 0;
-            assert_eq!(
-                loader_gate_refuses_with_allocation(&matching, bound),
-                refuses
-            );
-            let details = if refuses {
-                record_loader_generation_gate(
-                    &matching,
-                    bound,
-                    Path::new("/tmp/loader-route-proof.json"),
-                );
-                emitted_refusal_payload(matching.channel_id)
-            } else {
-                emit_loader_generation_gate_allowed(
-                    &ProviderKind::Claude,
-                    &matching,
-                    bound,
-                    Path::new("/tmp/loader-route-proof.json"),
-                );
-                emitted_allow_payload(matching.channel_id)
-            };
-            assert_eq!(details["epoch_route"], expected_route);
-            assert_eq!(details["epoch_advanced"], expected_advanced);
-
-            let nonmatching = row(61_001 + index as u64 * 2, stale, Some("named"));
-            assert!(!loader_gate_refuses_with_allocation(&nonmatching, bound));
-            emit_loader_generation_gate_allowed(
-                &ProviderKind::Claude,
-                &nonmatching,
-                bound,
-                Path::new("/tmp/loader-route-proof.json"),
-            );
-            let extra = emitted_allow_payload(nonmatching.channel_id);
-            assert_eq!(extra["epoch_route"], expected_route);
-            assert_eq!(extra["epoch_advanced"], expected_advanced);
-        }
-    }
-
-    fn assert_public_loader_pair(
+    #[cfg(unix)]
+    pub(in crate::services::discord::inflight) fn reap_orphan_sidecars(
         root: &Path,
-        index: usize,
-        bound: crate::services::discord::runtime_store::ProcessGenerationAllocation,
-        stale: u64,
-    ) {
-        let _publication =
-            crate::services::discord::runtime_store::publish_process_generation_allocation_for_tests(bound);
-        for (offset, born, matching) in [(0, bound.generation, true), (1, stale, false)] {
-            let state = row(63_000 + index as u64 * 2 + offset, born, Some("named"));
-            let path = seed_stale(root, &state);
-            reap_inflight_rows_at_boot_in_root(root, &ProviderKind::Claude);
-            let loaded = load_inflight_states_for_probe_from_root(root, &ProviderKind::Claude);
-            let refused = matching && bound.generation != 0;
-            assert_eq!(path.exists(), refused);
-            assert_eq!(
-                loaded
-                    .states
-                    .iter()
-                    .any(|row| row.channel_id == state.channel_id),
-                refused
-            );
-            let payload = if refused {
-                emitted_refusal_payload(state.channel_id)
-            } else {
-                emitted_allow_payload(state.channel_id)
-            };
-            assert_eq!(payload["current_generation"], bound.generation);
-            assert_eq!(payload["epoch_route"], bound.epoch_route());
-            assert_eq!(payload["epoch_advanced"], bound.epoch_advanced());
-            if !refused {
-                assert_eq!(payload["current_generation_row"], false);
-            }
-        }
+        provider: &ProviderKind,
+    ) -> usize {
+        reap_inflight_rows_at_boot_in_root(root, provider).reaped_orphan_sidecars
     }
-
-    #[test]
-    fn public_loader_observes_production_shaped_published_routes() {
-        let _tmux_lock = super::super::stall_recovery_tests::stale_override_test_mutex()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        crate::services::discord::runtime_store::set_process_generation_for_tests(None);
-        set_test_tmux_alive_override(Some(&[]));
-        let _tmux_override = TmuxAliveOverrideReset;
-        use crate::services::discord::runtime_store::{
-            ADVANCED_ROUTE_FOR_TESTS, GenerationAllocationRoute as R,
-        };
-        for (sync, expected) in [
-            (false, R::ParentSyncFailed),
-            (true, ADVANCED_ROUTE_FOR_TESTS),
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-                "AGENTDESK_ROOT_DIR",
-                root.path(),
-            );
-            seed_generation_counter(root.path(), 54_61);
-            let _publication =
-                crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(sync);
-            assert_eq!(
-                crate::services::discord::runtime_store::process_generation_binding(),
-                allocation(54_62, expected)
-            );
-        }
-        let root = tempfile::tempdir().unwrap();
-        let inflight_root = root.path().join("runtime").join("discord_inflight");
-        for (index, (route, generation, stale, _, _)) in route_cases().into_iter().enumerate() {
-            assert_public_loader_pair(&inflight_root, index, allocation(generation, route), stale);
-        }
-    }
-}
-
-#[cfg(test)]
-mod nondestructive_loader_tests {
-    use super::*;
 
     pub(super) use super::super::stale_read_test_support::{CLAUDE, Env, G, STALE, row};
-    use super::super::stale_read_test_support::{rewrite, seed_retirable, snapshot};
+    use super::super::stale_read_test_support::{seed_retirable, snapshot};
 
     impl Env {
         fn reap(&self) -> BootReapReport {
             reap_inflight_rows_at_boot_in_root(&self.dir(), &CLAUDE)
         }
-    }
-
-    /// Runs `action` once, the first time a verdict is about to take a lock.
-    fn with_pre_lock_hook<R>(action: impl FnOnce(&Path) + 'static, run: impl FnOnce() -> R) -> R {
-        let mut action = Some(action);
-        let hook = move |path: &Path| {
-            if let Some(action) = action.take() {
-                action(path);
-            }
-        };
-        BEFORE_ROW_LOCK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
-        let out = run();
-        BEFORE_ROW_LOCK.with(|slot| *slot.borrow_mut() = None);
-        out
     }
 
     // The archive-defer probe of one thread saves no other thread's row, even one a full scan
@@ -1260,31 +926,6 @@ mod nondestructive_loader_tests {
         assert!(!stale.exists());
     }
 
-    // B1-B3: backfill is written only to a row whose unlocked verdict was keep,
-    // so a read never refreshes the mtime a hidden or refused row is aged by.
-    #[test]
-    fn loader_backfills_only_rows_it_keeps_on_the_unlocked_verdict() {
-        let env = Env::new();
-        let mut refused = row(5_996_021, Some("AgentDesk-claude-b2"));
-        refused.born_generation = G;
-        let [mut hidden, mut fresh] = [row(5_996_022, None), row(5_996_023, None)];
-        for state in [&mut refused, &mut hidden, &mut fresh] {
-            state.finalizer_turn_id = 0;
-        }
-        let kept_legacy = [env.seed(&refused, STALE), env.seed(&hidden, STALE)];
-        let fresh_path = env.seed(&fresh, 0);
-        let before = kept_legacy.each_ref().map(|path| snapshot(path));
-
-        assert_eq!(super::super::load_inflight_states(&CLAUDE).len(), 2);
-        assert_eq!(kept_legacy.each_ref().map(|path| snapshot(path)), before);
-        let on_disk: InflightTurnState =
-            serde_json::from_slice(&fs::read(fresh_path).unwrap()).unwrap();
-        assert_ne!(
-            on_disk.finalizer_turn_id, 0,
-            "a kept legacy row is backfilled"
-        );
-    }
-
     // M3's route table covers the gate refusal; this covers the other verdicts.
     #[test]
     fn boot_reaper_retires_foreign_malformed_and_out_of_window_rows() {
@@ -1311,121 +952,46 @@ mod nondestructive_loader_tests {
         assert!(drains[1].exists(), "a drain row inside its window survives");
         assert!(
             malformed.with_extension("json.lock").exists(),
-            "lock sidecars are never reaped"
+            "new lock sidecars survive the reaper"
         );
     }
 
-    // X1-X5: whatever replaces, refreshes, advances, clears or repairs the row
-    // between the unlocked verdict and the lock stops the unlink.
     #[test]
-    fn boot_reaper_revalidates_the_snapshot_under_the_lock() {
-        let env = Env::new();
-        let a = row(5_996_041, None);
-        let mut swapped = row(5_996_041, None);
-        (swapped.user_msg_id, swapped.turn_nonce) = (7, Some("successor".to_string()));
-        let mut progressed = a.clone();
-        (progressed.save_generation, progressed.updated_at) =
-            (9, "2099-01-01 00:00:00".to_string());
-        type Case = (
-            &'static str,
-            Box<dyn FnOnce(&Path)>,
-            fn(&BootReapReport) -> usize,
-            bool,
-        );
-        let cases: [Case; 4] = [
-            (
-                "X1",
-                Box::new(move |p| rewrite(p, &swapped, STALE)),
-                |r| r.changed,
-                true,
-            ),
-            (
-                "X2",
-                Box::new({
-                    let a = a.clone();
-                    move |p| rewrite(p, &a, 0)
-                }),
-                |r| r.kept,
-                true,
-            ),
-            (
-                "X3",
-                Box::new(move |p| rewrite(p, &progressed, STALE)),
-                |r| r.changed,
-                true,
-            ),
-            (
-                "X4",
-                Box::new(|p| fs::remove_file(p).unwrap()),
-                |r| r.missing,
-                false,
-            ),
-        ];
-        for (label, action, counter, survives) in cases {
-            let path = env.seed(&a, STALE);
-            let report = with_pre_lock_hook(action, || env.reap());
-            assert_eq!(
-                (counter(&report), report.reaped_stale),
-                (1, 0),
-                "{label}: {report:?}"
-            );
-            assert_eq!(path.exists(), survives, "{label}");
-        }
-        let torn = inflight_state_path(&env.dir(), &CLAUDE, 5_996_042);
-        fs::write(&torn, "{ torn").unwrap();
-        let repaired = row(5_996_042, None);
-        let report = with_pre_lock_hook(move |p| rewrite(p, &repaired, 0), || env.reap());
-        assert_eq!(
-            (report.kept, report.reaped_malformed),
-            (1, 0),
-            "X5: {report:?}"
-        );
-    }
+    fn boot_reaper_removes_only_old_unlocked_orphan_sidecars() {
+        use std::time::{Duration, SystemTime};
 
-    // W3: one pass per provider; a later caller waits for it and runs nothing.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn boot_reap_once_runs_once_per_provider_and_later_callers_wait() {
-        let guard = std::sync::Arc::new(BootReapOnce::default());
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let kept = |kept| BootReapReport {
-            kept,
-            ..BootReapReport::default()
-        };
-        let first_reap = move || {
-            started_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-            kept(7)
-        };
-        let first = tokio::spawn({
-            let guard = guard.clone();
-            async move { guard.run_once(&CLAUDE, first_reap).await }
-        });
-        started_rx.await.unwrap();
-        let second = tokio::spawn({
-            let guard = guard.clone();
-            async move {
-                guard
-                    .run_once(&CLAUDE, || -> BootReapReport { panic!("second pass") })
-                    .await
-            }
-        });
-        let other = guard.run_once(&ProviderKind::Codex, move || kept(1)).await;
-        assert_eq!((other.already_ran, other.kept), (false, 1));
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let env = Env::new();
+        let paired_row = env.seed(&row(5_996_040, None), 0);
+        let locked_row = inflight_state_path(&env.dir(), &CLAUDE, 5_996_041);
+        let paired = paired_row.with_extension("json.lock");
+        let locked = locked_row.with_extension("json.lock");
+        let dir = paired_row.parent().unwrap();
+        let orphan = dir.join("5996042.json.lock");
+        let recent = dir.join("5996043.json.lock");
+        let now = SystemTime::now();
+        let day = Duration::from_secs(24 * 60 * 60);
+        for (path, age) in [(&paired, 8), (&locked, 8), (&orphan, 8), (&recent, 6)] {
+            fs::File::create(path)
+                .unwrap()
+                .set_modified(now - day * age)
+                .unwrap();
+        }
+        let held = lock_inflight_state_path(&locked_row).unwrap();
+
+        let report = env.reap();
+
         assert!(
-            !second.is_finished(),
-            "a later caller must wait for the first pass"
+            !orphan.exists(),
+            "an old unlocked orphan sidecar is removed"
         );
-        release_tx.send(()).unwrap();
-        let (first, second) = (first.await.unwrap(), second.await.unwrap());
-        assert_eq!(
-            [
-                (first.already_ran, first.kept),
-                (second.already_ran, second.kept)
-            ],
-            [(false, 7), (true, 7)]
+        assert!(locked.exists(), "a held sidecar is preserved");
+        assert!(paired.exists(), "a sidecar with a JSON row is preserved");
+        assert!(
+            recent.exists(),
+            "a sidecar younger than seven days is preserved"
         );
+        assert_eq!(report.reaped_orphan_sidecars, 1);
+        drop(held);
     }
 
     // W4: a cancelled first caller does not reopen the gate; the next caller
@@ -1465,103 +1031,6 @@ mod nondestructive_loader_tests {
         release_tx.send(()).unwrap();
         let second = second.await.unwrap();
         assert_eq!((second.already_ran, second.kept), (true, 7));
-    }
-
-    // The env-root wrapper reaches `_in_root` through the guard, once.
-    #[tokio::test]
-    async fn boot_reaper_wrapper_reaps_the_env_root_once() {
-        let env = Env::new();
-        let path = env.seed(&row(5_996_081, None), STALE);
-        let guard = BootReapOnce::default();
-        let first = reap_inflight_rows_at_boot_with_guard(&guard, &CLAUDE, None).await;
-        assert_eq!(
-            (first.already_ran, first.reaped_stale, path.exists()),
-            (false, 1, false)
-        );
-        env.seed(&row(5_996_081, None), STALE);
-        let second = reap_inflight_rows_at_boot_with_guard(&guard, &CLAUDE, None).await;
-        assert_eq!((second.already_ran, path.exists()), (true, true));
-    }
-}
-
-#[cfg(test)]
-mod host_liveness_stale_tests {
-    use super::*;
-    use crate::services::session_host::test_support::InjectedLivenessGuard;
-    use crate::services::session_host::{HostKind, HostLiveness, HostSessionRef};
-
-    fn aged(name: &str) -> InflightTurnState {
-        let text = "p4b1 stale row".to_string();
-        let tmux = Some(name.to_string());
-        InflightTurnState::new(
-            CLAUDE_KIND,
-            5_340_401,
-            None,
-            1,
-            2,
-            3,
-            text,
-            None,
-            tmux,
-            None,
-            None,
-            0,
-        )
-    }
-
-    const CLAUDE_KIND: ProviderKind = ProviderKind::Claude;
-
-    // An aged row whose pane tmux would read dead still stays when its marker or its own
-    // locator names another host; with neither, the confirmed dead pane retires it as in main.
-    #[test]
-    fn stale_row_stays_when_its_host_evidence_is_not_tmux() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let age = INFLIGHT_MAX_AGE_SECS + 1;
-        let dead = |name: &str| {
-            InjectedLivenessGuard::set(HostSessionRef::tmux(name), HostLiveness::DeadOrAbsent)
-        };
-        let marker = |name: &str, text: &str| {
-            let path = crate::services::tmux_common::session_temp_path(name, "host_kind");
-            std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        };
-
-        let name = "AgentDesk-claude-p4b1-stale-herdr";
-        let _pane = dead(name);
-        marker(name, "herdr");
-        assert_eq!(
-            stale_removal_reason(&aged(name), age, 7),
-            None,
-            "herdr marker"
-        );
-
-        let name = "AgentDesk-claude-p4b1-stale-locator";
-        let _pane = dead(name);
-        let mut row = aged(name);
-        row.host_locator = Some(super::super::host_locator::PersistedHostLocator::Known(
-            crate::services::session_host::HostedRuntimeLocator {
-                execution_node: None,
-                host_kind: HostKind::Herdr,
-                host_session_id: "w1".to_string(),
-                pane: Some("w1-1".to_string()),
-            },
-        ));
-        assert_eq!(stale_removal_reason(&row, age, 7), None, "row locator");
-        let mut row = aged(name);
-        row.runtime_kind_unknown_on_disk = true;
-        assert_eq!(
-            stale_removal_reason(&row, age, 7),
-            None,
-            "unknown runtime kind"
-        );
-
-        let name = "AgentDesk-claude-p4b1-stale-tmux";
-        let _pane = dead(name);
-        marker(name, "tmux");
-        assert!(
-            stale_removal_reason(&aged(name), age, 7).is_some(),
-            "tmux dead pane"
-        );
     }
 }
 

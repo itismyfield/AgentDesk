@@ -294,11 +294,11 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/db/o_channel_activation_fence_tests.rs:53`|dto.git-grep.txt|`message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/db/status_check_migration_tests.rs:148`|i7353-d1314-calls.txt|`base_row`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/db/status_check_migration_tests.rs:150`|dto.git-grep.txt|`base_row`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:1782`|i7353-d1314-inserts.txt|`old_owner_completion_after_stale_reclaim_is_noop_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:1853`|i7353-d1314-calls.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:1855`|dto.git-grep.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:1941`|extra-calls.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:1943`|dto.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs`|i7353-d1314-inserts.txt|`old_owner_completion_after_stale_reclaim_is_noop_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs:1563`|i7353-d1314-calls.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs:1565`|dto.git-grep.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs`|extra-calls.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs`|dto.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/server/outbox_worker.rs:133`|i7353-d1314-calls.txt|`output_origin_stampless_current_owner_outbox_pg`|src/server/outbox_worker.rs:132|
 |`src/server/outbox_worker.rs:135`|dto.git-grep.txt|`output_origin_stampless_current_owner_outbox_pg`|src/server/outbox_worker.rs:132|
 |`src/server/outbox_worker/attachment_pg_tests.rs:28`|dto.git-grep.txt|`message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
@@ -357,13 +357,6 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/server/routes/imessage_input_notice_tests.rs`|dto.git-grep.txt|`imessage_echo_enqueue_failure_preserves_result_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/cluster/input_fallback/notice/pg_tests.rs:30`|i7353-d1314-calls.txt|`routing_notice_real_outbox_dedupe_reuses_event_and_separates_switches_pg`|src/services/cluster/input_fallback/notice/pg_tests.rs:29|
 |`src/services/cluster/input_fallback/notice/pg_tests.rs:32`|dto.git-grep.txt|`routing_notice_real_outbox_dedupe_reuses_event_and_separates_switches_pg`|src/services/cluster/input_fallback/notice/pg_tests.rs:29|
-|`src/services/cluster/intake_router_hook/owner_record/adoption_tests.rs:49`|i7353-d1314-calls.txt|`original_adoption_binding_history_and_legacy_artifacts_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/cluster/intake_router_hook/owner_record/adoption_tests.rs:51`|dto.git-grep.txt|`original_adoption_binding_history_and_legacy_artifacts_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/cluster/intake_router_hook/owner_record/event_tests.rs:36`|extra-calls.git-grep.txt|`routing_event_real_outbox_history_and_failed_pointer_reuse_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/cluster/intake_router_hook/owner_record/event_tests.rs:37`|extra-calls.git-grep.txt|`routing_event_real_outbox_history_and_failed_pointer_reuse_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/cluster/intake_router_hook/owner_record/event_tests.rs:38`|extra-calls.git-grep.txt|`routing_event_real_outbox_history_and_failed_pointer_reuse_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/cluster/intake_router_hook/owner_record/event_tests.rs:262`|i7353-d1314-calls.txt|`general`|src/services/cluster/intake_router_hook/owner_record/event_tests.rs:261|
-|`src/services/cluster/intake_router_hook/owner_record/event_tests.rs:264`|dto.git-grep.txt|`general`|src/services/cluster/intake_router_hook/owner_record/event_tests.rs:261|
 |`src/services/message_outbox/source_registry.rs:136`|extra-calls.git-grep.txt|`imessage_input_notice_is_authorized_and_classified_as_nonbody`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox/source_registry.rs:147`|extra-calls.git-grep.txt|`producer_contract_lists_every_loopback_source`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox/source_registry.rs:154`|extra-calls.git-grep.txt|`producer_contract_lists_every_loopback_source`|fixture가 pool API에 위임; fixture 자체 관측 없음|
@@ -378,8 +371,8 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/discord/terminal_delivery_custody/pg_tests.rs:30`|i7353-d1314-calls.txt|`foreign_terminal_custody_pg_failure_restart_and_exact_dedupe`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/terminal_delivery_custody/pg_tests.rs:32`|dto.git-grep.txt|`foreign_terminal_custody_pg_failure_restart_and_exact_dedupe`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/tmux_watcher/discrete_trigger_marker.rs:214`|i7353-d1314-calls.txt|`background_marker_provider_outbox_survives_restart_replay_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/discord/tmux_watcher/o_evidence_tests.rs:1465`|i7353-d1314-calls.txt|`headless_restart_frame`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/discord/tmux_watcher/o_evidence_tests.rs:1467`|dto.git-grep.txt|`headless_restart_frame`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/discord/tmux_watcher/o_evidence_tests.rs:683`|i7353-d1314-calls.txt|`headless_restart_frame`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/discord/tmux_watcher/o_evidence_tests.rs:685`|dto.git-grep.txt|`headless_restart_frame`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/turn_bridge/headless_delivery/durable_outbox.rs:262`|dto.git-grep.txt|`output_origin_delayed_producer_consumer_restore_and_old_format_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/turn_bridge/headless_delivery/production_seam_tests.rs`|dto.git-grep.txt|`output_origin_delayed_producer_consumer_restore_and_old_format_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/turn_bridge/headless_delivery/observation_tests.rs:27`|i7353-d1314-calls.txt|`enqueue`|fixture가 pool API에 위임; fixture 자체 관측 없음|
@@ -452,11 +445,3 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/message_outbox_circuit_authority_tests.rs:561`|extra-calls.git-grep.txt|`processing_circuit_row`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox_circuit_authority_tests.rs:739`|i7353-d1314-inserts.txt|`fence_non_circuit_row_clears_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox_recovery_tests.rs:25`|i7353-d1314-inserts.txt|`seed`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/tui_o/alarm.rs:1114`|i7353-d1314-calls.txt|`suppression_settles_existing_rows_and_errors_retry_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/tui_o/alarm.rs:1116`|dto.git-grep.txt|`suppression_settles_existing_rows_and_errors_retry_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/tui_o/writer/deferred_pg_tests.rs:693`|i7353-d1314-calls.txt|`normal_deferred_rejects_headless_enqueue_completed_after_fence_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/tui_o/writer/deferred_pg_tests.rs:695`|dto.git-grep.txt|`normal_deferred_rejects_headless_enqueue_completed_after_fence_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/tui_o/writer/deferred_pg_tests.rs:782`|i7353-d1314-calls.txt|`queued_headless_pending_and_processing_block_expired_handoff_until_worker_sent_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/tui_o/writer/deferred_pg_tests.rs:784`|dto.git-grep.txt|`queued_headless_pending_and_processing_block_expired_handoff_until_worker_sent_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/tui_o/writer/deferred_pg_tests.rs:917`|i7353-d1314-calls.txt|`normal_deferred_rejects_headless_enqueue_completed_after_fence_from_a_preexisting_reservation_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/tui_o/writer/deferred_pg_tests.rs:919`|dto.git-grep.txt|`normal_deferred_rejects_headless_enqueue_completed_after_fence_from_a_preexisting_reservation_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|

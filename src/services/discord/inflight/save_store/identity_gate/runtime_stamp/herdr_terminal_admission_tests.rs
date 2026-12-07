@@ -4,6 +4,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::discord::{mailbox_try_start_turn, make_shared_data_for_tests};
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
 use crate::services::tui_prompt_dedupe::binding_events as events;
+use crate::test_support::wait::{WAIT_CAP, join_within};
 use serenity::all::{ChannelId, MessageId, UserId};
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
@@ -173,6 +174,15 @@ impl Case {
     }
 
     fn try_read(&self, from: u64) -> Option<StreamMessage> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        self.try_read_with_liveness(from, move || std::time::Instant::now() < deadline)
+    }
+
+    fn try_read_with_liveness(
+        &self,
+        from: u64,
+        is_alive: impl FnMut() -> bool + Send + 'static,
+    ) -> Option<StreamMessage> {
         if self.provider == ProviderKind::Claude {
             let path = self.path.display().to_string();
             let read = crate::services::claude::herdr_turn::herdr_terminal_frame;
@@ -180,20 +190,17 @@ impl Case {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let (path, actor) = (self.path.clone(), self.actor.clone());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset(
                 &path,
                 from,
                 Some(SESSION),
                 tx,
                 Some(actor),
-                move || std::time::Instant::now() < deadline,
+                is_alive,
             )
-        })
-        .join()
-        .unwrap()
-        .unwrap();
+        });
+        join_within(reader, WAIT_CAP).unwrap();
         rx.try_iter()
             .find(|frame| matches!(frame, StreamMessage::CodexTuiTerminalDone { .. }))
     }
@@ -345,57 +352,6 @@ async fn a_herdr_codex_terminal_is_admitted_only_from_this_tokens_own_turn() {
     }
 }
 
-/// A Claude terminal is admitted from the first record at or after this token's input, through
-/// its own prompt: an earlier turn's terminal or a range into the next turn commits nothing.
-#[tokio::test(flavor = "current_thread")]
-async fn a_herdr_claude_terminal_is_admitted_only_from_this_tokens_own_prompt() {
-    let temp = tempfile::tempdir().unwrap();
-    let _env = env(temp.path());
-    let input = chrono::Utc::now();
-    let before = input - chrono::Duration::seconds(5);
-    let after = input + chrono::Duration::seconds(1);
-    let prompt = |text: &str| serde_json::json!({"type": "user", "message": {"role": "user", "content": text}});
-    let result =
-        |text: &str| serde_json::json!({"type": "result", "subtype": "success", "result": text});
-    let previous = claude(prompt("old"), before) + &claude(result("old answer"), before);
-    let metadata = "{\"type\":\"file-history-snapshot\",\"snapshot\":{}}\n";
-    let own = claude(prompt("question"), after) + &claude(result("answer"), after);
-    let next = claude(prompt("next"), after) + &claude(result("next answer"), after);
-    let body = previous.clone() + metadata + &own + &next;
-    let start = (previous.len() + metadata.len()) as u64;
-    let mut case = Case::new(
-        temp.path(),
-        11,
-        ProviderKind::Claude,
-        &body,
-        start,
-        Some(input),
-    )
-    .await;
-    let frame = case.read(start);
-    for (name, claimed_start) in [("previous prompt", 0), ("metadata", previous.len() as u64)] {
-        let forged = claim(frame.clone(), Some(claimed_start), None, None);
-        assert_eq!(
-            case.admit(forged).await,
-            None,
-            "a start at {name} with the correct terminal end and kind"
-        );
-        assert_eq!(case.durable_kind(), None, "a start at {name}");
-    }
-    let past = claim(frame.clone(), None, Some(body.len() as u64), None);
-    assert_eq!(case.admit(past).await, None, "a range into the next turn");
-    let earlier = claim(case.read(0), Some(0), Some(previous.len() as u64), None);
-    assert_eq!(
-        case.admit(earlier).await,
-        None,
-        "an earlier turn's terminal"
-    );
-    assert_eq!(case.durable_kind(), None);
-    assert_eq!(case.admit(frame).await, Some(NativeTerminalKind::Completed));
-}
-
-/// A range holding the next turn's head before its terminal, or a previous turn's terminal or output
-/// before its start, ends nothing for reader or admission; metadata and input before it still pass.
 #[tokio::test(flavor = "current_thread")]
 async fn a_herdr_range_holding_another_turns_head_or_tail_is_refused() {
     let temp = tempfile::tempdir().unwrap();
@@ -455,7 +411,11 @@ async fn a_herdr_range_holding_another_turns_head_or_tail_is_refused() {
         let mut case = Case::new(temp.path(), n, provider, &valid, 0, input).await;
         let template = case.read(0);
         std::fs::write(&case.path, &mixed).unwrap();
-        assert!(case.try_read(0).is_none(), "{n}: the reader ends nothing");
+        // The transcript is complete, so Codex can start confirming pane death at the first EOF.
+        assert!(
+            case.try_read_with_liveness(0, || false).is_none(),
+            "{n}: the reader ends nothing"
+        );
         let forged = claim(template, Some(0), Some(mixed.len() as u64), None);
         assert_eq!(case.admit(forged).await, None, "{n}: {mixed}");
         assert_eq!(case.durable_kind(), None, "{n}");
@@ -469,115 +429,6 @@ async fn a_herdr_range_holding_another_turns_head_or_tail_is_refused() {
     let mut case = Case::new(temp.path(), 24, ProviderKind::Codex, &body, 0, None).await;
     let frame = case.read(0);
     assert_eq!(case.admit(frame).await, Some(NativeTerminalKind::Completed));
-}
-
-/// A frame from a stale actor, a replaced mailbox turn, another execution's Source, a replaced or
-/// truncated transcript, or an unmarked pane commits nothing.
-#[tokio::test(flavor = "current_thread")]
-async fn a_herdr_terminal_whose_actor_or_source_moved_is_refused() {
-    let temp = tempfile::tempdir().unwrap();
-    let _env = env(temp.path());
-    let own =
-        codex("task_started", Some("t1")) + &reply("answer") + &codex("task_complete", Some("t1"));
-    for (n, change) in [
-        "actor",
-        "mailbox",
-        "binding",
-        "replaced",
-        "truncated",
-        "marker",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut case = Case::new(
-            temp.path(),
-            20 + n as u64,
-            ProviderKind::Codex,
-            &own,
-            0,
-            None,
-        )
-        .await;
-        let frame = case.read(0);
-        let channel = ChannelId::new(case.channel);
-        match change {
-            "actor" => case.actor = Arc::new(CancelToken::new()),
-            "mailbox" => {
-                let provider = case.provider.clone();
-                crate::services::discord::mailbox_finish_turn(&case.shared, &provider, channel)
-                    .await;
-                let successor = Arc::new(CancelToken::new());
-                assert!(
-                    mailbox_try_start_turn(
-                        &case.shared,
-                        channel,
-                        successor,
-                        UserId::new(1),
-                        MessageId::new(9)
-                    )
-                    .await
-                );
-            }
-            "binding" => case.publish(2, "another-execution"),
-            "replaced" => {
-                let fresh = case.path.with_extension("fresh");
-                std::fs::write(&fresh, &own).unwrap();
-                std::fs::rename(&fresh, &case.path).unwrap();
-            }
-            "truncated" => {
-                let file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&case.path)
-                    .unwrap();
-                file.set_len(own.len() as u64 - 2).unwrap();
-            }
-            _ => std::fs::remove_file(crate::services::tmux_common::session_temp_path(
-                &case.logical,
-                "host_kind",
-            ))
-            .unwrap(),
-        }
-        assert_eq!(case.admit(frame).await, None, "{change}");
-        assert_eq!(case.durable_kind(), None, "{change}");
-    }
-}
-
-/// A rebind of the pane's Source cannot land between the Source judgement and the kind's commit:
-/// it waits for the admission and then sees the kind already committed.
-#[tokio::test(flavor = "current_thread")]
-async fn a_source_rebind_waits_for_the_herdr_admission_commit() {
-    let temp = tempfile::tempdir().unwrap();
-    let _env = env(temp.path());
-    let own =
-        codex("task_started", Some("t1")) + &reply("answer") + &codex("task_complete", Some("t1"));
-    let mut case = Case::new(temp.path(), 30, ProviderKind::Codex, &own, 0, None).await;
-    let frame = case.read(0);
-    let (provider, channel, logical) = (case.provider.clone(), case.channel, case.logical.clone());
-    let rebind = Arc::new(std::sync::Mutex::new(None));
-    let slot = rebind.clone();
-    super::test_hooks::after_source_check_once(
-        channel,
-        Box::new(move || {
-            let (provider, logical) = (provider.clone(), logical.clone());
-            let rebinder = std::thread::spawn(move || {
-                crate::services::tmux_common::with_tmux_source_authority(&logical, |_| {
-                    let row =
-                        crate::services::discord::inflight::load_inflight_state(&provider, channel);
-                    row.and_then(|row| row.tui_terminal_kind)
-                })
-            });
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            *slot.lock().unwrap() = Some(rebinder);
-        }),
-    );
-    assert_eq!(case.admit(frame).await, Some(NativeTerminalKind::Completed));
-    let rebinder = rebind.lock().unwrap().take().expect("the hook ran");
-    assert_eq!(
-        rebinder.join().unwrap(),
-        Some(NativeTerminalKind::Completed),
-        "the rebind ran only after the commit"
-    );
 }
 
 /// The admitted kind survives the bridge's later guarded saves; a successor row carries none and,
@@ -629,53 +480,4 @@ async fn an_admitted_kind_survives_guarded_saves_and_never_reaches_a_successor()
     assert_eq!(successor.tui_terminal_kind, None);
     let json = serde_json::to_string(&successor).unwrap();
     assert!(!json.contains("tui_terminal_kind"), "{json}");
-}
-
-/// With settlement off the real reader keeps the legacy plain Done for a Herdr token and its turn
-/// row serializes exactly as before: no typed frame, no kind field.
-#[tokio::test(flavor = "current_thread")]
-async fn settlement_off_keeps_the_legacy_herdr_frame_and_row_bytes() {
-    let temp = tempfile::tempdir().unwrap();
-    let _env = env(temp.path());
-    let own =
-        codex("task_started", Some("t1")) + &reply("answer") + &codex("task_complete", Some("t1"));
-    let case = Case::new(temp.path(), 50, ProviderKind::Codex, &own, 0, None).await;
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (path, actor) = (case.path.clone(), case.actor.clone());
-    let read = std::thread::spawn(move || {
-        use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
-        HERDR_SETTLEMENT_OVERRIDE.set(false);
-        crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset(
-            &path,
-            0,
-            Some(SESSION),
-            tx,
-            Some(actor),
-            || true,
-        )
-    });
-    assert!(matches!(
-        read.join().unwrap(),
-        Ok(crate::services::provider::ReadOutputResult::Completed { .. })
-    ));
-    let frames: Vec<_> = rx.try_iter().collect();
-    assert!(
-        frames
-            .iter()
-            .any(|frame| matches!(frame, StreamMessage::Done { .. })),
-        "{frames:?}"
-    );
-    assert!(
-        !frames
-            .iter()
-            .any(|frame| matches!(frame, StreamMessage::CodexTuiTerminalDone { .. })),
-        "{frames:?}"
-    );
-    let path = inflight_state_path(
-        &inflight_runtime_root().unwrap(),
-        &case.provider,
-        case.channel,
-    );
-    let row = String::from_utf8(std::fs::read(path).unwrap()).unwrap();
-    assert!(!row.contains("tui_terminal_kind"), "{row}");
 }

@@ -1,6 +1,6 @@
 # Native input attribution — 진입점 전수표
 
-최초 설계 전수표의 기준 코드: `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba`. 아래 기존 mutation 표는 그 기준을 유지한다. A/B1/B2a 추가 포트는 마지막 절에 구분한다.
+최초 설계 전수표의 기준 코드: `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba`. 아래 기존 mutation 표는 그 기준을 유지하며 `save_store.rs`의 create-new/if-absent 좌표는 현재 소스를 가리킨다. A/B1/B2a 추가 포트는 마지막 절에 구분한다.
 
 `git grep -n -E <pattern> -- src`의 전 저장소 결과에서 시험 파일·`cfg(test)` 구간·주석을 제외한 호출 및 선언 전수다. 선언/공통 wrapper도 생략하지 않았다. 같은 함수의 여러 호출은 각각 남겼다. 각 표의 모델 행동은 원래 경로의 의미이며 이번 설계가 모든 경로를 변경한다는 뜻이 아니다. 본문의 핵심 actor 분기 표와 함께 읽는다. 메모리/DB getter는 상태를 바꾸지 않아 제외한다. `GuardedClearOutcome::for_snapshot*` 등 별칭의 실제 제거 구현도 inflight 표의 leaf에서 덮는다.
 
@@ -107,8 +107,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/router/message_handler/tui_followup.rs:679` | `defer_promoted_dispatch_if_hosted_tui_busy` | BootRestore / Reconstruct |
 | `src/services/discord/router/message_handler/turn_lifecycle.rs:14` | `mailbox_try_start_turn_with_terminal_marker_cleanup` | Inject(배타 lease claim) |
 | `src/services/discord/router/message_handler/turn_lifecycle.rs:31` | `mailbox_try_start_turn_with_terminal_marker_cleanup` | Inject(배타 lease claim) |
-| `src/services/discord/router/turn_start.rs:635` | `release_mailbox_after_placeholder_post_failure` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/router/turn_start.rs:654` | `release_mailbox_after_hosted_tui_busy_pre_submit` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| `src/services/discord/router/turn_start.rs:602` | `release_mailbox_after_placeholder_post_failure` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| `src/services/discord/router/turn_start.rs:621` | `release_mailbox_after_hosted_tui_busy_pre_submit` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/tmux.rs:651` | `start_monitor_auto_turn_when_available` | Inject(배타 lease claim) |
 | `src/services/discord/tmux_restart_handoff.rs:463` | `release_relinquished_turn_mailbox` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/tmux_watcher/turn_stream_collector.rs:239` | `collect_turn_stream_body` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
@@ -274,19 +274,18 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/inflight/clear_store/reconcile_gate.rs:330` | `clear_inflight_state_for_reconcile_in_root` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/inflight/clear_store/reconcile_gate.rs:346` | `clear_rebind_origin_for_reconcile_in_root` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/inflight/episode_guard.rs:218` | `adopt_and_lock_inflight_episode` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/inflight/save_store.rs:1105` | `save_inflight_state_create_new` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1113` | `save_inflight_state_create_new` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1119` | `save_inflight_state_create_new_in_root` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1123` | `save_inflight_state_create_new_in_root` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1126` | `save_inflight_state_create_new_in_root_with_write` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1131` | `save_inflight_state_create_new_in_root_with_write` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1152` | `save_inflight_state_create_new_fenced` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1195` | `save_inflight_state_create_new_in_root_with_io` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1301` | `save_inflight_state_if_absent` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1307` | `save_inflight_state_if_absent` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1310` | `save_inflight_state_if_absent_in_root` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1314` | `save_inflight_state_if_absent_in_root` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/inflight/save_store.rs:1322` | `save_inflight_state_if_absent_in_root_with_io` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:632` | `save_inflight_state_create_new` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:640` | `save_inflight_state_create_new` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:646` | `save_inflight_state_create_new_in_root` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:650` | `save_inflight_state_create_new_in_root` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:653` | `save_inflight_state_create_new_in_root_with_write` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:658` | `save_inflight_state_create_new_in_root_with_write` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:679` | `save_inflight_state_create_new_fenced` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:722` | `save_inflight_state_create_new_in_root_with_io` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:813` | `save_inflight_state_if_absent` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:818` | `save_inflight_state_if_absent_when` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:828` | `save_inflight_state_if_absent_in_root` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/inflight/save_store.rs:835` | `save_inflight_state_if_absent_in_root_when` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/inflight/save_store/delivery_rewind.rs:16` | `save_inflight_delivery_rewind_if_matches_identity` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/inflight/save_store/delivery_rewind.rs:28` | `save_inflight_delivery_rewind_if_matches_identity` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/inflight/save_store/delivery_rewind.rs:31` | `save_inflight_delivery_rewind_if_matches_identity_in_root` | ProjectionSave(Inject / native observation, 기존 identity fence) |
@@ -370,7 +369,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/router/message_handler/provider_isolation.rs:261` | `save_intake_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/provider_isolation.rs:807` | `ensure_provider_worktree_isolation` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/watchdog.rs:284` | `attach_paused_turn_watcher_for_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/session_runtime/worktree.rs:593` | `sync_inflight_worktree_context` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/session_runtime/worktree.rs` | `sync_inflight_worktree_context` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/standby_relay.rs:230` | `run_standby_relay` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/standby_relay.rs:593` | `refresh_standby_inflight_heartbeat` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/standby_relay.rs:602` | `refresh_standby_inflight_heartbeat` | ProjectionSave(Inject / native observation, 기존 identity fence) |
@@ -379,8 +378,9 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/tmux_restart_handoff.rs:420` | `start_restart_handoff_from_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux_restart_handoff.rs:424` | `start_restart_handoff_from_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux_restart_handoff.rs:426` | `start_restart_handoff_from_state` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/tmux_watcher/liveness.rs:529` | `reacquire_watcher_inflight_for_active_stream` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/tmux_watcher/liveness.rs:557` | `discard_restored_response_seed_before_no_inflight_terminal_relay` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/tmux_watcher/liveness.rs:411` | `discard_restored_response_seed_before_no_inflight_terminal_relay` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/tmux_watcher/liveness/claude_reacquire.rs:45` | `reacquire_from_claude_transcript` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/tmux_watcher/liveness/claude_reacquire.rs:98` | `save_reacquired_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tmux_watcher/no_result_exits.rs:447` | `handle_no_result_exits` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux_watcher/stall_exit.rs:50` | `finalize_pinned_watcher_exit` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:309` | `run_terminal_commit_epilogue` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
@@ -581,7 +581,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/relay_recovery/apply.rs:79` | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/relay_recovery/apply.rs:162` | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/relay_recovery/apply.rs:274` | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/intake_dispatch.rs:940` | `defer_live_submission` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/router/intake_dispatch.rs` | `defer_live_submission` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch/queued.rs:73` | `restore` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch/queued.rs:196` | `admit_queued_intake` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_gate.rs:1066` | `handle_event` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -597,8 +597,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs:66` | `abort_terminal_dispatch_at_turn_start` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:611` | `wake` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/message_handler/tui_followup.rs:701` | `defer_promoted_dispatch_if_hosted_tui_busy` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/turn_start.rs:618` | `release_mailbox_after_placeholder_post_failure` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/turn_start.rs:644` | `release_mailbox_after_hosted_tui_busy_pre_submit` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/router/turn_start.rs:604` | `release_mailbox_after_placeholder_post_failure` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/router/turn_start.rs:630` | `release_mailbox_after_hosted_tui_busy_pre_submit` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/runtime_bootstrap/recovery_flush.rs:95` | `run_bot_spawn_recovery_and_flush_restart_reports` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/runtime_bootstrap/recovery_flush.rs:136` | `run_bot_spawn_recovery_and_flush_restart_reports` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/session_transition.rs:153` | `wake_installed_owner` | Kick(wake/event/queue admission, 같은 head 재검증) |

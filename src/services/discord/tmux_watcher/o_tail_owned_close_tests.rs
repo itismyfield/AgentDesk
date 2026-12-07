@@ -59,7 +59,7 @@ async fn run(case: Case, index: u64) {
     h.path = f.source.path.display().to_string();
     let _bound =
         crate::services::tui_o::cutover::test_override::bind_claude_tui_session(&h.tmux, &h.path);
-    let frame_end = h.len();
+    let frame_end = h.transcript_len();
     let start = PREFIX as u64;
     let raw = std::fs::read(&h.path).unwrap();
     let input_end = start + raw[PREFIX..].iter().position(|b| *b == b'\n').unwrap() as u64 + 1;

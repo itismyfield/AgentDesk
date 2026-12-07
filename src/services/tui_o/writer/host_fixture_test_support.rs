@@ -85,12 +85,6 @@ impl Raised {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum ProducerObservation {
-    Present,
-    Unknown,
-}
-
 /// The gateway side as the host sees it; records which channel asked for what.
 pub struct TestIo {
     pub(super) port: Arc<FakePort>,
@@ -98,7 +92,6 @@ pub struct TestIo {
     pub(super) alarms: Raised,
     pub(super) calls: Mutex<Vec<(&'static str, u64)>>,
     pub(super) facts: Mutex<Result<ActivationFacts, String>>,
-    pub(super) producer: Mutex<Option<ProducerObservation>>,
     pub custody: Mutex<Result<Custody, String>>,
     pub(super) queued_bodies: std::sync::atomic::AtomicI64,
     pub(super) intake_pool: Mutex<Option<sqlx::PgPool>>,
@@ -142,6 +135,12 @@ impl<W> RepostHook<W> for CountedTurn {
 }
 
 impl TestIo {
+    pub fn for_late_adoption(harness: &Harness) -> Arc<Self> {
+        let io = Self::over(harness);
+        io.late_enabled.store(true, Ordering::SeqCst);
+        io
+    }
+
     pub(super) fn over(harness: &Harness) -> Arc<Self> {
         Arc::new(Self {
             port: Arc::clone(&harness.port),
@@ -149,7 +148,6 @@ impl TestIo {
             alarms: Raised::default(),
             calls: Mutex::default(),
             facts: Mutex::new(Ok(ActivationFacts::default())),
-            producer: Mutex::default(),
             custody: Mutex::new(Ok(Custody::Free)),
             queued_bodies: Default::default(),
             intake_pool: Mutex::default(),
@@ -221,18 +219,8 @@ impl HostIo for TestIo {
     ) -> impl Future<Output = Option<crate::services::tui_o::writer::ProducerObservation>> + Send
     {
         use crate::services::tui_o::writer::{ProducerObservation as Reading, ProducerPresence};
-        let observation = *self.producer.lock().unwrap();
-        let presence = match observation {
-            Some(ProducerObservation::Present) => ProducerPresence::Present,
-            _ => ProducerPresence::Unknown,
-        };
-        if let Some(observation) = observation {
-            let name = match observation {
-                ProducerObservation::Present => "producer-present",
-                ProducerObservation::Unknown => "producer-unknown",
-            };
-            self.calls.lock().unwrap().push((name, channel));
-        }
+        let _ = channel;
+        let presence = ProducerPresence::Unknown;
         std::future::ready(Some(Reading {
             presence,
             incarnation: None,
@@ -391,14 +379,14 @@ pub(super) fn p5_event(channel: u64, provider: &str, new: p5::BindingTarget) -> 
 /// A selected channel before its first activation: no era or init, and a binding log holding
 /// `event` for an empty transcript.
 pub(super) fn fresh(event: impl FnOnce(SourceId) -> Vec<u8>) -> (Harness, PathBuf) {
-    let harness = Harness::new();
-    let store_dir = harness._runtime.path().join("o_store");
-    std::fs::remove_dir_all(store_dir.join(CHANNEL.to_string())).unwrap();
-    std::fs::remove_file(store_dir.join("o_era")).unwrap();
+    let harness = Harness::before_adoption(CHANNEL);
     let path = harness._runtime.path().join("t.jsonl");
     std::fs::write(&path, b"").unwrap();
     let source = source_id_for("s1", &path).unwrap();
-    p5_log(harness._runtime.path(), CHANNEL, &event(source));
+    let log = event(source);
+    if !log.is_empty() {
+        p5_log(harness._runtime.path(), CHANNEL, &log);
+    }
     (harness, path)
 }
 

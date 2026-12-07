@@ -12,10 +12,12 @@ const HIDDEN_HEADERS: &[&str] = &[
     "[Authoritative Instructions]",
     "[Tool Policy]",
     "[Shared Agent Rules]",
+    "[AgentDesk Runtime Guide]",
     "[Channel Role Binding]",
     "[ADK API Usage]",
     "[Agent Performance", // Existing sessions can still echo the retired prompt block.
     "[Peer Agent Directory]",
+    "[Secretary Delegation]",
     "[Proactive Memory Guidance]",
     "[Memory Recall Ownership]",
     "[Queued Turn Rules]",

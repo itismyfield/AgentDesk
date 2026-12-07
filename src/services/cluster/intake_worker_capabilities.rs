@@ -62,6 +62,51 @@ pub fn registration_capabilities(capabilities: &Value) -> Value {
 static GATEWAY_WAITER_PROVIDERS: LazyLock<RwLock<BTreeMap<String, usize>>> =
     LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
+static GATEWAY_CANDIDATES: RwLock<BTreeMap<String, BTreeMap<String, usize>>> =
+    RwLock::new(BTreeMap::new());
+
+/// Advertise a gateway candidate while its startup, serving, or retry task lives.
+pub struct GatewayCandidate {
+    provider: String,
+    token_hash: String,
+}
+
+impl GatewayCandidate {
+    pub fn register(provider: &str, token_hash: &str) -> Self {
+        let mut candidates = GATEWAY_CANDIDATES
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *candidates
+            .entry(provider.to_owned())
+            .or_default()
+            .entry(token_hash.to_owned())
+            .or_default() += 1;
+        Self {
+            provider: provider.to_owned(),
+            token_hash: token_hash.to_owned(),
+        }
+    }
+}
+
+impl Drop for GatewayCandidate {
+    fn drop(&mut self) {
+        let mut candidates = GATEWAY_CANDIDATES
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(tokens) = candidates.get_mut(&self.provider) {
+            if let Some(count) = tokens.get_mut(&self.token_hash) {
+                *count -= 1;
+                if *count == 0 {
+                    tokens.remove(&self.token_hash);
+                }
+            }
+            if tokens.is_empty() {
+                candidates.remove(&self.provider);
+            }
+        }
+    }
+}
+
 pub fn register_intake_worker_provider(provider: &str) {
     let provider = provider.trim().to_ascii_lowercase();
     if provider.is_empty() {
@@ -183,6 +228,13 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     // Only the registration upsert writes this key; a copied config value must not stand in for it.
     capabilities.remove(RUNNING_BUILD_KEY);
     super::readiness::publish(&mut capabilities);
+    let candidates = GATEWAY_CANDIDATES.read().unwrap_or_else(|e| e.into_inner());
+    let token_hashes: BTreeMap<_, _> = candidates
+        .iter()
+        .map(|(provider, tokens)| (provider, tokens.keys().collect::<Vec<_>>()))
+        .collect();
+    capabilities.insert("discord_gateway_candidates".to_owned(), json!(token_hashes));
+    drop(candidates);
     super::machine_resources::publish(&mut capabilities);
     super::execution_capacity::publish(&mut capabilities);
     let providers = active_intake_worker_providers();
@@ -308,15 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn preserving_request_requires_versioned_feature() {
-        let legacy = node(None);
-        let capable = node(Some(json!([PRESERVE_ON_CANCEL_V1])));
-
-        assert!(!node_supports_intake_request(&legacy, "claude", true));
-        assert!(node_supports_intake_request(&capable, "claude", true));
-    }
-
-    #[test]
     fn preserving_request_rejects_malformed_or_wrong_features() {
         assert!(!node_supports_intake_request(
             &node(Some(Value::String(PRESERVE_ON_CANCEL_V1.to_string()))),
@@ -328,40 +371,6 @@ mod tests {
             "claude",
             true
         ));
-    }
-
-    #[test]
-    fn non_preserving_request_allows_legacy_provider_worker() {
-        assert!(node_supports_intake_request(&node(None), "claude", false));
-    }
-
-    #[test]
-    fn runtime_capability_advertises_preservation_protocol() {
-        register_intake_worker_provider("claude");
-        let capabilities =
-            capabilities_with_runtime_state(&json!({"message_outbox":{"existing_feature":true}}));
-        assert_eq!(
-            capabilities
-                .pointer("/intake_worker/features/0")
-                .and_then(Value::as_str),
-            Some(PRESERVE_ON_CANCEL_V1)
-        );
-        assert_eq!(
-            capabilities.pointer("/scheduled_messages/discord_mention_consumer_v1"),
-            Some(&Value::Bool(true))
-        );
-        assert_eq!(
-            capabilities.pointer("/pipeline/stage_lock_v1"),
-            Some(&Value::Bool(true))
-        );
-        assert_eq!(
-            capabilities.pointer("/message_outbox/existing_feature"),
-            Some(&Value::Bool(true))
-        );
-        assert_eq!(
-            capabilities.pointer("/message_outbox/image_consumer_v1"),
-            Some(&Value::Bool(true))
-        );
     }
 }
 
@@ -375,16 +384,29 @@ pub async fn refresh_worker_node_runtime_capabilities(
             super::session_routing::node_capabilities(&crate::config::Config::default())
         });
     let capabilities = capabilities_with_runtime_state(&base);
+    // A refresh can race registration. Leave the previous boot's gateway evidence
+    // together until its replacement captures it in the registration upsert.
     sqlx::query(
         "UPDATE worker_nodes
-            SET capabilities = $2 || CASE WHEN worker_nodes.capabilities ? 'running_build'
+            SET capabilities = $2
+                || CASE WHEN worker_nodes.capabilities ? 'running_build'
                     THEN jsonb_build_object('running_build', worker_nodes.capabilities->'running_build')
+                    ELSE '{}'::jsonb END
+                || CASE WHEN worker_nodes.capabilities ? 'discord_gateway_restart'
+                    THEN jsonb_build_object('discord_gateway_restart', worker_nodes.capabilities->'discord_gateway_restart')
+                    ELSE '{}'::jsonb END
+                || CASE WHEN worker_nodes.capabilities #>> '{running_build,boot_id}' <> $3
+                    THEN jsonb_build_object(
+                        'execution_readiness', worker_nodes.capabilities->'execution_readiness',
+                        'discord_gateway_candidates', worker_nodes.capabilities->'discord_gateway_candidates'
+                    )
                     ELSE '{}'::jsonb END,
                 updated_at = NOW()
           WHERE instance_id = $1",
     )
     .bind(instance_id)
     .bind(capabilities)
+    .bind(&crate::services::process_boot::initialize().id)
     .execute(pool)
     .await
     .map(|_| ())

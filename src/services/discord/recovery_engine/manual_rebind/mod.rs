@@ -291,37 +291,25 @@ async fn rebind_inflight_for_channel_inner(
         tokio::time::timeout(channel_lookup_timeout, discord_channel_id.to_channel(http)).await,
         Ok(Ok(serenity::model::channel::Channel::Private(_)))
     );
-    let (allowlist_channel_id, provider_channel_name) = match tokio::time::timeout(
-        channel_lookup_timeout,
-        super::resolve_thread_parent(http, discord_channel_id),
-    )
-    .await
-    {
-        Ok(Some((pid, pname))) => {
-            // The best-effort parent only picks the checked read that records an O thread.
-            let recorded = crate::services::tui_o::cutover::record_thread_child_by_id(
-                discord_channel_id.get(),
-                pid.get(),
-            );
-            if let Err(detail) = recorded.await {
+    let (allowlist_channel_id, provider_channel_name) =
+        match session_runtime::resolve_rebind_thread_parent(
+            http,
+            discord_channel_id,
+            channel_lookup_timeout,
+        )
+        .await
+        {
+            Ok(Some((pid, pname))) => (pid, pname.or(channel_name.clone())),
+            Ok(None) => (discord_channel_id, channel_name.clone()),
+            Err(_) => {
                 tracing::warn!(
                     channel_id,
-                    detail,
-                    "[tui_o] rebound thread parent not recorded"
+                    provider = provider.as_str(),
+                    "rebind channel metadata lookup timed out; falling back to direct channel validation",
                 );
+                (discord_channel_id, channel_name.clone())
             }
-            (pid, pname.or(channel_name.clone()))
-        }
-        Ok(None) => (discord_channel_id, channel_name.clone()),
-        Err(_) => {
-            tracing::warn!(
-                channel_id,
-                provider = provider.as_str(),
-                "rebind channel metadata lookup timed out; falling back to direct channel validation",
-            );
-            (discord_channel_id, channel_name.clone())
-        }
-    };
+        };
     if validate_bot_channel_routing_with_provider_channel(
         &settings_snapshot,
         provider,
@@ -1060,7 +1048,7 @@ mod post_work_evidence_tests {
     fn synthetic_rebind_origin_row_is_watcher_owned() {
         let state = inflight::InflightTurnState::new(
             ProviderKind::Claude,
-            1_479_671_298_497_183_835,
+            3_900_000_000_000_047_612,
             Some("adk-cc".to_string()),
             0, // request_owner_user_id — no originating Discord user
             0, // user_msg_id
@@ -1084,7 +1072,7 @@ mod post_work_evidence_tests {
             "the legacy bool must agree so older deserializers also see watcher ownership",
         );
         // rebind_origin and watcher ownership are independent flags and must coexist.
-        assert!(state.rebind_origin);
+        assert!(state.rebind_origin && state.channel_id == 3_900_000_000_000_047_612);
     }
 }
 

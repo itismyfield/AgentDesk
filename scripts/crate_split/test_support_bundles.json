@@ -12,8 +12,8 @@
    {"file": "src/config/test_instance/environment.rs", "item": "static METADATA_TEST_PROGRAM", "cfg": "test"}
   ]},
   {"name": "PinnedRuntimeHost", "class": "A", "why": "step-e errors: src/config.rs:2964 E0425; src/config.rs:2977 E0422", "items": [
-   {"file": "src/config.rs", "item": "fn pin_runtime_host_for_test", "cfg": "test"},
-   {"file": "src/config.rs", "item": "struct PinnedRuntimeHost", "cfg": "test"}
+   {"file": "src/config/test_env.rs", "item": "fn pin_runtime_host_for_test", "cfg": "test"},
+   {"file": "src/config/test_env.rs", "item": "struct PinnedRuntimeHost", "cfg": "test"}
   ]},
   {"name": "POSTED", "class": "A", "why": "step-e errors: src/services/claude/fresh_notice.rs:103 E0425", "items": [
    {"file": "src/services/claude/fresh_notice.rs", "item": "fn claim > stmt (POSTED.lock().unwrap_or_else(PoisonError::into_inner)).push(requested.to_string());", "cfg": "test"},
@@ -194,7 +194,6 @@
   ]},
   {"name": "seal", "class": "A", "why": "step-e errors: src/services/cluster/stream_relay/source_read_proof.rs:97 E0609; src/services/cluster/stream_relay/source_read_proof.rs:124 E0560", "items": [
    {"file": "src/services/cluster/stream_relay/source_read_proof.rs", "item": "impl SourceCertificate > fn confirmed", "cfg": "all(test, unix)"},
-   {"file": "src/services/cluster/stream_relay/source_read_proof.rs", "item": "impl SourceCertificate > fn prefix_is_current", "cfg": "all(test, unix)"},
    {"file": "src/services/cluster/stream_relay/source_read_proof.rs", "item": "struct SourceCertificate > field seal", "cfg": "all(test, unix)"}
   ]},
   {"name": "is_current", "class": "A", "why": "step-e errors: src/services/cluster/stream_relay/source_read_proof.rs:118 E0599; src/services/cluster/stream_relay/source_read_proof.rs:220 E0599", "items": [

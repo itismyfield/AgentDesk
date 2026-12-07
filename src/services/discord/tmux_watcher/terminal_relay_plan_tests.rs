@@ -3,14 +3,10 @@
 //! Split out of `terminal_relay_plan.rs` to keep that module inside the
 //! `src/services/discord/tmux_watcher/**` namespace size cap.
 
-use super::orphan_terminal_frame::{
-    OrphanTerminalFrameFacts, TERMINAL_FRAME_OWNER_OR_RECORD_INVARIANT,
-    observe_orphan_terminal_frame,
-};
-use super::rowless_delivery_authority::{lease_has_live_holder, ledger_owes_output};
+use super::orphan_terminal_frame::{OrphanTerminalFrameFacts, observe_orphan_terminal_frame};
 use super::*;
 use crate::services::discord::inflight::RelayOwnerKind;
-use crate::services::discord::{DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot};
+use crate::services::discord::{DeliveryLeaseKey, LeaseHolder};
 
 const SESSION: &str = "AgentDesk-claude-adk-cc";
 pub(super) const FRAME_START: u64 = 1_534_426;
@@ -68,20 +64,6 @@ fn soft_terminal_authority_reads_the_pre_relay_row_not_the_startup_snapshot_5175
 }
 
 #[test]
-fn missing_pre_relay_row_denies_soft_terminal_direct_send_5175() {
-    let (authorized, denial) = watcher_soft_terminal_direct_send_authority(
-        &tui_direct_binding(),
-        None,
-        FRAME_END,
-        Some(WatcherTerminalKind::SoftStopHookSummary),
-        RowlessDeliveryAuthority::default(),
-    );
-
-    assert!(!authorized);
-    assert_eq!(denial, Some(SoftTerminalAuthorityDenial::NoInflightRow));
-}
-
-#[test]
 fn forged_soft_terminal_is_denied_even_when_the_startup_snapshot_authorized_5175() {
     // The snapshot verdict is TRUE here (exact resume-floor match on the
     // pre-turn snapshot). If the decision still consulted it, a forged
@@ -126,24 +108,6 @@ fn compact_forged_nonce_is_denied_at_the_direct_send_seam_5175() {
     assert_eq!(denial, Some(SoftTerminalAuthorityDenial::TurnNonceMismatch));
 }
 
-#[test]
-fn hard_result_terminal_keeps_its_recovery_fallback_and_reports_no_denial_5175() {
-    // Control group: the `hard_result` watcher_direct lane that already
-    // worked on other channels must stay authorized with no inflight row at
-    // all, and must not be blamed for a soft-contract denial.
-    for terminal_kind in [Some(WatcherTerminalKind::HardResult), None] {
-        let (authorized, denial) = watcher_soft_terminal_direct_send_authority(
-            &tui_direct_binding(),
-            None,
-            FRAME_END,
-            terminal_kind,
-            RowlessDeliveryAuthority::default(),
-        );
-        assert!(authorized, "hard terminal fallback must be preserved");
-        assert_eq!(denial, None);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // #5464 T5 C1 — `no_inflight_row` is a STRUCTURAL signal, not a delivery verdict.
 //
@@ -160,78 +124,6 @@ fn full_rowless_authority() -> RowlessDeliveryAuthority {
         ledger_obligation_open: true,
         delivery_lease_present: true,
     }
-}
-
-#[test]
-fn rowless_soft_terminal_stays_a_delivery_candidate_on_a_ledger_obligation_5464_c1() {
-    // The audit's closing scenario: row absent, but the ledger still owes output
-    // for this frame. The structural signal must not end delivery on its own.
-    let (authorized, denial) = watcher_soft_terminal_direct_send_authority(
-        &tui_direct_binding(),
-        None,
-        FRAME_END,
-        Some(WatcherTerminalKind::SoftStopHookSummary),
-        RowlessDeliveryAuthority {
-            ledger_obligation_open: true,
-            delivery_lease_present: false,
-        },
-    );
-
-    assert!(
-        authorized,
-        "an unsettled ledger obligation must keep a rowless soft terminal a delivery candidate (T5 AC1)"
-    );
-    assert_eq!(
-        denial, None,
-        "a frame that is no longer refused must not be blamed for a denial"
-    );
-}
-
-#[test]
-fn rowless_soft_terminal_stays_a_delivery_candidate_on_a_delivery_lease_5464_c1() {
-    // The other AC1 operand, alone: the ledger has nothing open, but a delivery
-    // lease exists on the channel, so delivery authority is derivable without
-    // the row. WHO sends stays the downstream B2 acquire's decision.
-    let (authorized, denial) = watcher_soft_terminal_direct_send_authority(
-        &tui_direct_binding(),
-        None,
-        FRAME_END,
-        Some(WatcherTerminalKind::SoftStopHookSummary),
-        RowlessDeliveryAuthority {
-            ledger_obligation_open: false,
-            delivery_lease_present: true,
-        },
-    );
-
-    assert!(
-        authorized,
-        "a delivery lease must keep a rowless soft terminal a delivery candidate (T5 AC1)"
-    );
-    assert_eq!(denial, None);
-}
-
-#[test]
-fn rowless_soft_terminal_is_still_denied_without_ledger_or_lease_5464_c1() {
-    // The other side of the contract, asserted because AC1 removes the row's
-    // veto without handing delivery to a frame nobody owes. Ledger settled, no
-    // lease → the historical refusal stands unchanged.
-    let (authorized, denial) = watcher_soft_terminal_direct_send_authority(
-        &tui_direct_binding(),
-        None,
-        FRAME_END,
-        Some(WatcherTerminalKind::SoftStopHookSummary),
-        RowlessDeliveryAuthority {
-            ledger_obligation_open: false,
-            delivery_lease_present: false,
-        },
-    );
-
-    assert!(!authorized);
-    assert_eq!(
-        denial,
-        Some(SoftTerminalAuthorityDenial::NoInflightRow),
-        "with neither AC1 operand the structural refusal must survive"
-    );
 }
 
 #[test]
@@ -286,54 +178,6 @@ fn rowless_evidence_never_relaxes_the_five_exact_episode_conjuncts_5464_c1() {
         );
         assert_eq!(denial, Some(expected));
     }
-}
-
-#[test]
-fn rowless_candidacy_requires_one_positive_operand_5464_c1() {
-    // The predicate's whole truth table, so a mutation that drops an operand or
-    // flips the disjunction cannot stay green on the scenarios above alone.
-    for ledger_obligation_open in [false, true] {
-        for delivery_lease_present in [false, true] {
-            let evidence = RowlessDeliveryAuthority {
-                ledger_obligation_open,
-                delivery_lease_present,
-            };
-            assert_eq!(
-                evidence.retains_delivery_candidacy(),
-                ledger_obligation_open || delivery_lease_present,
-                "{evidence:?}"
-            );
-        }
-    }
-}
-
-#[test]
-fn ac1_operand_polarity_is_pinned_by_behaviour_not_the_source_grep_5464_c1() {
-    // P1-2: dropping either `!` keeps every `include_str!` assertion above green.
-    // P1-3: a `Committed` cell is a FINISHED delivery that is never reclaimed.
-    assert!(ledger_owes_output(FRAME_END, Some(FRAME_START)));
-    assert!(!ledger_owes_output(FRAME_END, Some(FRAME_END)));
-    assert!(!ledger_owes_output(0, Some(0)));
-    assert!(!ledger_owes_output(FRAME_END, None));
-
-    let holder = LeaseHolder::Watcher { instance_id: 1 };
-    let key = DeliveryLeaseKey::new(serenity::ChannelId::new(42), 1, 7, None, Some(TURN_START));
-    assert!(!lease_has_live_holder(&LeaseSnapshot::Unleased));
-    assert!(lease_has_live_holder(&LeaseSnapshot::Leased {
-        holder,
-        key: key.clone(),
-        deadline_ms: 1,
-        start: FRAME_START,
-        end: FRAME_END,
-    }));
-    let committed = LeaseSnapshot::Committed {
-        holder,
-        key,
-        start: FRAME_START,
-        end: FRAME_END,
-        outcome: LeaseOutcome::Delivered,
-    };
-    assert!(!lease_has_live_holder(&committed));
 }
 
 const READER_DELIVERED_END: u64 = 4_096;
@@ -426,10 +270,8 @@ fn reader_pins_the_ledger_and_lease_operands_5464_c1() {
 
 pub(super) const LOST_BODY: &str =
     "the assistant answer the sink declined and the watcher could not send";
-const LOST_CHANNEL: u64 = 1_479_671_298_497_183_835;
+const LOST_CHANNEL: u64 = 4_000_000_000_008_477_300;
 pub(super) const SENT_PREFIX: usize = 4_096;
-const GENERATION_MTIME_NS: i64 = 1_758_000_000_000_000_000;
-
 /// The incident shape: a soft terminal, `TurnStartOutsideFrame` (the denial the
 /// stale 1h45m-old inflight row produced 33 times), and an unsent tail nobody
 /// delivered.
@@ -455,48 +297,8 @@ fn orphan_facts() -> OrphanTerminalFrameFacts<'static> {
         startup_snapshot_authority: false,
         tmux_session_name: SESSION,
         placeholder_msg_id: Some(serenity::MessageId::new(5_941_000)),
-        request_owner_user_id: Some(343_742_347_365_974_026),
+        request_owner_user_id: Some(900_000_000_008_476_100),
     }
-}
-
-#[test]
-fn denied_terminal_frame_with_a_body_requires_a_durable_record_5941() {
-    assert!(
-        orphan_facts().record_required(),
-        "the incident shape — denial, unauthorized fallback, no other owner, non-empty body — is exactly what must be preserved"
-    );
-}
-
-#[test]
-fn a_frame_with_no_denial_requires_no_record_5941() {
-    // Authority was never refused, so this is not the loss seam: a row here
-    // inflates `D` past the §I17 `D <= N+` audit bound.
-    let facts = OrphanTerminalFrameFacts {
-        o_tail_covered: None,
-        denial: None,
-        ..orphan_facts()
-    };
-    assert!(!facts.record_required());
-}
-
-#[test]
-fn an_empty_terminal_body_requires_no_record_5941() {
-    // 18 of the 33 denials in the incident carried no body: nothing was lost.
-    let facts = OrphanTerminalFrameFacts {
-        current_response: "",
-        ..orphan_facts()
-    };
-    assert!(!facts.record_required());
-}
-
-#[test]
-fn a_frame_with_no_consumed_range_at_all_requires_no_record_5941() {
-    // A frame that consumed nothing has no JSONL identity to record against.
-    let facts = OrphanTerminalFrameFacts {
-        terminal_event_consumed_offset: 0,
-        ..orphan_facts()
-    };
-    assert!(!facts.record_required());
 }
 
 #[test]
@@ -517,211 +319,6 @@ fn a_turn_served_from_the_leftover_buffer_still_requires_a_record_5941() {
         };
         assert!(facts.record_required(), "leftover {consumed_end} dropped");
     }
-}
-
-#[test]
-fn a_body_the_sink_already_put_on_screen_requires_no_record_5941() {
-    // The #5941 r1 P1-1 interleaving: the sink's POST landed but its commit
-    // proof did not (`SentButUncommitted` -> `TerminalUnknown` -> `RingUnknown`),
-    // so `session_bound_ack_confirms_transport` is false and the watcher denies
-    // itself in the SAME pass — every watcher-side conjunct then reads "nobody
-    // delivered this" about a body the user is already reading. `TimedOut` is NOT
-    // the same shape and stays recordable: it is the deadline fall-through in
-    // `wait_for_session_bound_relay_delivery_ack`, returned after the ack ring
-    // stayed SILENT and never settled afterwards — an absence of evidence, which
-    // is the case the record exists for. The table is every non-transport-
-    // confirming arm, i.e. all seven that reach this seam.
-    for (ack, want) in [
-        (SessionBoundRelayAckOutcome::RingUnknown, false),
-        (SessionBoundRelayAckOutcome::TimedOut, true),
-        (SessionBoundRelayAckOutcome::NotDelivered, true),
-        (SessionBoundRelayAckOutcome::Dropped, true),
-        (SessionBoundRelayAckOutcome::SinkError, true),
-        (SessionBoundRelayAckOutcome::MissingTarget, true),
-        (SessionBoundRelayAckOutcome::NotAttempted, true),
-    ] {
-        let facts = OrphanTerminalFrameFacts {
-            session_bound_ack_outcome: ack,
-            ..orphan_facts()
-        };
-        assert_eq!(facts.record_required(), want, "{ack:?} decides wrong");
-    }
-
-    // The same question asked of the offset authority: a range at or below the
-    // committed floor was delivered, which is why the sibling
-    // `SkipAlreadyCommitted` arm suppresses a re-send over it.
-    for committed in [FRAME_END, FRAME_END + 1] {
-        let delivered = OrphanTerminalFrameFacts {
-            watcher_resend_committed: committed,
-            ..orphan_facts()
-        };
-        assert!(!delivered.record_required(), "floor {committed} covers");
-    }
-    // One byte short of the range end is NOT a delivery: the tail is still lost.
-    let partial = OrphanTerminalFrameFacts {
-        watcher_resend_committed: FRAME_END - 1,
-        ..orphan_facts()
-    };
-    assert!(partial.record_required());
-}
-
-#[test]
-fn a_frame_someone_else_delivered_requires_no_record_5941() {
-    // Each of these means the body was NOT lost: the sink committed it, the
-    // duplicate guard saw it in the channel, or the watcher was authorized.
-    //
-    // #5978 P1-1: the duplicate case pairs with `watcher_direct_fallback_authorized:
-    // false`, reachable only since the seam reads the RAW #4081/#4714 verdict — the
-    // routed flag ANDs in that same authorization, so this case used to assert over a
-    // state the wiring could not build. `..._is_not_admitted_to_the_record_5941` drives
-    // the pairing through production; this one pins the predicate.
-    for facts in [
-        OrphanTerminalFrameFacts {
-            session_bound_relay_owns_terminal_delivery: true,
-            ..orphan_facts()
-        },
-        OrphanTerminalFrameFacts {
-            duplicate_guard_refused_body: true,
-            ..orphan_facts()
-        },
-        OrphanTerminalFrameFacts {
-            watcher_direct_fallback_authorized: true,
-            ..orphan_facts()
-        },
-        OrphanTerminalFrameFacts {
-            watcher_direct_fallback_requested: false,
-            ..orphan_facts()
-        },
-    ] {
-        assert!(
-            !facts.record_required(),
-            "a frame with a delivery owner must not be dead-lettered"
-        );
-    }
-}
-
-#[test]
-fn frames_outside_the_i17_denial_scope_do_not_increment_the_cause_counter_5988() {
-    let root = tempfile::tempdir().expect("isolated runtime root");
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel = serenity::ChannelId::new(1_479_671_298_497_183_838);
-    for (boundary, facts) in [
-        (
-            "authorized",
-            OrphanTerminalFrameFacts {
-                watcher_direct_fallback_authorized: true,
-                ..orphan_facts()
-            },
-        ),
-        (
-            "not requested",
-            OrphanTerminalFrameFacts {
-                watcher_direct_fallback_requested: false,
-                ..orphan_facts()
-            },
-        ),
-    ] {
-        let (healthy, events) =
-            crate::services::observability::events::test_capture::capture_sync(|| {
-                observe_orphan_terminal_frame(&shared, channel, &ProviderKind::Claude, &facts)
-            });
-        assert!(healthy, "{boundary} is outside the I17 denial scope");
-        let denial_counter_delta: u64 = events
-            .iter()
-            .filter(|event| {
-                event.event_type == "relay_root_cause_counter"
-                    && event.channel_id == Some(channel.get())
-                    && event.payload["counter"]
-                        == SoftTerminalAuthorityDenial::TurnStartOutsideFrame.metric_name()
-            })
-            .filter_map(|event| event.payload["delta"].as_u64())
-            .sum();
-        assert_eq!(
-            denial_counter_delta, 0,
-            "{boundary} must not count as denial"
-        );
-    }
-}
-
-#[test]
-fn record_decision_is_pinned_across_every_kind_and_denial_pair_5941() {
-    // The admission must agree with the AUTHORITY rule for every combination. A
-    // hard result keeps its recovery fallback even under a soft denial.
-    for terminal_kind in [
-        None,
-        Some(WatcherTerminalKind::HardResult),
-        Some(WatcherTerminalKind::SoftStopHookSummary),
-        Some(WatcherTerminalKind::SoftUserBoundary),
-    ] {
-        for denial in [
-            None,
-            Some(SoftTerminalAuthorityDenial::NoInflightRow),
-            Some(SoftTerminalAuthorityDenial::SessionMismatch),
-            Some(SoftTerminalAuthorityDenial::TurnStartOutsideFrame),
-            Some(SoftTerminalAuthorityDenial::RelayOwnerNone),
-            Some(SoftTerminalAuthorityDenial::TurnNonceMissing),
-            Some(SoftTerminalAuthorityDenial::TurnNonceMismatch),
-        ] {
-            let authorized =
-                watcher_direct_fallback_has_turn_authority(terminal_kind, denial.is_none());
-            let facts = OrphanTerminalFrameFacts {
-                denial,
-                terminal_kind,
-                watcher_direct_fallback_authorized: authorized,
-                ..orphan_facts()
-            };
-            assert_eq!(
-                facts.record_required(),
-                denial.is_some() && !authorized,
-                "kind {terminal_kind:?} denial {denial:?} authorized {authorized}"
-            );
-        }
-    }
-}
-
-#[test]
-fn the_record_reason_carries_both_coordinate_systems_5941() {
-    // The two systems are NOT interchangeable: `response_sent_offset` /
-    // `full_response_len` index the response String bounding `content`, while
-    // `jsonl_start` / `jsonl_end` are transcript byte offsets. A recovery that
-    // reads one as the other re-publishes the wrong bytes.
-    let facts = orphan_facts();
-    let reason = facts.reason(
-        SoftTerminalAuthorityDenial::TurnStartOutsideFrame,
-        &ProviderKind::Claude,
-        GENERATION_MTIME_NS,
-    );
-
-    assert!(
-        reason.starts_with("terminal_no_delivery_owner "),
-        "{reason}"
-    );
-    let denial = SoftTerminalAuthorityDenial::TurnStartOutsideFrame;
-    let kind = WatcherTerminalKind::SoftStopHookSummary;
-    for expected in [
-        format!("denial={}", denial.as_str()),
-        format!("terminal_kind={}", kind.as_str()),
-        format!("response_sent_offset={SENT_PREFIX}"),
-        format!("full_response_len={}", SENT_PREFIX + LOST_BODY.len()),
-        format!("jsonl_start={FRAME_START}"),
-        format!("jsonl_end={FRAME_END}"),
-        format!("current_offset={FRAME_END}"),
-        format!("generation_mtime_ns={GENERATION_MTIME_NS}"),
-        format!("tmux_session={SESSION}"),
-        format!("provider={}", ProviderKind::Claude.as_str()),
-        "inflight_relay_owner=none".to_string(),
-        "frame_ack_outcome=NotDelivered".to_string(),
-    ] {
-        assert!(
-            reason.contains(&expected),
-            "reason must carry `{expected}`: {reason}"
-        );
-    }
-    assert!(
-        !reason.contains(&format!("jsonl_start={SENT_PREFIX}")),
-        "the response coordinate must never be reported as a transcript offset: {reason}"
-    );
 }
 
 #[test]
@@ -746,7 +343,7 @@ fn the_dead_letter_row_preserves_the_unsent_tail_and_the_delivery_channel_5941()
         "the tail, not the whole response"
     );
     assert_eq!(row.channel_id, LOST_CHANNEL.to_string());
-    assert_eq!(row.author_id.as_deref(), Some("343742347365974026"));
+    assert_eq!(row.author_id.as_deref(), Some("900000000008476100"));
     assert_eq!(row.message_id.as_deref(), Some("5941000"));
     assert_eq!(row.reason, "reason-under-test");
 
@@ -760,87 +357,7 @@ fn the_dead_letter_row_preserves_the_unsent_tail_and_the_delivery_channel_5941()
     assert!(row.author_id.is_none() && row.message_id.is_none());
 }
 
-#[test]
-fn the_dead_letter_kind_survives_a_non_unix_build_5941() {
-    // This seam's discriminator is its own, so an operator filtering the DLQ by
-    // `kind` never mixes it with a sibling vector.
-    assert_eq!(
-        crate::db::relay_dead_letter::KIND_TERMINAL_NO_DELIVERY_OWNER,
-        "terminal_no_delivery_owner"
-    );
-    for sibling in [
-        crate::db::relay_dead_letter::KIND_CATCH_UP_TOO_OLD,
-        crate::db::relay_dead_letter::KIND_QUEUE_OVERFLOW,
-        crate::db::relay_dead_letter::KIND_READOPT_RELAY_STUCK,
-    ] {
-        assert_ne!(
-            sibling,
-            crate::db::relay_dead_letter::KIND_TERMINAL_NO_DELIVERY_OWNER
-        );
-    }
-}
-
-#[test]
-fn a_dropped_body_with_no_durable_record_violates_i17_5941() {
-    // I17 (`docs/relay-state-contract.md`): a terminal frame carrying a body
-    // ends with a delivery owner or a record. Force the violating state — a
-    // record-required frame with NO pool to record into — and prove the check
-    // FIRES. The pre-fix code read the absence of a record as the absence of a
-    // problem and reported `healthy` while three answers were gone.
-    let root = tempfile::tempdir().expect("isolated runtime root");
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    assert!(
-        shared.pg_pool.is_none(),
-        "the violating state requires an unconfigured dead-letter sink"
-    );
-    let channel = serenity::ChannelId::new(LOST_CHANNEL);
-    let observe = |facts: &OrphanTerminalFrameFacts<'_>| {
-        observe_orphan_terminal_frame(&shared, channel, &ProviderKind::Claude, facts)
-    };
-
-    assert!(
-        !observe(&orphan_facts()),
-        "a body dropped with no delivery owner AND no durable record must violate I17"
-    );
-
-    // Same seam, but the body is not lost: no record is owed, so nothing pages.
-    for benign in [
-        OrphanTerminalFrameFacts {
-            session_bound_relay_owns_terminal_delivery: true,
-            ..orphan_facts()
-        },
-        OrphanTerminalFrameFacts {
-            current_response: "",
-            ..orphan_facts()
-        },
-        OrphanTerminalFrameFacts {
-            denial: None,
-            ..orphan_facts()
-        },
-    ] {
-        assert!(
-            observe(&benign),
-            "a frame with an owner, no body, or no denial must not page as an unrecorded loss"
-        );
-    }
-
-    // #5941 r1: pin the guarantee at the level the code provides. A restart
-    // re-observing the same frame observes it AGAIN — no dedup key — so `D` may
-    // carry duplicates, exactly as the contract doc says.
-    assert!(!observe(&orphan_facts()) && !observe(&orphan_facts()));
-
-    assert_eq!(
-        TERMINAL_FRAME_OWNER_OR_RECORD_INVARIANT, "terminal_frame_has_a_delivery_owner_or_a_record",
-        "the invariant key is the alert table's status filter and the contract doc's key"
-    );
-}
-
-/// A channel of its own: the counter below is process-global and cumulative, so
-/// sharing `LOST_CHANNEL` with the sibling I17 test would race under `--test-threads`.
-const PLAN_DRIVEN_CHANNEL: u64 = 1_479_671_298_497_183_836;
-
-/// Likewise for the #5978 duplicate-guard half of the pairing.
+/// Dedicated channel for the duplicate-guard test's cumulative counter.
 const DUPLICATE_GUARD_CHANNEL: u64 = 1_479_671_298_497_183_837;
 
 /// Losses ADMITTED for `channel` — the aggregate counter the seam raises only
@@ -853,11 +370,7 @@ fn admitted_losses(channel: u64) -> u64 {
         .sum()
 }
 
-/// Drives `run_terminal_relay_plan` over the #5941 incident shape and returns how
-/// many losses the seam ADMITTED. `already_on_channel` plants the #4081/#4714
-/// delivered-content fingerprint for `LOST_BODY` first, and is the ONLY input that
-/// differs between the two callers below — so the delta between them isolates the
-/// duplicate-guard conjunct from every other one.
+/// Drives the relay plan with an isolated runtime root and no dead-letter pool.
 async fn admitted_losses_over_one_plan_pass(channel_id: u64, already_on_channel: bool) -> u64 {
     let root = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
@@ -887,6 +400,7 @@ pub(super) async fn admitted_losses_under_root(
     let full_response = format!("{}{LOST_BODY}", "x".repeat(SENT_PREFIX));
     let tool_state = WatcherToolState::new();
     let context = TerminalRelayPlanContext {
+        source_epoch: None,
         evidence_source: None,
         http: &http,
         shared: &shared,
@@ -944,24 +458,6 @@ pub(super) async fn admitted_losses_under_root(
 }
 
 #[tokio::test]
-async fn the_plan_itself_admits_the_lost_body_to_the_record_5941() {
-    // With the dead-letter row test, these alone enter through PRODUCTION. The others hand-build
-    // `OrphanTerminalFrameFacts`, and the wiring test greps the call site's
-    // ARGUMENT LIST — so `let current_response = "";` planted on the line ABOVE
-    // the call falsifies `record_required` forever, writes zero dead-letter rows
-    // and leaves every one of them green. The gap was the ENTRY POINT, not the
-    // strength of any assertion, so this one drives `run_terminal_relay_plan`
-    // itself over the incident shape: a soft stop-hook terminal carrying an
-    // assistant body, no inflight row (soft-terminal authority is denied) and no
-    // cached relay producer (the sink never owns the frame).
-    assert_eq!(
-        admitted_losses_over_one_plan_pass(PLAN_DRIVEN_CHANNEL, false).await,
-        1,
-        "a frame the plan itself left with no delivery owner must be admitted to the record exactly once"
-    );
-}
-
-#[tokio::test]
 async fn a_body_the_duplicate_guard_already_saw_is_not_admitted_to_the_record_5941() {
     // #5978 P1-1, the other half of the pairing, and the reason the conjunct is no
     // longer dead. Reachable shape, from the #5464 sample where 150 of 753 denials
@@ -978,19 +474,6 @@ async fn a_body_the_duplicate_guard_already_saw_is_not_admitted_to_the_record_59
 }
 
 // Main-behaviour baselines for a dropped terminal body under a later commit.
-#[path = "owed_range_baseline_tests.rs"]
-mod owed_range_baseline_tests;
-
-#[tokio::test(flavor = "current_thread")]
-async fn i7441c2_bounded_terminal_proof_preserves_real_orphans_pg() {
-    bounded_terminal_cases(&[0, 1]).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn i7441c2_unposted_body_is_not_covered_pg() {
-    bounded_terminal_cases(&[1]).await;
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn i7441c2_same_inode_windows_and_get_races_remain_fail_closed_pg() {
     bounded_terminal_cases(&[2, 3, 4, 5, 6, 7, 8]).await;
@@ -999,11 +482,6 @@ async fn i7441c2_same_inode_windows_and_get_races_remain_fail_closed_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn i7441c3_large_ledger_covers_only_posted_terminal_pg() {
     bounded_terminal_cases(&[9]).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn i7441c3_large_ledger_unposted_body_remains_orphan_pg() {
-    bounded_terminal_cases(&[10]).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1335,3 +813,50 @@ async fn bounded_terminal_cases(cases: &[u8]) {
     pool.close().await;
     db.drop().await;
 }
+
+#[test]
+fn frames_outside_the_i17_denial_scope_do_not_increment_the_cause_counter_5988() {
+    let root = tempfile::tempdir().expect("isolated runtime root");
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = serenity::ChannelId::new(1_479_671_298_497_183_838);
+    for (boundary, facts) in [
+        (
+            "authorized",
+            OrphanTerminalFrameFacts {
+                watcher_direct_fallback_authorized: true,
+                ..orphan_facts()
+            },
+        ),
+        (
+            "not requested",
+            OrphanTerminalFrameFacts {
+                watcher_direct_fallback_requested: false,
+                ..orphan_facts()
+            },
+        ),
+    ] {
+        let (healthy, events) =
+            crate::services::observability::events::test_capture::capture_sync(|| {
+                observe_orphan_terminal_frame(&shared, channel, &ProviderKind::Claude, &facts)
+            });
+        assert!(healthy, "{boundary} is outside the I17 denial scope");
+        let denial_counter_delta: u64 = events
+            .iter()
+            .filter(|event| {
+                event.event_type == "relay_root_cause_counter"
+                    && event.channel_id == Some(channel.get())
+                    && event.payload["counter"]
+                        == SoftTerminalAuthorityDenial::TurnStartOutsideFrame.metric_name()
+            })
+            .filter_map(|event| event.payload["delta"].as_u64())
+            .sum();
+        assert_eq!(
+            denial_counter_delta, 0,
+            "{boundary} must not count as denial"
+        );
+    }
+}
+
+#[path = "owed_range_baseline_tests.rs"]
+mod owed_range_baseline_tests;

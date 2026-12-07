@@ -165,17 +165,7 @@ async fn a_ready_attempt_after_sigterm_starts_nothing() {
 const CHILD_DIR: &str = "ADK_TEST_NATIVE_BOOT_SIGTERM_DIR";
 const TESTS: &str = "services::discord::runtime_bootstrap::queued_recovery::native_input::tests::";
 
-/// A cluster config naming this node the preferred gateway, a migrated database, and a lease
-/// held by another connection: preferred-poll then waits for as long as the holder keeps it.
-async fn preferred_fixture(
-    root: &std::path::Path,
-) -> (
-    Vec<Box<dyn std::any::Any>>,
-    crate::db::auto_queue::test_support::TestPostgresDb,
-    sqlx::PgPool,
-    String,
-    crate::db::postgres::AdvisoryLockLease,
-) {
+fn configure_preferred_node(root: &std::path::Path) -> (Vec<Box<dyn std::any::Any>>, String) {
     let mut guards: Vec<Box<dyn std::any::Any>> = Vec::new();
     guards.push(Box::new(crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
@@ -196,13 +186,31 @@ async fn preferred_fixture(
     config.cluster.instance_id = Some(instance.clone());
     config.cluster.gateway_preferred_instance_id = Some(instance.clone());
     crate::config_live_reload::install(config);
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
+    (guards, instance)
+}
+
+async fn register_preferred_node(pool: &sqlx::PgPool, instance: &str) {
     sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,updated_at) VALUES ($1,'online',NOW(),NOW())")
-        .bind(&instance)
-        .execute(&pool)
+        .bind(instance)
+        .execute(pool)
         .await
         .unwrap();
+}
+
+/// Preferred-poll waits for as long as the competing connection keeps its lease.
+async fn preferred_fixture(
+    root: &std::path::Path,
+) -> (
+    Vec<Box<dyn std::any::Any>>,
+    crate::db::auto_queue::test_support::TestPostgresDb,
+    sqlx::PgPool,
+    String,
+    crate::db::postgres::AdvisoryLockLease,
+) {
+    let (guards, instance) = configure_preferred_node(root);
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    register_preferred_node(&pool, &instance).await;
     // The non-preferred node holds the lease, as on 11-23.
     let held = crate::services::discord::runtime_bootstrap::gateway_lease::try_acquire_discord_gateway_lease(
         &pool,
@@ -288,8 +296,8 @@ fn sigterm_child(dir: std::path::PathBuf, mode: Child) {
         };
         match mode {
             Child::AloneLeaseFailed => {
-                // run_bot's failed-lease return (runtime_bootstrap.rs:367-371).
-                claude.restart.shutdown_remaining.fetch_sub(1, Ordering::AcqRel);
+                super::super::super::gateway_lease::GatewayLeaseOutcome::Failed
+                    .release_boot_slot(&claude);
                 println!("LEASE_FAILED remaining={}", slots.load(Ordering::SeqCst));
             }
             Child::AlonePreferred => {
@@ -316,13 +324,21 @@ fn sigterm_child(dir: std::path::PathBuf, mode: Child) {
     });
 }
 
-/// Runs `test` as the child, waits for `marker`, sends one real SIGTERM, then frees the lock.
+/// Runs `test` as the child, waits for `marker`, then sends one real SIGTERM.
 fn run_sigterm_child(test: &str, marker: &str) -> (Option<std::process::ExitStatus>, Vec<String>) {
-    use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();
+    run_sigterm_child_in(test, marker, dir.path())
+}
+
+fn run_sigterm_child_in(
+    test: &str,
+    marker: &str,
+    dir: &std::path::Path,
+) -> (Option<std::process::ExitStatus>, Vec<String>) {
+    use std::io::BufRead;
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .env(CHILD_DIR, dir.path())
-        .env("AGENTDESK_ROOT_DIR", dir.path().join("root"))
+        .env(CHILD_DIR, dir)
+        .env("AGENTDESK_ROOT_DIR", dir.join("root"))
         .args([
             &format!("{TESTS}{test}"),
             "--exact",
@@ -334,7 +350,7 @@ fn run_sigterm_child(test: &str, marker: &str) -> (Option<std::process::ExitStat
         .unwrap();
     let (lines, received) = std::sync::mpsc::channel();
     let stdout = child.stdout.take().unwrap();
-    std::thread::spawn(move || {
+    let reader = std::thread::spawn(move || {
         for line in std::io::BufReader::new(stdout)
             .lines()
             .map_while(Result::ok)
@@ -350,14 +366,16 @@ fn run_sigterm_child(test: &str, marker: &str) -> (Option<std::process::ExitStat
             Ok(line) => seen.push(line),
             Err(_) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 panic!("child never reached {marker}: {seen:?}");
             }
         }
     }
-    unsafe {
-        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
-    }
-    std::fs::write(dir.path().join("release"), "").unwrap();
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    std::fs::write(dir.join("release"), "").unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -372,6 +390,7 @@ fn run_sigterm_child(test: &str, marker: &str) -> (Option<std::process::ExitStat
             seen.push(line);
         }
     };
+    crate::test_support::wait::join_within(reader, crate::test_support::wait::WAIT_CAP);
     seen.extend(received.try_iter());
     (status, seen)
 }
@@ -396,6 +415,55 @@ fn assert_ended(test: &str, marker: &str, default: bool) -> Vec<String> {
 
 fn child_mode() -> Option<std::path::PathBuf> {
     std::env::var(CHILD_DIR).ok().map(Into::into)
+}
+
+#[tokio::test]
+async fn real_sigterm_ends_process_after_lease_failure_in_either_release_order() {
+    use super::super::super::gateway_lease::GatewayLeaseOutcome;
+    use super::super::super::shutdown::run_bot_spawn_sigterm_handler;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    const TEST: &str = "real_sigterm_ends_process_after_lease_failure_in_either_release_order";
+    if let Some(dir) = child_mode() {
+        let claude = barrier(2);
+        let codex = crate::services::discord::make_shared_data_for_tests_with_barrier(
+            None,
+            claude.restart.shutdown_remaining.clone(),
+        );
+        let handler = run_bot_spawn_sigterm_handler(&codex, ProviderKind::Codex);
+        if dir.join("peer-first").exists() {
+            println!("PEER_ARMED");
+            await_within(handler, WAIT_CAP).await.unwrap();
+            assert_eq!(remaining(&claude), 1);
+            println!("PEER_RELEASED");
+            GatewayLeaseOutcome::Failed.release_boot_slot(&claude);
+            std::future::pending::<()>().await;
+        } else {
+            GatewayLeaseOutcome::Failed.release_boot_slot(&claude);
+            assert_eq!(remaining(&claude), 1);
+            println!("CLAUDE_RELEASED");
+            await_within(handler, WAIT_CAP).await.unwrap();
+            panic!("peer handler returned without exiting");
+        }
+        return;
+    }
+
+    for (peer_first, ready, first_release) in [
+        (true, "PEER_ARMED", "PEER_RELEASED"),
+        (false, "CLAUDE_RELEASED", "CLAUDE_RELEASED"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        if peer_first {
+            std::fs::write(dir.path().join("peer-first"), "").unwrap();
+        }
+        let (status, seen) = run_sigterm_child_in(TEST, ready, dir.path());
+        assert!(
+            seen.iter().any(|line| line.contains(first_release)),
+            "{seen:?}"
+        );
+        let status = status.unwrap_or_else(|| panic!("SIGTERM timed out: {seen:?}"));
+        assert_eq!(status.code(), Some(0), "{status:?} {seen:?}");
+    }
 }
 
 /// (나) Codex already serves: Claude in its retry wait starts nothing, both slots go, exit 0.
@@ -474,6 +542,134 @@ fn real_sigterm_in_preferred_wait_of_a_lone_claude_ends_the_process_pg() {
         seen.iter().any(|line| line.contains("GATE ready=true")),
         "{seen:?}"
     );
+}
+
+#[tokio::test]
+async fn real_sigterm_stops_preferred_wait_while_peer_holds_gateway_lease_pg() {
+    use super::super::super::gateway_lease::discord_gateway_lock_id;
+    use crate::db::postgres::AdvisoryLockLease;
+
+    if let Some(dir) = child_mode() {
+        preferred_wait_sigterm_child(&dir).await;
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let key = discord_gateway_lock_id(TOKEN);
+    let held = AdvisoryLockLease::try_acquire(&pool, key, "remote gateway holder")
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::write(
+        dir.path().join("test-database"),
+        pool.connect_options().get_database().unwrap(),
+    )
+    .unwrap();
+    let (status, seen) = run_sigterm_child_in(
+        "real_sigterm_stops_preferred_wait_while_peer_holds_gateway_lease_pg",
+        "PREFERRED_LEASE_HELD",
+        dir.path(),
+    );
+    let still_held = AdvisoryLockLease::try_acquire(&pool, key, "verify remote holder")
+        .await
+        .unwrap()
+        .is_none();
+    held.unlock().await.unwrap();
+    pool.close().await;
+    fixture.drop().await;
+    let status =
+        status.unwrap_or_else(|| panic!("SIGTERM did not end the child within 30s: {seen:?}"));
+    assert_eq!(status.code(), Some(0), "{status:?} {seen:?}");
+    assert!(seen.iter().any(|line| line == "CLAUDE_STOPPED"), "{seen:?}");
+    assert!(still_held, "the holder kept its lease across SIGTERM");
+}
+
+async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
+    use super::super::super::shutdown::run_bot_spawn_sigterm_handler;
+    use super::super::super::{gateway_handback_breaker::GatewayHandbackBreaker, gateway_lease};
+    use crate::services::cluster::intake_worker_capabilities::{
+        capabilities_with_runtime_state, node_awaits_gateway,
+    };
+    use crate::services::cluster::readiness::ScopedExecutionProbe;
+    use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+
+    let (_guards, instance) = configure_preferred_node(dir);
+    let _readiness = ScopedExecutionProbe::install(&[("claude", true)]);
+    let database = std::fs::read_to_string(dir.join("test-database")).unwrap();
+    let base = crate::db::postgres::postgres_test_database_url_base().unwrap();
+    let pool = crate::db::postgres::connect_test_pool_with_max_connections(
+        &format!("{base}/{database}"),
+        "preferred SIGTERM child",
+        4,
+    )
+    .await
+    .unwrap();
+    register_preferred_node(&pool, &instance).await;
+    // Keep one more slot until the test has observed Claude's cleanup. Its late
+    // handler can finish the barrier using the same SIGTERM mark.
+    let slots = Arc::new(AtomicUsize::new(3));
+    let make_shared = |pool| {
+        crate::services::discord::make_shared_data_for_tests_with_barrier(pool, slots.clone())
+    };
+    let claude = make_shared(Some(pool));
+    let codex = make_shared(None);
+    let handler = run_bot_spawn_sigterm_handler(&codex, ProviderKind::Codex);
+    let claude_waiter_advertised = || {
+        let capabilities = capabilities_with_runtime_state(&serde_json::Value::Null);
+        node_awaits_gateway(
+            &serde_json::json!({ "capabilities": capabilities }),
+            "claude",
+        )
+    };
+    let announce_held = async {
+        poll_within(
+            async || {
+                let lease = claude.restart.gateway_lease_diagnostics.projection();
+                if lease.last_result == Some(LeaseResult::Held) && claude_waiter_advertised() {
+                    Ok(())
+                } else {
+                    Err("Claude has not advertised a waiter behind the holder".into())
+                }
+            },
+            WAIT_CAP,
+            "preferred lease wait",
+        )
+        .await
+        .unwrap();
+        println!("PREFERRED_LEASE_HELD");
+    };
+    let reconcile_remaining = Arc::new(AtomicUsize::new(0));
+    let doctor_started = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+    let mut breaker =
+        GatewayHandbackBreaker::with_sources("claude", TOKEN, None, || 0, Default::default);
+    let (outcome, ()) = tokio::join!(
+        gateway_lease::run_bot_acquire_gateway_lease(
+            &claude,
+            TOKEN,
+            &ProviderKind::Claude,
+            &reconcile_remaining,
+            &doctor_started,
+            &registry,
+            0,
+            &mut breaker,
+        ),
+        announce_held,
+    );
+    assert!(!outcome.starts_provider_runtime());
+    assert!(!claude_waiter_advertised());
+    await_within(handler, WAIT_CAP).await.unwrap();
+    assert_eq!(remaining(&claude), 2);
+    outcome.release_boot_slot(&claude);
+    assert!(stopped(&claude));
+    assert_eq!(remaining(&claude), 1);
+    println!("CLAUDE_STOPPED");
+    let late = make_shared(None);
+    let handler = run_bot_spawn_sigterm_handler(&late, ProviderKind::Qwen);
+    await_within(handler, WAIT_CAP).await.unwrap();
+    panic!("the final provider returned without exiting the process");
 }
 
 /// The production path after a ready gate: the preferred node reaches preferred-poll

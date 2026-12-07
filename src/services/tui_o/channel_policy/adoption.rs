@@ -144,6 +144,7 @@ pub struct LateBoundary {
 pub struct Candidate {
     init_scope: Option<Arc<crate::services::session_host::surface_policy::InitScope>>,
     state: Arc<Mutex<Adoption>>,
+    late_adoption_reason: Arc<Mutex<Option<&'static str>>>,
     sends: Arc<LegacySends>,
     /// Immutable boot origin, shared by every clone, distinct from ordinary Deferred retries.
     late_origin: bool,
@@ -163,11 +164,6 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    #[cfg(test)]
-    pub(crate) fn bound_init_scope(&self) -> bool {
-        self.init_scope.is_some()
-    }
-
     pub(crate) fn with_init_scope(
         mut self,
         scope: Arc<crate::services::session_host::surface_policy::InitScope>,
@@ -207,6 +203,7 @@ impl Candidate {
         Self {
             init_scope: None,
             state: Arc::new(Mutex::new(state)),
+            late_adoption_reason: Arc::default(),
             sends: Arc::default(),
             late_origin: false,
             late_boundary: Arc::default(),
@@ -358,9 +355,26 @@ impl Candidate {
         *self.lock()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn claim_for_test(&self, channel: u64) -> bool {
-        self.claim(channel)
+    pub(crate) fn observe_late_adoption_reason(&self, reason: &'static str) {
+        let state = self.lock();
+        if *state == Adoption::Deferred {
+            *self
+                .late_adoption_reason
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(reason);
+        }
+    }
+
+    /// The latest safe observation for this candidate while it remains unadopted.
+    pub fn late_adoption_reason(&self) -> Option<&'static str> {
+        let state = self.lock();
+        if state.owned() {
+            return None;
+        }
+        *self
+            .late_adoption_reason
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether O owns the channel for a placement, which carries no body; a pending adoption is

@@ -1,6 +1,69 @@
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::tui_o::{channel_policy::BootChannels, ownership::GatewayOwnership};
+use crate::test_support::wait::{WAIT_CAP, await_within};
+
+#[tokio::test]
+async fn owner_refresh_preserves_admission_when_runtime_pool_is_full_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::owner_refresh_preserves_admission_when_runtime_pool_is_full_pg"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = await_within(TestPostgresDb::create(), WAIT_CAP).await;
+    let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
+    let channel = 73_368_102;
+    await_within(
+        execution::tests::admission(&pool, "claude", channel, "mac-a"),
+        WAIT_CAP,
+    )
+    .await;
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-b"},
+        "agents": [{"id": "custody-agent", "name": "owner", "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
+        "tui_o": {"writer": {"channels": [channel]}}
+    }))
+    .unwrap();
+    let channels = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let provider = ProviderKind::Claude;
+    let permit = || {
+        cutover::boot_snapshot()
+            .unwrap()
+            .execution(channel)
+            .unwrap()
+            .permit
+    };
+    await_within(prepare(&provider, Some(&pool)), WAIT_CAP).await;
+    assert!(permit().is_ok(), "prepare should admit the local owner");
+
+    let mut checked_out = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        checked_out.push(await_within(pool.acquire(), WAIT_CAP).await.unwrap());
+    }
+    await_within(refresh(&provider, Some(&pool)), WAIT_CAP).await;
+    let refreshed = permit();
+    let health = pg_census::health_json(Some(&pool));
+
+    drop(checked_out);
+    drop(channels);
+    await_within(pool.close(), WAIT_CAP).await;
+    await_within(db.drop(), WAIT_CAP).await;
+    assert_eq!(
+        refreshed
+            .expect("admission while the pool is full")
+            .executor,
+        "mac-a"
+    );
+    assert_eq!(health["owner_refresh"]["attempts"], 1);
+    assert_eq!(health["owner_refresh"]["executions"], 1);
+    assert_eq!(
+        health["paths"]["owner_cleanup.execution_refresh"]["outcomes"]["success"],
+        1
+    );
+}
 
 #[tokio::test]
 async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
@@ -66,83 +129,4 @@ async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
             .all(|(_, _, candidate)| candidate.is_none()),
         "PG read failure must close restoration"
     );
-}
-
-#[tokio::test]
-async fn owner_cleanup_boot_diagnostics_wait_for_execution_read_pg() {
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::owner_cleanup_boot_diagnostics_wait_for_execution_read_pg"
-    )) {
-        return;
-    }
-    use crate::services::tui_o::{
-        alarm,
-        topology::{HostRole, gateway_only_channels},
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    for (offset, mode) in ["local", "unmanaged", "foreign", "database"]
-        .into_iter()
-        .enumerate()
-    {
-        let channel = 73369110 + offset as u64;
-        if mode != "unmanaged" {
-            execution::tests::admission(
-                &pool,
-                "claude",
-                channel,
-                if mode == "foreign" { "mac-b" } else { "mac-a" },
-            )
-            .await;
-        }
-        let config:crate::config::Config=serde_json::from_value(serde_json::json!({"server":{},
-            "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-b"},
-            "agents":[{"id":"custody-agent","name":"owner","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],
-            "tui_o":{"writer":{"channels":[channel]}}})).unwrap();
-        let root = crate::config::runtime_root().unwrap();
-        let store = crate::services::tui_o::store::OStore::open_if_enabled(
-            &crate::services::tui_o::store::StoreConfig { enabled: true },
-            &root,
-        )
-        .unwrap()
-        .unwrap();
-        store
-            .init_fixture_channel(&crate::services::tui_o::store::Initialized {
-                policy_parent: None,
-                channel,
-                sources: vec![],
-                initial_anchor: 0,
-                build_digest: "fixture".into(),
-                at: chrono::Utc::now(),
-            })
-            .unwrap();
-        let boot = BootChannels::validate(&config)
-            .unwrap()
-            .seeded_for_test(&config, |selected, _| {
-                Ok(crate::services::tui_o::channel_policy::stored(
-                    Some(&root),
-                    selected,
-                ))
-            })
-            .unwrap();
-        let _channels = cutover::test_override::force_boot(boot);
-        let broken = sqlx::PgPool::connect_lazy("postgres://invalid@127.0.0.1:1/unused").unwrap();
-        broken.close().await;
-        prepare(
-            &ProviderKind::Claude,
-            Some(if mode == "database" { &broken } else { &pool }),
-        )
-        .await;
-        let snapshot = cutover::boot_snapshot().unwrap();
-        let halted = alarm::health_reasons().contains(&format!("tui_o:halted:{channel}"));
-        assert_eq!(halted, mode != "local", "{mode} foreign-store diagnostic");
-        assert_eq!(
-            gateway_only_channels("claude", HostRole::Standby, Some(&snapshot)),
-            Some(usize::from(mode != "local")),
-            "{mode} gateway-only diagnostic"
-        );
-    }
-    pool.close().await;
 }

@@ -1,0 +1,239 @@
+//! The host pane runs the recorded relay, which owns the provider's pipes and lifetime.
+//! AgentDesk connects as a client. The relay and provider survive its exit, crash, or redeploy.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
+
+use super::journal::{check_socket, invalid, open_private};
+use super::{Controller, Header, Relay};
+use crate::services::agy_acp::Launch;
+use crate::services::agy_acp::plan::RecordedStdio;
+use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint, workspace_marker};
+use crate::services::session_host::ServerWitness;
+use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
+
+/// The spec handoff the pane command gives this binary; `run_from_args` serves it before parsing
+/// arguments, so the relay needs no CLI surface and no server initialization.
+pub const RELAY_ENV: &str = "AGENTDESK_AGY_ACP_RELAY_SPEC";
+const SPEC: &str = "spec.json";
+const RELAY: &str = "relay";
+
+/// What the relay process needs: the execution's header and the provider launch, already
+/// resolved, so the relay reads no AgentDesk configuration.
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Spec {
+    header: Header,
+    dir: PathBuf,
+    program: PathBuf,
+    args: Vec<String>,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+    unset_env: Vec<String>,
+}
+
+/// One prepared relay execution. Its directory is fresh: a surviving execution's endpoint, log or
+/// spec is never reused.
+#[derive(Debug)]
+pub struct RelayLaunch {
+    plan: RecordedStdio,
+    header: Header,
+    dir: PathBuf,
+    cwd: PathBuf,
+    command: String,
+}
+
+/// The parts of a host create a relay launch must match.
+pub struct CreateView<'a> {
+    pub endpoint: &'a HerdrLaunchEndpoint,
+    pub label: &'a str,
+    pub cwd: &'a Path,
+    pub command: &'a str,
+    pub witness: &'a ServerWitness,
+}
+
+impl RelayLaunch {
+    /// Writes a private spec under `root/<nonce>/` using the destination's direct `agy acp` launch.
+    /// It keeps the auth overlay, unset keys, cwd, app-data-dir, auto-update and permission flags.
+    pub fn prepare(
+        root: &Path,
+        plan: RecordedStdio,
+        provider: &Launch,
+        config_id: String,
+        relay_entry: &Path,
+    ) -> io::Result<Self> {
+        let destination = plan
+            .owner
+            .channel_id
+            .parse()
+            .map_err(|_| invalid("relay destination is not a channel id"))?;
+        let nonce = plan.nonce();
+        let context = context_path(&plan.owner.provider, &nonce)?;
+        let header = Header::new(destination, plan.execution_nonce, config_id);
+        fs::create_dir_all(root)?;
+        let base = root.join(nonce);
+        fs::DirBuilder::new().mode(0o700).create(&base)?;
+        let spec_path = base.join(SPEC);
+        let spec = Spec {
+            header: header.clone(),
+            dir: base.join(RELAY),
+            program: provider.program.clone(),
+            args: provider.args.clone(),
+            cwd: provider.cwd.clone(),
+            env: resolved_env(provider),
+            unset_env: provider
+                .unset_env
+                .iter()
+                .cloned()
+                .chain(HERDR_PANE_ENV.map(str::to_owned))
+                .collect(),
+        };
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&spec_path)?;
+        file.write_all(&serde_json::to_vec(&spec)?)?;
+        file.sync_all()?;
+        let quote = |path: &Path| crate::services::process::shell_escape(&path.to_string_lossy());
+        // Herdr can inspect the child shell before it execs. Publish the binding
+        // only in the relay's exec environment, after removing the pane variables.
+        let child = format!(
+            "unset {} && export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
+            HERDR_PANE_ENV.join(" ")
+        );
+        let command = format!(
+            "unset {CONTEXT_ENV} {RELAY_ENV} && /bin/sh -c {} relay {} {} {}",
+            crate::services::process::shell_escape(&child),
+            quote(&context),
+            quote(&spec_path),
+            quote(relay_entry)
+        );
+        Ok(Self {
+            plan,
+            header,
+            dir: spec.dir,
+            cwd: provider.cwd.clone(),
+            command,
+        })
+    }
+
+    pub fn plan(&self) -> &RecordedStdio {
+        &self.plan
+    }
+
+    pub fn header(&self) -> &Header {
+        &self.header
+    }
+
+    /// The relay's directory: its log and endpoint.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    /// One line for the pane; it starts the relay, never the provider itself.
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
+    /// A create for this execution names its planned server, endpoint, owner's workspace and
+    /// relay command; anything else is refused before the host is called.
+    pub fn admit(&self, create: CreateView<'_>) -> Result<(), String> {
+        let label = workspace_marker(&self.plan.owner.logical_key, &self.plan.nonce());
+        if create.witness != &self.plan.witness {
+            return Err("relay create witness differs from the plan".into());
+        }
+        if create.endpoint != &self.plan.endpoint || create.label != label {
+            return Err("relay create names another owner or endpoint".into());
+        }
+        if create.cwd != self.cwd || create.command != self.command {
+            return Err("relay create names another command".into());
+        }
+        Ok(())
+    }
+
+    /// Attaches to this execution's endpoint with its own header. An endpoint that serves another
+    /// execution holds the attach. A ready socket is not a ready ACP session.
+    pub async fn attach(&self, within: Duration) -> io::Result<Controller> {
+        let deadline = Instant::now() + within;
+        while let Err(error) = check_socket(&self.dir) {
+            if Instant::now() >= deadline {
+                return Err(error);
+            }
+            let retry = Instant::now() + Duration::from_millis(20);
+            tokio::time::sleep_until(retry.min(deadline)).await;
+        }
+        tokio::time::timeout_at(deadline, Controller::attach(&self.dir, &self.header))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "relay attach timed out"))?
+    }
+}
+
+/// The resolver's PATH, unless the launch unsets it, then the launch's own variables: the order
+/// the direct child applies them in.
+fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
+    let mut command = std::process::Command::new(&provider.program);
+    if let Some(resolution) = &provider.resolution {
+        crate::services::platform::apply_binary_resolution(&mut command, resolution);
+    }
+    let resolved = command.get_envs().filter_map(|(key, value)| {
+        let key = key.to_string_lossy().into_owned();
+        let kept = !provider.unset_env.contains(&key);
+        Some((key, value?.to_string_lossy().into_owned())).filter(|_| kept)
+    });
+    resolved.chain(provider.env.iter().cloned()).collect()
+}
+
+/// The relay process: reads its private spec, claims the fresh relay directory, starts the
+/// provider in its own process group and serves until the provider exits.
+pub async fn serve(spec_path: &Path) -> io::Result<()> {
+    let mut body = Vec::new();
+    open_private(spec_path)?.read_to_end(&mut body)?;
+    let spec: Spec = serde_json::from_slice(&body).map_err(|_| invalid("invalid relay spec"))?;
+    if spec_path.parent().map(|base| base.join(RELAY)) != Some(spec.dir.clone()) {
+        return Err(invalid("relay spec names another directory"));
+    }
+    let relay = Relay::create(&spec.dir, spec.header)?;
+    let mut command = std::process::Command::new(&spec.program);
+    crate::services::process::configure_child_process_group(&mut command);
+    for key in &spec.unset_env {
+        command.env_remove(key);
+    }
+    command.env_remove(RELAY_ENV);
+    command.envs(spec.env);
+    crate::config::test_instance::environment::configure_child_command(&mut command)
+        .map_err(io::Error::other)?;
+    command
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let child = tokio::process::Command::from(command).spawn()?;
+    relay.run(child).await
+}
+
+/// The relay process's entry when this binary was started with a spec handoff; `None` otherwise.
+pub fn run_from_env() -> Option<Result<(), String>> {
+    let spec = PathBuf::from(std::env::var_os(RELAY_ENV)?);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    Some(match runtime {
+        Ok(runtime) => runtime
+            .block_on(serve(&spec))
+            .map_err(|error| format!("agy acp relay: {error}")),
+        Err(error) => Err(format!("agy acp relay runtime: {error}")),
+    })
+}

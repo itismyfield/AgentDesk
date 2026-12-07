@@ -238,5 +238,14 @@ class BaselineTest(RepoCase):
         self.assertLessEqual(len(entries), CHECKER.BASELINE_MAX_ENTRIES)
 
 
+class LaunchLogExampleTest(unittest.TestCase):
+    def test_s2_launch_log_uses_a_thread_id_placeholder(self) -> None:
+        text = (REPO_ROOT / "docs/design/i8118/s2-prep.md").read_text(encoding="utf-8")
+        launch = next(line for line in text.splitlines() if "launch provider=claude tmux=" in line)
+
+        self.assertIn("resumed=false", launch)
+        self.assertTrue("-t<thread-id>" in launch, "expected a thread ID placeholder")
+
+
 if __name__ == "__main__":
     unittest.main()

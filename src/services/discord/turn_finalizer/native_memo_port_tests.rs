@@ -10,9 +10,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 type Held<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 /// The real port, counting its retry, snapshot and Idle abstain calls and what it is handed.
+/// A set `stamp` replaces the registrations fingerprint of each offered observation.
 struct Counted {
     inner: Arc<dyn EvidencePort>,
     calls: [AtomicUsize; 4],
+    rejected_offers: AtomicUsize,
+    stamp: std::sync::Mutex<Option<String>>,
 }
 impl EvidencePort for Counted {
     fn snapshot(&self, origin: NoticeOrigin) -> Held<'_, Result<Snapshot, String>> {
@@ -34,13 +37,23 @@ impl EvidencePort for Counted {
     }
     fn offer(
         &self,
-        observed: Observation,
-        current: Observation,
+        mut observed: Observation,
+        mut current: Observation,
         index: usize,
         origin: NoticeOrigin,
     ) -> Held<'_, Result<bool, String>> {
         self.calls[3].fetch_add(1, Ordering::SeqCst);
-        self.inner.offer(observed, current, index, origin)
+        if let Some(stamp) = self.stamp.lock().unwrap().clone() {
+            observed.registrations_fingerprint = stamp.clone();
+            current.registrations_fingerprint = stamp;
+        }
+        Box::pin(async move {
+            let result = self.inner.offer(observed, current, index, origin).await;
+            if result.is_err() {
+                self.rejected_offers.fetch_add(1, Ordering::SeqCst);
+            }
+            result
+        })
     }
     fn abstain(
         &self,
@@ -125,6 +138,8 @@ impl Rig {
         let counted = Arc::new(Counted {
             inner: real.inner,
             calls: Default::default(),
+            rejected_offers: Default::default(),
+            stamp: Default::default(),
         });
         let port = NativePort {
             inner: counted.clone(),
@@ -191,6 +206,40 @@ async fn a_cleanup_left_by_a_failed_submit_is_finished_by_the_kept_ports_retry_p
 }
 
 #[tokio::test]
+async fn a_held_native_offer_resumes_after_turn_owner_returns_pg() {
+    use serenity::model::id::{MessageId, UserId};
+
+    let mut rig = Rig::new(83850025, false).await;
+    rig.custody().await;
+    let (key, actor) = &rig.turn;
+    let mailbox = rig.shared.mailbox(key.channel_id);
+    let user = UserId::new(7);
+    let message = MessageId::new(key.user_msg_id);
+    let successor = CancelToken::from_persisted_turn_nonce(actor.turn_nonce().map(str::to_owned));
+    mailbox
+        .restore_active_turn(Arc::new(successor), user, message)
+        .await;
+    let mut events = completions(&rig.shared);
+
+    for _ in 0..3 {
+        poll(&mut rig.capture, &rig.port).await;
+    }
+    assert_eq!(rig.counted.rejected_offers.load(Ordering::SeqCst), 1);
+    assert!(rig.saved().outcome.is_none() && events.try_recv().is_err());
+
+    mailbox
+        .restore_active_turn(actor.clone(), user, message)
+        .await;
+    poll(&mut rig.capture, &rig.port).await;
+    let saved = rig.saved();
+    assert_eq!(saved.outcome.unwrap().disposition, Disposition::Executed);
+    assert!(saved.cleanup_complete && events.try_recv().unwrap().queue_is_eligible());
+    poll(&mut rig.capture, &rig.port).await;
+    assert!(events.try_recv().is_err());
+    rig.close().await;
+}
+
+#[tokio::test]
 async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() {
     use sha2::Digest;
     let mut rig = Rig::new(83850021, false).await;
@@ -231,4 +280,73 @@ async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() 
         Disposition::Executed
     );
     rig.close().await;
+}
+
+/// A restored input's record refused at an unchanged history is not tried again on every
+/// publishing cycle; a new stamp is recorded at once.
+#[tokio::test]
+async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
+    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::BOOT_RECORDS;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let root = runtime.path().join("runtime");
+    let f = Fixture::at(root.join("injected_frames.json"), 83850031, true);
+    supply_rows(&f, false, true);
+    f.history
+        .note_native_any_key("native-fixture", &f.ticket)
+        .unwrap();
+    let source = f.ticket.source.as_ref().unwrap();
+    let own = (
+        source.transcript.as_path(),
+        0,
+        "user",
+        Some("own"),
+        "한국어 원본 입력",
+    );
+    assert_eq!(
+        f.history.receipt("native-fixture", &f.ticket.key, own),
+        Some(true)
+    );
+    b2b_row(&f);
+    let mut shared = b2b_shared(Some(pool.clone()));
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 2;
+    crate::services::discord::turn_finalizer::native_prepare::BootInputs::prepare(&root, 2)
+        .unwrap()
+        .restore(&shared)
+        .await
+        .unwrap();
+    let mut capture = SupplyCapture::new(&f, &runtime.path().join("refused-boot-store"), true);
+    let real = crate::services::discord::turn_finalizer::terminal_handler::native_supply::port(
+        f.ticket.channel_id,
+        shared.clone(),
+        capture.bindings.clone(),
+    );
+    let counted = Arc::new(Counted {
+        inner: real.inner,
+        calls: Default::default(),
+        rejected_offers: Default::default(),
+        stamp: std::sync::Mutex::new(Some("stale".into())),
+    });
+    let port = NativePort {
+        inner: counted.clone(),
+    };
+    let saved = || {
+        let saved = f.history.native_settlement("native-fixture", &f.ticket);
+        saved.unwrap().outcome
+    };
+    let records = || BOOT_RECORDS.with(std::cell::Cell::get);
+    for _ in 0..3 {
+        poll(&mut capture, &port).await;
+    }
+    assert_eq!((records(), saved()), (1, None));
+    *counted.stamp.lock().unwrap() = None;
+    poll(&mut capture, &port).await;
+    assert_eq!(records(), 2);
+    assert_eq!(saved().unwrap().disposition, Disposition::Executed);
+    pool.close().await;
+    db.drop().await;
 }

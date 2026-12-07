@@ -17,8 +17,8 @@ use super::loader::{
     RoutineTickRoutine, RoutineTickRun,
 };
 use super::migrated::{is_migrated_launchd_script_ref, validate_migrated_launchd_activation};
+use super::run_diagnostics::{self, RunEntryPath};
 use super::store::{ClaimedRoutineRun, RoutineStore, terminal_failure_should_pause};
-use crate::error::{AppError, AppResult, ErrorCode};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RoutineRunOutcome {
@@ -32,70 +32,47 @@ pub struct RoutineRunOutcome {
     pub fresh_context_guaranteed: bool,
 }
 
-pub async fn run_due_tick(
+pub struct DueTickOptions<'a> {
+    pub max_due_per_tick: u32,
+    pub instance_id: Option<&'a str>,
+}
+
+impl From<u32> for DueTickOptions<'_> {
+    fn from(max_due_per_tick: u32) -> Self {
+        Self {
+            max_due_per_tick,
+            instance_id: None,
+        }
+    }
+}
+
+pub async fn run_due_tick<'a>(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
     routine_dirs: &[PathBuf],
     agent_executor: Option<&RoutineAgentExecutor>,
     discord_logger: Option<&RoutineDiscordLogger>,
-    max_due_per_tick: u32,
+    options: impl Into<DueTickOptions<'a>>,
     pause_on_terminal_failure: bool,
 ) -> Result<Vec<RoutineRunOutcome>> {
-    let claimed = store.claim_due_runs(max_due_per_tick).await?;
+    let options = options.into();
+    let claimed = store.claim_due_runs(options.max_due_per_tick).await?;
     let mut outcomes = Vec::with_capacity(claimed.len());
     for run in claimed {
-        super::run_diagnostics::started(store, &run).await;
-        if let Err(error) = validate_claimed_migrated_launchd_run(loader, &run, routine_dirs) {
-            let message = error.to_string();
-            tracing::warn!(
-                routine_id = %run.routine_id,
-                routine_script = %run.script_ref,
-                error = %message,
-                "routine due run blocked by migrated launchd validation"
-            );
-            let result_json = Some(json!({
-                "error": message.as_str(),
-                "script_ref": run.script_ref.as_str(),
-                "blocked_by": "migrated_launchd_validation",
-            }));
-            let closed = store
-                .fail_run_and_pause_as_migration_invalid(&run.run_id, &message, result_json.clone())
-                .await?;
-            if closed {
-                let outcome = RoutineRunOutcome {
-                    run_id: run.run_id.clone(),
-                    routine_id: run.routine_id.clone(),
-                    script_ref: run.script_ref.clone(),
-                    action: "error".to_string(),
-                    status: "failed".to_string(),
-                    result_json,
-                    error: Some(message),
-                    fresh_context_guaranteed: false,
-                };
-                super::run_diagnostics::outcome(store, &outcome).await;
-                if let Some(logger) = discord_logger {
-                    logger.log_run_outcome(store, &outcome).await;
-                }
-                outcomes.push(outcome);
-            } else {
-                tracing::warn!(
-                    routine_run_id = %run.run_id,
-                    "routine due run validation failure could not close claimed run"
-                );
-            }
-            continue;
-        }
+        run_diagnostics::started(store, &run, RunEntryPath::Scheduled, options.instance_id).await;
         match execute_claimed_script_run(
             store,
             loader,
+            routine_dirs,
             agent_executor,
             run,
             pause_on_terminal_failure,
+            None,
         )
         .await
         {
             Ok(Some(outcome)) => {
-                super::run_diagnostics::outcome(store, &outcome).await;
+                run_diagnostics::outcome(store, &outcome).await;
                 if let Some(logger) = discord_logger {
                     logger.log_run_outcome(store, &outcome).await;
                 }
@@ -125,34 +102,6 @@ pub async fn after_startup_grace<T>(
     due_tick.await.map(Some)
 }
 
-fn validate_claimed_migrated_launchd_run(
-    loader: &RoutineScriptLoader,
-    claimed: &ClaimedRoutineRun,
-    routine_dirs: &[PathBuf],
-) -> AppResult<()> {
-    if !is_migrated_launchd_script_ref(&claimed.script_ref) {
-        return Ok(());
-    }
-    let script = loader
-        .get_script(&claimed.script_ref)
-        .map_err(|error| {
-            AppError::internal(format!("routine script lookup failed: {error}"))
-                .with_code(ErrorCode::Config)
-        })?
-        .ok_or_else(|| {
-            AppError::conflict(format!(
-                "migrated routine {} is invalid: routine script not loaded",
-                claimed.script_ref
-            ))
-        })?;
-    validate_migrated_launchd_activation(
-        &claimed.script_ref,
-        claimed.checkpoint.as_ref(),
-        Some(&script.metadata),
-        routine_dirs,
-    )
-}
-
 pub async fn poll_agent_turns(
     store: &RoutineStore,
     agent_executor: &RoutineAgentExecutor,
@@ -163,7 +112,7 @@ pub async fn poll_agent_turns(
         .poll_agent_runs(store, max_per_tick, pause_on_terminal_failure)
         .await?;
     for outcome in &outcomes {
-        super::run_diagnostics::outcome(store, outcome).await;
+        run_diagnostics::outcome(store, outcome).await;
     }
     Ok(outcomes)
 }
@@ -754,9 +703,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        RoutineRunOutcome, action_detail, merge_loaded_script_automation_inventory,
-        pre_provider_fresh_context_guaranteed, public_tick_failure,
-        validate_claimed_migrated_launchd_run,
+        RoutineRunOutcome, action_detail, claimed::validate_claimed_migrated_launchd_run,
+        merge_loaded_script_automation_inventory, pre_provider_fresh_context_guaranteed,
+        public_tick_failure,
     };
     use crate::services::routines::{RoutineAction, RoutineScriptLoader, store::ClaimedRoutineRun};
 
@@ -909,7 +858,8 @@ mod tests {
             lease_expires_at: Utc::now(),
         };
 
-        let error = validate_claimed_migrated_launchd_run(&loader, &claimed, &[routines_dir])
+        let script = Ok(loader.get_script(&claimed.script_ref).unwrap().unwrap());
+        let error = validate_claimed_migrated_launchd_run(&script, &claimed, &[routines_dir])
             .expect_err("missing migrated entrypoint must block scheduled execution");
 
         assert!(error.to_string().contains("shell entrypoint not found"));

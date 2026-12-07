@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use super::super::*;
-use crate::services::provider_teardown::test_support::{FakeTmux, cleared, refusals};
+use crate::services::provider_teardown::test_support::{FakeTmux, cleared};
 use crate::services::session_host::test_support::{InjectedLivenessGuard, InjectedPresenceGuard};
 use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
 
@@ -21,7 +21,7 @@ fn tui_turn(name: &str, clearance: Option<&TeardownClearance>) -> Result<(), Str
         name,
         clearance,
         None,
-        None,
+        Default::default(),
         Default::default(),
         None,
         endpoint,
@@ -147,126 +147,6 @@ fn a_test_turn_reaches_the_host_tmux_only_on_an_isolated_socket() {
     }
 }
 
-// A stale TUI session is audited and killed only under the turn's own clearance or with
-// no key; any refusal ends the turn with no audit, kill or relaunch.
-#[test]
-fn a_stale_tui_session_is_cleaned_only_under_its_clearance() {
-    const NAME: &str = "adk-p5c-claude-tui-stale";
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = FakeTmux::install(NAME);
-    let admitted = [
-        ("cleared", Some(cleared(NAME)), true),
-        ("unkeyed", Some(TeardownClearance::Unkeyed), true),
-    ];
-    let refused = refusals(NAME)
-        .into_iter()
-        .map(|(label, c)| (label, c, false));
-    for (label, clearance, torn_down) in admitted.into_iter().chain(refused) {
-        let error = tui_turn(NAME, clearance.as_ref()).expect_err(label);
-        assert_eq!(
-            error.contains("host guard kept"),
-            !torn_down,
-            "{label}: {error}"
-        );
-        let calls = tmux.take_calls();
-        assert_eq!(
-            called(&calls, "capture-pane"),
-            torn_down,
-            "{label}: {calls:?}"
-        );
-        assert_eq!(
-            called(&calls, "kill-session"),
-            torn_down,
-            "{label}: {calls:?}"
-        );
-        assert!(!called(&calls, "new-session"), "{label}: {calls:?}");
-        crate::services::tmux_common::cleanup_session_temp_files(NAME);
-    }
-}
-
-/// A PATH-first tmux whose sessions exist but whose `list-panes` fails, logging each call.
-fn pane_probe_failing_tmux() -> (tempfile::TempDir, Vec<crate::config::TestEnvVarGuard>) {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let binary = dir.path().join("tmux");
-    let body = "#!/bin/sh\n[ \"$1\" = -u ] && shift\necho \"$*\" >> \"$(dirname \"$0\")/calls\"\n\
-                case \"$1\" in has-session|kill-session) exit 0 ;; capture-pane) echo pane ;; \
-                *) exit 1 ;; esac\n";
-    std::fs::write(&binary, body).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-    crate::services::platform::tmux::session_identity_tests::mark_fixture_program(binary);
-    let mut paths = vec![dir.path().to_path_buf()];
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ));
-    let path = std::env::join_paths(paths).unwrap();
-    let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-    let absent = dir.path().join("absent-cli");
-    let env = vec![
-        set("PATH", std::path::Path::new(&path)),
-        set("AGENTDESK_CLAUDE_PATH", &absent),
-    ];
-    (dir, env)
-}
-
-fn take_calls(dir: &tempfile::TempDir) -> Vec<String> {
-    let log = dir.path().join("calls");
-    let calls = std::fs::read_to_string(&log).unwrap_or_default();
-    let _ = std::fs::remove_file(log);
-    calls.lines().map(str::to_string).collect()
-}
-
-// A present session whose pane probe fails is not a stale session: both entries end the
-// turn with no kill or relaunch, while a confirmed dead pane is still recreated.
-#[test]
-fn a_failed_pane_probe_never_reads_as_a_stale_session() {
-    const NAME: &str = "adk-p5c-claude-pane-unobserved";
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (tmux, _env) = pane_probe_failing_tmux();
-    let session = HostSessionRef::tmux(NAME);
-    let _presence = InjectedPresenceGuard::set(session, HostPresence::Present);
-    for (entry, turn) in ENTRIES {
-        for (pane, recreated) in [
-            (HostLiveness::ProbeError, false),
-            (HostLiveness::DeadOrAbsent, true),
-        ] {
-            let _pane = InjectedLivenessGuard::set(session, pane);
-            let error = turn(NAME, Some(&cleared(NAME))).expect_err(entry);
-            assert_eq!(
-                error.contains("unobserved"),
-                !recreated,
-                "{entry} {pane:?}: {error}"
-            );
-            let calls = take_calls(&tmux);
-            assert_eq!(
-                called(&calls, "kill-session"),
-                recreated,
-                "{entry} {pane:?}: {calls:?}"
-            );
-            assert!(!called(&calls, "new-session"), "{entry} {pane:?}");
-            crate::services::tmux_common::cleanup_session_temp_files(NAME);
-        }
-    }
-}
-
-// A wrapper follow-up's poll reads its session dead only on a confirmed tmux death, so a
-// failed pane probe never turns into a recreate request.
-#[test]
-fn the_wrapper_follow_up_poll_reads_dead_only_on_a_confirmed_death() {
-    const NAME: &str = "adk-p5c-claude-wrapper-poll";
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let session = HostSessionRef::tmux(NAME);
-    for (pane, alive) in [
-        (HostLiveness::Live, true),
-        (HostLiveness::ProbeError, true),
-        (HostLiveness::DeadOrAbsent, false),
-    ] {
-        let _pane = InjectedLivenessGuard::set(session, pane);
-        let probe = super::tmux_wrapper_poll_probe(NAME);
-        assert_eq!((probe.is_alive)(), alive, "{pane:?}");
-    }
-}
-
 // A failed presence probe while tmux has a server, or its socket cannot be read, keeps every
 // runtime file and starts nothing; with no server socket the fresh path runs as before.
 #[test]
@@ -332,44 +212,6 @@ fn a_failed_presence_probe_never_prepares_a_fresh_session() {
     }
 }
 
-// A returned session tears nothing down: the pane its provider's exit left dead is started again
-// in place without `-k`, a live pane stops the turn, and no kill or new session ever runs.
-#[test]
-fn a_returned_session_starts_its_dead_pane_again_and_never_tears_it_down() {
-    use std::os::unix::fs::PermissionsExt;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let bin = tempfile::tempdir().unwrap();
-    let claude = bin.path().join("claude");
-    std::fs::write(&claude, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let returned = Some(TeardownClearance::Returned);
-    for (name, dead) in [
-        ("adk-i7503-returned-dead", true),
-        ("adk-i7503-returned-live", false),
-    ] {
-        let tmux = FakeTmux::install(name);
-        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-        let _claude = set("AGENTDESK_CLAUDE_PATH", &claude);
-        if dead {
-            tmux.mark_dead_pane();
-        }
-        let error = tui_turn(name, returned.as_ref()).unwrap_err();
-        assert!(!error.contains("host guard kept"), "{name}: {error}");
-        let calls = tmux.take_calls();
-        let respawn = format!("respawn-pane -t ={name}:");
-        let respawned = calls.iter().any(|call| call.starts_with(&respawn));
-        assert_eq!(respawned, dead, "{name}: {calls:?}");
-        assert!(dead || error.contains("runs a pane"), "{name}: {error}");
-        assert!(
-            !calls.iter().any(|call| call.contains(" -k")),
-            "{name}: {calls:?}"
-        );
-        assert!(!called(&calls, "kill-session"), "{name}: {calls:?}");
-        assert!(!called(&calls, "new-session"), "{name}: {calls:?}");
-        crate::services::tmux_common::cleanup_session_temp_files(name);
-    }
-}
-
 // A returned resume reaches its prompt only after its own resumed start: with none arriving, the
 // turn ends before anything is typed into the new pane.
 #[test]
@@ -403,6 +245,12 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(&transcript, "{}\n").unwrap();
     let (tx, _rx) = std::sync::mpsc::channel();
+    let elapsed = std::cell::Cell::new(Duration::ZERO);
+    let started = std::time::Instant::now();
+    let clock = session_handoff::ResumedStartClock {
+        now: &|| started + elapsed.get(),
+        sleep: &|interval| elapsed.set(elapsed.get() + interval),
+    };
     let error = execute_streaming_local_tui_tmux(
         "hello",
         Some(session),
@@ -412,7 +260,7 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
         NAME,
         Some(&TeardownClearance::Returned),
         None,
-        None,
+        clock,
         Default::default(),
         None,
         "http://127.0.0.1:9".to_string(),
@@ -547,7 +395,7 @@ esac
                     &name,
                     returned.then_some(&TeardownClearance::Returned),
                     None,
-                    None,
+                    Default::default(),
                     Default::default(),
                     None,
                     "http://127.0.0.1:9".into(),

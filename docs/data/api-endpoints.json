@@ -2225,7 +2225,7 @@
       },
       "delegation": {
         "default": false,
-        "description": "Delegation: the server mints origin_id (dlg:<requester channel>:<nonce>:<target>) and returns it, posts an accept card with [상태]/[중단] in the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
+        "description": "Delegation: returns the supplied origin_id or mints one when omitted, posts an accept card with [상태]/[중단] in the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -2255,7 +2255,7 @@
         "type": "object"
       },
       "origin_id": {
-        "description": "Accepted-input id the execution's receipt names, as on turn/start (not allowed with delegation=true)",
+        "description": "Accepted-input id the execution's receipt names, as on turn/start. A delegation rejects an ID already assigned to a different requester or worker.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -6017,11 +6017,11 @@
   },
   {
     "category": "dispatches",
-    "description": "List dispatched sessions with recovery identifiers for active dispatch, tmux session, thread channel, and linked auto-queue entry/run/slot when available.",
+    "description": "List dispatched sessions with owner routing and recovery identifiers. Set view=live to include active, waiting, and idle sessions even without a dispatch. This view excludes aborted and disconnected sessions and resolves activity using stored state and heartbeat. It takes precedence over includeMerged=1, which on its own includes terminal session history.",
     "example": {
       "request": {
         "query": {
-          "all": false
+          "view": "live"
         }
       },
       "response": {
@@ -6656,15 +6656,17 @@
   },
   {
     "category": "integrations",
-    "curl_example": "curl 'http://localhost:8787/api/discord/channels/example-id-19d-03/messages?limit=5'",
-    "description": "Read recent messages from a Discord channel or thread (proxy to Discord REST v10). The {id} accepts both regular channels and threads. A thread is allowed when either the thread itself or its parent channel is present in the role-map (agentdesk_config / org_schema). Unknown channels still return 403. See src/server/routes/discord.rs::channel_messages.",
+    "curl_example": "curl 'http://localhost:8787/api/discord/channels/123456789012345678/messages?limit=5'",
+    "description": "Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the announce bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the announce bot's message request. Check the bot's channel and message history permissions.",
     "error_example": {
       "request": {
         "path": {
-          "id": "example-id-19d-03"
+          "id": "234567890123456789"
         }
       },
       "response": {
+        "code": "discord",
+        "context": {},
         "error": "channel not in role-map"
       },
       "scenario": "error",
@@ -6673,7 +6675,7 @@
     "example": {
       "request": {
         "path": {
-          "id": "example-id-19d-03"
+          "id": "123456789012345678"
         },
         "query": {
           "limit": 5
@@ -6682,12 +6684,18 @@
       "response": {
         "messages": [
           {
+            "attachments": [
+              {
+                "filename": "gallery.png",
+                "id": "300"
+              }
+            ],
             "author": {
               "id": "100",
               "username": "bot"
             },
             "content": "hello",
-            "id": "example-id-19d-10"
+            "id": "200"
           }
         ]
       },
@@ -7058,7 +7066,7 @@
   },
   {
     "category": "routines",
-    "description": "Attach a file-backed routine row without starting an agent action.",
+    "description": "Attach a file-backed routine. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
     "example": {
       "request": {
         "body": {
@@ -7089,7 +7097,7 @@
         }
       },
       "scenario": "happy",
-      "status": 200
+      "status": 201
     },
     "method": "POST",
     "params": {
@@ -7111,6 +7119,12 @@
         "required": false,
         "type": "string"
       },
+      "execution_node": {
+        "description": "Optional cluster label or instance ID. An omitted, null, or blank value leaves the routine unassigned. Claims record the selector and the node that runs it.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
+      },
       "execution_strategy": {
         "description": "fresh or persistent",
         "location": "body",
@@ -7128,6 +7142,12 @@
         "location": "body",
         "required": false,
         "type": "integer"
+      },
+      "hook": {
+        "description": "Issue a webhook token and return its relative URL as hook.path",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       },
       "max_retries": {
         "description": "Maximum primary-agent retries before fallback/failure; default 0",
@@ -7246,6 +7266,12 @@
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "execution_node": {
+        "description": "Cluster label or instance ID. Omission preserves the setting, and null or a blank value clears it. This change applies to future claims.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "execution_strategy": {
         "description": "fresh or persistent",
@@ -7470,6 +7496,42 @@
       }
     },
     "path": "/api/routines/{id}/run-now"
+  },
+  {
+    "category": "routines",
+    "description": "Claim a token-enabled routine from loopback or the tailnet without an API bearer token. Maximum body size is 64 KiB. An unknown, disabled or unauthorized routine returns the same 404. A duplicate returns skip without a run ID. A new delivery during an active run returns 409 with Retry-After: 60.",
+    "example": {
+      "request": {
+        "body": {"event": "ready"},
+        "headers": {"Idempotency-Key": "delivery-1"},
+        "path_params": {"id": "routine-1", "token": "<attach token>"}
+      },
+      "response": {"action": "complete", "run_id": "run-1", "status": "succeeded"},
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "Idempotency-Key": {
+        "description": "Delivery ID. Falls back to X-GitHub-Delivery, then to a digest of the content type and body.",
+        "location": "header",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Routine ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "token": {
+        "description": "Webhook token from hook.path in the attach response",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/routines/{id}/hook/{token}"
   },
   {
     "category": "routines",
@@ -9331,7 +9393,7 @@
   },
   {
     "category": "ops",
-    "description": "Audit logs",
+    "description": "List audit logs newest first (limit defaults to 20). Use entity=session for session logs, entityId for the session ID, actor for an exact actor match, and since for an inclusive RFC 3339 lower bound with Z or a numeric UTC offset (URL-encode + as %2B). An invalid since returns 400. Session responses include logs and daily_counts, an ascending array of {date, count} for matching rows with timestamps, bucketed at midnight KST (Asia/Seoul) before applying limit. entityType is an alias for entity. Kanban queries continue to accept entityType=kanban_card, entityId, and agentId (assigned agent).",
     "method": "GET",
     "path": "/api/audit-logs",
     "subcategory": "analytics"
@@ -9345,7 +9407,21 @@
   },
   {
     "category": "ops",
-    "description": "Cached rate limits per provider and auth profile. Missing profile_id is read as default.",
+    "description": "Quota observations from the serving node, available in Full and Runner profiles under the configured API authentication. Returns hostname, instance_id and provider entries for claude, codex, antigravity_claude and antigravity_gemini. Provider status is ok, stale (last Claude snapshot after a failed refresh) or unavailable (accounts empty). Accounts expose only slot_id, masked label, active, paused, measured_at and windows. Claude windows are 5h, 7d and fable_7d. Codex windows are 5h, 7d and credits. Both Antigravity entries expose an unmeasured usage window. Missing measurements have used: null. Reported credits use native units and may include a balance. Valid reset times use resets_at_kst with +09:00. Account state and measurement timestamps may be null.",
+    "method": "GET",
+    "path": "/api/quotas/local",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Quota observations for the serving node and registered peers. Requires an admin API runtime profile and uses the configured API authentication. Returns registry_status (ok or unavailable) and a nodes array. Each node has instance_id, hostname, lookup_status (reached, lookup_failed or unsupported), nullable lookup_error, and providers in the same format as /api/quotas/local. A timed-out peer has lookup_error timeout. A peer returning 404 is unsupported. Failed and unsupported nodes have providers: null. Reached nodes preserve provider status, measured zeroes, null measurements, and +09:00 reset times. The response is available when individual peers or the registry fail.",
+    "method": "GET",
+    "path": "/api/quotas/overview",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Cached rate limits per provider and auth profile. Missing profile_id is read as default. Unmeasured Codex buckets return used and remaining as null after refresh. A missing Codex reset is null.",
     "example": {
       "request": {},
       "response": {
@@ -9498,7 +9574,7 @@
   },
   {
     "category": "ops",
-    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues whose `updated_at` is more than 7 days old. Answers the summary only.",
+    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues whose `period_end` is more than 7 calendar days ago. Answers the summary only.",
     "error_example": {
       "request": {
         "body": {
@@ -9585,7 +9661,7 @@
   },
   {
     "category": "ops",
-    "description": "List retained release-note issue summaries, newest `period_end` first. Issues untouched for more than 7 days after `updated_at` are hidden.",
+    "description": "List retained release-note issue summaries, newest `period_end` first. Issues whose `period_end` is more than 7 calendar days ago are hidden.",
     "example": {
       "request": {},
       "response": {
@@ -9609,7 +9685,7 @@
   },
   {
     "category": "ops",
-    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown or expired ids answer 404. Issues untouched for more than 7 days after `updated_at` are hidden.",
+    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown ids and issues whose `period_end` is more than 7 calendar days ago answer 404.",
     "error_example": {
       "request": {
         "path": {
@@ -9686,6 +9762,65 @@
     },
     "method": "GET",
     "path": "/api/skills-trend",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Bucketed p50/p95/max latency with a 60s cache and ETag. turn uses nonnegative stored turns.duration_ms values from the last 24 or 168 complete Asia/Seoul hours. The interval starts at window_start inclusive and ends at window_end exclusive, the start of the current hour. Empty buckets have count 0 and null latency values. as_of is the time the range was evaluated. discord_relay uses [now - window, now] with hourly buckets for 24h and six-hour KST-aligned buckets for 7d, including partial edge buckets. It covers turn-bridge relay spans and reports unattributed_count for legacy rows without turn_id that no single agent could own, counted only in unfiltered buckets.",
+    "example": {
+      "request": {
+        "query": {
+          "scope": "turn",
+          "window": "24h"
+        }
+      },
+      "response": {
+        "agent_id": null,
+        "as_of": "2026-12-03T10:30:00Z",
+        "bucket_ms": 3600000,
+        "buckets": [
+          {
+            "bucket_start": "2026-12-03T09:00:00Z",
+            "count": 12,
+            "max_ms": 95000,
+            "p50_ms": 41000.0,
+            "p95_ms": 88000.0
+          }
+        ],
+        "scope": "turn",
+        "source": "turns.duration_ms",
+        "target_ms": 60000,
+        "timezone": "Asia/Seoul",
+        "unattributed_count": null,
+        "window": "24h",
+        "window_end": "2026-12-03T10:00:00Z",
+        "window_start": "2026-12-02T10:00:00Z"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "agent_id": {
+        "description": "Optional filter on the stored turn agent ID. Relay samples are attributed through the emitting turn's turn_id when present.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "scope": {
+        "description": "turn (default, turns.duration_ms) or discord_relay (bridge_latency_spans turn_start_to_first_relay_ms)",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "window": {
+        "description": "24h (default) or 7d",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/telemetry/latency-range",
     "subcategory": "analytics"
   },
   {
@@ -12289,7 +12424,7 @@
   },
   {
     "category": "agents",
-    "description": "Store a Decision request an agent asks its operator: a question with two to five options. The request is stored once per idempotency key within the agent and its logical channel; the same key, body and capability answers the same request (created=false), another body or capability gets 409 idempotency_conflict. Only the SHA-256 of the requester capability is stored. Nothing is posted to Discord yet: the answer is 202 with publication=pending, and no button or notice exists. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
+    "description": "Store a Decision request an agent asks its operator: a question with two to five options. The request is stored once per idempotency key within the agent and its logical channel; the same key, body and capability answers the same request (created=false), another body or capability gets 409 idempotency_conflict. Only the SHA-256 of the requester capability is stored. The answer is 202 with the stored publication state. A new request starts pending (no journal). A replay can report posting (in progress or outcome unknown), disabled (starter confirmed), or post_failed (definite rejection). When present, forum_id, forum_thread_id and forum_message_id are string IDs and publication_error is the rejection reason. This route currently stores the request without dispatching a Discord post. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
     "error_example": {
       "request": {
         "body": {
@@ -12338,7 +12473,7 @@
         "request_id": "00000000-0000-4000-8000-000000000002"
       },
       "scenario": "happy",
-      "status": 200
+      "status": 202
     },
     "method": "POST",
     "params": {
@@ -12401,7 +12536,7 @@
   },
   {
     "category": "agents",
-    "description": "Read a stored Decision request as its requester: its agent, channels, ref, title, context and options, with publication=pending while nothing is posted. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Read a stored Decision request as its requester: its agent, channels, ref, title, context and options. The publication fields are the same as in POST /api/decisions: pending before the journal, posting during the attempt or while its outcome is unknown, disabled for a confirmed starter, or post_failed on definite rejection. Optional fields are forum_id, forum_thread_id, forum_message_id and publication_error. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "path": {

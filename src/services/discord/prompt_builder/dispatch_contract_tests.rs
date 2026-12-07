@@ -15,6 +15,7 @@ fn build_prompt_with_manifest_for(
     current_task: &CurrentTaskContext<'_>,
     dispatch_type: Option<&str>,
 ) -> BuiltSystemPrompt {
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
     build_prompt_with_optional_manifest_for(Some(current_task), dispatch_type)
 }
 
@@ -55,6 +56,85 @@ fn test_role_binding(role_id: &str) -> RoleBinding {
         peer_agents_enabled: true,
         memory: Default::default(),
     }
+}
+
+#[test]
+fn secretary_channel_replaces_peer_directory() {
+    use crate::config::snapshot_reader_support::{Fixture, isolated};
+
+    isolated(|| {
+        let fixture = Fixture::new();
+        let config = "discord: {secretary_channels: ['7378902']}\n\
+                      agents:\n  - {id: triage, name: Triage, provider: claude}\n  \
+                      - {id: build-specialist, name: Build Specialist, provider: claude, peer_keywords: [build-failures]}";
+        fixture.install(config, config);
+        let secretary = ChannelId::new(7_378_902);
+        let mut binding = test_role_binding("triage");
+        let role_prompt = fixture.root().join("triage.md");
+        std::fs::write(&role_prompt, "Triage role prompt").unwrap();
+        binding.prompt_file = role_prompt.display().to_string();
+        let build = |channel, profiles| {
+            build_system_prompt_with_manifest(
+                "ctx",
+                &[],
+                fixture.root().to_str().unwrap(),
+                channel,
+                secretary,
+                "test-token",
+                Some(&binding),
+                false,
+                profiles,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                Some("turn-secretary-guidance"),
+            )
+        };
+
+        for channel in [ChannelId::new(7_378_903), secretary] {
+            let normal = build(channel, PromptProfiles::foreground(DispatchProfile::Full));
+            let inspected = build(channel, PromptProfiles::inspection(DispatchProfile::Full));
+            assert_eq!(normal.system_prompt, inspected.system_prompt);
+            assert_eq!(normal.manifest, inspected.manifest);
+
+            let is_secretary = channel == secretary;
+            let prompt = &normal.system_prompt;
+            for (text, expected) in [
+                ("[Peer Agent Directory]", !is_secretary),
+                ("agentdesk send-to-agent", !is_secretary),
+                ("[Secretary Delegation]", is_secretary),
+                ("POST /api/agents/{id}/handoff", is_secretary),
+                ("\"delegation\": true", is_secretary),
+                ("Build Specialist", true),
+                ("build-failures", true),
+            ] {
+                assert_eq!(prompt.contains(text), expected, "{channel}: {text}");
+            }
+            let manifest = normal.manifest.unwrap();
+            let mut guidance_layers = manifest.layers.iter().filter(|layer| {
+                matches!(
+                    layer.layer_name.as_str(),
+                    "peer_agent_directory" | "secretary_delegation"
+                )
+            });
+            let layer = guidance_layers.next().expect("guidance layer");
+            let expected_layer = if is_secretary {
+                "secretary_delegation"
+            } else {
+                "peer_agent_directory"
+            };
+            assert_eq!(layer.layer_name, expected_layer);
+            assert!(layer.enabled);
+            assert!(prompt.contains(layer.full_content.as_deref().unwrap()));
+            assert!(guidance_layers.next().is_none());
+        }
+    });
 }
 
 #[test]
@@ -759,7 +839,7 @@ fn review_lite_and_lite_prompts_omit_tool_feedback_contract() {
 }
 
 fn build_shared_prompt_profile_for_test(
-    binding: &RoleBinding,
+    binding: Option<&RoleBinding>,
     profile: DispatchProfile,
     shared_prompt_profile: SharedPromptProfile,
     shared_knowledge: Option<&str>,
@@ -772,7 +852,7 @@ fn build_shared_prompt_profile_for_test(
         ChannelId::new(1),
         ChannelId::new(1),
         "tok",
-        Some(binding),
+        binding,
         false,
         PromptProfiles::new(profile, shared_prompt_profile),
         (profile == DispatchProfile::ReviewLite).then_some("review"),
@@ -786,6 +866,123 @@ fn build_shared_prompt_profile_for_test(
         None,
         Some(turn_id),
     )
+}
+
+#[test]
+fn runtime_guide_is_rendered_for_new_discord_sessions() {
+    const HEADER: &str = "[AgentDesk Runtime Guide]\n";
+    let root = tempfile::tempdir().expect("runtime root");
+    let _runtime_guard = crate::config::set_agentdesk_root_for_test(root.path());
+    let guide = root.path().join("prompts/agentdesk-runtime-guide.md");
+    let build = |dispatch, shared| {
+        build_shared_prompt_profile_for_test(None, dispatch, shared, None, "guide-test")
+    };
+    let missing = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(!missing.system_prompt.contains(HEADER));
+
+    std::fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    let oversized = "가".repeat(2_000);
+    let body = format!(
+        "agentdesk discord-sendfile \"<filepath>\" --channel {{{{channel_id}}}} --key {{{{sendfile_key}}}}\n\
+         <!-- profile: full -->\nFull guide.\n<!-- /profile -->\n\
+         <!-- profile: review-lite -->\nReview guide.\n<!-- /profile -->\n\
+         <!-- profile: all -->\nOversized section {oversized}\n<!-- /profile -->\n"
+    );
+    std::fs::write(&guide, body).unwrap();
+
+    let key = "discord_1a7674eb4ee78df7";
+    for (dispatch, shared, expected, excluded) in [
+        (
+            DispatchProfile::Full,
+            SharedPromptProfile::Full,
+            "Full guide.",
+            "Review guide.",
+        ),
+        (
+            DispatchProfile::ReviewLite,
+            SharedPromptProfile::ReviewLite,
+            "Review guide.",
+            "Full guide.",
+        ),
+    ] {
+        let built = build(dispatch, shared);
+        let (_, rendered) = built
+            .system_prompt
+            .split_once(HEADER)
+            .expect("runtime guide");
+        assert!(rendered.contains(&format!(
+            "agentdesk discord-sendfile \"<filepath>\" --channel 1 --key {key}"
+        )));
+        assert!(rendered.contains(expected));
+        assert!(!rendered.contains(excluded));
+        assert!(!rendered.contains("Oversized section"));
+        let section = rendered.split("\n\n").next().unwrap();
+        let echoed = format!("{HEADER}{section}\n\nvisible answer");
+        assert_eq!(
+            super::super::response_sanitizer::sanitize_hidden_context(&echoed),
+            "visible answer"
+        );
+        let manifest = built.manifest.expect("prompt manifest");
+        let mut layers = manifest
+            .layers
+            .iter()
+            .filter(|layer| layer.layer_name == "agentdesk_runtime_guide");
+        let layer = layers.next().expect("runtime guide layer");
+        assert!(layer.enabled && layer.full_content.is_none());
+        assert!(!layer.redacted_preview.as_deref().unwrap().contains(key));
+        assert!(layers.next().is_none());
+    }
+    let headless = build(DispatchProfile::Full, SharedPromptProfile::Headless);
+    assert!(!headless.system_prompt.contains(HEADER));
+
+    let override_path =
+        crate::runtime_layout::config_dir(root.path()).join(guide.file_name().unwrap());
+    std::fs::create_dir_all(override_path.parent().unwrap()).unwrap();
+    std::fs::write(&override_path, "Installation guide.").unwrap();
+    let overridden = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(overridden.system_prompt.contains("Installation guide."));
+    assert!(!overridden.system_prompt.contains("Full guide."));
+
+    std::fs::write(&override_path, "Updated installation guide.").unwrap();
+    let updated = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(
+        updated
+            .system_prompt
+            .contains("Updated installation guide.")
+    );
+
+    let shared_path = crate::runtime_layout::shared_prompt_path(root.path());
+    std::fs::create_dir_all(shared_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &shared_path,
+        "Shared {{agent.id}} {{channel_id}} {{sendfile_key}}",
+    )
+    .unwrap();
+    let role_path = root.path().join("role.md");
+    std::fs::write(
+        &role_path,
+        "Role {{agent.id}} {{channel_id}} {{custom.value}}",
+    )
+    .unwrap();
+    let mut binding = test_role_binding("guide-agent");
+    binding.prompt_file = role_path.display().to_string();
+    let bound = build_shared_prompt_profile_for_test(
+        Some(&binding),
+        DispatchProfile::Full,
+        SharedPromptProfile::Full,
+        None,
+        "guide-bindings-test",
+    );
+    assert!(
+        bound
+            .system_prompt
+            .contains("Shared guide-agent 1 {{sendfile_key}}")
+    );
+    assert!(
+        bound
+            .system_prompt
+            .contains("Role guide-agent 1 {{custom.value}}")
+    );
 }
 
 #[test]
@@ -832,7 +1029,7 @@ fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
         ),
     ] {
         let built = build_shared_prompt_profile_for_test(
-            &binding,
+            Some(&binding),
             dispatch_profile,
             shared_profile,
             None,
@@ -893,7 +1090,7 @@ fn file_backed_shared_rules_obey_prompt_section_dedupe() {
     let binding = test_role_binding("shared-prompt-dedupe-4560");
 
     let built = build_shared_prompt_profile_for_test(
-        &binding,
+        Some(&binding),
         DispatchProfile::Full,
         SharedPromptProfile::Full,
         Some(shared_rules),

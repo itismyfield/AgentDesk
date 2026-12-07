@@ -1,6 +1,6 @@
 //! Bridge admission and the row pass re-read a Herdr Codex turn under the tail's acceptance.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use super::{
@@ -79,34 +79,36 @@ fn replay(
     actor: Option<&Arc<CancelToken>>,
     stop_at_terminal: bool,
 ) -> Option<RolloutParseState> {
-    let (mut bytes, want) = (Vec::new(), len.checked_sub(start)?);
+    let want = len.checked_sub(start)?;
     file.seek(SeekFrom::Start(start)).ok()?;
-    file.take(want).read_to_end(&mut bytes).ok()?;
-    // A file cut after its length was read reads short, and a short read is no read.
-    if bytes.len() as u64 != want {
-        return None;
-    }
-    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut reader = BufReader::new(file.take(want));
+    let (tx, rx) = std::sync::mpsc::channel();
     let sender = super::super::RelaySuppressionSender::new(&tx, None);
     let accept = RecordAcceptance::new(actor);
     let stopped =
         |state: &RolloutParseState| stop_at_terminal && herdr_terminal_kind(state).is_some();
     let mut state = RolloutParseState::default();
-    let mut rest = bytes.as_slice();
-    while let Some(pos) = rest.iter().position(|byte| *byte == b'\n') {
-        if accept.accept_next_record(&state) == NextRecord::StopBefore || stopped(&state) {
+    let (mut line, mut through) = (Vec::new(), 0);
+    while accept.accept_next_record(&state) != NextRecord::StopBefore && !stopped(&state) {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line).ok()?;
+        if read == 0 {
             break;
         }
-        let (line, tail) = rest.split_at(pos + 1);
-        rest = tail;
-        state.record(line.len());
-        super::process_rollout_line_bytes(line, &sender, &mut state);
+        through += read as u64;
+        if line.last() != Some(&b'\n') {
+            take_whole_tail(&mut line, (&sender, &mut state), &accept, || {
+                through == want
+            });
+            break;
+        }
+        state.record(read);
+        super::process_rollout_line_bytes(&line, &sender, &mut state);
+        rx.try_iter().for_each(drop);
     }
-    let mut partial = rest.to_vec();
-    if !stopped(&state) {
-        take_whole_tail(&mut partial, (&sender, &mut state), &accept, || true);
-    }
-    Some(state)
+    // A file cut after its length was sampled reads short, including after a terminal.
+    through += io::copy(&mut reader, &mut io::sink()).ok()?;
+    (through == want).then_some(state)
 }
 
 /// A final record without its newline, once `gone` says its writer is gone, counts as the tail's

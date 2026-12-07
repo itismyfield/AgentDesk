@@ -83,6 +83,7 @@ fn wait_for_tmux_output(
 
 mod availability;
 mod instance_scope;
+mod session_list;
 pub use instance_scope::{input_command, validate_target};
 pub mod health_probe;
 pub(crate) mod session_identity;
@@ -427,17 +428,22 @@ fn kill_session_output_internal_with_timeout(
         tracing::warn!("  [{ts}] ⚠ refusing tmux kill for blank session name reason={reason}");
         return Err("refusing tmux kill for blank session name".to_string());
     }
+    let started = Instant::now();
     session_identity::require_managed_with_program(
         session_name,
         std::path::Path::new("tmux"),
-        timeout,
+        timeout.min(Duration::from_secs(3)),
     )?;
     log_kill_request(session_name, reason);
     let output = tmux_command()
         .map_err(|e| format!("tmux kill-session spawn failed: {e}"))
         .and_then(|mut command| {
             command.args(["kill-session", "-t", &exact_target(session_name)]);
-            wait_for_tmux_output(command, timeout, "tmux kill-session")
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err("tmux kill-session timed out before spawn".to_string());
+            }
+            wait_for_tmux_output(command, remaining, "tmux kill-session")
         });
     match &output {
         Ok(output) => log_kill_result(session_name, reason, output),
@@ -700,19 +706,8 @@ pub fn capture_pane_with_escapes(session_name: &str, scroll_back: i32) -> Option
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
 }
 
-/// List all tmux session names.
-pub fn list_session_names() -> Result<Vec<String>, String> {
-    let out = tmux_output(["list-sessions", "-F", "#{session_name}"])
-        .map_err(|e| format!("tmux list-sessions failed: {e}"))?;
-    if !out.status.success() {
-        return Err("tmux list-sessions returned non-zero".to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| !l.is_empty() && validate_target(l).is_ok())
-        .map(|l| l.to_string())
-        .collect())
-}
+pub use session_list::list_session_names;
+pub use session_list::list_session_names_with_timeout;
 
 /// A single tmux session as enumerated by [`list_sessions_with_pane_command`].
 /// Field order mirrors the tmux `-F` format string in that helper.

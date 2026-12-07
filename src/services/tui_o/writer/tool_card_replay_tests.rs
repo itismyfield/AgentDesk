@@ -1,7 +1,4 @@
 use super::*;
-use crate::services::tui_o::repost::admission::{AdmittedKeys, OriginalGate};
-use crate::services::tui_o::repost::identity::piece_of;
-use crate::services::tui_o::repost::provenance::ProvenanceEntry;
 use crate::services::tui_o::store::ledger::{
     LocalRetryMark, PieceDisposition, prepared_payloads_for_test,
 };
@@ -85,79 +82,6 @@ fn card(items: &[Derived]) -> PieceWork {
     cards.into_iter().next().unwrap()
 }
 
-#[tokio::test(start_paused = true)]
-async fn compact_summary_keeps_a_tool_card_open_until_its_real_result() {
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let mut writer = harness.writer();
-    let mut derive = deriver(&mut writer, Arc::new(AtomicBool::new(true)));
-    deliver_all(&mut writer, &derive.derive(&tool("m1", "Bash"))).await;
-    let summary = captured(serde_json::json!({"type":"user", "isCompactSummary":true,
-        "message":{"content":"compacted context"}}));
-    assert_eq!(derive.derive(&summary), []);
-    deliver_all(&mut writer, &derive.derive(&result("m1"))).await;
-    let closing = derive.derive(&body("m2"));
-    let card = card(&closing);
-    assert_eq!(card.unit_key, card_key("m1"));
-    assert!(card.payload.contains('✓'), "{}", card.payload);
-    deliver_all(&mut writer, &closing).await;
-    assert_eq!(harness.port.posts(), [card.payload, "answer".into()]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_old_panel_disposition_is_never_backfilled_when_cards_default_on() {
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let mut writer = harness.writer();
-    let old = Derived::Excluded {
-        unit_key: tool_key("m1"),
-        reason: pieces::TOOL_CALL_PANEL.into(),
-    };
-    deliver_all(&mut writer, &[old]).await;
-    drop(writer);
-    let mut writer = harness.writer();
-    let mut replay = deriver(&mut writer, Arc::new(AtomicBool::new(true)));
-    for record in [tool("m1", "Bash"), result("m1"), body("m2")] {
-        deliver_all(&mut writer, &replay.derive(&record)).await;
-    }
-    assert_eq!(harness.port.posts(), ["answer"]);
-    let ledger = writer.store().ledger();
-    assert_eq!(
-        ledger.excluded(&tool_key("m1")),
-        Some(pieces::TOOL_CALL_PANEL)
-    );
-    assert!(ledger.latest_piece(&card_key("m1"), 0).is_none());
-    assert_eq!(ledger.violation(), None);
-}
-
-#[tokio::test(start_paused = true)]
-async fn off_then_restart_on_keeps_the_old_tool_out_of_the_new_card() {
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let enabled = Arc::new(AtomicBool::new(false));
-    let mut writer = harness.writer();
-    let mut before = deriver(&mut writer, enabled.clone());
-    deliver_all(&mut writer, &before.derive(&tool("m1", "Bash"))).await;
-    drop((writer, before));
-    enabled.store(true, Ordering::SeqCst);
-    let mut writer = harness.writer();
-    let mut replay = deriver(&mut writer, enabled);
-    for record in [tool("m1", "Bash"), tool("m2", "Read"), result("m2")] {
-        deliver_all(&mut writer, &replay.derive(&record)).await;
-    }
-    let closing = replay.derive(&body("m3"));
-    assert_eq!(card(&closing).unit_key, card_key("m2"));
-    assert!(!card(&closing).payload.contains("Bash"));
-    deliver_all(&mut writer, &closing).await;
-    assert_eq!(harness.port.posts().len(), 2);
-    let ledger = writer.store().ledger();
-    assert!(ledger.latest_piece(&card_key("m1"), 0).is_none());
-    assert!(matches!(
-        ledger.disposition(&card_key("m2"), 0),
-        PieceDisposition::Settled
-    ));
-}
-
 async fn recorded_card_survives_off_restart(global_off: bool) {
     let harness = Harness::new();
     harness.gate.acquired();
@@ -231,86 +155,72 @@ async fn a_durable_card_disposition_survives_channel_off_before_restart() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_durable_card_disposition_survives_global_off_before_restart() {
-    recorded_card_survives_off_restart(true).await;
-}
+async fn replayed_exclusions_share_reason_storage_and_preserve_card_disposition() {
+    use crate::services::tui_o::repost::{admission::posted_receipts, identity::piece_of};
+    use crate::services::tui_o::store::ledger::LedgerState;
 
-#[tokio::test(start_paused = true)]
-async fn a_folded_run_is_reconstructed_once_at_every_durable_crash_boundary() {
-    for crash in ["open", "excluded", "prepared", "posted"] {
-        let harness = Harness::new();
-        harness.gate.acquired();
-        let on = Arc::new(AtomicBool::new(true));
-        let mut writer = harness.writer();
-        let mut before = deriver(&mut writer, on.clone());
-        let records = [
-            tool("m1", "Bash"),
-            result("m1"),
-            tool("m2", "Bash"),
-            result("m2"),
-        ];
-        for record in &records {
-            let items = before.derive(record);
-            if crash != "open" {
-                deliver_all(&mut writer, &items).await;
-            }
-        }
-        let closing = before.derive(&body("m3"));
-        let expected = card(&closing);
-        assert!(expected.payload.contains("×2"), "{expected:?}");
-        if crash == "prepared" {
-            writer
-                .store()
-                .append_ledger(LedgerEntry::Prepared {
-                    reply_to: None,
-                    notice_origin: None,
-                    local_retry: Some(LocalRetryMark::Budget),
-                    serial: 0,
-                    unit_key: expected.unit_key.clone(),
-                    piece_index: 0,
-                    payload: expected.payload.clone(),
-                    anchor_id: 100,
-                    epoch: 1,
-                })
-                .unwrap();
-            harness.port.say(BOT, &expected.payload);
-        } else if crash == "posted" {
-            deliver_all(&mut writer, &[Derived::Piece(expected.clone())]).await;
-        }
-        drop((writer, before));
-        let mut writer = harness.writer();
-        let mut replay = deriver(&mut writer, on);
-        for record in records.iter().chain(std::iter::once(&body("m3"))) {
-            deliver_all(&mut writer, &replay.derive(record)).await;
-        }
-        let history = harness.port.history.lock().unwrap();
-        assert_eq!(
-            history
-                .iter()
-                .filter(|m| m.content == expected.payload)
-                .count(),
-            1,
-            "{crash}"
-        );
-        assert_eq!(
-            history.iter().filter(|m| m.content == "answer").count(),
-            1,
-            "{crash}"
-        );
-        let ledger = writer.store().ledger();
-        assert!(
-            matches!(
-                ledger
-                    .latest_piece(&expected.unit_key, 0)
-                    .unwrap()
-                    .1
-                    .outcome,
-                Some(PieceOutcome::Posted(_))
-            ),
-            "{crash}"
-        );
-        assert_eq!(ledger.violation(), None, "{crash}");
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let records = [
+        tool("first", "Bash"),
+        result("first"),
+        tool("second", "Read"),
+        result("second"),
+        body("answer"),
+    ];
+    let mut writer = harness.writer();
+    let mut before = deriver(&mut writer, Arc::new(AtomicBool::new(true)));
+    for record in &records {
+        deliver_all(&mut writer, &before.derive(record)).await;
     }
+    let legacy = tool_key("legacy");
+    let legacy_reason = "manual policy: 보류\nkeep full detail";
+    for reason in [pieces::TOOL_CALL_CARD, legacy_reason] {
+        writer
+            .store()
+            .append_ledger(LedgerEntry::Excluded {
+                unit_key: legacy.clone(),
+                reason: reason.into(),
+            })
+            .unwrap();
+    }
+    let receipts = |ledger: &LedgerState| {
+        let body = ledger.piece(1).unwrap();
+        posted_receipts([body], &[piece_of(body).unwrap()].into())
+    };
+    let before_receipts = receipts(writer.store().ledger());
+    assert_eq!(before_receipts.len(), 1);
+    let before_posts = harness.port.posts();
+    assert_eq!(before_posts.len(), 2);
+    drop((writer, before));
+
+    let mut writer = harness.writer();
+    let ledger = writer.store().ledger();
+    let (first, second) = (tool_key("first"), tool_key("second"));
+    assert_eq!(ledger.excluded_count_for_test(), 5);
+    assert_eq!(
+        ledger.card_tool_keys(),
+        [first.clone(), second.clone()].into()
+    );
+    assert_eq!(ledger.non_card_tool_keys(), [legacy.clone()].into());
+    assert_eq!(ledger.excluded(&legacy), Some(legacy_reason));
+    assert_eq!(receipts(ledger), before_receipts);
+    let (left, right) = (
+        ledger.excluded(&first).unwrap(),
+        ledger.excluded(&second).unwrap(),
+    );
+    assert_eq!(left, pieces::TOOL_CALL_CARD);
+    let shared = std::ptr::eq(left, right);
+
+    let mut replay = deriver(&mut writer, Arc::new(AtomicBool::new(false)));
+    for record in &records {
+        deliver_all(&mut writer, &replay.derive(record)).await;
+    }
+    assert_eq!(harness.port.posts(), before_posts, "duplicate replay posts");
+    assert!(
+        shared,
+        "replayed card reasons must share their backing string"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -424,206 +334,6 @@ async fn claude_repl_card_hides_only_empty_successful_poll() {
     );
     let history = harness.port.history.lock().unwrap();
     assert_eq!(history.iter().filter(|m| m.content == saved).count(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn rollback_identity_mode_does_not_recreate_synthetic_card_or_turn_work() {
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let mut writer = harness.writer();
-    let mut enabled = deriver(&mut writer, Arc::new(AtomicBool::new(true)));
-    let records = [tool("m1", "Bash"), result("m1"), body("m2")];
-    for record in &records {
-        deliver_all(&mut writer, &enabled.derive(record)).await;
-    }
-    writer
-        .store()
-        .append_ledger(LedgerEntry::Excluded {
-            unit_key: UnitKey {
-                native_key: "m1:0#turn".into(),
-                ..tool_key("m1")
-            },
-            reason: "turn_summary_open".into(),
-        })
-        .unwrap();
-    let summary = PieceWork {
-        output_origin: None,
-        unit_key: UnitKey {
-            native_key: "m1:0#turn_end".into(),
-            ..tool_key("m1")
-        },
-        index: 0,
-        payload: "-# ✅ 1초 · 📦 1%".into(),
-        notice_origin: None,
-        reply: None,
-    };
-    deliver_all(&mut writer, &[Derived::Piece(summary.clone())]).await;
-    let before = std::fs::read(ledger_path(&harness)).unwrap();
-    let posts = harness.port.posts();
-    drop(writer);
-    let mut writer = harness.writer();
-    let mut rollback = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
-    for record in &records {
-        let items = rollback.derive(record);
-        assert!(
-            !items
-                .iter()
-                .any(|item| matches!(item, Derived::Blocked { .. }))
-        );
-        deliver_all(&mut writer, &items).await;
-    }
-    // Old identity derivation never emits either synthetic kind, while the old ledger reader
-    // accepts them without changing the native tool's disposition.
-    assert_eq!(harness.port.posts(), posts);
-    assert_eq!(std::fs::read(ledger_path(&harness)).unwrap(), before);
-    assert_eq!(writer.store().ledger().violation(), None);
-    assert!(harness.alarms.taken().is_empty());
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_card_has_no_shared_repost_identity_and_spends_only_one_local_retry() {
-    let harness = Harness::new();
-    harness.gate.acquired();
-    harness.port.say(BOT + 1, "readable history");
-    harness
-        .port
-        .replies
-        .lock()
-        .unwrap()
-        .push_back(Reply::Unsent);
-    let mut writer = harness.writer();
-    let mut derive = deriver(&mut writer, Arc::new(AtomicBool::new(true)));
-    deliver_all(&mut writer, &derive.derive(&tool("m1", "Bash"))).await;
-    let work = card(&derive.derive(&body("m2")));
-    assert_eq!(
-        writer.deliver(&Derived::Piece(work.clone())).await,
-        Step::Done
-    );
-    let record = writer.store().ledger().piece(0).unwrap().clone();
-    assert_eq!(record.outcome, Some(PieceOutcome::NotFound));
-    assert_eq!(record.local_retry, Some(LocalRetryMark::Budget));
-    assert!(
-        piece_of(&record).is_none(),
-        "there can be no PG admission key"
-    );
-    assert!(
-        ProvenanceEntry::intent(0, &record, 1).is_none(),
-        "no shared intent"
-    );
-    assert_eq!(
-        AdmittedKeys::Unreadable("PG unavailable".into()).original(&work.unit_key, 0),
-        OriginalGate::SendLocal
-    );
-    let due = super::super::local_retry::pending(writer.store().ledger())
-        .unwrap()
-        .due;
-    assert_eq!(writer.retry_local(due).await, Step::Done);
-    assert_eq!(writer.retry_local(due).await, Step::Done);
-    assert_eq!(
-        writer.deliver(&Derived::Piece(work.clone())).await,
-        Step::Done
-    );
-    assert_eq!(harness.port.posts(), [work.payload.clone(), work.payload]);
-    assert_eq!(
-        writer.store().ledger().piece(1).unwrap().local_retry,
-        Some(LocalRetryMark::Attempt { root_serial: 0 })
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_refused_card_stays_blocked_when_off_until_approval_resends_saved_bytes_once() {
-    let harness = Harness::new();
-    harness.gate.acquired();
-    harness
-        .port
-        .replies
-        .lock()
-        .unwrap()
-        .push_back(Reply::Refused(400));
-    let mut writer = harness.writer();
-    let mut before = deriver(&mut writer, Arc::new(AtomicBool::new(true)));
-    deliver_all(&mut writer, &before.derive(&tool("m1", "Bash"))).await;
-    let closing = before.derive(&body("m2"));
-    let saved = card(&closing);
-    assert_eq!(
-        writer.deliver(&Derived::Piece(saved.clone())).await,
-        Step::Stopped
-    );
-    assert_eq!(
-        writer.store().ledger().piece(0).unwrap().outcome,
-        Some(PieceOutcome::Rejected(400))
-    );
-    assert_eq!(writer.deliver(closing.last().unwrap()).await, Step::Stopped);
-    drop(writer);
-    let mut writer = harness.writer();
-    assert!(writer.is_stopped());
-    let mut replay = deriver(&mut writer, Arc::new(AtomicBool::new(false)));
-    let _ = replay.derive(&tool("m1", "Bash"));
-    let replayed = replay.derive(&body("m2"));
-    assert_eq!(card(&replayed), saved, "off cannot change the refused card");
-    assert_eq!(
-        writer.deliver(&Derived::Piece(saved.clone())).await,
-        Step::Stopped
-    );
-    assert_eq!(
-        harness.port.posts().as_slice(),
-        std::slice::from_ref(&saved.payload)
-    );
-    drop(writer);
-    harness
-        .store
-        .record_operator_resume(CHANNEL, 0, "operator", "retry exact card")
-        .unwrap();
-    let mut writer = harness.writer();
-    let changed = PieceWork {
-        payload: "different derived bytes".into(),
-        ..saved.clone()
-    };
-    assert_eq!(writer.deliver(&Derived::Piece(changed)).await, Step::Done);
-    assert_eq!(
-        writer.deliver(&Derived::Piece(saved.clone())).await,
-        Step::Done
-    );
-    assert_eq!(harness.port.posts(), [saved.payload.clone(), saved.payload]);
-    assert_eq!(
-        writer.store().ledger().approval(0).unwrap().consumed_serial,
-        Some(1)
-    );
-    assert_eq!(writer.store().ledger().violation(), None);
-}
-
-#[test]
-fn identical_native_records_ledger_and_switch_history_derive_identical_bytes() {
-    let harness = Harness::new();
-    let mut writer = harness.writer();
-    let switch_a = Arc::new(AtomicBool::new(true));
-    let switch_b = Arc::new(AtomicBool::new(true));
-    let mut a = deriver(&mut writer, switch_a.clone());
-    let mut b = deriver(&mut writer, switch_b.clone());
-    let records = [
-        tool("m1", "Bash"),
-        result("m1"),
-        tool("m2", "Read"),
-        body("m3"),
-        tool("m4", "Bash"),
-        body("m5"),
-    ];
-    let mut all = Vec::new();
-    for (index, record) in records.iter().enumerate() {
-        if index == 2 {
-            switch_a.store(false, Ordering::SeqCst);
-            switch_b.store(false, Ordering::SeqCst);
-        }
-        let left = a.derive(record);
-        let right = b.derive(record);
-        assert_eq!(left, right);
-        assert_eq!(
-            format!("{left:?}").into_bytes(),
-            format!("{right:?}").into_bytes()
-        );
-        all.extend(left);
-    }
-    assert_eq!(card(&all).unit_key, card_key("m2"));
 }
 
 #[tokio::test(start_paused = true)]

@@ -65,7 +65,7 @@ impl<'a> TmuxSourceAuthority<'a> {
     }
 
     /// The revision [`Self::invalidate`] advances, for answers kept across holds.
-    pub(crate) fn revision(&self) -> Option<u64> {
+    pub fn revision(&self) -> Option<u64> {
         crate::services::cluster::stream_relay::source_read_proof::revision(self.1)
     }
 
@@ -3080,7 +3080,7 @@ assistant output
     #[test]
     fn claude_prompt_draft_detector_ignores_submitted_discord_history_prompt() {
         let capture = "\
-❯ [User: 0hbujang (ID: 343742347365974026)] 이전 턴
+❯ [User: 0hbujang (ID: 900000000004865321)] 이전 턴
 ⏺ 처리했습니다.
 ✻ Baked for 2s
   🤖 Opus(H) │ ██░░░░░░░░ │ 24%";
@@ -3228,11 +3228,11 @@ assistant output
         // misclassified this as no-draft (idle ghost), so the recovery net never
         // fired and the turn was killed at 120s. It must now read as a DRAFT.
         let capture = "\
-❯ [User: 0hbujang (ID: 343742347365974026)] previous prompt
+❯ [User: 0hbujang (ID: 900000000004865321)] previous prompt
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   🤖 Opus(H) │ █░░░░░░░░░ │ 7%
   CLAUDE.md: 1, MCP: 2 │ Tools: 4 done
@@ -3255,11 +3255,11 @@ assistant output
         // capture-side detector must now read this as a DRAFT (the recovery net's
         // JSONL transcript check, not the footer, decides running-vs-stranded).
         let capture = "\
-❯ [User: 0hbujang (ID: 343742347365974026)] previous prompt
+❯ [User: 0hbujang (ID: 900000000004865321)] previous prompt
 ⏺ acknowledged, nothing to run
 ✻ Brewed for 1s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   🤖 Opus(H) │ █░░░░░░░░░ │ 7%
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
@@ -3308,7 +3308,7 @@ assistant output
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up that just submitted
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up that just submitted
 ─────────────────────────────────────────────────────────────────────────────
 · Actioning… (3s · esc to interrupt)
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
@@ -3329,7 +3329,7 @@ assistant output
         let capture = "\
 ✻ Crunched for 32s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] earlier follow-up
+❯ [User: 0hbujang (ID: 900000000004865321)] earlier follow-up
 ⏺ handled it
 ✻ Baked for 2s
 ─────────────────────────────────────────────────────────────────────────────

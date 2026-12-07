@@ -18,6 +18,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -166,7 +167,7 @@ class Fixture(unittest.TestCase):
 
     def plan(self, names, workers=2, ignored=(), timings=None, out="plan", policy=None,
              order=None, today="2026-10-24", base="base.toml", build=None, sha=SHA, mode=None,
-             member=None, member_ignored=()):
+             member=None, member_ignored=(), pr_scope=False):
         listing = nextest_list(names, ignored, order)
         if member is not None:
             suite = nextest_list(member, member_ignored)["rust-suites"][BIN]
@@ -178,6 +179,8 @@ class Fixture(unittest.TestCase):
                 "--base-config", self.dir / base, "--retry-policy", self.dir / policy,
                 "--today", today, "--output", self.dir / out]
         argv += ["--retry-mode", mode] if mode else []
+        if pr_scope:
+            argv += ["--pr-scope", self.dir / "scope.env"]
         build = BUILD if build is None else build
         argv += [x for key, value in build.items() for x in ([key, value] if value is not None else [])]
         for n, path in enumerate(timings or []):
@@ -216,6 +219,147 @@ class Fixture(unittest.TestCase):
 
     def kinds(self, verdict):
         return {p["kind"] for p in verdict["problems"]}
+
+
+class SweepReuse(Fixture):
+    REPO = "owner/repo"
+    HEAD = "b" * 40
+    BASE = "c" * 40
+    NEW_BASE = "d" * 40
+    LANDED = "e" * 40
+    TREE = "1" * 40
+    BASE_TREE = "2" * 40
+    HEAD_TREE = "3" * 40
+    BRANCH = "feature"
+
+    def setUp(self):
+        super().setUp()
+        import reuse_pr_sweep
+
+        self.sweep = reuse_pr_sweep
+        self.output = self.dir / "github-output"
+        self.repo = {"full_name": self.REPO}
+        self.pr = {"number": 10, "base": {"ref": "main", "sha": self.NEW_BASE, "repo": self.repo},
+                   "head": {"sha": self.HEAD, "ref": self.BRANCH, "repo": self.repo},
+                   "merged_at": "2026-12-07T00:00:00Z", "merge_commit_sha": self.LANDED}
+        self.run = {"id": 7, "event": "pull_request", "path": ".github/workflows/ci-pr.yml",
+                    "repository": self.repo, "head_repository": self.repo, "head_sha": self.HEAD,
+                    "head_branch": self.BRANCH, "run_attempt": 1, "status": "completed", "conclusion": "success"}
+        names = ["Rust tests build and plan", "Rust tests base comparison", "Rust tests evidence",
+                 "Non-lib tests", "Lint runner", "CI required", "Script checks runner",
+                 *(f"Script checks runner ({shard})" for shard in ("guards", "census", "contracts", "contracts2"))]
+        self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
+        self.audit_job = self.jobs[2]
+        self.audit_job["steps"] = [
+            {"name": "Audit worker results", "conclusion": "success"},
+            {"name": "Confirm reusable sweep publication", "conclusion": "success"},
+        ]
+        self.base_tree = self.BASE_TREE
+
+    def prepare_sweep(self, workers=12):
+        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": "1",
+                                          "ADK_CI_PR_WORKERS": str(workers)}):
+            self.plan_data = self.plan_ok([f"m::t{i}" for i in range(workers)], workers=12,
+                                          mode="all-once", pr_scope=True)
+            self.worker_artifacts(self.plan_data, results="nextest-results")
+        self.jobs.extend({"name": f"Rust tests (worker {i})", "status": "completed", "conclusion": "success"}
+                         for i in range(workers))
+
+    def bundle(self, pr_number=10, script_checks="full", missing_worker=None):
+        data = io.BytesIO()
+        with ZipFile(data, "w") as zipfile:
+            zipfile.write(self.dir / "plan/plan.json", "nextest/plan/plan.json")
+            zipfile.writestr("nextest-results/sweep-context.json",
+                             json.dumps({"pr": pr_number, "script_checks": script_checks}))
+            for path in (self.dir / "nextest-results").glob("worker-*/*"):
+                if path.parent.name != f"worker-{missing_worker}":
+                    zipfile.write(path, path.relative_to(self.dir))
+        return data.getvalue()
+
+    def invoke(self, mode, *, bundle=None):
+        self.output.write_text("")
+        data = self.bundle() if bundle is None else bundle
+        name = "nextest-reuse-" + self.TREE
+        artifact = {"id": 8, "name": name, "expired": False, "workflow_run": {"id": 7},
+                    "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+        doc = self.write("event.json", {"pull_request": self.pr, "before": self.NEW_BASE})
+        github = {
+            f"actions/artifacts?name={name}&per_page=30": {"artifacts": [artifact]},
+            "actions/runs/7": self.run,
+            "actions/runs/7/attempts/1/jobs?per_page=100": {"total_count": len(self.jobs), "jobs": self.jobs},
+            f"git/commits/{SHA}": {"sha": SHA, "tree": {"sha": self.TREE},
+                                  "parents": [{"sha": self.BASE}, {"sha": self.HEAD}]},
+            f"git/commits/{self.BASE}": {"sha": self.BASE, "tree": {"sha": self.base_tree}},
+            f"git/commits/{self.HEAD}": {"tree": {"sha": self.HEAD_TREE}},
+            f"compare/{self.BASE}...{self.HEAD}?per_page=1": {"merge_base_commit": {"sha": self.BASE}},
+            f"commits/{self.LANDED}/pulls?per_page=100": [self.pr],
+        }
+        local = {
+            ("rev-list", "--parents", "-n1", "HEAD"): f"{SHA} {self.NEW_BASE} {self.HEAD}",
+            ("rev-parse", "HEAD^{tree}", f"{self.NEW_BASE}^{{tree}}", f"{self.HEAD}^{{tree}}"):
+                f"{self.TREE}\n{self.BASE_TREE}\n{self.HEAD_TREE}",
+            ("merge-base", self.NEW_BASE, self.HEAD): self.NEW_BASE,
+            ("rev-parse", "HEAD", "HEAD^1"): f"{self.LANDED}\n{self.NEW_BASE}",
+            ("rev-parse", "HEAD^{tree}", "HEAD^1^{tree}"): f"{self.TREE}\n{self.BASE_TREE}",
+        }
+
+        def git(*command):
+            return "" if command[0] == "diff" else local[command]
+
+        def github_bytes(repo, endpoint):
+            self.assertEqual(repo, self.REPO)
+            return data if endpoint == "actions/artifacts/8/zip" else json.dumps(github[endpoint]).encode()
+
+        self.out = io.StringIO()
+        with (mock.patch.object(self.sweep, "git", side_effect=git),
+              mock.patch.object(self.sweep, "api_bytes", side_effect=github_bytes),
+              mock.patch.dict(os.environ, GITHUB_REPOSITORY=self.REPO, GITHUB_EVENT_PATH=str(doc),
+                              GITHUB_SHA=SHA if mode == "pr" else self.LANDED, GITHUB_OUTPUT=str(self.output),
+                              GITHUB_STEP_SUMMARY=str(self.dir / "github-summary"), RUNNER_TEMP=str(self.dir)),
+              contextlib.redirect_stdout(self.out)):
+            self.sweep.main(mode)
+        return self.output.read_text()
+
+    def test_pr_reuse_requires_first_attempt_full_evidence_from_the_matching_base(self):
+        self.prepare_sweep()
+        self.assertEqual(self.invoke("pr"), "mode=full\n", self.out.getvalue())
+        self.assertEqual(self.invoke("pr", bundle=self.bundle(pr_number=11)), "mode=sweep\n", self.out.getvalue())
+        cases = (
+            ("partial script proof", self.bundle(script_checks="partial"), None, None),
+            ("non-lib failed", None, self.jobs[3], {"conclusion": "failure"}),
+            ("publication skipped", None, self.audit_job["steps"][1], {"conclusion": "skipped"}),
+            ("rerun", None, self.run, {"run_attempt": 2}),
+            ("fork", None, self.run, {"head_repository": {"full_name": "fork/repo"}}),
+        )
+        for label, bundle, target, patch in cases:
+            with self.subTest(label=label):
+                with mock.patch.dict(target if target is not None else {}, patch or {}):
+                    self.assertEqual(self.invoke("pr", bundle=bundle), "", self.out.getvalue())
+        self.base_tree = "4" * 40
+        self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+
+    def test_pr_reuses_a_complete_twenty_worker_sweep(self):
+        self.prepare_sweep(workers=20)
+        self.assertEqual(len(self.plan_data["workers"]), 20)
+        self.assertEqual(self.invoke("pr"), "mode=full\n", self.out.getvalue())
+
+    def test_pr_rejects_a_twenty_worker_sweep_without_the_last_workers_evidence(self):
+        self.prepare_sweep(workers=20)
+        self.assertEqual(self.invoke("pr", bundle=self.bundle(missing_worker=19)), "", self.out.getvalue())
+        self.assertIn("nextest-results/worker-19/worker.json", self.out.getvalue())
+
+    def test_main_publishes_landed_baseline_and_original_timings_for_every_worker(self):
+        self.prepare_sweep()
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        published = self.dir / "nextest-reused"
+        plan = self.sweep.nextest.load_plan(published / "plan.json")
+        self.assertEqual(plan["identity"]["sha"], self.LANDED)
+        self.assertEqual(plan["reused_from"]["sha"], SHA)
+        self.assertEqual(plan["reused_from"]["plan_digest"], self.plan_data["plan_digest"])
+        for worker in range(12):
+            original = self.dir / f"nextest-results/worker-{worker}/junit.xml"
+            reused = published / f"nextest-worker-{worker}-attempt-1/junit.xml"
+            self.assertEqual(reused.read_bytes(), original.read_bytes())
 
 
 class Plan(Fixture):
@@ -287,27 +431,26 @@ class Plan(Fixture):
         one = self.plan_ok(self.NAMES, workers=1)
         self.assertEqual(len(one["workers"][0]["tests"]), len(self.NAMES))
 
-    def test_nightly_size_configs_verify_and_audit_on_one_and_six_workers(self):
+    def test_ci_size_configs_verify_and_audit_on_native_nightly_and_main_workers(self):
         import tomllib
         names = [f"m::t{i}" for i in range(9134)] + [FLAKY]
         universe = {(BIN, n) for n in names}
-        for workers in (1, 6):
-            for mode in ("policy", "all-once"):
-                with self.subTest(workers=workers, mode=mode):
-                    plan = self.plan_ok(names, workers=workers, mode=mode)
-                    selected = set()
-                    for worker in plan["workers"]:
-                        cfg = tomllib.loads((self.dir / f"plan/worker-{worker['index']}.toml").read_text())
-                        expr = cfg["profile"]["ci"]["default-filter"]
-                        ids = {tuple(t) for t in worker["tests"]}
-                        self.assertEqual(filter_shape_and_matches(expr, universe)[2], ids)
-                        selected |= ids
-                    self.assertEqual(selected, universe)
-                    results = f"results-{workers}-{mode}"
-                    self.worker_artifacts(plan, results=results)
-                    rc, verdict, err = self.audit(results=results)
-                    self.assertEqual((rc, verdict["verdict"], verdict["totals"]["executed"]),
-                                     (0, "pass", 9135), err)
+        for workers, mode in ((1, "policy"), (6, "policy"), (12, "all-once")):
+            with self.subTest(workers=workers, mode=mode):
+                plan = self.plan_ok(names, workers=workers, mode=mode)
+                selected = set()
+                for worker in plan["workers"]:
+                    cfg = tomllib.loads((self.dir / f"plan/worker-{worker['index']}.toml").read_text())
+                    expr = cfg["profile"]["ci"]["default-filter"]
+                    ids = {tuple(t) for t in worker["tests"]}
+                    self.assertEqual(filter_shape_and_matches(expr, universe)[2], ids)
+                    selected |= ids
+                self.assertEqual(selected, universe)
+                results = f"results-{workers}"
+                self.worker_artifacts(plan, results=results)
+                rc, verdict, err = self.audit(results=results)
+                self.assertEqual((rc, verdict["verdict"], verdict["totals"]["executed"]),
+                                 (0, "pass", len(names)), err)
 
     def test_worker_count_below_one_is_refused(self):
         for workers in (0, -1):
@@ -1112,7 +1255,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
         self.git("update-ref", "refs/remotes/origin/main", self.base_sha)
         self.bin = self.dir / "bin"
         self.bin.mkdir()
-        for name, text in (("gh", self.GH), ("cargo", self.CARGO)):
+        for name, text in (("gh", self.GH), ("cargo", self.CARGO), ("cargo-nextest", self.CARGO)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.write("base-list.json", nextest_list(["m::a"]))
@@ -1507,10 +1650,11 @@ esac
         start = text.index("EXEMPT = {")
         classifier.write_text(text[:start] + "EXEMPT = {}\n_UNUSED_EXEMPT = {" + text[start + len("EXEMPT = {"):])
 
-    def native(self, ran, exit_code=0, phase=None, reset=True, platform="macos"):
+    def native(self, ran, exit_code=0, phase=None, reset=True, platform="macos", runner="github-hosted",
+               runner_temp=None):
         import shutil
         self.write("junit.xml", junit([(n, "", 0.1) for n in ran]))
-        temp = self.dir / "runner"
+        temp = self.dir / "runner" if runner_temp is None else runner_temp
         if reset:
             shutil.rmtree(temp, ignore_errors=True)
             temp.mkdir()
@@ -1518,6 +1662,7 @@ esac
                "GITHUB_WORKSPACE": str(self.repo), "GITHUB_STEP_SUMMARY": str(self.dir / "summary.md"),
                "NATIVE_LIST": str(self.dir / "native-list.json"), "NATIVE_JUNIT": str(self.dir / "junit.xml"),
                "NATIVE_EXIT": str(exit_code), "GITHUB_RUN_ID": "9", "NATIVE_CARGO_LOG": str(temp / "cargo.log"),
+               "RUNNER_ENVIRONMENT": runner,
                "NATIVE_TARGET": "x86_64-pc-windows-msvc" if platform == "windows" else "aarch64-apple-darwin"}
         command = ["bash", "scripts/ci/nextest-native.sh", platform, f"{platform}-lib", "pg-classifier"]
         if phase is not None:
@@ -1529,14 +1674,18 @@ esac
         return done.returncode, done.stdout + done.stderr, tests
 
     def test_pg_classifier_scope_plans_every_non_pg_test_and_passes_only_when_all_ran(self):
-        rc, out, tests = self.native(["m::a", "m::health_b", "m::health_pg_c"])
-        self.assertEqual((rc, tests), (0, ["m::a", "m::health_b", "m::health_pg_c"]), out)
-        self.assertIn("## nextest macos-lib: PASS", (self.dir / "summary.md").read_text())
+        for runner in ("github-hosted", "self-hosted"):
+            with self.subTest(runner=runner):
+                rc, out, tests = self.native(["m::a", "m::health_b", "m::health_pg_c"], runner=runner)
+                self.assertEqual((rc, tests), (0, ["m::a", "m::health_b", "m::health_pg_c"]), out)
+                self.assertIn("## nextest macos-lib: PASS", (self.dir / "summary.md").read_text())
 
     def test_a_planned_test_missing_from_the_run_fails_despite_exit_zero(self):
-        rc, out, tests = self.native(["m::a", "m::health_b"])
-        self.assertEqual(rc, 1, out)
-        self.assertEqual(tests, ["m::a", "m::health_b", "m::health_pg_c"])
+        for runner in ("github-hosted", "self-hosted"):
+            with self.subTest(runner=runner):
+                rc, out, tests = self.native(["m::a", "m::health_b"], runner=runner)
+                self.assertEqual(rc, 1, out)
+                self.assertEqual(tests, ["m::a", "m::health_b", "m::health_pg_c"])
 
     def test_a_source_test_missing_from_the_native_list_fails_before_running(self):
         self.write("native-list.json", nextest_list(["m::a", "m::health_b"]))
@@ -1647,11 +1796,41 @@ esac
         return super().native(ran, **kw)
 
     def test_both_archives_are_planned_verified_run_and_audited(self):
+        for runner in ("github-hosted", "self-hosted"):
+            with self.subTest(runner=runner):
+                self.check_both_archives(runner)
+
+    def test_windows_prepare_plans_both_archives_with_spaces_in_their_paths(self):
+        # Emulate the Windows default newline in the archive CLI subprocess.
+        sitecustomize = self.write("windows-python/sitecustomize.py", r"""
+from pathlib import Path
+import sys
+
+if sys.argv[1:2] == ["archive"]:
+    write_text = Path.write_text
+
+    def windows_write_text(path, text, encoding=None, errors=None, newline=None):
+        if newline is None:
+            newline = "\r\n"
+        return write_text(path, text, encoding=encoding, errors=errors, newline=newline)
+
+    Path.write_text = windows_write_text
+""")
+        runner_temp = self.dir / "Windows runner"
+        with mock.patch.dict(os.environ, PYTHONPATH=str(sitecustomize.parent)):
+            rc, out, _ = self.native([], phase="prepare", platform="windows", runner_temp=runner_temp)
+        self.assertEqual(rc, 0, out)
+        plan = json.loads((runner_temp / "nextest/plan/plan.json").read_text())
+        self.assertEqual([archive["file"] for archive in plan["identity"]["archives"]],
+                         ["lib-tests.tar.zst", f"lib-tests-{self.UPPER}.tar.zst"])
+
+    def check_both_archives(self, runner):
+        self.upper_ran(["moved::up"])
         root_tests = ["m::a", "m::health_b", "m::health_pg_c"]
         upper_archive = f"lib-tests-{self.UPPER}.tar.zst"
-        rc, out, _ = self.native(root_tests, phase="prepare")
+        rc, out, _ = self.native(root_tests, phase="prepare", runner=runner)
         self.assertEqual(rc, 0, out)
-        directory = self.dir / "runner/nextest"
+        directory = (self.dir / "runner/nextest").resolve()
         plan = json.loads((directory / "plan/plan.json").read_text())
         self.assertEqual([a["file"] for a in plan["identity"]["archives"]], ["lib-tests.tar.zst", upper_archive])
         self.assertIn([self.UPPER, "moved::up"], plan["workers"][0]["tests"])
@@ -1664,7 +1843,7 @@ esac
                          [("lib-tests.tar.zst", 0), (upper_archive, 0)])
 
         with self.subTest("pass"):
-            rc, out, _ = self.native(root_tests, phase="run", reset=False)
+            rc, out, _ = self.native(root_tests, phase="run", reset=False, runner=runner)
             self.assertEqual(rc, 0, out)
             verdict = json.loads((directory / "verdict.json").read_text())
             self.assertEqual((verdict["verdict"], verdict["totals"]["executed"]), ("pass", 4))
@@ -1674,7 +1853,7 @@ esac
 
         with self.subTest("an upper test that did not run fails the audit"):
             self.upper_ran([])
-            rc, out, _ = self.native(root_tests, phase="run", reset=False)
+            rc, out, _ = self.native(root_tests, phase="run", reset=False, runner=runner)
             self.assertNotEqual(rc, 0, out)
             verdict = json.loads((directory / "verdict.json").read_text())
             self.assertEqual((verdict["verdict"], verdict["totals"]["planned"], verdict["totals"]["executed"]),
@@ -1684,7 +1863,7 @@ esac
         with self.subTest("a changed upper archive stops the worker before any run"):
             (directory / upper_archive).write_bytes(b"changed between steps")
             (self.dir / "runner/cargo.log").unlink()
-            rc, out, _ = self.native(root_tests, phase="run", reset=False)
+            rc, out, _ = self.native(root_tests, phase="run", reset=False, runner=runner)
             self.assertNotEqual(rc, 0, out)
             self.assertIn(f"archive {upper_archive} digest differs from the plan", out)
             self.assertFalse((self.dir / "runner/cargo.log").exists())
@@ -2125,6 +2304,34 @@ mod tests {
         self.assertEqual(len(problems), 1)
         self.assertIn("unresolved-external-test-module: src/lib.rs:3", problems[0])
 
+    def test_inline_path_overrides_resolve_nested_pg_tests(self):
+        self.tree({
+            "src/lib.rs": """mod services {
+    #[cfg(test)]
+    #[path = "."]
+    mod moved {
+        #[path = "fixtures"]
+        mod nested {
+            #[path = "../db_cases.rs"]
+            mod cases;
+            mod direct;
+        }
+    }
+}
+""",
+            "src/services/db_cases.rs": "#[test]\nfn pg_case() { TestPostgresDb::new(); }\n",
+            "src/services/fixtures/direct.rs": (
+                "#[test]\nfn pg_direct() { TestPostgresDb::new(); }\n"
+                "#[test]\nfn pure() {}\n"
+            ),
+        })
+        pg, problems = pgc.classify(self.root, exempt={})
+        self.assertEqual(problems, [])
+        self.assertEqual(pg, {
+            "services::moved::nested::cases::pg_case": "src/services/db_cases.rs",
+            "services::moved::nested::direct::pg_direct": "src/services/fixtures/direct.rs",
+        })
+
     def test_every_supported_test_attribute_is_classified(self):
         attrs = ("test", "tokio::test", "async_std::test", "actix_rt::test")
         body = "".join(f"    #[{a}]\n    async fn pg_{i}() {{ TestPostgresDb::new(); }}\n" for i, a in enumerate(attrs))
@@ -2413,13 +2620,15 @@ pub async fn open() { TestPostgresDb::create().await; }
             impl Fixture { pub fn new() -> Self { connect_test_pool(); Self } }
             fn connect_test_pool() {}
             pub fn plain() {}
+            pub fn open_fixture() { connect_test_pool(); }
             macro_rules! fixture {
-                ($name:ident) => {
+                ($name:ident, $open:ident) => {
                     pub struct $name;
                     impl $name { pub fn new() -> Self { connect_test_pool(); Self } }
+                    pub fn $open() { connect_test_pool(); }
                 };
             }
-            fixture!(OpaqueFixture);
+            fixture!(OpaqueFixture, open_opaque);
         }
     }
 }
@@ -2455,16 +2664,33 @@ fn opens_opaque_fixture() {
     let _fixture = view::tests::OpaqueFixture::new();
     plan::seal();
 }
+#[test]
+fn takes_opaque_function_value() {
+    use record::snapshot::tests::open_opaque as hidden;
+    let _callback = hidden;
+}
+#[test]
+fn takes_resolved_function_value() {
+    use record::snapshot::tests::open_fixture as open;
+    let _callback = open;
+}
 """)
         listed = {"rust-suites": {"x": {"binary-id": "x", "kind": "lib", "testcases": {
-            "caller::opens_opaque_fixture": {"ignored": False}}}}}
+            "caller::opens_opaque_fixture": {"ignored": False},
+            "caller::takes_opaque_function_value": {"ignored": False},
+            "caller::takes_resolved_function_value": {"ignored": False},
+        }}}}
         (self.root / "list.json").write_text(json.dumps(listed))
         rc, err = self.cli("classify", "--list", self.root / "list.json", "--json-out", self.root / "out.json")
         self.assertEqual(rc, 1, err)
         result = json.loads((self.root / "out.json").read_text())
-        self.assertEqual(len(result["problems"]), 1)
+        self.assertEqual(result["pg"], {"caller::takes_resolved_function_value": "src/caller.rs"})
+        self.assertEqual(len(result["problems"]), 2, result["problems"])
+        problems = "\n".join(result["problems"])
         self.assertIn("unresolved-test-support-item: caller::opens_opaque_fixture: "
-                      "owner::snapshot::tests::OpaqueFixture", result["problems"][0])
+                      "owner::snapshot::tests::OpaqueFixture", problems)
+        self.assertIn("unresolved-test-support-item: caller::takes_opaque_function_value: "
+                      "owner::snapshot::tests::open_opaque", problems)
         self.assertFalse({"non_pg", "non_pg_ids"} & result.keys())
 
     def test_impl_helpers_follow_pg_references_and_preserve_local_item_boundaries(self):

@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn doctor_core_report_includes_service_manager_check() {
+    let data_dir = tempfile::tempdir().unwrap();
+    let mut cfg = config::Config::default();
+    cfg.data.dir = data_dir.path().into();
+    cfg.database.enabled = false;
+    let snapshot = HealthSnapshot {
+        base: "http://fixture.invalid".into(),
+        body: Some(json!({})),
+        error: None,
+    };
+    let options = DoctorOptions {
+        fix: false,
+        json: true,
+        allow_restart: false,
+        repair_sqlite_cache: false,
+        allow_remote: false,
+        profile: None,
+        run_context: RunContext::ManualCli,
+        artifact_path: None,
+    };
+    let report = report_assembly::build_report(&options, &build_core_checks(&cfg, &snapshot), &[]);
+
+    assert!(
+        report.sections["core"]
+            .check_ids
+            .contains(&"service_manager"),
+        "Doctor Core report is missing the service manager diagnostic"
+    );
+}
+
+#[test]
 fn doctor_separates_fresh_ready_from_startup_restart_and_does_not_fix_servers() {
     let mut cfg = config::Config::default();
     let snapshot = |body| HealthSnapshot {

@@ -33,6 +33,7 @@ use native_input::submit;
 
 mod busy_source;
 mod busy_turn;
+pub(super) mod held_effects;
 #[path = "../intake_turn/owned_busy.rs"]
 pub(in crate::services::discord) mod owned_busy;
 
@@ -187,7 +188,9 @@ pub(in crate::services::discord) fn owner_drive(
             idle.clone(),
             runtime.clone(),
         );
-        Box::pin(async move {
+        #[cfg(unix)]
+        let settle = (runtime.clone(), front.1.message_id);
+        let handoff = async move {
             use crate::services::discord::queue_io::input_ingress as ingress;
             let original = front.clone();
             #[cfg(unix)]
@@ -201,8 +204,24 @@ pub(in crate::services::discord) fn owner_drive(
                 hold_start(&mailbox, ChannelId::new(channel), &front).await;
                 return Err(WRITER_HELD.into());
             }
+            #[cfg(unix)]
+            if let Some(settled) =
+                crate::services::discord::router::intake_dispatch::fail_writer_front(
+                    runtime.as_ref(),
+                    &mailbox,
+                    &provider,
+                    channel,
+                    &front,
+                )
+                .await
+            {
+                return settled;
+            }
             if crate::services::discord::router::intake_dispatch::writer_boot_held(
-                &provider, channel,
+                runtime.as_ref(),
+                &provider,
+                channel,
+                poise::serenity_prelude::MessageId::new(front.1.message_id),
             )
             .await
             {
@@ -322,37 +341,19 @@ pub(in crate::services::discord) fn owner_drive(
                     })
                     .await?;
             }
-            if !synthetic
-                && let (Some(shared), Err(error)) = (&runtime, &result)
-                && error != "NotSent(\"owner_start_failed\")"
-                && let Some(hold) = ingress::Hold::from_refusal(error)
-            {
-                ingress::handoff_held(shared, &provider, ChannelId::new(channel), &original, hold)
-                    .await;
-            }
-            if !synthetic
-                && let (Some(shared), Err(error)) = (&runtime, &result)
-                && error.starts_with("NotSent(")
-            {
-                let originals = super::super::super::intake_gate::busy_inject::handback_originals(
-                    shared,
-                    ChannelId::new(channel),
-                    &original,
-                )
-                .await;
-                super::super::busy_retry::note_unsent_front(
-                    shared,
-                    &provider,
-                    ChannelId::new(channel),
-                    &originals,
-                    &result,
-                )
-                .await;
+            if !synthetic && let Some(shared) = &runtime {
+                let shared = (shared, &provider);
+                held_effects::settle(shared, &mailbox, channel, &original, &result).await;
             }
             #[cfg(test)]
             tests::idle::observe_root_recovery_handoff(channel, original.1.message_id, &result);
             result
-        })
+        };
+        #[cfg(unix)]
+        let handoff = crate::services::discord::queue_io::input_owner::early_pending::after_handoff(
+            settle.0, channel, settle.1, handoff,
+        );
+        Box::pin(handoff)
     });
     let settled: Option<Owed> = drains.map(|pool| {
         let settled: Owed = std::sync::Arc::new(move || {
@@ -589,12 +590,6 @@ impl OwnerTurn {
 
     pub(in crate::services::discord) fn front(&self) -> &Front {
         self.claim.front()
-    }
-
-    /// Whether this turn starts the greeting an authorized restart queued.
-    #[cfg(test)]
-    pub(in crate::services::discord) fn restart_seed(&self) -> bool {
-        self.origin == InputOrigin::RestartSeed
     }
 
     /// No effect began: leave the original at the owner's front until another real wake.
@@ -977,9 +972,14 @@ async fn start_idle(
         Some(_) => Wait::Go,
         None => Wait::Go,
     };
-    if let Some(cause) = wait.cause() {
-        held_watch::readiness::start_clock(&mailbox, channel.get(), &front, cause).await;
-    }
+    start_wait::note_wait(
+        wait.cause(),
+        &shared,
+        channel,
+        (&mailbox, &front),
+        kept.as_ref(),
+    )
+    .await;
     if let Wait::Watch(_, read) = wait {
         crate::services::discord::queue_io::input_owner::held_watch::arm(channel.get(), read);
         hold_start(&mailbox, channel, &front).await;
@@ -1018,15 +1018,8 @@ async fn start_idle(
         refusal: refusal.clone(),
     };
     let now = (std::time::SystemTime::now(), std::time::Instant::now());
-    let restore = crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-    let mut intervention = restore(front.1, now.0, now.1);
-    // The merged originals start as one input, joined as the legacy queue joins them.
-    for item in owner.claim.followers() {
-        intervention.text = format!("{}\n{}", intervention.text, item.text);
-        intervention
-            .pending_uploads
-            .extend(item.pending_uploads.iter().cloned());
-    }
+    let join = crate::services::turn_orchestrator::pending_queue_persistence::joined_intervention;
+    let intervention = join(front.1, owner.claim.followers(), now);
     #[cfg(test)]
     let owner = match tests::idle::root_recovery_launch(channel, owner, &intervention.text) {
         Ok(owner) => owner,
@@ -1088,7 +1081,12 @@ async fn start_idle(
         }
     }
     let turn_mode = crate::services::discord::router::intake_dispatch::TURN_MODE_AWAITED;
+    use crate::services::discord::router::intake_dispatch::TRANSIENT_HELD;
     match (answer.await, started) {
+        (_, Err(error)) if error == TRANSIENT_HELD => {
+            hold_start(&holder, channel, &held).await;
+            Err(error)
+        }
         (_, Err(error)) if error == WRITER_HELD => {
             if let Some(probe) =
                 bootstrap_probe(Some(&shared), &shared.provider, channel.get(), None).await
@@ -1515,7 +1513,11 @@ fn take_owned(
     let idle = matches!(route, target::Route::ClaudeIdle | target::Route::CodexIdle);
     // An idle submit starts an AI turn only its provider's observer reads, so none is sent without it.
     let until_done = match (idle, registration.until_done.take()) {
-        (true, None) => return Some(Taken::Done(Err("NotSent(\"idle_unobserved\")".into()))),
+        (true, None) => {
+            return Some(Taken::Done(Err(
+                crate::domain::retry_wait::IDLE_UNOBSERVED.into()
+            )));
+        }
         (_, until_done) => until_done,
     };
     let capacity = match route {
