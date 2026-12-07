@@ -135,6 +135,12 @@ impl<W> RepostHook<W> for CountedTurn {
 }
 
 impl TestIo {
+    pub fn for_late_adoption(harness: &Harness) -> Arc<Self> {
+        let io = Self::over(harness);
+        io.late_enabled.store(true, Ordering::SeqCst);
+        io
+    }
+
     pub(super) fn over(harness: &Harness) -> Arc<Self> {
         Arc::new(Self {
             port: Arc::clone(&harness.port),
@@ -373,14 +379,14 @@ pub(super) fn p5_event(channel: u64, provider: &str, new: p5::BindingTarget) -> 
 /// A selected channel before its first activation: no era or init, and a binding log holding
 /// `event` for an empty transcript.
 pub(super) fn fresh(event: impl FnOnce(SourceId) -> Vec<u8>) -> (Harness, PathBuf) {
-    let harness = Harness::new();
-    let store_dir = harness._runtime.path().join("o_store");
-    std::fs::remove_dir_all(store_dir.join(CHANNEL.to_string())).unwrap();
-    std::fs::remove_file(store_dir.join("o_era")).unwrap();
+    let harness = Harness::before_adoption(CHANNEL);
     let path = harness._runtime.path().join("t.jsonl");
     std::fs::write(&path, b"").unwrap();
     let source = source_id_for("s1", &path).unwrap();
-    p5_log(harness._runtime.path(), CHANNEL, &event(source));
+    let log = event(source);
+    if !log.is_empty() {
+        p5_log(harness._runtime.path(), CHANNEL, &log);
+    }
     (harness, path)
 }
 

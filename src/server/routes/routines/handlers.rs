@@ -1,7 +1,7 @@
 use axum::{
     Json,
     extract::{Extension, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
 };
 use serde_json::{Value, json};
 
@@ -15,6 +15,7 @@ use super::helpers::{
     validate_execution_strategy_request, validate_max_retries_request, validate_run_status_filter,
     validate_schedule_request, validate_timeout_request,
 };
+use super::hook::issue_hook_token;
 use super::responses::{
     definition_store_error, delete_routine_response, routine_view, session_control_error,
     store_error, unprocessable,
@@ -31,13 +32,12 @@ use crate::services::routines::execution_mode::{
     ExecutionProjection, definition_for_create, notice_limit_for_create,
 };
 use crate::services::routines::provider_choice::{self, ProviderChoice, choice_for_request};
+use crate::services::routines::run_diagnostics::{self, RunEntryPath};
 use crate::services::routines::runtime::RoutineRunOutcome;
-use crate::services::routines::store::{
-    ClaimedRoutineRun, RoutineRecord, RoutineRunRecord, RoutineStore,
-};
+use crate::services::routines::store::{ClaimedRoutineRun, RoutineRecord, RoutineRunRecord};
 use crate::services::routines::{
-    NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand,
-    execute_claimed_script_run, validate_migrated_launchd_activation,
+    NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand, RoutineStore,
+    execute_claimed_script_run, hook_token_hash, validate_migrated_launchd_activation,
 };
 use std::collections::HashMap;
 
@@ -213,7 +213,7 @@ pub async fn list_routine_runs(
 pub async fn attach_routine(
     State(state): State<AppState>,
     Json(body): Json<AttachRoutineBody>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
     let store = routine_store(&state)?;
     let script_ref = normalize_script_ref(&body.script_ref)?;
     let name = body.name.unwrap_or_else(|| fallback_name(&script_ref));
@@ -250,8 +250,10 @@ pub async fn attach_routine(
     )
     .await?;
     let initial_status = initial_attach_status(&script_ref).to_string();
+    let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
+    let token_hash = token.as_deref().map(hook_token_hash);
     let routine = store
-        .attach_routine_with_choice(
+        .attach_routine_with_placement(
             NewRoutine {
                 agent_id,
                 fallback_agent_id,
@@ -269,6 +271,8 @@ pub async fn attach_routine(
             execution.as_ref(),
             notice_limit,
             &choice,
+            body.execution_node,
+            token_hash.as_deref(),
         )
         .await
         .map_err(definition_store_error)?;
@@ -276,10 +280,14 @@ pub async fn attach_routine(
         .log_routine_event_with_store(&store, &routine, RoutineLifecycleEvent::Attached)
         .await;
     let routine = routine_view(&store, routine).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({ "routine": routine, "discord_log": discord_log })),
-    ))
+    let mut body = json!({ "routine": routine, "discord_log": discord_log });
+    let mut headers = HeaderMap::new();
+    if let Some(token) = token {
+        let id = routine["id"].as_str().expect("routine view includes id");
+        body["hook"] = json!({"path": format!("/api/routines/{id}/hook/{token}")});
+        headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    }
+    Ok((StatusCode::CREATED, headers, Json(body)))
 }
 
 pub async fn patch_routine(
@@ -506,7 +514,7 @@ pub async fn run_routine_now(
         )));
     };
 
-    let (outcome, discord_log) = run_now_core(&state, &store, &loader, claimed).await?;
+    let (outcome, discord_log) = run_now_core(&state, &store, &loader, claimed, None).await?;
     Ok(Json(
         json!({ "outcome": outcome, "discord_log": discord_log }),
     ))
@@ -517,10 +525,22 @@ pub(super) async fn run_now_core(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
     claimed: ClaimedRoutineRun,
+    hook: Option<Value>,
 ) -> AppResult<(RoutineRunOutcome, RoutineDiscordLogStatus)> {
     let agent_executor = routine_agent_executor(state)?;
     let discord_logger = routine_discord_logger(state)?;
-    crate::services::routines::run_diagnostics::started(store, &claimed).await;
+    let entry_path = if hook.is_some() {
+        RunEntryPath::Hook
+    } else {
+        RunEntryPath::Manual
+    };
+    run_diagnostics::started(
+        store,
+        &claimed,
+        entry_path,
+        state.cluster_instance_id.as_deref(),
+    )
+    .await;
     let run_id = claimed.run_id.clone();
     let pause_on_terminal_failure = state.config.routines.failure_pause_auto_resume_secs > 0;
     let Some(outcome) = execute_claimed_script_run(
@@ -530,6 +550,7 @@ pub(super) async fn run_now_core(
         Some(&agent_executor),
         claimed,
         pause_on_terminal_failure,
+        hook,
     )
     .await
     .map_err(store_error)?
@@ -538,7 +559,7 @@ pub(super) async fn run_now_core(
             "routine run {run_id} was already closed before outcome capture"
         )));
     };
-    crate::services::routines::run_diagnostics::outcome(store, &outcome).await;
+    run_diagnostics::outcome(store, &outcome).await;
     let discord_log = discord_logger.log_run_outcome(store, &outcome).await;
     let threshold = state.config.routines.max_consecutive_failures;
     discord_logger

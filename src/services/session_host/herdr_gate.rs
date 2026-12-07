@@ -14,6 +14,9 @@ mod hold_bound_capture;
 
 #[path = "herdr_gate/closing.rs"]
 mod closing;
+#[cfg(unix)]
+#[path = "herdr_gate/placed_pending.rs"]
+pub mod placed_pending;
 pub use closing::execution_closing;
 #[cfg(any(test, feature = "test-support"))]
 pub use closing::shut_execution_for_test;
@@ -112,19 +115,7 @@ const CANCEL_KEYS: &[&str] = &["esc", "ctrl+c"];
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 
-/// Herdr's name for an executor key; Herdr writes `enter` as a carriage return.
-fn herdr_key(key: HostKey) -> &'static str {
-    match key {
-        HostKey::Enter => "enter",
-        HostKey::Escape => "esc",
-        HostKey::CtrlU => "ctrl+u",
-        HostKey::CtrlE => "ctrl+e",
-        HostKey::CtrlS => "ctrl+s",
-        HostKey::Left => "left",
-        HostKey::Right => "right",
-        HostKey::Backspace => "backspace",
-    }
-}
+use super::herdr_host::typed_key_name as herdr_key;
 
 #[derive(Default)]
 struct ExecutionFence {
@@ -286,7 +277,7 @@ struct PaneGate {
     pane: String,
     nonce: String,
     logical_key: String,
-    expected: ExpectedExecution,
+    expected: Option<ExpectedExecution>,
     read_restore: fn(&dyn HerdrTransport, &HerdrEndpoint) -> RestoreResume,
     evidence: Result<ExistingMutationEvidence, Unverified>,
     os: Arc<dyn ProcessOs>,
@@ -330,7 +321,7 @@ fn read_restore_off(transport: &dyn HerdrTransport, endpoint: &HerdrEndpoint) ->
 }
 
 /// The stored location names exactly this endpoint.
-fn on_endpoint(location: &HostedLocation, endpoint: &HerdrEndpoint) -> bool {
+pub(super) fn on_endpoint(location: &HostedLocation, endpoint: &HerdrEndpoint) -> bool {
     location.execution_node == endpoint.execution_node()
         && location.endpoint_config_key == endpoint.config_key()
         && std::path::Path::new(&location.socket_addr) == endpoint.socket_path()
@@ -388,13 +379,20 @@ impl HerdrTarget {
         evidence: Result<ExistingMutationEvidence, Unverified>,
     ) -> Option<Self> {
         let live = matches!(stored.state, HostedState::Pending | HostedState::Bound);
-        let (Some(location), Some(expected)) = (&stored.location, &stored.expected) else {
+        if !live || stored.expected.as_ref()?.binding_nonce != stored.execution_nonce {
             return None;
-        };
-        if !live
-            || expected.binding_nonce != stored.execution_nonce
-            || !on_endpoint(location, &endpoint)
-        {
+        }
+        Self::from_location(endpoint, transport, stored, evidence)
+    }
+
+    fn from_location(
+        endpoint: HerdrEndpoint,
+        transport: Arc<dyn HerdrTransport>,
+        stored: &HostedExecution,
+        evidence: Result<ExistingMutationEvidence, Unverified>,
+    ) -> Option<Self> {
+        let location = stored.location.as_ref()?;
+        if !on_endpoint(location, &endpoint) {
             return None;
         }
         Some(Self(Arc::new(PaneGate {
@@ -404,7 +402,7 @@ impl HerdrTarget {
             pane: location.pane_id.clone(),
             nonce: stored.execution_nonce.clone(),
             logical_key: stored.owner.logical_key.clone(),
-            expected: expected.clone(),
+            expected: stored.expected.clone(),
             read_restore: read_restore_off,
             evidence,
             os: Arc::new(HostOs),
@@ -460,7 +458,12 @@ impl HerdrTarget {
     }
 
     pub fn provider_absent(&self) -> Result<bool, String> {
-        match pane_probe::recorded_process(self.0.os.as_ref(), &self.0.expected.provider_process) {
+        let expected = self
+            .0
+            .expected
+            .as_ref()
+            .ok_or("provider evidence missing")?;
+        match pane_probe::recorded_process(self.0.os.as_ref(), &expected.provider_process) {
             pane_probe::RecordedProcess::ExactAlive => Ok(false),
             pane_probe::RecordedProcess::ProvenAbsent | pane_probe::RecordedProcess::Replaced => {
                 Ok(true)
@@ -1085,6 +1088,7 @@ impl PaneGate {
     /// The launch's provenance rule read once more on `witness`'s server, within `window`.
     fn provider_on(
         &self,
+        expected: &ExpectedExecution,
         witness: &ServerWitness,
         window: Duration,
     ) -> Result<ExpectedExecution, EvidenceGap> {
@@ -1094,7 +1098,7 @@ impl PaneGate {
             pane: &self.pane,
         };
         reads.provider_on(
-            &self.expected.binding_provider,
+            &expected.binding_provider,
             &self.nonce,
             self.os.as_ref(),
             witness,
@@ -1118,7 +1122,11 @@ impl PaneGate {
             super::herdr::policy::permit::EVENTS
                 .with(|events| events.borrow_mut().push("exact_identity_probe"));
         }
-        let now = self.provider_on(witness, window).map_err(|gap| {
+        let expected = self
+            .expected
+            .as_ref()
+            .ok_or(HerdrGateRefusal::NoStoredExecution)?;
+        let now = self.provider_on(expected, witness, window).map_err(|gap| {
             match window.is_zero() {
                 true => {
                     tracing::debug!(pane = %self.pane, ?gap, "herdr input gate: pane unverified")
@@ -1135,10 +1143,10 @@ impl PaneGate {
                 },
             }
         })?;
-        if now.root != self.expected.root {
+        if now.root != expected.root {
             return Err(HerdrGateRefusal::RootReplaced);
         }
-        if now.provider_process != self.expected.provider_process {
+        if now.provider_process != expected.provider_process {
             return Err(HerdrGateRefusal::ProviderReplaced);
         }
         Ok(())
@@ -1223,7 +1231,7 @@ pub(crate) mod residue {
         residue: &CreateResidue,
     ) -> Result<(), String> {
         let snapshot = snapshot_on(transport, witness, next_id)?;
-        if !untouched(&snapshot, residue) {
+        if !single_labeled_pane(&snapshot, &residue.label, &residue.pane_id) {
             return Err("the residue workspace changed".into());
         }
         let call = next_call(
@@ -1273,22 +1281,43 @@ pub(crate) mod residue {
         contract::labeled_snapshot(&call, outcome)
     }
 
+    pub(crate) fn close_workspace_on(
+        transport: &dyn HerdrTransport,
+        witness: &ServerWitness,
+        next_id: &AtomicU64,
+        workspace_id: &str,
+    ) -> bool {
+        let call = next_call(
+            next_id,
+            HerdrRequest::WorkspaceClose {
+                workspace_id: workspace_id.to_owned(),
+                close_group: false,
+            },
+        );
+        deliver_close(transport, witness, &call) == CloseEffect::Acknowledged
+    }
+
     /// Exactly one workspace carries the label, with one tab and one pane, and that pane is the residue.
-    fn untouched(snapshot: &HerdrSnapshot, residue: &CreateResidue) -> bool {
+    pub(super) fn single_labeled_pane(
+        snapshot: &HerdrSnapshot,
+        label: &str,
+        pane_id: &str,
+    ) -> bool {
         let Some(workspaces) = &snapshot.workspaces else {
             return false;
         };
         let labeled: Vec<_> = workspaces
             .iter()
-            .filter(|workspace| workspace.label == residue.label)
+            .filter(|workspace| workspace.label == label)
             .collect();
         let [workspace] = labeled.as_slice() else {
             return false;
         };
         workspace.pane_count == 1
             && workspace.tab_count == 1
-            && snapshot.panes.iter().any(|pane| {
-                pane.pane_id == residue.pane_id && pane.workspace_id == workspace.workspace_id
-            })
+            && snapshot
+                .panes
+                .iter()
+                .any(|pane| pane.pane_id == pane_id && pane.workspace_id == workspace.workspace_id)
     }
 }

@@ -415,7 +415,7 @@ pub async fn tmux_output_watcher_with_restore(
                         data_start_offset,
                         epoch_snapshot,
                         source_authority,
-                    } => (data, data_start_offset, epoch_snapshot, source_authority),
+                    } => (data, data_start_offset, epoch_snapshot, *source_authority),
                     PollOutcome::ContinueWatcherLoop => continue,
                     PollOutcome::DiscardPendingBufferAndContinue => {
                         discard_watcher_pending_buffer_after_suppressed_turn(
@@ -836,6 +836,7 @@ pub async fn tmux_output_watcher_with_restore(
             let evidence_source = o_evidence_source(source_authority, mixed_read_provenance);
             let terminal_relay_plan_context = TerminalRelayPlanContext {
                 evidence_source,
+                source_epoch: Some(source_authority.relay_epoch()),
                 http: &http,
                 shared: &shared,
                 channel_id,

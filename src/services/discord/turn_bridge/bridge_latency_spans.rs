@@ -98,7 +98,7 @@ impl BridgeLatencySpans {
     /// `await`, no lock. A turn that never relayed anything on the bridge path
     /// (both waypoints unset — e.g. a watcher-owned relay or an empty cancel)
     /// emits NOTHING, so the log is not flooded with all-dash lines.
-    pub(super) fn log(&self, channel_id: u64, provider_label: &str) {
+    pub(super) fn log(&self, channel_id: u64, provider_label: &str, turn_id: &str) {
         let first_output_ms = self.start_to_first_output_ms();
         let first_relay_ms = self.start_to_first_relay_ms();
         if first_output_ms.is_none() && first_relay_ms.is_none() {
@@ -114,6 +114,7 @@ impl BridgeLatencySpans {
             channel_id,
             first_output_ms.map(saturating_u64),
             first_relay_ms.map(saturating_u64),
+            Some(turn_id),
         );
     }
 }

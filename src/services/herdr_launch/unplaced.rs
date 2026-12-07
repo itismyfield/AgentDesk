@@ -37,6 +37,10 @@ fn in_flight() -> MutexGuard<'static, HashMap<String, Option<Instant>>> {
     IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub fn launch_in_flight(nonce: &str) -> bool {
+    matches!(in_flight().get(nonce), Some(None))
+}
+
 /// One launch's client work; it ends when the launch and every worker it started drop their clone.
 pub(crate) struct LaunchInFlight(String);
 
@@ -347,7 +351,7 @@ thread_local! {
 
 /// `Ok(true)` while the row is still `nonce`'s Pending with no pane; `Ok(false)` once it is retired.
 async fn unplaced(target: &Unplaced<'_>) -> Result<bool, String> {
-    let current = load_row(target.pool, target.owner)
+    let current = load_row(target.pool, target.owner, super::CHANNEL_OWNER)
         .await
         .map_err(|error| format!("{error:?}"))?;
     match &current.record {
@@ -438,7 +442,7 @@ async fn adopt(
         Err(why) => return Resolution::Held(why),
     };
     let (pool, owner, nonce) = (target.pool, target.owner, target.nonce);
-    let recorded = match load_row(pool, owner).await {
+    let recorded = match load_row(pool, owner, super::CHANNEL_OWNER).await {
         Ok(current) => {
             record_launch_evidence_pg(pool, &current, owner, nonce, location, expected).await
         }

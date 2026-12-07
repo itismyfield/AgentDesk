@@ -1,22 +1,25 @@
 use crate::config::{ClusterIntakeRoutingConfig, ClusterIntakeRoutingMode};
 
-/// How aggressively to apply the Phase-2 routing decision in front of
-/// the existing leader intake path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IntakeRoutingMode {
-    /// Hook is a no-op; the leader runs every intake locally as today.
-    /// Default until Phase 5 flips the global flag — keeps prod
-    /// behaviour byte-identical while phases 1-4 land.
-    Disabled,
-    /// The hook does the full decision (label match, worker eligibility,
-    /// 23505 classification) but never INSERTs. Logs the decision so
-    /// operators can verify routing behaviour against real traffic
-    /// before promoting to `Enforce`.
-    Observe,
-    /// The hook actually INSERTs into `intake_outbox` and tells the
-    /// caller to skip local execution.
-    Enforce,
-}
+enum_labels!(
+    /// How aggressively to apply the Phase-2 routing decision in front of
+    /// the existing leader intake path.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum IntakeRoutingMode {
+        /// Hook is a no-op; the leader runs every intake locally as today.
+        /// Default until Phase 5 flips the global flag — keeps prod
+        /// behaviour byte-identical while phases 1-4 land.
+        Disabled => "disabled",
+        /// The hook does the full decision (label match, worker eligibility,
+        /// 23505 classification) but never INSERTs. Logs the decision so
+        /// operators can verify routing behaviour against real traffic
+        /// before promoting to `Enforce`.
+        Observe => "observe",
+        /// The hook actually INSERTs into `intake_outbox` and tells the
+        /// caller to skip local execution.
+        Enforce => "enforce",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl IntakeRoutingMode {
     fn from_config(mode: ClusterIntakeRoutingMode) -> Self {
@@ -26,49 +29,29 @@ impl IntakeRoutingMode {
             ClusterIntakeRoutingMode::Enforce => Self::Enforce,
         }
     }
+}
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Observe => "observe",
-            Self::Enforce => "enforce",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum IntakeRoutingModeSource {
+        ConfigYaml => "yaml",
+        EnvOverride => "env_override",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IntakeRoutingModeSource {
-    ConfigYaml,
-    EnvOverride,
-}
-
-impl IntakeRoutingModeSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ConfigYaml => "yaml",
-            Self::EnvOverride => "env_override",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum IntakeRoutingEnvOverride {
+        Disabled => "disabled",
+        Observe => "observe",
+        Enforce => "enforce",
+        Invalid => "invalid",
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum IntakeRoutingEnvOverride {
-    Disabled,
-    Observe,
-    Enforce,
-    Invalid,
-}
+    fn as_str(self) -> &'static str
+);
 
 impl IntakeRoutingEnvOverride {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Observe => "observe",
-            Self::Enforce => "enforce",
-            Self::Invalid => "invalid",
-        }
-    }
-
     fn mode(self) -> IntakeRoutingMode {
         match self {
             Self::Disabled | Self::Invalid => IntakeRoutingMode::Disabled,
@@ -78,22 +61,15 @@ impl IntakeRoutingEnvOverride {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwnerAuthorityChannelOptIn {
-    OptedIn,
-    NotOptedIn,
-    Unknown,
-}
-
-impl OwnerAuthorityChannelOptIn {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::OptedIn => "opted_in",
-            Self::NotOptedIn => "not_opted_in",
-            Self::Unknown => "unknown",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum OwnerAuthorityChannelOptIn {
+        OptedIn => "opted_in",
+        NotOptedIn => "not_opted_in",
+        Unknown => "unknown",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectiveIntakeRoutingConfig {

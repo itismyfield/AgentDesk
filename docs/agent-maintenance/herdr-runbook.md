@@ -12,9 +12,11 @@
 
 ### 1.1 실행 선택
 
-`session_hosts.herdr.channels`는 채널 ID를 endpoint key에 연결한다. Endpoint에는 `execution_node`, `socket_path`, `herdr_home`, `herdr_session`이 필요하다. Endpoint 경로는 절대경로여야 하며, 채널은 등록된 Claude 또는 Codex TUI 채널이어야 한다. 이 설정은 부팅 시 고정된다.
+`session_hosts.herdr.channels`는 채널 ID를 endpoint key에 연결한다. `session_hosts.herdr.default_endpoint`는 별도 지정이 없는 Claude·Codex TUI 채널에 적용한다. `session_hosts.tmux_channels`에 넣은 Discord ID는 tmux를 사용한다. 두 명시 목록에 같은 ID가 있거나 존재하지 않는 endpoint를 참조하면 설정 로딩이 실패한다. 이 설정은 부팅 시 고정된다.
 
-근거: `src/config/session_hosts.rs:33`, `:49`, `:165`, `:191`, `:225`, `:252`.
+`legacy_dedicated` endpoint에는 `execution_node`, 절대경로인 `socket_path`와 `herdr_home`, `herdr_session`이 필요하다. 기본 endpoint를 생략해도 기존 설정으로 부팅할 수 있다. `config audit --dry-run`은 기본 endpoint가 없을 때 미배정 TUI 채널 ID를 오류에 표시한다. tmux 전용 설치에서는 모든 Claude·Codex TUI 채널을 `tmux_channels`에 지정한다.
+
+근거는 `src/config/session_hosts.rs`의 `validate_effective`와 `audit_tui_hosts`다.
 
 이 노드는 `execution_node`가 자신의 `cluster.instance_id`와 같은 endpoint만 등록한다. 다른 노드의 endpoint를 지정한 턴은 `endpoint_not_local(...)`로 거절된다. Adapter가 원격 Unix socket에 직접 연결하거나 다른 노드에서 대신 실행한다고 해석하지 않는다.
 
@@ -31,6 +33,7 @@
 | 항목 | 미설정 또는 미충족 시 동작 | 적용 및 의미 |
 |---|---|---|
 | `session_hosts.herdr.endpoints`, `.channels` | 빈 map | 부팅 고정. 변경 반영에는 dcserver 재시작 필요 |
+| `session_hosts.herdr.default_endpoint`, `session_hosts.tmux_channels` | 기본 배정 없음, 예외 목록 비어 있음 | 부팅 고정. Herdr로 배정되는 provider의 실행 스위치와 O writer 준비 상태 확인 |
 | `runtime.herdr_turn_enabled` | false | Claude Herdr 턴 실행 허용. live 설정을 읽음 |
 | `runtime.herdr_codex_turn_enabled` | false | Codex Herdr 턴 실행 허용. 꺼져 있으면 unsupported provider로 거절 |
 | `runtime.herdr_cancel_enabled` | false | 요청 스위치. 현재 생산 빌드에서는 true여도 Escape 전달 불가 |
@@ -108,7 +111,7 @@ AgentDesk가 이 노드의 `legacy_dedicated` endpoint가 선언한 `<herdr_home
 | `herdr_job_env_mismatch` | 실행 중 서버의 `HERDR_CONFIG_PATH`·`XDG_CONFIG_HOME`이 선언한 home과 다르다. job 정의를 고치고 계획 재시작한다 |
 | `herdr_config_observation_stale` | 점검 기록이 90초 넘게 갱신되지 않았다. dcserver 로그의 점검 task를 확인한다 |
 
-health의 기존 `herdr.restart_required`는 BOOT와 live `session_hosts` 차이(dcserver 재시작 필요)이며 위 사유와 다른 의미다.
+`herdr.restart_required`는 부팅 후보와 현재 설정의 차이를 표시한다. 기본 endpoint를 쓰는 경우 agent 바인딩 변경으로 해석된 배정이 달라져도 재시작이 필요하다. migration 진단이 있으면 `herdr.candidate_channels`에는 후보의 Discord 채널 ID와 endpoint key가, `herdr.configured_channels`에는 실제로 설치된 Herdr 채널 ID가 표시된다.
 
 **launchd job 점검.** macOS의 `agentdesk doctor`는 `~/Library/LaunchAgents/com.agentdesk.herdr.plist`의 `Label`과 `EnvironmentVariables`의 `HERDR_CONFIG_PATH`·`XDG_CONFIG_HOME`이 `<herdr_home>/config.toml`·`<herdr_home>/xdg`를 가리키는지 읽기만 하고 불일치·누락·읽기 실패·여러 전용 home의 대응 불명을 보고한다. 이 결과는 다음 시작 정의일 뿐이며 실행 중 서버의 판정은 E7이 한다. doctor는 job을 설치·수정·load·재시작하지 않는다.
 
@@ -461,6 +464,13 @@ admission stop-file 설정·해제는 파일 시스템 운영 조치다. 전용 
 ## 6. 시험 채널 gate와 dcserver 재시작 관측
 
 운영 변경 후 별도로 승인된 시험 채널에서 수행한다. 아래 하네스는 입력을 보내거나 관측 파일을 생성한다. 문서 작성만을 위해 실행하지 않는다. 일반 제출 중단과 시험 입력 허용을 별도로 관리하고, 시험 전에 Herdr admission이 `open`인지 확인한다.
+
+### 기본 endpoint 배포 검증 (#8681)
+
+1. 배포 SHA와 실행 노드를 기록한다. Herdr 기본 배정 시험 채널은 두 명시 목록에서 제외하고, tmux 시험 채널은 `tmux_channels`에 지정한다. 해당 provider의 실행 스위치와 O writer 준비 상태를 확인한 뒤 `config audit --dry-run`을 실행한다.
+2. dcserver 재시작 후 `/api/health/detail`의 `herdr.configured_channels`와 두 시험 채널을 대조한다. Herdr admission은 `open`이고 migration 거절 없이 후보 배정이 적용되어야 한다.
+3. 기본 배정 채널에서 단일 시험 입력(E-1)을 완료한 후 실행 노드의 `<ADK> herdr status`로 같은 채널의 새 nonce를 확인한다. `provider="claude"`, `state="bound"`, `pane="provider_running"`, `launch_evidence="recorded"`, `input_hold=null`을 확인한다. tmux 예외 채널은 시험 입력 완료와 실제 tmux 세션을 확인한다. pipe 셀은 tmux wrapper의 pipe 입력을 확인한다.
+4. 재시작과 관측 시각, 채널과 nonce, 상태 행, E2E 리포트 경로를 남긴다.
 
 ### 6.1 첫 Claude gate
 

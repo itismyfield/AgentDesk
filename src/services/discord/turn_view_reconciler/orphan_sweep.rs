@@ -396,6 +396,7 @@ mod tests {
             identity_label: target.kind.identity_label().to_string(),
             token_hash: Some(shared.token_hash.clone()),
             start_attempt_id: None,
+            accept_attempt_id: None,
         };
         let path = TurnViewReconciler::persisted_target_path(target).expect("persisted path");
         let json = serde_json::to_string_pretty(&record).expect("serialize persisted anchor");
@@ -458,6 +459,7 @@ mod tests {
             identity_label: completed.kind.identity_label().to_string(),
             token_hash: Some(shared.token_hash.clone()),
             start_attempt_id: None,
+            accept_attempt_id: None,
         };
         let path = TurnViewReconciler::persisted_target_path(completed).expect("path");
         crate::services::discord::runtime_store::atomic_write(
@@ -675,6 +677,7 @@ mod tests {
                 identity_label: target.kind.identity_label().into(),
                 token_hash: Some(shared.token_hash.clone()),
                 start_attempt_id: None,
+                accept_attempt_id: None,
             };
             crate::services::discord::runtime_store::atomic_write(
                 &path,
@@ -798,12 +801,14 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn intake_sweep_cleans_other_views_when_a_native_transcript_is_missing() {
+        use crate::services::discord::{inflight, test_fixtures::age_file};
         use crate::services::tui_input::human_frame::history::v2::{
             Registry,
             native::{Disposition, registrations_fingerprint},
             native_support::Fixture,
         };
         use crate::services::tui_o::writer::input_facts::native::Barrier;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
         use serde_json::json;
 
         let root = crate::config::TestRuntimeRootGuard::new();
@@ -852,8 +857,14 @@ mod tests {
             .native_boot_record(ns, &expired.ticket)
             .unwrap();
         Registry::at(history_path.clone())
-            .adopt_native_records(&[archived])
+            .adopt_native_records(std::slice::from_ref(&archived))
             .unwrap();
+        await_within(
+            inflight::persist_native_boot_record_off_worker(runtime.clone(), archived),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
 
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared)
@@ -861,9 +872,11 @@ mod tests {
             .restart
             .current_generation = 2;
         let reconciler = &shared.turn_view_reconciler;
+        let orphan_channel = first_channel + 3;
         let mut views = Vec::new();
-        for channel in first_channel..first_channel + 3 {
-            if channel != first_channel {
+        for channel in first_channel..=orphan_channel {
+            let aged = channel == first_channel || channel == orphan_channel;
+            if !aged {
                 let healthy = Fixture::at(history_path.clone(), channel, true);
                 let executed = Fixture::outcome(Disposition::Executed);
                 healthy
@@ -881,37 +894,73 @@ mod tests {
             let (channel, message) = (ChannelId::new(channel), MessageId::new(channel + 1));
             let target = TurnViewTarget::intake_user_message(channel, message);
             assert!(
-                reconciler
-                    .note_turn_started(
+                await_within(
+                    reconciler.note_turn_started(
                         &shared,
                         target,
                         TurnViewOwner::for_message(channel, message, 1),
                         TurnViewIdentity::IntakeShared,
                         "test_intake_sweep",
-                    )
-                    .await
+                    ),
+                    WAIT_CAP,
+                )
+                .await
             );
-            views.push((
-                message.get(),
-                TurnViewReconciler::persisted_target_path(target).unwrap(),
-            ));
+            let path = TurnViewReconciler::persisted_target_path(target).unwrap();
+            if aged {
+                age_file(&path, 8 * 24 * 60 * 60);
+            }
+            views.push((message.get(), path));
         }
-        let aged = write_pending_target(
-            &shared,
-            TurnViewTarget::intake_user_message(ChannelId::new(51), MessageId::new(151)),
+        fs::rename(transcript, root.path().join("expired-transcript.jsonl")).unwrap();
+        let missing_transcript = fs::metadata(transcript).unwrap_err().to_string();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish(),
         );
-        crate::services::discord::test_fixtures::age_file(&aged, 8 * 24 * 60 * 60);
-        fs::remove_file(transcript).unwrap();
 
-        let cleared = sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await;
+        let cleared = await_within(
+            sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
+            WAIT_CAP,
+        )
+        .await;
+        assert!(
+            !views[3].1.exists(),
+            "the next sweep must delete unrelated expired intake"
+        );
         assert_eq!(cleared, 3);
-        assert!(!aged.exists());
         assert!(views[0].1.exists());
         assert!(!hourglass_removed(reconciler, views[0].0));
         for (message, path) in &views[1..] {
             assert!(!path.exists());
             assert!(hourglass_removed(reconciler, *message));
         }
+        assert_eq!(
+            await_within(
+                sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
+                WAIT_CAP,
+            )
+            .await,
+            0
+        );
+        drop(capture);
+        let logs = fs::read_to_string(log.path()).unwrap();
+        let mut deferrals = logs
+            .lines()
+            .filter(|line| line.contains("intake reaction cleanup deferred"));
+        let deferral = deferrals.next().unwrap_or_else(|| panic!("{logs}"));
+        assert!(
+            deferral.contains("native_custody_channel_refused"),
+            "{logs}"
+        );
+        assert!(deferral.contains(INTAKE_RETENTION_SOURCE), "{logs}");
+        assert!(deferral.contains(&missing_transcript), "{logs}");
+        assert!(deferrals.next().is_none(), "{logs}");
     }
 
     /// A not-sent copy of a first input settled in the same generation never

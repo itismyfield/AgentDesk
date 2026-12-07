@@ -96,6 +96,10 @@ pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
         std::sync::Arc::new(pool),
         state.config.routines.default_timezone.clone(),
         state.config.routines.max_checkpoint_bytes,
+    )
+    .with_claim_node(
+        state.cluster_instance_id.as_deref(),
+        state.config.cluster.lease_ttl_secs,
     ))
 }
 

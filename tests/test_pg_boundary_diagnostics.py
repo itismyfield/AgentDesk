@@ -94,6 +94,14 @@ def read_lines(path):
     return path.read_text().splitlines() if path.is_file() else []
 
 
+def run_verifier(directory, *, container=META["container"]):
+    return subprocess.run(
+        [sys.executable, "-B", str(HELPER), "verify", "--directory", str(directory), *IDENTITY],
+        env={**os.environ, "POSTGRES_SERVICE_CONTAINER": container},
+        capture_output=True, text=True, timeout=30,
+    )
+
+
 @contextlib.contextmanager
 def launch(script=None, *, enabled=True, mode="ok", broken=None, container="", cargo_gate=None):
     with tempfile.TemporaryDirectory() as raw:
@@ -334,8 +342,7 @@ print("exited", flush=True)
             p.kill()
             p.wait(timeout=30)
             try:
-                check = subprocess.run([sys.executable, "-B", str(HELPER), "verify", "--directory", directory, *IDENTITY],
-                                       capture_output=True, text=True, timeout=30)
+                check = run_verifier(directory)
                 self.assertEqual(check.returncode, 1)
                 self.assertEqual(len(read_lines(Path(directory, "samples.jsonl"))), 1)
             finally:
@@ -360,16 +367,16 @@ print("exited", flush=True)
                 self.assertEqual(sum(line.startswith("inspect ") for line in o.docker), 1)
                 self.assertTrue(all("--no-stream --format" in line for line in o.docker if line.startswith("stats ")))
                 self.assertNotIn("{{json .State}}", "\n".join(o.docker))
+                self.assertEqual(BoundaryVerifierTests().check(o.records, container=override), 0)
 
 
 class BoundaryVerifierTests(unittest.TestCase):
-    def check(self, records=None, *, raw=None, absent=False):
+    def check(self, records=None, *, raw=None, absent=False, container=META["container"]):
         with tempfile.TemporaryDirectory() as directory:
             if not absent:
                 Path(directory, "samples.jsonl").write_text(raw if raw is not None else ''.join(json.dumps(r)+'\n' for r in records))
             target = str(Path(directory, "absent")) if absent == "directory" else directory
-            p = subprocess.run([sys.executable, "-B", str(HELPER), "verify", "--directory", target, *IDENTITY],
-                               capture_output=True, text=True, timeout=30)
+            p = run_verifier(target, container=container)
             self.assertNotIn("Traceback", p.stderr)
             return p.returncode
 
@@ -524,6 +531,41 @@ class BoundaryProbeTests(unittest.TestCase):
                 self.assertEqual(set(fields), {"workspace_target", "runner_temp"})
                 with mock.patch.object(M.shutil, "disk_usage", side_effect=OSError("unreadable")):
                     self.assertIn("error", M.filesystems()["workspace_target"])
+
+
+class PostgresServiceIsolation(unittest.TestCase):
+    def test_self_hosted_start_and_stop_never_touch_docker_with_shared_defaults(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            docker = root / "docker"
+            docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
+            docker.chmod(0o755)
+            log = root / "docker.log"
+            service = ROOT / "scripts/ci/postgres-service.sh"
+            env = {**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                   "RUNNER_ENVIRONMENT": "self-hosted", "DOCKER_LOG": str(log)}
+            for port, container in (("", "agentdesk-postgres-r3"), ("15433", "")):
+                for action in ("start", "stop"):
+                    with self.subTest(port=port, container=container, action=action):
+                        result = subprocess.run(["bash", str(service), action], capture_output=True, text=True,
+                                                env={**env, "POSTGRES_SERVICE_PORT": port,
+                                                     "POSTGRES_SERVICE_CONTAINER": container})
+                        self.assertEqual(result.returncode, 64, result.stdout + result.stderr)
+                        self.assertFalse(log.exists())
+
+            for runner, port, container in (("github-hosted", "", ""),
+                                            ("self-hosted", "15433", "agentdesk-postgres-r3")):
+                with self.subTest(runner=runner):
+                    log.unlink(missing_ok=True)
+                    configured = {**env, "RUNNER_ENVIRONMENT": runner, "POSTGRES_SERVICE_PORT": port,
+                                  "POSTGRES_SERVICE_CONTAINER": container}
+                    for action in ("start", "stop"):
+                        subprocess.run(["bash", str(service), action], check=True, capture_output=True, env=configured)
+                    expected_container = container or "agentdesk-postgres"
+                    commands = read_lines(log)
+                    self.assertEqual(commands.count(f"rm -fv {expected_container}"), 2)
+                    self.assertTrue(any(f"--publish 127.0.0.1:{port or '5432'}:5432" in line for line in commands))
+                    self.assertIn(f"exec {expected_container} pg_isready -h 127.0.0.1 -U postgres -d postgres", commands)
 
 
 if __name__ == "__main__":

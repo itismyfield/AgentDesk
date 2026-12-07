@@ -445,3 +445,33 @@ async fn tailnet_only_covers_dashboard_static_entry_and_websocket_route() {
 
 #[path = "browser_guard_tests.rs"]
 mod browser_guard_tests;
+
+#[tokio::test]
+async fn conditional_routine_hook_rejection_warnings_redact_the_token() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let root = tempfile::tempdir().unwrap();
+    let app = app(true, root.path());
+    let (buffer, _guard) = capture_warnings();
+    let token = "fixture-webhook-token-must-not-appear";
+    let path = format!("/api/routines/example/hook/{token}");
+    let outside = request(Method::POST, &path, "192.0.2.9:50000");
+    let mut wrong_host = request(Method::POST, &path, "100.64.0.9:50000");
+    wrong_host
+        .headers_mut()
+        .insert("host", "foreign.invalid".parse().unwrap());
+    for request in [outside, wrong_host] {
+        let response = await_within(app.clone().oneshot(request), WAIT_CAP)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let logs = buffer.0.lock().unwrap();
+    let logs = String::from_utf8_lossy(&logs);
+    assert_eq!(
+        logs.matches("/api/routines/{id}/hook/***").count(),
+        2,
+        "{logs}"
+    );
+    assert!(!logs.contains(token));
+}

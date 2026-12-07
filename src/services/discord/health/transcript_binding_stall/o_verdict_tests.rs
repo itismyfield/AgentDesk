@@ -115,6 +115,7 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
         debt: 2,
         unsealed: false,
         serial,
+        ..ChannelProgress::default()
     };
     actor.publish(at(10));
     let read = || {

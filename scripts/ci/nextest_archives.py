@@ -94,7 +94,9 @@ def cmd_archive(ci, args):
     if code:
         return code
     (out / "universe.json").write_text(json.dumps(merged) + "\n")
-    (out / "archive-args").write_text("".join(f"{arg}\n" for arg in archive_args))
+    (out / "archive-args").write_text(
+        "".join(f"{arg}\n" for arg in archive_args), encoding="utf-8", newline="\n"
+    )
     return 0
 
 
@@ -129,12 +131,15 @@ def cmd_run_worker(ci, args):
     # One archive keeps the old guard; with several, a worker may have no test in one of them and
     # the audit, not nextest, proves every planned test ran.
     no_tests = "fail" if len(archives) == 1 else "pass"
+    # Archive replay doesn't compile, and the Cargo shim's slot marker would leak into the tests.
+    nextest = (["cargo-nextest", "nextest"] if os.environ.get("RUNNER_ENVIRONMENT") == "self-hosted"
+               else ["cargo", "nextest"])
     for entry in archives:
         stem = entry["file"].removesuffix(".tar.zst")
         extract = Path(args.extract_to) / stem
         extract.mkdir(parents=True, exist_ok=True)
         print(f"Running cargo nextest run --archive-file {entry['file']} with the verified worker config", flush=True)
-        result = subprocess.run(["cargo", "nextest", "run", "--archive-file", str(plan_path.parent.parent / entry["file"]),
+        result = subprocess.run([*nextest, "run", "--archive-file", str(plan_path.parent.parent / entry["file"]),
                                  "--workspace-remap", args.workspace_remap, "--extract-to", str(extract),
                                  "--extract-overwrite", "--config-file", args.config, "--profile", "ci",
                                  "--no-tests", no_tests]).returncode

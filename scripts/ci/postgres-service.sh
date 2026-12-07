@@ -33,6 +33,13 @@ require_positive_int() {
   fi
 }
 
+require_runner_isolation() {
+  if [[ "${RUNNER_ENVIRONMENT:-}" == self-hosted && ( "$port" == 5432 || "$container" == agentdesk-postgres ) ]]; then
+    gha_error "Missing isolated Postgres configuration" "Self-hosted runners require a dedicated POSTGRES_SERVICE_PORT and POSTGRES_SERVICE_CONTAINER."
+    exit 64
+  fi
+}
+
 require_docker() {
   if ! command -v docker >/dev/null 2>&1; then
     gha_error "Docker unavailable" "Postgres CI service requires docker on the runner."
@@ -73,7 +80,7 @@ pull_image() {
 start_container() {
   local container_id
 
-  docker rm -f "$container" >/dev/null 2>&1 || true
+  docker rm -fv "$container" >/dev/null 2>&1 || true
 
   log "starting ${container} from ${image} on 127.0.0.1:${port}"
   if ! container_id="$(
@@ -98,7 +105,8 @@ start_container() {
 wait_until_ready() {
   local elapsed=0
 
-  while ! docker exec "$container" pg_isready -U postgres -d postgres >/dev/null 2>&1; do
+  # The image's initialization server only accepts Unix socket connections.
+  while ! docker exec "$container" pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1; do
     if (( elapsed >= ready_timeout )); then
       log "container logs from failed startup:"
       docker logs "$container" || true
@@ -116,6 +124,7 @@ wait_until_ready() {
 }
 
 start_service() {
+  require_runner_isolation
   require_positive_int POSTGRES_SERVICE_PULL_ATTEMPTS "$pull_attempts"
   require_positive_int POSTGRES_SERVICE_READY_TIMEOUT_SECS "$ready_timeout"
   require_docker
@@ -125,6 +134,7 @@ start_service() {
 }
 
 stop_service() {
+  require_runner_isolation
   if ! command -v docker >/dev/null 2>&1; then
     log "docker unavailable; skipping cleanup"
     return 0
@@ -136,7 +146,7 @@ stop_service() {
   fi
 
   log "stopping ${container}"
-  docker rm -f "$container" >/dev/null 2>&1 || true
+  docker rm -fv "$container" >/dev/null 2>&1 || true
 }
 
 case "$command" in

@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::logging::observation::{Change, Observations};
+use super::hold_once;
+use crate::logging::observation::Change;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 /// The owner's granted front: its slot's ticket and the original.
@@ -133,6 +134,11 @@ fn lane(drive: &Drive) -> Arc<Lane> {
     lane
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn running_for_test(channel: u64) -> bool {
+    lane(channel).running.load(Ordering::SeqCst)
+}
+
 /// Starts the channel's drive unless one runs; a running drive looks at the front once more.
 pub fn wake(drive: Arc<Drive>) {
     crate::services::tui_o::store::wake_writer(drive.channel);
@@ -143,25 +149,13 @@ pub fn wake(drive: Arc<Drive>) {
     }
 }
 
-#[derive(PartialEq)]
-struct HeldFront {
-    message: u64,
-    queued_generation: u64,
-    ticket: Option<String>,
-    reason: String,
-}
-
 async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
-    // Separate wakes may run on different lanes after the last strong reference is dropped.
-    static HELD_FRONTS: LazyLock<Observations<u64, Option<HeldFront>>> =
-        LazyLock::new(Observations::default);
     loop {
         lane.again.store(false, Ordering::SeqCst);
         let mut stalled = false;
         while let Some((front, timed)) = grant(&drive, stalled).await {
             let message = front.1.message_id;
-            let queued_generation = front.1.queued_generation;
-            let ticket = front.0.clone();
+            let judged = front.clone();
             // Delay notices and eligible caps are due even while the handoff waits.
             if timed {
                 arm_deadline(drive.clone());
@@ -171,8 +165,7 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
                 message,
                 crate::logging::intake_timing::Stage::Front,
             );
-            let result =
-                tracing::Instrument::instrument((drive.handoff)(front.clone()), timing).await;
+            let result = tracing::Instrument::instrument((drive.handoff)(front), timing).await;
             let mut is_held = result.is_err() && held(&drive, message).await;
             if !is_held
                 && let Err(error) = &result
@@ -181,6 +174,7 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
                 let retry = error == crate::domain::retry_wait::IDLE_UNOBSERVED;
                 if timed || retry {
                     let now = wall_ms(drive.channel);
+                    let front = judged.clone();
                     let recorded = drive.mailbox.v2_request(move |slot| {
                         let owner = slot.as_mut().ok_or("V2 not adopted")?;
                         if timed {
@@ -199,25 +193,26 @@ async fn run(lane: Arc<Lane>, drive: Arc<Drive>) {
                     }
                 }
             }
-            let observation = match &result {
-                Err(reason) if is_held => Some(HeldFront {
-                    message,
-                    queued_generation,
-                    ticket,
-                    reason: reason.clone(),
-                }),
+            let episode = match &result {
+                Err(error) if is_held => Some(hold_once::Episode::of(
+                    &drive.mailbox,
+                    drive.channel,
+                    &judged,
+                    error,
+                )),
                 _ => None,
             };
-            let change = HELD_FRONTS.record(drive.channel, observation);
+            let repeated = hold_once::record(drive.channel, episode) == Change::Repeated;
             if let Err(error) = &result
-                && (!is_held || change != Change::Repeated)
+                && !repeated
             {
                 tracing::warn!(channel_id = drive.channel, %error, "owner front not delivered");
             }
             // A front refused before any key for a reason a later look may clear waits for a real
             // wake (a turn boundary, new input, its pane's screen recovering) or its retry due.
+            // The same hold keeps the watch it has; its new probe is read once that watch ends.
             if is_held {
-                super::held_watch::watch(drive.clone(), message);
+                super::held_watch::rewatch(drive.clone(), message, repeated);
                 break;
             }
             crate::logging::intake_timing::finish_message(message, &result);
@@ -255,9 +250,8 @@ impl Deadline {
     }
 }
 
-/// Wait for the earlier queue settlement or hold check. Queue settlement wakes the drive;
-/// a successful hold check gets its wake through the finalizer's completion event.
-/// A failed queue tick retries after a delay so a pending deadline still takes effect.
+/// Wait for the earlier queue or hold deadline. Failed queue ticks retry after a delay.
+/// Queue settlement wakes the drive directly, while hold release wakes it through the finalizer.
 fn settle_at_deadline(
     lane: Arc<Lane>,
     drive: Arc<Drive>,
@@ -418,26 +412,97 @@ pub async fn grant_stalled_for_tests(mailbox: ChannelMailboxHandle, channel: u64
     .map(|(front, _)| front)
 }
 
-/// Pins a test channel's owner wall clock to the paused Tokio clock, from `start_ms`.
+/// Channel-scoped clocks for owner deadlines in tests.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_clock {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
+    use tokio::sync::{mpsc, watch};
 
-    static CLOCKS: LazyLock<Mutex<HashMap<u64, (u64, tokio::time::Instant)>>> =
-        LazyLock::new(Mutex::default);
+    enum Clock {
+        Tokio(u64, tokio::time::Instant),
+        Handoff {
+            time: watch::Receiver<u64>,
+            armed: mpsc::UnboundedSender<u64>,
+        },
+    }
 
+    static CLOCKS: LazyLock<Mutex<HashMap<u64, Clock>>> = LazyLock::new(Mutex::default);
+
+    /// Pins this channel's owner wall clock to the paused Tokio clock.
     pub fn pin(channel: u64, start_ms: u64) {
-        let at = (start_ms, tokio::time::Instant::now());
         CLOCKS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(channel, at);
+            .insert(channel, Clock::Tokio(start_ms, tokio::time::Instant::now()));
     }
 
     pub(super) fn now(channel: u64) -> Option<u64> {
         let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        let (start, at) = clocks.get(&channel)?;
+        let Clock::Tokio(start, at) = clocks.get(&channel)? else {
+            return None;
+        };
         Some(start + at.elapsed().as_millis() as u64)
+    }
+
+    pub(in crate::services::discord::queue_io::input_owner) fn handoff_now(
+        channel: u64,
+    ) -> Option<u64> {
+        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let Clock::Handoff { time, .. } = clocks.get(&channel)? else {
+            return None;
+        };
+        Some(*time.borrow())
+    }
+
+    pub struct HandoffClock {
+        channel: u64,
+        time: watch::Sender<u64>,
+        pub armed: mpsc::UnboundedReceiver<u64>,
+    }
+
+    impl HandoffClock {
+        pub fn advance_to(&self, now: u64) {
+            self.time.send_replace(now);
+        }
+    }
+
+    impl Drop for HandoffClock {
+        fn drop(&mut self) {
+            CLOCKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.channel);
+        }
+    }
+
+    /// Advances handoff retries independently of the runtime clock used for PostgreSQL I/O.
+    pub fn handoff(channel: u64, start_ms: u64) -> HandoffClock {
+        let (time, clock) = watch::channel(start_ms);
+        let (armed, registration) = mpsc::unbounded_channel();
+        CLOCKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(channel, Clock::Handoff { time: clock, armed });
+        HandoffClock {
+            channel,
+            time,
+            armed: registration,
+        }
+    }
+
+    pub(in crate::services::discord::queue_io::input_owner) fn handoff_wait(
+        channel: u64,
+        deadline: u64,
+    ) -> Option<impl Future<Output = bool>> {
+        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let Clock::Handoff { time, armed } = clocks.get(&channel)? else {
+            return None;
+        };
+        let (mut time, armed) = (time.clone(), armed.clone());
+        Some(async move {
+            let _ = armed.send(deadline);
+            time.wait_for(|now| *now >= deadline).await.is_ok()
+        })
     }
 }

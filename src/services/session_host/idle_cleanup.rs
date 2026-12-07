@@ -11,6 +11,15 @@ pub struct IdleCleanupRequest<'a> {
     pub prove_idle: ProveIdle<'a>,
 }
 
+pub struct IdleWorkspaceSweep<'a> {
+    pub logical_key: &'a str,
+    /// Current executions' pane IDs and their recorded launch labels.
+    pub current: &'a [(String, String)],
+    pub dispatch_in_flight: bool,
+    pub idle_for: std::time::Duration,
+    pub witness: &'a super::ServerWitness,
+}
+
 pub(super) fn support(kind: HostKind, capabilities: HostCapabilities) -> Result<(), &'static str> {
     match kind {
         HostKind::Tmux if capabilities.idle_cleanup => Ok(()),

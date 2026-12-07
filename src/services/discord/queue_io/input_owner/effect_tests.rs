@@ -101,6 +101,118 @@ fn cold_claude_first_prompt_is_one_owner_attempt() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_workspace_trust_key_held_by_tmux_keeps_original_custody() {
+    use crate::services::claude_tui::readiness::tests::Rig;
+    use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
+
+    const CHANNEL: u64 = 8_653_001;
+    const ATTEMPT: &str = "workspace-trust-first-key";
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _policy = owner_input::force_pre_key_hold_for_test(CHANNEL);
+    let rig = Rig::new();
+    let tmux = Fixture::after_shared_test_env_lock();
+    let pane = tmux.session_with_screen(
+        &rig.session,
+        &format!(
+            "Accessing workspace:\r\n\r\n{}/trust-fixture\r\n\r\nQuick safety check\r\n\r\n❯ No, exit\r\n  Yes, I trust this folder\r\n\r\nEnter to confirm · Esc to cancel\r\n",
+            dirs::home_dir().unwrap().display()
+        ),
+    );
+    let replacement = tmux.tmux(&[
+        "split-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        &pane,
+        &tmux.receiver("replacement"),
+    ]);
+    let result_file = tmux.root.path().join("trust-key-result");
+    tmux.prepend_shim_commands(&format!(
+        r#"if [ "$2" = if-shell ]; then
+  "$0" select-pane -t '{replacement}' || exit $?
+  result=$('{real}' -L '{socket}' "$@") || exit $?
+  printf '%s\n' "$result" | tee '{result_file}'
+  exit
+fi"#,
+        real = tmux.real.display().to_string().replace('\'', "'\\''"),
+        socket = tmux.socket,
+        result_file = result_file.display(),
+    ));
+
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(CHANNEL));
+    v2_cold_fixture(
+        &mailbox,
+        root.path().join("runtime/workspace-trust.json"),
+        json!({"nonce":ATTEMPT,"provider":"claude",
+            "target":{"host":"tmux","owner":rig.session,"root":rig.ctx.owner_runtime_root,
+                      "execution_nonce":rig.ctx.execution_nonce},
+            "source":{"kind":"pre_source","expected_session_id":null,
+                "expected_transcript":null,"binding_watermark":null}}),
+        "original waiting for workspace trust".into(),
+        CHANNEL,
+    )
+    .await
+    .unwrap();
+    let before = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    let leaf = cold_claude(
+        rig.session.clone(),
+        rig.path.display().to_string(),
+        0,
+        Arc::default(),
+    );
+    let inspect = mailbox.clone();
+    let completion = run(
+        &mailbox,
+        Arc::new(|| 10_000),
+        Box::new(move |frame| {
+            let result = leaf(frame);
+            let bootstrapping = tokio::runtime::Handle::current().block_on(
+                inspect.v2_request(|slot| Ok(slot.as_ref().unwrap().bootstrapping(ATTEMPT))),
+            )?;
+            assert!(bootstrapping, "payload-start must not have run");
+            result
+        }),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(result_file)
+            .unwrap_or_else(|error| panic!(
+                "tmux never evaluated the startup key: {error}; {completion:?}"
+            ))
+            .trim(),
+        "PINNED_KEY_HELD"
+    );
+    for receiver in [rig.session.as_str(), "replacement"] {
+        assert!(
+            std::fs::read(tmux.root.path().join(receiver).join("received"))
+                .unwrap_or_default()
+                .is_empty(),
+            "{receiver} received a key"
+        );
+    }
+    // Only a matching NotSentProof lets run settle the attempt as NotSent.
+    assert!(
+        matches!(completion, Completion::NotSent(_)),
+        "{completion:?}"
+    );
+    let after = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert!(after["head_injection"].is_null(), "{after}");
+    assert_eq!(after["items"], before["items"]);
+    assert_eq!(after["items"][0], before["head_injection"]["original"]);
+}
+
 /// A scripted busy Claude pane with `composer` typed in it and `chip` shown in its box instead.
 fn drafted_pane(composer: &str, chip: Option<&str>) -> tempfile::TempDir {
     let root =

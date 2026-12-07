@@ -132,7 +132,7 @@ impl<const INTRODUCED: bool> HoldSource for Holds<INTRODUCED> {
 }
 
 fn fixture() -> BootSessionHosts {
-    let config = SessionHostsConfig {
+    let config = crate::config::session_hosts::SessionHostsConfig {
         herdr: serde_json::from_value(serde_json::json!({
             "endpoints": {"one": {
                 "execution_node": "test-node", "socket_path": "/fixture/herdr.sock",
@@ -141,7 +141,7 @@ fn fixture() -> BootSessionHosts {
             "channels": {"41": "one"}
         }))
         .unwrap(),
-        ..SessionHostsConfig::default()
+        ..Default::default()
     };
     Projection {
         hosts: config,

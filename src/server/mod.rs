@@ -12,10 +12,13 @@ pub(crate) mod multinode_regression;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
 mod outbox_retry_policy;
+mod outbox_terminal_release;
 pub(crate) mod outbox_worker;
+mod policy_tick;
 mod policy_tick_logging;
 use outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
 use outbox_worker::message_outbox_loop;
+mod rate_limit_fetch;
 mod rate_limit_headers;
 mod rate_limit_profiles;
 mod rate_limit_sync;
@@ -359,6 +362,14 @@ pub(crate) async fn run(
     );
     worker_registry.run_boot_only_steps().await?;
     worker_registry.start_after_boot_reconcile()?;
+    #[cfg(unix)]
+    if let Some(pool) = pg_pool.clone() {
+        crate::services::session_host::idle_workspaces::spawn(
+            pool,
+            crate::config::session_hosts::local_node(),
+            config.session_hosts.herdr.idle_workspace_minutes,
+        );
+    }
     if modules.dashboard {
         routes::receipt::spawn_token_analytics_cache_prewarm();
     }
@@ -401,297 +412,6 @@ pub(crate) async fn run(
     )
     .await?;
     Ok(())
-}
-
-/// Fires OnTick30s each tick, OnTick1min every 2nd and OnTick5min every 10th, but a tick that
-/// misses the advisory lock skips all three. Tiers run in turn: a slow one delays the next tick.
-async fn policy_tick_loop(
-    engine: PolicyEngine,
-    pg_pool: Option<Arc<PgPool>>,
-    cluster_runtime: Option<node_registry::ClusterRuntime>,
-    shutdown: Option<Arc<AtomicBool>>,
-    // `None` only without Discord providers; the cleanup replay then converges its
-    // PostgreSQL side and skips the in-memory teardown, as there is no runtime to tear down.
-    health_registry: Option<Arc<HealthRegistry>>,
-) {
-    tracing::info!("[policy-tick] 3-tier tick started: 30s / 1min / 5min");
-
-    let mut count = 0u64;
-    let mut tick_logging = policy_tick_logging::TickLogging::default();
-    let mut leader_epoch_slo_api_friction_pending = true;
-
-    if shutdown
-        .as_ref()
-        .is_some_and(|flag| flag.load(Ordering::Acquire))
-    {
-        tracing::info!("[policy-tick] shutdown requested before leader-epoch kickstart");
-        return;
-    }
-
-    if let Some(runtime) = cluster_runtime.as_ref()
-        && !runtime.is_leader()
-    {
-        tracing::warn!(
-            instance_id = runtime.instance_id(),
-            "[policy-tick] self-fenced before leader-epoch kickstart after cluster leadership was lost"
-        );
-        return;
-    }
-
-    if should_run_slo_api_friction_aggregation(count, leader_epoch_slo_api_friction_pending)
-        && run_leader_epoch_slo_api_friction_kickstart(&engine, pg_pool.as_deref()).await
-    {
-        leader_epoch_slo_api_friction_pending = false;
-    }
-
-    let mut interval_30s = tokio::time::interval(Duration::from_secs(30));
-
-    // Skip the immediate first tick.
-    interval_30s.tick().await;
-
-    loop {
-        interval_30s.tick().await;
-        count += 1;
-
-        if shutdown
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Acquire))
-        {
-            tracing::info!("[policy-tick] shutdown requested");
-            break;
-        }
-
-        if let Some(runtime) = cluster_runtime.as_ref()
-            && !runtime.is_leader()
-        {
-            tracing::warn!(
-                instance_id = runtime.instance_id(),
-                "[policy-tick] self-fenced after cluster leadership was lost"
-            );
-            break;
-        }
-
-        let advisory_lock = if let Some(pool) = pg_pool.as_deref().or_else(|| engine.pg_pool()) {
-            match try_acquire_pg_singleton_lock(pool, POLICY_TICK_ADVISORY_LOCK_ID, "policy-tick")
-                .await
-            {
-                Ok(Some(conn)) => Some(conn),
-                Ok(None) => {
-                    tracing::debug!("[policy-tick] skipped: advisory lock held elsewhere");
-                    continue;
-                }
-                Err(error) => {
-                    tracing::warn!("[policy-tick] advisory lock failed: {error}");
-                    continue;
-                }
-            }
-        } else {
-            None
-        };
-
-        let ran_slo_api_friction_this_tick = if should_run_slo_api_friction_aggregation(
-            count,
-            leader_epoch_slo_api_friction_pending,
-        ) {
-            let reason = if leader_epoch_slo_api_friction_pending {
-                "leader_epoch_retry"
-            } else {
-                "five_min_tick"
-            };
-            run_slo_api_friction_aggregation_tick(&engine, pg_pool.as_deref(), reason).await;
-            leader_epoch_slo_api_friction_pending = false;
-            true
-        } else {
-            false
-        };
-
-        // ── 30s tier: every tick ── (#134: fire by name for dynamic hook binding)
-        fire_tick_hook_by_name_with_pg(
-            &engine,
-            pg_pool.as_deref(),
-            &mut tick_logging,
-            "OnTick30s",
-            "30s",
-        )
-        .await;
-
-        // ── 1min tier: every 2nd tick (60s) ──
-        if count % 2 == 0 {
-            // Before OnTick1min, so the auto-queue tick sees what was just handed off.
-            if let Some(pool) = pg_pool.as_deref().or_else(|| engine.pg_pool())
-                && let Err(error) =
-                    crate::services::auto_queue::route::hand_off_auto_campaigns_pg(pool, &engine)
-                        .await
-            {
-                tracing::warn!("[policy-tick] campaign handoff failed: {error}");
-            }
-            fire_tick_hook_by_name_with_pg(
-                &engine,
-                pg_pool.as_deref(),
-                &mut tick_logging,
-                "OnTick1min",
-                "1min",
-            )
-            .await;
-            if let Some(pool) = pg_pool.as_deref().or_else(|| engine.pg_pool()) {
-                match crate::services::stale_turn_reconciler::reconcile_stale_turns_pg(
-                    pool,
-                    stale_sweep_port(health_registry.as_deref()),
-                    crate::services::engine_runtime::health_port::AxisBSite::PolicyTickStaleSweep,
-                    crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name,
-                )
-                .await
-                {
-                    Ok(reconciled) if reconciled > 0 => {
-                        tracing::warn!(
-                            reconciled,
-                            "[policy-tick] reconciled stale busy sessions blocking mailbox injection"
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            "[policy-tick] stale busy session reconcile failed: {error}"
-                        );
-                    }
-                }
-
-                // Resume post-commit cleanup a previous process left owed; this is how a
-                // restarted process converges residual provider sessions and slot tokens.
-                match crate::services::auto_queue::cleanup_tasks::replay_pending_run_cleanup_tasks_pg(
-                    engine.slot_row_guard(),
-                    crate::services::engine_runtime::health_port::slot_runtime_health(
-                        health_registry.clone(),
-                    ),
-                    pool,
-                )
-                .await
-                {
-                    Ok(stats) if stats.touched() => {
-                        tracing::warn!(
-                            drained = stats.drained,
-                            completed = stats.completed,
-                            dead_lettered = stats.dead_lettered,
-                            unrecorded_failures = stats.unrecorded_failures,
-                            "[policy-tick] replayed auto-queue run cleanup tasks left by an earlier process"
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            "[policy-tick] auto-queue run cleanup replay failed: {error}"
-                        );
-                    }
-                }
-
-                match crate::reconcile::reconcile_auto_queue_pending_delivery_orphans_pg(pool).await
-                {
-                    Ok(stats) if stats.touched() => {
-                        tracing::info!(
-                            candidates = stats.candidates,
-                            requeued_notify = stats.requeued_notify,
-                            skipped = stats.skipped,
-                            "[policy-tick] auto-queue pending delivery orphan reconcile repaired notify rows"
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            "[policy-tick] auto-queue pending delivery orphan reconcile failed: {error}"
-                        );
-                    }
-                }
-            }
-        }
-
-        // ── 5min tier: every 10th tick (300s) ──
-        if is_five_min_policy_tick(count) {
-            fire_tick_hook_by_name_with_pg(
-                &engine,
-                pg_pool.as_deref(),
-                &mut tick_logging,
-                "OnTick5min",
-                "5min",
-            )
-            .await;
-            refresh_memory_health_for_five_min_tick().await;
-            cleanup_stale_pending_queue_tmp_files_for_five_min_tick().await;
-            if let Some(pool) = pg_pool.as_deref().or_else(|| engine.pg_pool()) {
-                crate::dispatch::replay_marked_dispatch_completions_pg(&engine, pool).await;
-                // Keep idempotency_keys bounded (24h TTL).
-                match crate::db::idempotency::gc_expired(pool).await {
-                    Ok(0) => {}
-                    Ok(deleted) => {
-                        tracing::info!(
-                            deleted,
-                            "[policy-tick] idempotency_keys GC swept expired rows"
-                        );
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            error = %error,
-                            "[policy-tick] idempotency_keys GC failed"
-                        );
-                    }
-                }
-            }
-            if !ran_slo_api_friction_this_tick {
-                run_slo_api_friction_aggregation_tick(&engine, pg_pool.as_deref(), "five_min_tick")
-                    .await;
-            }
-            let slo_pool = pg_pool.as_deref().or_else(|| engine.pg_pool());
-            if let Some(pool) = slo_pool {
-                match crate::reconcile::reconcile_completed_queue_review_drift_pg(pool, &engine)
-                    .await
-                {
-                    Ok(recovered) if recovered > 0 => {
-                        tracing::info!(
-                            recovered,
-                            "[policy-tick] completed queue review drift recovered cards"
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            "[policy-tick] completed queue review drift reconcile failed: {error}"
-                        );
-                    }
-                }
-
-                match crate::reconcile::reconcile_dispatch_delivery_events_pg(pool).await {
-                    Ok(stats) if stats.touched() => {
-                        tracing::warn!(
-                            mismatch_count = stats.mismatch_count,
-                            missing_typed = stats.missing_typed,
-                            notified_status_mismatch = stats.notified_status_mismatch,
-                            missing_kv_meta = stats.missing_kv_meta,
-                            "[policy-tick] dispatch delivery event reconcile found mismatches"
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            "[policy-tick] dispatch delivery event reconcile failed: {error}"
-                        );
-                    }
-                }
-            }
-
-            // Also fire legacy OnTick for backward compat
-            fire_tick_hook_by_name_with_pg(
-                &engine,
-                pg_pool.as_deref(),
-                &mut tick_logging,
-                "OnTick",
-                "legacy",
-            )
-            .await;
-        }
-
-        if let Some(conn) = advisory_lock {
-            release_pg_singleton_lock(conn, POLICY_TICK_ADVISORY_LOCK_ID, "policy-tick").await;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -987,49 +707,6 @@ mod policy_tick_schedule_tests {
     }
 }
 
-/// Fetch rate limits from the OpenAI API via the models endpoint (free, read-only).
-/// Parses `x-ratelimit-*` response headers into bucket format.
-async fn fetch_openai_rate_limits(api_key: &str) -> Result<Vec<serde_json::Value>, anyhow::Error> {
-    use self::rate_limit_headers::{parse_header_i64, parse_header_reset};
-
-    let client = reqwest::Client::new();
-    let resp = client
-        .get("https://api.openai.com/v1/models")
-        .header("authorization", format!("Bearer {api_key}"))
-        .send()
-        .await?;
-
-    let headers = resp.headers().clone();
-    let mut buckets = Vec::new();
-
-    if let Some(limit) = parse_header_i64(&headers, "x-ratelimit-limit-requests") {
-        let remaining =
-            parse_header_i64(&headers, "x-ratelimit-remaining-requests").unwrap_or(limit);
-        let reset = parse_header_reset(&headers, "x-ratelimit-reset-requests");
-        buckets.push(serde_json::json!({
-            "name": "requests",
-            "limit": limit,
-            "used": limit - remaining,
-            "remaining": remaining,
-            "reset": reset,
-        }));
-    }
-
-    if let Some(limit) = parse_header_i64(&headers, "x-ratelimit-limit-tokens") {
-        let remaining = parse_header_i64(&headers, "x-ratelimit-remaining-tokens").unwrap_or(limit);
-        let reset = parse_header_reset(&headers, "x-ratelimit-reset-tokens");
-        buckets.push(serde_json::json!({
-            "name": "tokens",
-            "limit": limit,
-            "used": limit - remaining,
-            "remaining": remaining,
-            "reset": reset,
-        }));
-    }
-
-    Ok(buckets)
-}
-
 #[cfg(test)]
 mod rate_limit_header_tests {
     use super::rate_limit_headers::{
@@ -1052,72 +729,9 @@ mod rate_limit_header_tests {
     }
 }
 
-fn push_claude_oauth_usage_bucket(
-    buckets: &mut Vec<serde_json::Value>,
-    bucket: &serde_json::Value,
-    label: &str,
-    utilization_field: &str,
-) {
-    let Some(utilization) = bucket
-        .get(utilization_field)
-        .and_then(serde_json::Value::as_f64)
-    else {
-        return;
-    };
-    let resets_at = bucket
-        .get("resets_at")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    // Also report used/limit, but keep the precise `utilization` so the dispatch gate
-    // cannot round 99.5% into a false 100% saturation.
-    let limit = 100i64;
-    let used = utilization.floor().clamp(0.0, 100.0) as i64;
-    let reset_ts = chrono::DateTime::parse_from_rfc3339(resets_at)
-        .map(|dt| dt.timestamp())
-        .unwrap_or(0);
-
-    buckets.push(serde_json::json!({
-        "name": label,
-        "limit": limit,
-        "used": used,
-        "remaining": limit - used,
-        "utilization": utilization,
-        "reset": reset_ts,
-    }));
-}
-
-fn parse_claude_oauth_usage_buckets(data: &serde_json::Value) -> Vec<serde_json::Value> {
-    let mut buckets = Vec::new();
-    for (key, label) in [("five_hour", "5h"), ("seven_day", "7d")] {
-        if let Some(bucket) = data.get(key) {
-            push_claude_oauth_usage_bucket(&mut buckets, bucket, label, "utilization");
-        }
-    }
-    if let Some(bucket) = data
-        .get("limits")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|limits| {
-            limits.iter().find(|bucket| {
-                bucket.get("kind").and_then(serde_json::Value::as_str) == Some("weekly_scoped")
-                    && bucket
-                        .pointer("/scope/model/display_name")
-                        .and_then(serde_json::Value::as_str)
-                        == Some("Fable")
-                    && bucket
-                        .get("percent")
-                        .and_then(serde_json::Value::as_f64)
-                        .is_some()
-            })
-        })
-    {
-        push_claude_oauth_usage_bucket(&mut buckets, bucket, "7d Fable", "percent");
-    }
-    buckets
-}
-
 #[cfg(test)]
 mod claude_oauth_usage_tests {
-    use super::parse_claude_oauth_usage_buckets;
+    use super::rate_limit_fetch::parse_claude_oauth_usage_buckets;
 
     #[test]
     fn maps_fable_weekly_scoped_limit_without_synthesizing_missing_sonnet() {
@@ -1137,6 +751,9 @@ mod claude_oauth_usage_tests {
         assert_eq!(buckets.len(), 3);
         assert_eq!(buckets[2]["name"], "7d Fable");
         assert_eq!(buckets[2]["used"], 55);
+        assert_eq!(buckets[2]["limit"], 100);
+        assert_eq!(buckets[2]["remaining"], 45);
+        assert_eq!(buckets[2]["reset"], 1_785_196_800);
     }
 
     #[test]
@@ -1193,86 +810,8 @@ mod claude_oauth_usage_tests {
     }
 }
 
-async fn fetch_codex_oauth_usage(token: &str) -> Result<Vec<serde_json::Value>, anyhow::Error> {
-    let client = reqwest::Client::new();
-    let resp = client
-        .get("https://chatgpt.com/backend-api/codex/usage")
-        .header("authorization", format!("Bearer {token}"))
-        .header("user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-        .header("accept", "application/json")
-        .send()
-        .await?;
-
-    if !resp.status().is_success() {
-        return Err(anyhow::anyhow!(
-            "Codex usage API returned {}",
-            resp.status()
-        ));
-    }
-
-    let data: serde_json::Value = resp.json().await?;
-    Ok(parse_codex_oauth_usage_buckets(&data))
-}
-
 fn measured_quota_percent(value: Option<f64>) -> Option<f64> {
     value.filter(|value| value.is_finite() && *value >= 0.0)
-}
-
-fn parse_codex_oauth_usage_buckets(data: &serde_json::Value) -> Vec<serde_json::Value> {
-    let mut buckets = Vec::new();
-
-    if let Some(rl) = data.get("rate_limit") {
-        for (window_key, default_label) in [("primary_window", "5h"), ("secondary_window", "7d")] {
-            if let Some(window) = rl.get(window_key).filter(|window| window.is_object()) {
-                let used_percent = measured_quota_percent(window["used_percent"].as_f64());
-                let window_seconds = window.get("limit_window_seconds").and_then(|v| v.as_i64());
-                let reset_at = window["reset_at"].as_i64().filter(|value| {
-                    *value > 0 && chrono::DateTime::from_timestamp(*value, 0).is_some()
-                });
-
-                let label = match window_seconds {
-                    Some(1..=18_000) => "5h",
-                    Some(18_001..=86_400) => "1d",
-                    Some(86_401..) => "7d",
-                    _ => default_label,
-                };
-
-                let limit = 100i64;
-                let used = used_percent.map(|value| value.round() as i64);
-
-                buckets.push(serde_json::json!({
-                    "name": label,
-                    "limit": limit,
-                    "used": used,
-                    "remaining": used.map(|value| limit - value),
-                    "reset": reset_at,
-                }));
-            }
-        }
-    }
-
-    buckets
-}
-
-#[cfg(test)]
-mod codex_oauth_usage_tests {
-    use super::parse_codex_oauth_usage_buckets;
-    use serde_json::json;
-
-    #[test]
-    fn quota_contract_preserves_measured_zero_and_unknown_usage() {
-        let buckets = parse_codex_oauth_usage_buckets(&json!({"rate_limit": {
-            "primary_window": {"limit_window_seconds": 18000, "used_percent": 0, "reset_at": 1796342400},
-            "secondary_window": {"limit_window_seconds": 604800, "reset_at": 0}
-        }}));
-        assert_eq!(
-            buckets,
-            vec![
-                json!({"name":"5h", "limit":100, "used":0, "remaining":100, "reset":1796342400}),
-                json!({"name":"7d", "limit":100, "used":null, "remaining":null, "reset":null}),
-            ]
-        );
-    }
 }
 
 /// A `message_outbox` row claimed (up to 10 per batch) for in-process Discord delivery.
@@ -1304,73 +843,16 @@ enum MessageOutboxLeaseUpdateError {
     },
 }
 
-fn is_terminal_turn_delivery_outbox_source(source: &str) -> bool {
-    matches!(source, "headless_turn" | "turn_bridge_tmux_handoff")
-}
-
-#[cfg(test)]
-fn session_can_be_released_for_terminal_outbox_failure(
-    session_key: Option<&str>,
-    failed_outbox_session_key: Option<&str>,
-    active_turn_delivery_outbox_id: Option<i64>,
-    failed_outbox_id: i64,
-) -> bool {
-    let session_key_matches = match failed_outbox_session_key
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(failed_session_key) => session_key == Some(failed_session_key),
-        None => true,
-    };
-
-    session_key_matches && active_turn_delivery_outbox_id == Some(failed_outbox_id)
-}
-
-async fn release_session_for_terminal_outbox_failure(
-    pg_pool: &PgPool,
-    channel_id_str: &str,
-    outbox_id: i64,
-) -> Result<u64, sqlx::Error> {
-    // Keep these predicates in sync with
-    // `session_can_be_released_for_terminal_outbox_failure`.
-    let result = sqlx::query(
-        "WITH lock_guard AS (
-            SELECT pg_advisory_xact_lock(1752, hashtext($1))
-         ),
-         failed_outbox AS (
-            SELECT id, session_key
-              FROM message_outbox
-             WHERE id = $2
-         )
-         UPDATE sessions
-            SET status = 'idle',
-                active_turn_delivery_outbox_id = NULL
-           FROM failed_outbox, lock_guard
-          WHERE sessions.thread_channel_id = $1
-            AND sessions.status IN ('turn_active', 'working')
-            AND sessions.active_turn_delivery_outbox_id = failed_outbox.id
-            AND (
-                failed_outbox.session_key IS NULL
-                OR failed_outbox.session_key = ''
-                OR sessions.session_key = failed_outbox.session_key
-            )",
-    )
-    .bind(channel_id_str)
-    .bind(outbox_id)
-    .execute(pg_pool)
-    .await?;
-
-    Ok(result.rows_affected())
-}
-
 #[cfg(test)]
 mod message_outbox_retry_tests {
     use super::outbox_delivery_alert::outbox_alert_snippet;
     use super::outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
-    use super::{
-        MessageOutboxLeaseUpdateError, drain_message_outbox_batch_once,
-        is_terminal_turn_delivery_outbox_source, mark_message_outbox_sent_pg,
+    use super::outbox_terminal_release::{
+        is_terminal_turn_delivery_outbox_source,
         session_can_be_released_for_terminal_outbox_failure,
+    };
+    use super::{
+        MessageOutboxLeaseUpdateError, drain_message_outbox_batch_once, mark_message_outbox_sent_pg,
     };
     use sqlx::Row as _;
 
@@ -2011,42 +1493,10 @@ where
                         row.claimed_at,
                     )
                     .await;
-                    // Release only terminal turn-delivery rows, and only while the session
-                    // still points at this row (no newer turn has taken the channel).
-                    if failed_update.is_ok() && is_terminal_turn_delivery_outbox_source(&row.source)
-                    {
-                        if let Some(channel_id_str) = row.target.strip_prefix("channel:") {
-                            let released_sessions =
-                                match release_session_for_terminal_outbox_failure(
-                                    pg_pool,
-                                    channel_id_str,
-                                    row.id,
-                                )
-                                .await
-                                {
-                                    Ok(count) => count,
-                                    Err(error) => {
-                                        tracing::warn!(
-                                            "[outbox] failed to release session for channel {} after msg {} failure: {}",
-                                            channel_id_str,
-                                            row.id,
-                                            error,
-                                        );
-                                        0
-                                    }
-                                };
-                            tracing::warn!(
-                                "[outbox] ❌ permanent delivery failure for channel {} (msg {}, released_sessions={}): {}",
-                                channel_id_str,
-                                row.id,
-                                released_sessions,
-                                error_text,
-                            );
-                        }
-                    }
-                    // After the release, so reporting never delays freeing the channel. The
-                    // destination is never notified: it may be the failing target itself.
                     if failed_update.is_ok() {
+                        outbox_terminal_release::release_session(pg_pool, row, &error_text).await;
+                        // After the release, so reporting never delays freeing the channel. The
+                        // destination is never notified: it may be the failing target itself.
                         outbox_delivery_alert::note_terminal_outbox_delivery_failure(
                             row,
                             &error_text,

@@ -4,6 +4,7 @@ use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
 pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
+mod previous_provider_session;
 pub(crate) use adk_discord::services::discord::agentdesk_config;
 use adk_discord::services::discord::answer_flush_barrier;
 #[cfg(unix)]
@@ -426,8 +427,6 @@ pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_ac
 pub(super) use bot_runtime::single_message_panel_enabled;
 #[cfg(test)]
 pub(super) use bot_runtime::status_update_interval;
-#[cfg(test)]
-pub(in crate::services::discord) use synthetic_headless_message_id::INTERNAL_MESSAGE_ID_START;
 pub(in crate::services::discord) use synthetic_headless_message_id::is_internal_message_id;
 /// Discord message length limit
 pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;

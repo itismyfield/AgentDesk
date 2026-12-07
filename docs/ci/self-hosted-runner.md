@@ -3,8 +3,11 @@
 The **Rust tests build and plan** job uses the self-hosted `adk-wsl-rust` label
 for pushes to main, manual dispatches, and pull requests from branches in this
 repository. The workflow routes fork pull requests to `ubuntu-latest`.
-Test workers consume the nextest archive on GitHub-hosted runners. **Lint runner**
-in PRs and **Main lint and non-lib tests** on main use `ubuntu-latest`.
+For same-repository PRs, the nextest scope and sweep workers, **Script checks runner**,
+and its guards, census, contracts, and contracts2 shards use the `adk-test` label on gcp3.
+Those jobs use `ubuntu-latest` for fork PRs. Main uses `ubuntu-latest` for nextest
+workers and script checks. **Lint runner** in PRs and **Main lint and non-lib tests**
+on main also use `ubuntu-latest`.
 The separate **Main non-lib tests** job uses the self-hosted `adk-wsl-lint`
 label for main pushes and manual dispatches. It runs the non-lib tests and
 doctests after lint succeeds.
@@ -30,9 +33,12 @@ rejected event fails the hook and causes ordinary success-gated steps to skip.
 An approved fork can supply changes to workflow code and runner selection.
 GitHub's runner still evaluates conditions such as `if: always()` after a hook
 failure. The approval review is therefore part of the trust boundary. The
-start hook adds defense in depth. Deployment depends on a dedicated unprivileged
-runner account with its own home, toolchains, and build target, without access
-to operator credentials, runtime files, or privilege escalation.
+start hook adds defense in depth. Runner services use the dedicated `adk-ci`
+account and keep worktrees and build targets separate per runner. On gcp3 the
+account has Docker access to start PostgreSQL for `adk-test`. Each runner's `.env`
+sets a unique `POSTGRES_SERVICE_PORT` and `POSTGRES_SERVICE_CONTAINER`. Start and stop
+require both settings on self-hosted runners. Hosted jobs default to port 5432
+and container `agentdesk-postgres`.
 
 See [GitHub's fork approval documentation](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)
 and [guidance for self-hosted runners](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners).

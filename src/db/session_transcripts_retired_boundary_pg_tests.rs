@@ -54,6 +54,81 @@ fn entry(turn_id: &str) -> PersistSessionTranscript<'_> {
 }
 
 #[tokio::test]
+async fn clear_prompt_context_survives_upgrade_and_expires_at_the_next_legacy_clear_pg()
+-> Result<()> {
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "agentdesk_clear_context_upgrade",
+        "older and newer channel clear writers",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let prior = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session: Some(PreviousProviderSession {
+            provider: "claude".into(),
+            session_id: "session-before-clear".into(),
+            path: None,
+        }),
+    };
+    let cleared_turn = PersistSessionTranscript {
+        user_message: "before clear",
+        ..entry("before-clear")
+    };
+    assert!(persist_turn_db(Some(&pool), cleared_turn).await?);
+    // The first version of the context writer stored the JSON without a generation tag.
+    let mut tx = begin_channel_clear_boundary_tx(&pool).await?;
+    lock_channel_transcript_clear_fence(&mut tx, CHANNEL).await?;
+    sqlx::query(
+        "INSERT INTO channel_session_clear_boundaries
+             (channel_id, cleared_at, cleared_through_id, clear_generation, recent_context)
+         SELECT $1, NOW(), COALESCE(MAX(id), 0), 1, $2
+         FROM session_transcripts WHERE channel_id = $1",
+    )
+    .bind(CHANNEL)
+    .bind(sqlx::types::Json(&prior))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let fresh = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::ContextSevered,
+        previous_session: None,
+    };
+    // The new process can pick up the pending reference even on a second boundary.
+    for repeat in [false, true] {
+        if repeat {
+            record_recent_context_boundary(Some(&pool), CHANNEL, &fresh).await?;
+        }
+        let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].user_message, "before clear");
+        assert_eq!(
+            boundary.unwrap().previous_session.unwrap().session_id,
+            "session-before-clear"
+        );
+    }
+    let fence = capture_channel_clear_fence(Some(&pool), CHANNEL).await;
+    assert!(
+        persist_turn_db_with_clear_fence(Some(&pool), entry("after-clear"), Some(fence)).await?
+    );
+    let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
+    assert!(boundary.is_none());
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].user_message, "fresh input");
+
+    // The pre-migration writer advances the fence while leaving the previous JSON in place.
+    record_channel_clear_boundary(Some(&pool), CHANNEL).await?;
+    let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
+    assert!(pairs.is_empty() && boundary.is_none());
+    record_recent_context_boundary(Some(&pool), CHANNEL, &fresh).await?;
+    let (_, boundary) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
+    assert!(boundary.unwrap().previous_session.is_none());
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn unresolved_retired_marker_preserves_general_clear_readers_and_turn_fences_pg() -> Result<()>
 {
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(

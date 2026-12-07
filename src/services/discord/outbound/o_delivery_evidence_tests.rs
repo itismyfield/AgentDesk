@@ -19,6 +19,14 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+tokio::task_local! {
+    pub static TERMINAL_READBACK_CHECKED: tokio::sync::mpsc::UnboundedSender<Instant>;
+}
+
+pub(super) fn notify_terminal_readback_checked(deadline: Instant) {
+    let _ = TERMINAL_READBACK_CHECKED.try_with(|checked| checked.send(deadline));
+}
+
 pub struct Port {
     pub messages: Mutex<Vec<SeenMessage>>,
     pub reads: AtomicUsize,

@@ -2,12 +2,44 @@ pub(super) use super::fixture_test_support::flush_dlq_tasks;
 use super::fixture_test_support::{EvidenceFrame, plan};
 use super::*;
 use crate::services::discord::inflight::{
-    InflightTurnIdentity, load_inflight_state, save_inflight_state,
+    InflightTurnIdentity, load_inflight_state, save_inflight_state, save_inflight_state_create_new,
 };
 use crate::services::discord::outbound::o_delivery_evidence::tests::{
-    Fixture, bounded, force_seam_stall,
+    Fixture, TERMINAL_READBACK_CHECKED, bounded, force_seam_stall,
 };
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use std::sync::atomic::Ordering;
+
+async fn plan_denial(
+    f: &Fixture,
+    shared: &Arc<SharedData>,
+    http: &Arc<serenity::Http>,
+    before: Option<InflightTurnState>,
+    delivered: bool,
+) {
+    let mut target = None;
+    let run = plan(f, shared, http, before, None, &mut target, false, (0, 0));
+    if delivered {
+        run.await;
+        return;
+    }
+
+    let (checked, mut readback) = tokio::sync::mpsc::unbounded_channel();
+    let run = TERMINAL_READBACK_CHECKED.scope(checked, run);
+    tokio::pin!(run);
+    let deadline = tokio::select! {
+        biased;
+        checked = await_within(readback.recv(), WAIT_CAP) => checked.expect("orphan receipt deadline"),
+        () = &mut run => panic!("terminal plan ended before checking the orphan's receipts"),
+    };
+    // The exact GET and the empty PG result have both been processed. Expire the evidence
+    // window, then let the plan finish and flush its DLQ writes with a running clock.
+    tokio::time::pause();
+    let expires = deadline + std::time::Duration::from_millis(2);
+    tokio::time::advance(expires.saturating_duration_since(tokio::time::Instant::now())).await;
+    tokio::time::resume();
+    run.await;
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn i7441b_actual_o_terminal_denials_and_true_orphans_pg() {
@@ -78,7 +110,7 @@ async fn i7441b_actual_o_terminal_denials_and_true_orphans_pg() {
                     .tmux_relay_coord(ChannelId::new(f.row.channel_id))
                     .confirmed_end_offset
                     .load(Ordering::Acquire);
-                plan(&f, &shared, &http, before, None, &mut None, false, (0, 0)).await;
+                plan_denial(&f, &shared, &http, before, delivered).await;
                 assert_eq!(
                     shared
                         .tmux_relay_coord(ChannelId::new(f.row.channel_id))
@@ -452,7 +484,7 @@ pub(super) async fn residual_frame_with_duration(
     };
     let mut before = f.row.clone();
     before.turn_start_offset = Some(turn_start);
-    save_inflight_state(&before).unwrap();
+    save_inflight_state_create_new(&before).unwrap();
     let authority = watcher_soft_terminal_has_turn_authority(
         Some(&before),
         f.row.tmux_session_name.as_deref().unwrap(),

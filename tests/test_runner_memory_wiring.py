@@ -11,6 +11,7 @@ BUILD = "Archive, list, compare and plan"
 PHASES = {
     "rust_build": [BUILD],
     "base_compare": ["Compare tests with the comparison base"],
+    "test_non_lib": ["Non-lib tests and doctests"],
     "pg15_owner_proof": ["PostgreSQL 15 exact owner proof"],
     "lint": ["just lint"],
     "scripts": ["Run script checks"],
@@ -18,7 +19,6 @@ PHASES = {
 }
 NIGHTLY_RELAY = "relay_authority_mutations_full"
 TARGETS = {"ci-pr.yml": set(PHASES), "ci-main.yml": {"rust_build", "lint", "scripts", "test_non_lib"}, "ci-nightly.yml": {"rust_build", NIGHTLY_RELAY}}
-PHASES["test_non_lib"] = ["Non-lib tests and doctests"]
 PHASES[NIGHTLY_RELAY] = PHASES["relay_authority_mutations"]
 NAMES = ["Start runner memory sampler", "Begin runner memory step", "End runner memory step", "Summarize runner memory", "Upload runner memory"]
 COMMANDS = dict(zip(NAMES[:4], ["start", 'begin "$MEMORY_STEP"', "end", "finish"]))

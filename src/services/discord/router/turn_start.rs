@@ -1,11 +1,10 @@
 use super::super::*;
 use super::response_format::retry_prompt_context::store;
 use crate::services::discord::session_runtime::load_session_runtime_state;
-use crate::services::discord::turn_bridge::retry_prompt_store;
+use crate::services::discord::turn_bridge::{emit_session_strategy_lifecycle, retry_prompt_store};
 use crate::services::observability::recovery_audit::RecoveryAuditRecord;
 use crate::services::observability::turn_lifecycle::{
-    SessionStrategyDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
-    provider_session_fingerprint,
+    SessionStrategyDetails, TurnEvent, provider_session_fingerprint,
 };
 use crate::services::turn_orchestrator::TurnAdmissionOrder;
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -61,7 +60,7 @@ impl HeadlessTurnReservation {
 }
 
 pub(super) fn discord_turn_id(channel_id: ChannelId, user_msg_id: MessageId) -> String {
-    format!("discord:{}:{}", channel_id.get(), user_msg_id.get())
+    crate::db::turns::discord_turn_id(channel_id.get(), user_msg_id.get())
 }
 
 #[cfg(test)]
@@ -382,74 +381,70 @@ pub(super) fn put_back_voluntary_feedback_reminder(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn emit_session_strategy_lifecycle(
+pub(super) async fn emit_planned_session_strategy(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     turn_id: &str,
     session_key: Option<&str>,
     dispatch_id: Option<&str>,
-    provider_session_id: Option<&str>,
-    reason: &'static str,
-    cli_was_just_spawned: bool,
-    recovery_message_count: Option<usize>,
+    (selection, host, provider, tmux): (
+        &(Option<String>, &'static str, Option<usize>),
+        &crate::services::turn_host::TurnHost,
+        &ProviderKind,
+        Option<&str>,
+    ),
 ) {
+    use crate::services::turn_host::{TurnHost, session_start_is_cold};
     let Some(pool) = shared.pg_pool.as_ref() else {
         return;
     };
+    let awaits_proof = matches!(host, TurnHost::Herdr(_) | TurnHost::Refused(_));
+    let Some(event) = planned_session_strategy_event(
+        awaits_proof,
+        selection.0.as_deref(),
+        selection.1,
+        selection.2,
+    ) else {
+        return;
+    };
+    if let TurnEvent::SessionResumed(details) = &event
+        && details.reason != "db_provider_session_restored"
+        && !session_start_is_cold(pool, provider, channel_id.get(), (session_key, tmux)).await
+    {
+        return;
+    }
+    emit_session_strategy_lifecycle(
+        Some(pool),
+        channel_id,
+        turn_id,
+        session_key,
+        dispatch_id,
+        event,
+    )
+    .await;
+}
+
+pub(super) fn planned_session_strategy_event(
+    awaits_proof: bool,
+    provider_session_id: Option<&str>,
+    reason: &'static str,
+    recovery_message_count: Option<usize>,
+) -> Option<TurnEvent> {
+    if awaits_proof {
+        return None;
+    }
     let provider_session_id = provider_session_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    if !should_emit_session_strategy_lifecycle(provider_session_id, reason, cli_was_just_spawned) {
-        return;
-    }
-    let resumed = provider_session_id.is_some();
-    let event = session_strategy_lifecycle_event(
+    let reason = match reason {
+        "selector_loaded" => "db_provider_session_restored",
+        _ => reason,
+    };
+    Some(session_strategy_lifecycle_event(
         provider_session_id,
         reason,
-        if resumed {
-            None
-        } else {
-            recovery_message_count
-        },
-    );
-    let summary = if resumed {
-        format!("selected resumed provider session strategy: {reason}")
-    } else {
-        format!("selected fresh provider session strategy: {reason}")
-    };
-    let mut emit = TurnLifecycleEmit::new(
-        turn_id.to_string(),
-        channel_id.get().to_string(),
-        event,
-        summary,
-    );
-    if let Some(session_key) = session_key.map(str::trim).filter(|value| !value.is_empty()) {
-        emit = emit.session_key(session_key.to_string());
-    }
-    if let Some(dispatch_id) = dispatch_id.map(str::trim).filter(|value| !value.is_empty()) {
-        emit = emit.dispatch_id(dispatch_id.to_string());
-    }
-    if let Err(error) = emit_turn_lifecycle(pool, emit).await {
-        tracing::warn!(
-            "failed to emit session strategy lifecycle event for turn {}: {error}",
-            turn_id
-        );
-    }
-}
-
-pub(super) fn should_emit_session_strategy_lifecycle(
-    provider_session_id: Option<&str>,
-    reason: &str,
-    cli_was_just_spawned: bool,
-) -> bool {
-    let resumed = provider_session_id.is_some_and(|value| !value.trim().is_empty());
-    if !resumed || cli_was_just_spawned {
-        return true;
-    }
-
-    // This reason is assigned only at the cold DB restore boundary where
-    // in-memory session_id was None before fetching the persisted provider id.
-    reason == "db_provider_session_restored"
+        recovery_message_count,
+    ))
 }
 
 pub(super) fn session_strategy_lifecycle_event(
@@ -465,15 +460,6 @@ pub(super) fn session_strategy_lifecycle_event(
             None => SessionStrategyDetails::fresh(reason),
         };
         TurnEvent::SessionFresh(details)
-    }
-}
-
-pub(super) fn cli_just_spawned_for_emit(tmux_session_name: Option<&str>) -> bool {
-    match tmux_session_name {
-        Some(name) if !name.trim().is_empty() => {
-            !crate::services::platform::tmux::has_session(name)
-        }
-        _ => true,
     }
 }
 

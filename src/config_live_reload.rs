@@ -478,13 +478,15 @@ mod tests {
             provider: "codex".to_string(),
             channels: crate::config::AgentChannels::new().with(
                 "claude",
-                crate::config::AgentChannel::Detailed(crate::config::AgentChannelConfig {
-                    id: Some(channel_id.to_string()),
-                    provider: Some("claude".to_string()),
-                    tui_hosting,
-                    runtime: runtime.map(str::to_string),
-                    ..crate::config::AgentChannelConfig::default()
-                }),
+                crate::config::AgentChannel::Detailed(Box::new(
+                    crate::config::AgentChannelConfig {
+                        id: Some(channel_id.to_string()),
+                        provider: Some("claude".to_string()),
+                        tui_hosting,
+                        runtime: runtime.map(str::to_string),
+                        ..crate::config::AgentChannelConfig::default()
+                    },
+                )),
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
@@ -493,6 +495,7 @@ mod tests {
             avatar_emoji: None,
             preferred_intake_node_labels: None,
             memory_group: None,
+            claude: Default::default(),
         }
     }
 
@@ -500,11 +503,11 @@ mod tests {
         let mut agent = test_agent_with_claude_channel("123", None, None);
         agent.channels.insert(
             "claude",
-            crate::config::AgentChannel::Detailed(crate::config::AgentChannelConfig {
+            crate::config::AgentChannel::Detailed(Box::new(crate::config::AgentChannelConfig {
                 name: Some(channel_name.to_string()),
                 provider: Some("claude".to_string()),
                 ..crate::config::AgentChannelConfig::default()
-            }),
+            })),
         );
         agent
     }

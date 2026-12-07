@@ -1,3 +1,4 @@
+import hashlib
 import re
 import unittest
 from pathlib import Path
@@ -5,6 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DISCORD_ID = re.compile(r"(?<![0-9])[0-9]{17,20}(?![0-9])")
+SEPARATED_DISCORD_ID = re.compile(r"(?<![0-9_])[0-9](?:_?[0-9]){16,19}(?![0-9_])")
+FORBIDDEN_STARTER_DISCORD_ID_SHA256 = "af5c0ed8868f0b41f4f806c7ce4963b2a8a81875334d6a0762131ff754cc2bcf"
 SPECIFIC_USER_HOME = re.compile(
     r"/Users/(?!REPLACE_ME\b|user\b|me\b|example\b)[A-Za-z0-9._-]+"
 )
@@ -15,12 +18,21 @@ class PortableDocsExamplesTests(unittest.TestCase):
         return (ROOT / relative_path).read_text(encoding="utf-8")
 
     def test_starter_example_config_uses_portable_placeholders(self):
-        text = self.read("agentdesk.example.yaml")
+        path = "agentdesk.example.yaml"
+        text = self.read(path)
 
         self.assertNotIn("mac-mini-release", text)
         self.assertNotIn("mac-book-release", text)
         self.assertNotIn("itismyfield", text)
-        self.assertNotIn("1469870512812462284", text)
+        candidates = set(DISCORD_ID.findall(text))
+        candidates.update(value.replace("_", "") for value in SEPARATED_DISCORD_ID.findall(text))
+        self.assertFalse(
+            any(
+                hashlib.sha256(value.encode()).hexdigest() == FORBIDDEN_STARTER_DISCORD_ID_SHA256
+                for value in candidates
+            ),
+            path,
+        )
         self.assertIn("example-main-node", text)
         self.assertIn("example-worker-node", text)
         self.assertIn("intake_routing:", text)
@@ -31,6 +43,16 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertEqual(text.count("shared_prompt:"), 1)
         self.assertNotIn("/IDENTITY.md", text)
 
+    def test_turn_lease_recovery_channel_example_uses_variable(self):
+        path = "docs/turn-lease-recovery.md"
+        self.assertTrue(
+            any(
+                line.startswith("agentdesk turn-lease inspect ") and line.endswith(' --channel-id "$CHANNEL_ID"')
+                for line in self.read(path).splitlines()
+            ),
+            path,
+        )
+
     def test_readme_cluster_snippet_uses_starter_node_names(self):
         text = self.read("README.md")
 
@@ -39,6 +61,15 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertIn("instance_id: example-main-node", text)
         self.assertIn("default_preferred_labels: [example-worker]", text)
         self.assertIn("operator-init-portable.py --root ~/.adk/release", text)
+
+    def test_tui_relay_plan_uses_portable_channel_id_examples(self):
+        text = self.read("docs/plans/tui-relay-e2e-stabilization.md")
+        source = next(line for line in text.splitlines() if "**Channel ID 소스**" in line)
+
+        self.assertIn("`agentdesk.yaml`이 canonical", source)
+        self.assertIn("`/api/discord/bindings`", source)
+        self.assertIn("검증용", source)
+        self.assertIsNone(re.search(r"\b\d{15,}\b", source))
 
     def test_relay_i20_uses_example_channel_id(self):
         section = self.read("docs/relay-state-contract.md").split("## I20.", 1)[1].split("\n## ", 1)[0]
@@ -58,6 +89,18 @@ class PortableDocsExamplesTests(unittest.TestCase):
             with self.subTest(path=relative_path):
                 text = self.read(relative_path)
                 self.assertIsNone(SPECIFIC_USER_HOME.search(text))
+
+    def test_session_naming_probe_uses_synthetic_discord_id(self):
+        text = self.read("docs/session-naming.design.md")
+        appendix = re.search(r"(?ms)^# 부록 D\.[^\n]*\n(.*?)^# 부록 E\.", text)
+        self.assertIsNotNone(appendix, "session naming probe appendix is missing")
+        discord_ids = set(DISCORD_ID.findall(appendix.group(1)))
+        # The long-label probe uses repeated digits to exercise byte limits.
+        discord_ids.difference_update({"1" * 20, "2" * 20})
+        self.assertTrue(
+            discord_ids == {"1234567890123456789"},
+            "the session naming probe must use the synthetic Discord ID throughout",
+        )
 
     def test_health_port_checklist_uses_synthetic_channel(self):
         text = self.read("docs/health-port-unification-checklist.md")

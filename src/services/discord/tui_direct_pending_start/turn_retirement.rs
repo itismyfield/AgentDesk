@@ -222,7 +222,7 @@ pub fn confirm_turn_channels(
         }
     };
     let retire = |channel| !takeover(channel) && retire(channel);
-    let policy = crate::services::tui_o::cutover::policy_channel;
+    let policy = crate::services::tui_o::cutover::writer_policy_channel;
     crate::services::tui_o::turn_mode::confirm_selected(config, owned, policy, retire)
 }
 

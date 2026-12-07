@@ -90,8 +90,10 @@ ResumePerson == Mode \in {"ready-resume-person-after", "ready-resume-no-quiet",
                           "ready-resume-restart-person", "ready-resume-restart-any-timeout",
                           "ready-resume-restart-durable-person", "ready-resume-restart-durable-no-quiet",
                           "ready-resume-restart-durable-turn", "ready-resume-restart-durable-turn-no-quiet"}
-Fresh == InputPreSource \/ ResumeHistory \/ Mode \in {"ready-fresh", "ready-clear", "ready-resume", "ready-late-dialog", "ready-preflight-only"}
-Dialog == Mode \in {"ready-late-dialog", "ready-preflight-only"}
+TrustBefore == Mode = "ready-trust-before"
+Trust == TrustBefore \/ Mode = "ready-trust-fixed"
+Dialog == Trust \/ Mode \in {"ready-late-dialog", "ready-preflight-only"}
+Fresh == InputPreSource \/ ResumeHistory \/ Dialog \/ Mode \in {"ready-fresh", "ready-clear", "ready-resume"}
 Permission == Mode \in {"ready-permission-later", "ready-permission-poison"}
 Race == Mode \in {"ready-race", "ready-no-revalidate"}
 Blind == Mode \in {"ready-unread", "ready-permanent-unread", "ready-draft-bypass", "ready-clear-unread"}
@@ -107,7 +109,8 @@ Suppressed == Mode \in {"ready-suppressed-stop", "ready-no-latch",
                         "ready-idle-restart-continuing", "ready-idle-restart-terminal-only"}
 NoLatch == Mode \in {"ready-no-latch", "ready-no-latch-compact"}
 CompactCompletion == Mode \in {"ready-compact-completion", "ready-compact-no-completion"}
-Compact == CompactCompletion \/ Mode \in {"ready-compact", "ready-busy-compact",
+DiscordCompact == Mode = "ready-discord-compact"
+Compact == DiscordCompact \/ CompactCompletion \/ Mode \in {"ready-compact", "ready-busy-compact",
                      "ready-suppressed-compact", "ready-no-latch-compact"}
 Initial ==
     [phase |-> IF Fresh THEN "Booting" ELSE "Running",
@@ -141,9 +144,14 @@ Initial ==
      restored |-> "no", notices |-> [i \in Ids |-> 0], badExpire |-> FALSE,
      compactPending |-> Compact, compacts |-> 0,
      compactFence |-> FALSE, compactEvidence |-> FALSE, compactReady |-> FALSE,
+     compactEpoch |-> IF DiscordCompact THEN 0 ELSE 1,
+     compactHost |-> "none",
+     compactKeys |-> 0, compactKeyEpoch |-> 0, compactResult |-> "pending",
+     compactPreservesTurn |-> TRUE,
      stashRoundTrips |-> 0,
      badIdleRunning |-> FALSE, badDraft |-> FALSE, badEarly |-> FALSE,
      dialog |-> IF Dialog THEN "Boot" ELSE "None", dialogKeys |-> 0,
+     trustNoEnter |-> FALSE, trustMoves |-> 0,
      permissionStage |-> 0, poisoned |-> FALSE,
      badCompact |-> FALSE, badContinuation |-> FALSE,
      ledgerCurrent |-> Mode # "ready-dual-stale-ledger",
@@ -212,11 +220,28 @@ ClearRetire ==
                      !.oldBinding = IF Mode = "ready-clear-split" THEN FALSE ELSE @,
                      !.oldCursor = IF Mode = "ready-clear-drop-cursor" THEN 0 ELSE @,
                      !.badClear = @ \/ ~r.clearProof]
-PollDialog ==
-    /\ Dialog /\ r.phase = "Booting"
+PollStartup ==
+    /\ ~Trust
     /\ r.dialog = "Boot" \/ (r.dialog = "Picker" /\ Mode # "ready-preflight-only")
     /\ r' = [r EXCEPT !.dialog = IF @ = "Boot" THEN "Picker" ELSE "Dismissed",
                      !.dialogKeys = IF r.dialog = "Picker" THEN @ + 1 ELSE @]
+PollTrust ==
+    /\ Trust
+    /\ CASE r.dialog = "Boot" ->
+               \E shown \in {"No", "Yes", "Unread"} : r' = [r EXCEPT !.dialog = shown]
+         [] r.dialog = "No" ->
+               IF TrustBefore
+               THEN r' = [r EXCEPT !.dialog = "Exited", !.dialogKeys = @ + 1, !.trustNoEnter = TRUE]
+               ELSE IF r.trustMoves < 5
+                    THEN r' = [r EXCEPT !.dialog = "Moved", !.trustMoves = @ + 1]
+                    ELSE r' = [r EXCEPT !.dialog = "Unread"]
+         [] r.dialog = "Moved" ->
+               \E shown \in {"Yes", "No", "Unread", "Replaced"} : r' = [r EXCEPT !.dialog = shown]
+         [] r.dialog = "Yes" -> r' = [r EXCEPT !.dialog = "Dismissed", !.dialogKeys = @ + 1]
+         [] OTHER -> FALSE
+PollDialog ==
+    /\ Dialog /\ r.phase = "Booting"
+    /\ PollStartup \/ PollTrust
 PermissionRecord ==
     /\ Permission /\ r.permissionStage < 3 /\ r.phase = "Running"
     /\ r' = [r EXCEPT !.permissionStage = @ + 1, !.terminal = 0,
@@ -472,22 +497,68 @@ RestartClaimed ==
 Replay(i) ==
     /\ Mode = "ready-replay" /\ r.q[i] = "done" /\ r.effects[i] = 1
     /\ r' = [r EXCEPT !.q[i] = "queued", !.awake = TRUE]
-CompactSubmit ==
-    /\ r.compactPending /\ r.head = 0 /\ r.draft = "Empty"
+RecordCompactStep(next) ==
+    [next EXCEPT !.compactPreservesTurn = @ /\
+        <<next.turn, next.inflight, next.q>> = <<r.turn, r.inflight, r.q>>]
+CompactApprove ==
+    /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = 0
+    /\ \E host \in {"tmux", "herdr"} :
+        r' = RecordCompactStep([r EXCEPT !.compactEpoch = r.epoch, !.compactHost = host])
+CompactReplaceExecution ==
+    /\ DiscordCompact /\ ~r.compactEvidence /\ r.compactEpoch = r.epoch
+    /\ r' = RecordCompactStep([r EXCEPT !.epoch = @ + 1])
+CompactRefuse ==
+    /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch # r.epoch
+    /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE,
+                     !.compactResult = IF r.compactKeys = 0 THEN "refused" ELSE "unknown"])
+CompactComposerReady ==
+    /\ r.draft = "Empty"
+    /\ IF r.compactHost = "herdr"
+          THEN ScreenIdle /\ ~r.modalOpen
+          ELSE Ready /\ r.head = 0
+CompactWriteText ==
+    /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = r.epoch
+    /\ CompactComposerReady /\ r.compactKeys = 0
+    /\ r' = RecordCompactStep([r EXCEPT !.compactKeys = 1, !.compactKeyEpoch = r.epoch])
+CompactResultUnknown ==
+    /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = r.epoch
+    /\ r.compactKeys = 1 \/ CompactComposerReady
+    /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE, !.compactResult = "unknown",
+                     !.compactKeys = @ + 1, !.compactKeyEpoch = r.epoch])
+CompactReadinessTimeout ==
+    /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = r.epoch
+    /\ r.compactKeys = 0 /\ ~CompactComposerReady
+    /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE, !.compactResult = "timeout"])
+AutoCompactSubmit ==
+    /\ r.head = 0 /\ r.draft = "Empty"
     /\ (Ready /\ r.terminal = r.turn /\ r.turn > 0) \/ Mode = "ready-busy-compact"
     /\ r' = [r EXCEPT !.compactPending = FALSE, !.compacts = @ + 1,
                      !.compactFence = CompactCompletion, !.compactReady = FALSE,
                      !.phase = "Running", !.turn = @ + 1, !.tail = "assistant", !.awake = FALSE,
                      !.badCompact = @ \/ r.phase # "Idle" \/ r.terminal # r.turn,
                      !.badContinuation = @ \/ (Suppressed /\ r.softStage < 5)]
+CompactSubmit ==
+    /\ r.compactPending /\ r.compactEpoch = r.epoch
+    /\ IF DiscordCompact
+          THEN /\ r.compactKeys = 1
+               /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE, !.compacts = 1,
+                                 !.compactKeys = 2, !.compactKeyEpoch = r.epoch,
+                                 !.compactResult = "sent"])
+          ELSE AutoCompactSubmit
 \* A local command finishes without a native assistant/turn-duration record.
 CompactCompletionEvidence ==
-    /\ CompactCompletion /\ r.compactFence /\ ~r.compactEvidence
-    /\ r' = [r EXCEPT !.compactEvidence = TRUE, !.phase = "Idle", !.tail = "local-output"]
+    /\ ~r.compactEvidence /\ r.compactEpoch = r.epoch
+    /\ IF DiscordCompact
+          THEN /\ r.compactKeys = 2 /\ r.compactResult \in {"sent", "unknown"}
+               /\ r' = RecordCompactStep([r EXCEPT !.compactEvidence = TRUE])
+          ELSE /\ CompactCompletion /\ r.compactFence
+               /\ r' = [r EXCEPT !.compactEvidence = TRUE, !.phase = "Idle", !.tail = "local-output"]
 FinishSelfCompactFence ==
-    /\ r.compactFence /\ r.compactEvidence /\ Mode # "ready-compact-no-completion"
+    /\ r.compactFence /\ r.compactEvidence /\ r.compactEpoch = r.epoch
+    /\ Mode # "ready-compact-no-completion"
     /\ r' = [r EXCEPT !.compactFence = FALSE, !.compactReady = TRUE, !.awake = TRUE]
 Next == AdoptAwaitedClear \/ RefuseAwaitedClear \/ RepairClearCertificate \/ InvalidateObservedCertificate \/ RestartClaimed \/ ClearRetire \/ CloseModal \/ WatchModal \/ WatchHeld \/ ChangeClearPending \/ PublishClearFile \/ CompactCompletionEvidence \/ FinishSelfCompactFence \/ PollDialog \/ PermissionRecord \/ SessionStart \/ Finish \/ Observe \/ Stop \/ OldStop \/ RecoverDraft \/ HumanClears \/
+        CompactApprove \/ CompactReplaceExecution \/ CompactRefuse \/ CompactWriteText \/ CompactResultUnknown \/ CompactReadinessTimeout \/
         SuppressStop \/ SoftSummary \/ LateAssistant \/
         NativeStart \/ Revoke \/ Submit \/ Restart \/ CompactSubmit \/ IdleWake \/ PersonTurn \/ PermissionMarker \/
         PreRestartSend \/ PersonLateSubmit \/ LateRecord \/ LostStart \/ RowEnd \/
@@ -519,8 +590,20 @@ ManagedDraftPreserved == ManagedStash =>
     (r.human /\ r.draft = "Person" /\
      r.stashRoundTrips = Cardinality({i \in Ids : r.effects[i] > 0}))
 NoEarlyInput == ~r.badEarly
+TrustNoEnterOnNo == ~r.trustNoEnter
+TrustConfirmAtMostOnce == r.dialogKeys <= 1
+TrustNoPayloadBeforeConfirm == Trust =>
+    (r.dialog # "Dismissed" => \A i \in Ids : r.writes[i] = 0)
+TrustConfirmedEventuallySends == Trust => (r.dialog = "Dismissed" ~> r.writes[1] = 1)
 NoClearAuthorityViolation == ~r.badClear
 CompactAfterStopIdle == ~r.badCompact
+CompactKeysUseApprovedExecution == r.compactKeys > 0 => r.compactKeyEpoch = r.compactEpoch
+CompactAtMostOnce == r.compacts <= 1 /\ r.compactKeys <= 2
+CompactUnverifiedNoKey == r.compactEpoch = 0 => r.compactKeys = 0
+CompactRefusalNoKey == r.compactResult \in {"refused", "timeout"} => r.compactKeys = 0
+CompactCompletedOnApprovedExecution == DiscordCompact /\ r.compactEvidence =>
+    (r.compactKeys = 2 /\ r.compactEpoch = r.epoch)
+CompactNoSyntheticTurn == r.compactPreservesTurn
 NoContinuationEarlyInput == ~r.badContinuation
 BusyKeyPlanPreserved == \A i \in Ids : r.busyWrites[i] > 0 =>
     (r.route[i] = "busy" /\ r.busyWrites[i] = 1 /\ r.busyKeys[i] = "paste,Enter")
