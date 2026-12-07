@@ -1,6 +1,65 @@
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::tui_o::{channel_policy::BootChannels, ownership::GatewayOwnership};
+use crate::test_support::wait::{WAIT_CAP, await_within};
+
+#[tokio::test]
+async fn owner_refresh_preserves_admission_when_runtime_pool_is_full_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::owner_refresh_preserves_admission_when_runtime_pool_is_full_pg"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = await_within(TestPostgresDb::create(), WAIT_CAP).await;
+    let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
+    let channel = 73_368_102;
+    await_within(
+        execution::tests::admission(&pool, "claude", channel, "mac-a"),
+        WAIT_CAP,
+    )
+    .await;
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-b"},
+        "agents": [{"id": "custody-agent", "name": "owner", "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
+        "tui_o": {"writer": {"channels": [channel]}}
+    }))
+    .unwrap();
+    let channels = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let provider = ProviderKind::Claude;
+    let permit = || {
+        cutover::boot_snapshot()
+            .unwrap()
+            .execution(channel)
+            .unwrap()
+            .permit
+    };
+    await_within(prepare(&provider, Some(&pool)), WAIT_CAP).await;
+    assert!(permit().is_ok(), "prepare should admit the local owner");
+
+    let mut checked_out = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        checked_out.push(await_within(pool.acquire(), WAIT_CAP).await.unwrap());
+    }
+    await_within(refresh(&provider, Some(&pool)), WAIT_CAP).await;
+    let refreshed = permit();
+    let health = pg_census::health_json(Some(&pool));
+
+    drop(checked_out);
+    drop(channels);
+    await_within(pool.close(), WAIT_CAP).await;
+    await_within(db.drop(), WAIT_CAP).await;
+    let executor = refreshed.map(|permit| permit.executor.clone());
+    assert_eq!(executor.as_deref(), Ok("mac-a"), "runtime pool is full");
+    assert_eq!(health["owner_refresh"]["attempts"], 1);
+    assert_eq!(health["owner_refresh"]["executions"], 1);
+    assert_eq!(
+        health["paths"]["owner_cleanup.execution_refresh"]["outcomes"]["success"],
+        1
+    );
+}
 
 #[tokio::test]
 async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
