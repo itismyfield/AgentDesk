@@ -2248,7 +2248,7 @@ need not match ordinary LoC churn.
 - `src/services/settings.rs` (giant review surface) — settings domain service extracted from
   the route layer in #1519. Keep follow-up changes bugfix-only unless the file
   is split further.
-- `src/services/routines/{store.rs (2844), migrated.rs (1286),
+- `src/services/routines/{store.rs (1377), migrated.rs (1286),
   discord_log.rs (1344), agent_executor.rs (1044)}` — durable routine storage,
   migrated launchd validation, Discord notification plumbing, and agent
   execution are the canonical scheduled JS routine surfaces. Split focused
@@ -2483,7 +2483,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/outbound/turn_output_controller.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
-- `src/services/discord/router/intake_dispatch.rs`
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
@@ -2505,7 +2504,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/qwen.rs`
 - `src/services/routines/agent_executor.rs`
 - `src/services/routines/discord_log.rs`
-- `src/services/routines/store.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
 - `src/services/tui_input/human_frame/history/v2/native.rs`
