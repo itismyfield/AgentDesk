@@ -315,7 +315,22 @@ fn pinned(
             PinnedInput::Enter => ["send-keys", "-t", target, "Enter"]
                 .map(String::from)
                 .into(),
+            PinnedInput::StartupKey { key, .. } => vec![
+                "send-keys".into(),
+                "-t".into(),
+                // The if-shell branch is parsed again. Keep the literal session ID.
+                format!("'{target}'"),
+                tmux_key_name(key).into(),
+            ],
         }
+    };
+    let startup = matches!(input, PinnedInput::StartupKey { .. });
+    let pin = match input {
+        PinnedInput::StartupKey { pane, .. } => pin.map(|owner| {
+            let prior = owner.as_ref().map_or("1", |(_, condition)| condition);
+            Some((pane.target(), pane.condition(prior)))
+        }),
+        _ => pin,
     };
     let result = match pin {
         Err(_) => KeyOutcome::Held,
@@ -346,12 +361,13 @@ fn pinned(
             let applied_command =
                 format!("{} ; display-message -p {applied}", args(&pane).join(" "));
             let held_command = format!("display-message -p {held}");
-            let predicate_target =
-                if !codex && crate::config::test_instance::environment::claude_login_enabled() {
-                    target
-                } else {
-                    &pane
-                };
+            let predicate_target = if startup
+                || (!codex && crate::config::test_instance::environment::claude_login_enabled())
+            {
+                target
+            } else {
+                &pane
+            };
             let args = [
                 "if-shell",
                 "-F",

@@ -41,7 +41,7 @@
 
 #8114의 `design-1.md`와 후속 `design-boundary-delta-1.md` 계약을 전제로 한다. `InputIdentity`, `CurrentSource::{Ready,AwaitedClear,Unknown}`, `ObserverOwnership`, 공통 ClaudeBusy operation과 기존 adapter의 key-time guard를 재설계하지 않는다. #8115의 기본 실행 노드 지정 에이전트 새 스레드 세션 수리가 완료된다는 것을 thread 방식의 전제로 둔다. 설계·fixture 준비는 병행 가능하고 channel 활성 호출은 #8114 착지 후 통합한다.
 
-이미 main이 충족한 것은 다시 만들지 않는다: 동일 루틴 스레드 재사용(`agent_executor.rs:1010`), JS complete/skip/pause의 턴 0(`runtime.rs:675-785`), claim/in-flight 중복 방지(`store/scheduled_claim.rs:12`, `routines/store.rs:544`), owner original/ticket custody(`agent_executor/owner_input.rs:200-283`), process attempt 백엔드 복원(`agent_executor/execution.rs:19-29`), 실행 결과 API·대시보드 요약(`routes/routines/handlers.rs:178-199`, `dashboard/src/components/dashboard/routineModel.ts`의 `summarizeRoutineRunResult`). 남은 것은 모드별 라우팅·게시 정책, channel Busy 참여/정산, 직접 command runner, 진단 가시성 및 호환 이전이다.
+이미 main이 충족한 것은 다시 만들지 않는다: 동일 루틴 스레드 재사용(`agent_executor.rs:1010`), JS complete/skip/pause의 턴 0(`runtime.rs:675-785`), claim/in-flight 중복 방지(`store/scheduled_claim.rs:12`, `routines/store.rs:549`), owner original/ticket custody(`agent_executor/owner_input.rs:200-283`), process attempt 백엔드 복원(`agent_executor/execution.rs:19-29`), 실행 결과 API·대시보드 요약(`routes/routines/handlers.rs:178-199`, `dashboard/src/components/dashboard/routineModel.ts`의 `summarizeRoutineRunResult`). 남은 것은 모드별 라우팅·게시 정책, channel Busy 참여/정산, 직접 command runner, 진단 가시성 및 호환 이전이다.
 
 ## 수용 계약과 턴 수의 의미
 
@@ -64,8 +64,8 @@ main은 Started 후 timeout/provider 오류에도 같은 run에서 새 턴을 �
 |---|---|---|--- | --- |
 | `routine_runtime_loop`의 runtime 구성 (`src/server/routine_runtime.rs`) | script registry, store, logger, executor 생성. timeout·headless_fresh_agents는 boot-bound | 구성 자체 없음 | flag 변경은 재시작 전 executor에 반영 안 됨  | 범위 밖: runtime 설정 생성; Mode/Policy 상수의 코드 출처 |
 | `routine_runtime_loop`의 시작 유예 (`src/server/routine_runtime.rs`); `routines/runtime.rs:115-123` | startup grace 동안 due claim만 보류, poll/recovery 지속. 지나간 slot은 due에 남음 | claim 전 없음 | startup_grace_secs live; 0이면 유예 없음  | 범위 밖: scheduler 부팅 유예; Admit 전 in-flight fence를 전제 |
-| `routines/store/scheduled_claim.rs:12`, `routines/store.rs:544` 예정 시작 | enabled·due·in_flight=NULL 행을 FOR UPDATE SKIP LOCKED, run UUID 생성+in_flight CAS. lease 1800초(:20) | 이후 runtime.rs:44-45 시작 로그 | strategy는 claim snapshot에 복사  | Init → Admit (정확한 run claim을 전제) |
-| `src/server/routes/routines/handlers.rs:400-491`; `routines/store.rs:445` run-now | 동일 in_flight guard, loader/이전 검증 후 claim, execute_claimed_script_run 공유 | :465 시작, :483 outcome, :485 failure streak | helpers.rs:99가 boot config flag 전달  | Init → 동일 공통 action; HTTP 경로 차이는 범위 밖 |
+| `routines/store/scheduled_claim.rs:12`, `routines/store.rs:549` 예정 시작 | enabled·due·in_flight=NULL 행을 FOR UPDATE SKIP LOCKED, run UUID 생성+in_flight CAS. lease 1800초(:20) | 이후 runtime.rs:44-45 시작 로그 | strategy는 claim snapshot에 복사  | Init → Admit (정확한 run claim을 전제) |
+| `src/server/routes/routines/handlers.rs:400-491`; `routines/store.rs:450` run-now | 동일 in_flight guard, loader/이전 검증 후 claim, execute_claimed_script_run 공유 | :465 시작, :483 outcome, :485 failure streak | helpers.rs:99가 boot config flag 전달  | Init → 동일 공통 action; HTTP 경로 차이는 범위 밖 |
 | `routines/runtime.rs:47-84,126-151` launchd 이전 검증 실패 | failed+paused(migration_invalid), 닫힌 run만 결과 반환 | :75 outcome 진단 | strategy/flag 무관, agent 턴 없음  | FailBeforeSubmit(migration_invalid), paused 표시는 SkipOrPause 대표 |
 | `routines/runtime.rs:165-272` JS 입력 구성 | agent context·observations·automation inventory·checkpoint 수집 | :242-251 logger js_inputs, observations/inventory 개수·checkpoint 요약 | strategy가 JS context에 전달됨(:259)  | 후속 PJ 자료 출처(현재 gate 호출 없음); 관측 payload/개수는 범위 밖 |
 | `routines/runtime.rs:274-315,656-663` JS 평가 에러 | heartbeat 후 execute_tick, 공개 error는 고정 안전 사유, 상세는 tracing/result_json | due/manual 호출자가 outcome 로그 | 실패 pause knob가 종결 시 pause 여부 결정  | FailBeforeSubmit(js_error), terminal 기록/표시 검사 |

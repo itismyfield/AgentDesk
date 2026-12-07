@@ -10,6 +10,7 @@ mod metrics;
 mod observation_values;
 mod observations;
 mod pause_resume;
+mod placement;
 mod records;
 mod recovery;
 mod retirement;
@@ -41,8 +42,7 @@ use uuid::Uuid;
 
 use crate::services::scheduling::{next_due_after, next_due_after_anchor, validate_schedule};
 
-use super::execution_mode::ProviderChoice;
-use super::execution_mode::{DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionDefinition};
+use super::execution_mode::{ExecutionDefinition, ProviderChoice};
 
 pub const ROUTINE_RUN_LEASE_SECS: u64 = 30 * 60;
 const RUN_LEASE_SECS: i64 = ROUTINE_RUN_LEASE_SECS as i64;
@@ -125,6 +125,7 @@ pub struct RoutineStore {
     pool: Arc<PgPool>,
     default_timezone: String,
     max_checkpoint_bytes: usize,
+    claim_node: Option<placement::ClaimNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -251,6 +252,9 @@ pub struct RoutinePatch {
     /// Replaces both provider and model; the route validated it against the routine's agents.
     #[serde(skip)]
     pub provider_choice: Option<ProviderChoice>,
+    /// Omission preserves the selector; null clears it.
+    #[serde(skip)]
+    pub execution_node: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -277,6 +281,7 @@ impl RoutineStore {
             pool,
             default_timezone: default_timezone.into(),
             max_checkpoint_bytes: max_checkpoint_bytes.max(1),
+            claim_node: None,
         }
     }
 
@@ -461,7 +466,7 @@ impl RoutineStore {
         .map_err(|e| anyhow!("claim run-now routine {routine_id}: select candidate: {e}"))?;
 
         let claimed = match candidate {
-            Some(candidate) => Some(Self::insert_running_run(&mut tx, candidate, false).await?),
+            Some(candidate) => Some(self.insert_running_run(&mut tx, candidate, false).await?),
             None => None,
         };
 
@@ -542,6 +547,7 @@ impl RoutineStore {
     }
 
     async fn insert_running_run(
+        &self,
         tx: &mut Transaction<'_, Postgres>,
         candidate: RoutineClaimCandidate,
         from_hook: bool,
@@ -584,7 +590,8 @@ impl RoutineStore {
                 candidate.id
             ));
         }
-        Self::pin_run_spec(tx, &run_id, &candidate.id, from_hook).await?;
+        self.pin_run_spec(tx, &run_id, &candidate.id, from_hook)
+            .await?;
 
         Ok(ClaimedRoutineRun {
             run_id,
@@ -607,63 +614,14 @@ impl RoutineStore {
     }
 }
 
-fn validate_execution_strategy(strategy: &str) -> Result<()> {
-    match strategy {
-        "fresh" | "persistent" => Ok(()),
-        other => Err(anyhow!(
-            "unsupported routine execution_strategy '{other}'; expected fresh or persistent"
-        )),
-    }
-}
-
 pub fn validate_routine_schedule(schedule: &str) -> Result<()> {
     validate_schedule(schedule)
-}
-
-fn normalize_schedule(schedule: Option<String>) -> Result<Option<String>> {
-    schedule
-        .map(|schedule| {
-            let schedule = schedule.trim().to_string();
-            validate_routine_schedule(&schedule)?;
-            Ok(schedule)
-        })
-        .transpose()
 }
 
 fn normalize_optional_text(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-}
-
-fn normalize_new_routine_status(status: Option<&str>) -> Result<&'static str> {
-    match status.map(str::trim).filter(|value| !value.is_empty()) {
-        None | Some("enabled") => Ok("enabled"),
-        Some("paused") => Ok("paused"),
-        Some(other) => Err(anyhow!(
-            "routine initial status must be enabled or paused, got {other}"
-        )),
-    }
-}
-
-fn validate_timeout_secs(timeout_secs: Option<i32>) -> Result<()> {
-    if let Some(value) = timeout_secs
-        && value <= 0
-    {
-        return Err(anyhow!("routine timeout_secs must be greater than zero"));
-    }
-    Ok(())
-}
-
-fn validate_max_retries(max_retries: Option<i32>) -> Result<()> {
-    if let Some(value) = max_retries
-        && value < 0
-    {
-        return Err(anyhow!(
-            "routine max_retries must be greater than or equal to zero"
-        ));
-    }
-    Ok(())
 }
 
 fn preserve_fresh_context_evidence(
