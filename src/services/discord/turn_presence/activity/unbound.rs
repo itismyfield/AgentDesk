@@ -484,9 +484,8 @@ pub fn decide_unbound(
     // Only a name in AgentDesk's tmux namespace can be this channel's session under a name its
     // own evidence lacks; a session it names or owns already held above.
     let namespace = format!(
-        "{}-{}-",
-        crate::domain::provider::naming::tmux_session_prefix(),
-        candidates.provider.as_str()
+        "{}-",
+        crate::domain::provider::naming::tmux_session_prefix()
     );
     if names.iter().any(|name| {
         name.starts_with(&namespace)
@@ -498,7 +497,7 @@ pub fn decide_unbound(
         && !matches!(scope.result, Scope::HistoricalInventory)
         && !(matches!(scope.result, Scope::LocalNameless)
             && candidates.names.is_empty()
-            && !names.iter().any(|name| name.starts_with(&namespace)))
+            && names.is_empty())
     {
         return Verdict::Hold("candidate_unresolved");
     }
