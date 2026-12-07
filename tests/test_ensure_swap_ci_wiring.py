@@ -123,6 +123,11 @@ class SwapStepWiring(unittest.TestCase):
     def test_rust_jobs_route_only_trusted_events_to_self_hosted_runners(self):
         hosted = ["ubuntu-latest"]
         repo = "owner/project"
+
+        def build_routes(label):
+            gcp = ["self-hosted", "linux", "x64", label, "gcp"]
+            return {"": gcp, "self-hosted": gcp, "gcp": gcp, "wsl": gcp[:-1], "hosted": hosted}
+
         cases = (
             ("push", "refs/heads/main", None, None),
             ("push", "refs/heads/topic", None, hosted),
@@ -143,25 +148,36 @@ class SwapStepWiring(unittest.TestCase):
                 else {"pull_request": {"types": ["opened", "synchronize", "reopened", "ready_for_review"]}}
             )
             self.assertEqual(document[True], expected_events, workflow)
-            runners = {"rust_build": "adk-wsl-rust"}
+            runners = {"rust_build": build_routes("adk-wsl-rust")}
             if is_main:
                 self.assertEqual(jobs["rust_tests"]["runs-on"], "ubuntu-latest")
-                runners["test_non_lib"] = "adk-wsl-lint"
+                runners["test_non_lib"] = build_routes("adk-wsl-lint")
             else:
-                runners.update(rust_scope="adk-test", rust_tests="adk-test")
-            for job_id, label in runners.items():
+                worker_routes = {
+                    "adk-test": ["self-hosted", "linux", "x64", "adk-test"],
+                    "adk-wsl-test": ["self-hosted", "linux", "x64", "adk-wsl-test"],
+                    "ubuntu-latest": hosted,
+                    "unapproved-runner": hosted,
+                }
+                for job_id in ("rust_scope", "rust_tests"):
+                    runners[job_id] = worker_routes
+            for job_id, routes in runners.items():
                 expression = re.fullmatch(r"\$\{\{ fromJSON\((.+)\) \}\}", jobs[job_id]["runs-on"])
                 self.assertIsNotNone(expression, (workflow, job_id))
+                worker = job_id in ("rust_scope", "rust_tests")
+                selector = "matrix.runs_on" if worker else "vars.ADK_CI_BUILD_RUNNER"
                 for event, ref, head_repo, expected in cases:
-                    with self.subTest(workflow=workflow, job=job_id, event=event, ref=ref, head_repo=head_repo):
-                        selected = eval_expression(expression[1], {
-                            "github.event_name": event,
-                            "github.ref": ref,
-                            "github.event.pull_request.head.repo.full_name": head_repo,
-                            "github.repository": repo,
-                        })
-                        expected_runner = hosted if label == "adk-test" and event != "pull_request" else expected
-                        self.assertEqual(json.loads(selected), expected_runner or ["self-hosted", "linux", "x64", label])
+                    trusted = event == "pull_request" and head_repo == repo if worker else expected is None
+                    for option, route in routes.items():
+                        with self.subTest(workflow=workflow, job=job_id, event=event, head_repo=head_repo, option=option):
+                            selected = eval_expression(expression[1], {
+                                "github.event_name": event,
+                                "github.ref": ref,
+                                "github.event.pull_request.head.repo.full_name": head_repo,
+                                "github.repository": repo,
+                                selector: option,
+                            })
+                            self.assertEqual(json.loads(selected), route if trusted else hosted)
 
     def test_rust_build_uses_only_the_caches_and_swap_for_its_runner(self):
         actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION}
