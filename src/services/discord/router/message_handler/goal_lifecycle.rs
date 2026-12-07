@@ -12,22 +12,15 @@ pub(super) enum GoalCommandKind {
     Lifecycle(GoalLifecycleCommand),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GoalLifecycleCommand {
-    Pause,
-    Resume,
-    Clear,
-}
-
-impl GoalLifecycleCommand {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Pause => "pause",
-            Self::Resume => "resume",
-            Self::Clear => "clear",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum GoalLifecycleCommand {
+        Pause => "pause",
+        Resume => "resume",
+        Clear => "clear",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 pub(super) const GOAL_LIFECYCLE_SUBCOMMANDS: &[(&str, GoalLifecycleCommand)] = &[
     ("pause", GoalLifecycleCommand::Pause),

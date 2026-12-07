@@ -32,7 +32,7 @@ struct TickLocals {
     edit: String, sent: usize, frozen: Vec<serenity::MessageId>,
     panel_id: Option<serenity::MessageId>, panel_text: String,
     external: bool, pin: Option<InflightTurnIdentity>,
-    recent_stop: bool, missing: bool, reacquire: bool, generation: u64,
+    recent_stop: bool, missing: bool, reacquire: bool,
 }
 
 #[rustfmt::skip]
@@ -43,7 +43,7 @@ fn tick_locals(fx: &Fixture, placeholder: Option<u64>) -> TickLocals {
         edit: String::new(), sent: 0, frozen: Vec::new(),
         panel_id: None, panel_text: String::new(),
         external: false, pin: Some(fx.identity.clone()),
-        recent_stop: false, missing: false, reacquire: false, generation: 0,
+        recent_stop: false, missing: false, reacquire: false,
     }
 }
 
@@ -79,7 +79,7 @@ async fn run_tick_body(
         tmux_session_name: &fx.tmux, output_path: &fx.output_path,
         source_authority: WatcherSourceAuthority {
             source_file: crate::services::cluster::stream_relay::SourceFileIdentity::from_open_file(&std::fs::File::open(&fx.output_path).unwrap()),
-            generation_mtime_ns: 1, reset_incarnation: 0, source_stamp: None,
+            generation_mtime_ns: 1, reset_incarnation: 0, source_stamp: None, claude_read: None,
         },
         turn_identity: Some(&fx.identity),
         turn_nonce: fx.nonce.as_deref(),
@@ -109,11 +109,7 @@ async fn run_tick_body(
         streaming_suppressed_by_missing_inflight: &mut locals.missing,
         active_stream_inflight_reacquire_logged: &mut locals.reacquire,
     };
-    let mut generation = PanelGenerationState {
-        this_turn_status_panel_generation: &mut locals.generation,
-    };
-    update_streaming_status_tick(&ctx, turn, &mut render, &mut panel, &mut suppress,
-        &mut generation).await
+    update_streaming_status_tick(&ctx, turn, &mut render, &mut panel, &mut suppress).await
 }
 
 /// Two expired ticks on a terminal-committed row: no republication at all.

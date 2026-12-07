@@ -1035,6 +1035,11 @@
       "path": "migrations/postgres/0214_channel_clear_recent_context.sql",
       "sha256": "4af76469276b9b9913cf082bf0c9f64ceb6195fe1213331f19a35bd58bc36de9",
       "version": 214
+    },
+    {
+      "path": "migrations/postgres/0216_intake_outbox_admission_kind_validate.sql",
+      "sha256": "8e7721fe5d5daa771caa84e6cc5950af8717ae78754cfe21976400f8d93c2f1c",
+      "version": 216
     }
   ],
   "version": 1

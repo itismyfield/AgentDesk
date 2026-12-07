@@ -8,27 +8,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const ADMISSION_ENV: &str = "ADK_HERDR_ADMISSION";
 const STOP_FILE: [&str; 2] = ["herdr", "admission-off"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StopCause {
-    /// The environment switch disables admission.
-    Env,
-    /// The stop file exists now or existed earlier in this process.
-    File,
-    /// The stop file could not be checked (no runtime root, permission error).
-    ProbeError,
-    ApprovalSnapshot,
-}
-
-impl StopCause {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Env => "env",
-            Self::File => "file",
-            Self::ProbeError => "probe_error",
-            Self::ApprovalSnapshot => "approval_snapshot_unavailable",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum StopCause {
+        /// The environment switch disables admission.
+        Env => "env",
+        /// The stop file exists now or existed earlier in this process.
+        File => "file",
+        /// The stop file could not be checked (no runtime root, permission error).
+        ProbeError => "probe_error",
+        ApprovalSnapshot => "approval_snapshot_unavailable",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 #[derive(Debug)]
 pub struct Admission {
