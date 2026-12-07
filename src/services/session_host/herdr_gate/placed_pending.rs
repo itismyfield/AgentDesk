@@ -2,6 +2,7 @@
 use super::*;
 use crate::domain::{atomic_write, file_sync};
 use crate::services::herdr_launch::workspace_marker;
+use crate::services::session_host::herdr::model::HerdrWorkspace;
 use crate::services::tui_prompt_dedupe::binding_context::context_path;
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::PathBuf, time::SystemTime};
@@ -162,16 +163,21 @@ impl PaneGate {
         witness: &ServerWitness,
     ) -> Result<Option<(ProcessStamp, SystemTime)>, String> {
         let snapshot = residue::snapshot_on(self.transport.as_ref(), witness, &self.next_id)?;
-        let label = workspace_marker(&self.logical_key, &self.nonce);
+        let marker = workspace_marker(&self.logical_key, &self.nonce);
+        let owns = |workspace: &HerdrWorkspace| {
+            workspace.label == marker
+                || (workspace.label == self.logical_key
+                    && workspace.launch_token() == Some(self.nonce.as_str()))
+        };
         if !snapshot.panes.iter().any(|pane| pane.pane_id == self.pane)
             && snapshot
                 .workspaces
                 .as_ref()
-                .is_some_and(|spaces| spaces.iter().all(|space| space.label != label))
+                .is_some_and(|spaces| !spaces.iter().any(owns))
         {
             return Ok(None);
         }
-        if !residue::single_labeled_pane(&snapshot, &label, &self.pane) {
+        if !residue::single_pane(&snapshot, &self.pane, owns) {
             return Err("placed Pending workspace no longer names its single pane".into());
         }
         let reads = Reads {

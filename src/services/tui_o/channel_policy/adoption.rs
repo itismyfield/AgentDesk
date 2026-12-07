@@ -642,7 +642,7 @@ pub(crate) fn stored_with_committed(
 }
 
 /// The adoption each selected channel starts with, from the local store as it is on disk.
-/// A readable `init` commits; unreadable, orphaned or era-only state holds; absent is pending.
+/// A readable `init` commits; unreadable, orphaned or era-only pane state holds.
 pub fn stored(runtime_root: Option<&Path>, channels: &BTreeSet<u64>) -> BTreeMap<u64, Adoption> {
     let all = |state| channels.iter().map(|&channel| (channel, state)).collect();
     let Some(root) = runtime_root else {
@@ -658,7 +658,7 @@ pub fn stored(runtime_root: Option<&Path>, channels: &BTreeSet<u64>) -> BTreeMap
             Err(_) => Adoption::Held,
             Ok(None) => match &era {
                 Ok(Some(era)) if era.initial_channels.contains(&channel) => Adoption::Held,
-                Ok(_) if !store.has_channel_dir(channel) => Adoption::Pending,
+                Ok(_) if !store.has_pane_artifacts(channel) => Adoption::Pending,
                 _ => Adoption::Held,
             },
         };
