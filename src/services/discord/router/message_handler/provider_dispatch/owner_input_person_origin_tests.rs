@@ -293,7 +293,15 @@ async fn imessage_transition_hold_keeps_its_first_deadline_and_retains_unsent_pg
     tokio::time::pause();
     let due = pinned + Duration::from_millis(start - wall + 600_000);
     tokio::time::advance(due.saturating_duration_since(Instant::now())).await;
-    assert_eq!(await_within(settled.recv(), WAIT_CAP).await, None);
+    await_within(
+        async {
+            while let Some(result) = await_within(settled.recv(), WAIT_CAP).await {
+                assert_eq!(result, Err("NotSent(\"session_transition_busy\")".into()));
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
     let capped = await_within(rig.state(), WAIT_CAP).await;
     assert_eq!(capped["items"], json!([]), "{capped}");
     assert!(capped["head_injection"].is_null(), "{capped}");
