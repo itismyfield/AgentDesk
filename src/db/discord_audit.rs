@@ -37,7 +37,7 @@ struct SpooledEvent {
     recorded_at: DateTime<Utc>,
 }
 
-/// A clear can refine its initial partial outcome. Its actor and target stay fixed.
+/// A clear can refine its initial partial outcome and resolved session target. Its actor stays fixed.
 pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, String> {
     if let Err(error) = stage_once(pool, &event, None).await {
         // The first statement may have committed before the connection failed.
@@ -105,10 +105,17 @@ async fn stage_owned(pool: &PgPool, entry: &SpooledEvent) -> Result<(), sqlx::Er
 }
 
 async fn stage_row(pool: &PgPool, row: &StageRow<'_>) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout = '1s'")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "INSERT INTO discord_audit_pending (event_key, entity_type, entity_id, action, actor, detail, recorded_at)
          VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, now()))
-         ON CONFLICT (event_key) DO UPDATE SET detail = EXCLUDED.detail
+         ON CONFLICT (event_key) DO UPDATE SET
+             entity_type = EXCLUDED.entity_type,
+             entity_id = EXCLUDED.entity_id,
+             detail = EXCLUDED.detail
          WHERE discord_audit_pending.action = 'reset'
            AND COALESCE(discord_audit_pending.detail->>'outcome', '') <> 'cleared'",
     )
@@ -119,14 +126,14 @@ async fn stage_row(pool: &PgPool, row: &StageRow<'_>) -> Result<(), sqlx::Error>
     .bind(row.actor)
     .bind(row.detail)
     .bind(row.recorded_at)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    tx.commit().await
 }
 
 /// One bounded batch. Removing pending rows and publishing them is one transaction.
 pub async fn publish_pending(pool: &PgPool, key: Option<&str>) -> Result<(), sqlx::Error> {
-    let blocked_keys = drain_spool(pool, key).await;
+    let blocked_keys = drain_spool(pool, key).await?;
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL lock_timeout = '1s'")
         .execute(&mut *tx)
@@ -144,7 +151,10 @@ pub async fn publish_pending(pool: &PgPool, key: Option<&str>) -> Result<(), sql
          INSERT INTO audit_logs (discord_event_key, entity_type, entity_id, action, actor, detail, timestamp)
          SELECT event_key, entity_type, entity_id, action, actor, detail, recorded_at
          FROM pending ORDER BY recorded_at, event_key
-         ON CONFLICT (discord_event_key) DO UPDATE SET detail = EXCLUDED.detail
+         ON CONFLICT (discord_event_key) DO UPDATE SET
+             entity_type = EXCLUDED.entity_type,
+             entity_id = EXCLUDED.entity_id,
+             detail = EXCLUDED.detail
          WHERE audit_logs.action = 'reset'
            AND COALESCE(audit_logs.detail->>'outcome', '') <> 'cleared'",
     )
@@ -205,7 +215,8 @@ async fn spool_append(pool: &PgPool, event: &Event<'_>) -> io::Result<()> {
             .create(true)
             .append(true)
             .open(&data_path)?;
-        writeln!(file, "{line}")?;
+        // Leading newline isolates this record if a prior crash left a truncated line.
+        writeln!(file, "\n{line}")?;
         file.sync_all()?;
         crate::domain::file_sync::fsync_parent_dir(&data_path)?;
         Ok(())
@@ -214,9 +225,9 @@ async fn spool_append(pool: &PgPool, event: &Event<'_>) -> io::Result<()> {
     .map_err(io::Error::other)?
 }
 
-async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Vec<String> {
+async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Result<Vec<String>, sqlx::Error> {
     let Ok((data_path, lock_path)) = spool_paths(pool) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let read_data = data_path.clone();
     let read_lock = lock_path.clone();
@@ -239,11 +250,12 @@ async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Vec<String> {
     .await
     {
         Ok(Ok(entries)) if !entries.is_empty() => entries,
-        _ => return Vec::new(),
+        _ => return Ok(Vec::new()),
     };
 
     let mut flushed_ids = HashSet::new();
     let mut blocked_keys = Vec::new();
+    let mut lock_timeout = None;
     for entry in entries {
         if key.is_some_and(|wanted| wanted != entry.key) {
             continue;
@@ -253,11 +265,20 @@ async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Vec<String> {
                 flushed_ids.insert(entry.spool_id);
             }
             Err(error) => {
+                let is_lock_timeout = error
+                    .as_database_error()
+                    .and_then(|db_error| db_error.code())
+                    .as_deref()
+                    == Some("55P03");
                 tracing::warn!(
                     event_key = entry.key,
                     %error,
                     "deferred Discord audit spool entry still blocked"
                 );
+                if is_lock_timeout {
+                    lock_timeout = Some(error);
+                    break;
+                }
                 if !blocked_keys.contains(&entry.key) {
                     blocked_keys.push(entry.key);
                 }
@@ -275,9 +296,9 @@ async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Vec<String> {
             let content = fs::read_to_string(&data_path).unwrap_or_default();
             let mut remaining = String::new();
             for line in content.lines().filter(|line| !line.trim().is_empty()) {
-                let drop_line = serde_json::from_str::<SpooledEvent>(line)
-                    .is_ok_and(|entry| flushed_ids.contains(&entry.spool_id));
-                if !drop_line {
+                let keep_line = serde_json::from_str::<SpooledEvent>(line)
+                    .is_ok_and(|entry| !flushed_ids.contains(&entry.spool_id));
+                if keep_line {
                     remaining.push_str(line);
                     remaining.push('\n');
                 }
@@ -298,5 +319,9 @@ async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Vec<String> {
         .await;
     }
 
-    blocked_keys
+    if let Some(error) = lock_timeout {
+        return Err(error);
+    }
+
+    Ok(blocked_keys)
 }

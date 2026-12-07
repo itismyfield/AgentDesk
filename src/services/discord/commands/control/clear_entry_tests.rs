@@ -670,6 +670,43 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     assert!(snapshot.cancel_token.is_none());
     assert_eq!(rig.stored_selector(outage_channel).await, None);
 
+    // Simulate a truncated crash line without a trailing newline, then spill a second clear.
+    let spool_dir = crate::config::runtime_root()
+        .unwrap()
+        .join("runtime")
+        .join("discord_audit_spool");
+    let spool_file = std::fs::read_dir(&spool_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+        .expect("outage clear created a durable audit spool");
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&spool_file)
+            .unwrap();
+        write!(f, "{{\"spool_id\":\"truncated-crash\",\"key\":\"broken").unwrap();
+        f.sync_all().unwrap();
+    }
+    let second_outage = ChannelId::new(1_479_671_305_340_243_000);
+    let second_name = format!("adk-clear-outage2-{}", uuid::Uuid::new_v4().simple());
+    map_channel(rig.shared(), second_outage, &second_name).await;
+    let second_key = rig.key(second_outage).await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+         VALUES ($1, $2, 'idle', 'sid')",
+    )
+    .bind(&second_key)
+    .bind(PROVIDER.as_str())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let replies = rig.clear(Entry::Slash, second_outage).await;
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+
     sqlx::query("ALTER TABLE discord_audit_pending DROP CONSTRAINT reject_reset_stage")
         .execute(&rig.pool)
         .await
@@ -711,34 +748,72 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             .unwrap();
     assert_eq!(transient_selector, None);
 
+    // Spool replay must honor the 1s lock timeout instead of blocking maintenance indefinitely.
+    let locker =
+        crate::db::postgres::connect_test_pool(&rig.db.database_url, "audit lock contention")
+            .await
+            .unwrap();
+    let mut lock_tx = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock_tx)
+        .await
+        .unwrap();
     rig.pool.close().await;
     let restarted =
         crate::db::postgres::connect_test_pool(&rig.db.database_url, "outage audit recovery")
             .await
             .unwrap();
+    let blocked = crate::test_support::wait::await_within(
+        crate::db::discord_audit::publish_pending(&restarted, None),
+        std::time::Duration::from_secs(5),
+    )
+    .await;
+    let err = blocked.expect_err("spool replay must fail with lock_timeout under table lock");
+    assert_eq!(
+        err.as_database_error()
+            .and_then(|db_error| db_error.code())
+            .as_deref(),
+        Some("55P03"),
+        "expected PostgreSQL lock_not_available (55P03), got: {err}"
+    );
+    lock_tx.rollback().await.unwrap();
+    locker.close().await;
+
     crate::db::discord_audit::publish_pending(&restarted, None)
         .await
         .unwrap();
     let rows: Vec<(String, String, String, String)> = sqlx::query_as(
         "SELECT entity_type, entity_id, actor, detail->>'outcome'
-         FROM audit_logs WHERE action = 'reset' AND entity_id = $1",
+         FROM audit_logs WHERE action = 'reset' ORDER BY entity_id",
     )
-    .bind(&outage_key)
     .fetch_all(&restarted)
     .await
     .unwrap();
     restarted.close().await;
     rig.finish().await;
 
-    assert_eq!(
-        rows,
-        [(
+    let mut expected = vec![
+        (
             "session".into(),
             outage_key,
             OWNER.to_string(),
-            "cleared".into()
-        )],
-    );
+            "cleared".into(),
+        ),
+        (
+            "session".into(),
+            second_key,
+            OWNER.to_string(),
+            "cleared".into(),
+        ),
+        (
+            "session".into(),
+            transient_key,
+            OWNER.to_string(),
+            "cleared".into(),
+        ),
+    ];
+    expected.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(rows, expected);
 }
 
 fn v2_snapshot(channel: ChannelId) -> Value {

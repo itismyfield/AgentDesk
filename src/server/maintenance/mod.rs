@@ -148,6 +148,10 @@ impl MaintenanceJob for DiscordAuditRecoveryJob {
         MaintenanceSchedule::every(Duration::from_secs(15), Duration::ZERO)
     }
 
+    fn scope(&self) -> WorkerExecutionScope {
+        WorkerExecutionScope::WorkerLocal
+    }
+
     fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
         Box::pin(async move {
             crate::db::discord_audit::publish_pending(pool, None)
@@ -895,7 +899,8 @@ mod registry_membership_tests {
             [
                 "storage.target_sweep",
                 "storage.tmp_pipeline_sweep",
-                "storage.hang_dump_cleanup"
+                "storage.hang_dump_cleanup",
+                "discord.audit_recovery",
             ]
         );
     }

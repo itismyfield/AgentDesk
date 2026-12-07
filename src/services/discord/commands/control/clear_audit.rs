@@ -42,6 +42,8 @@ impl ClearCommand {
             actor: actor.get().to_string(),
             command,
             session_key: None,
+            #[cfg(unix)]
+            hosted_session_id: None,
         };
         let report = super::clear_channel_session_state_with_audit(
             http,
@@ -65,6 +67,8 @@ pub(super) struct ClearAudit<'a> {
     actor: String,
     command: &'static str,
     session_key: Option<String>,
+    #[cfg(unix)]
+    hosted_session_id: Option<i64>,
 }
 
 impl ClearAudit<'_> {
@@ -77,25 +81,36 @@ impl ClearAudit<'_> {
         }
     }
 
+    pub(super) fn record_session_key(&mut self, session_key: &str) {
+        self.session_key = Some(session_key.to_owned());
+    }
+
     #[cfg(unix)]
     pub(super) async fn checkpoint_hosted(&mut self, session_id: i64) {
-        let key: Option<String> =
-            match sqlx::query_scalar("SELECT session_key FROM sessions WHERE id = $1")
-                .bind(session_id)
-                .fetch_optional(self.pool)
-                .await
-            {
-                Ok(key) => key.flatten(),
-                Err(error) => {
-                    tracing::warn!(
-                        session_id,
-                        %error,
-                        "could not resolve hosted session key for clear audit"
-                    );
-                    None
-                }
-            };
+        self.hosted_session_id = Some(session_id);
+        let key = self.lookup_hosted_session_key(session_id).await;
         self.checkpoint(key.as_deref()).await;
+    }
+
+    #[cfg(unix)]
+    async fn lookup_hosted_session_key(&self, session_id: i64) -> Option<String> {
+        match sqlx::query_scalar::<_, Option<String>>(
+            "SELECT session_key FROM sessions WHERE id = $1",
+        )
+        .bind(session_id)
+        .fetch_optional(self.pool)
+        .await
+        {
+            Ok(key) => key.flatten(),
+            Err(error) => {
+                tracing::warn!(
+                    session_id,
+                    %error,
+                    "could not resolve hosted session key for clear audit"
+                );
+                None
+            }
+        }
     }
 
     async fn stage(&self, outcome: &'static str) -> Result<discord_audit::StageOutcome, String> {
@@ -117,13 +132,39 @@ impl ClearAudit<'_> {
         .await
     }
 
-    async fn finish(self, report: &ClearReport) {
-        if !cleanup_unconfirmed(report) {
-            match self.stage("cleared").await {
+    #[cfg(unix)]
+    async fn refresh_hosted_session_key(&mut self) -> bool {
+        if self.session_key.is_none()
+            && let Some(session_id) = self.hosted_session_id
+            && let Some(key) = self.lookup_hosted_session_key(session_id).await
+        {
+            self.session_key = Some(key);
+            return true;
+        }
+        false
+    }
+
+    #[cfg(not(unix))]
+    async fn refresh_hosted_session_key(&mut self) -> bool {
+        false
+    }
+
+    async fn finish(mut self, report: &ClearReport) {
+        let target_upgraded = self.refresh_hosted_session_key().await;
+        let outcome = if !cleanup_unconfirmed(report) {
+            Some("cleared")
+        } else if target_upgraded {
+            Some("partial")
+        } else {
+            None
+        };
+        if let Some(outcome) = outcome {
+            match self.stage(outcome).await {
                 Ok(discord_audit::StageOutcome::Staged) => {}
                 Ok(discord_audit::StageOutcome::Spooled) => {
                     tracing::warn!(
                         audit_key = self.key,
+                        outcome,
                         "clear audit finalization spooled locally for deferred recovery"
                     );
                     return;

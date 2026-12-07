@@ -667,7 +667,7 @@ async fn clear_channel_session_state_with_audit(
     {
         return Ok(report);
     }
-    let audited_session_key = if let Some(audit) = audit {
+    let audited_session_key = if let Some(audit) = audit.as_deref_mut() {
         let resolved = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
         let key = choose_clear_session_key(explicit_session_key, resolved);
         audit.checkpoint(key.as_deref()).await;
@@ -706,7 +706,11 @@ async fn clear_channel_session_state_with_audit(
         Some(key) => Some(key),
         None => {
             let resolved = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
-            choose_clear_session_key(explicit_session_key, resolved)
+            let key = choose_clear_session_key(explicit_session_key, resolved);
+            if let (Some(audit), Some(session_key)) = (audit.as_deref_mut(), key.as_deref()) {
+                audit.record_session_key(session_key);
+            }
+            key
         }
     };
     match session_key.as_deref() {
