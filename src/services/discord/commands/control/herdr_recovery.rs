@@ -26,14 +26,14 @@ pub(super) async fn clear(
     guard: Option<&OwnedMutexGuard<()>>,
     report: &mut ClearReport,
     audit: Option<&mut ClearAudit<'_>>,
-) -> anyhow::Result<bool> {
+) -> bool {
     // A thread's execution runs on its parent's endpoint.
     use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
     if !matches!(parent_policy(channel.get()), PolicyHost::Herdr { .. }) {
-        return Ok(false);
+        return false;
     }
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(false);
+        return false;
     };
     let key = channel.get().to_string();
     let lookup = hosted_execution::load_hosted_execution_pg(
@@ -50,13 +50,13 @@ pub(super) async fn clear(
     .await;
     let row = match lookup {
         HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(_)) => row,
-        _ => return Ok(false),
+        _ => return false,
     };
     let HostedRecord::Known(record) = &row.record else {
         unreachable!()
     };
     if record.state == HostedState::Pending {
-        return Ok(false);
+        return false;
     }
     let logical = record.owner.logical_key.clone();
     let candidate = if record.state == HostedState::Retired {
@@ -65,15 +65,15 @@ pub(super) async fn clear(
         let prepared = crate::services::discord::recovery_engine::herdr_reader::prepare_root_replaced_candidate(&row);
         let observed = match prepared {
             Ok(probe) => tokio::task::spawn_blocking(move || probe.observe()).await,
-            Err(_) => return Ok(false),
+            Err(_) => return false,
         };
         match observed {
             Ok(Ok(Some(candidate))) => Some(candidate),
-            _ => return Ok(false),
+            _ => return false,
         }
     };
     if let Some(audit) = audit {
-        audit.checkpoint_hosted(row.session_id()).await?;
+        audit.checkpoint_hosted(row.session_id()).await;
     }
     if let Some(candidate) = candidate.as_ref() {
         root_replaced::remember_candidate(candidate);
@@ -133,7 +133,7 @@ pub(super) async fn clear(
             report.execution = Some(ExecutionCleanup::Pending(
                 "execution changed after cleanup".into(),
             ));
-            return Ok(true);
+            return true;
         }
     }
     if result != Recovery::Retired {
@@ -189,7 +189,7 @@ pub(super) async fn clear(
         Recovery::RetiredCleanupPending(e) => ExecutionCleanup::Pending(e),
         Recovery::Retired => ExecutionCleanup::Retired,
     });
-    Ok(true)
+    true
 }
 
 async fn commit_conversation_reset(

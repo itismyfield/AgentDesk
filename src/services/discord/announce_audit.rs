@@ -81,9 +81,20 @@ pub(super) async fn record_post(
         actor: &actor,
         detail,
     };
-    if let Err(error) = discord_audit::stage(pool, event).await {
-        tracing::error!(channel_id, message_id, %error, "could not stage confirmed announce audit");
-        return;
+    match discord_audit::stage(pool, event).await {
+        Ok(discord_audit::StageOutcome::Staged) => {}
+        Ok(discord_audit::StageOutcome::Spooled) => {
+            tracing::warn!(
+                channel_id,
+                message_id,
+                "announce audit spooled locally for deferred recovery"
+            );
+            return;
+        }
+        Err(error) => {
+            tracing::error!(channel_id, message_id, %error, "could not stage confirmed announce audit");
+            return;
+        }
     }
     if let Err(error) = discord_audit::publish_pending(pool, Some(&key)).await {
         tracing::warn!(channel_id, message_id, %error, "announce audit publication deferred");

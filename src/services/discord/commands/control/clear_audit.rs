@@ -70,24 +70,35 @@ pub(super) struct ClearAudit<'a> {
 impl ClearAudit<'_> {
     /// Cleanup can be interrupted after this commit. Preserve the request and target with
     /// a partial outcome until the clear confirms its result.
-    pub(super) async fn checkpoint(&mut self, session_key: Option<&str>) -> anyhow::Result<()> {
+    pub(super) async fn checkpoint(&mut self, session_key: Option<&str>) {
         self.session_key = session_key.map(str::to_owned);
-        self.stage("partial").await?;
-        Ok(())
+        if let Err(error) = self.stage("partial").await {
+            tracing::error!(audit_key = self.key, %error, "could not stage clear audit checkpoint");
+        }
     }
 
     #[cfg(unix)]
-    pub(super) async fn checkpoint_hosted(&mut self, session_id: i64) -> anyhow::Result<()> {
+    pub(super) async fn checkpoint_hosted(&mut self, session_id: i64) {
         let key: Option<String> =
-            sqlx::query_scalar("SELECT session_key FROM sessions WHERE id = $1")
+            match sqlx::query_scalar("SELECT session_key FROM sessions WHERE id = $1")
                 .bind(session_id)
                 .fetch_optional(self.pool)
-                .await?
-                .flatten();
-        self.checkpoint(key.as_deref()).await
+                .await
+            {
+                Ok(key) => key.flatten(),
+                Err(error) => {
+                    tracing::warn!(
+                        session_id,
+                        %error,
+                        "could not resolve hosted session key for clear audit"
+                    );
+                    None
+                }
+            };
+        self.checkpoint(key.as_deref()).await;
     }
 
-    async fn stage(&self, outcome: &'static str) -> Result<(), sqlx::Error> {
+    async fn stage(&self, outcome: &'static str) -> Result<discord_audit::StageOutcome, String> {
         let (entity_type, entity_id) = self
             .session_key
             .as_deref()
@@ -107,11 +118,21 @@ impl ClearAudit<'_> {
     }
 
     async fn finish(self, report: &ClearReport) {
-        if !cleanup_unconfirmed(report)
-            && let Err(error) = self.stage("cleared").await
-        {
-            tracing::error!(audit_key = self.key, %error, "could not finalize clear audit outcome");
-            return;
+        if !cleanup_unconfirmed(report) {
+            match self.stage("cleared").await {
+                Ok(discord_audit::StageOutcome::Staged) => {}
+                Ok(discord_audit::StageOutcome::Spooled) => {
+                    tracing::warn!(
+                        audit_key = self.key,
+                        "clear audit finalization spooled locally for deferred recovery"
+                    );
+                    return;
+                }
+                Err(error) => {
+                    tracing::error!(audit_key = self.key, %error, "could not finalize clear audit outcome");
+                    return;
+                }
+            }
         }
         if let Err(error) = discord_audit::publish_pending(self.pool, Some(&self.key)).await {
             tracing::warn!(audit_key = self.key, %error, "clear audit publication deferred");
