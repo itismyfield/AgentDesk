@@ -1,7 +1,11 @@
 //! Tui session launch.
 
 #[cfg(unix)]
+pub(crate) mod first_writer_end;
+#[cfg(unix)]
 pub(super) mod prepared;
+#[cfg(unix)]
+pub(super) use first_writer_end::presence;
 
 use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
@@ -362,9 +366,24 @@ impl Drop for RestoreAuthOnFailure<'_> {
         if let Some((name, auth)) = self.0.take()
             && let Err(error) = auth.restore(name)
         {
-            tracing::warn!(tmux_session_name = name, %error, "launch failure kept no account marker");
+            warn_launch_evidence(
+                Some(name),
+                None,
+                &error,
+                "launch failure kept no account marker",
+            );
         }
     }
+}
+
+#[cfg(unix)]
+fn warn_launch_evidence(
+    tmux_session_name: Option<&str>,
+    channel: Option<u64>,
+    error: &dyn std::fmt::Display,
+    message: &str,
+) {
+    tracing::warn!(tmux_session_name, channel, %error, message);
 }
 
 /// A session returning from Herdr launches on tmux next: its marker names tmux first, read back.
