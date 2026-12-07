@@ -62,7 +62,6 @@ impl LiveEpoch {
     }
 }
 
-#[cfg(unix)]
 pub(crate) fn tmux_condition(physical: &[String; 5], previous: &str) -> String {
     ["pid", "session_id", "window_id", "pane_id", "pane_pid"]
         .iter()

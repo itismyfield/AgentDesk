@@ -103,7 +103,7 @@ applied=
 if [ -f "$d/pinned" ] && [ "$2" = if-shell ]; then
   case "$7" in
     paste-buffer\ *) set -- "$1" paste-buffer ;;
-    send-keys\ *) set -- "$1" send-keys Enter ;;
+    send-keys\ *) key=${7%% ;*}; set -- "$1" send-keys "${key##* }" ;;
     *) exit 1 ;;
   esac
   applied=PINNED_KEY_APPLIED
@@ -129,7 +129,9 @@ display-message) for last do :; done
   case "$last" in
     '#{pane_dead}'|'#{pane_in_mode}') echo 0 ;;
     '#{pid} #{session_id} #{window_id} #{pane_id} #{pane_pid}')
-      if [ -f "$d/pinned" ]; then echo '101 $1 @1 %1 102'; else echo 1; fi ;;
+      if [ -f "$d/replacement" ]; then echo '101 $1 @1 %2 103'
+      elif [ -f "$d/pinned" ]; then echo '101 $1 @1 %1 102'
+      else echo 1; fi ;;
     *) echo 1 ;;
   esac ;;
 capture-pane) [ ! -f "$d/capture_fail" ] || exit 1; cat "$d/screen"; if [ -f "$d/next_screen" ]; then mv "$d/next_screen" "$d/screen"; fi ;;
