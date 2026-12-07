@@ -371,7 +371,7 @@ check_runtime_guide_deploy() (
     printf 'old guide\n' >"$SEED/$guide"
     git -C "$SEED" add -- "$guide"
     git -C "$SEED" commit --quiet -m 'previous guide'
-    local source_sha guide_sha mixed_sha deleted_sha linked_sha
+    local source_sha guide_sha mixed_sha deleted_sha linked_sha guide_after_code_sha
     source_sha="$(git -C "$SEED" rev-parse HEAD)"
     printf 'guide from the commit\n\nKorean example: 예시' >"$SEED/$guide"
     git -C "$SEED" add -- "$guide"
@@ -387,11 +387,15 @@ check_runtime_guide_deploy() (
     git -C "$SEED" commit --quiet -m linked
     linked_sha="$(git -C "$SEED" rev-parse HEAD)"
     rm "$SEED/$guide"
-    git -C "$SEED" cat-file blob "$guide_sha:$guide" >"$SEED/$guide"
+    printf 'intermediate guide\n' >"$SEED/$guide"
     printf 'code\n' >"$SEED/code"
     git -C "$SEED" add -- code "$guide"
     git -C "$SEED" commit --quiet -m mixed
     mixed_sha="$(git -C "$SEED" rev-parse HEAD)"
+    # The workflow sees a guide-only push, but a release at source_sha is still missing code.
+    git -C "$SEED" cat-file blob "$guide_sha:$guide" >"$SEED/$guide"
+    git -C "$SEED" commit --quiet -am 'guide only after undeployed code'
+    guide_after_code_sha="$(git -C "$SEED" rev-parse HEAD)"
     git -C "$SEED" push --quiet "$ORIGIN" main
     git -C "$LEADER" fetch --quiet origin main
 
@@ -413,7 +417,7 @@ check_runtime_guide_deploy() (
     }
     export -f ssh gh cargo launchctl curl tmux
 
-    for label in guide-only mixed workflow-mixed force-full peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry; do
+    for label in guide-only mixed force-full peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry workflow-mixed; do
         target="$guide_sha"
         peer_source="$source_sha"
         allow_dirty=0
@@ -422,7 +426,7 @@ check_runtime_guide_deploy() (
         case "$label" in
             guide-only) guide_only=1; peer_source="$SHA_C" ;;
             mixed) target="$mixed_sha" ;;
-            workflow-mixed) guide_only=1; target="$mixed_sha" ;;
+            workflow-mixed) guide_only=1; target="$guide_after_code_sha" ;;
             force-full) AGENTDESK_DEPLOY_FORCE_FULL=1 ;;
             peer-mixed) peer_source="$SHA_B" ;;
             unknown-source) peer_source=0000000000000000000000000000000000000000 ;;
@@ -461,6 +465,8 @@ check_runtime_guide_deploy() (
             out="$(cat "$leader_root/runtime/self_hosted_deploy/"*.log)"
             grep -qF 'Guide-only target is incompatible' <<<"$out" \
                 || fail_test "$label: the detached child lost guide-only mode: $out"
+            grep -qF 'applied by a regular deployment' <<<"$out" \
+                || fail_test "$label: expected the guide to wait for a regular deployment: $out"
             grep -qF 'DEPLOY FAILED' <<<"$out" \
                 || fail_test "$label: expected a failed detached child: $out"
             rc=1
@@ -506,6 +512,77 @@ check_runtime_guide_deploy() (
                 && grep -qxF 'last binary deploy' "$root/runtime/release-source.json" \
                 && cmp -s "$root/source.before" "$root/bin/agentdesk.source.json" \
                 || fail_test "$label: changed the local override or release provenance on $root"
+        done
+    done
+
+    # Replay regular activation after the workflow refused to sync onto A.
+    # Stub binary activation and SSH transport while executing the release
+    # guide publisher, cluster completion, and the peer guide CLI.
+    local SCRIPT_DIR="${DEPLOY_SH%/*}" ADK_REL="$leader_root"
+    # shellcheck disable=SC2034  # Read by the sourced deployment helpers.
+    local DEPLOY_TARGET_SHA="$mixed_sha" DEPLOY_TEST_MODE=0 DEPLOY_ALL_NODES=1
+    # shellcheck disable=SC2034  # Read by the sourced deployment helpers.
+    local STAGED_SOURCE_ID="$mixed_sha test-target" SCHEMA_PEERS_FIRST_STATE=""
+    # shellcheck disable=SC2034  # Read by the production completion block loaded through eval.
+    local completion DEPLOY_RUN_STARTED="$SECONDS" pinned_guide_sha
+    completion="$(awk '
+        /^_finish_cluster_stage_with_smoke / { printing = 1 }
+        printing { print }
+        printing && /^echo "═══ Deploy Complete ═══"$/ { exit }
+    ' "$DEPLOY_SH")"
+    [ -n "$completion" ] || fail_test "regular deploy completion boundary missing"
+    . "$SCRIPT_DIR/lib/deploy_runtime_guide.sh"
+    . "$SCRIPT_DIR/lib/deploy_smoke_order.sh"
+
+    activate_release_fixture() (
+        local ADK_REL="$1"
+        printf 'regular %s\n' "$ADK_REL" >>"$GUIDE_RESTART_CALLS"
+        printf 'new binary\n' >"$ADK_REL/bin/agentdesk"
+        python3 "$SCRIPT_DIR/release_source.py" seal "$ADK_REL/bin/agentdesk" "$DEPLOY_TARGET_SHA" test-target
+        _prepare_release_runtime_guide
+        _publish_release_runtime_guide
+    )
+    _finish_cluster_stage() { activate_release_fixture "$peer_root"; }
+    _run_post_deploy_smoke_stage() { :; }
+    _resolve_deploy_peers() { printf '%s\n' peer-stub; }
+
+    leader_at "$mixed_sha"
+    export GH_STUB_CONCLUSIONS=success
+    pinned_guide_sha="$(git -C "$SEED" cat-file blob "$mixed_sha:$guide" | shasum -a 256 | awk '{print $1}')"
+    for label in catch-up catch-up-fetch-failure mixed-successor; do
+        if [ "$label" = mixed-successor ]; then
+            printf 'newer code\n' >>"$SEED/code"
+            printf 'newer incompatible guide\n' >"$SEED/$guide"
+            git -C "$SEED" commit --quiet -am 'code and guide after the pinned release'
+            git -C "$SEED" push --quiet "$ORIGIN" main
+        fi
+        [ "$label" = catch-up ] || expected_sha="$pinned_guide_sha"
+        rm -f "$GH_CALLS_FILE" "$GUIDE_RESTART_CALLS"
+        rc=0
+        out="$(
+            _check_repo_remote_freshness
+            activate_release_fixture "$leader_root"
+            if [ "$label" = catch-up-fetch-failure ]; then
+                _refresh_runtime_guide_main() { echo "fixture: final fetch failed" >&2; return 1; }
+            fi
+            eval "$completion" 2>&1
+        )" || rc=$?
+        if [ "$label" = catch-up-fetch-failure ]; then
+            [ "$rc" -ne 0 ] && grep -qxF 'fixture: final fetch failed' <<<"$out" \
+                && ! grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
+                || fail_test "$label: expected final fetch failure with no success marker: $out"
+        else
+            [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
+                || fail_test "$label: regular deploy failed: $out"
+        fi
+        [[ "$(cat "$GH_CALLS_FILE")" == "run list --workflow ci-main.yml --commit $mixed_sha "* ]] \
+            && [ "$(wc -l <"$GH_CALLS_FILE")" -eq 1 ] \
+            || fail_test "$label: expected only the pinned binary's CI Main query"
+        [ "$(cat "$GUIDE_RESTART_CALLS")" = "$(printf 'regular %s\n' "$leader_root" "$peer_root")" ] \
+            && [ ! -s "$GUIDE_BUILD_CALLS" ] || fail_test "$label: extra restart or build"
+        for root in "$leader_root" "$peer_root"; do
+            [ "$(shasum -a 256 "$root/$guide" | awk '{print $1}')" = "$expected_sha" ] \
+                || fail_test "$label: $root guide has the wrong hash: $out"
         done
     done
     [ "$failures" -eq 0 ]

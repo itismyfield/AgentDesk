@@ -153,7 +153,10 @@ pub(super) fn launched_source(
         super::super::tui_session_launch::prepare_claude_herdr_launch(
             prepared,
             working_dir,
-            &session_id,
+            (
+                &session_id,
+                resumed.as_ref().map(|source| source.path.as_path()),
+            ),
             turn.system_prompt,
             turn.model,
             hook_endpoint,
@@ -245,8 +248,23 @@ pub(super) fn launched_source(
     // Subscribe before the create so SessionStart cannot pass unseen.
     let mut hooks = ports.hook_events();
     let launch = launch_with_preparation(turn.pool, launch, prepare, host, Some(preparation));
-    let nonce =
-        launched(runtime.block_on(launch)).map_err(|e| launch_error("admit_create_evidence", e))?;
+    let outcome = runtime.block_on(launch);
+    if let Ok(HerdrLaunchOutcome::Launched {
+        execution_nonce,
+        evidence: Err(EvidenceGap::NoneYet),
+        ..
+    }) = &outcome
+    {
+        return Err(retry_probe::refused(
+            turn,
+            &session_id,
+            crate::domain::retry_wait::RetryCause::PendingUnproven {
+                nonce: execution_nonce.clone(),
+            },
+            "herdr launch recorded its pane but has no provider evidence yet",
+        ));
+    }
+    let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
     let cancel = turn.cancel.as_deref();
     session_started(
         runtime,

@@ -23,6 +23,7 @@ agy-acp/AgyAcpPathPerTurn.cfg	AgyAcpSession	SessionKeepsPath	-
 agy-acp/AgyAcpPerTurn.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpReceiptFromMemory.cfg	AgyAcpSession	NoMissingOrigin	-
 agy-acp/AgyAcpRecordWaiter.cfg	AgyAcpSession	ChildRecorded	-
+agy-acp/AgyAcpRelay.cfg	AgyAcpRelay	-	-
 agy-acp/AgyAcpRerunSent.cfg	AgyAcpSession	NoDuplicateExecution,NoReviveAfterClear	-
 agy-acp/AgyAcpSteerAfterClose.cfg	AgyAcpSession	AnswerCoversWholeSteer,NoAnswerForRefusedSteer	-
 agy-acp/AgyAcpSteerEarlyClose.cfg	AgyAcpSession	AnswerCoversWholeSteer,NoAnswerForRefusedSteer	-
@@ -354,7 +355,9 @@ gateway-lease/GatewayTenureNoGate.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatc
 gateway-lease/GatewayTenureR1Refused.cfg	GatewayTenureQueue	-	NewInputServed
 gateway-lease/GatewayTenureR3Handback.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoDuplicateRun,NoSilentRerun,NoUnsettledDrop,NoLeaselessRetryBlock	-
 gateway-lease/GatewayTenureR3HandbackNoExec.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoUnsettledDrop,NoLeaselessRetryBlock	-
+gateway-lease/GatewayTenureRepairFailover.cfg	GatewayTenureQueue	-	-
 gateway-lease/GatewayTenureSlice1Failover.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue,NoDuplicateRun	-
+gateway-lease/GatewayTenureSlice1FailoverFrontGuard.cfg	GatewayTenureQueue	NoHandledRequeue,NoCatchUpResidue	-
 gateway-lease/GatewayTenureSlice1Handback.cfg	GatewayTenureQueue	-	-
 herdr-durable-lock/HerdrDurableLock.cfg	HerdrDurableLock	-	-
 herdr-durable-lock/HerdrDurableLockBefore.cfg	HerdrDurableLock	CurrentInodeAccess,ExclusiveUpdate	-
@@ -371,16 +374,20 @@ hosted-cleanup/ThreadGCAfterGaps.cfg	HostedCleanup	GCAliasesRechecked,GCCurrentL
 hosted-cleanup/ThreadGCBefore.cfg	HostedCleanup	-	-
 hosted-cleanup/ThreadGCBeforeGaps.cfg	HostedCleanup	GCAliasesRechecked,GCCurrentLegacyMarkerSafe,GCCurrentOwnerLocal	-
 hosted-cleanup/ThreadGCNoRecheck.cfg	HostedCleanup	GCConditionalRefusalsKept,GCNewTurnKept	-
+inflight-lock/InflightLock.cfg	InflightLock	-	-
 input-single-path/ClaudeReadinessCurrentClearIgnoreCertificate.cfg	ClaudeReadiness	CurrentReadyRequiresCertificate	-
 input-single-path/ClaudeReadinessCurrentClearInvalid.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessCurrentClearToctou.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessCurrentClearValid.cfg	ClaudeReadiness	-	-
+input-single-path/ClaudeReadinessDiscordCompact.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualBypass.cfg	ClaudeReadiness	ClearAdoptionBeforeKey,PublicReadyDoesNotAdopt	-
 input-single-path/ClaudeReadinessDualCoupled.cfg	ClaudeReadiness	-	PublicLedgerReadyEventually
 input-single-path/ClaudeReadinessDualInvalid.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualRecovery.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualStaleLedger.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualValid.cfg	ClaudeReadiness	-	-
+input-single-path/ClaudeReadinessTrustBefore.cfg	ClaudeReadiness	TrustNoEnterOnNo	-
+input-single-path/ClaudeReadinessTrustFixed.cfg	ClaudeReadiness	-	-
 input-single-path/CodexHerdrBusySourceFixAnyHostHerdr.cfg	CodexHerdrBusySource	-	-
 input-single-path/CodexHerdrBusySourceFixAnyHostTmux.cfg	CodexHerdrBusySource	NoForeignSourceKey	-
 input-single-path/CodexHerdrBusySourceFixHerdrHerdr.cfg	CodexHerdrBusySource	-	-
@@ -1681,6 +1688,7 @@ routine-run/RoutineRunHeadlessStartedRetry.cfg	RoutineRun	NoDuplicateTurn,Succes
 routine-run/RoutineRunHeadlessWideRowClose.cfg	RoutineRun	PrimaryRowKept	-
 routine-run/RoutineRunNoDeadlineCancel.cfg	RoutineRun	NoLateDispatch,TerminalLeavesNothingQueued	-
 routine-run/RoutineRunNoRecoveryCancel.cfg	RoutineRun	NoLateDispatch,TerminalLeavesNothingQueued	-
+routine-run/RoutineRunPlacement.cfg	RoutineRun	-	-
 routine-run/RoutineRunResendUnknown.cfg	RoutineRun	NoDuplicateTurn,NoLateDispatch,SuccessfulAgentExactlyOne	-
 routine-run/RoutineRunScript.cfg	RoutineRun	-	-
 routine-run/RoutineRunScriptAgent.cfg	RoutineRun	ScriptHasNoAgentTurn	-
@@ -1716,6 +1724,7 @@ session-activity/ActivityRestart.cfg	SessionActivity	-	-
 session-activity/ActivityStopWitness.cfg	SessionActivity	NeverEscape	-
 session-activity/ActivitySubmitted.cfg	SessionActivity	-	-
 session-activity/ActivityToolPair.cfg	SessionActivity	-	-
+session-activity/WatcherReacquire.cfg	WatcherReacquire	-	-
 session-lifecycle/ClaudeColdLaunchBindingAfter.cfg	ClaudeColdLaunchBinding	-	-
 session-lifecycle/ClaudeColdLaunchBindingBefore.cfg	ClaudeColdLaunchBinding	FirstTurnQueueEligible	-
 session-lifecycle/ClaudeColdLaunchBindingNoBind.cfg	ClaudeColdLaunchBinding	FirstTurnBound,FirstTurnQueueEligible	LaunchSettles
@@ -2124,8 +2133,11 @@ session-lifecycle/HerdrSessionNamingWithoutAbsenceGuard.cfg	HerdrSession	LiveOld
 session-lifecycle/HerdrSessionNamingWithoutNonceCAS.cfg	HerdrSession	PrimaryNamesCurrentLogical,PrimaryNotAlias,LateOldHookRejected,NoDeadlock	-
 session-lifecycle/HerdrSessionNamingWithoutPromotion.cfg	HerdrSession	PrimaryNamesCurrentLogical,PrimaryNotAlias,NoDeadlock	-
 session-lifecycle/HerdrSessionNamingWithoutPromotionNonceGuard.cfg	HerdrSession	PromotionNonceWasCurrent	-
+session-lifecycle/HerdrSessionPlacedBefore.cfg	HerdrSession	-	PlacedProgress
+session-lifecycle/HerdrSessionPlacedFixed.cfg	HerdrSession	-	-
 session-lifecycle/HerdrSessionRawAliasFixed.cfg	HerdrSession	-	-
 session-lifecycle/HerdrSessionRawAliasProviderDefault.cfg	HerdrSession	RawProviderFromRecord	-
+session-lifecycle/SessionHostSelection.cfg	SessionHostSelection	-	-
 session-lifecycle/SessionIdentityGateAfter.cfg	SessionIdentityGate	-	-
 session-lifecycle/SessionIdentityGateBefore.cfg	SessionIdentityGate	NoForeignMutation	-
 session-lifecycle/SessionNameDualReadEarlyLegacyRemovalNoDuplicate.cfg	SessionNameDualRead	-	-
@@ -2276,6 +2288,7 @@ thread-host/ThreadHostS1bS2ExecNaive.cfg	ThreadHostS1b	LiveTmuxStaysTmux,NoInput
 thread-host/ThreadHostS1bS2MainAll.cfg	ThreadHostS1b	NewThreadFollowsParent	-
 thread-host/ThreadHostS1bS2MainFresh.cfg	ThreadHostS1b	NewThreadFollowsParent	-
 thread-host/ThreadHostS1bS2NaiveAll.cfg	ThreadHostS1b	NoInputRefused	EventuallyReleased,FirstInputResolves,SlotRotates
+thread-host/ThreadHostS1bS2Relation.cfg	ThreadHostS1b	-	-
 thread-host/ThreadHostS1bS2Replay.cfg	ThreadHostS1b	-	FirstInputSettles
 thread-host/ThreadHostS1bS2SeedAll.cfg	ThreadHostS1b	-	-
 thread-host/ThreadHostS1bS2W2All.cfg	ThreadHostS1b	-	-
@@ -2415,6 +2428,8 @@ tui-o-writer/WriterArchivedSourceBootNoUnsealedGuard.cfg	WriterArchivedSource	No
 tui-o-writer/WriterArchivedSourceNoDrain.cfg	WriterArchivedSource	NoUnsentTailLost
 tui-o-writer/WriterArchivedSourceRebindAfter.cfg	WriterArchivedSource	-	-
 tui-o-writer/WriterArchivedSourceRebindBefore.cfg	WriterArchivedSource	-	NewBindingProgress
+tui-o-writer/WriterClaudeFirstAfter.cfg	WriterAdoption	-	-
+tui-o-writer/WriterClaudeFirstBefore.cfg	WriterAdoption	-	LateClaudeEligibleCommits
 tui-o-writer/WriterCodexLateBefore.cfg	WriterAdoption	LateBindingPrecedesOutput	LateModalExplained
 tui-o-writer/WriterCodexLateBufferedAdmissionHoldMut.cfg	WriterAdoption	-	LateEligibleCommits
 tui-o-writer/WriterCodexLateBufferedCheckedRecheckMut.cfg	WriterAdoption	LateNoUnsafeCommit	-
@@ -2438,6 +2453,8 @@ tui-o-writer/WriterIdleProjectionFixed.cfg	WriterIdle	-	-
 tui-o-writer/WriterIdleRotationBusy.cfg	WriterIdle	IdleSkipsQuietReader	-
 tui-o-writer/WriterMissingHaltBefore.cfg	WriterMissingHalt	NoUnchangedReboot	-
 tui-o-writer/WriterMissingHaltBinding.cfg	WriterMissingHalt	-	-
+tui-o-writer/WriterMissingHaltCycle.cfg	WriterMissingHalt	-	-
+tui-o-writer/WriterMissingHaltCycleProgress.cfg	WriterMissingHalt	-	-
 tui-o-writer/WriterMissingHaltEarly.cfg	WriterMissingHalt	-	-
 tui-o-writer/WriterMissingHaltFixed.cfg	WriterMissingHalt	-	-
 tui-o-writer/WriterMissingHaltMetadata.cfg	WriterMissingHalt	-	-
@@ -2552,6 +2569,7 @@ tui-o-writer/WriterWakeMain.cfg	WriterWake	NoQuietReboot	WaitingInputGetsFirstRe
 tui-o-writer/WriterWakePark.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeSupersededMain.cfg	WriterWake	-	NewSourceGetsFirstReply
 tui-o-writer/WriterWakeSupersededPark.cfg	WriterWake	-	-
+tui-o-writer/WriterWakeTransient.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeUnsafeLoss.cfg	WriterWake	-	-
 turn-mailbox/DeleteOwnershipAfterS1b.cfg	DeleteOwnership	-	-
 turn-mailbox/DeleteOwnershipBefore.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-
@@ -2580,10 +2598,21 @@ turn-presence/TurnPresenceRetiredRestartBeforeLiveness.cfg	TurnPresence	-	NewInp
 turn-presence/TurnPresenceRetiredRestartFixed.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceRetiredSweep.cfg	TurnPresence	RetiredOnlyQuietNotUnknown	NewInputEventuallyStarts
 turn-presence/TurnPresenceRetiredUnsafe.cfg	TurnPresence	NoForeignMarkerRemoval,NoLiveMarkerRemoval	-
+turn-presence/TurnPresenceTypingBefore.cfg	TurnPresenceTyping	NoTypingAfterIdle	-
+turn-presence/TurnPresenceTypingFixed.cfg	TurnPresenceTyping	-	-
 turn-view/BusyActiveBefore.cfg	TurnView	OneBusyResult	-
 turn-view/BusyActiveFixed.cfg	TurnView	-	-
 turn-view/BusyActiveNoFallback.cfg	TurnView	OneBusyResult,NoInvisibleSettled	AcceptedEventuallyVisible
 turn-view/EmptyMailbox.cfg	TurnView	-	-
 turn-view/HeldFrontFollower.cfg	HeldFrontFollower	-	-
 turn-view/HeldFrontFollowerBefore.cfg	HeldFrontFollower	HeldFollowerVisible	FollowerEventuallyVisible
+turn-view/IdleAcceptBefore.cfg	IdleAcceptPending	AcceptedPromptlyVisible	-
+turn-view/IdleAcceptMissBoot.cfg	IdleAcceptPending	NoStuckPending	Converges
+turn-view/IdleAcceptMissHandoff.cfg	IdleAcceptPending	NoStuckPending,QueuedLeftoverVisible	Converges
+turn-view/IdleAcceptMissQueueExit.cfg	IdleAcceptPending	NoStuckPending	Converges
+turn-view/IdleAcceptMissRecheck.cfg	IdleAcceptPending	NoStuckPending	Converges
+turn-view/IdleAcceptNoCleanup.cfg	IdleAcceptPending	NoStuckPending,QueuedLeftoverVisible	Converges
+turn-view/IdleAcceptPending.cfg	IdleAcceptPending	-	-
+turn-view/IdleAcceptPreHeadVerdict.cfg	IdleAcceptPending	NoStuckFollower	Converges
+turn-view/IdleAcceptStartReAdds.cfg	IdleAcceptPending	StartAddsOnce	-
 turn-view/QueueMembershipBefore.cfg	TurnView	NoInvisibleSettled,ClosedGateKeepsPending	AcceptedEventuallyVisible

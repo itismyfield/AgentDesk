@@ -11,10 +11,22 @@ fn doctor_core_report_includes_service_manager_check() {
         body: Some(json!({})),
         error: None,
     };
-    let sections = build_doctor_sections(&build_core_checks(&cfg, &snapshot));
+    let options = DoctorOptions {
+        fix: false,
+        json: true,
+        allow_restart: false,
+        repair_sqlite_cache: false,
+        allow_remote: false,
+        profile: None,
+        run_context: RunContext::ManualCli,
+        artifact_path: None,
+    };
+    let report = report_assembly::build_report(&options, &build_core_checks(&cfg, &snapshot), &[]);
 
     assert!(
-        sections["core"].check_ids.contains(&"service_manager"),
+        report.sections["core"]
+            .check_ids
+            .contains(&"service_manager"),
         "Doctor Core report is missing the service manager diagnostic"
     );
 }

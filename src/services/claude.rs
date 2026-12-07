@@ -679,6 +679,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         model: model_override,
                         fast_mode: fast_mode_enabled,
                         effort,
+                        ..Default::default()
                     };
                     return execute_streaming_local_tui_tmux(
                         prompt,
@@ -689,7 +690,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         tmux_name,
                         teardown,
                         report_channel_id,
-                        report_provider,
+                        Default::default(),
                         launch,
                         effective_prompt,
                         hook_endpoint,
@@ -1690,7 +1691,7 @@ fn execute_streaming_local_tui_tmux(
     tmux_session_name: &str,
     teardown: Option<&TeardownClearance>,
     report_channel_id: Option<u64>,
-    _report_provider: Option<ProviderKind>,
+    resumed_start_clock: session_handoff::ResumedStartClock<'_>,
     launch: crate::services::claude_tui::session::ClaudeTuiLaunchSettings<'_>,
     system_prompt: Option<&str>,
     hook_endpoint: String,
@@ -1712,7 +1713,7 @@ fn execute_streaming_local_tui_tmux(
         crate::services::provider_auth_profile::overlay_shell_env_lines(&auth_overlay)?;
     // The account's own home holds its sessions; the selector and the launch context read it.
     let claude_home = auth_overlay.home.as_deref();
-    let session_exists = host_gate::session_exists(tmux_session_name)?;
+    let session_exists = tui_session_launch::presence(tmux_session_name, report_channel_id)?;
     let profile_matches = crate::services::tmux_common::tmux_session_auth_profile_matches(
         tmux_session_name,
         &auth_overlay.profile_id,
@@ -1831,7 +1832,13 @@ fn execute_streaming_local_tui_tmux(
     if let Some(starts) = starts.as_mut() {
         let nonce = &prepared.context.execution_nonce;
         let cancel = cancel_token.as_deref();
-        session_handoff::await_resumed_start(starts, &resolved_session_id, nonce, cancel)?;
+        session_handoff::await_resumed_start(
+            starts,
+            &resolved_session_id,
+            nonce,
+            cancel,
+            resumed_start_clock,
+        )?;
     }
 
     let _ = sender.send(StreamMessage::Init {
@@ -1883,7 +1890,7 @@ pub fn tmux_tui_turn_for_tests(
         tmux_session_name,
         Some(teardown),
         channel,
-        None,
+        Default::default(),
         Default::default(),
         None,
         endpoint,
@@ -3582,7 +3589,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ acknowledged, nothing to run
 ✻ Brewed for 1s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on"

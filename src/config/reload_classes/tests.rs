@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::de::{self, DeserializeOwned, Visitor};
 
 use super::*;
-use crate::config::{Config, RoutinesConfig};
+use crate::config::{Config, PoliciesConfig, RoutinesConfig};
 
 /// Captures the serde field names a derived `Deserialize` asks for, without values.
 struct FieldProbe<'a>(&'a mut Option<&'static [&'static str]>);
@@ -94,6 +94,7 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
         ("providers.*", fields_of::<ProviderConfig>()),
         ("mcp_servers.*", fields_of::<McpServerConfig>()),
         ("agents.*", fields_of::<AgentDef>()),
+        ("agents.*.claude", fields_of::<AgentClaudeConfig>()),
         ("agents.*.channels.*", fields_of::<AgentChannelConfig>()),
         ("github", fields_of::<GitHubConfig>()),
         ("policies", fields_of::<PoliciesConfig>()),
@@ -383,4 +384,51 @@ fn memory_config_types_preserve_yaml_defaults() {
             ..memory
         }
     );
+}
+
+#[test]
+fn kanban_review_values_preserve_yaml_contract() {
+    use crate::config::{KanbanConfig, ReviewConfig};
+
+    let config: Config = serde_yaml::from_str("server: {}\nkanban: {}\nreview: {}\n").unwrap();
+    assert_eq!(config.kanban, KanbanConfig::default());
+    assert_eq!(config.review, ReviewConfig::default());
+    let serialized = serde_yaml::to_value(&config).unwrap();
+    assert!(serialized.get("kanban").is_none());
+    assert!(serialized.get("review").is_none());
+
+    let yaml = "server: {}\nkanban:\n  relay_alert_threshold: 7\nreview:\n  enabled: false\n";
+    let config: Config = serde_yaml::from_str(yaml).unwrap();
+    assert_eq!(config.kanban.relay_alert_threshold, Some(7));
+    assert_eq!(config.review.enabled, Some(false));
+    let serialized = serde_yaml::to_value(&config).unwrap();
+    let input: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+    assert_eq!(serialized["kanban"], input["kanban"]);
+    assert_eq!(serialized["review"], input["review"]);
+}
+
+#[test]
+fn policy_settings_preserve_yaml_defaults_and_diagnostic_overrides() {
+    let defaults = PoliciesConfig {
+        dir: PathBuf::from("./policies"),
+        hot_reload: true,
+        memory_limit_bytes: 128 * 1024 * 1024,
+        hook_timeout_ms: 5_000,
+    };
+    for yaml in ["server: {}", "server: {}\npolicies: {}"] {
+        let config: Config = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.policies, defaults);
+    }
+
+    let yaml = "server: {}
+policies:
+  dir: ./team-policies
+  hot_reload: false
+  memory_limit_bytes: 0
+  hook_timeout_ms: 0
+";
+    let config: Config = serde_yaml::from_str(yaml).unwrap();
+    let input: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+    let serialized = serde_yaml::to_value(&config).unwrap();
+    assert_eq!(serialized["policies"], input["policies"]);
 }

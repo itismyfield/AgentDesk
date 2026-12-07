@@ -143,9 +143,7 @@ pub use tmux_runtime::{
     ChannelJudgement, ChannelStop, CommandStop, NativeStop, begin_user_stop, keeps_turn,
 };
 pub use tmux_runtime::{stop_active_turn, stop_active_turn_with_outcome, stop_approved_turn};
-pub(in crate::services::discord) use two_message_panel::{
-    two_message_should_reanchor_panel_on_rollover, two_message_status_edit_generation_is_stale,
-};
+pub(in crate::services::discord) use two_message_panel::two_message_status_edit_generation_is_stale;
 pub(super) use watcher_orphan_cleanup::{
     cleanup_or_preserve_watcher_orphan_spinner,
     should_delete_bridge_created_watcher_orphan_response,
@@ -439,7 +437,7 @@ pub fn spawn_turn_bridge_with_pin(
         resume_pin_tests::after_bridge_capture(channel_id).await;
         // #3813: observation-only bridge latency spans share `turn_start`.
         let mut bridge_spans = BridgeLatencySpans::starting_at(turn_start);
-        // #3805: pinned panel epoch; create bumps it and completion proves it.
+        // Pin the panel epoch. Panel creation advances it, and completion verifies it.
         let mut status_panel_generation = inflight_state.status_panel_generation;
         inflight_state.long_running_placeholder_active = false;
         let (mut resumed_placeholder_clear_applied, mut entry_was_rowless) = (false, false);

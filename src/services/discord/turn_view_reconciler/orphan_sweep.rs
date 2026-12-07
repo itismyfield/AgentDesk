@@ -396,6 +396,7 @@ mod tests {
             identity_label: target.kind.identity_label().to_string(),
             token_hash: Some(shared.token_hash.clone()),
             start_attempt_id: None,
+            accept_attempt_id: None,
         };
         let path = TurnViewReconciler::persisted_target_path(target).expect("persisted path");
         let json = serde_json::to_string_pretty(&record).expect("serialize persisted anchor");
@@ -458,6 +459,7 @@ mod tests {
             identity_label: completed.kind.identity_label().to_string(),
             token_hash: Some(shared.token_hash.clone()),
             start_attempt_id: None,
+            accept_attempt_id: None,
         };
         let path = TurnViewReconciler::persisted_target_path(completed).expect("path");
         crate::services::discord::runtime_store::atomic_write(
@@ -675,6 +677,7 @@ mod tests {
                 identity_label: target.kind.identity_label().into(),
                 token_hash: Some(shared.token_hash.clone()),
                 start_attempt_id: None,
+                accept_attempt_id: None,
             };
             crate::services::discord::runtime_store::atomic_write(
                 &path,
@@ -910,6 +913,16 @@ mod tests {
             views.push((message.get(), path));
         }
         fs::rename(transcript, root.path().join("expired-transcript.jsonl")).unwrap();
+        let missing_transcript = fs::metadata(transcript).unwrap_err().to_string();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish(),
+        );
 
         let cleared = await_within(
             sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
@@ -935,6 +948,19 @@ mod tests {
             .await,
             0
         );
+        drop(capture);
+        let logs = fs::read_to_string(log.path()).unwrap();
+        let mut deferrals = logs
+            .lines()
+            .filter(|line| line.contains("intake reaction cleanup deferred"));
+        let deferral = deferrals.next().unwrap_or_else(|| panic!("{logs}"));
+        assert!(
+            deferral.contains("native_custody_channel_refused"),
+            "{logs}"
+        );
+        assert!(deferral.contains(INTAKE_RETENTION_SOURCE), "{logs}");
+        assert!(deferral.contains(&missing_transcript), "{logs}");
+        assert!(deferrals.next().is_none(), "{logs}");
     }
 
     /// A not-sent copy of a first input settled in the same generation never

@@ -105,7 +105,8 @@ start_container() {
 wait_until_ready() {
   local elapsed=0
 
-  while ! docker exec "$container" pg_isready -U postgres -d postgres >/dev/null 2>&1; do
+  # The image's initialization server only accepts Unix socket connections.
+  while ! docker exec "$container" pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1; do
     if (( elapsed >= ready_timeout )); then
       log "container logs from failed startup:"
       docker logs "$container" || true

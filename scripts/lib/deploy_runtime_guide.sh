@@ -70,6 +70,7 @@ _runtime_guide_only_since_running_binary() {
     source="${source%% *}"
     [ -n "$source" ] || return 1
     _runtime_guide_git merge-base --is-ancestor "$source" "$target" 2>/dev/null || return 1
+    # A guide-only push may follow code that neither node has deployed yet.
     changed="$(_runtime_guide_git diff-tree --no-commit-id -r --name-only --no-renames \
         --ignore-submodules=none "$source" "$target")" || return 1
     [ "$changed" = "$RUNTIME_GUIDE_PATH" ]
@@ -111,7 +112,7 @@ AGENTDESK_REPO_DIR=\"\$PWD\" AGENTDESK_DEPLOY_NO_DETACH=1 AGENTDESK_DEPLOY_RUNTI
 }
 
 _try_sync_release_guides() {
-    local target blob peer peer_hash local_hash status=0
+    local target blob peer
     [ "$DEPLOY_TEST_MODE" != 1 ] && [ "$DEPLOY_PEER_INVOCATION" != 1 ] &&
         [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 3
     [ "${AGENTDESK_DEPLOY_FORCE_FULL:-0}" != 1 ] &&
@@ -141,6 +142,11 @@ _try_sync_release_guides() {
     # The file-only operation covers a two-node release.
     [ -n "$peer" ] && [[ "$peer" != *$'\n'* ]] || return 3
 
+    _sync_runtime_guide_on_both_nodes "$target" "$blob" "$peer"
+}
+
+_sync_runtime_guide_on_both_nodes() {
+    local target="$1" blob="$2" peer="$3" peer_hash local_hash status=0
     peer_hash="$(_request_peer_runtime_guide_update "$peer" "$target")" || status=$?
     [ "$status" != 3 ] || return 3  # A peer with a different release requires the usual CI gate.
     if [ "$status" -ne 0 ] || ! [[ "$peer_hash" =~ ^[0-9a-f]{64}$ ]]; then
@@ -158,8 +164,29 @@ _try_sync_release_guides() {
     echo "✓ Runtime guide updated from $target on both release nodes (SHA-256 $local_hash) without restarting"
 }
 
+_sync_deployed_release_guides() {
+    local target blob peer
+    # Only the leader of a successful two-node rollout can catch up the guide.
+    [ "$DEPLOY_ALL_NODES" = 1 ] && [ "$DEPLOY_PEER_INVOCATION" != 1 ] &&
+        [ -n "${DEPLOY_CI_GREEN_SHA:-}" ] &&
+        [ "$DEPLOY_CI_GREEN_SHA" = "${STAGED_SOURCE_ID%% *}" ] || return 0
+    peer="$(_resolve_deploy_peers)" || return 1
+    [ -n "$peer" ] && [[ "$peer" != *$'\n'* ]] || return 0
+    if ! _refresh_runtime_guide_main; then
+        echo "✗ Could not refresh origin/main for runtime guide catch-up after binary deployment. Retry the guide sync when origin is reachable." >&2
+        return 1
+    fi
+    target="$(_runtime_guide_git rev-parse --verify 'refs/remotes/origin/main^{commit}')" || return 1
+    _runtime_guide_only_since_running_binary "$target" || return 0
+    blob="$(_runtime_guide_blob "$target")" && [ -n "$blob" ] || return 0
+    if ! _sync_runtime_guide_on_both_nodes "$target" "$blob" "$peer"; then
+        echo "✗ Runtime guide catch-up to $target did not complete after binary deployment" >&2
+        return 1
+    fi
+}
+
 _prepare_release_runtime_guide() {
-    # A verified build identity takes precedence over the checkout when available.
+    # Publish the guide from the same source as the staged release binary, including pinned rollouts.
     RELEASE_GUIDE_TARGET="${STAGED_SOURCE_ID%% *}"
     RELEASE_GUIDE_TARGET="${RELEASE_GUIDE_TARGET:-${DEPLOY_TARGET_SHA:-HEAD}}"
     RELEASE_GUIDE_BLOB="$(_runtime_guide_blob "$RELEASE_GUIDE_TARGET")"
@@ -182,7 +209,7 @@ _dispatch_runtime_guide_deploy() {
     case "$status" in
         0) echo "═══ Deploy Complete ═══"; exit 0 ;;
         3) [ "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}" = 1 ] || return 0
-           echo "✗ Guide-only target is incompatible with the two-node release" >&2
+           echo "✗ Guide-only target is incompatible with the two-node release. The guide will be applied by a regular deployment of that source." >&2
            exit 1 ;;
         *) exit "$status" ;;
     esac

@@ -2,7 +2,7 @@
 //! PG execution authority is read separately before foreign-store diagnostics.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
@@ -51,6 +51,13 @@ pub struct BootChannels {
     foreign_stores: BTreeSet<u64>,
     execution: Arc<Mutex<BTreeMap<u64, super::ownership::execution::View>>>,
     execution_install: Arc<Mutex<()>>,
+    execution_read_pool: Arc<Mutex<Option<ExecutionReadPool>>>,
+}
+
+#[derive(Debug)]
+struct ExecutionReadPool {
+    source: Weak<sqlx::postgres::PgConnectOptions>,
+    pool: sqlx::PgPool,
 }
 
 /// Membership as configured; the adoption states and kept committed channels are process state.
@@ -284,6 +291,7 @@ impl BootChannels {
             foreign_stores: BTreeSet::new(),
             execution: Arc::default(),
             execution_install: Arc::default(),
+            execution_read_pool: Arc::default(),
         })
     }
 
@@ -467,6 +475,34 @@ impl BootChannels {
         self.candidates.get(&channel)
     }
 
+    /// Claude and Codex refreshes share two connections reserved for owner observations.
+    pub fn execution_read_pool(&self, runtime_pool: &sqlx::PgPool) -> sqlx::PgPool {
+        if runtime_pool.is_closed() {
+            return runtime_pool.clone();
+        }
+        let source = runtime_pool.connect_options();
+        let mut cached = self
+            .execution_read_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = cached.as_ref()
+            && std::ptr::eq(cached.source.as_ptr(), Arc::as_ptr(&source))
+        {
+            return cached.pool.clone();
+        }
+        let pool = runtime_pool
+            .options()
+            .clone()
+            .min_connections(0)
+            .max_connections(2)
+            .connect_lazy_with((*source).clone());
+        *cached = Some(ExecutionReadPool {
+            source: Arc::downgrade(&source),
+            pool: pool.clone(),
+        });
+        pool
+    }
+
     pub fn execution(&self, channel: u64) -> Option<super::ownership::execution::View> {
         self.execution
             .lock()
@@ -494,7 +530,7 @@ impl BootChannels {
         channel: u64,
         permit: Option<Result<Arc<super::ownership::execution::OwnerPermit>, String>>,
     ) {
-        self.install_execution_view(channel, permit, None);
+        self.install_execution_view(channel, permit, false, None);
     }
 
     pub fn install_execution_observation(
@@ -507,9 +543,12 @@ impl BootChannels {
     ) {
         match result {
             Ok(permit) => self.install_execution(channel, permit.map(Ok)),
-            Err(error) => {
-                self.install_execution_view(channel, Some(Err(error.reason)), error.remote_owner)
-            }
+            Err(error) => self.install_execution_view(
+                channel,
+                Some(Err(error.reason)),
+                error.temporary,
+                error.remote_owner,
+            ),
         }
     }
 
@@ -517,6 +556,7 @@ impl BootChannels {
         &self,
         channel: u64,
         permit: Option<Result<Arc<super::ownership::execution::OwnerPermit>, String>>,
+        temporary: bool,
         remote_owner: Option<String>,
     ) {
         use super::ownership::execution::View;
@@ -548,6 +588,7 @@ impl BootChannels {
                         permit: Ok(bound),
                         candidate: old.candidate.clone(),
                         retained: None,
+                        temporary: false,
                         remote_owner: None,
                     },
                 );
@@ -567,6 +608,7 @@ impl BootChannels {
                 return;
             }
             Some(Err(reason)) => View {
+                temporary,
                 remote_owner,
                 ..View::held(reason)
             },
@@ -585,6 +627,7 @@ impl BootChannels {
                     permit: Ok(permit),
                     candidate,
                     retained: None,
+                    temporary: false,
                     remote_owner: None,
                 }
             }
@@ -640,6 +683,7 @@ impl BootChannels {
                     permit: Err(reason),
                     candidate,
                     retained: prior.filter(|_| temporary),
+                    temporary,
                     remote_owner,
                 },
             );
@@ -691,6 +735,7 @@ impl BootChannels {
                     permit: Ok(restored),
                     candidate: old.candidate,
                     retained: None,
+                    temporary: false,
                     remote_owner: None,
                 },
             );
@@ -748,11 +793,11 @@ fn site(config: &Config, selects: bool) -> Result<(Site, Option<String>)> {
 }
 
 pub fn install(config: &Config) -> Result<()> {
-    crate::services::session_host::surface_policy::install_policy_channel(
-        super::cutover::policy_channel,
-    );
     crate::services::session_host::surface_policy::install_relation(super::cutover::relation);
+    #[cfg(unix)]
+    super::cutover::install_first_claude_writer_end_policy();
     let candidate = BootChannels::validate(config)?;
+    super::writer::host::install_fresh_start_checks();
     let installed = match BOOT.get() {
         Some(installed) => installed,
         None => {

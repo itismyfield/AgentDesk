@@ -1,10 +1,19 @@
 use anyhow::{Result, anyhow};
 use poise::serenity_prelude::MessageId;
-use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::future::Future;
 
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
+
+#[path = "session_transcripts/event.rs"]
+mod event;
+pub use event::{SessionTranscriptEvent, SessionTranscriptEventKind};
+
+mod channel_clear_boundary;
+pub use channel_clear_boundary::{
+    PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
+    fetch_recent_channel_prompt_context, record_recent_context_boundary,
+};
 
 const FETCH_RECENT_CHANNEL_PAIRS_SQL: &str = "SELECT transcript.user_message,
             transcript.assistant_message,
@@ -32,35 +41,6 @@ type ChannelTranscriptPairRow = (
     i64,
     Option<i64>,
 );
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionTranscriptEventKind {
-    User,
-    Assistant,
-    Thinking,
-    ToolUse,
-    ToolResult,
-    Result,
-    Error,
-    Task,
-    System,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionTranscriptEvent {
-    pub kind: SessionTranscriptEventKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub content: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(default)]
-    pub is_error: bool,
-}
 
 #[derive(Debug, Clone)]
 pub struct PersistSessionTranscript<'a> {

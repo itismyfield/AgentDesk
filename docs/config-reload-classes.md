@@ -57,6 +57,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name) |
 | `agents.*.name_ko` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name_ko) |
 | `agents.*.provider` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider) |
+| `agents.*.claude.code_mode` | live | `src/services/claude/tui_session_launch.rs` launch_code_mode (validated snapshot per TUI launch) |
 | `agents.*.channels.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id/alt/cc/cdx) |
 | `agents.*.channels.*.owner_id` | live | `src/services/discord/delegation_card.rs` component |
 | `agents.*.channels.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback when id absent) |
@@ -169,25 +170,25 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.transcript_rotation_soft_bytes` | restart | `src/server/routes/transcript_rotation.rs` (boot config) |
 | `runtime.reset_overrides_on_restart` | restart | `src/services/settings.rs` config_default_seed_actions / seeded_runtime_config_map (consumed only by startup_reseed) |
 | `routines.enabled` | restart | `src/server/worker_registry/registry.rs` start_worker (RoutineRuntime gate) |
-| `routines.dir` | restart | `src/server/mod.rs` routine_runtime_loop (script_dirs captured; hot-reload pass reuses boot dirs) |
-| `routines.additional_dirs` | restart | `src/server/mod.rs` routine_runtime_loop (script_dirs captured) |
+| `routines.dir` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (script_dirs captured; hot-reload pass reuses boot dirs) |
+| `routines.additional_dirs` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (script_dirs captured) |
 | `routines.tick_interval_secs` | restart | `src/server/worker_registry/registry.rs` start_worker (validate_routine_runtime_config -> interval) |
-| `routines.max_due_per_tick` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
-| `routines.max_agent_polls_per_tick` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
-| `routines.default_timezone` | restart | `src/server/mod.rs` routine_runtime_loop (RoutineStore::new_with_timezone_and_checkpoint_limit) |
-| `routines.agent_timeout_secs` | restart | `src/server/mod.rs` routine_runtime_loop (build_routine_agent_executor) |
-| `routines.headless_fresh_agents` | restart | `src/server/mod.rs` routine_runtime_loop (RoutineAgentExecutor::with_headless_fresh_agents) |
-| `routines.max_checkpoint_bytes` | restart | `src/server/mod.rs` routine_runtime_loop (RoutineStore) |
-| `routines.hot_reload` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
-| `routines.stale_paused_alert_secs` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
-| `routines.stale_paused_alert_ttl_secs` | live | `src/server/mod.rs` routine_runtime_loop (per-tick current()) |
+| `routines.max_due_per_tick` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
+| `routines.max_agent_polls_per_tick` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
+| `routines.default_timezone` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (RoutineStore::new_with_timezone_and_checkpoint_limit) |
+| `routines.agent_timeout_secs` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (build_routine_agent_executor) |
+| `routines.headless_fresh_agents` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (RoutineAgentExecutor::with_headless_fresh_agents) |
+| `routines.max_checkpoint_bytes` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (RoutineStore) |
+| `routines.hot_reload` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
+| `routines.stale_paused_alert_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
+| `routines.stale_paused_alert_ttl_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
 | `routines.failure_pause_auto_resume_secs` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
-| `routines.startup_grace_secs` | live | `src/server/mod.rs` routine_runtime_loop (after_startup_grace with per-tick value) |
+| `routines.startup_grace_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (after_startup_grace with per-tick value) |
 | `routines.max_consecutive_failures` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
 | `onboarding.guild_id` | restart | `src/services/auto_queue/fsm.rs` AutoQueueActivateDeps::from_state (AppState effective_guild_id) |
 | `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_runtime_config_defaults (current() -> OnboardingConfig::resolve_category) |
 | `onboarding.provider_suffix_map` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current()) |
-| `onboarding.provider_options` | live | `src/config.rs` OnboardingConfig::is_empty (no daemon reader) |
+| `onboarding.provider_options` | live | `src/config/onboarding.rs` OnboardingConfig::is_empty (no daemon reader) |
 | `onboarding.default_provider` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::default_channel_provider (current()) |
 | `memory.backend` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/discord/settings/memory.rs:configured_memory_backend_name |
 | `memory.file.sak_path` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via runtime_layout/mod.rs:shared_agent_knowledge_path |

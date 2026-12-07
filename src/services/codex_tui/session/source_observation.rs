@@ -78,21 +78,15 @@ pub(super) fn compare(file: std::fs::File, supplied: Option<&str>) -> &'static s
     "pending"
 }
 
-/// Which Codex front end a launch expects the rollout header to name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodexRolloutSource {
-    Cli,
-    Exec,
-}
-
-impl CodexRolloutSource {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Cli => "cli",
-            Self::Exec => "exec",
-        }
+enum_labels!(
+    /// Which Codex front end a launch expects the rollout header to name.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CodexRolloutSource {
+        Cli => "cli",
+        Exec => "exec",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexHookSourceRoute {
@@ -411,22 +405,15 @@ pub enum CodexSourceMode {
     Invalid,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SourceLaunchPolicy {
-    Legacy,
-    Shadow,
-    Verified,
-}
-
-impl SourceLaunchPolicy {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Legacy => "legacy",
-            Self::Shadow => "shadow",
-            Self::Verified => "verified",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum SourceLaunchPolicy {
+        Legacy => "legacy",
+        Shadow => "shadow",
+        Verified => "verified",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);
 
 impl CodexSourceMode {
     pub(crate) fn parse(value: Option<&str>) -> Self {

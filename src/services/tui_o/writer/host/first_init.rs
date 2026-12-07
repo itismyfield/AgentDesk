@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use tokio::sync::watch;
 
-use super::{Custody, HostIo, hold, owned_now, release, stop, unless_stopped, until_owned};
+use super::{
+    Custody, HostIo, ReadinessClaim, hold, owned_now, release, stop, unless_stopped, until_owned,
+};
 use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_match};
@@ -40,7 +42,7 @@ pub(super) async fn start<I: HostIo>(
     runtime_root: &Path,
     fresh: OStore,
     candidate: &Candidate,
-    (gate, stopping): (&Arc<OwnershipGate>, &watch::Receiver<bool>),
+    (gate, stopping, claim): (&Arc<OwnershipGate>, &watch::Receiver<bool>, &ReadinessClaim),
 ) -> Option<Started<I::Bindings>> {
     let alarms = io.alarms();
     let log = io.bindings(channel, provider);
@@ -184,10 +186,12 @@ pub(super) async fn start<I: HostIo>(
             Some(Started { store, bindings })
         }
         Ok(Recovered::Fresh(_)) => {
+            claim.record_startup_failure("init missing after activation");
             hold(&alarms, channel, "init missing after activation");
             None
         }
         Err(error) => {
+            claim.record_startup_failure(&error.detail);
             hold(&alarms, channel, &error.detail);
             None
         }

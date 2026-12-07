@@ -120,36 +120,46 @@ async fn clear(
     let lock = reconciler.target_lock(candidate.target);
     let guard = lock.lock().await;
     let result = clear_locked(reconciler, shared, candidate, cutoff, &lock).await;
-    if let Err((reason, ref error)) = result {
+    let log_deferral = {
         let mut logs = reconciler
             .intake_deferral_logs
             .lock()
             .expect("intake deferral logs");
-        if logs
-            .get(&candidate.target)
-            .is_none_or(|(last, _)| *last != reason)
-        {
-            logs.insert(candidate.target, (reason, time::Instant::now()));
-            drop(logs);
-            tracing::info!(
-                channel_id = candidate.target.channel_id.get(),
-                message_id = candidate.target.message_id.get(),
-                native_residue = candidate.native_generation.is_some(),
-                reason,
-                error = error.as_deref(),
-                "intake reaction cleanup deferred"
-            );
+        match &result {
+            Ok(()) => {
+                logs.remove(&candidate.target);
+                false
+            }
+            Err((reason, _))
+                if logs
+                    .get(&candidate.target)
+                    .is_none_or(|(last, _)| last != reason) =>
+            {
+                logs.insert(candidate.target, (*reason, time::Instant::now()));
+                true
+            }
+            Err(_) => false,
         }
-    } else {
-        reconciler
-            .intake_deferral_logs
-            .lock()
-            .expect("intake deferral logs")
-            .remove(&candidate.target);
-    }
+    };
     drop(guard);
     drop(lock);
     reconciler.prune_target_lock_if_idle(candidate.target);
+    if log_deferral && let Err((reason, ref error)) = result {
+        let native_residue = candidate.native_generation.is_some();
+        tracing::info!(
+            channel_id = candidate.target.channel_id.get(),
+            message_id = candidate.target.message_id.get(),
+            native_residue,
+            source = if native_residue {
+                NATIVE_RESIDUE
+            } else {
+                INTAKE_RETENTION_SOURCE
+            },
+            reason,
+            error = error.as_deref(),
+            "intake reaction cleanup deferred"
+        );
+    }
     result.is_ok()
 }
 
@@ -297,10 +307,7 @@ async fn native_hold_reason(
         return tokio::task::spawn_blocking(move || {
             let history = Registry::at(root.join("injected_frames.json"));
             let (records, mut held) =
-                match crate::services::discord::inflight::native_boot_records_held(
-                    &root,
-                    &ProviderKind::Claude,
-                ) {
+                match inflight::native_boot_records_held(&root, &ProviderKind::Claude) {
                     Ok(evidence) => evidence,
                     Err(error) => return Some(("native_custody_unreadable", Some(error))),
                 };
@@ -338,7 +345,10 @@ async fn native_hold_reason(
         .unwrap_or_else(|error| Some(("native_custody_probe_failed", Some(error.to_string()))));
     }
     #[cfg(not(unix))]
-    None
+    {
+        let _ = (target, settled_generation);
+        None
+    }
 }
 
 async fn mailbox_hold(shared: &SharedData, target: TurnViewTarget) -> Option<&'static str> {

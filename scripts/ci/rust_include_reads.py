@@ -173,11 +173,12 @@ def scan(path: str, text: str, cargo_dirs: set[str], symlinks: set[str]) -> list
     for index, (kind, value, line) in enumerate(toks):
         if kind != CODE:
             continue
+        after = toks[index + 1][1] if index + 1 < len(toks) else ""
         if value in ("use", ";"):
-            importing = value == "use"
+            # `use<...>` captures generics in an impl Trait bound.
+            importing = value == "use" and after != "<"
         if value not in INCLUDE_MACROS:
             continue
-        after = toks[index + 1][1] if index + 1 < len(toks) else ""
         # Only an import's leaf names the macro; path prefixes and alias names do not.
         if importing and after != ":" and (index == 0 or toks[index - 1][1] != "as"):
             sites.append(Site(path, line, value, None, ""))
