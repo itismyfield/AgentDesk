@@ -154,6 +154,20 @@ fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
     WATCHES.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+pub(super) fn covers(drive: &Drive, (message, queued_generation): (u64, u64)) -> bool {
+    watches().get(&drive.channel).is_some_and(|watch| {
+        watch.runner.is_some()
+            && watch
+                .actor
+                .as_ref()
+                .is_some_and(|actor| actor.same_actor(&drive.mailbox))
+            && watch.message == message
+            && watch
+                .queued_generation
+                .is_none_or(|generation| generation == queued_generation)
+    })
+}
+
 /// Whether a refusal left `channel` a probe no drive has taken yet.
 #[cfg(any(test, feature = "test-support"))]
 pub fn armed(channel: u64) -> bool {

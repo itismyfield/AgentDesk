@@ -9,7 +9,8 @@ pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
 pub use runtime_settings::{
-    ExecutionIdentityMode, PublicationPermitMode, RelayVerdictSource, RuntimeSettingsConfig,
+    ExecutionIdentityMode, ProviderConfig, PublicationPermitMode, RelayVerdictSource,
+    RuntimeSettingsConfig, default_provider_tui_hosting,
 };
 /// Runtime-validation fixtures for the tests mounted in the root test host.
 #[cfg(any(test, feature = "test-support"))]
@@ -17,7 +18,8 @@ pub use runtime_validation::test_support as runtime_validation_fixtures;
 
 mod agent_memory;
 pub use agent_memory::{
-    AgentDef, FileMemoryConfig, McpMemoryConfig, MemoryConfig, SharedKnowledgeInjection,
+    AgentClaudeConfig, AgentDef, FileMemoryConfig, McpMemoryConfig, MemoryConfig,
+    SharedKnowledgeInjection,
 };
 mod agent_channels;
 use agent_channels::default_true;
@@ -44,7 +46,10 @@ pub mod disk_write;
 mod github_settings;
 mod kanban_review;
 mod mcp_values;
+mod onboarding;
 mod peer_filter;
+mod policy_settings;
+mod prompt_manifest_retention;
 pub mod reload_classes;
 pub mod retired_providers;
 mod routines_config;
@@ -58,7 +63,10 @@ pub use disk_write::save_to_path;
 pub use github_settings::GitHubConfig;
 pub use kanban_review::{KanbanConfig, ReviewConfig};
 pub use mcp_values::{McpConfig, McpServerAuthConfig, McpServerAuthType, McpServerConfig};
+pub use onboarding::OnboardingConfig;
 pub use peer_filter::PeerFilterMode;
+pub use policy_settings::PoliciesConfig;
+pub use prompt_manifest_retention::{PromptManifestRetentionConfig, PromptManifestVisibilityKind};
 pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
@@ -167,33 +175,6 @@ pub struct Config {
     pub config_hot_reload: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct ProviderConfig {
-    #[serde(default, alias = "tuiHosting", skip_serializing_if = "Option::is_none")]
-    pub tui_hosting: Option<bool>,
-    /// `pipe` or `tui` overrides `tui_hosting`; unknown values use legacy derivation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime: Option<String>,
-    /// Extra Claude config homes that `/resume` may copy a transcript from into the active home.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transcript_homes: Vec<String>,
-}
-
-pub fn default_provider_tui_hosting(provider: &str) -> bool {
-    matches!(provider.trim().to_ascii_lowercase().as_str(), "claude")
-}
-
-impl Config {
-    pub fn provider_tui_hosting_enabled(&self, provider: &str) -> bool {
-        let key = provider.trim().to_ascii_lowercase();
-        self.providers
-            .get(&key)
-            .and_then(|config| config.tui_hosting)
-            .unwrap_or_else(|| default_provider_tui_hosting(&key))
-    }
-}
-
 /// Read the retained global prompt-cache TTL selector from the environment
 /// (#2661).
 ///
@@ -206,22 +187,6 @@ pub fn default_cache_ttl_minutes_from_env() -> Option<u32> {
     let raw = std::env::var("AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES").ok()?;
     let parsed = raw.trim().parse::<u32>().ok()?;
     normalize_cache_ttl_minutes(Some(parsed))
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-pub struct PoliciesConfig {
-    #[serde(default = "default_policies_dir")]
-    pub dir: PathBuf,
-    #[serde(default = "default_true")]
-    pub hot_reload: bool,
-    /// QuickJS heap limit for policy runtimes. `0` disables the limit for
-    /// local diagnostics; release deployments should keep the default.
-    #[serde(default = "default_policy_memory_limit_bytes")]
-    pub memory_limit_bytes: usize,
-    /// Per-policy hook wall-clock deadline. `0` disables hook deadlines for
-    /// emergency diagnostics; hot-reload evals still use their own loader budget.
-    #[serde(default = "default_policy_hook_timeout_ms")]
-    pub hook_timeout_ms: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -238,26 +203,21 @@ impl ClusterIntakeRoutingConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ClusterIntakeRoutingMode {
-    Disabled,
-    #[default]
-    Observe,
-    Enforce,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ClusterIntakeRoutingMode {
+        Disabled => "disabled",
+        #[default]
+        Observe => "observe",
+        Enforce => "enforce",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl ClusterIntakeRoutingMode {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Observe => "observe",
-            Self::Enforce => "enforce",
-        }
     }
 }
 
@@ -304,14 +264,17 @@ fn default_cluster_semaphore_capacity() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum ClusterSemaphoreScope {
-    #[serde(alias = "per_node")]
-    PerNode,
-    #[serde(alias = "per_cluster")]
-    PerCluster,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum ClusterSemaphoreScope {
+        #[serde(alias = "per_node")]
+        PerNode => "per-node",
+        #[serde(alias = "per_cluster")]
+        PerCluster => "per-cluster",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl Default for ClusterSemaphoreScope {
     fn default() -> Self {
@@ -320,13 +283,6 @@ impl Default for ClusterSemaphoreScope {
 }
 
 impl ClusterSemaphoreScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::PerNode => "per-node",
-            Self::PerCluster => "per-cluster",
-        }
-    }
-
     pub fn scope_key(self, instance_id: &str) -> String {
         match self {
             Self::PerNode => instance_id.to_string(),
@@ -486,85 +442,6 @@ intake_routing:
     }
 }
 
-/// Retention + per-layer size cap for `prompt_manifest_layers` (#1699).
-///
-/// Storage growth bound: rows older than `full_content_days` get their
-/// `full_content` trimmed to NULL by the periodic sweeper, while metadata and
-/// `content_sha256` are preserved. Layers whose original content exceeds the
-/// per-visibility byte cap are stored truncated at write-time with `is_truncated`
-/// set; the hash always reflects the *original* content.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct PromptManifestRetentionConfig {
-    /// When false, neither write-time truncation nor the periodic sweeper apply.
-    /// Defaults to true so deployments are bounded out of the box.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    /// Keep `full_content` for rows newer than this many days. Older rows have
-    /// `full_content` trimmed (set to NULL) by `prompt_manifest_retention` job.
-    #[serde(default = "default_prompt_full_content_days")]
-    pub full_content_days: u32,
-    /// Per-layer maximum stored bytes for `adk_provided` content. Layers larger
-    /// than this are stored truncated + flagged; the hash covers the original.
-    #[serde(default = "default_prompt_max_bytes_adk_provided")]
-    pub per_layer_max_bytes_adk_provided: u64,
-    /// Per-layer maximum stored bytes for `user_derived` redacted previews.
-    /// User-derived layers already store only a redacted preview, so this is the
-    /// upper bound on that preview to prevent pathological growth.
-    #[serde(default = "default_prompt_max_bytes_user_derived")]
-    pub per_layer_max_bytes_user_derived: u64,
-}
-
-impl Default for PromptManifestRetentionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            full_content_days: default_prompt_full_content_days(),
-            per_layer_max_bytes_adk_provided: default_prompt_max_bytes_adk_provided(),
-            per_layer_max_bytes_user_derived: default_prompt_max_bytes_user_derived(),
-        }
-    }
-}
-
-impl PromptManifestRetentionConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// Returns `Some(cap)` when the per-layer max is finite (> 0). A zero or
-    /// missing cap means "no truncation for this visibility".
-    pub fn cap_for(&self, visibility: PromptManifestVisibilityKind) -> Option<usize> {
-        let raw = match visibility {
-            PromptManifestVisibilityKind::AdkProvided => self.per_layer_max_bytes_adk_provided,
-            PromptManifestVisibilityKind::UserDerived => self.per_layer_max_bytes_user_derived,
-        };
-        if raw == 0 {
-            return None;
-        }
-        usize::try_from(raw).ok()
-    }
-}
-
-/// Lightweight enum mirror of `db::prompt_manifests::PromptContentVisibility`
-/// — kept here so `config` does not depend on `db`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptManifestVisibilityKind {
-    AdkProvided,
-    UserDerived,
-}
-
-fn default_prompt_full_content_days() -> u32 {
-    30
-}
-
-fn default_prompt_max_bytes_adk_provided() -> u64 {
-    64 * 1024
-}
-
-fn default_prompt_max_bytes_user_derived() -> u64 {
-    16 * 1024
-}
-
 /// A conservative bound that stays within chrono's duration and UTC datetime
 /// ranges while remaining far above any operational sweep TTL.
 pub const MAX_INTAKE_SWEEP_CUTOFF_SECS: u64 = i64::MAX as u64 / 1_000_000_000;
@@ -577,6 +454,30 @@ pub const INTAKE_DELIVERY_SWEEP_LOCK_TIMEOUT_SECS: u64 = 3;
 #[cfg(test)]
 mod runtime_hook_registry_config_tests {
     use super::*;
+
+    #[test]
+    fn provider_values_keep_yaml_contract() {
+        let parsed: Config = serde_yaml::from_str(concat!(
+            "server: {}\nproviders:\n",
+            "  claude: {tuiHosting: false, runtime: pipe, transcript_homes: [/old/.claude]}\n",
+            "  codex: {}\n",
+        ))
+        .unwrap();
+        assert_eq!(parsed.providers["claude"].tui_hosting, Some(false));
+        assert_eq!(parsed.providers["codex"], ProviderConfig::default());
+        assert!(!parsed.provider_tui_hosting_enabled(" CLAUDE "));
+        assert!(Config::default().provider_tui_hosting_enabled(" CLAUDE "));
+
+        let yaml = serde_yaml::to_string(&parsed).unwrap();
+        let serialized: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        let expected: serde_yaml::Value = serde_yaml::from_str(
+            "claude: {tui_hosting: false, runtime: pipe, transcript_homes: [/old/.claude]}\ncodex: {}\n",
+        )
+        .unwrap();
+        assert_eq!(serialized["providers"], expected);
+        let reparsed: Config = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(reparsed.providers, parsed.providers);
+    }
 
     // The keys survive a YAML round-trip with their types intact, and an absent
     // section deserializes to `None` (defaults applied by the consumer).
@@ -787,150 +688,6 @@ mod runtime_hook_registry_config_tests {
     }
 }
 
-/// Onboarding wizard / agent-factory rules. Externalizes the values that used
-/// to be hardcoded inside the `project-agentfactory` Discord prompt: the
-/// active Discord guild ID, the named category IDs new channels can be
-/// dropped into, and the channel-name suffix → CLI provider map used by
-/// dashboard / Discord wizard auto-detection. (#1110, Epic #912 Phase P6)
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub struct OnboardingConfig {
-    /// Override for `discord.guild_id` when onboarding tooling needs to
-    /// target a different guild than the runtime bots. Most setups leave
-    /// this empty and reuse `discord.guild_id`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guild_id: Option<String>,
-    /// Named Discord category IDs that the onboarding wizard / factory
-    /// agent picks from when creating new channels. Keys are operator-
-    /// defined labels (e.g. `dev`, `cookingheart`, `notify`). The value
-    /// is the raw Discord category (channel) ID.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub default_categories: std::collections::BTreeMap<String, String>,
-    /// Channel-name suffix → CLI provider id. Suffixes match the trailing
-    /// portion of a channel name (exact match, leading `-` optional in keys).
-    /// Entries overlay the provider registry defaults. Set a value to null
-    /// to remove that suffix; an empty map preserves the registry defaults.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub provider_suffix_map: std::collections::BTreeMap<String, Option<String>>,
-    /// Reserved compatibility field; currently has no runtime effect.
-    /// Dashboard provider-picker settings are maintained separately.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub provider_options: Vec<String>,
-    /// Default provider id when nothing else (channel suffix, agent_id)
-    /// gives a hint. When unset, falls back to the registry's
-    /// `default_channel_provider` (currently `claude`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_provider: Option<String>,
-}
-
-impl OnboardingConfig {
-    pub fn is_empty(&self) -> bool {
-        self.guild_id.is_none()
-            && self.default_categories.is_empty()
-            && self.provider_suffix_map.is_empty()
-            && self.provider_options.is_empty()
-            && self.default_provider.is_none()
-    }
-
-    /// Derive the built-in suffix table from the provider registry itself.
-    pub fn provider_suffix_default_map() -> BTreeMap<String, String> {
-        crate::services::provider::provider_registry()
-            .iter()
-            .filter_map(|entry| {
-                entry
-                    .channel_suffix
-                    .map(|suffix| (suffix.to_string(), entry.id.to_string()))
-            })
-            .collect()
-    }
-
-    /// Merge additions, replacements and explicit removals over defaults.
-    /// Invalid provider values leave existing defaults intact and emit warnings.
-    pub fn merged_provider_suffix_map(&self) -> BTreeMap<String, String> {
-        let mut entries = Self::provider_suffix_default_map();
-        for (raw_suffix, value) in &self.provider_suffix_map {
-            let suffix = normalize_suffix_key(raw_suffix);
-            if suffix.is_empty() {
-                continue;
-            }
-            match value {
-                None => {
-                    entries.remove(&suffix);
-                }
-                Some(raw) => {
-                    if let Some(provider) = crate::services::provider::ProviderKind::from_str(raw) {
-                        entries.insert(suffix, provider.as_str().to_string());
-                    }
-                }
-            }
-        }
-        entries
-    }
-
-    /// Resolve the longest matching suffix from the merged map.
-    /// Channel names retain the registry's exact, case-sensitive matching.
-    pub fn provider_from_channel_suffix(&self, channel_name: &str) -> Option<String> {
-        self.merged_provider_suffix_map()
-            .into_iter()
-            .filter(|(suffix, _)| channel_name.ends_with(suffix))
-            .max_by_key(|(suffix, _)| suffix.len())
-            .map(|(_, provider)| provider)
-    }
-
-    pub fn effective_default_provider(&self) -> Option<crate::services::provider::ProviderKind> {
-        use crate::services::provider::{ProviderKind, provider_registry};
-        self.default_provider
-            .as_deref()
-            .and_then(ProviderKind::from_str)
-            .or_else(|| {
-                provider_registry()
-                    .iter()
-                    .find(|entry| entry.default_channel_provider)
-                    .and_then(|entry| ProviderKind::from_str(entry.id))
-            })
-    }
-
-    pub fn warn_invalid_rules(&self) {
-        for warning in crate::services::provider::channel_rules::warnings(self) {
-            tracing::warn!("onboarding: {warning}");
-        }
-    }
-
-    /// Resolve a category label or raw Discord category ID.
-    pub fn resolve_category(&self, label_or_id: &str) -> Option<String> {
-        let trimmed = label_or_id.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        if let Some(id) = self.default_categories.get(trimmed) {
-            return Some(id.trim().to_string());
-        }
-        if trimmed.chars().all(|c| c.is_ascii_digit()) {
-            return Some(trimmed.to_string());
-        }
-        None
-    }
-
-    /// Effective guild ID: prefer the onboarding override, fall back to
-    /// `DiscordConfig::guild_id`.
-    pub fn effective_guild_id<'a>(&'a self, discord: &'a DiscordConfig) -> Option<&'a str> {
-        self.guild_id
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| discord.guild_id.as_deref().filter(|s| !s.trim().is_empty()))
-    }
-}
-
-/// Normalize suffix keys; empty strings stay empty for validation.
-fn normalize_suffix_key(raw: &str) -> String {
-    let trimmed = raw.trim().trim_start_matches('-').to_ascii_lowercase();
-    if trimmed.is_empty() {
-        String::new()
-    } else {
-        format!("-{trimmed}")
-    }
-}
-
 /// Compile-time defaults loaded from the project-root `defaults.json`.
 /// This is the single source of truth for port/host values shared across
 /// Rust, Vite, and shell scripts.
@@ -954,17 +711,6 @@ mod compiled_defaults {
 fn default_provider() -> String {
     "claude".into()
 }
-fn default_policies_dir() -> PathBuf {
-    PathBuf::from("./policies")
-}
-
-fn default_policy_memory_limit_bytes() -> usize {
-    128 * 1024 * 1024
-}
-
-fn default_policy_hook_timeout_ms() -> u64 {
-    5_000
-}
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -984,7 +730,7 @@ fn default_db_name() -> String {
 fn default_cluster_heartbeat_interval_secs() -> u64 {
     10
 }
-fn default_cluster_lease_ttl_secs() -> u64 {
+pub fn default_cluster_lease_ttl_secs() -> u64 {
     30
 }
 /// #4351. Covers `deploy-release.sh` restarting the local node then SSH-deploying
@@ -1015,17 +761,6 @@ pub fn runtime_root() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod runtime_root_tests;
-
-impl Default for PoliciesConfig {
-    fn default() -> Self {
-        Self {
-            dir: default_policies_dir(),
-            hot_reload: true,
-            memory_limit_bytes: default_policy_memory_limit_bytes(),
-            hook_timeout_ms: default_policy_hook_timeout_ms(),
-        }
-    }
-}
 
 #[cfg(test)]
 mod routine_config_unit_tests {

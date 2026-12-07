@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::future::{Future, pending};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -89,6 +90,7 @@ pub(super) fn wall_ms(channel: u64) -> u64 {
 struct Lane {
     request: Mutex<Option<Request>>,
     changed: Notify,
+    passing: AtomicBool,
 }
 
 struct Request {
@@ -120,6 +122,11 @@ fn lane(channel: u64) -> Arc<Lane> {
     lane
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn running_for_test(channel: u64) -> bool {
+    lane(channel).passing.load(Ordering::Relaxed)
+}
+
 /// Wakes the channel's drive and restarts its recheck backoff.
 pub fn wake(drive: Arc<Drive>) {
     crate::services::tui_o::store::wake_writer(drive.channel);
@@ -138,12 +145,13 @@ fn request(drive: Arc<Drive>, wake: bool) {
         return;
     }
     if let Some(active) = slot.as_mut() {
-        if wake {
+        if !active.drive.mailbox.same_actor(&drive.mailbox) {
+            if !wake {
+                return;
+            }
             active.drive = drive;
-            active.wake = true;
-        } else if !active.drive.mailbox.same_actor(&drive.mailbox) {
-            return;
         }
+        active.wake |= wake;
         active.changed = true;
         lane.changed.notify_one();
     } else {
@@ -160,6 +168,7 @@ async fn run(lane: Arc<Lane>) {
     loop {
         let drive = lane.request().as_ref().unwrap().drive.clone();
         run_actor(&lane, drive.clone()).await;
+        lane.passing.store(false, Ordering::Relaxed);
         super::held_watch::discard_except(&drive, None);
         hold_once::record(drive.channel, None);
         let mut slot = lane.request();
@@ -219,7 +228,7 @@ impl Recheck {
     }
 }
 
-async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
+async fn run_actor(lane: &Lane, drive: Arc<Drive>) {
     let mut recheck = Recheck::default();
     let mut held: Option<Held> = None;
     let mut pass: Option<RunningPass> = None;
@@ -234,17 +243,16 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 && !drive.mailbox.recovery_done().is_retired())
             .then(|| {
                 request.changed = false;
-                (request.drive.clone(), std::mem::take(&mut request.wake))
+                std::mem::take(&mut request.wake)
             })
         };
-        let Some((latest, wake)) = request else {
+        let Some(wake) = request else {
             super::held_watch::discard_except(&drive, None);
             if let Some(work) = pass {
                 work.await;
             }
             return;
         };
-        drive = latest;
         if wake {
             recheck.step = 0;
             recheck.at = None;
@@ -255,16 +263,11 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         let mut state = super::recovery::drive_state(&drive.mailbox, notices).await;
         let source = state.as_ref().map(|state| state.source);
         if pass.is_none() && recheck.source != source {
-            let same_message = recheck
-                .source
-                .zip(source)
-                .is_some_and(|(old, current)| old.0 == current.0);
             let current_hold = held
                 .as_ref()
                 .is_some_and(|(front, _)| Some(*front) == source);
             if !current_hold {
-                let watched = source.filter(|_| !same_message).map(|(message, _)| message);
-                super::held_watch::discard_except(&drive, watched);
+                // The old watch may still owe one wake for the moved front.
                 hold_once::record(drive.channel, None);
                 held = None;
             }
@@ -278,8 +281,14 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         if pass.is_none()
             && let Some(kind) = next_pass.take()
         {
-            pass = Some(Box::pin(run_pass(drive.clone(), kind)));
             recheck.at = None;
+            let covered = state.as_ref().is_some_and(|state| {
+                state.waits_for_readiness_due || super::held_watch::covers(&drive, state.source)
+            });
+            if kind != Pass::Recheck || !covered {
+                lane.passing.store(true, Ordering::Relaxed);
+                pass = Some(Box::pin(run_pass(drive.clone(), kind)));
+            }
         }
         if pass.is_none() {
             if source.is_none() {
@@ -325,6 +334,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             } => {
                 held = result;
                 pass = None;
+                lane.passing.store(false, Ordering::Relaxed);
             }
             _ = async {
                 match next_timer {
@@ -529,26 +539,97 @@ pub async fn grant_stalled_for_tests(mailbox: ChannelMailboxHandle, channel: u64
     .map(|(front, _)| front)
 }
 
-/// Pins a test channel's owner wall clock to the paused Tokio clock, from `start_ms`.
+/// Channel-scoped clocks for owner deadlines in tests.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_clock {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
+    use tokio::sync::{mpsc, watch};
 
-    static CLOCKS: LazyLock<Mutex<HashMap<u64, (u64, tokio::time::Instant)>>> =
-        LazyLock::new(Mutex::default);
+    enum Clock {
+        Tokio(u64, tokio::time::Instant),
+        Handoff {
+            time: watch::Receiver<u64>,
+            armed: mpsc::UnboundedSender<u64>,
+        },
+    }
 
+    static CLOCKS: LazyLock<Mutex<HashMap<u64, Clock>>> = LazyLock::new(Mutex::default);
+
+    /// Pins this channel's owner wall clock to the paused Tokio clock.
     pub fn pin(channel: u64, start_ms: u64) {
-        let at = (start_ms, tokio::time::Instant::now());
         CLOCKS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(channel, at);
+            .insert(channel, Clock::Tokio(start_ms, tokio::time::Instant::now()));
     }
 
     pub(super) fn now(channel: u64) -> Option<u64> {
         let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        let (start, at) = clocks.get(&channel)?;
+        let Clock::Tokio(start, at) = clocks.get(&channel)? else {
+            return None;
+        };
         Some(start + at.elapsed().as_millis() as u64)
+    }
+
+    pub(in crate::services::discord::queue_io::input_owner) fn handoff_now(
+        channel: u64,
+    ) -> Option<u64> {
+        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let Clock::Handoff { time, .. } = clocks.get(&channel)? else {
+            return None;
+        };
+        Some(*time.borrow())
+    }
+
+    pub struct HandoffClock {
+        channel: u64,
+        time: watch::Sender<u64>,
+        pub armed: mpsc::UnboundedReceiver<u64>,
+    }
+
+    impl HandoffClock {
+        pub fn advance_to(&self, now: u64) {
+            self.time.send_replace(now);
+        }
+    }
+
+    impl Drop for HandoffClock {
+        fn drop(&mut self) {
+            CLOCKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.channel);
+        }
+    }
+
+    /// Advances handoff retries independently of the runtime clock used for PostgreSQL I/O.
+    pub fn handoff(channel: u64, start_ms: u64) -> HandoffClock {
+        let (time, clock) = watch::channel(start_ms);
+        let (armed, registration) = mpsc::unbounded_channel();
+        CLOCKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(channel, Clock::Handoff { time: clock, armed });
+        HandoffClock {
+            channel,
+            time,
+            armed: registration,
+        }
+    }
+
+    pub(in crate::services::discord::queue_io::input_owner) fn handoff_wait(
+        channel: u64,
+        deadline: u64,
+    ) -> Option<impl Future<Output = bool>> {
+        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let Clock::Handoff { time, armed } = clocks.get(&channel)? else {
+            return None;
+        };
+        let (mut time, armed) = (time.clone(), armed.clone());
+        Some(async move {
+            let _ = armed.send(deadline);
+            time.wait_for(|now| *now >= deadline).await.is_ok()
+        })
     }
 }

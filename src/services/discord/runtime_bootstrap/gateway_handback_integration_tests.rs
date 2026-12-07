@@ -4,6 +4,7 @@ use super::gateway_lease::{
 };
 use super::*;
 use crate::db::postgres;
+use crate::services::cluster::readiness::ScopedExecutionProbe;
 use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -23,6 +24,7 @@ struct Fixture {
     database: String,
     _paths: [crate::config::TestEnvVarGuard; 2],
     _lifecycle: postgres::PostgresTestLifecycleGuard,
+    _readiness: ScopedExecutionProbe,
     _environment: crate::config_live_reload::TestLiveGuard,
 }
 
@@ -93,6 +95,7 @@ impl Fixture {
             database,
             _paths: paths,
             _lifecycle: lifecycle,
+            _readiness: ScopedExecutionProbe::install(&[("claude", true), ("codex", true)]),
             _environment: environment,
         }
     }
@@ -309,6 +312,7 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     let mut running = fixture.backup().await;
     fixture.advertise(true).await;
     for repetition in 1..=2 {
+        mock::advance_lease_keepalive().await;
         let (before_unlock, after_unlock) = fixture.unlock_observation().await;
         running.ended().await;
         drop(running);
@@ -334,10 +338,8 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     )
     .await;
     assert!(matches!(standby, GatewayLeaseOutcome::Standby));
-    let before = running.events.messages.load(Ordering::SeqCst);
-    fixture.ticks(2).await;
+    mock::advance_lease_ticks(&fixture, &running, 2).await;
     assert!(!running.backend.is_finished());
-    assert!(running.events.messages.load(Ordering::SeqCst) > before);
     let pid = fixture.holder().await.unwrap();
     sqlx::query("SELECT pg_terminate_backend($1)")
         .bind(pid)
@@ -358,6 +360,7 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     })
     .await
     .expect("terminated isolated lease becomes available");
+    mock::advance_lease_keepalive().await;
     tokio::time::timeout(Duration::from_secs(25), async {
         while !running.backend.is_finished() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -572,7 +575,7 @@ async fn cancelled_deferred_restart_produces_zero_empty_handbacks_pg() {
     fixture.save_config(|_| {});
     let mut backup = fixture.backup().await;
     tokio::select! {
-        () = fixture.ticks(2) => {},
+        _ = mock::observe_keepalives(&fixture, 2) => {},
         result = &mut backup.backend => { result.unwrap(); },
     }
     if backup.backend.is_finished() {
@@ -1267,21 +1270,34 @@ async fn restart_proof_child() {
 #[tokio::test]
 async fn held_gateway_yields_on_the_first_keepalive_after_the_timed_hold_ends_pg() {
     let fixture = Fixture::new().await;
-    let expires = 25;
-    let (mut running, clock) = fixture.backup_with_clock(expires - 1).await;
+    let opened_at = 100;
+    let config = &fixture.config.cluster.gateway_handback_breaker;
+    let expires = opened_at + config.suppress_secs;
+    let (mut breaker, clock) = fixture.breaker_with_clock(opened_at);
     let cap = Duration::from_secs(10);
-    let pid = await_within(fixture.holder(), cap).await.unwrap();
+    let shared = super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let GatewayLeaseOutcome::Proceed(Some(acquired)) = fixture.acquire(&shared, &mut breaker).await
+    else {
+        panic!("backup acquires the lease before the timed hold");
+    };
     assert!(
         !fixture.handback_breaker_path().try_exists().unwrap(),
         "the backup must acquire the lease before the hold is written"
     );
-    fixture.hold_handbacks_until(expires);
+    // Open the hold through the breaker's production settlement path.
+    for _ in 0..config.max_empty {
+        assert!(breaker.record_yield());
+        breaker.observe(Ok(true));
+    }
+    assert!(breaker.suppressed());
+    clock.store(expires - 1, Ordering::SeqCst);
+    let mut running = Running::start(shared, acquired, Some(breaker)).await;
     await_within(fixture.advertise(true), cap).await;
-    mock::observe_keepalives(&fixture, 1).await;
+    let (pid, _) = mock::observe_keepalives(&fixture, 1).await;
     assert_eq!(await_within(fixture.holder(), cap).await, Some(pid));
     assert!(!running.backend.is_finished());
     clock.store(expires, Ordering::SeqCst);
-    mock::advance_keepalive_clock().await;
+    mock::advance_lease_keepalive().await;
     await_within(fixture.unlock_observation(), cap).await;
     let home = await_within(
         try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude),

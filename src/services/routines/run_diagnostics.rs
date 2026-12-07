@@ -90,14 +90,32 @@ async fn record(store: &RoutineStore, run_id: &str, key: &str, text: &str) {
     }
 }
 
-pub async fn started(store: &RoutineStore, claimed: &ClaimedRoutineRun) {
-    record(
-        store,
-        &claimed.run_id,
-        "started",
-        &run_started_section(claimed),
-    )
-    .await
+pub enum RunEntryPath {
+    Scheduled,
+    Manual,
+    Hook,
+}
+
+pub async fn started(
+    store: &RoutineStore,
+    claimed: &ClaimedRoutineRun,
+    entry_path: RunEntryPath,
+    instance_id: Option<&str>,
+) {
+    let entry_path = match entry_path {
+        RunEntryPath::Scheduled => "scheduled",
+        RunEntryPath::Manual => "manual",
+        RunEntryPath::Hook => "hook",
+    };
+    let instance_id = instance_id
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or("unknown");
+    let mut section = run_started_section(claimed);
+    section.push_str(&format!(
+        "\nrun_id: {}\nentry_path: {entry_path}\ninstance_id: {instance_id}",
+        claimed.run_id,
+    ));
+    record(store, &claimed.run_id, "started", &section).await;
 }
 
 pub async fn inputs(
@@ -149,11 +167,15 @@ pub async fn outcome(store: &RoutineStore, outcome: &RoutineRunOutcome) {
             return;
         }
     };
-    record(
-        store,
-        &outcome.run_id,
-        "outcome",
-        &run_outcome_section(&routine, outcome, None),
-    )
-    .await
+    let mut section = run_outcome_section(&routine, outcome, None);
+    if outcome.status == "deferred"
+        && let Some(reason) = outcome
+            .result_json
+            .as_ref()
+            .and_then(|result| result.get("deferred_reason"))
+            .and_then(Value::as_str)
+    {
+        section.push_str(&format!("\ndeferred_reason: {reason}"));
+    }
+    record(store, &outcome.run_id, "outcome", &section).await;
 }

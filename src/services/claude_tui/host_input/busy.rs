@@ -166,34 +166,21 @@ pub enum BusyState {
     Busy,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HeldReason {
-    HostUnavailable,
-    ExecutionDead,
-    OutputNotReady,
-    CaptureUnreadable,
-    Modal,
-    SourceAuthorityBusy,
-    SourceMissing,
-    SourceChanged,
-    JsonlUnknown,
-}
-
-impl HeldReason {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::HostUnavailable => "host_unavailable",
-            Self::ExecutionDead => "execution_dead",
-            Self::OutputNotReady => "output_not_ready",
-            Self::CaptureUnreadable => "capture_unreadable",
-            Self::Modal => "modal",
-            Self::SourceAuthorityBusy => "source_authority_busy",
-            Self::SourceMissing => "source_missing",
-            Self::SourceChanged => "source_changed",
-            Self::JsonlUnknown => "jsonl_unknown",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum HeldReason {
+        HostUnavailable => "host_unavailable",
+        ExecutionDead => "execution_dead",
+        OutputNotReady => "output_not_ready",
+        CaptureUnreadable => "capture_unreadable",
+        Modal => "modal",
+        SourceAuthorityBusy => "source_authority_busy",
+        SourceMissing => "source_missing",
+        SourceChanged => "source_changed",
+        JsonlUnknown => "jsonl_unknown",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);
 
 /// The immutable target read for this front and the source its later key must still name.
 #[derive(Clone)]

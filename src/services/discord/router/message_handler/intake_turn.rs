@@ -903,7 +903,15 @@ pub(super) async fn handle_text_message(
         let session_was_cleared = intake_runtime_transition.session_was_cleared(taken_cleared);
         let force_fresh_provider_session = matches!(turn_goal_kind, GoalCommandKind::FreshStart);
         if force_fresh_provider_session {
-            record_fresh_session_context_boundary(shared, channel_id).await?;
+            record_fresh_session_context_boundary(
+                shared, &provider, channel_id,
+                super::super::super::previous_provider_session::Selection {
+                    key: adk_session_key.as_deref(),
+                    session_id: session_id.as_deref(),
+                    cwd: Some(std::path::Path::new(&current_path)),
+                    logical: tmux_session_name.as_deref(),
+                },
+            ).await?;
             clear_codex_goal_start_provider_session(
                 shared,
                 channel_id,
@@ -1302,14 +1310,6 @@ pub(super) async fn handle_text_message(
             memento_context_loaded,
         )
         .await;
-        let selected_strategy = (
-            session_id.clone(),
-            session_strategy_reason,
-            session_retry_context
-                .as_ref()
-                .map(|ctx| ctx.recovery_message_count()),
-        );
-
         // General recall stays model-owned; session anchors use the native instruction layer.
         let memory_settings = settings::memory_settings_for_binding(role_binding.as_ref());
         // Prepend pending file uploads
@@ -1328,6 +1328,13 @@ pub(super) async fn handle_text_message(
             session_retry_context.as_ref(),
         )
         .await;
+        let selected_strategy = (
+            session_id.clone(),
+            session_strategy_reason,
+            super::turn_context::panel_history_count(
+                channel_recent_context.as_ref(), session_retry_context.as_ref(),
+            ),
+        );
         let materialized_uploads = super::input_payload::prepare_uploads(
             &pending_uploads,
             shared.pg_pool.as_ref(),
@@ -2057,6 +2064,7 @@ pub(super) async fn handle_text_message(
             crate::services::tui_o::cutover::admit_codex_first(channel_id.get(), &provider, session_id.as_deref(), &context_prompt, &cancel_token, tmux_session_name.as_deref())
         }).flatten();
         crate::logging::intake_stage::mark(user_msg_id.get(), "turn_start", None);
+        super::typing_indicator::start_launched_turn(shared, http.clone(), &provider, &inflight_state, &turn_host, true);
         tokio::task::spawn_blocking(move || {
             let mut first_admission = first_admission;
             let _original_registration = producer_registration;
@@ -2120,12 +2128,6 @@ pub(super) async fn handle_text_message(
 
         // #3813 Phase 1a: provider input is about to be handed to the turn bridge.
         intake_latency.mark_input_written();
-        super::typing_indicator::spawn_native_typing_indicator(
-            shared,
-            http.clone(),
-            channel_id,
-            inflight_state.effective_finalizer_turn_id(),
-        );
         spawn_turn_bridge(
             shared.clone(),
             cancel_token.clone(),

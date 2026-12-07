@@ -279,9 +279,13 @@ impl HostIo for GatewayHost {
             let agent_node = agent_node
                 .await
                 .map_err(|error| format!("agent node: {error}"))?;
-            let node_override =
-                super::super::commands::channel_node_override(&shared, ChannelId::new(channel))
-                    .await?;
+            let node_override = super::super::commands::channel_node_override(
+                &pool,
+                &shared.provider,
+                ChannelId::new(channel),
+            )
+            .await
+            .map_err(|error| format!("shared home read failed: {error}"))?;
             Ok(ActivationFacts {
                 open_intake: rows.open_intake,
                 runner_sessions: rows.foreign_sessions,
@@ -307,9 +311,13 @@ impl HostIo for GatewayHost {
         let agent_node = crate::services::cluster::agent_execution_node::for_channel(pool, &id)
             .await
             .map_err(|error| format!("agent node: {error}"))?;
-        let node_override =
-            super::super::commands::channel_node_override(&self.shared, ChannelId::new(channel))
-                .await?;
+        let node_override = super::super::commands::channel_node_override(
+            pool,
+            &self.shared.provider,
+            ChannelId::new(channel),
+        )
+        .await
+        .map_err(|error| format!("shared home read failed: {error}"))?;
         let (hold, rows, queued_bodies) =
             crate::db::o_channel_activation::fenced_activation_rows(pool, &id, &local)
                 .await
@@ -655,7 +663,7 @@ mod fence_tests {
         }
     }
     #[cfg(unix)]
-    mod b1b_fresh_launch_tests;
+    pub(super) mod b1b_fresh_launch_tests;
     use crate::db::auto_queue::test_support::TestPostgresDb;
     use crate::services::tui_o::shadow::ShadowProvider::Claude;
 
@@ -905,7 +913,8 @@ pub(super) async fn resume_gateway(
         .filter(|(channel, _, _)| {
             // A child is served wherever its parent channel is allowed.
             snapshot.execution(*channel).is_none()
-                && (allowed.is_empty() || allowed.contains(&snapshot.policy_channel(*channel)))
+                && (allowed.is_empty()
+                    || allowed.contains(&snapshot.writer_policy_channel(*channel)))
         })
         .collect();
     // Reject changes during sampling; the host follows this gate after the sample.

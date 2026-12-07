@@ -55,6 +55,28 @@ class RoutineStoreSplitTest(unittest.TestCase):
         ]
         self.assertEqual(definitions, [Path("src/services/routines/store/agent_start.rs")])
 
+    def test_run_discord_log_sql_lives_in_store_submodule(self) -> None:
+        store = REPO_ROOT / "src/services/routines/store.rs"
+        methods = {
+            "record_discord_log_result",
+            "get_run_discord_log_failure",
+            "record_run_discord_log_section",
+            "record_run_discord_message_id",
+        }
+        definitions = re.compile(r"\bfn\s+(\w+)\s*\(")
+        parent_code, _ = GEN.RustSource.read(store).active_views
+        remaining = methods.intersection(definitions.findall(parent_code))
+        self.assertFalse(remaining, f"Discord log SQL still in store.rs: {sorted(remaining)}")
+        self.assertEqual(len(re.findall(r"(?m)^mod\s+run_discord_log\s*;", parent_code)), 1)
+
+        child = store.with_suffix("") / "run_discord_log.rs"
+        child_code, _ = GEN.RustSource.read(child).active_views
+        extracted = []
+        for impl_block in re.finditer(r"\bimpl\s+RoutineStore\s*\{", child_code):
+            body, _ = GEN.scan_balanced(child_code, impl_block.end() - 1, "{", "}")
+            extracted.extend(name for name in definitions.findall(body) if name in methods)
+        self.assertCountEqual(extracted, methods)
+
 
 class InventoryTrackingContractTest(unittest.TestCase):
     SNAPSHOTS = (
@@ -363,10 +385,9 @@ class ProdTestSplitTest(unittest.TestCase):
         server = REPO_ROOT / "src" / "server"
         parent = server / "mod.rs"
         sync = server / "rate_limit_sync.rs"
+        openai_usage = sync.with_suffix("") / "openai_usage.rs"
         shared = server / "rate_limit_headers.rs"
-        _, definitions = GEN.build_function_index(
-            [path for path in (parent, sync, shared) if path.is_file()]
-        )
+        _, definitions = GEN.build_function_index([parent, sync, openai_usage, shared])
         header_readers = ("parse_header_i64", "parse_header_reset")
         for parser in (
             *header_readers, "parse_rate_limit_reset_value", "parse_rate_limit_duration_seconds"
@@ -374,11 +395,12 @@ class ProdTestSplitTest(unittest.TestCase):
             self.assertEqual([path for path, _ in definitions.get(parser, [])], [shared], parser)
 
         self.assertRegex(GEN.read_text(parent), r"(?m)^mod\s+rate_limit_headers\s*;")
-        openai, _ = GEN.find_function_body(GEN.read_text(parent), "fetch_openai_rate_limits")
+        openai_source = GEN.read_text(openai_usage)
+        openai, _ = GEN.find_function_body(openai_source, "fetch_openai_rate_limits_from")
         anthropic_source = GEN.read_text(sync)
         anthropic, _ = GEN.find_function_body(anthropic_source, "anthropic_rate_limit_response")
         for scope, qualifier, body in (
-            (openai, "self", openai),
+            (openai_source, r"crate\s*::\s*server", openai),
             (anthropic_source, "super", anthropic),
         ):
             self.assertRegex(

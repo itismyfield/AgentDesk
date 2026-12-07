@@ -95,7 +95,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E2 | 핵심 | `thread_host.rs:48` | `left_herdr` | `parent_policy`(Unknown → false) | false | B | S1(journal) |
 | E3 | 핵심 | `thread_host.rs:87,90,103` | `JUDGED`/`record_judged`/`current_execution_cached` | 판정 기록(쓰는 곳은 `turn_host.rs:165` 하나) | 미판정·재시작 뒤 Unknown | D: boot seed(Q10) | S1 `Restart`/`BootRestore` |
 | E4 | 핵심 | `thread_host.rs:137,153,158` | `next_host`/`next_host_cached`/`next_is_herdr` | 부모 Herdr ∧ 판정 Herdr | 판정된 Herdr일 때만 Herdr | **A: 본문을 바꾼다**(selector·실행 부재 입력, 델타 4 ①②) | S2 `LaunchHost` |
-| E5 | 핵심 | `thread_host.rs:163` | `runs_herdr` | `current_execution_cached` | 판정된 Herdr일 때만 | D | S1 `SyncRead` |
+| E5 | 핵심 | `thread_host.rs` | `runs_herdr` | `current_execution_cached` | 판정된 Herdr일 때만 | D | S1 `SyncRead` |
 | E6 | 핵심 | `turn_host.rs:157,165,171-187` | `for_turn`/`recorded_execution` | `resolve(execution=true)` → 기록 | Bound 일치면 Herdr/거절, 그 밖 Tmux | A + P2-2(검증 증거) | S2 `Launch`, S1 `Turn` |
 | E7 | 핵심 | `turn_host.rs:191` | `for_observation` | `resolve(false)`, 기록 안 함 | E6과 같음 | A(같은 판정) | — |
 | E8 | 핵심 | `turn_host.rs:200-252` | `resolve` | 자기 boot → configured. 스레드: `is_live_thread_endpoint`(`:255`) Bound만 configured. 행 오류 → 거절. Herdr 흔적 → `HostedHerdrUnconfigured`(`:239-241`). 그 밖 **Tmux(`:242`)** | Tmux | **A: 판정 지점**(§5) | S2 `Launch`, `Rejudge` |

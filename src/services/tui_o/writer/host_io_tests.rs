@@ -11,7 +11,13 @@ pub async fn wait_metadata(
     alarms: &impl AlarmSink,
     stopping: &watch::Receiver<bool>,
 ) -> bool {
-    super::fresh_input::wait_metadata(store, alarms, stopping).await
+    match super::fresh_input::wait_metadata(store, alarms, stopping).await {
+        Ok(ready) => ready,
+        Err(reason) => {
+            super::hold(alarms, store.init().channel, reason);
+            false
+        }
+    }
 }
 
 #[derive(Default)]

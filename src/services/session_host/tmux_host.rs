@@ -50,6 +50,8 @@ pub fn tmux_key_name(key: HostKey) -> &'static str {
         HostKey::CtrlS => "C-s",
         HostKey::Left => "Left",
         HostKey::Right => "Right",
+        HostKey::Up => "Up",
+        HostKey::Down => "Down",
         HostKey::Backspace => "BSpace",
     }
 }

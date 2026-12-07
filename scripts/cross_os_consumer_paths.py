@@ -29,6 +29,7 @@ PATH_ATTR = re.compile(r"#\[path[ \t]*=[ \t]*\"([^\"]+)\"\]")
 PLATFORM_CFG = re.compile(r"cfg(?:_attr)?!?[ \t]*\([^)]*\b(?:unix|windows|target_os|target_family)\b")
 NON_WINDOWS = re.compile(r"\bunix\b|not[ \t]*\([ \t]*windows")
 NOT_UNIX = re.compile(r"not[ \t]*\([ \t]*unix")
+PATH_HEAD = re.compile(r"\b([A-Za-z_]\w*)[ \t]*::")
 DEFAULT_SCOPE = "src/services/discord"
 
 
@@ -54,7 +55,7 @@ def _child(src: Path, name: str, attr: str | None, chain: tuple[str, ...], owned
 
     A file reached through `#[path]` owns its own directory (rustc's `relative:
     None`), every other non-`mod.rs` file owns `dir/<stem>/`, and each enclosing
-    inline `mod NAME {` block appends a further directory -- including for a
+    inline `mod NAME {` block appends its `#[path]` or name -- including for a
     nested `#[path]`, which is what hid `voice_barge_in/tests/` (#5834 r3 P1-1).
     """
     root = src.parent if owned or src.stem in {"mod", "lib", "main"} else src.parent / src.stem
@@ -81,20 +82,22 @@ def scan(root: Path) -> tuple[dict[str, bool], set[str]]:
             continue
         seen.add(src)
         lines = src.read_text(encoding="utf-8", errors="replace").splitlines()
-        stack: list[tuple[str, str]] = []
+        stack: list[tuple[str, str, bool]] = []
         for index, line in enumerate(lines):
             # rustfmt closes an inline block at the opener's own indentation.
             while stack and line.startswith(f"{stack[-1][0]}}}"):
                 stack.pop()
             opened = INLINE_MOD.match(line)
             if opened is not None:
-                stack.append((opened.group(1), opened.group(2)))
+                gate, path_attr = _gate_above(lines, index)
+                stack.append((opened.group(1), path_attr or opened.group(2), gate))
             declared = MOD.match(line)
             if declared is None:
                 continue
             gate, path_attr = _gate_above(lines, index)
+            gate = gate or any(inline_gate for _, _, inline_gate in stack)
             (gated if gate else ungated).add(declared.group(1))
-            chain = tuple(name for _, name in stack)
+            chain = tuple(directory for _, directory, _ in stack)
             child = _child(src, declared.group(1), path_attr, chain, src in owned)
             if child is None or not child.exists():
                 continue
@@ -106,13 +109,12 @@ def scan(root: Path) -> tuple[dict[str, bool], set[str]]:
 
 
 def consumers(root: Path, compiled: dict[str, bool], gated: set[str], scope: str) -> list[str]:
-    refs = [re.compile(rf"\b{name}[ \t]*::") for name in sorted(gated)]
     found = []
     for rel in sorted(compiled):
         if not compiled[rel] or not rel.startswith(f"{scope}/"):
             continue
         text = (root / rel).read_text(encoding="utf-8", errors="replace")
-        if PLATFORM_CFG.search(text) or any(ref.search(text) for ref in refs):
+        if PLATFORM_CFG.search(text) or any(head.group(1) in gated for head in PATH_HEAD.finditer(text)):
             found.append(rel)
     return found
 

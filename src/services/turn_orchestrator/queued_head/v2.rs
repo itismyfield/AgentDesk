@@ -97,6 +97,7 @@ pub struct DriveState {
     pub source: (u64, u64),
     pub blocked: Option<DriveBlock>,
     pub due: Option<u64>,
+    pub waits_for_readiness_due: bool,
     pub changes: tokio::sync::watch::Receiver<()>,
 }
 
@@ -505,6 +506,10 @@ impl Owner {
             source: (original.message_id, original.queued_generation),
             blocked,
             due: self.drive_due(notices),
+            waits_for_readiness_due: self.front_due().is_some()
+                && self
+                    .front_hold()
+                    .is_some_and(|hold| hold.cause != readiness_hold::FIRST_ATTEMPT),
             changes: self.drive_changes.subscribe(),
         })
     }

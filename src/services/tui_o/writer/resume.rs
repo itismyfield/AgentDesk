@@ -8,8 +8,6 @@ use crate::services::tui_o::store::transient_io;
 
 pub const FIRST_WAIT: Duration = Duration::from_secs(30);
 pub const MAX_WAIT: Duration = Duration::from_secs(300);
-/// A resumed writer that ran this long before halting again starts the waits over.
-pub const STABLE_RUN: Duration = MAX_WAIT;
 
 /// Only a halt from a store write that failed for lack of space or a passing condition resumes.
 pub fn resumable(cause: &StopCause) -> bool {
