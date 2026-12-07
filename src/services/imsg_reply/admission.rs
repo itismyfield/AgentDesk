@@ -81,7 +81,9 @@ async fn replay(
                 .as_ref()
                 .filter(|result| result.get("pending_audit").is_some())
             {
-                finish_audited(pool, identity.origin_id, pending).await
+                finish_audited(pool, identity.origin_id, pending)
+                    .await
+                    .unwrap_or_else(|| failure(StatusCode::ACCEPTED, "admission_pending"))
             } else {
                 failure(StatusCode::ACCEPTED, "admission_pending")
             }
@@ -103,27 +105,28 @@ fn stored_response(stored: Option<&Value>) -> AdmissionResponse {
     }
 }
 
-async fn finish_audited(pool: &PgPool, origin_id: &str, pending: &Value) -> AdmissionResponse {
+async fn finish_audited(
+    pool: &PgPool,
+    origin_id: &str,
+    pending: &Value,
+) -> Option<AdmissionResponse> {
     let response = pending.get("response");
     match settle_audited_admission(pool, origin_id, pending).await {
-        Ok(true) => return stored_response(response),
+        Ok(true) => return Some(stored_response(response)),
         Ok(false) => {
             // A concurrent retry can have committed this exact result while we waited.
             if let Ok(Some(row)) = read_obligation(pool, origin_id).await
                 && row.admission == "admitted"
                 && row.admission_result.as_ref() == response
             {
-                return stored_response(response);
+                return Some(stored_response(response));
             }
         }
         Err(error) => {
             tracing::warn!(%error, "turn delivery audit settlement failed");
         }
     }
-    failure(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "admission_settlement_failed",
-    )
+    None
 }
 
 /// Existing admissions are authorized and replayed before a new delivery needs readiness.
@@ -278,7 +281,14 @@ where
     };
     if let Some(audit) = audit {
         return match stage_audited_admission(pool, input.origin_id, &settlement, audit).await {
-            Ok(pending) => finish_audited(pool, input.origin_id, &pending).await,
+            Ok(pending) => finish_audited(pool, input.origin_id, &pending)
+                .await
+                .unwrap_or_else(|| {
+                    failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "admission_settlement_failed",
+                    )
+                }),
             Err(error) => {
                 tracing::warn!(%error, "turn delivery audit staging failed");
                 failure(
