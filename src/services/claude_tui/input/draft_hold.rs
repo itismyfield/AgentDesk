@@ -176,8 +176,16 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
             if !pane.first_key() {
                 return Err(super::PROMPT_READY_CANCELLED_ERROR.into());
             }
+            #[cfg(unix)]
+            let first_owner_key = owner_input::key_attempted() == Some(false);
             owner_input::keyed();
-            match busy_inject::stash::key(&pane, PinnedInput::StartupKey { key, pane: pin }) {
+            let outcome =
+                busy_inject::stash::key(&pane, PinnedInput::StartupKey { key, pane: pin });
+            #[cfg(unix)]
+            if first_owner_key && matches!(outcome, KeyOutcome::Held) {
+                owner_input::first_key_held("workspace_trust_key_held");
+            }
+            match outcome {
                 KeyOutcome::Applied => Ok(()),
                 _ => Err("Claude workspace trust key was not confirmed".into()),
             }
