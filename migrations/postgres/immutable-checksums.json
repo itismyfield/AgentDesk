@@ -1032,14 +1032,19 @@
       "version": 213
     },
     {
-      "path": "migrations/postgres/0214_audit_logs_detail.sql",
-      "sha256": "d41a93568a21632f4554a780da932b45146d502db3629ed29925832bb89db53e",
-      "version": 214
+      "path": "migrations/postgres/0216_intake_outbox_admission_kind_validate.sql",
+      "sha256": "8e7721fe5d5daa771caa84e6cc5950af8717ae78754cfe21976400f8d93c2f1c",
+      "version": 216
     },
     {
-      "path": "migrations/postgres/0215_discord_audit_pending.sql",
+      "path": "migrations/postgres/0217_audit_logs_detail.sql",
+      "sha256": "d41a93568a21632f4554a780da932b45146d502db3629ed29925832bb89db53e",
+      "version": 217
+    },
+    {
+      "path": "migrations/postgres/0218_discord_audit_pending.sql",
       "sha256": "65100908d490bb92ae7260c12a5649f8e3240d0b49125fc2fa09a7db362c2c4b",
-      "version": 215
+      "version": 218
     }
   ],
   "version": 1

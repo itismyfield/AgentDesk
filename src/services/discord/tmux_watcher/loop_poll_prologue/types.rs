@@ -6,11 +6,28 @@ pub struct WatcherSourceAuthority {
     pub generation_mtime_ns: i64,
     pub reset_incarnation: u64,
     pub source_stamp: Option<crate::services::cluster::stream_relay::SourceStamp>,
+    pub(in crate::services::discord::tmux::tmux_watcher) claude_read: Option<ClaudeWatcherRead>,
 }
 
 impl WatcherSourceAuthority {
     pub(in crate::services::discord::tmux::tmux_watcher) fn relay_epoch(self) -> (i64, u64) {
         (self.generation_mtime_ns, self.reset_incarnation)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(
+        source_file: crate::services::cluster::stream_relay::SourceFileIdentity,
+        generation_mtime_ns: i64,
+        reset_incarnation: u64,
+        source_stamp: Option<crate::services::cluster::stream_relay::SourceStamp>,
+    ) -> Self {
+        Self {
+            source_file,
+            generation_mtime_ns,
+            reset_incarnation,
+            source_stamp,
+            claude_read: None,
+        }
     }
 }
 
@@ -28,7 +45,7 @@ pub(in crate::services::discord::tmux::tmux_watcher) enum PollOutcome {
         data: Vec<u8>,
         data_start_offset: u64,
         epoch_snapshot: u64,
-        source_authority: WatcherSourceAuthority,
+        source_authority: Box<WatcherSourceAuthority>,
     },
 }
 

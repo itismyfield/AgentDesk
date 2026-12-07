@@ -85,7 +85,7 @@ async fn start_reserved_headless_turn_admitted(
             .unwrap_or_default()
     };
     let early_thread_parent =
-        super::super::super::resolve_thread_parent(&ctx.http, channel_id).await;
+        session_runtime::resolve_thread_parent_and_record(&ctx.http, channel_id).await;
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
         let (channel_name, _) = resolve_channel_category(&ctx.http, None, channel_id).await;

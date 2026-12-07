@@ -60,22 +60,15 @@ pub struct WatcherLineOutcome {
     pub assistant_text_seen: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WatcherTerminalKind {
-    HardResult,
-    SoftStopHookSummary,
-    SoftUserBoundary,
-}
-
-impl WatcherTerminalKind {
-    pub(in crate::services::discord) fn as_str(self) -> &'static str {
-        match self {
-            Self::HardResult => "hard_result",
-            Self::SoftStopHookSummary => "soft_stop_hook_summary",
-            Self::SoftUserBoundary => "soft_user_boundary",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum WatcherTerminalKind {
+        HardResult => "hard_result",
+        SoftStopHookSummary => "soft_stop_hook_summary",
+        SoftUserBoundary => "soft_user_boundary",
     }
-}
+    pub(in crate::services::discord) fn as_str(self) -> &'static str
+);
 
 pub(super) fn record_watcher_invariant(
     condition: bool,

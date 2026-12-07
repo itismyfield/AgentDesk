@@ -5,6 +5,154 @@ use crate::services::discord::make_shared_data_for_tests;
 #[path = "post_terminal_disposal_tests/compact_summary_tests.rs"]
 mod compact_summary_tests;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn watcher_reacquires_claude_from_current_transcript_without_pane() {
+    use crate::services::discord::session_transition::SessionTransitionLease;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use fixture_test_support::streaming_harness_tests::{Harness, isolated_in_module};
+
+    if !isolated_in_module(
+        module_path!(),
+        "watcher_reacquires_claude_from_current_transcript_without_pane",
+        &[],
+    ) {
+        return;
+    }
+
+    for (case, host, thread) in [
+        (8081, WatchHost::Legacy, false),
+        (8082, WatchHost::Herdr, true),
+    ] {
+        let mut h = Harness::new(
+            case,
+            "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
+        )
+        .await;
+        let earlier_turn_end = h.bind_claude_transcript();
+        h.pane("idle");
+        let poll = async |mut offset| {
+            let outcome = await_within(
+                poll_watcher_output_or_continue(
+                    &PollWatcherContext {
+                        http: &h.http,
+                        shared: &h.shared,
+                        channel_id: h.channel,
+                        watcher_provider: &ProviderKind::Claude,
+                        tmux_session_name: &h.tmux,
+                        output_path: &h.path,
+                        watcher_thread_channel_id: thread.then_some(h.channel.get()),
+                        watcher_instance_id: case,
+                        host: &Arc::new(HostSnapshot::new(host)),
+                    },
+                    &PollWatcherControls {
+                        cancel: &Arc::new(AtomicBool::new(false)),
+                        paused: &Arc::new(AtomicBool::new(false)),
+                        resume_offset: &Arc::new(std::sync::Mutex::new(None)),
+                        pause_epoch: &Arc::new(AtomicU64::new(0)),
+                        turn_delivered: &Arc::new(AtomicBool::new(false)),
+                        last_heartbeat_ts_ms: &Arc::new(AtomicI64::new(0)),
+                        jsonl_notify: &Arc::new(tokio::sync::Notify::new()),
+                        dead_marker_notify: &Arc::new(tokio::sync::Notify::new()),
+                    },
+                    &mut RelayOffsetState {
+                        current_offset: &mut offset,
+                        terminal_delivery_observed: &mut true,
+                        last_relayed_offset: &mut None,
+                        last_observed_generation_mtime_ns: &mut None,
+                        rotation_tick: &mut 0,
+                        watcher_turn_identity: &mut None,
+                        watcher_turn_nonce: &mut None,
+                    },
+                    &mut LoopPollState {
+                        retained_source: &mut None,
+                        prompt_too_long_killed: false,
+                        all_data: &String::new(),
+                        utf8_decoder: &mut Utf8ChunkDecoder::default(),
+                        completion_footer_idle: &mut WatcherCompletionFooterIdleState::default(),
+                        last_activity_heartbeat_at: &mut None,
+                        tmux_death: &mut None,
+                    },
+                    &mut PostTerminalState {
+                        turn_result_relayed: true,
+                        post_terminal_continuation_logged: &mut false,
+                        last_post_terminal_suppressed_range: &mut None,
+                        active_stream_inflight_reacquire_logged: &mut false,
+                        restored_turn: &None,
+                        restored_injected_prompt_message_id: None,
+                    },
+                ),
+                WAIT_CAP,
+            )
+            .await;
+            assert!(
+                matches!(outcome, PollOutcome::OutputReady { .. }),
+                "{outcome:?}"
+            );
+            h.row()
+        };
+
+        let terminal = b"{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n";
+        let submitted = serde_json::json!({
+            "type": "user", "timestamp": chrono::Utc::now(), "uuid": uuid::Uuid::new_v4(),
+            "message": {"content": "submitted"},
+        });
+        h.append(format!("{submitted}\n").as_bytes());
+        assert!(poll(earlier_turn_end).await.is_none(), "only submitted");
+        let expired = serde_json::json!({
+            "type": "assistant", "timestamp": chrono::Utc::now() - chrono::Duration::minutes(1),
+            "message": {"content": [{"type": "text", "text": "stale progress"}]},
+        });
+        h.append(format!("{expired}\n").as_bytes());
+        assert!(poll(earlier_turn_end).await.is_none(), "expired progress");
+        h.append_claude_progress("completed", "finished");
+        h.append(terminal);
+        assert!(poll(earlier_turn_end).await.is_none(), "completed turn");
+
+        let before_padding = h.transcript_len();
+        let padding = "x".repeat(20_000);
+        h.append(format!("{{\"type\":\"mode\",\"padding\":\"{padding}\"}}\n").as_bytes());
+        let turn_start = h.transcript_len();
+        h.append_claude_progress("current turn", "working");
+        assert!(poll(before_padding).await.is_none(), "nonoverlapping read");
+
+        let intake = SessionTransitionLease::try_acquire(h.shared.as_ref(), h.channel).unwrap();
+        assert!(poll(turn_start).await.is_none(), "intake holds the lease");
+        drop(intake);
+        let original = format!("{}.original", h.path);
+        std::fs::rename(&h.path, &original).unwrap();
+        std::fs::copy(&original, &h.path).unwrap();
+        assert!(poll(turn_start).await.is_none(), "replaced inode");
+        std::fs::rename(original, &h.path).unwrap();
+
+        // Refresh progress after the negative cases and start the read before
+        // the current turn so recovery has to select its actual first byte.
+        let progress = serde_json::json!({
+            "type": "assistant", "timestamp": chrono::Utc::now(),
+            "message": {"content": [{"type": "text", "text": "still working"}]},
+        });
+        h.append(format!("{progress}\n").as_bytes());
+        h.take_tmux_calls();
+        let row = poll(turn_start - 1)
+            .await
+            .expect("current transcript progress must reacquire with no pane");
+        assert_eq!(
+            row.turn_source,
+            crate::services::discord::inflight::TurnSource::ExternalInput
+        );
+        assert_eq!(row.turn_start_offset, Some(turn_start));
+        assert_eq!(
+            poll(turn_start).await.unwrap().save_generation,
+            row.save_generation
+        );
+        assert!(
+            !h.take_tmux_calls()
+                .iter()
+                .any(|call| call.starts_with("capture-pane"))
+        );
+    }
+}
+
 // PATH/root isolation follows continuation_marker_tests; no live tmux or transport.
 #[cfg(unix)]
 #[tokio::test]
@@ -119,6 +267,7 @@ async fn suppressed_poll_keeps_shared_delivery_frontier() {
                     generation_mtime_ns: generation_mtime,
                     reset_incarnation: 0,
                     source_stamp: None,
+                    claude_read: None,
                 },
             );
             assert!(decoded.text.is_empty());
@@ -213,7 +362,7 @@ async fn suppressed_poll_keeps_shared_delivery_frontier() {
                 assert!(decoder.has_pending(), "poll retained the incomplete scalar");
                 assert_eq!(
                     decoder
-                        .decode_source(&data, data_start_offset, source_authority)
+                        .decode_source(&data, data_start_offset, *source_authority)
                         .text,
                     "한",
                     "the next decode recovers the original scalar without replacement bytes"
