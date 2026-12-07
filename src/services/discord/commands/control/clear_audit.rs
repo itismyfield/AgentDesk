@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::clear_report::{ClearReport, ExecutionCleanup};
 use crate::db::imsg_reply::lock_audit_id;
 use crate::services::discord::Data;
-use crate::services::imsg_reply::audit_receipts::{flush_deferred, record_deferred};
+use crate::services::imsg_reply::audit_receipts::{DeferredAudit, flush_deferred, record_deferred};
 
 const CLEAR_STORE: &str = "discord_clear_audit";
 
@@ -41,10 +41,7 @@ impl ClearCommand {
         if let Some(pool) = data.shared.pg_pool.as_ref()
             && record(pool, channel, actor, command, &result).await
         {
-            flush_deferred(pool, CLEAR_STORE, async |entry: &ClearAudit, id| {
-                entry.insert_once(pool, id).await
-            })
-            .await;
+            flush_deferred::<ClearAudit>(pool, CLEAR_STORE).await;
         }
         result
     }
@@ -77,10 +74,7 @@ async fn record(
         }),
         channel_id,
     };
-    record_deferred(pool, CLEAR_STORE, id, &entry, async || {
-        entry.insert_once(pool, id).await
-    })
-    .await
+    record_deferred(pool, CLEAR_STORE, id, &entry).await
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -92,7 +86,7 @@ struct ClearAudit {
     detail: Value,
 }
 
-impl ClearAudit {
+impl DeferredAudit for ClearAudit {
     async fn insert_once(&self, pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
         let mut tx = lock_audit_id(pool, id).await?;
         sqlx::query(

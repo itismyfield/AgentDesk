@@ -71,19 +71,26 @@ pub(super) fn remove(path: &std::path::Path) {
     }
 }
 
-pub(crate) async fn record_deferred(
+pub trait DeferredAudit: serde::Serialize + serde::de::DeserializeOwned + Send + Sync {
+    fn insert_once(
+        &self,
+        pool: &PgPool,
+        id: Uuid,
+    ) -> impl Future<Output = Result<(), sqlx::Error>> + Send;
+}
+
+pub async fn record_deferred(
     pool: &PgPool,
     store: &str,
     id: Uuid,
-    entry: &impl serde::Serialize,
-    insert: impl AsyncFn() -> Result<(), sqlx::Error>,
+    entry: &impl DeferredAudit,
 ) -> bool {
-    let mut saved = insert().await;
+    let mut saved = entry.insert_once(pool, id).await;
     if matches!(
         &saved,
         Err(sqlx::Error::Database(_) | sqlx::Error::PoolTimedOut)
     ) {
-        saved = insert().await;
+        saved = entry.insert_once(pool, id).await;
     }
     if let Err(error) = saved {
         tracing::warn!(%error, store, "deferring audit");
@@ -94,11 +101,7 @@ pub(crate) async fn record_deferred(
     true
 }
 
-pub(crate) async fn flush_deferred<T: serde::de::DeserializeOwned>(
-    pool: &PgPool,
-    store: &str,
-    insert: impl AsyncFn(&T, Uuid) -> Result<(), sqlx::Error>,
-) {
+pub async fn flush_deferred<T: DeferredAudit>(pool: &PgPool, store: &str) {
     let Some(dir) = directory(pool, store) else {
         return;
     };
@@ -130,7 +133,7 @@ pub(crate) async fn flush_deferred<T: serde::de::DeserializeOwned>(
                 continue;
             }
         };
-        match insert(&entry, id).await {
+        match entry.insert_once(pool, id).await {
             Ok(()) => remove(&path),
             Err(error) => tracing::warn!(%error, store, "deferred audit still pending"),
         }
@@ -139,20 +142,18 @@ pub(crate) async fn flush_deferred<T: serde::de::DeserializeOwned>(
 
 const DELIVERY_STORE: &str = "turn_delivery_audit";
 
+impl DeferredAudit for DeliveryAuditEntry {
+    async fn insert_once(&self, pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
+        DeliveryAuditEntry::insert_once(self, pool, id).await
+    }
+}
+
 pub async fn record_originless(pool: &PgPool, mut entry: DeliveryAuditEntry) {
     let id = Uuid::new_v4();
     entry.detail["audit_id"] = json!(id);
-    record_deferred(pool, DELIVERY_STORE, id, &entry, async || {
-        entry.insert_once(pool, id).await
-    })
-    .await;
+    record_deferred(pool, DELIVERY_STORE, id, &entry).await;
 }
 
 pub async fn flush_originless(pool: &PgPool) {
-    flush_deferred(
-        pool,
-        DELIVERY_STORE,
-        async |entry: &DeliveryAuditEntry, id| entry.insert_once(pool, id).await,
-    )
-    .await;
+    flush_deferred::<DeliveryAuditEntry>(pool, DELIVERY_STORE).await;
 }
