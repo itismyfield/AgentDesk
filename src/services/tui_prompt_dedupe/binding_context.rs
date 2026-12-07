@@ -73,7 +73,7 @@ pub fn stable_host_identity() -> Option<String> {
 }
 
 pub fn context_path(provider: &str, nonce: &str) -> io::Result<PathBuf> {
-    if !matches!(provider, "claude" | "codex")
+    if !matches!(provider, "claude" | "codex" | "antigravity")
         || nonce.len() != 32
         || !nonce.bytes().all(|b| b.is_ascii_hexdigit())
     {
@@ -117,7 +117,7 @@ pub fn observe_spawn_nonce_marker(tmux: &str) -> SpawnNonceMarker {
 }
 
 // Hook capture reads this value without consulting mutable markers.
-const CONTEXT_ENV: &str = "AGENTDESK_BINDING_CONTEXT";
+pub(crate) const CONTEXT_ENV: &str = "AGENTDESK_BINDING_CONTEXT";
 pub const BINDING_HEADER: &str = "x-agentdesk-binding-context";
 const CONTEXT_LIMIT: u64 = 16 * 1024;
 const HEADER_LIMIT: usize = 32 * 1024;

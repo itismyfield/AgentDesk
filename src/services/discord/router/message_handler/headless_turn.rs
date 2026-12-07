@@ -984,6 +984,10 @@ async fn start_reserved_headless_turn_admitted(
             source,
             routine_metadata::routine_process_turn(metadata.as_ref()),
         );
+    inflight_state
+        .routine_presentation
+        .pin_scheduled_start(pool, metadata.as_ref(), &turn_id)
+        .await;
     if isolated_run.is_some() {
         inflight_state.routine_presentation = inflight_state.routine_presentation.isolate_run();
     }
