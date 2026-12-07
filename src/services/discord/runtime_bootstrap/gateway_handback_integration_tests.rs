@@ -1280,6 +1280,10 @@ async fn held_gateway_yields_on_the_first_keepalive_after_the_timed_hold_ends_pg
     else {
         panic!("backup acquires the lease before the timed hold");
     };
+    assert!(
+        !fixture.handback_breaker_path().try_exists().unwrap(),
+        "the backup must acquire the lease before the hold is written"
+    );
     // Open the hold through the breaker's production settlement path.
     for _ in 0..config.max_empty {
         assert!(breaker.record_yield());
