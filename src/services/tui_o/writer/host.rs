@@ -141,6 +141,7 @@ pub struct Readiness {
     hosted: Mutex<BTreeMap<u64, u64>>,
     ready: Mutex<BTreeSet<u64>>,
     live: Mutex<BTreeMap<u64, Live>>,
+    startup_failures: Mutex<BTreeMap<u64, String>>,
     claims: AtomicU64,
 }
 
@@ -158,6 +159,10 @@ impl ReadinessClaim {
         self.clear(true);
     }
 
+    fn record_startup_failure(&self, detail: &str) {
+        locked(&self.readiness.startup_failures).insert(self.channel, detail.to_owned());
+    }
+
     fn clear(&self, release: bool) {
         let readiness = &self.readiness;
         let mut hosted = locked(&readiness.hosted);
@@ -168,6 +173,8 @@ impl ReadinessClaim {
         locked(&readiness.live).remove(&self.channel);
         if release {
             hosted.remove(&self.channel);
+        } else if !self.settled.load(Ordering::SeqCst) {
+            self.record_startup_failure("writer actor ended abnormally");
         }
     }
 }
@@ -413,6 +420,20 @@ pub fn channel_accepts(channel: u64) -> bool {
     PROCESS.accepts(channel)
 }
 
+pub fn channel_startup_failure(channel: u64) -> Option<String> {
+    locked(&PROCESS.startup_failures).get(&channel).cloned()
+}
+
+pub(crate) fn channel_starting(channel: u64) -> bool {
+    let hosted = locked(&PROCESS.hosted);
+    let live = locked(&PROCESS.live);
+    if !hosted.contains_key(&channel) || locked(&PROCESS.startup_failures).contains_key(&channel) {
+        return false;
+    }
+    live.get(&channel).is_none_or(|live| {
+        !*live.stopping.borrow() && live.resumed.has_changed().is_ok() && !*live.resumed.borrow()
+    })
+}
 /// [`Readiness::rotation_unsettled`] of this process's writer.
 pub(crate) fn rotation_unsettled(channel: u64) -> Option<usize> {
     #[cfg(any(test, feature = "test-support"))]
@@ -602,6 +623,9 @@ async fn host_channel<I: HostIo>(
     let Some(recovered) = recovered else {
         return;
     };
+    if recovered.is_ok() {
+        locked(&claim.readiness.startup_failures).remove(&channel);
+    }
     let store = match recovered {
         Ok(Recovered::Store(_)) if !candidate.confirm_store() => {
             return hold(
@@ -620,7 +644,7 @@ async fn host_channel<I: HostIo>(
                 &runtime_root,
                 fresh,
                 &candidate,
-                (&gate, &stopping),
+                (&gate, &stopping, claim),
             );
             let Some(started) = started.await else {
                 return;
@@ -629,14 +653,22 @@ async fn host_channel<I: HostIo>(
             bindings = Some(started.bindings);
             started.store
         }
-        Err(error) => return hold(&alarms, channel, &error.detail),
+        Err(error) => {
+            claim.record_startup_failure(&error.detail);
+            return hold(&alarms, channel, &error.detail);
+        }
     };
     // Seeded before the port wait, so a recovered panel tick already knows O's newest post.
     let phase = boot.phase("wait_metadata");
     let metadata = fresh_input::wait_metadata(&store, &alarms, &stopping).await;
-    phase.finish(if metadata { "ok" } else { "held" });
-    if !metadata {
-        return;
+    phase.finish(if metadata == Ok(true) { "ok" } else { "held" });
+    match metadata {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(reason) => {
+            claim.record_startup_failure(reason);
+            return hold(&alarms, channel, reason);
+        }
     }
     super::deliver::seed_last_posted(channel, store.ledger());
     let phase = boot.phase("port");
@@ -838,6 +870,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     let claim = readiness
         .claim(channel)
         .expect("fixture channel already hosted");
+    assert!(channel_starting(channel));
     let starting = before_start.await;
     let (gate, gate_rx) = watch::channel(GatewayOwnership::Lost);
     let (resumed, resumed_rx) = watch::channel(false);
@@ -856,8 +889,10 @@ pub async fn after_actor_abort_for_test<T, U>(
     assert!(!claim.settled.load(Ordering::SeqCst));
     drop((gate, resumed));
     claim.clear(false);
+    assert!(!channel_starting(channel));
     let aborted = after_abort.await;
     claim.release();
+    locked(&readiness.startup_failures).remove(&channel);
     (starting, aborted)
 }
 

@@ -78,6 +78,7 @@ pub struct View {
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) candidate: Candidate,
     pub(crate) retained: Option<Arc<OwnerPermit>>,
+    pub(crate) temporary: bool,
     pub(crate) remote_owner: Option<String>,
 }
 
@@ -87,6 +88,7 @@ impl View {
             permit: Err(reason),
             candidate: Candidate::new(crate::services::tui_o::channel_policy::Adoption::Held),
             retained: None,
+            temporary: false,
             remote_owner: None,
         }
     }
@@ -112,6 +114,14 @@ impl ReadError {
             remote_owner: None,
         }
     }
+    fn postgres(error: sqlx::Error) -> Self {
+        if crate::db::retryable_pg_read(&error) {
+            Self::temporary(error)
+        } else {
+            Self::identity(error)
+        }
+    }
+
     fn identity(reason: impl ToString) -> Self {
         Self {
             reason: reason.to_string(),
@@ -159,18 +169,18 @@ pub async fn read_observation_on(
     let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await
-        .map_err(ReadError::temporary)?;
+        .map_err(ReadError::postgres)?;
     sqlx::query("SET LOCAL lock_timeout='2s'")
         .execute(&mut *tx)
         .await
-        .map_err(ReadError::temporary)?;
+        .map_err(ReadError::postgres)?;
     let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)")
-        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_one(&mut *tx).await.map_err(ReadError::temporary)?;
+        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_one(&mut *tx).await.map_err(ReadError::postgres)?;
     if !managed {
         return Ok(None);
     }
     let owner: Option<(String, i64)> = sqlx::query_as("SELECT owner_instance_id,generation FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active'")
-        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::temporary)?;
+        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     let (executor, generation) = owner
         .ok_or_else(|| ReadError::identity("managed channel has no active execution owner"))?;
     if executor != local {
@@ -181,7 +191,7 @@ pub async fn read_observation_on(
         });
     }
     let binding: Option<Value> = sqlx::query_scalar("SELECT r.replay_preserved #> '{projection,binding}' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.owner_instance_id=$3 AND d.owner_generation=$4 AND r.replay_preserved #> '{projection,binding}' IS NOT NULL ORDER BY d.id DESC LIMIT 1")
-        .bind(identity.provider()).bind(identity.raw_channel_id()).bind(local).bind(generation).fetch_optional(&mut *tx).await.map_err(ReadError::temporary)?;
+        .bind(identity.provider()).bind(identity.raw_channel_id()).bind(local).bind(generation).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     let session_ref = match binding {
         Some(binding) => {
             validate_local(provider, channel, local, &binding).map_err(|error| ReadError {
@@ -198,7 +208,7 @@ pub async fn read_observation_on(
         }
         None => SessionRef::Fresh,
     };
-    tx.rollback().await.map_err(ReadError::temporary)?;
+    tx.rollback().await.map_err(ReadError::postgres)?;
     Ok(Some(Arc::new(OwnerPermit {
         pool: runtime_pool.clone(),
         identity,
