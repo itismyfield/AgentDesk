@@ -178,7 +178,7 @@ async fn assert_recorded_agy_shutdown(
                     (!shared.restart.restart_pending.load(Ordering::Acquire)
                         && shared.restart.shutdown_remaining.load(Ordering::Acquire) == 1)
                         .then_some(())
-                        .ok_or("restart rollback pending")
+                        .ok_or_else(|| "restart rollback pending".to_owned())
                 },
                 WAIT_CAP,
                 "deferred restart rollback",
