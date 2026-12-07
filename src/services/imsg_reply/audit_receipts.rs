@@ -1,4 +1,4 @@
-//! Runtime receipts for confirmed deliveries whose PostgreSQL audit is still pending.
+//! Runtime receipts for actions whose PostgreSQL audit is still pending.
 
 use std::{fs, io, path::PathBuf};
 
@@ -40,11 +40,11 @@ pub(super) fn origin_path(
 pub(super) fn read(path: &std::path::Path) -> Option<Value> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
-            .inspect_err(|error| tracing::error!(%error, "invalid turn delivery audit receipt"))
+            .inspect_err(|error| tracing::error!(%error, "invalid audit receipt"))
             .ok(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => {
-            tracing::error!(%error, "could not read turn delivery audit receipt");
+            tracing::error!(%error, "could not read audit receipt");
             None
         }
     }
@@ -54,50 +54,59 @@ pub(super) fn save(path: Option<&std::path::Path>, value: &Value) {
     match path {
         Some(path) => {
             if let Err(error) = publish_store_row(path, &value.to_string()) {
-                tracing::error!(%error, "could not publish turn delivery audit receipt");
+                tracing::error!(%error, "could not publish audit receipt");
             }
         }
-        None => tracing::error!("runtime directory unavailable for turn delivery audit receipt"),
+        None => tracing::error!("runtime directory unavailable for audit receipt"),
     }
 }
 
 pub(super) fn remove(path: &std::path::Path) {
-    match fs::remove_file(path) {
-        Ok(()) => runtime_store::sync_removed(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    match crate::runtime_layout::remove_file_if_present(path) {
+        Ok(true) => runtime_store::sync_removed(path),
+        Ok(false) => {}
         Err(error) => {
-            tracing::warn!(%error, "could not remove settled turn delivery audit receipt")
+            tracing::warn!(%error, "could not remove settled audit receipt")
         }
     }
 }
 
-pub async fn record_originless(pool: &PgPool, mut entry: DeliveryAuditEntry) {
-    let id = Uuid::new_v4();
-    entry.detail["audit_id"] = json!(id);
-    let mut saved = entry.insert_once(pool, id).await;
+pub(crate) async fn record_deferred(
+    pool: &PgPool,
+    store: &str,
+    id: Uuid,
+    entry: &impl serde::Serialize,
+    insert: impl AsyncFn() -> Result<(), sqlx::Error>,
+) -> bool {
+    let mut saved = insert().await;
     if matches!(
         &saved,
         Err(sqlx::Error::Database(_) | sqlx::Error::PoolTimedOut)
     ) {
-        saved = entry.insert_once(pool, id).await;
+        saved = insert().await;
     }
     if let Err(error) = saved {
-        tracing::warn!(%error, "deferring turn delivery audit");
-        let path = directory(pool, "turn_delivery_audit").map(|dir| dir.join(format!("{id}.json")));
+        tracing::warn!(%error, store, "deferring audit");
+        let path = directory(pool, store).map(|dir| dir.join(format!("{id}.json")));
         save(path.as_deref(), &json!(entry));
+        return false;
     }
+    true
 }
 
-/// Retry a bounded batch of deferred originless audits before handling another delivery.
-pub async fn flush_originless(pool: &PgPool) {
-    let Some(dir) = directory(pool, "turn_delivery_audit") else {
+pub(crate) async fn flush_deferred<T: serde::de::DeserializeOwned>(
+    pool: &PgPool,
+    store: &str,
+    insert: impl AsyncFn(&T, Uuid) -> Result<(), sqlx::Error>,
+) {
+    let Some(dir) = directory(pool, store) else {
         return;
     };
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return,
         Err(error) => {
-            tracing::warn!(%error, "could not list deferred turn delivery audits");
+            tracing::warn!(%error, store, "could not list deferred audits");
             return;
         }
     };
@@ -113,16 +122,37 @@ pub async fn flush_originless(pool: &PgPool) {
         let Some(value) = read(&path) else {
             continue;
         };
-        let entry = match serde_json::from_value::<DeliveryAuditEntry>(value) {
-            Ok(entry) if entry.detail["audit_id"] == json!(id) => entry,
+        let matching_id = value["detail"]["audit_id"] == json!(id);
+        let entry = match serde_json::from_value::<T>(value) {
+            Ok(entry) if matching_id => entry,
             _ => {
-                tracing::error!("invalid deferred turn delivery audit");
+                tracing::error!(store, "invalid deferred audit");
                 continue;
             }
         };
-        match entry.insert_once(pool, id).await {
+        match insert(&entry, id).await {
             Ok(()) => remove(&path),
-            Err(error) => tracing::warn!(%error, "deferred turn delivery audit still pending"),
+            Err(error) => tracing::warn!(%error, store, "deferred audit still pending"),
         }
     }
+}
+
+const DELIVERY_STORE: &str = "turn_delivery_audit";
+
+pub async fn record_originless(pool: &PgPool, mut entry: DeliveryAuditEntry) {
+    let id = Uuid::new_v4();
+    entry.detail["audit_id"] = json!(id);
+    record_deferred(pool, DELIVERY_STORE, id, &entry, async || {
+        entry.insert_once(pool, id).await
+    })
+    .await;
+}
+
+pub async fn flush_originless(pool: &PgPool) {
+    flush_deferred(
+        pool,
+        DELIVERY_STORE,
+        async |entry: &DeliveryAuditEntry, id| entry.insert_once(pool, id).await,
+    )
+    .await;
 }

@@ -403,7 +403,7 @@ mod retired_selector {
                 "대화는 초기화했어요.\n대기 메시지 0건을 비웠어요.\n이전 Herdr 실행은 정리하지 못했어요. Herdr execution is admitted"
             );
             let rows: Vec<(String, String, String, serde_json::Value)> = sqlx::query_as(
-                "SELECT entity_type, entity_id, actor, detail
+                "SELECT entity_type, entity_id, actor, detail - 'audit_id'
                  FROM audit_logs WHERE action = 'reset'",
             )
             .fetch_all(&seeded.pool)

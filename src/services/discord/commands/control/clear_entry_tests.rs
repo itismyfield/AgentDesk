@@ -478,7 +478,7 @@ async fn discord_clear_audits_verified_actor_once_pg() {
 
             // A pre-migration table still yields its row count without a detail column.
             let rows: Vec<(String, String, String, Option<Value>)> = sqlx::query_as(
-                "SELECT entity_type, entity_id, actor, to_jsonb(audit_logs)->'detail'
+                "SELECT entity_type, entity_id, actor, (to_jsonb(audit_logs)->'detail') - 'audit_id'
                  FROM audit_logs WHERE action = 'reset' ORDER BY id",
             )
             .fetch_all(&rig.pool)
@@ -511,6 +511,81 @@ async fn discord_clear_audits_verified_actor_once_pg() {
                 ],
                 "verified actors and fixed detail without message bodies or tokens",
             );
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn discord_clear_recovers_audit_after_two_insert_failures_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    await_within(
+        async {
+            let rig = Rig::start().await;
+            let (channel, _) = rig.channel(60, Fault::Clean).await;
+            let session_key = rig.key(channel).await;
+            sqlx::raw_sql(
+                "CREATE SEQUENCE reset_audit_attempt;
+                 CREATE FUNCTION reject_reset_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN
+                     IF NEW.action = 'reset' AND nextval('reset_audit_attempt') <= 2 THEN
+                         RAISE EXCEPTION 'transient audit insert failure' USING ERRCODE = '40001';
+                     END IF;
+                     RETURN NEW;
+                 END; $$;
+                 CREATE TRIGGER reject_reset_audit BEFORE INSERT ON audit_logs
+                 FOR EACH ROW EXECUTE FUNCTION reject_reset_audit();",
+            )
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+
+            let rows = async || {
+                sqlx::query_as::<_, (String, String, Value)>(
+                    "SELECT entity_id, actor, detail FROM audit_logs
+                     WHERE action = 'reset' AND detail->>'channel_id' = $1",
+                )
+                .bind(channel.get().to_string())
+                .fetch_all(&rig.pool)
+                .await
+                .unwrap()
+            };
+            assert_eq!(
+                rig.clear(Entry::Slash, channel).await,
+                [format!(
+                    "{SESSION_CLEARED_RESPONSE}\n대기 메시지 1건을 비웠어요."
+                )],
+            );
+            assert_eq!(rig.stored_selector(channel).await, None);
+            assert!(rows().await.is_empty());
+            let attempts: i64 = sqlx::query_scalar("SELECT last_value FROM reset_audit_attempt")
+                .fetch_one(&rig.pool)
+                .await
+                .unwrap();
+            assert_eq!(attempts, 2);
+            sqlx::query("DROP TRIGGER reject_reset_audit ON audit_logs")
+                .execute(&rig.pool)
+                .await
+                .unwrap();
+
+            let (next_channel, _) = rig.channel(61, Fault::Clean).await;
+            rig.clear(Entry::Slash, next_channel).await;
+            let recovered = rows().await;
+            let [(entity_id, actor, detail)] = recovered.as_slice() else {
+                panic!("expected one recovered audit, got {recovered:?}");
+            };
+            assert_eq!(entity_id, &session_key);
+            assert_eq!(actor, &OWNER.to_string());
+            assert_eq!(detail["channel_id"], channel.to_string());
+            assert_eq!(detail["command"], "/clear");
+            assert_eq!(detail["outcome"], "cleared");
+            assert!(uuid::Uuid::parse_str(detail["audit_id"].as_str().unwrap()).is_ok());
+
+            rig.clear(Entry::Slash, next_channel).await;
+            assert_eq!(rows().await, recovered);
+            rig.finish().await;
         },
         WAIT_CAP,
     )

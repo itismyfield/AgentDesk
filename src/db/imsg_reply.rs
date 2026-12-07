@@ -228,11 +228,7 @@ impl DeliveryAuditEntry {
 
     /// A deferred originless audit can be flushed by several requests or after a lost commit reply.
     pub async fn insert_once(&self, pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 8646))")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        let mut tx = lock_audit_id(pool, id).await?;
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM audit_logs
              WHERE entity_type = $1 AND entity_id = $2 AND action = 'inject'
@@ -248,6 +244,19 @@ impl DeliveryAuditEntry {
         }
         tx.commit().await
     }
+}
+
+/// Serialize immediate attempts and receipt replays for the same audit.
+pub async fn lock_audit_id(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 8646))")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }
 
 /// Persist the completed backend result before attempting its audit. The origin remains reserved.

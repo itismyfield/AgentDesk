@@ -277,7 +277,6 @@
         "src/services/discord/watchers/lifecycle/restore.rs": 1,
         "src/services/git/worktree_cleanup.rs": 1,
         "src/services/herdr_launch/runtime_marker.rs": 1,
-        "src/services/imsg_reply/audit_receipts.rs": 1,
         "src/services/maintenance/jobs/hang_dump_cleanup.rs": 1,
         "src/services/mcp_config.rs": 1,
         "src/services/memory/memento_writer_guard.rs": 1,

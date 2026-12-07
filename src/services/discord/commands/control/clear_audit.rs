@@ -1,10 +1,16 @@
 use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, Http, UserId};
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use super::clear_report::{ClearReport, ExecutionCleanup};
+use crate::db::imsg_reply::lock_audit_id;
 use crate::services::discord::Data;
+use crate::services::imsg_reply::audit_receipts::{flush_deferred, record_deferred};
+
+const CLEAR_STORE: &str = "discord_clear_audit";
 
 pub(in crate::services::discord::commands) enum ClearCommand {
     Slash,
@@ -32,8 +38,13 @@ impl ClearCommand {
             command,
         )
         .await;
-        if let Some(pool) = data.shared.pg_pool.as_ref() {
-            record(pool, channel, actor, command, &result).await;
+        if let Some(pool) = data.shared.pg_pool.as_ref()
+            && record(pool, channel, actor, command, &result).await
+        {
+            flush_deferred(pool, CLEAR_STORE, async |entry: &ClearAudit, id| {
+                entry.insert_once(pool, id).await
+            })
+            .await;
         }
         result
     }
@@ -45,7 +56,7 @@ async fn record(
     actor: UserId,
     command: &'static str,
     result: &anyhow::Result<ClearReport>,
-) {
+) -> bool {
     let channel_id = channel.get().to_string();
     let (session_key, hosted_session_id) = match result {
         Ok(report) => (report.session_key.as_deref(), report.hosted_session_id),
@@ -56,11 +67,34 @@ async fn record(
         Ok(report) if cleanup_unconfirmed(report) => "partial",
         Ok(_) => "cleared",
     };
-    let detail = serde_json::json!({
-        "channel_id": channel_id, "command": command, "outcome": outcome,
-    });
-    let actor = actor.get().to_string();
-    let insert = || {
+    let id = Uuid::new_v4();
+    let entry = ClearAudit {
+        session_key: session_key.map(str::to_owned),
+        hosted_session_id,
+        actor: actor.get().to_string(),
+        detail: json!({
+            "audit_id": id, "channel_id": channel_id, "command": command, "outcome": outcome,
+        }),
+        channel_id,
+    };
+    record_deferred(pool, CLEAR_STORE, id, &entry, async || {
+        entry.insert_once(pool, id).await
+    })
+    .await
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct ClearAudit {
+    session_key: Option<String>,
+    hosted_session_id: Option<i64>,
+    channel_id: String,
+    actor: String,
+    detail: Value,
+}
+
+impl ClearAudit {
+    async fn insert_once(&self, pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
+        let mut tx = lock_audit_id(pool, id).await?;
         sqlx::query(
             "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail)
              SELECT CASE WHEN session_key IS NULL THEN 'channel' ELSE 'session' END,
@@ -69,25 +103,20 @@ async fn record(
                          ELSE $5::jsonb || jsonb_build_object('session_key', session_key) END
              FROM (SELECT COALESCE($1, (SELECT session_key FROM sessions WHERE id = $2))
                           AS session_key) AS target
-             RETURNING id",
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM audit_logs WHERE action = 'reset'
+                   AND detail->>'audit_id' = $6::uuid::text
+             )",
         )
-        .bind(session_key)
-        .bind(hosted_session_id)
-        .bind(&channel_id)
-        .bind(&actor)
-        .bind(&detail)
-        .fetch_one(pool)
-    };
-    let mut saved = insert().await;
-    // A rejected statement or pool timeout is safe to retry without running clear again.
-    if matches!(
-        &saved,
-        Err(sqlx::Error::Database(_) | sqlx::Error::PoolTimedOut)
-    ) {
-        saved = insert().await;
-    }
-    if let Err(error) = saved {
-        tracing::warn!(channel_id = channel.get(), command, %error, "clear audit insert failed");
+        .bind(self.session_key.as_deref())
+        .bind(self.hosted_session_id)
+        .bind(&self.channel_id)
+        .bind(&self.actor)
+        .bind(&self.detail)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
     }
 }
 
