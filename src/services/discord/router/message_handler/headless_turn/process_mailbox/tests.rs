@@ -123,6 +123,41 @@ async fn finalize(lease: ProcessMailbox) {
 }
 
 #[tokio::test]
+async fn predecessor_cannot_remove_a_live_or_already_finished_successor() {
+    with_isolated_runtime_root(|| async {
+        for successor_finished in [false, true] {
+            let (fixture, lease) = Fixture::new(ProviderKind::Codex).await;
+            fixture.settle(false).await;
+            let successor = Arc::new(CancelToken::new());
+            assert!(
+                fixture
+                    .mailbox
+                    .try_start_turn(successor.clone(), UserId::new(7), MessageId::new(124),)
+                    .await
+            );
+            if successor_finished {
+                successor.mark_completion_cleanup();
+                successor.cancelled.store(true, Ordering::Release);
+                fixture.finish(&successor).await;
+            }
+            finalize(lease).await;
+            fixture.assert_same_actor_retained();
+            let current = fixture.mailbox.snapshot().await.cancel_token;
+            if successor_finished {
+                assert!(
+                    current.is_none(),
+                    "the claim fence protects an idle successor actor"
+                );
+            } else {
+                assert!(current.is_some_and(|token| Arc::ptr_eq(&token, &successor)));
+                assert!(!successor.cancelled.load(Ordering::Acquire));
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn finalization_preserves_queued_successor_messages_and_their_actor() {
     with_isolated_runtime_root(|| async {
         let (fixture, lease) = Fixture::new(ProviderKind::Codex).await;
@@ -177,6 +212,58 @@ async fn finalization_preserves_queued_successor_messages_and_their_actor() {
                 .collect::<Vec<_>>(),
             vec![124, 125]
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn retained_or_unreadable_inflight_is_preserved_with_its_actor() {
+    with_isolated_runtime_root(|| async {
+        for malformed in [false, true] {
+            let (fixture, lease) = Fixture::new(ProviderKind::Codex).await;
+            fixture.settle(false).await;
+            let mut row = inflight::InflightTurnState::new(
+                fixture.shared.provider.clone(),
+                fixture.channel.get(),
+                None,
+                7,
+                123,
+                456,
+                "retained delivery evidence".into(),
+                None,
+                None,
+                None,
+                None,
+                0,
+            );
+            row.turn_nonce = Some("foreign-retained-episode".into());
+            inflight::save_inflight_state(&row).unwrap();
+            let path = inflight::inflight_state_path(
+                &inflight::inflight_runtime_root().unwrap(),
+                &fixture.shared.provider,
+                fixture.channel.get(),
+            );
+            if malformed {
+                std::fs::write(&path, b"{broken inflight").unwrap();
+            }
+            let before = std::fs::read(&path).unwrap();
+            if malformed {
+                assert!(
+                    inflight::load_inflight_state_read_only_result(
+                        &fixture.shared.provider,
+                        fixture.channel.get()
+                    )
+                    .is_err()
+                );
+            }
+            finalize(lease).await;
+            fixture.assert_same_actor_retained();
+            assert_eq!(
+                std::fs::read(path).unwrap(),
+                before,
+                "retirement must not alter durable evidence"
+            );
+        }
     })
     .await;
 }
