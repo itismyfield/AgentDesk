@@ -1070,7 +1070,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         "/clear",
     );
     let mut clear_report = super::ClearReport::default();
-    clear_report.discarded = Some(0);
+    clear_report.discarded = Some(std::collections::BTreeSet::new());
     crate::test_support::wait::await_within(
         async {
             fail_open_audit.checkpoint(None).await;
