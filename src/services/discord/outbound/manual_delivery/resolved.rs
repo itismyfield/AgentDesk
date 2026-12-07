@@ -86,6 +86,12 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             return ("503 Service Unavailable", error.to_string());
         }
     };
+    let announce_intent = match (pg_pool, announce_actor) {
+        (Some(pool), Some(actor)) => {
+            Some(announce_audit::begin_post(pool, actor, channel_id_raw).await)
+        }
+        _ => None,
+    };
     let send_result = match guard
         .run(deliver_manual_notification(client, dedup, notification))
         .await
@@ -98,9 +104,8 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             message_id,
             delivery,
         } => {
-            if let (Some(pool), Some(actor)) = (pg_pool, announce_actor) {
-                announce_audit::record_post(pool, actor, channel_id_raw, &message_id, delivery)
-                    .await;
+            if let Some(intent) = announce_intent {
+                intent.finish_post(&message_id, delivery).await;
             }
             let ts = chrono::Local::now().format("%H:%M:%S");
             let emoji = manual_delivery_log_emoji(bot);
@@ -138,6 +143,9 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             ("200 OK", response.to_string())
         }
         ManualDeliveryOutcome::Failed { detail } => {
+            if let Some(intent) = announce_intent {
+                intent.discard().await;
+            }
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!("  [{ts}] ⚠ ROUTE: failed to send to channel {channel_id}: {detail}");
             (

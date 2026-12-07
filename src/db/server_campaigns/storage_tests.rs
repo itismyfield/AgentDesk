@@ -1045,11 +1045,10 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             219,
             &["validated_constraint:public.intake_outbox:intake_outbox_status_check"],
         ),
-        (220, &["column:audit_logs.detail"]),
         (
-            221,
+            220,
             &[
-                "table:discord_audit_pending",
+                "column:audit_logs.detail",
                 "column:audit_logs.discord_event_key",
             ],
         ),

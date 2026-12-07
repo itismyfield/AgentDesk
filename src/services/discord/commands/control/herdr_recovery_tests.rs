@@ -393,7 +393,11 @@ mod retired_selector {
                     "session".into(),
                     seeded.key.clone(),
                     actor.get().to_string(),
-                    serde_json::json!({"command": "!clear", "outcome": "partial"}),
+                    serde_json::json!({
+                        "channel_id": seeded.channel.get().to_string(),
+                        "command": "!clear",
+                        "outcome": "partial",
+                    }),
                 )],
             );
             assert!(seeded.take_clear_flag().await, "a held clear resets provider memory");
@@ -457,7 +461,11 @@ mod retired_selector {
                     "session".into(),
                     seeded.key.clone(),
                     actor.get().to_string(),
-                    serde_json::json!({"command": "!clear", "outcome": "partial"}),
+                    serde_json::json!({
+                        "channel_id": seeded.channel.get().to_string(),
+                        "command": "!clear",
+                        "outcome": "partial",
+                    }),
                 ),
             );
             seeded.done().await;

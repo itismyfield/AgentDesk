@@ -168,7 +168,11 @@ impl<'a> ClearAudit<'a> {
                 entity_id,
                 action: "reset",
                 actor: &self.actor,
-                detail: serde_json::json!({ "command": self.command, "outcome": outcome }),
+                detail: serde_json::json!({
+                    "channel_id": self.channel,
+                    "command": self.command,
+                    "outcome": outcome,
+                }),
             },
         )
         .await

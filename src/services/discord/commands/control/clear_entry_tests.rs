@@ -482,13 +482,21 @@ async fn discord_clear_audits_verified_actor_once_pg() {
                         "session".into(),
                         session_key,
                         OWNER.to_string(),
-                        Some(serde_json::json!({"command": "/clear", "outcome": "cleared"})),
+                        Some(serde_json::json!({
+                            "channel_id": slash_channel.get().to_string(),
+                            "command": "/clear",
+                            "outcome": "cleared",
+                        })),
                     ),
                     (
                         "channel".into(),
                         text_channel.get().to_string(),
                         text_author.get().to_string(),
-                        Some(serde_json::json!({"command": "!clear", "outcome": "partial"})),
+                        Some(serde_json::json!({
+                            "channel_id": text_channel.get().to_string(),
+                            "command": "!clear",
+                            "outcome": "partial",
+                        })),
                     ),
                 ],
                 "verified actors and fixed detail without message bodies or tokens",
@@ -514,14 +522,8 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
              END IF;
              RETURN NEW;
          END $$;
-         CREATE TRIGGER reject_first_clear_finalization BEFORE UPDATE ON discord_audit_pending
+         CREATE TRIGGER reject_first_clear_finalization BEFORE UPDATE ON audit_logs
              FOR EACH ROW EXECUTE FUNCTION reject_first_clear_finalization();",
-    )
-    .execute(&rig.pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "ALTER TABLE audit_logs ADD CONSTRAINT reject_reset CHECK (action <> 'reset') NOT VALID",
     )
     .execute(&rig.pool)
     .await
@@ -540,10 +542,6 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
             .enqueued
     );
 
-    sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_reset")
-        .execute(&rig.pool)
-        .await
-        .unwrap();
     rig.pool.close().await;
     let restarted =
         crate::db::postgres::connect_test_pool(&rig.db.database_url, "clear audit recovery")
@@ -657,7 +655,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     crate::services::discord::increment_global_active(rig.shared(), "outage clear turn");
 
     sqlx::query(
-        "ALTER TABLE discord_audit_pending ADD CONSTRAINT reject_reset_stage CHECK (action <> 'reset') NOT VALID",
+        "ALTER TABLE audit_logs ADD CONSTRAINT reject_reset_stage CHECK (action <> 'reset') NOT VALID",
     )
     .execute(&rig.pool)
     .await
@@ -707,7 +705,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     assert_eq!(replies.len(), 1);
     assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
 
-    sqlx::query("ALTER TABLE discord_audit_pending DROP CONSTRAINT reject_reset_stage")
+    sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_reset_stage")
         .execute(&rig.pool)
         .await
         .unwrap();
@@ -855,7 +853,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             async {
                 loop {
                     let staged: Option<i64> = sqlx::query_scalar(
-                        "SELECT 1::bigint FROM discord_audit_pending
+                        "SELECT 1::bigint FROM audit_logs
                          WHERE entity_type = 'session' AND entity_id = $1
                            AND detail->>'outcome' = 'partial'",
                     )
@@ -915,7 +913,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         .unwrap();
     held_spool_lock.lock().unwrap();
     let mut contended_tx = locker.begin().await.unwrap();
-    sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
+    sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *contended_tx)
         .await
         .unwrap();
@@ -950,7 +948,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
 
     // Spool replay must honor the 1s lock timeout instead of blocking maintenance indefinitely.
     let mut lock_tx = locker.begin().await.unwrap();
-    sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
+    sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *lock_tx)
         .await
         .unwrap();
@@ -1147,7 +1145,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
 
     // Writable spool falls back within the 1s lock timeout; unwritable spool fails open instead of blocking.
     let mut lock_for_spool = locker.begin().await.unwrap();
-    sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
+    sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *lock_for_spool)
         .await
         .unwrap();
@@ -1187,7 +1185,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     std::fs::rename(&spool_file, &backup_spool).unwrap();
     std::fs::create_dir(&spool_file).unwrap();
     let mut held_lock = locker.begin().await.unwrap();
-    sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
+    sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *held_lock)
         .await
         .unwrap();
@@ -1314,13 +1312,13 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     sqlx::raw_sql(
         "CREATE FUNCTION delay_and_reject_compact_keep2() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
-             IF NEW.event_key = 'reset:compact-keep-2' THEN
+             IF NEW.discord_event_key = 'reset:compact-keep-2' THEN
                  PERFORM pg_sleep(0.4);
                  RAISE EXCEPTION 'reject compact keep2';
              END IF;
              RETURN NEW;
          END $$;
-         CREATE TRIGGER delay_and_reject_compact_keep2 BEFORE INSERT ON discord_audit_pending
+         CREATE TRIGGER delay_and_reject_compact_keep2 BEFORE INSERT ON audit_logs
              FOR EACH ROW EXECUTE FUNCTION delay_and_reject_compact_keep2();",
     )
     .execute(&restarted)
@@ -1332,8 +1330,8 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             async {
                 loop {
                     let seen: Option<i64> = sqlx::query_scalar(
-                        "SELECT 1::bigint FROM discord_audit_pending
-                         WHERE event_key = 'reset:compact-keep-1'",
+                        "SELECT 1::bigint FROM audit_logs
+                         WHERE discord_event_key = 'reset:compact-keep-1'",
                     )
                     .fetch_optional(&restarted)
                     .await
@@ -1363,7 +1361,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         std::fs::set_permissions(&spool_file, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
     sqlx::raw_sql(
-        "DROP TRIGGER delay_and_reject_compact_keep2 ON discord_audit_pending;
+        "DROP TRIGGER delay_and_reject_compact_keep2 ON audit_logs;
          DROP FUNCTION delay_and_reject_compact_keep2();",
     )
     .execute(&restarted)
@@ -1399,6 +1397,157 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     locker.close().await;
     restarted.close().await;
     rig.finish().await;
+}
+
+#[tokio::test]
+async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let owner = OWNER.to_string();
+
+    // Truncated non-UTF-8 bytes between valid records must not block recovery of either record.
+    sqlx::query(
+        "ALTER TABLE audit_logs ADD CONSTRAINT reject_reset_utf8 CHECK (action <> 'reset') NOT VALID",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::db::discord_audit::stage(
+            &pool,
+            crate::db::discord_audit::Event {
+                key: "reset:utf8-before",
+                entity_type: "session",
+                entity_id: "sess-utf8-before",
+                action: "reset",
+                actor: &owner,
+                detail: serde_json::json!({"channel_id": "1001", "command": "/clear", "outcome": "cleared"}),
+            },
+        )
+        .await
+        .unwrap(),
+        crate::db::discord_audit::StageOutcome::Spooled,
+    );
+    let spool_dir = crate::config::runtime_root()
+        .unwrap()
+        .join("runtime")
+        .join("discord_audit_spool");
+    let spool_file = std::fs::read_dir(&spool_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+        .expect("spool file created");
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&spool_file)
+            .unwrap();
+        f.write_all(b"{\"spool_id\":\"truncated-utf8\",\"key\":\"\xED")
+            .unwrap();
+        f.sync_all().unwrap();
+    }
+    assert_eq!(
+        crate::db::discord_audit::stage(
+            &pool,
+            crate::db::discord_audit::Event {
+                key: "reset:utf8-after",
+                entity_type: "session",
+                entity_id: "sess-utf8-after",
+                action: "reset",
+                actor: &owner,
+                detail: serde_json::json!({"channel_id": "1002", "command": "/clear", "outcome": "cleared"}),
+            },
+        )
+        .await
+        .unwrap(),
+        crate::db::discord_audit::StageOutcome::Spooled,
+    );
+    sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_reset_utf8")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Recover the spooled records via a different host alias pointing to the same database.
+    let alt_opts = {
+        let opts: sqlx::postgres::PgConnectOptions = db.database_url.parse().unwrap();
+        let alt_host = if opts.get_host() == "localhost" {
+            "127.0.0.1"
+        } else {
+            "localhost"
+        };
+        opts.host(alt_host)
+    };
+    let alt_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(alt_opts)
+        .await
+        .unwrap();
+    crate::db::discord_audit::publish_pending(&alt_pool, None)
+        .await
+        .unwrap();
+    let recovered: Vec<String> = sqlx::query_scalar(
+        "SELECT discord_event_key FROM audit_logs
+         WHERE discord_event_key IN ('reset:utf8-before', 'reset:utf8-after')
+         ORDER BY discord_event_key",
+    )
+    .fetch_all(&alt_pool)
+    .await
+    .unwrap();
+    assert_eq!(recovered, ["reset:utf8-after", "reset:utf8-before"]);
+    assert!(
+        std::fs::read(&spool_file).unwrap().is_empty(),
+        "spool file compacted cleanly past corrupt UTF-8 bytes"
+    );
+
+    // Saturated pool must spill within the 1s begin timeout instead of blocking for 20s.
+    let saturated = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(20))
+        .connect(&db.database_url)
+        .await
+        .unwrap();
+    let held = saturated.acquire().await.unwrap();
+    let started = Instant::now();
+    let outcome = crate::db::discord_audit::stage(
+        &saturated,
+        crate::db::discord_audit::Event {
+            key: "reset:pool-saturated",
+            entity_type: "session",
+            entity_id: "sess-pool-saturated",
+            action: "reset",
+            actor: &owner,
+            detail: serde_json::json!({"channel_id": "1003", "command": "/clear", "outcome": "partial"}),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, crate::db::discord_audit::StageOutcome::Spooled);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "saturated pool spilled too slowly: {:?}",
+        started.elapsed()
+    );
+    drop(held);
+    crate::db::discord_audit::publish_pending(&saturated, None)
+        .await
+        .unwrap();
+    let sat_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE discord_event_key = 'reset:pool-saturated'",
+    )
+    .fetch_one(&saturated)
+    .await
+    .unwrap();
+    assert_eq!(sat_count, 1);
+
+    saturated.close().await;
+    alt_pool.close().await;
+    pool.close().await;
+    db.drop().await;
 }
 
 fn v2_snapshot(channel: ChannelId) -> Value {

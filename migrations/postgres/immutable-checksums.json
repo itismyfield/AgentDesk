@@ -1053,13 +1053,8 @@
     },
     {
       "path": "migrations/postgres/0220_audit_logs_detail.sql",
-      "sha256": "d41a93568a21632f4554a780da932b45146d502db3629ed29925832bb89db53e",
+      "sha256": "7e5371cdfa442dae49c799220ec6bf6cd7bd67a93eaaeec4ed3a535b479c4fee",
       "version": 220
-    },
-    {
-      "path": "migrations/postgres/0221_discord_audit_pending.sql",
-      "sha256": "65100908d490bb92ae7260c12a5649f8e3240d0b49125fc2fa09a7db362c2c4b",
-      "version": 221
     }
   ],
   "version": 1
