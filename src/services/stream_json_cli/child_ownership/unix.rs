@@ -391,10 +391,11 @@ impl Guardian {
             fifo_device: info.dev(),
             fifo_inode: info.ino(),
         };
-        let mut file = File::create(stage.join("owner.json"))?;
+        let owner_path = stage.join("owner.json");
+        let mut file = File::create(&owner_path)?;
         serde_json::to_writer(&mut file, &record)?;
         file.sync_all()?;
-        File::open(stage)?.sync_all()?;
+        fsync_parent_dir(&owner_path)?;
         let path = runtime.directory.join(nonce.to_string());
         fs::rename(stage, &path)?;
         fsync_parent_dir(&path)?;
