@@ -240,7 +240,7 @@ def evaluate(base, head, raw_filters, merge_base, entries) -> tuple[bool, list[s
         return False, readers, judge_log, False, notes, False
     # Release deploy distributes this exact Markdown path independently of
     # the binary. The include scan above still guards compiled-in content.
-    if all(status in {"A", "M", "D"} and old == new == RUNTIME_GUIDE
+    if all(status in {"A", "M"} and old == new == RUNTIME_GUIDE
            for status, old, new in entries):
         return True, [], judge_log, True, notes, True
     try:

@@ -15,6 +15,7 @@ fn build_prompt_with_manifest_for(
     current_task: &CurrentTaskContext<'_>,
     dispatch_type: Option<&str>,
 ) -> BuiltSystemPrompt {
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
     build_prompt_with_optional_manifest_for(Some(current_task), dispatch_type)
 }
 
@@ -880,16 +881,13 @@ fn runtime_guide_is_rendered_for_new_discord_sessions() {
     assert!(!missing.system_prompt.contains(HEADER));
 
     std::fs::create_dir_all(guide.parent().unwrap()).unwrap();
-    let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../prompts/agentdesk-runtime-guide.md");
-    std::fs::copy(shipped, &guide).expect("install shipped guide");
-    let mut body = std::fs::read_to_string(&guide).unwrap();
     let oversized = "가".repeat(2_000);
-    body.push_str(&format!(
-        "\n<!-- profile: full -->\nFull guide.\n<!-- /profile -->\n\
+    let body = format!(
+        "agentdesk discord-sendfile \"<filepath>\" --channel {{{{channel_id}}}} --key {{{{sendfile_key}}}}\n\
+         <!-- profile: full -->\nFull guide.\n<!-- /profile -->\n\
          <!-- profile: review-lite -->\nReview guide.\n<!-- /profile -->\n\
          <!-- profile: all -->\nOversized section {oversized}\n<!-- /profile -->\n"
-    ));
+    );
     std::fs::write(&guide, body).unwrap();
 
     let key = "discord_1a7674eb4ee78df7";

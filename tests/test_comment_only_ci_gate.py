@@ -364,6 +364,12 @@ class GateProcessTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("comment_only=false", output)
 
+        self.git("rm", "-q", guide)
+        deleted = self.commit("delete runtime guide")
+        result, output = self.run_gate(deleted, mixed, json.dumps(outputs(script_check_files=[guide])))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n")
+
     def test_markdown_path_changes_reach_literal_only_rust_readers(self) -> None:
         self.write("docs/deleted.md", "# deleted\n")
         self.write("docs/renamed.md", "# renamed\n")
