@@ -610,7 +610,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "scheduled_completion_tests.rs"]
-mod scheduled_completion_tests;

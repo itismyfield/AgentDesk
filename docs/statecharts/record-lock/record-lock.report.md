@@ -82,4 +82,3 @@ flock하기 사이에 sidecar를 교체한다. 수정 전에는 반환된 guard�
 | [`outbound/delivery_record/store.rs:412`](../../../src/services/discord/outbound/delivery_record/store.rs#L412) | `write_confirmed_frontier_guarded_at_with_lock_authority` |
 | [`restart_report.rs:81`](../../../src/services/discord/restart_report.rs#L81) | `lock_restart_report_path` |
 | [`terminal_delivery_custody.rs:315`](../../../src/services/discord/terminal_delivery_custody.rs#L315) | `lock`의 블로킹 작업 |
-| [`rowless_receipt_tests.rs:351`](../../../src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests.rs#L351) | `exact_receipt_rowless_terminal_uncovered_or_stale_still_publishes_5521` 시험 |
