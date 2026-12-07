@@ -222,7 +222,7 @@ mod tests {
     use crate::services::discord::health::UtilityBotUserIdResolution;
 
     #[test]
-    fn turn_message_policy_preserves_raw_text_and_bot_boundaries() {
+    fn human_slash_policy_preserves_raw_text_and_bot_boundaries() {
         let commands = std::collections::HashSet::from(["clear".into(), "stop".into()]);
         let mut message = serenity::Message::default();
         message.kind = serenity::model::channel::MessageType::Regular;
