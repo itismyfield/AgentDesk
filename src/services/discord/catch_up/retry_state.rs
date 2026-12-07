@@ -193,7 +193,25 @@ pub(super) fn merge_catch_up_retry_state(
         fetch_failures: existing.fetch_failures.max(retry_state.fetch_failures),
         deferred_rearms: existing.deferred_rearms.max(retry_state.deferred_rearms),
         armed_at: existing.armed_at.min(retry_state.armed_at),
+        phase2_range: match (existing.phase2_range, retry_state.phase2_range) {
+            (Some((first, last)), Some((new_first, new_last))) => {
+                Some((first.min(new_first), last.max(new_last)))
+            }
+            (existing, incoming) => existing.or(incoming),
+        },
     }
+}
+
+pub(super) fn rebase_retry_to_scan_progress(
+    mut state: CatchUpRetryState,
+    after: u64,
+) -> CatchUpRetryState {
+    state.checkpoint = state.checkpoint.max(after);
+    state.phase2_range = state
+        .phase2_range
+        .filter(|&(_, last)| last > state.checkpoint)
+        .map(|(first, last)| (first.max(state.checkpoint + 1), last));
+    state
 }
 
 pub(super) fn catch_up_retry_prior(
@@ -252,6 +270,18 @@ pub(super) struct CatchUpChannelScan<'a> {
 }
 
 impl CatchUpChannelScan<'_> {
+    pub(super) fn rearm_after_receipt_failure(
+        &self,
+        provider: &ProviderKind,
+        retry: impl FnOnce(Option<u64>) -> Option<CatchUpRetryState>,
+    ) {
+        // /clear holds the same slot through dropping retries and advancing the cursor.
+        let _slot = self.shared.catch_up_scan_in_progress.get(&self.channel_id);
+        if let Some(state) = retry(super::scan_progress::read(provider, self.channel_id)) {
+            rearm_catch_up_retry_after_fetch_failure(self.shared, self.channel_id, state);
+        }
+    }
+
     pub(super) fn merge_dispatched(
         &mut self,
         arms: &mut HashMap<u64, RecoveryKnownIdArm>,
@@ -462,9 +492,10 @@ pub(in crate::services::discord) fn discard_cleared_backlog(
     cleared: &ClearChannelResult,
 ) {
     // The clear discarded these ids whatever its writes did, so no sweep may run them again.
+    let mut scan = shared.catch_up_scan_in_progress.entry(channel_id);
     shared.catch_up_retry_pending.remove(&channel_id);
-    if let Some(mut slot) = shared.catch_up_scan_in_progress.get_mut(&channel_id) {
-        slot.1 = None;
+    if let dashmap::mapref::entry::Entry::Occupied(slot) = &mut scan {
+        slot.get_mut().1 = None;
     }
     // Only real Discord ids are cursors: a synthetic headless id would hide every later message.
     let real = |id: &u64| {
@@ -480,6 +511,7 @@ pub(in crate::services::discord) fn discard_cleared_backlog(
             super::scan_progress::Origin::ExplicitDiscard,
         );
     }
+    drop(scan);
 }
 
 #[cfg(test)]

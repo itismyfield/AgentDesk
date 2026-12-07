@@ -9,6 +9,7 @@ use super::{Outcome, Pane, Timing, Veto, WriteFailure};
 pub use crate::services::session_host::KeyOutcome as Key;
 use crate::services::session_host::{HostKey, PinnedInput, SubmitPayload};
 
+#[cfg(unix)]
 pub(in crate::services::claude_tui) fn submit(
     pane: &Pane,
     nonce: &str,
@@ -19,6 +20,36 @@ pub(in crate::services::claude_tui) fn submit(
     submit_with_start(pane, nonce, text, timing, stash, || {})
 }
 
+#[cfg(unix)]
+pub(in crate::services::claude_tui) fn submit_control(
+    pane: &Pane,
+    nonce: &str,
+    text: &str,
+    timing: &Timing,
+    control: &super::super::input::compact::TmuxControl<'_>,
+) -> Outcome {
+    submit_with_keys(
+        pane,
+        nonce,
+        text,
+        timing,
+        false,
+        || {},
+        |input| {
+            if !control.current() {
+                return None;
+            }
+            let result = pane
+                .input(SubmitPayload::PinnedControl {
+                    input,
+                    pin: control.pin(),
+                })
+                .into_key();
+            (!matches!(result, Key::Held)).then_some(result)
+        },
+    )
+}
+
 pub(in crate::services::claude_tui) fn submit_with_start(
     pane: &Pane,
     nonce: &str,
@@ -26,6 +57,20 @@ pub(in crate::services::claude_tui) fn submit_with_start(
     timing: &Timing,
     stash: bool,
     on_first_key: impl FnOnce(),
+) -> Outcome {
+    submit_with_keys(pane, nonce, text, timing, stash, on_first_key, |input| {
+        Some(key(pane, input))
+    })
+}
+
+fn submit_with_keys(
+    pane: &Pane,
+    nonce: &str,
+    text: &str,
+    timing: &Timing,
+    stash: bool,
+    on_first_key: impl FnOnce(),
+    send_key: impl Fn(PinnedInput<'_>) -> Option<Key>,
 ) -> Outcome {
     let session = pane.target().trim_start_matches('=').trim_end_matches(':');
     if crate::services::tui_input::writer_lease::admits("tmux", session).is_err() {
@@ -87,16 +132,17 @@ pub(in crate::services::claude_tui) fn submit_with_start(
             };
         }
         owner_input::keyed();
-        match key(pane, PinnedInput::Paste { buffer: &buffer }) {
-            Key::Applied => {}
-            Key::Held if stash => return Outcome::Failed(WriteFailure::Stash),
-            Key::Held | Key::Failed => return Outcome::Failed(WriteFailure::Paste),
+        match send_key(PinnedInput::Paste { buffer: &buffer }) {
+            Some(Key::Applied) => {}
+            None => return Outcome::NotSent(Veto::PaneUnavailable),
+            Some(Key::Held) if stash => return Outcome::Failed(WriteFailure::Stash),
+            Some(Key::Held | Key::Failed) => return Outcome::Failed(WriteFailure::Paste),
         }
         std::thread::sleep(timing.settle);
-        match key(pane, PinnedInput::Enter) {
-            Key::Applied => Outcome::Injected,
+        match send_key(PinnedInput::Enter) {
+            Some(Key::Applied) => Outcome::Injected,
             // The text may sit in the composer: a refused or failed Enter is never not-sent.
-            Key::Held | Key::Failed => Outcome::Failed(WriteFailure::Enter),
+            _ => Outcome::Failed(WriteFailure::Enter),
         }
     })();
     if outcome != Outcome::Injected {
