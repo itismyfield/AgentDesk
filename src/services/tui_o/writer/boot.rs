@@ -50,15 +50,6 @@ mod details {
         pub(in crate::services::tui_o) ledger_bytes: Option<LedgerBytes>,
         pub(in crate::services::tui_o) sealed_bytes: Option<usize>,
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    impl Details {
-        /// Returns the estimates for pieces, latest entries and sealed units.
-        pub fn resume_memory_bytes(&self) -> Option<(usize, usize, usize)> {
-            let ledger = self.ledger_bytes.as_ref()?;
-            Some((ledger.pieces, ledger.latest, self.sealed_bytes?))
-        }
-    }
 }
 #[cfg(not(any(test, feature = "test-support")))]
 pub(super) use details::Details;
