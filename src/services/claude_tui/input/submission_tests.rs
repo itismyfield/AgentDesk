@@ -776,12 +776,25 @@ fn fresh_swallowed_enter_preserves_payload_and_never_retries() {
         };
         assert!(result.is_ok(), "managed={managed}: {result:?}");
         wait("swallowed-enter", || root.join("swallowed").exists());
-        std::thread::sleep(Duration::from_millis(300));
+        // Submission has returned. Send a marker through the same pane input stream so
+        // the renderer has recorded every preceding byte when the marker arrives.
+        let barrier = "[fixture input barrier]";
+        f.tmux(&["send-keys", "-t", &format!("={name}:"), "-l", barrier]);
+        let received = root.join("received");
+        wait("pane input barrier", || {
+            fs::read(&received).is_ok_and(|bytes| bytes.ends_with(barrier.as_bytes()))
+        });
         assert_eq!(events(&root), ["paste", "Enter"], "managed={managed}");
         assert_eq!(fs::read_to_string(root.join("body")).unwrap(), PROMPT);
-        let sent = [b"\x1b[200~".as_slice(), PROMPT.as_bytes(), b"\x1b[201~\r"].concat();
+        let sent = [
+            b"\x1b[200~".as_slice(),
+            PROMPT.as_bytes(),
+            b"\x1b[201~\r",
+            barrier.as_bytes(),
+        ]
+        .concat();
         assert_eq!(
-            fs::read(root.join("received")).unwrap(),
+            fs::read(&received).unwrap(),
             sent,
             "managed={managed}: one paste and one Enter, no cleanup key"
         );
