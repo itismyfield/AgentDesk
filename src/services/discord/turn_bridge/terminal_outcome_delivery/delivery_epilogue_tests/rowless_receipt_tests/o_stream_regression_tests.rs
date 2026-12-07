@@ -673,3 +673,14 @@ async fn i7453_foreign_owner_stops_before_finalize_pg() {
         live_case("answer".into(), false, "foreign").await;
     }
 }
+
+#[tokio::test]
+async fn i7453_o_done_after_saved_frontier_5311_pg() {
+    let name = concat!(
+        module_path!(),
+        "::i7453_o_done_after_saved_frontier_5311_pg"
+    );
+    if isolated(name, true) {
+        live_case("a".repeat(5311), false, "partial5311").await;
+    }
+}
