@@ -2,6 +2,7 @@
 //! the observation model the adapter projects into host results.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use crate::services::session_host::model::{HostError, HostKind, HostLiveness, Ho
 
 pub(crate) const HERDR_PROTOCOL: u32 = 22;
 pub(crate) const ENDPOINT_MISSING: &str = "endpoint_missing";
+pub(crate) const LAUNCH_TOKEN: &str = "adk_launch";
 /// Oldest release whose restore-on-start behavior was measured; protocol 22 alone cannot tell
 /// 0.9.0 from 0.9.3, so older releases of the same protocol stay refused.
 pub(crate) const MIN_HERDR_VERSION: [u64; 3] = [0, 9, 3];
@@ -286,6 +288,14 @@ pub enum HerdrRequest {
         label: String,
         focus: bool,
     },
+    #[serde(rename = "workspace.report_metadata")]
+    WorkspaceReportMetadata {
+        workspace_id: String,
+        source: String,
+        tokens: BTreeMap<String, String>,
+    },
+    #[serde(rename = "workspace.rename")]
+    WorkspaceRename { workspace_id: String, label: String },
 }
 
 impl HerdrRequest {
@@ -342,6 +352,14 @@ pub struct HerdrWorkspace {
     pub label: String,
     pub pane_count: u32,
     pub tab_count: u32,
+    #[serde(default)]
+    pub tokens: serde_json::Value,
+}
+
+impl HerdrWorkspace {
+    pub(crate) fn launch_token(&self) -> Option<&str> {
+        self.tokens.get(LAUNCH_TOKEN)?.as_str()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -391,6 +409,9 @@ pub enum HerdrResult {
     },
     WorkspaceCreated {
         root_pane: HerdrPane,
+    },
+    WorkspaceInfo {
+        workspace: HerdrWorkspace,
     },
     Ok,
     #[serde(other)]
