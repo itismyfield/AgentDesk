@@ -93,10 +93,19 @@ impl<'a> ClearAudit<'a> {
         }
     }
 
-    pub(super) fn record_session_key(&mut self, session_key: &str) {
+    pub(super) async fn record_session_key(&mut self, session_key: &str) {
         if self.session_key.as_deref() != Some(session_key) {
             self.session_key = Some(session_key.to_owned());
             self.target_upgraded = true;
+            if let Err(error) = self.stage("partial").await {
+                tracing::error!(
+                    audit_key = self.key,
+                    %error,
+                    "could not persist resolved session key on clear audit checkpoint"
+                );
+            } else {
+                self.target_upgraded = false;
+            }
         }
     }
 

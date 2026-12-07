@@ -1,14 +1,21 @@
 //! Durable custody of Discord audit metadata while the audit sink is unavailable.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
+use tokio::sync::Mutex as AsyncMutex;
+
+const MAX_MEMORY_FALLBACK_PER_DB: usize = 4_096;
+
+static MEMORY_FALLBACK: LazyLock<AsyncMutex<HashMap<u64, Vec<SpooledEvent>>>> =
+    LazyLock::new(|| AsyncMutex::new(HashMap::new()));
 
 pub struct Event<'a> {
     pub key: &'a str,
@@ -67,10 +74,27 @@ pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, Stri
         error = %final_error,
         "spilling Discord audit event to durable local spool"
     );
-    spool_append(pool, &event)
-        .await
-        .map(|()| StageOutcome::Spooled)
-        .map_err(|io_error| format!("pg={final_error}; spool={io_error}"))
+    let record = make_spooled_event(&event);
+    match spool_append_record(pool, &record).await {
+        Ok(()) => Ok(StageOutcome::Spooled),
+        Err(io_error) => {
+            let db_hash = spool_db_hash(pool);
+            let mut map = MEMORY_FALLBACK.lock().await;
+            let bucket = map.entry(db_hash).or_default();
+            if bucket.len() >= MAX_MEMORY_FALLBACK_PER_DB {
+                return Err(format!(
+                    "pg={final_error}; spool={io_error}; memory_fallback=full"
+                ));
+            }
+            tracing::warn!(
+                event_key = event.key,
+                error = %io_error,
+                "local audit spool unavailable; retaining event in memory for recovery"
+            );
+            bucket.push(record);
+            Ok(StageOutcome::Spooled)
+        }
+    }
 }
 
 struct StageRow<'a> {
@@ -206,9 +230,7 @@ pub async fn publish_pending(pool: &PgPool, key: Option<&str>) -> Result<(), sql
     tx.commit().await
 }
 
-fn spool_paths(pool: &PgPool) -> io::Result<(PathBuf, PathBuf)> {
-    let root = crate::config::runtime_root()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "runtime root unavailable"))?;
+fn spool_db_hash(pool: &PgPool) -> u64 {
     let options = pool.connect_options();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for part in [
@@ -223,6 +245,13 @@ fn spool_paths(pool: &PgPool) -> io::Result<(PathBuf, PathBuf)> {
         hash ^= 0xff;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
+    hash
+}
+
+fn spool_paths(pool: &PgPool) -> io::Result<(PathBuf, PathBuf)> {
+    let root = crate::config::runtime_root()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "runtime root unavailable"))?;
+    let hash = spool_db_hash(pool);
     let dir = root.join("runtime").join("discord_audit_spool");
     Ok((
         dir.join(format!("{hash:016x}.jsonl")),
@@ -230,9 +259,8 @@ fn spool_paths(pool: &PgPool) -> io::Result<(PathBuf, PathBuf)> {
     ))
 }
 
-async fn spool_append(pool: &PgPool, event: &Event<'_>) -> io::Result<()> {
-    let (data_path, lock_path) = spool_paths(pool)?;
-    let record = SpooledEvent {
+fn make_spooled_event(event: &Event<'_>) -> SpooledEvent {
+    SpooledEvent {
         spool_id: uuid::Uuid::new_v4().to_string(),
         key: event.key.to_owned(),
         entity_type: event.entity_type.to_owned(),
@@ -241,8 +269,12 @@ async fn spool_append(pool: &PgPool, event: &Event<'_>) -> io::Result<()> {
         actor: event.actor.to_owned(),
         detail: event.detail.clone(),
         recorded_at: Utc::now(),
-    };
-    let line = serde_json::to_string(&record).map_err(io::Error::other)?;
+    }
+}
+
+async fn spool_append_record(pool: &PgPool, record: &SpooledEvent) -> io::Result<()> {
+    let (data_path, lock_path) = spool_paths(pool)?;
+    let line = serde_json::to_string(record).map_err(io::Error::other)?;
     tokio::task::spawn_blocking(move || -> io::Result<()> {
         if let Some(parent) = data_path.parent() {
             fs::create_dir_all(parent)?;
@@ -266,9 +298,81 @@ async fn spool_append(pool: &PgPool, event: &Event<'_>) -> io::Result<()> {
     .map_err(io::Error::other)?
 }
 
+async fn drain_memory_fallback(
+    pool: &PgPool,
+    key: Option<&str>,
+    blocked_keys: &mut Vec<String>,
+) -> Result<(), sqlx::Error> {
+    let db_hash = spool_db_hash(pool);
+    let pending = {
+        let mut map = MEMORY_FALLBACK.lock().await;
+        let Some(bucket) = map.get_mut(&db_hash) else {
+            return Ok(());
+        };
+        let mut selected = Vec::new();
+        let mut kept = Vec::new();
+        for entry in bucket.drain(..) {
+            if key.is_some_and(|wanted| wanted != entry.key) {
+                kept.push(entry);
+            } else {
+                selected.push(entry);
+            }
+        }
+        if kept.is_empty() {
+            map.remove(&db_hash);
+        } else {
+            *bucket = kept;
+        }
+        selected
+    };
+    if pending.is_empty() {
+        return Ok(());
+    }
+
+    let mut remaining = Vec::new();
+    let mut lock_timeout = None;
+    let mut iter = pending.into_iter();
+    while let Some(entry) = iter.next() {
+        match stage_owned(pool, &entry).await {
+            Ok(()) => {}
+            Err(error) => {
+                let timed_out = is_lock_timeout(&error);
+                tracing::warn!(
+                    event_key = entry.key,
+                    %error,
+                    "deferred in-memory Discord audit entry still blocked"
+                );
+                if spool_append_record(pool, &entry).await.is_err() {
+                    remaining.push(entry.clone());
+                }
+                if !blocked_keys.contains(&entry.key) {
+                    blocked_keys.push(entry.key);
+                }
+                if timed_out {
+                    remaining.extend(iter);
+                    lock_timeout = Some(error);
+                    break;
+                }
+            }
+        }
+    }
+    if !remaining.is_empty() {
+        let mut map = MEMORY_FALLBACK.lock().await;
+        let bucket = map.entry(db_hash).or_default();
+        remaining.extend(bucket.drain(..));
+        *bucket = remaining;
+    }
+    if let Some(error) = lock_timeout {
+        return Err(error);
+    }
+    Ok(())
+}
+
 async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Result<Vec<String>, sqlx::Error> {
+    let mut blocked_keys = Vec::new();
+    drain_memory_fallback(pool, key, &mut blocked_keys).await?;
     let Ok((data_path, lock_path)) = spool_paths(pool) else {
-        return Ok(Vec::new());
+        return Ok(blocked_keys);
     };
     let read_data = data_path.clone();
     let read_lock = lock_path.clone();
@@ -291,11 +395,10 @@ async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Result<Vec<String>, sq
     .await
     {
         Ok(Ok(entries)) if !entries.is_empty() => entries,
-        _ => return Ok(Vec::new()),
+        _ => return Ok(blocked_keys),
     };
 
     let mut flushed_ids = HashSet::new();
-    let mut blocked_keys = Vec::new();
     let mut lock_timeout = None;
     for entry in entries {
         if key.is_some_and(|wanted| wanted != entry.key) {

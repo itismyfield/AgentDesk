@@ -162,25 +162,32 @@ async fn resolve_session_key_for_clear(
         return Some(key);
     }
 
-    let live_channel_name =
-        channel_id
-            .to_channel(http)
-            .await
-            .ok()
-            .and_then(|channel| match channel {
-                serenity::Channel::Guild(guild_channel) => Some(guild_channel.name),
-                _ => None,
-            });
-    let channel_name = fallback_channel_name_for_clear(
-        live_channel_name.as_deref(),
-        super::super::resolve_thread_parent(http, channel_id).await,
-        channel_id,
-    )?;
-    Some(build_fallback_session_key_for_clear(
-        &shared.token_hash,
-        provider,
-        &channel_name,
-    ))
+    // Retry once across transient Discord lookup failures so selector cleanup still lands.
+    for attempt in 0..2 {
+        let live_channel_name =
+            channel_id
+                .to_channel(http)
+                .await
+                .ok()
+                .and_then(|channel| match channel {
+                    serenity::Channel::Guild(guild_channel) => Some(guild_channel.name),
+                    _ => None,
+                });
+        let thread_parent = super::super::resolve_thread_parent(http, channel_id).await;
+        if let Some(channel_name) =
+            fallback_channel_name_for_clear(live_channel_name.as_deref(), thread_parent, channel_id)
+        {
+            return Some(build_fallback_session_key_for_clear(
+                &shared.token_hash,
+                provider,
+                &channel_name,
+            ));
+        }
+        if attempt == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    None
 }
 
 fn fallback_channel_name_for_clear(
@@ -701,7 +708,7 @@ async fn clear_channel_session_state_with_audit(
     let resolved = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
     let session_key = choose_clear_session_key(explicit_session_key, resolved);
     if let (Some(audit), Some(session_key)) = (audit.as_deref_mut(), session_key.as_deref()) {
-        audit.record_session_key(session_key);
+        audit.record_session_key(session_key).await;
     }
     match session_key.as_deref() {
         Some(session_key) => {
