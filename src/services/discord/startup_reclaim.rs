@@ -100,6 +100,7 @@ struct ReclaimScanPlan {
     frozen_panel_channels: Vec<u64>,
     orphan_placeholder_channels: Vec<u64>,
     live_anchor_ids: HashSet<u64>,
+    subagent_cards: Vec<(u64, u64)>,
     protected_message_ids: HashSet<u64>,
 }
 
@@ -230,22 +231,47 @@ async fn reclaim_frozen_panels(
     channel_id: u64,
     bot_user_id: u64,
     boot_unix_secs: i64,
-    live_anchor_ids: &HashSet<u64>,
+    plan: &ReclaimScanPlan,
 ) -> (usize, usize) {
-    let Some(messages) = read_reclaim_messages(http, provider, channel_id).await else {
-        return (0, 0);
-    };
+    let mut messages = read_reclaim_messages(http, provider, channel_id)
+        .await
+        .unwrap_or_default();
     let channel = serenity::ChannelId::new(channel_id);
+    for &(_, id) in plan
+        .subagent_cards
+        .iter()
+        .filter(|(channel, _)| *channel == channel_id)
+    {
+        if !messages.iter().any(|msg| msg.id.get() == id)
+            && let Ok(msg) = channel.message(http, serenity::MessageId::new(id)).await
+        {
+            messages.push(msg);
+        }
+    }
     let mut finalized = 0usize;
     let mut markers = 0usize;
     for msg in &messages {
         if msg.author.id.get() != bot_user_id
-            || live_anchor_ids.contains(&msg.id.get())
+            || plan.live_anchor_ids.contains(&msg.id.get())
             || message_change_unix(msg) >= boot_unix_secs
         {
             continue;
         }
-        let Some(finalized_text) = reclaim_finalize_text(&msg.content, provider) else {
+        #[cfg(unix)]
+        let subagent = (*provider == ProviderKind::Claude)
+            .then(|| {
+                msg.content.split_once('\n').unwrap_or((&msg.content, "")).0
+                    == super::subagent_card::RUNNING_TITLE
+            })
+            .unwrap_or(false);
+        #[cfg(not(unix))]
+        let subagent = false;
+        let replacement = if subagent {
+            Some(msg.content.replacen("진행 중", "알 수 없음", 1))
+        } else {
+            reclaim_finalize_text(&msg.content, provider)
+        };
+        let Some(finalized_text) = replacement else {
             continue;
         };
         if edit_outbound_message(
@@ -258,6 +284,13 @@ async fn reclaim_frozen_panels(
         .await
         .is_ok()
         {
+            if subagent {
+                super::status_panel_orphan_store::forget_subagent_card(
+                    &shared.token_hash,
+                    channel_id,
+                    msg.id.get(),
+                );
+            }
             finalized += 1;
             markers += 1;
             tracing::info!(
@@ -344,6 +377,22 @@ async fn reclaim_orphan_placeholders(
 
 /// Run one startup reclaim pass for `provider`. Durable state is reloaded at
 /// the beginning of every pass so delayed orphan cleanup protects current rows.
+#[cfg(all(test, unix))]
+pub(super) async fn reclaim_subagent_cards_for_test(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    boot: i64,
+) {
+    run_startup_reclaim_sweep(
+        http,
+        shared,
+        &ProviderKind::Claude,
+        boot,
+        ReclaimPass::FrozenPanels,
+    )
+    .await;
+}
+
 async fn run_startup_reclaim_sweep(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -351,7 +400,14 @@ async fn run_startup_reclaim_sweep(
     boot_unix_secs: i64,
     pass: ReclaimPass,
 ) -> ReclaimReport {
-    let plan = build_reclaim_scan_plan(provider, boot_unix_secs);
+    let mut plan = build_reclaim_scan_plan(provider, boot_unix_secs);
+    if *provider == ProviderKind::Claude && matches!(pass, ReclaimPass::FrozenPanels) {
+        plan.subagent_cards = super::status_panel_orphan_store::subagent_cards(&shared.token_hash);
+        plan.frozen_panel_channels
+            .extend(plan.subagent_cards.iter().map(|(channel, _)| *channel));
+        plan.frozen_panel_channels
+            .extend(&plan.orphan_placeholder_channels);
+    }
     run_startup_reclaim_plan(http, shared, provider, boot_unix_secs, pass, &plan).await
 }
 
@@ -399,7 +455,7 @@ async fn run_startup_reclaim_plan(
                     channel_id,
                     bot_user_id,
                     boot_unix_secs,
-                    &plan.live_anchor_ids,
+                    plan,
                 )
                 .await;
                 report.messages_finalized += finalized;

@@ -52,6 +52,7 @@ enum StatusPanelOrphanKind {
     #[default]
     Stranded,
     PendingBind,
+    SubagentCard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +181,8 @@ fn upsert_entry_in_root(
     let mut entries = load_channel_in_root(root, provider, token_hash, channel_id);
     if let Some(existing) = entries.iter_mut().find(|existing| existing.id == entry.id) {
         match (existing.kind, entry.kind) {
+            (StatusPanelOrphanKind::SubagentCard, _) => {}
+            (_, StatusPanelOrphanKind::SubagentCard) => *existing = entry,
             // A duplicate panel that failed to bind/delete must become an ordinary
             // stranded orphan immediately; otherwise the pending-bind live-panel
             // protection would delay self-heal for a panel no inflight row owns.
@@ -488,6 +491,30 @@ pub fn enqueue(provider: &ProviderKind, token_hash: &str, channel_id: u64, panel
         return;
     };
     enqueue_in_root(&root, provider, token_hash, channel_id, panel_msg_id);
+}
+
+/// Track a live status card for restart finalization through the orphan store.
+pub fn record_subagent_card(token_hash: &str, channel: u64, message: u64) {
+    if let Some(root) = runtime_store::discord_status_panel_orphans_root() {
+        let mut entry = StatusPanelOrphanEntry::stranded(message);
+        entry.kind = StatusPanelOrphanKind::SubagentCard;
+        upsert_entry_in_root(&root, &ProviderKind::Claude, token_hash, channel, entry);
+    }
+}
+
+pub fn subagent_cards(token_hash: &str) -> Vec<(u64, u64)> {
+    runtime_store::discord_status_panel_orphans_root().map_or_else(Vec::new, |root| {
+        load_pending_entries_in_root(&root, &ProviderKind::Claude, token_hash)
+            .into_iter()
+            .filter_map(|(channel, entry)| {
+                (entry.kind == StatusPanelOrphanKind::SubagentCard).then_some((channel, entry.id))
+            })
+            .collect()
+    })
+}
+
+pub fn forget_subagent_card(token_hash: &str, channel: u64, message: u64) {
+    remove(&ProviderKind::Claude, token_hash, channel, message);
 }
 
 /// Record a just-sent panel id as a pending bind: it is live-protected until the
@@ -828,6 +855,9 @@ async fn drain_with(
     };
     let mut cleared = 0usize;
     for (channel_id, entry) in pending {
+        if entry.kind == StatusPanelOrphanKind::SubagentCard {
+            continue;
+        }
         let panel_msg_id = entry.id;
         // #3003 (codex P2 r26): re-validate against the live store immediately
         // before deleting. Between `load_pending` and here, the completion path may

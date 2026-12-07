@@ -19,7 +19,9 @@ use super::placeholder_live_events::{
 };
 use super::task_notification_delivery::background_child_completion::read_complete_lines;
 use crate::services::agent_protocol::{StatusEvent, SubagentSummary};
+use crate::services::claude_tui::activity::ChildCompletion;
 
+pub(super) const RUNNING_TITLE: &str = "**백그라운드 서브에이전트 · 진행 중**";
 pub(super) const CONNECT: &str = "adk:bg:connect";
 
 type ThreadBinding = Arc<Mutex<Option<ChannelId>>>;
@@ -49,35 +51,30 @@ pub(super) fn observe(shared: &Arc<super::SharedData>, channel: ChannelId, path:
     };
     let path = path.to_owned();
     tokio::spawn(async move {
-        let offset = tail.offset;
-        let Ok(Ok((events, next))) =
-            tokio::task::spawn_blocking(move || read_events(&path, offset, since)).await
+        let Some(owner) = registry
+            .shared_for_provider_on_channel(&super::ProviderKind::Claude, channel)
+            .await
         else {
             return;
         };
-        if !events.is_empty() {
-            let Ok(http) = super::session_notice::provider_http(
-                &*registry,
-                &super::ProviderKind::Claude,
-                channel,
-            )
-            .await
-            else {
-                return;
-            };
-            for event in events {
-                tail.apply(&http, channel, event).await;
-            }
+        let Some(http) = owner.serenity_http_or_token_fallback() else {
+            return;
+        };
+        tail.token_hash
+            .get_or_insert_with(|| owner.token_hash.clone());
+        if let Err(error) = tail.tick(&http, channel, &path, since).await {
+            tracing::warn!(%channel, %error, "background subagent card observation deferred");
         }
-        tail.offset = Some(next);
     });
 }
 
-pub(super) enum Event {
+enum Event {
     Start {
         tool: String,
         agent: String,
         description: Option<String>,
+        source: Option<(String, DateTime<Utc>)>,
+        resumed: bool,
     },
     End {
         tool: Option<String>,
@@ -88,11 +85,11 @@ pub(super) enum Event {
     },
 }
 
-pub(super) fn read_events(
+fn read_events(
     path: &Path,
     offset: Option<u64>,
     since: DateTime<Utc>,
-) -> std::io::Result<(Vec<Event>, u64)> {
+) -> std::io::Result<(Vec<Event>, u64, u64)> {
     let len = std::fs::metadata(path)?.len();
     let start = offset
         .filter(|offset| *offset <= len)
@@ -101,18 +98,19 @@ pub(super) fn read_events(
     let next = read_complete_lines(path, start, start.saturating_add(262_144), |_, line| {
         if let Ok(row) = serde_json::from_str::<Value>(line)
             && row["isSidechain"] != true
-            && row["timestamp"]
+            && let Some(at) = row["timestamp"]
                 .as_str()
                 .and_then(|t| t.parse::<DateTime<Utc>>().ok())
-                .is_some_and(|time| time >= since)
+            && at >= since
         {
-            record_events(&row, &mut events);
+            record_events(&row, at, &mut events);
         }
     })?;
-    Ok((events, next))
+    Ok((events, start, next))
 }
 
-fn record_events(row: &Value, events: &mut Vec<Event>) {
+fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
+    let source = || row["sessionId"].as_str().map(|id| (id.to_owned(), at));
     if row["type"] == "user" && row["message"]["content"].is_array() {
         for status in status_events_from_json(row) {
             match status {
@@ -125,6 +123,8 @@ fn record_events(row: &Value, events: &mut Vec<Event>) {
                 } => events.push(Event::Start {
                     tool,
                     agent,
+                    source: source(),
+                    resumed: false,
                     description: desc.or_else(|| {
                         row["toolUseResult"]["description"]
                             .as_str()
@@ -162,6 +162,8 @@ fn record_events(row: &Value, events: &mut Vec<Event>) {
                 tool: tool.into(),
                 agent: agent.into(),
                 description: None,
+                source: source(),
+                resumed: true,
             });
         }
     }
@@ -210,38 +212,113 @@ fn record_events(row: &Value, events: &mut Vec<Event>) {
 #[derive(Default)]
 pub(super) struct Tail {
     offset: Option<u64>,
+    token_hash: Option<String>,
     invocations: HashMap<String, String>,
     agents: HashMap<String, Agent>,
     notices: HashSet<String>,
+    child_completed: HashSet<String>,
 }
 
 #[derive(Default)]
 struct Agent {
     description: String,
     thread: ThreadBinding,
-    running: Option<(String, ChannelId, MessageId)>,
+    running: Option<Running>,
+}
+
+struct Running {
+    tool: String,
+    channel: ChannelId,
+    message: MessageId,
+    source: Option<(String, DateTime<Utc>)>,
+    child: ChildCompletion,
+    token_hash: Option<String>,
 }
 
 impl Tail {
-    pub(super) async fn apply(&mut self, http: &serenity::Http, channel: ChannelId, event: Event) {
-        let result = match event {
+    #[cfg(test)]
+    pub(super) fn for_bot(token_hash: String) -> Self {
+        Self {
+            token_hash: Some(token_hash),
+            ..Self::default()
+        }
+    }
+
+    pub(super) async fn tick(
+        &mut self,
+        http: &serenity::Http,
+        channel: ChannelId,
+        path: &Path,
+        since: DateTime<Utc>,
+    ) -> serenity::Result<()> {
+        let offset = self.offset;
+        let parent = path.to_owned();
+        let (events, start, next) =
+            tokio::task::spawn_blocking(move || read_events(&parent, offset, since))
+                .await
+                .map_err(std::io::Error::other)??;
+        self.offset = Some(start);
+        for event in events {
+            self.apply_event(http, channel, path, event).await?;
+        }
+        self.offset = Some(next);
+        for (id, agent) in &mut self.agents {
+            if let Some(tool) = agent.refresh(http, path, id).await? {
+                self.child_completed.insert(tool);
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_event(
+        &mut self,
+        http: &serenity::Http,
+        channel: ChannelId,
+        path: &Path,
+        event: Event,
+    ) -> serenity::Result<()> {
+        match event {
             Event::Start {
                 tool,
                 agent,
                 description,
+                source,
+                resumed,
             } => {
                 if self.invocations.contains_key(&tool) {
-                    return;
+                    return Ok(());
                 }
                 let child = self.agents.entry(agent.clone()).or_default();
-                if child.running.is_some() {
-                    return;
+                if let Some(old) = child.refresh(http, path, &agent).await? {
+                    self.child_completed.insert(old);
                 }
-                self.invocations.insert(tool.clone(), agent);
-                if let Some(description) = description {
-                    child.description = super::session_notice::preview(&description);
+                if resumed && let Some(run) = &child.running {
+                    let old = run.tool.clone();
+                    child.finish(http, "알 수 없음", None).await?;
+                    self.child_completed.insert(old);
                 }
-                child.post(http, channel, tool).await
+                if child.running.is_none() {
+                    if let Some(description) = description {
+                        child.description = super::session_notice::preview(&description);
+                    }
+                    let (channel, message) = child.post(http, channel).await?;
+                    if let Some(hash) = &self.token_hash {
+                        super::status_panel_orphan_store::record_subagent_card(
+                            hash,
+                            channel.get(),
+                            message.get(),
+                        );
+                    }
+                    child.running = Some(Running {
+                        tool: tool.clone(),
+                        channel,
+                        message,
+                        source,
+                        child: ChildCompletion::default(),
+                        token_hash: self.token_hash.clone(),
+                    });
+                    self.invocations.insert(tool, agent);
+                }
             }
             Event::End {
                 tool,
@@ -250,43 +327,96 @@ impl Tail {
                 success,
                 summary,
             } => {
-                // Some Claude versions report the original Agent tool ID after
-                // resume. Scope that ID to the same child and ignore replays.
                 let child = match tool.as_ref() {
-                    Some(tool) => self.invocations.get(tool),
+                    Some(tool) if !self.child_completed.contains(tool) => {
+                        self.invocations.get(tool)
+                    }
+                    Some(_) => return Ok(()),
                     None => agent.as_ref(),
                 };
                 let Some(child) = child
                     .filter(|child| agent.as_ref().is_none_or(|id| id == *child))
                     .and_then(|id| self.agents.get_mut(id))
                 else {
-                    return;
+                    return Ok(());
                 };
-                if let Some(id) = notice {
-                    if !self.notices.insert(id) {
-                        return;
-                    }
-                } else if tool.as_ref() != child.running.as_ref().map(|(id, _, _)| id) {
-                    return;
+                if notice.as_ref().is_some_and(|id| self.notices.contains(id))
+                    || (notice.is_none()
+                        && tool.as_ref() != child.running.as_ref().map(|run| &run.tool))
+                {
+                    return Ok(());
                 }
-                let Some((_, channel, message)) = child.running.take() else {
-                    return;
-                };
-                let status = if success { "완료" } else { "실패" };
-                let done = summary.as_ref().and_then(render_subagent_done_summary);
-                let content = child.content(status, done.as_deref());
-                super::http::edit_channel_message(http, channel, message, &content)
-                    .await
-                    .map(|_| ())
+                child
+                    .finish(http, terminal_status(success), summary)
+                    .await?;
+                self.notices.extend(notice);
             }
-        };
-        if let Err(error) = result {
-            tracing::warn!(%channel, %error, "background subagent status card delivery failed");
         }
+        Ok(())
     }
 }
 
+fn terminal_status(success: bool) -> &'static str {
+    if success { "완료" } else { "실패" }
+}
+
 impl Agent {
+    async fn refresh(
+        &mut self,
+        http: &serenity::Http,
+        path: &Path,
+        id: &str,
+    ) -> serenity::Result<Option<String>> {
+        let Some(run) = &mut self.running else {
+            return Ok(None);
+        };
+        let Some((native, at)) = run.source.clone() else {
+            return Ok(None);
+        };
+        let (path, id) = (path.to_owned(), id.to_owned());
+        let mut child = std::mem::take(&mut run.child);
+        let (child, status) = tokio::task::spawn_blocking(move || {
+            let status = child.refresh(&path, &native, &id, at);
+            (child, status)
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+        run.child = child;
+        let Some(success) = status else {
+            return Ok(None);
+        };
+        let tool = run.tool.clone();
+        self.finish(http, terminal_status(success), None).await?;
+        Ok(Some(tool))
+    }
+
+    async fn finish(
+        &mut self,
+        http: &serenity::Http,
+        status: &str,
+        summary: Option<SubagentSummary>,
+    ) -> serenity::Result<()> {
+        if let Some(run) = &self.running {
+            let done = summary.as_ref().and_then(render_subagent_done_summary);
+            super::http::edit_channel_message(
+                http,
+                run.channel,
+                run.message,
+                &self.content(status, done.as_deref()),
+            )
+            .await?;
+            if let Some(hash) = &run.token_hash {
+                super::status_panel_orphan_store::forget_subagent_card(
+                    hash,
+                    run.channel.get(),
+                    run.message.get(),
+                );
+            }
+            self.running = None;
+        }
+        Ok(())
+    }
+
     fn content(&self, status: &str, done: Option<&str>) -> String {
         format!(
             "**백그라운드 서브에이전트 · {status}**\n{}\n{}",
@@ -298,11 +428,10 @@ impl Agent {
     }
 
     async fn post(
-        &mut self,
+        &self,
         http: &serenity::Http,
         source: ChannelId,
-        tool: String,
-    ) -> serenity::Result<()> {
+    ) -> serenity::Result<(ChannelId, MessageId)> {
         let mut target = http.get_channel(source).await?;
         if let serenity::Channel::Guild(channel) = &target
             && matches!(
@@ -336,8 +465,7 @@ impl Agent {
         if can_connect {
             CARDS.insert(msg.id, (channel, self.thread.clone()));
         }
-        self.running = Some((tool, channel, msg.id));
-        Ok(())
+        Ok((channel, msg.id))
     }
 }
 
