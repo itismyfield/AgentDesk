@@ -71,7 +71,7 @@ Prejudge 결과는 스킬 스크립트의 종료 코드와 답을 추상화했�
 
 | 변수 | 코드/계약 출처 |
 |---|---|
-| mode/action/status | #8117 mode 선택, `runtime.rs:20-29,675-829`, `store.rs:2965-3047,3057-3132`의 action/terminal 값 |
+| mode/action/status | #8117 mode 선택, `runtime.rs:20-29,675-829`, `store.rs,3057-3132`의 action/terminal 값 |
 | input/queued | `agent_executor/owner_input.rs:21-25,222-277,384-385`의 input_pending/accepted/started와 same ticket; `src/services/turn_orchestrator/queued_head/v2/control.rs:230-264`의 queued 취소/commit |
 | MayHaveSent/keyPending | `queued_head/v2/attempt.rs:103-115`의 arm commit 뒤 first-key 가능성, `src/services/discord/queue_io/input_owner/effect.rs:105-152`의 positive NotSent vs WriteUncertain. keyPending은 실제 native 수용 관측을 나눈 모델용 boolean이며 durable authority 아님 |
 | acceptedTurns/lateAcceptedTurns | `launch.rs:214-271` start 확인과 별개인 실제 routine prompt 수용 관측. `agent_executor.rs:361-515,653-815`가 현행 새 turn retry를 할 수 있음. 0/1/2는 최소 반례 경계 |
@@ -102,7 +102,7 @@ Prejudge 결과는 스킬 스크립트의 종료 코드와 답을 추상화했�
 | positive NotSent | ObserveNotSent→RearmKnownUnsent, 기존 `effect.rs:122-139` proof. absence/시간만으로 NotSent를 만들지 않음 |
 | native 수용/완료 | NativeAccept/ObserveAccepted/CompleteAgent, `reliability.rs:74-155`, `agent_executor.rs:406-443`. response 분류/Discord transport는 밖 |
 | provider 오류·timeout | ProviderFailure / Expire→CancelUnsentAtDeadline 또는 CloseUncertainAtDeadline, `agent_executor.rs:361-515` |
-| boot/periodic recovery | BeginRecovery→RecoverWithdraw→RecoverUnsent(정확한 ACK 뒤 interrupted) 또는 RecoverUncertain; `store.rs:3057-3132`와 기존 actor cancel seam |
+| boot/periodic recovery | BeginRecovery→RecoverWithdraw→RecoverUnsent(정확한 ACK 뒤 interrupted) 또는 RecoverUncertain; `store.rs`와 기존 actor cancel seam |
 | 취소 actor ACK→PG 저장 사이 재시작 | Restart stutter가 cancelled/queue0을 보존. 기존 `queued_head/v2/control.rs:242-264`의 commit ACK가 먼저 |
 | 세션 teardown/reset/kill | SharedSessionPreserved+TeardownChannel mutant. 정확한 owned process/tmux 정리·legacy persistent API는 이 모델 밖, 새 shared 파괴 권한0 |
 | logger·relay·thread 재사용·UI·알림 TTL | 표시 boolean 외 범위 밖. 기존 owner/lease/outbox 권위·source/currentness 계약을 모델 GREEN으로 대체하지 않음 |

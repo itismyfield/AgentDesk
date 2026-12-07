@@ -1039,6 +1039,21 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             216,
             &["validated_constraint:public.intake_outbox:intake_outbox_admission_kind_check"],
         ),
+        (
+            217,
+            &["validated_constraint:public.message_outbox:message_outbox_cancelled_metadata"],
+        ),
+        (
+            218,
+            &[
+                "validated_constraint:public.message_outbox:message_outbox_circuit_stamp_complete",
+                "validated_constraint:public.message_outbox:message_outbox_circuit_stamp_values",
+            ],
+        ),
+        (
+            219,
+            &["validated_constraint:public.intake_outbox:intake_outbox_status_check"],
+        ),
     ];
     assert_eq!(
         expected

@@ -23,6 +23,7 @@ agy-acp/AgyAcpPathPerTurn.cfg	AgyAcpSession	SessionKeepsPath	-
 agy-acp/AgyAcpPerTurn.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpReceiptFromMemory.cfg	AgyAcpSession	NoMissingOrigin	-
 agy-acp/AgyAcpRecordWaiter.cfg	AgyAcpSession	ChildRecorded	-
+agy-acp/AgyAcpRelay.cfg	AgyAcpRelay	-	-
 agy-acp/AgyAcpRerunSent.cfg	AgyAcpSession	NoDuplicateExecution,NoReviveAfterClear	-
 agy-acp/AgyAcpSteerAfterClose.cfg	AgyAcpSession	AnswerCoversWholeSteer,NoAnswerForRefusedSteer	-
 agy-acp/AgyAcpSteerEarlyClose.cfg	AgyAcpSession	AnswerCoversWholeSteer,NoAnswerForRefusedSteer	-
@@ -2599,4 +2600,13 @@ turn-view/BusyActiveNoFallback.cfg	TurnView	OneBusyResult,NoInvisibleSettled	Acc
 turn-view/EmptyMailbox.cfg	TurnView	-	-
 turn-view/HeldFrontFollower.cfg	HeldFrontFollower	-	-
 turn-view/HeldFrontFollowerBefore.cfg	HeldFrontFollower	HeldFollowerVisible	FollowerEventuallyVisible
+turn-view/IdleAcceptBefore.cfg	IdleAcceptPending	AcceptedPromptlyVisible	-
+turn-view/IdleAcceptMissBoot.cfg	IdleAcceptPending	NoStuckPending	Converges
+turn-view/IdleAcceptMissHandoff.cfg	IdleAcceptPending	NoStuckPending,QueuedLeftoverVisible	Converges
+turn-view/IdleAcceptMissQueueExit.cfg	IdleAcceptPending	NoStuckPending	Converges
+turn-view/IdleAcceptMissRecheck.cfg	IdleAcceptPending	NoStuckPending	Converges
+turn-view/IdleAcceptNoCleanup.cfg	IdleAcceptPending	NoStuckPending,QueuedLeftoverVisible	Converges
+turn-view/IdleAcceptPending.cfg	IdleAcceptPending	-	-
+turn-view/IdleAcceptPreHeadVerdict.cfg	IdleAcceptPending	NoStuckFollower	Converges
+turn-view/IdleAcceptStartReAdds.cfg	IdleAcceptPending	StartAddsOnce	-
 turn-view/QueueMembershipBefore.cfg	TurnView	NoInvisibleSettled,ClosedGateKeepsPending	AcceptedEventuallyVisible

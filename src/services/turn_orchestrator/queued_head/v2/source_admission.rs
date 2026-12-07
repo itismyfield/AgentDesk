@@ -819,8 +819,20 @@ impl super::super::super::ChannelMailboxHandle {
         ticket: String,
         same_input: fn(&PendingQueueItem, &PendingQueueItem) -> bool,
     ) -> Result<(Admitted, PendingQueueItem), AdmitError> {
+        self.v2_resume_ticket_at_head(original, ticket, same_input)
+            .await
+            .map(|(admitted, item, _)| (admitted, item))
+    }
+
+    /// The third result identifies a newly admitted sole head in the same actor turn.
+    pub async fn v2_resume_ticket_at_head(
+        &self,
+        original: PendingQueueItem,
+        ticket: String,
+        same_input: fn(&PendingQueueItem, &PendingQueueItem) -> bool,
+    ) -> Result<(Admitted, PendingQueueItem, bool), AdmitError> {
         let ticket = Ticket::new(&ticket).map_err(AdmitError::NotCommitted)?;
-        self.v2_request(move |slot| {
+        self.v2_turn_with_activity(move |slot, v1_holds, turn_active| {
             let Some(owner) = slot.as_mut() else {
                 return Ok(Err(AdmitError::NotCommitted("V2 not adopted".into())));
             };
@@ -838,7 +850,14 @@ impl super::super::super::ChannelMailboxHandle {
                 None => original,
             };
             let admitted = Custody::resume(&chosen, ticket).advance(owner);
-            Ok(admitted.map(|admitted| (admitted, chosen)))
+            Ok(admitted.map(|admitted| {
+                let opened = admitted == Admitted::Queued
+                    && !v1_holds
+                    && !turn_active
+                    && owner.snapshot.head_injection.is_none()
+                    && matches!(owner.snapshot.items.as_slice(), [head] if head.message_id == chosen.message_id);
+                (admitted, chosen, opened)
+            }))
         })
         .await
         .map_err(|_| AdmitError::Pending)?

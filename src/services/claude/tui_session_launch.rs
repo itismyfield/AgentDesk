@@ -857,16 +857,29 @@ agents:
 "#,
         )
         .unwrap();
-        let code_mode = r#"{"type":"repl-mode","sessionId":"SESSION","replMode":true}"#;
-        let plain_mode = r#"{"type":"repl-mode","sessionId":"SESSION","replMode":false}"#;
-        let ordinary = r#"{"type":"assistant","sessionId":"SESSION","entrypoint":"cli"}"#;
-        let unknown = r#"{"type":"user","sessionId":"SESSION","entrypoint":"cli"}"#;
+        let code_mode = r#"{"type":"repl-mode","sessionId":"SESSION","replMode":true}
+"#;
+        let plain_mode = r#"{"type":"repl-mode","sessionId":"SESSION","replMode":false}
+"#;
+        let ordinary = r#"{"type":"assistant","sessionId":"SESSION","entrypoint":"cli"}
+"#;
+        let unknown = r#"{"type":"user","sessionId":"SESSION","entrypoint":"cli"}
+"#;
+        let interrupted = format!(
+            "{plain_mode}{code_mode}{}{}",
+            r#"{"type":"repl-mode","sessionId":"other","replMode":false}
+{"type":"repl-mode","sessionId":"SESSION"}
+invalid
+"#,
+            plain_mode.trim_end(),
+        );
         let mut mode_mismatches = Vec::new();
         for (case, agent_id, channel, record, long, inherited, enabled) in [
+            // A thread can carry the parent agent role without its own YAML channel binding.
             (
-                "fresh-on",
+                "thread-fresh-on",
                 Some("launch-on"),
-                75232,
+                75233,
                 None,
                 false,
                 false,
@@ -886,6 +899,15 @@ agents:
                 None,
                 75232,
                 Some(code_mode),
+                false,
+                false,
+                true,
+            ),
+            (
+                "resume-on-interrupted",
+                None,
+                75232,
+                Some(interrupted.as_str()),
                 false,
                 false,
                 true,
@@ -922,8 +944,8 @@ agents:
                 None,
                 75231,
                 Some(ordinary),
-                false,
-                false,
+                true,
+                true,
                 false,
             ),
             (
@@ -939,7 +961,7 @@ agents:
             let id = uuid::Uuid::new_v4().to_string();
             let transcript = root.path().join(format!("{id}.jsonl"));
             if let Some(record) = record {
-                let mut rows = record.replace("SESSION", &id) + "\n";
+                let mut rows = record.replace("SESSION", &id);
                 if long {
                     let content = "x".repeat(512 * 1024);
                     let message = serde_json::json!({
