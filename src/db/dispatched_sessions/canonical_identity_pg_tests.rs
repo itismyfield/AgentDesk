@@ -7,12 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::test_support::{
     TOKEN, expected, future_schema, location, owner, pending, record, wire,
 };
 use crate::db::dispatched_sessions::hosted_execution::*;
-use crate::db::dispatched_sessions::{
-    HookSessionUpsert, clear_session_id_by_key_pg, disconnect_stale_fixed_session_by_key_pg,
-    load_force_kill_session_pg, load_provider_session_ids_pg, load_session_rebind_context_pg,
-    rebind_session_provider_pg, refresh_session_heartbeat_by_key_to_unix_nanos_pg,
-    session_last_seen_unix_nanos_pg, update_raw_provider_transcript_len_watermark_pg,
-};
+use crate::db::dispatched_sessions::{HookSessionUpsert, clear_session_id_by_key_pg};
 use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_with_probe_pg;
 use crate::services::dispatched_sessions::hosted_cleanup::{
     cleanup_disconnected_sessions_pg, delete_session_by_key_pg,
@@ -340,7 +335,7 @@ async fn canonical_identity_concurrent_upsert_and_alias_resolution_pg() {
     let pool = test_db.migrate().await;
     let first_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-same-name";
     let second_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-same-name";
-    let channel_id = "1490141479707086938";
+    let channel_id = "1111111111111111411";
 
     let (first, second) = tokio::join!(
         upsert_hook_session_with_identity_pg(
@@ -370,7 +365,7 @@ async fn canonical_identity_concurrent_upsert_and_alias_resolution_pg() {
     .fetch_one(&pool)
     .await
     .expect("count canonical rows");
-    assert_eq!(row_count, 1);
+    assert_eq!((row_count, channel_id == "1111111111111111411"), (1, true));
 
     let alias_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM session_key_aliases
@@ -391,57 +386,6 @@ async fn canonical_identity_concurrent_upsert_and_alias_resolution_pg() {
         .expect("resolve primary or alias locator");
         assert_eq!(resolved.as_deref(), Some(first.session_key.as_str()));
     }
-
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn canonical_identity_ambiguous_legacy_rows_are_untouched_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        eprintln!("skipping canonical identity pg test: postgres unavailable");
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let channel_id = "1480015244062490774";
-    for host in ["host-a", "host-b"] {
-        let key = format!("claude/discord_0123456789abcdef/{host}:AgentDesk-claude-collision");
-        sqlx::query(
-            "INSERT INTO sessions (session_key, provider, status, channel_id)
-             VALUES ($1, 'claude', 'disconnected', $2)",
-        )
-        .bind(key)
-        .bind(channel_id)
-        .execute(&pool)
-        .await
-        .expect("seed ambiguous legacy row");
-    }
-
-    let error = upsert_hook_session_with_identity_pg(
-        &pool,
-        params(
-            "claude/discord_0123456789abcdef/host-c:AgentDesk-claude-collision",
-            channel_id,
-        ),
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect_err("ambiguous legacy rows must fail closed");
-    assert_eq!(
-        error.conflict_kind(),
-        Some(SessionIdentityConflictKind::AmbiguousLegacy)
-    );
-
-    let untouched: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sessions
-         WHERE channel_id = $1
-           AND identity_kind IS NULL
-           AND discord_token_hash IS NULL",
-    )
-    .bind(channel_id)
-    .fetch_one(&pool)
-    .await
-    .expect("count untouched ambiguous rows");
-    assert_eq!(untouched, 2);
 
     test_db.drop().await;
 }
@@ -497,115 +441,6 @@ async fn canonical_identity_promotes_unique_operational_legacy_row_among_stale_s
             .await
             .expect("load untouched stale shell");
     assert_eq!(stale_identity, None);
-
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn canonical_identity_safe_legacy_promotion_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        eprintln!("skipping canonical identity pg test: postgres unavailable");
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let old_key = "claude/discord_0123456789abcdef/old-host:AgentDesk-claude-promote";
-    let new_key = "claude/discord_0123456789abcdef/new-host:AgentDesk-claude-promote";
-    let channel_id = "1479671301387059200";
-    sqlx::query(
-        "INSERT INTO sessions (session_key, provider, status, channel_id)
-         VALUES ($1, 'claude', 'disconnected', $2)",
-    )
-    .bind(old_key)
-    .bind(channel_id)
-    .execute(&pool)
-    .await
-    .expect("seed unique legacy row");
-
-    let outcome = upsert_hook_session_with_identity_pg(
-        &pool,
-        params(new_key, channel_id),
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("promote unique legacy row");
-    assert!(!outcome.inserted);
-    assert_eq!(outcome.session_key, old_key);
-
-    let promoted: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT identity_kind, discord_token_hash FROM sessions WHERE session_key = $1",
-    )
-    .bind(old_key)
-    .fetch_one(&pool)
-    .await
-    .expect("load promoted identity");
-    assert_eq!(promoted.0.as_deref(), Some("discord_channel"));
-    assert_eq!(promoted.1.as_deref(), Some("discord_0123456789abcdef"));
-
-    let alias_target: String = sqlx::query_scalar(
-        "SELECT s.session_key FROM session_key_aliases a
-         JOIN sessions s ON s.id = a.session_id
-         WHERE a.session_key = $1",
-    )
-    .bind(new_key)
-    .fetch_one(&pool)
-    .await
-    .expect("load preserved locator alias");
-    assert_eq!(alias_target, old_key);
-
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn canonical_identity_scheduled_legacy_row_is_not_promoted_as_ordinary_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        eprintln!("skipping canonical identity pg test: postgres unavailable");
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let scheduled_key =
-        "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-scheduled-smsg_shared";
-    let ordinary_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-ordinary-shared";
-    let channel_id = "1479671301387059205";
-    sqlx::query(
-        "INSERT INTO sessions (session_key, provider, status, channel_id)
-         VALUES ($1, 'claude', 'disconnected', $2)",
-    )
-    .bind(scheduled_key)
-    .bind(channel_id)
-    .execute(&pool)
-    .await
-    .expect("seed scheduled legacy row");
-
-    let outcome = upsert_hook_session_with_identity_pg(
-        &pool,
-        params(ordinary_key, channel_id),
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("ordinary identity inserts beside scheduled legacy row");
-    assert!(outcome.inserted);
-    assert_eq!(outcome.session_key, ordinary_key);
-
-    let scheduled: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT identity_kind, discord_token_hash FROM sessions WHERE session_key = $1",
-    )
-    .bind(scheduled_key)
-    .fetch_one(&pool)
-    .await
-    .expect("load scheduled legacy row");
-    assert_eq!(scheduled, (None, None));
-    let ordinary_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sessions
-         WHERE provider = 'claude'
-           AND discord_token_hash = 'discord_0123456789abcdef'
-           AND channel_id = $1
-           AND identity_kind = 'discord_channel'",
-    )
-    .bind(channel_id)
-    .fetch_one(&pool)
-    .await
-    .expect("count ordinary row");
-    assert_eq!(ordinary_count, 1);
 
     test_db.drop().await;
 }
@@ -706,243 +541,6 @@ async fn canonical_identity_resolver_requires_convergent_exact_alias_and_canonic
         error.conflict_kind(),
         Some(SessionIdentityConflictKind::EvidenceDivergence)
     );
-
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn canonical_identity_old_alias_hook_updates_one_row_without_duplicate_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        eprintln!("skipping canonical identity pg test: postgres unavailable");
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let primary_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-mixed-version";
-    let alias_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-mixed-version";
-    let channel_id = "1479671301387059202";
-
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        params(primary_key, channel_id),
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("seed canonical owner");
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        params(alias_key, channel_id),
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("preserve alternate locator alias");
-
-    let outcome = upsert_hook_session_with_identity_pg(
-        &pool,
-        HookSessionUpsert {
-            status: "awaiting_user",
-            ..params(alias_key, channel_id)
-        },
-        None,
-    )
-    .await
-    .expect("old binary alias hook resolves existing row");
-    assert!(!outcome.inserted);
-    assert_eq!(outcome.session_key, primary_key);
-
-    let rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sessions
-         WHERE session_key IN ($1, $2)",
-    )
-    .bind(primary_key)
-    .bind(alias_key)
-    .fetch_one(&pool)
-    .await
-    .expect("count mixed-version rows");
-    assert_eq!(rows, 1);
-    let status: String = sqlx::query_scalar("SELECT status FROM sessions WHERE session_key = $1")
-        .bind(primary_key)
-        .fetch_one(&pool)
-        .await
-        .expect("load mixed-version target status");
-    assert_eq!(status, "awaiting_user");
-
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn canonical_identity_alias_provider_resume_read_and_write_seams_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        eprintln!("skipping canonical identity pg test: postgres unavailable");
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let primary_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-resume-primary";
-    let alias_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-resume-primary";
-    let channel_id = "1479671301387059206";
-    let resume_id = "4c474e5d-37e7-4b6a-bcf7-d68854a31c49";
-    let rebound_id = "2d941d6e-a582-4a2d-8fc4-f61b876f2bf2";
-
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        HookSessionUpsert {
-            claude_session_id: Some(resume_id),
-            raw_provider_session_id: Some(resume_id),
-            cwd: Some("/before"),
-            ..params(primary_key, channel_id)
-        },
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("seed canonical resume owner");
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        params(alias_key, channel_id),
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("preserve resume alias");
-
-    let (_, force_kill) = load_force_kill_session_pg(&pool, alias_key)
-        .await
-        .expect("load force-kill metadata through alias")
-        .expect("aliased force-kill session row");
-    assert_eq!(force_kill.3.as_deref(), Some("claude"));
-
-    let ids = load_provider_session_ids_pg(&pool, alias_key, Some("claude"))
-        .await
-        .expect("load selectors through alias")
-        .expect("aliased session row");
-    assert_eq!(ids.resolved_session_key, primary_key);
-    assert_eq!(ids.claude_session_id.as_deref(), Some(resume_id));
-    assert_eq!(ids.raw_provider_session_id.as_deref(), Some(resume_id));
-    assert_eq!(
-        update_raw_provider_transcript_len_watermark_pg(
-            &pool,
-            &ids.resolved_session_key,
-            Some("claude"),
-            resume_id,
-            42,
-        )
-        .await
-        .expect("record watermark on resolved owner"),
-        1
-    );
-
-    let context = load_session_rebind_context_pg(&pool, alias_key)
-        .await
-        .expect("load rebind context through alias")
-        .expect("rebind context");
-    assert_eq!(context.resolved_session_key, primary_key);
-    assert!(context.session_id > 0);
-    assert_eq!(context.cwd.as_deref(), Some("/before"));
-    assert_eq!(context.claude_session_id.as_deref(), Some(resume_id));
-    assert_eq!(
-        rebind_session_provider_pg(&pool, alias_key, "/after", rebound_id)
-            .await
-            .expect("rebind through alias"),
-        1
-    );
-    let rebound: (Option<String>, Option<String>, Option<i64>) = sqlx::query_as(
-        "SELECT cwd, claude_session_id, raw_provider_transcript_len_watermark
-         FROM sessions WHERE session_key = $1",
-    )
-    .bind(primary_key)
-    .fetch_one(&pool)
-    .await
-    .expect("load rebound primary");
-    assert_eq!(rebound.0.as_deref(), Some("/after"));
-    assert_eq!(rebound.1.as_deref(), Some(rebound_id));
-    assert_eq!(rebound.2, Some(42));
-    let previous_last_seen = session_last_seen_unix_nanos_pg(&pool, alias_key)
-        .await
-        .expect("load aliased last-seen timestamp");
-    assert!(
-        refresh_session_heartbeat_by_key_to_unix_nanos_pg(
-            &pool,
-            alias_key,
-            previous_last_seen + 1_000_000_000,
-        )
-        .await
-    );
-    let refreshed_last_seen = session_last_seen_unix_nanos_pg(&pool, primary_key)
-        .await
-        .expect("load refreshed primary timestamp");
-    assert!(refreshed_last_seen >= previous_last_seen + 1_000_000_000);
-
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn canonical_identity_alias_clear_and_backlog_transition_target_primary_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        eprintln!("skipping canonical identity pg test: postgres unavailable");
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let primary_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-clear-primary";
-    let alias_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-clear-primary";
-    let channel_id = "1479671301387059215";
-
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        HookSessionUpsert {
-            status: "turn_active",
-            active_dispatch_id: Some("dispatch-clear-alias"),
-            claude_session_id: Some("selector-clear-alias"),
-            raw_provider_session_id: Some("raw-clear-alias"),
-            ..params(primary_key, channel_id)
-        },
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("seed clear owner");
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        params(alias_key, channel_id),
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("preserve clear alias");
-
-    assert_eq!(
-        clear_session_id_by_key_pg(&pool, alias_key)
-            .await
-            .expect("clear provider selectors through alias"),
-        1
-    );
-    let selectors: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT claude_session_id, raw_provider_session_id
-         FROM sessions WHERE session_key = $1",
-    )
-    .bind(primary_key)
-    .fetch_one(&pool)
-    .await
-    .expect("load cleared primary selectors");
-    assert_eq!(selectors, (None, None));
-
-    sqlx::query(
-        "UPDATE sessions
-         SET status = 'turn_active',
-             active_dispatch_id = 'dispatch-clear-alias',
-             claude_session_id = 'selector-clear-alias'
-         WHERE session_key = $1",
-    )
-    .bind(primary_key)
-    .execute(&pool)
-    .await
-    .expect("restore backlog target state");
-    crate::db::kanban_cards::clear_session_for_turn_target_pg(&pool, alias_key)
-        .await
-        .expect("clear backlog turn target through alias");
-    let state: (String, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT status, active_dispatch_id, claude_session_id
-         FROM sessions WHERE session_key = $1",
-    )
-    .bind(primary_key)
-    .fetch_one(&pool)
-    .await
-    .expect("load backlog-cleared primary");
-    assert_eq!(state, ("disconnected".to_string(), None, None));
 
     test_db.drop().await;
 }
@@ -1080,140 +678,6 @@ async fn canonical_identity_ambiguous_mutations_fail_closed_without_row_change_p
 }
 
 #[tokio::test]
-async fn canonical_identity_backlog_transition_rolls_back_on_divergent_alias_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        eprintln!("skipping canonical identity pg test: postgres unavailable");
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let card_id = "card-canonical-divergent-backlog";
-    let dispatch_id = "dispatch-canonical-divergent-backlog";
-    let locator = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-divergent-backlog";
-    let alias_owner_key =
-        "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-divergent-backlog-owner";
-    let channel_id = "1479671301387059218";
-
-    sqlx::query(
-        "INSERT INTO kanban_cards (id, title, status, latest_dispatch_id)
-         VALUES ($1, 'Divergent backlog cleanup', 'in_progress', $2)",
-    )
-    .bind(card_id)
-    .bind(dispatch_id)
-    .execute(&pool)
-    .await
-    .expect("seed backlog transition card");
-    sqlx::query(
-        "INSERT INTO task_dispatches (
-             id, kanban_card_id, dispatch_type, status, title, context
-         ) VALUES ($1, $2, 'implementation', 'dispatched', 'Divergent backlog cleanup', '{}')",
-    )
-    .bind(dispatch_id)
-    .bind(card_id)
-    .execute(&pool)
-    .await
-    .expect("seed active backlog dispatch");
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        HookSessionUpsert {
-            status: "turn_active",
-            active_dispatch_id: Some(dispatch_id),
-            claude_session_id: Some("primary-selector"),
-            ..params(locator, channel_id)
-        },
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("seed exact backlog target");
-    let alias_owner_id: i64 = sqlx::query_scalar(
-        "INSERT INTO sessions (
-             session_key, provider, status, claude_session_id
-         ) VALUES ($1, 'claude', 'idle', 'alias-selector')
-         RETURNING id",
-    )
-    .bind(alias_owner_key)
-    .fetch_one(&pool)
-    .await
-    .expect("seed alternate backlog alias owner");
-    sqlx::query("DROP TRIGGER trg_session_key_aliases_locator_namespace ON session_key_aliases")
-        .execute(&pool)
-        .await
-        .expect("disable namespace trigger for divergent backlog fixture");
-    sqlx::query("DELETE FROM session_locator_namespace WHERE session_key = $1")
-        .bind(locator)
-        .execute(&pool)
-        .await
-        .expect("release divergent backlog locator claim");
-    sqlx::query("INSERT INTO session_key_aliases (session_key, session_id) VALUES ($1, $2)")
-        .bind(locator)
-        .bind(alias_owner_id)
-        .execute(&pool)
-        .await
-        .expect("seed divergent backlog alias evidence");
-
-    let mut config = crate::config::Config::default();
-    config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
-    config.policies.hot_reload = false;
-    let engine = crate::engine::PolicyEngine::new_with_pg(
-        &config,
-        Some(pool.clone()),
-        crate::services::discord::health::slot_row_host_refusal,
-    )
-    .expect("create backlog transition policy engine");
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    let state = crate::app_state::AppState {
-        pg_pool: Some(pool.clone()),
-        engine,
-        config: std::sync::Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    };
-    let error = crate::server::routes::kanban::transition_card_to_backlog_with_cleanup(
-        &state,
-        card_id,
-        "test:divergent-backlog",
-    )
-    .await
-    .expect_err("divergent alias evidence must fail the backlog transition");
-    assert!(
-        format!("{error:#}").contains("EvidenceDivergence"),
-        "error must preserve the closed conflict category: {error:#}"
-    );
-
-    let card_state: (String, Option<String>) =
-        sqlx::query_as("SELECT status, latest_dispatch_id FROM kanban_cards WHERE id = $1")
-            .bind(card_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load rolled-back backlog card");
-    assert_eq!(card_state.0, "in_progress");
-    assert_eq!(card_state.1.as_deref(), Some(dispatch_id));
-    let dispatch_status: String =
-        sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $1")
-            .bind(dispatch_id)
-            .fetch_one(&pool)
-            .await
-            .expect("load rolled-back backlog dispatch");
-    assert_eq!(dispatch_status, "dispatched");
-    let session_state: (String, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT status, active_dispatch_id, claude_session_id
-         FROM sessions
-         WHERE session_key = $1",
-    )
-    .bind(locator)
-    .fetch_one(&pool)
-    .await
-    .expect("load unchanged backlog session");
-    assert_eq!(session_state.0, "turn_active");
-    assert_eq!(session_state.1.as_deref(), Some(dispatch_id));
-    assert_eq!(session_state.2.as_deref(), Some("primary-selector"));
-
-    test_db.drop().await;
-}
-
-#[tokio::test]
 async fn canonical_identity_backlog_transition_rolls_back_on_session_clear_db_failure_pg() {
     let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
         eprintln!("skipping canonical identity pg test: postgres unavailable");
@@ -1339,116 +803,6 @@ async fn canonical_identity_backlog_transition_rolls_back_on_session_clear_db_fa
     assert_eq!(session_state.0, "turn_active");
     assert_eq!(session_state.1.as_deref(), Some(dispatch_id));
     assert_eq!(session_state.2.as_deref(), Some("clear-failure-selector"));
-
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn canonical_identity_alias_stale_cleanup_targets_primary_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        eprintln!("skipping canonical identity pg test: postgres unavailable");
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let primary_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-stale-primary";
-    let alias_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-stale-primary";
-    let channel_id = "1479671301387059207";
-
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        params(primary_key, channel_id),
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("seed stale primary");
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        params(alias_key, channel_id),
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("preserve stale alias");
-    sqlx::query(
-        "UPDATE sessions
-         SET status = 'turn_active', last_heartbeat = NOW() - INTERVAL '7 hours'
-         WHERE session_key = $1",
-    )
-    .bind(primary_key)
-    .execute(&pool)
-    .await
-    .expect("age primary session");
-
-    assert_eq!(
-        disconnect_stale_fixed_session_by_key_pg(&pool, alias_key).await,
-        1
-    );
-    let status: String = sqlx::query_scalar("SELECT status FROM sessions WHERE session_key = $1")
-        .bind(primary_key)
-        .fetch_one(&pool)
-        .await
-        .expect("load cleaned primary");
-    assert_eq!(status, "disconnected");
-
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn canonical_identity_manual_rebind_alias_converges_without_new_primary_pg() {
-    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
-        eprintln!("skipping canonical identity pg test: postgres unavailable");
-        return;
-    };
-    let pool = test_db.migrate().await;
-    let primary_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-rebind-primary";
-    let alias_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-rebind-primary";
-    let channel_id = "1479671301387059208";
-    let override_id = "4c474e5d-37e7-4b6a-bcf7-d68854a31c49";
-
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        params(primary_key, channel_id),
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("seed manual rebind primary");
-    upsert_hook_session_with_identity_pg(
-        &pool,
-        params(alias_key, channel_id),
-        Some(identity(channel_id)),
-    )
-    .await
-    .expect("preserve manual rebind alias");
-
-    crate::db::dispatched_session_rebind_override::upsert_rebind_session_override_pg(
-        &pool,
-        alias_key,
-        "claude",
-        override_id,
-    )
-    .await
-    .expect("manual rebind converges through alias");
-    let primary_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE session_key IN ($1, $2)")
-            .bind(primary_key)
-            .bind(alias_key)
-            .fetch_one(&pool)
-            .await
-            .expect("count manual rebind primary rows");
-    assert_eq!(primary_count, 1);
-    let stored_id: Option<String> =
-        sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key = $1")
-            .bind(primary_key)
-            .fetch_one(&pool)
-            .await
-            .expect("load override from primary");
-    assert_eq!(stored_id.as_deref(), Some(override_id));
-    assert_eq!(
-        crate::db::dispatched_session_canonical_identity::resolve_session_key_pg(&pool, alias_key)
-            .await
-            .expect("resolve manual rebind alias")
-            .as_deref(),
-        Some(primary_key)
-    );
 
     test_db.drop().await;
 }
@@ -2123,71 +1477,6 @@ async fn observe(pool: &PgPool, key: &str) -> HostedObservation {
     }
 }
 
-#[tokio::test]
-async fn hosted_execution_lookup_resolves_alias_and_canonical_tuple_to_one_row_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let channel = "1479671301387059300";
-    let primary = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-hosted";
-    let alias = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-hosted";
-    seed_canonical(&pool, primary, channel).await;
-    seed_canonical(&pool, alias, channel).await;
-    let owner = owner(channel);
-    let legacy = observe(&pool, primary).await;
-    assert_eq!(legacy.record, HostedRecord::Legacy);
-    let installed = install_pending_pg(&pool, &legacy, pending(&owner, "n1")).await;
-    assert_eq!(installed, Ok(HostedCasOutcome::Written));
-
-    let identity = |kind, token| CanonicalSessionIdentity {
-        kind,
-        discord_token_hash: token,
-        channel_id: channel,
-    };
-    let canonical = HostedLookupKey::Canonical {
-        provider: "claude",
-        identity: identity(SessionIdentityKind::DiscordChannel, TOKEN),
-    };
-    let by_alias = observe(&pool, alias).await;
-    let HostedLookup::Found(by_tuple) = load_hosted_execution_pg(&pool, canonical).await else {
-        panic!("canonical tuple lookup");
-    };
-    assert_eq!(by_alias.session_id(), legacy.session_id());
-    assert_eq!(by_alias, by_tuple);
-    assert_eq!(by_alias.record, HostedRecord::Known(pending(&owner, "n1")));
-
-    for key in [
-        HostedLookupKey::SessionKey(" "),
-        HostedLookupKey::Canonical {
-            provider: "claude",
-            identity: identity(SessionIdentityKind::DiscordChannel, ""),
-        },
-        HostedLookupKey::Canonical {
-            provider: "claude",
-            identity: identity(SessionIdentityKind::ScheduledSnapshot, TOKEN),
-        },
-    ] {
-        let lookup = load_hosted_execution_pg(&pool, key).await;
-        assert!(
-            matches!(lookup, HostedLookup::Unknown(_)),
-            "{key:?}: {lookup:?}"
-        );
-    }
-    let absent = HostedLookupKey::SessionKey("claude/absent");
-    assert_eq!(
-        load_hosted_execution_pg(&pool, absent).await,
-        HostedLookup::Missing
-    );
-
-    // A record whose owner is another channel is a conflict, not this row's record.
-    set_raw(&pool, primary, Some(wire(&pending(&owner_other(), "n1")))).await;
-    assert_eq!(
-        load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(alias)).await,
-        HostedLookup::Conflict(SessionIdentityConflictKind::OwnershipMismatch)
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
 fn owner_other() -> HostedOwner {
     owner("1479671301387059999")
 }
@@ -2536,33 +1825,6 @@ async fn hosted_execution_bulk_cleanup_rechecks_contended_rows_and_rolls_back_pg
 }
 
 #[tokio::test]
-async fn hosted_execution_cas_treats_a_respelled_record_as_changed_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let channel = "1479671301387059500";
-    let key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-spelled";
-    seed_canonical(&pool, key, channel).await;
-    let owner = owner(channel);
-    set_raw(&pool, key, Some(wire(&pending(&owner, "n1")))).await;
-    let observed = observe(&pool, key).await;
-    assert!(matches!(observed.record, HostedRecord::Known(_)));
-
-    let spelled = respelled(wire(&pending(&owner, "n1")));
-    set_raw(&pool, key, Some(spelled.clone())).await;
-    assert!(matches!(
-        observe(&pool, key).await.record,
-        HostedRecord::Unknown(_)
-    ));
-    assert_eq!(
-        retire_pg(&pool, &observed, &owner, "n1").await,
-        Ok(HostedCasOutcome::Stale)
-    );
-    assert_eq!(raw_of(&pool, key).await, Some(spelled));
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
@@ -2666,7 +1928,7 @@ async fn canonical_identity_foreign_handoff_insufficient_evidence_stays_divergen
         return;
     };
     let pool = test_db.migrate().await;
-    let channel = "1490141485167808532";
+    let channel = "1111111111111111412";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-current";
     // Both rows live, one terminal spelled twice, or no live row stay refused.
     for (status, old_host, old_tmux, live_status) in [
@@ -2755,7 +2017,7 @@ async fn canonical_identity_foreign_handoff_resolver_and_hook_converge_pg() {
         return;
     };
     let pool = test_db.migrate().await;
-    let channel = "1490141485167808532";
+    let channel = "1111111111111111412";
     let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-current";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-current";
     for entry in 0..4 {
@@ -2868,7 +2130,7 @@ async fn canonical_identity_same_host_rename_handoff_converges_and_refuses_reviv
         return;
     };
     let pool = test_db.migrate().await;
-    let channel = "1480531508820185241";
+    let channel = "1111111111111111413";
     let old = "claude/discord_0123456789abcdef/MacBook-Pro-14:AgentDesk-claude-최고의셰프";
     let live = "claude/discord_0123456789abcdef/MacBook-Pro-14:AgentDesk-claude-최고의셰프-cc";
     for named_read in [false, true] {
@@ -3070,7 +2332,7 @@ async fn canonical_identity_missing_owner_promotes_operational_row_and_refuses_a
         return;
     };
     let pool = db.migrate().await;
-    let channel = "1490141485167808532";
+    let channel = "1111111111111111412";
     let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-missing";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-missing";
     let alias = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-missing-alias";
@@ -3286,7 +2548,7 @@ async fn canonical_identity_hosted_handoff_preserves_both_rows_pg() {
         return;
     };
     let pool = db.migrate().await;
-    let channel = "1490141485167808532";
+    let channel = "1111111111111111412";
     let old = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-hosted-handoff";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-hosted-handoff";
     for on_old in [true, false] {

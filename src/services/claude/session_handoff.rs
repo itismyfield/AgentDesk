@@ -164,18 +164,33 @@ pub fn o_reads(channel: u64, source: &SourceId) -> Result<bool, String> {
         .map_err(|error| format!("O cursor of {path}: {error}"))
 }
 
+pub(super) struct ResumedStartClock<'a> {
+    pub(super) now: &'a dyn Fn() -> Instant,
+    pub(super) sleep: &'a dyn Fn(Duration),
+}
+
+impl Default for ResumedStartClock<'_> {
+    fn default() -> Self {
+        Self {
+            now: &Instant::now,
+            sleep: &std::thread::sleep,
+        }
+    }
+}
+
 /// Waits for execution `nonce`'s own resumed start of `session_id`, before any prompt; another
 /// start, a cancel or [`START_WAIT`] passing ends the wait as an error.
-pub(crate) fn await_resumed_start(
+pub(super) fn await_resumed_start(
     starts: &mut tokio::sync::broadcast::Receiver<
         crate::services::claude_tui::hook_server::HookEvent,
     >,
     session_id: &str,
     nonce: &str,
     cancel: Option<&crate::services::provider::CancelToken>,
+    clock: ResumedStartClock<'_>,
 ) -> Result<(), String> {
     use tokio::sync::broadcast::error::TryRecvError;
-    let deadline = Instant::now() + START_WAIT;
+    let deadline = (clock.now)() + START_WAIT;
     loop {
         match starts.try_recv() {
             Ok(event) if resumed_start(&event, session_id, nonce) => return Ok(()),
@@ -183,10 +198,10 @@ pub(crate) fn await_resumed_start(
             Err(TryRecvError::Closed) => return Err("resumed start: hook events closed".into()),
             Err(TryRecvError::Empty) => {}
         }
-        if crate::services::provider::cancel_requested(cancel) || Instant::now() >= deadline {
+        if crate::services::provider::cancel_requested(cancel) || (clock.now)() >= deadline {
             return Err(format!("no resumed start of {session_id} by {nonce}"));
         }
-        std::thread::sleep(EXIT_POLL);
+        (clock.sleep)(EXIT_POLL);
     }
 }
 

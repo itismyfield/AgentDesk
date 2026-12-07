@@ -228,53 +228,60 @@ async fn a_model_reset_relaunch_defaults_for_missing_invalid_or_unset_settings_p
 // is told its context is gone, and the change is consumed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_model_change_without_a_transcript_resets_with_context_loss_pg() {
-    let test = "services::discord::commands::control::relaunch_tests::model_tests::a_model_change_without_a_transcript_resets_with_context_loss_pg";
+    use super::super::codex_clear_relaunch_tests::isolated_case;
+
+    let test = concat!(
+        module_path!(),
+        "::a_model_change_without_a_transcript_resets_with_context_loss_pg"
+    );
+    let cases = [
+        (
+            "missing transcript",
+            (
+                14,
+                RuntimeHandoffKind::ClaudeTui,
+                true,
+                "새 세션으로 시작합니다(맥락 소실)",
+            ),
+        ),
+        (
+            "legacy runtime",
+            (
+                15,
+                RuntimeHandoffKind::LegacyTmuxWrapper,
+                false,
+                "세션을 리셋했습니다(맥락 소실)",
+            ),
+        ),
+    ];
+    let Some((channel, kind, remove_transcript, lost_notice)) = isolated_case(test, &cases) else {
+        return;
+    };
     if !api_child(test) {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let fx = Fixture::new(14, RuntimeHandoffKind::ClaudeTui).await;
+    let fx = Fixture::new(channel, kind).await;
     let _idle = crate::services::discord::router::set_hosted_tui_promote_busy_for_tests(false);
     fx.save_model(Some("sonnet")).await;
-    let path = crate::services::claude_tui::transcript_tail::claude_transcript_path;
-    std::fs::remove_file(path(fx.cwd.path(), SESSION, Some(&fx._account.2)).unwrap()).unwrap();
+    if remove_transcript {
+        let path = crate::services::claude_tui::transcript_tail::claude_transcript_path;
+        std::fs::remove_file(path(fx.cwd.path(), SESSION, Some(&fx._account.2)).unwrap()).unwrap();
+    }
 
     let reset = fx.consume().await;
     assert!(matches!(reset, Some(ManagedReset::Applied(_))), "{reset:?}");
     assert_eq!(fx.session_id().await, None, "the session is reset");
     assert!(!fx.relaunch_pending().await);
     let said = fx.said();
-    let lost = said
-        .iter()
-        .any(|call| call.contains("새 세션으로 시작합니다(맥락 소실)"));
+    let lost = said.iter().any(|call| call.contains(lost_notice));
     assert!(lost, "{said:?}");
-    tc::cleanup_session_temp_files(&fx.name);
-}
-
-// A model change finding a live pane that is not the Claude TUI resets it as before and says the
-// context is gone, though the save promised to keep it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_model_change_on_another_runtime_resets_with_context_loss_pg() {
-    let test = "services::discord::commands::control::relaunch_tests::model_tests::a_model_change_on_another_runtime_resets_with_context_loss_pg";
-    if !api_child(test) {
-        return;
+    if !remove_transcript {
+        assert!(
+            !said.iter().any(|call| call.contains("TUI를 재기동합니다")),
+            "{said:?}"
+        );
     }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fx = Fixture::new(15, RuntimeHandoffKind::LegacyTmuxWrapper).await;
-    let _idle = crate::services::discord::router::set_hosted_tui_promote_busy_for_tests(false);
-    fx.save_model(Some("sonnet")).await;
-
-    let reset = fx.consume().await;
-    assert!(matches!(reset, Some(ManagedReset::Applied(_))), "{reset:?}");
-    assert_eq!(fx.session_id().await, None, "the session is reset");
-    assert!(!fx.relaunch_pending().await);
-    let said = fx.said();
-    let lost = said
-        .iter()
-        .any(|call| call.contains("세션을 리셋했습니다(맥락 소실)"));
-    assert!(lost, "{said:?}");
-    let relaunched = said.iter().any(|call| call.contains("TUI를 재기동합니다"));
-    assert!(!relaunched, "{said:?}");
     tc::cleanup_session_temp_files(&fx.name);
 }
 
@@ -458,7 +465,7 @@ async fn a_channel_moved_to_herdr_drops_the_relaunch_with_a_notice_pg() {
     let said = fx.said();
     let told = said
         .iter()
-        .filter(|call| call.contains("Herdr 채널로 바뀌어"))
+        .filter(|call| call.contains("다음 세션"))
         .count();
     assert_eq!(told, 1, "{said:?}");
     assert!(fx.consume().await.is_none());

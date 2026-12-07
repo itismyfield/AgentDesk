@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use axum::{
     Json,
     extract::{Query, State},
@@ -9,23 +7,7 @@ use serde_json::{Value, json};
 
 use super::{AppState, GetStagesQuery, PutStagesBody, get_stages, put_stages};
 use crate::dispatch::test_support::DispatchPostgresTestDb;
-
-fn test_state(pool: sqlx::PgPool) -> AppState {
-    let config = crate::config::Config::default();
-    let engine =
-        crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    AppState {
-        pg_pool: Some(pool),
-        engine,
-        config: Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    }
-}
+use crate::server::routes::api_transport_tests::pg_route_state;
 
 async fn save_stages(state: &AppState, repo: &str, stages: Value) -> (StatusCode, Value) {
     let body: PutStagesBody = serde_json::from_value(json!({ "repo": repo, "stages": stages }))
@@ -75,7 +57,7 @@ async fn stage_save_routes_reject_unsupported_settings_without_writes_pg() {
         return;
     };
     let pool = pg_db.connect_and_migrate().await;
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let repo = "stage-save-routes";
     let stages = json!([
         {
@@ -142,7 +124,7 @@ async fn stage_save_routes_preserve_legacy_settings_only_for_the_same_stage_pg()
         return;
     };
     let pool = pg_db.connect_and_migrate().await;
-    let state = test_state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let repo = "stage-save-legacy";
     sqlx::query(
         "INSERT INTO pipeline_stages

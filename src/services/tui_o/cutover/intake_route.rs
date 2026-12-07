@@ -3,13 +3,13 @@
 //! and ends a pending adoption on it. Every other channel routes as before.
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::cluster::intake_router_hook::TransientIntake;
 
 mod input;
-#[cfg(any(test, feature = "test-support"))]
-pub use input::{InputProbe, install_probe};
 pub use input::{
-    for_claimed_input, for_input_placement, held_input_channels, selected_codex_input,
-    text_for_input_placement,
+    classify_input_placement, classify_text_input_placement, for_claimed_input,
+    for_input_placement, fresh_input_refused, held_input_channels, observe_input_placement,
+    selected_codex_input, text_for_input_placement, transient_placement,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +20,51 @@ pub enum IntakeRoute {
     Gateway,
     /// An O channel this process must not run; held, never handed to Legacy.
     Hold(String),
+}
+
+/// The execution observation takes precedence over the configured O home.
+#[derive(Debug)]
+pub struct RemoteWriter {
+    pub owner: String,
+    detail: String,
+}
+
+impl RemoteWriter {
+    fn hold(self) -> IntakeRoute {
+        IntakeRoute::Hold(self.detail)
+    }
+}
+
+pub(super) enum PlacementHold {
+    Blocked(String),
+    Remote(RemoteWriter),
+}
+
+pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
+    super::test_override::with_channels(|snapshot| remote_in(snapshot?, provider, channel))
+}
+
+pub(super) fn remote_in(
+    snapshot: &super::BootChannels,
+    provider: &str,
+    channel: u64,
+) -> Option<RemoteWriter> {
+    if snapshot.kind(channel)? != provider_kind(provider)? {
+        return None;
+    }
+    if let Some(view) = snapshot.execution(channel) {
+        return Some(RemoteWriter {
+            owner: view.remote_owner?,
+            detail: view.permit.err()?,
+        });
+    }
+    let super::Site::Foreign { home } = snapshot.site() else {
+        return None;
+    };
+    Some(RemoteWriter {
+        owner: home.clone(),
+        detail: format!("O channel {channel} is served only on O home {home}"),
+    })
 }
 
 pub fn route(provider: &str, channel: u64) -> IntakeRoute {
@@ -50,18 +95,19 @@ pub(crate) fn route_text_for_placement(provider: &str, channel: &str) -> IntakeR
 }
 
 fn placed(provider: &str, channel: Option<u64>) -> IntakeRoute {
-    placed_with(provider, channel, judge)
+    placed_with(provider, channel, judge).unwrap_or_else(RemoteWriter::hold)
 }
 
 fn placed_with(
     provider: &str,
     channel: Option<u64>,
     judge: fn(&str, u64, RuntimeHandoffKind) -> IntakeRoute,
-) -> IntakeRoute {
-    if let Err(detail) = super::claim_for_placement(channel) {
-        return IntakeRoute::Hold(detail);
+) -> Result<IntakeRoute, RemoteWriter> {
+    match super::claim_for_placement(provider, channel) {
+        Ok(()) => Ok(route_parsed_with(provider, || channel, judge)),
+        Err(PlacementHold::Blocked(detail)) => Ok(IntakeRoute::Hold(detail)),
+        Err(PlacementHold::Remote(remote)) => Err(remote),
     }
-    route_parsed_with(provider, || channel, judge)
 }
 
 /// O-owned channels this process must not claim for `provider`, as stored in intake rows.
@@ -141,12 +187,7 @@ fn judge_with(
     kind: RuntimeHandoffKind,
     accept: impl FnOnce(u64) -> IntakeRoute,
 ) -> IntakeRoute {
-    let provider_kind = match provider.trim().to_ascii_lowercase().as_str() {
-        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
-        "codex" => Some(RuntimeHandoffKind::CodexTui),
-        _ => None,
-    };
-    if provider_kind != Some(kind) {
+    if provider_kind(provider) != Some(kind) {
         return IntakeRoute::Hold(format!(
             "O channel {channel} is {kind:?}, not provider {provider}"
         ));
@@ -158,6 +199,14 @@ fn judge_with(
         ));
     }
     accept(channel)
+}
+
+fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
+        "codex" => Some(RuntimeHandoffKind::CodexTui),
+        _ => None,
+    }
 }
 
 fn writer_route(channel: u64) -> IntakeRoute {
@@ -172,6 +221,52 @@ fn writer_unready(channel: u64) -> IntakeRoute {
     IntakeRoute::Hold(format!(
         "O channel {channel} runs only on the gateway with its writer ready"
     ))
+}
+
+/// A known terminal startup failure of this provider's current local O writer.
+pub fn startup_failed(provider: &str, channel: u64) -> bool {
+    crate::services::tui_o::writer::host::channel_startup_failure(channel).is_some()
+        && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))
+        && remote_writer(provider, channel).is_none()
+        && super::codex_turn_awaited(channel).is_none()
+}
+
+/// The saved local permit is still evidence for custody while its execution gate is uncertain.
+fn writer_wait(provider: &str, channel: u64) -> Option<TransientIntake> {
+    use crate::services::tui_o::{ownership, writer::host};
+    use ownership::GatewayOwnership::{Lost, Unknown};
+    let gateway = ownership::gate(provider).current();
+    if gateway == Lost || host::channel_startup_failure(channel).is_some() {
+        return None;
+    }
+    let snapshot = super::boot_snapshot()?;
+    let execution = snapshot.execution(channel);
+    if let Some(view) = execution {
+        if view.temporary
+            && view.remote_owner.is_none()
+            && (view.verified().is_some() || matches!(snapshot.site(), super::Site::Home))
+        {
+            return Some(TransientIntake::ExecutionRead);
+        }
+        let permit = view.verified()?;
+        if permit.identity.provider() != provider
+            || permit.identity.raw_channel_id() != channel.to_string()
+        {
+            return None;
+        }
+        match permit.gate().current() {
+            Lost => return None,
+            Unknown => return Some(TransientIntake::ExecutionRead),
+            _ => {}
+        }
+    } else if !matches!(snapshot.site(), super::Site::Home) {
+        return None;
+    }
+    if gateway == Unknown {
+        return Some(TransientIntake::GatewayLease);
+    }
+    (host::channel_starting(channel) || !host::process_readiness().is_hosted(channel))
+        .then_some(TransientIntake::WriterStarting)
 }
 
 pub(super) fn accepts(channel: u64) -> bool {

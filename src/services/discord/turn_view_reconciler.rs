@@ -22,6 +22,8 @@ use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store};
 // the reconciler's private target store and persistence helpers.
 mod orphan_sweep;
 // #4554: mailbox-truth repair is isolated to keep this giant module net-zero.
+#[cfg(unix)]
+mod accept_pending;
 mod api;
 mod apply;
 mod injected;
@@ -47,17 +49,20 @@ const LIVE_QUEUED_MARKER_STATE_VERSION: u32 = 4;
 const RECENTLY_FINALIZED_TARGET_MAX: usize = 1024;
 const RECENTLY_FINALIZED_TARGET_TTL: time::Duration = time::Duration::from_secs(10 * 60);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TurnViewState {
-    Queued,
-    QueuedMerged,
-    QueuedReconcile,
-    Pending,
-    Completed,
-    Failed,
-    Stopped,
-    None,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TurnViewState {
+        Queued => "queued",
+        QueuedMerged => "queued_merged",
+        QueuedReconcile => "queued_reconcile",
+        Pending => "pending",
+        Completed => "completed",
+        Failed => "failed",
+        Stopped => "stopped",
+        None => "none",
+    }
+    fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnViewDelivery {
@@ -89,19 +94,6 @@ impl TurnViewDelivery {
 }
 
 impl TurnViewState {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Queued => "queued",
-            Self::QueuedMerged => "queued_merged",
-            Self::QueuedReconcile => "queued_reconcile",
-            Self::Pending => "pending",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Stopped => "stopped",
-            Self::None => "none",
-        }
-    }
-
     fn from_str(value: &str) -> Option<Self> {
         match value {
             "queued" => Some(Self::Queued),
@@ -143,20 +135,16 @@ impl TurnViewState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::services::discord) enum TurnViewTargetKind {
-    IntakeUserMessage,
-    TuiDirectBotAnchor,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub(in crate::services::discord) enum TurnViewTargetKind {
+        IntakeUserMessage => "intake_user_message",
+        TuiDirectBotAnchor => "tui_direct_bot_anchor",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl TurnViewTargetKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::IntakeUserMessage => "intake_user_message",
-            Self::TuiDirectBotAnchor => "tui_direct_bot_anchor",
-        }
-    }
-
     fn from_str(value: &str) -> Option<Self> {
         match value {
             "intake_user_message" => Some(Self::IntakeUserMessage),
@@ -271,12 +259,14 @@ struct AppliedTarget {
     applied: TurnViewState,
     identity: ResolvedIdentity,
     start_attempt: Option<TurnStartAttempt>,
+    early_accept: bool,
     legacy_queue_reactions: Vec<char>,
 }
 
 #[derive(Clone, Copy)]
 struct RecentlyFinalizedTarget {
     generation: u64,
+    state: TurnViewState,
     recorded_at: time::Instant,
 }
 
@@ -286,14 +276,17 @@ struct RecentlyFinalizedTargets {
 }
 
 impl RecentlyFinalizedTargets {
-    fn blocks_queued(&mut self, target: TurnViewTarget, generation: u64) -> bool {
-        self.prune(time::Instant::now());
+    fn state(&self, target: TurnViewTarget, generation: u64) -> Option<TurnViewState> {
         self.targets
             .get(&target)
-            .is_some_and(|entry| generation <= entry.generation)
+            .filter(|entry| {
+                generation <= entry.generation
+                    && entry.recorded_at.elapsed() <= RECENTLY_FINALIZED_TARGET_TTL
+            })
+            .map(|entry| entry.state)
     }
 
-    fn remember(&mut self, target: TurnViewTarget, generation: u64) {
+    fn remember(&mut self, target: TurnViewTarget, generation: u64, state: TurnViewState) {
         let now = time::Instant::now();
         self.prune(now);
         self.targets
@@ -301,11 +294,13 @@ impl RecentlyFinalizedTargets {
             .and_modify(|entry| {
                 if generation >= entry.generation {
                     entry.generation = generation;
+                    entry.state = state;
                     entry.recorded_at = now;
                 }
             })
             .or_insert(RecentlyFinalizedTarget {
                 generation,
+                state,
                 recorded_at: now,
             });
         while self.targets.len() > RECENTLY_FINALIZED_TARGET_MAX {
@@ -343,6 +338,8 @@ struct PersistedTargetState {
     token_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start_attempt_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accept_attempt_id: Option<u64>,
 }
 
 #[derive(Default)]
@@ -350,9 +347,10 @@ pub struct TurnViewReconciler {
     injected: injected::Pending,
     targets: DashMap<TurnViewTarget, AppliedTarget>,
     target_locks: std::sync::Mutex<HashMap<TurnViewTarget, Arc<tokio::sync::Mutex<()>>>>,
+    intake_deferral_logs: std::sync::Mutex<HashMap<TurnViewTarget, (&'static str, time::Instant)>>,
     next_start_attempt: AtomicU64,
-    // Bounded in-memory only. A restart loses this guard, and durable queue
-    // replay remains the source of truth for messages still queued on disk.
+    // Bounded history for late notifications. Cold cleanup preserves successful
+    // intake reactions when the original view can no longer be loaded.
     recently_finalized: std::sync::Mutex<RecentlyFinalizedTargets>,
     #[cfg(any(test, feature = "test-support"))]
     test_http_reactions: std::sync::atomic::AtomicBool,
@@ -424,6 +422,7 @@ impl TurnViewReconciler {
             start_attempt: (applied == TurnViewState::Pending)
                 .then_some(start_attempt)
                 .flatten(),
+            early_accept: false,
             legacy_queue_reactions: Vec::new(),
         }
     }
@@ -443,6 +442,7 @@ impl TurnViewReconciler {
             applied: TurnViewState::Pending,
             identity: current.identity.clone(),
             start_attempt: Some(start_attempt),
+            early_accept: false,
             legacy_queue_reactions: current.legacy_queue_reactions.clone(),
         };
         self.targets.insert(target, updated.clone());
@@ -615,7 +615,7 @@ impl TurnViewReconciler {
                 "turn view start rollback ignored because current state is not the matching pending start attempt"
             );
             if current.applied.terminal() {
-                self.finalize_target_locked(target, current.owner.generation, source, &target_lock);
+                self.finalize_target_locked(target, &current, source, &target_lock);
             } else {
                 self.targets.insert(target, current);
             }
@@ -718,25 +718,6 @@ impl TurnViewReconciler {
             )
             .await;
         delivery.delivered()
-    }
-
-    #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
-    pub(in crate::services::discord) fn evict_finalized(
-        &self,
-        target: TurnViewTarget,
-        owner: &TurnViewOwner,
-    ) {
-        let remove = self
-            .targets
-            .get(&target)
-            .map(|entry| entry.owner == *owner)
-            .unwrap_or(false);
-        if remove {
-            self.remember_recently_finalized(target, owner.generation);
-            self.targets.remove(&target);
-            self.delete_persisted_target(target, "evict_finalized");
-            self.prune_target_lock_if_idle(target);
-        }
     }
 
     async fn note_queue_marker_removed_delivery(
@@ -861,7 +842,7 @@ impl TurnViewReconciler {
                 "turn view queued reaction clear ignored because target has a different queue marker"
             );
             if current.applied.terminal() {
-                self.finalize_target_locked(target, current.owner.generation, source, &target_lock);
+                self.finalize_target_locked(target, &current, source, &target_lock);
             } else {
                 self.targets.insert(target, current);
             }

@@ -68,7 +68,7 @@ async fn a_read_error_fallback_replaces_the_paused_t0_watcher_with_a_fresh_one()
         handle.pause_epoch.fetch_add(1, Ordering::Relaxed);
         handle.paused.store(true, Ordering::Relaxed);
         drop(handle);
-        let start = h.len();
+        let start = h.transcript_len();
         let mut next = h.row_at(start);
         next.turn_source = TurnSource::Managed;
         next.user_msg_id = 7_527_000_100 + case;
@@ -86,7 +86,7 @@ async fn a_read_error_fallback_replaces_the_paused_t0_watcher_with_a_fresh_one()
         if mid_run {
             h.append(format!("{}{}", user("T1"), said(READ)).as_bytes());
         }
-        let failed_at = h.len();
+        let failed_at = h.transcript_len();
         let root = std::env::var("AGENTDESK_ROOT_DIR").unwrap();
         let fifo = format!("{root}/input-{case}");
         std::fs::write(&fifo, "").unwrap();

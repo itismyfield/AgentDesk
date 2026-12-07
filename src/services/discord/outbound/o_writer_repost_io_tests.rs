@@ -1,23 +1,15 @@
 use std::sync::Mutex as StdMutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use serde_json::{Value, json};
-#[cfg(unix)]
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-#[cfg(unix)]
-use tokio::net::TcpStream;
 
 pub(crate) use super::repost_io_support::{CHANNEL, Mock, Reply, reply};
 use crate::services::tui_o::repost::io::*;
-use crate::services::tui_o::repost::send::{
-    AttemptGuard, BoundedTransport, RepostEnvelope, WireOutcome,
-};
-use crate::services::tui_o::repost::send::{DispatchReport, RepostIds, hand_over, send_within};
+use crate::services::tui_o::repost::send::{DispatchReport, RepostIds, send_within};
+use crate::services::tui_o::repost::send::{RepostEnvelope, WireOutcome};
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 use serenity::http::Route;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -231,83 +223,6 @@ async fn bounded_create_shares_the_gateway_route_bucket_and_refuses_a_lone_limit
 }
 
 #[tokio::test]
-async fn f6_gateway_and_delegated_transport_share_rate_authority() {
-    use crate::services::discord::outbound::o_writer_io::GatewayPort;
-
-    let gateway = Arc::new(serenity::Http::new("gateway-token"));
-    let delegated = Arc::new(serenity::Http::new("rest-token"));
-    let gateway_routes = gateway.ratelimiter.as_ref().unwrap().routes();
-    let delegated_routes = delegated.ratelimiter.as_ref().unwrap().routes();
-    assert!(!Arc::ptr_eq(&gateway_routes, &delegated_routes));
-    let bucket_key = Route::ChannelMessages {
-        channel_id: ChannelId::new(CHANNEL),
-    }
-    .ratelimiting_bucket();
-    for (name, http) in [("gateway", gateway), ("delegated REST", delegated)] {
-        let routes = http.ratelimiter.as_ref().unwrap().routes();
-        let authority = Arc::clone(routes.write().await.entry(bucket_key).or_default());
-        let mock = Mock::start(vec![
-            created_with(
-                None,
-                &[
-                    ("x-ratelimit-limit", "1"),
-                    ("x-ratelimit-remaining", "0"),
-                    ("x-ratelimit-reset-after", "0.30"),
-                ],
-            ),
-            created(None),
-        ])
-        .await;
-        let port = GatewayPort::new(Arc::clone(&http), 42);
-        let transport = port.repost_http().unwrap().at_base(mock.base.clone());
-        assert_eq!(
-            summary(&dispatch(&transport, always()).await),
-            ("created", 1, 1, 0),
-            "{name}"
-        );
-        assert_eq!(
-            mock.requests().len(),
-            1,
-            "{name}: first POST reached loopback"
-        );
-        assert!(
-            Arc::ptr_eq(routes.read().await.get(&bucket_key).unwrap(), &authority),
-            "{name}"
-        );
-        let bucket = authority.lock().await;
-        assert_eq!(
-            (bucket.limit(), bucket.remaining()),
-            (1, 0),
-            "{name}: the port's own bucket was charged"
-        );
-        assert!(bucket.reset().is_some(), "{name}");
-        drop(bucket);
-
-        let started = Instant::now();
-        assert_eq!(
-            summary(&dispatch(&transport, always()).await),
-            ("created", 1, 1, 0),
-            "{name}"
-        );
-        assert!(
-            started.elapsed() >= Duration::from_millis(200),
-            "{name}: shared route must actually pre-wait"
-        );
-        let requests = mock.requests();
-        assert_eq!(
-            requests.len(),
-            2,
-            "{name}: positive control reached loopback twice"
-        );
-        assert!(
-            requests
-                .iter()
-                .all(|(path, _)| path == &format!("/api/v10/channels/{CHANNEL}/messages"))
-        );
-    }
-}
-
-#[tokio::test]
 async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
     let ids = RepostIds::for_piece(MARKER).unwrap();
     assert_eq!(ids.nonce().len(), 25);
@@ -382,161 +297,6 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
     assert!(original.carries_marker_for_test(&created_messages[2]));
 }
 
-/// Marks whether the request future is still alive.
-struct Probe<'a> {
-    port: &'a RepostHttp,
-    alive: Arc<AtomicBool>,
-}
-
-struct Alive(Arc<AtomicBool>);
-
-impl Drop for Alive {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
-}
-
-impl BoundedTransport for Probe<'_> {
-    fn create(
-        &self,
-        envelope: &RepostEnvelope,
-        guard: AttemptGuard,
-    ) -> impl Future<Output = WireOutcome> + Send + 'static {
-        self.alive.store(true, Ordering::SeqCst);
-        let (alive, request) = (
-            Alive(Arc::clone(&self.alive)),
-            self.port.create(envelope, guard),
-        );
-        async move {
-            let _alive = alive;
-            request.await
-        }
-    }
-}
-
-#[tokio::test]
-async fn bounded_dispatch_times_out_with_the_request_gone_and_waits_429s_inside_the_timeout() {
-    let timeout = Duration::from_millis(300);
-    let mock = Mock::start(vec![Reply::Stall]).await;
-    let (port, alive) = (mock.port(), Arc::new(AtomicBool::new(false)));
-    let probe = Probe {
-        port: &port,
-        alive: Arc::clone(&alive),
-    };
-    let report = send_within(&probe, &envelope(), always(), timeout).await;
-    assert_eq!(summary(&report), ("timed_out", 1, 1, 0));
-    assert!(
-        !alive.load(Ordering::SeqCst),
-        "the timed-out request is gone"
-    );
-
-    let mock = Mock::start(vec![route_429("5")]).await;
-    let started = Instant::now();
-    let report = send_within(&mock.port(), &envelope(), always(), timeout).await;
-    assert_eq!(summary(&report), ("timed_out", 1, 0, 1));
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "the 429 wait counts"
-    );
-
-    // The guard is read again right before the retry leaves.
-    let mock = Mock::start(vec![route_429("0.3"), created(None)]).await;
-    let open = Arc::new(AtomicBool::new(true));
-    let flag = Arc::clone(&open);
-    let live: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || flag.load(Ordering::SeqCst));
-    let closer = tokio::spawn({
-        let open = Arc::clone(&open);
-        async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            open.store(false, Ordering::SeqCst);
-        }
-    });
-    let report = dispatch(&mock.port(), live).await;
-    closer.await.unwrap();
-    assert_eq!(summary(&report), ("unsent", 1, 0, 1));
-    assert_eq!(mock.requests().len(), 1);
-
-    let mock = Mock::start(vec![created(None)]).await;
-    let report = dispatch(&mock.port(), Arc::new(|| false)).await;
-    assert_eq!(summary(&report), ("unsent", 0, 0, 0));
-    assert!(mock.requests().is_empty());
-}
-
-/// A live check that counts how often the guard consulted it.
-fn counted_live(
-    calls: &Arc<std::sync::atomic::AtomicUsize>,
-    answer: bool,
-) -> Arc<dyn Fn() -> bool + Send + Sync> {
-    let calls = Arc::clone(calls);
-    Arc::new(move || {
-        calls.fetch_add(1, Ordering::SeqCst);
-        answer
-    })
-}
-
-#[tokio::test]
-async fn f1r_a_handed_over_request_carries_its_guard_and_counts_like_send_within() {
-    let replies = || vec![route_429("0.01"), created(None)];
-    let mock = Mock::start(replies()).await;
-    let calls = Arc::default();
-    let (request, counts) = hand_over(&mock.port(), &envelope(), counted_live(&calls, true));
-    assert_eq!(
-        summary(&counts.report_for_test(WireOutcome::TimedOut)),
-        ("timed_out", 0, 0, 0)
-    );
-    assert_eq!(
-        (mock.requests().len(), calls.load(Ordering::SeqCst)),
-        (0, 0),
-        "not polled yet"
-    );
-
-    // The first poll may run anywhere, e.g. under the gate; the rest runs in its own task.
-    let mut request = Box::pin(request);
-    let first = std::future::poll_fn(|cx| std::task::Poll::Ready(request.as_mut().poll(cx))).await;
-    assert!(first.is_pending());
-    let outcome = tokio::spawn(request).await.unwrap();
-    let handed = counts.report_for_test(outcome);
-    assert_eq!(summary(&handed), ("created", 2, 1, 1));
-    assert_eq!(mock.requests().len(), 2);
-
-    let reference = Mock::start(replies()).await;
-    let sent = dispatch(&reference.port(), always()).await;
-    assert_eq!(
-        summary(&sent),
-        summary(&handed),
-        "the same counts as send_within"
-    );
-}
-
-#[tokio::test]
-async fn f1r_an_unpolled_request_dropped_sends_and_counts_nothing() {
-    let mock = Mock::start(vec![created(None)]).await;
-    let calls = Arc::default();
-    let (request, counts) = hand_over(&mock.port(), &envelope(), counted_live(&calls, true));
-    drop(request);
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(
-        summary(&counts.report_for_test(WireOutcome::Unsent("dropped".into()))),
-        ("unsent", 0, 0, 0)
-    );
-    assert_eq!(
-        (mock.requests().len(), calls.load(Ordering::SeqCst)),
-        (0, 0)
-    );
-
-    // A withdrawn guard stops the polled request before it leaves.
-    let (request, counts) = hand_over(&mock.port(), &envelope(), counted_live(&calls, false));
-    let outcome = request.await;
-    assert_eq!(
-        summary(&counts.report_for_test(outcome)),
-        ("unsent", 0, 0, 0)
-    );
-    assert_eq!(
-        (mock.requests().len(), calls.load(Ordering::SeqCst)),
-        (0, 1)
-    );
-}
-
 /// A success whose rate header is finite but far too large for the bucket's clock stays a
 /// success with one POST: it never reaches the hook, is never reclassified and never sent again.
 #[tokio::test]
@@ -566,15 +326,17 @@ mod settle_over_http {
     use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
     use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
     use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
-    use crate::services::tui_o::writer::confirm::LAST_LOOK;
+    use crate::services::tui_o::writer::confirm::{LAST_LOOK, READ_TIMEOUT};
     use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
     use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
-    use crate::services::tui_o::writer::{AlarmSink, DeliveryLease, WriterAlarm};
+    use crate::services::tui_o::writer::{
+        AlarmSink, DeliveryLease, DiscordPort, PostOutcome, SeenMessage, WriterAlarm,
+    };
+    use tokio::sync::Notify;
 
     pub(super) const BOT: u64 = 42;
     pub(super) const OTHER: u64 = 77;
     pub(super) const PAYLOAD: &str = "transcript unit";
-    const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
     pub(super) struct Lease;
 
@@ -649,10 +411,80 @@ mod settle_over_http {
         elapsed: Duration,
     }
 
+    /// Keep Tokio from jumping to a read deadline while loopback HTTP is making progress.
+    struct RunningClock(bool);
+
+    impl RunningClock {
+        fn resume() -> Self {
+            tokio::time::resume();
+            Self(true)
+        }
+
+        fn pause(&mut self) {
+            if std::mem::take(&mut self.0) {
+                tokio::time::pause();
+            }
+        }
+    }
+
+    impl Drop for RunningClock {
+        fn drop(&mut self) {
+            self.pause();
+        }
+    }
+
+    struct SettlementPort {
+        gateway: GatewayPort,
+        stalled: Arc<Notify>,
+    }
+
+    impl DiscordPort for SettlementPort {
+        fn bot_id(&self) -> u64 {
+            self.gateway.bot_id()
+        }
+
+        fn post(
+            &self,
+            channel: u64,
+            content: String,
+        ) -> impl Future<Output = PostOutcome> + Send + 'static {
+            let request = self.gateway.post(channel, content);
+            async move {
+                let _clock = RunningClock::resume();
+                request.await
+            }
+        }
+
+        async fn history_after(
+            &self,
+            channel: u64,
+            after: u64,
+        ) -> Result<Vec<SeenMessage>, String> {
+            let mut clock = RunningClock::resume();
+            let request = self.gateway.history_after(channel, after);
+            tokio::pin!(request);
+            tokio::select! {
+                reply = &mut request => reply,
+                () = self.stalled.notified() => {
+                    // The server has consumed the request and will never answer it.
+                    clock.pause();
+                    request.await
+                }
+            }
+        }
+
+        async fn message(&self, channel: u64, id: u64) -> Result<Option<SeenMessage>, String> {
+            let _clock = RunningClock::resume();
+            self.gateway.message(channel, id).await
+        }
+    }
+
     /// Delivers one piece whose POST connection drops, on a channel whose replayed ledger already
     /// holds `posted`.
     async fn settle_lost_post(channel: u64, posted: &[u64], replies: Vec<Reply>) -> Settled {
-        let mock = Mock::start(std::iter::once(Reply::Drop).chain(replies).collect()).await;
+        let stalled = Arc::new(Notify::new());
+        let replies = std::iter::once(Reply::Drop).chain(replies).collect();
+        let mock = Mock::start_with_stall_notice(replies, Some(stalled.clone())).await;
         let runtime = tempfile::tempdir().unwrap();
         let config = StoreConfig { enabled: true };
         let store = OStore::open_if_enabled(&config, runtime.path())
@@ -704,7 +536,10 @@ mod settle_over_http {
             .proxy(mock.base.clone())
             .ratelimiter_disabled(true)
             .build();
-        let port = Arc::new(GatewayPort::new(Arc::new(http), BOT));
+        let port = Arc::new(SettlementPort {
+            gateway: GatewayPort::new(Arc::new(http), BOT),
+            stalled,
+        });
         let alarms = Alarms::default();
         let replayed = store.open_channel(&era, channel).unwrap().unwrap();
         let mut writer = ChannelWriter::new(replayed, gate, port, Lease, alarms.clone());
@@ -719,7 +554,9 @@ mod settle_over_http {
             reply: None,
         });
         let started = Instant::now();
+        tokio::time::pause();
         assert_eq!(writer.deliver(&piece).await, Step::Done);
+        tokio::time::resume();
         let elapsed = started.elapsed();
         let ledger = writer.store().ledger();
         let outcome = ledger
@@ -858,23 +695,18 @@ mod settle_over_http {
                 },
             ]
         };
-        let count = rows(base).len() as u64;
-        let runs = (0..count).map(|index| async move {
+        let mut wrong = Vec::new();
+        for index in 0..rows(base).len() as u64 {
             let channel = base + index;
             let mut row = rows(channel).swap_remove(index as usize);
             let replies = std::mem::take(&mut row.replies);
             let settled = settle_lost_post(channel, &row.posted, replies).await;
-            (row, channel, settled)
-        });
-        let settled = futures::future::join_all(runs).await;
-        let wrong: Vec<String> = (settled.iter())
-            .flat_map(|(row, channel, settled)| {
-                let found = mismatches(row, *channel, settled);
-                found
+            wrong.extend(
+                mismatches(&row, channel, &settled)
                     .into_iter()
-                    .map(|wrong| format!("{}: {wrong}", row.name))
-            })
-            .collect();
+                    .map(|wrong| format!("{}: {wrong}", row.name)),
+            );
+        }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

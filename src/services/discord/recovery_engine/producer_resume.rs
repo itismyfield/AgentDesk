@@ -53,8 +53,6 @@ pub async fn ensure(
     tmux: String,
     cancel: Arc<AtomicBool>,
 ) -> ResumeOutcome {
-    #[cfg(any(test, feature = "test-support"))]
-    producer_resume_hook_tests::before_ensure().await;
     if shared.provider != ProviderKind::Codex {
         return ResumeOutcome::NotApplicable;
     }

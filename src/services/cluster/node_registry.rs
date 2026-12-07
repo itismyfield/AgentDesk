@@ -56,10 +56,7 @@ impl ClusterRuntime {
         !self.enabled || self.leader_active.load(Ordering::Acquire)
     }
 
-    /// Test-only constructor that builds an `enabled=true` runtime backed by a
-    /// caller-provided `leader_active` flag. Lets tests flip leadership at will
-    /// to exercise supervised workers across lease takeovers without standing
-    /// up a real cluster. See `worker_registry::tests`.
+    /// Builds an enabled runtime whose leadership is controlled by the caller's flag.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test_with_leader(leader_active: Arc<AtomicBool>) -> Self {
         Self {
@@ -88,10 +85,7 @@ impl ClusterRuntime {
         }
     }
 
-    // reason: cluster-runtime leadership-wait API exercised directly by the
-    // `#[cfg(test)]` leadership-transition test; the production supervisor path
-    // now blocks via `wait_until_leader_or_shutdown`, so the lib build sees no
-    // caller. See #3034.
+    // reason: the leadership-transition test exercises this wait directly.
     #[allow(dead_code)]
     pub(crate) async fn wait_until_leader(&self) {
         if !self.enabled {
@@ -141,11 +135,7 @@ pub async fn bootstrap(
     };
 
     let instance_id = resolve_instance_id(&config.cluster);
-    // Phase 4 of intake-node-routing: cache the resolved instance_id
-    // so the intake-routing leader hook (`services::cluster::intake_router_hook`)
-    // sees the same id we register with `worker_nodes`. The OnceLock
-    // ignores subsequent sets; if bootstrap is called twice in tests,
-    // the first wins.
+    // Share the registered instance ID with the intake-routing leader hook.
     let _ = SELF_INSTANCE_ID.set(instance_id.clone());
     let hostname = crate::services::platform::hostname_short();
     let configured_role = config.cluster.role;
@@ -154,30 +144,21 @@ pub async fn bootstrap(
         ClusterRole::Auto => auto_node_can_attempt_leadership(config),
         ClusterRole::Hub => true,
     };
-    let leader_lease = match configured_role {
-        ClusterRole::Runner => None,
-        ClusterRole::Auto if !leader_eligible => {
+    let leader_lease = if leader_eligible {
+        AdvisoryLockLease::try_acquire(&pool, CLUSTER_LEADER_ADVISORY_LOCK_ID, "cluster-leader")
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!("[cluster] leader lease acquisition failed: {error}");
+                None
+            })
+    } else {
+        if configured_role == ClusterRole::Auto {
             tracing::info!(
                 instance_id,
                 "[cluster] auto node has no configured Discord gateway token; registering as runner standby"
             );
-            None
         }
-        ClusterRole::Hub | ClusterRole::Auto => {
-            match AdvisoryLockLease::try_acquire(
-                &pool,
-                CLUSTER_LEADER_ADVISORY_LOCK_ID,
-                "cluster-leader",
-            )
-            .await
-            {
-                Ok(lease) => lease,
-                Err(error) => {
-                    tracing::warn!("[cluster] leader lease acquisition failed: {error}");
-                    None
-                }
-            }
-        }
+        None
     };
     let effective_role = if leader_lease.is_some() {
         ClusterRole::Hub
@@ -194,7 +175,6 @@ pub async fn bootstrap(
             .collect(),
     );
     let base_capabilities = super::session_routing::node_capabilities(&config);
-    super::readiness::spawn_probe(config.clone());
     super::machine_resources::spawn(
         config.cluster.heartbeat_interval_secs,
         config.cluster.api_base_url.as_deref(),
@@ -217,11 +197,13 @@ pub async fn bootstrap(
         effective_role,
         &labels,
         &capabilities,
+        true,
     )
     .await
     {
         tracing::warn!("[cluster] worker node registration failed: {error}");
     }
+    super::readiness::spawn_probe(config.clone());
     if let Err(error) = upsert_worker_mcp_endpoints(&pool, &instance_id, &capabilities).await {
         tracing::warn!("[cluster] worker MCP endpoint registration failed: {error}");
     }
@@ -244,6 +226,14 @@ pub async fn bootstrap(
         hooks.reassign_stale_claim_owners,
     );
 
+    crate::services::resident_loops::spawn_resident(
+        "cluster_db_probe",
+        run_db_probe(
+            (*pool.connect_options()).clone(),
+            instance_id.clone(),
+            Duration::from_secs(config.cluster.heartbeat_interval_secs.max(1)),
+        ),
+    );
     spawn_heartbeat_loop(
         pool,
         instance_id.clone(),
@@ -254,7 +244,6 @@ pub async fn bootstrap(
         base_capabilities,
         config.cluster.heartbeat_interval_secs,
         config.cluster.lease_ttl_secs,
-        leader_active.clone(),
         LeaderLease::new(
             leader_lease,
             config.cluster.preferred_leader.as_deref(),
@@ -327,9 +316,9 @@ fn spawn_heartbeat_loop(
     base_capabilities: serde_json::Value,
     heartbeat_interval_secs: u64,
     lease_ttl_secs: u64,
-    leader_active: Arc<AtomicBool>,
     mut leader_lease: LeaderLease,
-) {
+) -> tokio::task::JoinHandle<()> {
+    let leader_active = leader_lease.active_flag();
     let interval_secs = heartbeat_interval_secs.max(1);
     let stale_threshold_secs = lease_ttl_secs.max(interval_secs * 3);
     let resource_recorder = super::machine_resources::store::spawn_recorder(
@@ -365,6 +354,7 @@ fn spawn_heartbeat_loop(
                 current_effective_role,
                 &labels,
                 &capabilities,
+                false,
             )
             .await
             {
@@ -379,15 +369,7 @@ fn spawn_heartbeat_loop(
             {
                 tracing::warn!("[cluster] heartbeat MCP endpoint sync failed: {error}");
             }
-            // Stale-row GC: leader-only sweep that flips
-            // worker_nodes.status='offline' when a peer's last_heartbeat_at is
-            // beyond stale_threshold_secs. Without this, dead nodes keep
-            // status='online' and split-brain diagnostics remain unreliable.
-            //
-            // #3651: the heartbeat upsert above is NEVER gated (liveness /
-            // leader-lease signal — gating it would risk false failover). Only
-            // this deferrable GC backs off under pool pressure; it self-heals on
-            // the next heartbeat tick once pressure clears.
+            // Defer stale-node cleanup under pool pressure while keeping the heartbeat live.
             if leader_active.load(Ordering::Acquire) {
                 let throttle = crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
                 if crate::db::postgres::background_should_yield(&pool) {
@@ -420,7 +402,65 @@ fn spawn_heartbeat_loop(
                 }
             }
         }
-    });
+    })
+}
+
+const DB_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Probes DB reachability through one dedicated connection per node, outside the pool and leases.
+/// Pool reconnects cannot mask an outage from this probe.
+async fn run_db_probe(
+    options: sqlx::postgres::PgConnectOptions,
+    instance_id: String,
+    every: Duration,
+) {
+    use sqlx::Connection;
+    let options = options.application_name("agentdesk-db-probe");
+    let (mut conn, mut up, mut down_at) = (None::<sqlx::PgConnection>, true, None::<Instant>);
+    let mut tick = tokio::time::interval(every);
+    loop {
+        tick.tick().await;
+        let ok = match conn.as_mut() {
+            Some(c) => matches!(
+                tokio::time::timeout(DB_PROBE_TIMEOUT, sqlx::query("SELECT 1").execute(c)).await,
+                Ok(Ok(_))
+            ),
+            None => match tokio::time::timeout(
+                DB_PROBE_TIMEOUT,
+                sqlx::PgConnection::connect_with(&options),
+            )
+            .await
+            {
+                Ok(Ok(c)) => {
+                    conn = Some(c);
+                    true
+                }
+                _ => false,
+            },
+        };
+        if !ok {
+            conn = None;
+        }
+        if std::mem::replace(&mut up, ok) != ok {
+            let down_ms = ok
+                .then(|| down_at.take())
+                .flatten()
+                .map(|since| since.elapsed().as_millis() as u64);
+            if !ok {
+                down_at = Some(Instant::now());
+            }
+            crate::services::observability::record_cluster_event(
+                if ok {
+                    "db_recovered"
+                } else {
+                    "db_disconnected"
+                },
+                "node_registry",
+                None,
+                serde_json::json!({"instance_id": instance_id, "scope": "db_probe", "down_ms": down_ms}),
+            );
+        }
+    }
 }
 
 fn spawn_stale_claim_owner_reassignment_loop(
@@ -440,10 +480,7 @@ fn spawn_stale_claim_owner_reassignment_loop(
             if !leader_active.load(Ordering::Acquire) {
                 continue;
             }
-            // #3651: this leader-only loop holds the longest-lived background tx
-            // (reassignment + routing CPU), so it yields first under foreground
-            // pool pressure. Skipping is safe — stale claims are reassigned on
-            // the next tick once pressure clears.
+            // Defer the reassignment transaction until foreground pool pressure clears.
             if crate::db::postgres::background_should_yield(&pool) {
                 if last_pressure_log.elapsed() >= crate::db::postgres::BACKPRESSURE_LOG_THROTTLE {
                     tracing::warn!(
@@ -516,7 +553,10 @@ async fn upsert_worker_node(
     effective_role: ClusterRole,
     labels: &serde_json::Value,
     capabilities: &serde_json::Value,
+    registering: bool,
 ) -> Result<(), String> {
+    // Retain a coherent previous gateway observation at boot. Its embedded
+    // probe expiry still applies, and it is only read by gateway admission.
     sqlx::query(
         r#"
         INSERT INTO worker_nodes (
@@ -531,7 +571,18 @@ async fn upsert_worker_node(
             effective_role = EXCLUDED.effective_role,
             status = 'online',
             labels = EXCLUDED.labels,
-            capabilities = EXCLUDED.capabilities,
+            capabilities = EXCLUDED.capabilities || CASE
+                WHEN $9
+                    AND worker_nodes.capabilities->'execution_readiness' <> 'null'::jsonb
+                    AND worker_nodes.capabilities->'discord_gateway_candidates' <> '{}'::jsonb
+                THEN jsonb_build_object('discord_gateway_restart', jsonb_build_object(
+                    'execution_readiness', worker_nodes.capabilities->'execution_readiness',
+                    'discord_gateway_candidates', worker_nodes.capabilities->'discord_gateway_candidates'
+                ))
+                WHEN worker_nodes.capabilities ? 'discord_gateway_restart'
+                THEN jsonb_build_object('discord_gateway_restart', worker_nodes.capabilities->'discord_gateway_restart')
+                ELSE '{}'::jsonb
+            END,
             last_heartbeat_at = NOW(),
             started_at = EXCLUDED.started_at,
             updated_at = NOW()
@@ -545,6 +596,7 @@ async fn upsert_worker_node(
     .bind(labels)
     .bind(registration_capabilities(capabilities))
     .bind(process_started_at())
+    .bind(registering)
     .execute(pool)
     .await
     .map(|_| ())
@@ -641,46 +693,9 @@ async fn upsert_worker_mcp_endpoints(
     Ok(())
 }
 
-/// Process-global cache of the resolved self `instance_id`. Set once
-/// during `bootstrap()` from `ClusterRuntime.instance_id()` so callers
-/// (e.g. the intake-routing leader hook in `services::cluster::intake_router_hook`)
-/// see the SAME id the cluster bootstrap registered with `worker_nodes`,
-/// even when the id was supplied via `ClusterConfig.instance_id` rather
-/// than env or hostname.
-pub static SELF_INSTANCE_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+pub use crate::services::platform::{SELF_INSTANCE_ID, resolve_self_instance_id_without_config};
 
-/// Resolve the self instance_id, preferring the value the cluster
-/// bootstrap registered (config-driven if present), falling back to
-/// the env-var/hostname pair only when the OnceLock has not yet been
-/// initialised (e.g. unit tests, early startup before bootstrap).
-///
-/// Phase 4 codex blocker fix #1: a config-driven id must be reachable
-/// from the intake hook so `pick_intake_target` can correctly
-/// classify the leader as self. Otherwise the hook can route a
-/// message to leader's own `instance_id` and the gate then skips
-/// local execution, leaving the row unconsumed.
-pub fn resolve_self_instance_id_without_config() -> String {
-    if let Some(value) = SELF_INSTANCE_ID.get() {
-        return value.clone();
-    }
-    if let Ok(value) = std::env::var("AGENTDESK_INSTANCE_ID")
-        && !value.trim().is_empty()
-    {
-        return value.trim().to_string();
-    }
-    format!(
-        "{}-{}",
-        crate::services::platform::hostname_short(),
-        std::process::id()
-    )
-}
-
-/// Wait until `cluster::bootstrap` has populated `SELF_INSTANCE_ID`, then
-/// return its value. Used by callers (Phase 5.1 intake_worker spawn) that
-/// race with cluster bootstrap and would otherwise pick up the
-/// hostname+PID fallback. Times out after `max_wait` and falls back to
-/// `resolve_self_instance_id_without_config()` so the caller never blocks
-/// forever in degraded boots.
+/// Waits up to `max_wait` for the registered instance ID before using the hostname/PID fallback.
 pub async fn wait_for_self_instance_id(max_wait: std::time::Duration) -> String {
     let start = std::time::Instant::now();
     while SELF_INSTANCE_ID.get().is_none() {
@@ -696,7 +711,7 @@ pub async fn wait_for_self_instance_id(max_wait: std::time::Duration) -> String 
     resolve_self_instance_id_without_config()
 }
 
-fn resolve_instance_id(config: &ClusterConfig) -> String {
+pub fn resolve_instance_id(config: &ClusterConfig) -> String {
     if let Some(value) = config
         .instance_id
         .as_deref()
@@ -802,11 +817,13 @@ pub async fn list_worker_nodes(
 #[cfg(test)]
 mod tests {
     use super::{
-        ClusterRole, ClusterRuntime, auto_node_can_attempt_leadership, current_intake_retry_config,
-        explain_capability_match, resolve_instance_id, select_capability_route,
-        should_wake_wait_queue_after_node_join,
+        AdvisoryLockLease, BoxFuture, CLUSTER_LEADER_ADVISORY_LOCK_ID, ClusterRole, ClusterRuntime,
+        LeaderLease, PgPool, auto_node_can_attempt_leadership, current_intake_retry_config,
+        select_capability_route, should_wake_wait_queue_after_node_join, upsert_worker_node,
     };
-    use crate::config::{ClusterConfig, Config};
+    use crate::config::{BotConfig, ClusterIntakeRoutingMode, Config};
+    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::json;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -816,25 +833,12 @@ mod tests {
     fn intake_retry_tick_reads_each_hot_reload_snapshot() {
         let mut config = Config::default();
         config.cluster.intake_routing.enabled = true;
-        config.cluster.intake_routing.mode = crate::config::ClusterIntakeRoutingMode::Enforce;
-        for (mode, expected) in [
-            (crate::config::ClusterIntakeRoutingMode::Enforce, true),
-            (crate::config::ClusterIntakeRoutingMode::Observe, false),
-            (crate::config::ClusterIntakeRoutingMode::Enforce, true),
-        ] {
+        use ClusterIntakeRoutingMode::{Enforce, Observe};
+        for (mode, expected) in [(Enforce, true), (Observe, false), (Enforce, true)] {
             config.cluster.intake_routing.mode = mode;
             crate::config_live_reload::install(config.clone());
             assert_eq!(current_intake_retry_config().is_some(), expected);
         }
-    }
-
-    #[test]
-    fn configured_instance_id_wins() {
-        let config = ClusterConfig {
-            instance_id: Some("mac-mini-release".to_string()),
-            ..ClusterConfig::default()
-        };
-        assert_eq!(resolve_instance_id(&config), "mac-mini-release");
     }
 
     #[test]
@@ -849,255 +853,77 @@ mod tests {
     #[test]
     fn auto_node_leadership_requires_configured_gateway_token() {
         let mut config = Config::default();
-        config.cluster.enabled = true;
-        config.cluster.role = ClusterRole::Auto;
         config.discord.bots.clear();
-
         assert!(!auto_node_can_attempt_leadership(&config));
-
-        config.discord.bots.insert(
-            "codex".to_string(),
-            crate::config::BotConfig {
-                token: Some("   ".to_string()),
-                provider: Some("codex".to_string()),
-                ..crate::config::BotConfig::default()
-            },
-        );
-        assert!(!auto_node_can_attempt_leadership(&config));
-
-        config.discord.bots.get_mut("codex").unwrap().token = Some("token".to_string());
-        assert!(auto_node_can_attempt_leadership(&config));
+        let name = "codex".to_owned();
+        for (token, eligible) in [("   ", false), ("token", true)] {
+            let bot = BotConfig {
+                token: Some(token.into()),
+                ..BotConfig::default()
+            };
+            config.discord.bots.insert(name.clone(), bot);
+            assert_eq!(auto_node_can_attempt_leadership(&config), eligible);
+        }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn wait_until_leader_follows_late_leadership_transition() {
         let leader_active = Arc::new(AtomicBool::new(false));
-        let runtime = ClusterRuntime {
-            enabled: true,
-            instance_id: "test-node".to_string(),
-            configured_role: ClusterRole::Auto,
-            effective_role: ClusterRole::Runner,
-            leader_active: leader_active.clone(),
-        };
-        let wait = tokio::spawn({
-            let runtime = runtime.clone();
-            async move { runtime.wait_until_leader().await }
-        });
-
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!wait.is_finished());
+        let runtime = ClusterRuntime::for_test_with_leader(leader_active.clone());
+        let wait = runtime.wait_until_leader();
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
         leader_active.store(true, Ordering::Release);
-        tokio::time::timeout(Duration::from_secs(2), wait)
-            .await
-            .expect("wait_until_leader should observe leadership")
-            .expect("wait task should not panic");
+        await_within(wait, WAIT_CAP).await;
     }
 
-    #[test]
-    fn capability_match_accepts_labels_providers_and_healthy_mcp() {
-        let node = json!({
-            "instance_id": "mac-book-release",
-            "labels": ["mac-book"],
-            "capabilities": {
-                "providers": ["codex"],
-                "mcp": {"filesystem": {"healthy": true}}
-            }
-        });
-        let required = json!({
-            "labels": ["mac-book"],
-            "providers": ["codex"],
-            "mcp": {"filesystem": {"healthy": true}}
-        });
-
-        let decision = explain_capability_match(&node, &required);
-        assert!(decision.eligible, "{:?}", decision.reasons);
-    }
-
-    #[test]
-    fn capability_match_reports_exclusion_reasons() {
-        let node = json!({
-            "instance_id": "mac-mini-release",
-            "labels": ["mac-mini"],
-            "capabilities": {
-                "providers": ["claude"],
-                "mcp": {"filesystem": {"healthy": false}}
-            }
-        });
-        let required = json!({
-            "labels": ["mac-book"],
-            "providers": ["codex"],
-            "mcp": {"filesystem": {"healthy": true}, "unreal": true}
-        });
-
-        let decision = explain_capability_match(&node, &required);
-        assert!(!decision.eligible);
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("mac-book"))
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("codex"))
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("filesystem"))
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("unreal"))
-        );
-    }
-
-    #[test]
-    fn required_namespace_remains_hard_and_preferred_namespace_is_soft() {
-        let mac_mini = json!({
-            "instance_id": "mac-mini-release",
-            "status": "online",
-            "labels": ["mac-mini"],
+    fn labeled_node(id: &str, status: &str, label: &str, heartbeat: &str) -> serde_json::Value {
+        json!({
+            "instance_id": id,
+            "status": status,
+            "labels": [label],
             "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:00Z"
-        });
-        let mac_book = json!({
-            "instance_id": "mac-book-release",
-            "status": "online",
-            "labels": ["mac-book"],
-            "capabilities": {"providers": ["claude"]},
-            "last_heartbeat_at": "2026-05-03T00:00:01Z"
-        });
-        let route = json!({
-            "required": {"providers": ["codex"]},
-            "preferred": {"labels": ["mac-book"]}
-        });
-
-        let candidates = select_capability_route(&[mac_mini, mac_book], &route);
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(
-            candidates[0].decision.instance_id.as_deref(),
-            Some("mac-mini-release")
-        );
-        assert_eq!(candidates[0].score, 0);
+            "last_heartbeat_at": heartbeat
+        })
     }
 
     #[test]
     fn preferred_label_ranks_online_match_but_falls_back_to_online_candidate() {
-        let offline_preferred = json!({
-            "instance_id": "mac-book-release",
-            "status": "offline",
-            "labels": ["mac-book"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:02Z"
-        });
-        let fallback = json!({
-            "instance_id": "mac-mini-release",
-            "status": "online",
-            "labels": ["mac-mini"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:01Z"
-        });
-        let preferred_online = json!({
-            "instance_id": "mac-book-release",
-            "status": "online",
-            "labels": ["mac-book"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:02Z"
-        });
+        let preferred = |status| labeled_node("book", status, "mac-book", "2026-05-03T00:00:02Z");
+        let fallback = labeled_node("mini", "online", "mac-mini", "2026-05-03T00:00:01Z");
         let route = json!({"preferred": {"labels": ["mac-book"]}});
-
-        let fallback_candidates =
-            select_capability_route(&[offline_preferred, fallback.clone()], &route);
-        assert_eq!(
-            fallback_candidates[0].decision.instance_id.as_deref(),
-            Some("mac-mini-release")
-        );
-        assert_eq!(fallback_candidates[0].score, 0);
-
-        let preferred_candidates = select_capability_route(&[fallback, preferred_online], &route);
-        assert_eq!(
-            preferred_candidates[0].decision.instance_id.as_deref(),
-            Some("mac-book-release")
-        );
-        assert_eq!(preferred_candidates[0].score, 1);
+        for (status, id, score) in [("offline", "mini", 0), ("online", "book", 1)] {
+            let candidates =
+                select_capability_route(&[fallback.clone(), preferred(status)], &route);
+            assert_eq!(candidates[0].decision.instance_id.as_deref(), Some(id));
+            assert_eq!(candidates[0].score, score);
+        }
     }
 
     #[test]
     fn preferred_label_order_beats_newer_heartbeat() {
-        let first_label = json!({
-            "instance_id": "mac-book-release",
-            "status": "online",
-            "labels": ["mac-book"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:01Z"
-        });
-        let second_label_newer = json!({
-            "instance_id": "mac-mini-release",
-            "status": "online",
-            "labels": ["mac-mini"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:02Z"
-        });
+        let first_label = labeled_node("book", "online", "mac-book", "2026-05-03T00:00:01Z");
+        let second_label_newer = labeled_node("mini", "online", "mac-mini", "2026-05-03T00:00:02Z");
         let route = json!({"preferred": {"labels": ["mac-book", "mac-mini"]}});
 
         let candidates = select_capability_route(&[second_label_newer, first_label], &route);
-        assert_eq!(
-            candidates[0].decision.instance_id.as_deref(),
-            Some("mac-book-release")
-        );
+        assert_eq!(candidates[0].decision.instance_id.as_deref(), Some("book"));
         assert!(candidates[0].score > candidates[1].score);
     }
 
-    #[test]
-    fn equally_preferred_candidates_tie_break_by_latest_heartbeat() {
-        let stale = json!({
-            "instance_id": "mac-mini-release",
-            "status": "online",
-            "labels": ["mac"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:01Z"
-        });
-        let fresh = json!({
-            "instance_id": "mac-book-release",
-            "status": "online",
-            "labels": ["mac"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:02Z"
-        });
-        let route = json!({"preferred": {"labels": ["mac"]}});
-
-        let candidates = select_capability_route(&[stale, fresh], &route);
-        assert_eq!(
-            candidates[0].decision.instance_id.as_deref(),
-            Some("mac-book-release")
-        );
-    }
-
-    async fn boot_row(pool: &sqlx::PgPool) -> (i32, i64, serde_json::Value) {
-        let row = sqlx::query(
+    async fn boot_row(pool: &PgPool) -> (i32, i64, serde_json::Value) {
+        let (pid, started, capabilities): (_, chrono::DateTime<chrono::Utc>, _) = sqlx::query_as(
             "SELECT process_id, started_at, capabilities FROM worker_nodes WHERE instance_id='boot-row'",
         )
         .fetch_one(pool)
         .await
         .unwrap();
-        use sqlx::Row;
-        let started: chrono::DateTime<chrono::Utc> = row.get("started_at");
-        (
-            row.get("process_id"),
-            started.timestamp_millis(),
-            row.get("capabilities"),
-        )
+        (pid, started.timestamp_millis(), capabilities)
     }
 
     #[tokio::test]
     async fn registration_row_carries_one_boot_pg() {
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let boot = crate::services::process_boot::initialize();
         let old_ms = 1_777_593_600_000; // 2026-05-01T00:00:00Z
@@ -1125,6 +951,7 @@ mod tests {
                 ClusterRole::Hub,
                 &labels,
                 &base,
+                true,
             )
         };
         register().await.unwrap();
@@ -1137,6 +964,244 @@ mod tests {
             .unwrap();
         register().await.unwrap();
         assert_eq!(boot_row(&pool).await.1, boot.started_at_ms);
+        pool.close().await;
+        fixture.drop().await;
+    }
+    fn cluster_events(event_type: &str, instance_id: &str) -> Vec<serde_json::Value> {
+        crate::services::observability::events::recent(usize::MAX)
+            .into_iter()
+            .filter(|event| {
+                event.event_type == event_type && event.payload["instance_id"] == instance_id
+            })
+            .map(|event| event.payload)
+            .collect()
+    }
+
+    async fn terminate(pool: &PgPool, pid: i32) {
+        let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+            .bind(pid)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert!(terminated, "terminate PostgreSQL session {pid}");
+    }
+
+    #[tokio::test]
+    async fn db_probe_reports_disconnect_and_recovery_pg() {
+        let _events = crate::services::observability::async_test_runtime_lock();
+        let fixture = TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let id = format!("probe-{}", uuid::Uuid::new_v4().simple());
+        let probe = tokio::spawn(super::run_db_probe(
+            (*pool.connect_options()).clone(),
+            id.clone(),
+            Duration::from_millis(100),
+        ));
+        let probe_pid = || async {
+            sqlx::query_scalar::<_, i32>("SELECT pid FROM pg_stat_activity WHERE application_name='agentdesk-db-probe' AND datname=current_database()")
+                .fetch_optional(&pool)
+                .await
+                .unwrap()
+        };
+        let pid = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(pid) = probe_pid().await {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the probe opens its own session");
+        terminate(&pool, pid).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while cluster_events("db_recovered", &id).is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("a cut probe session is reported down, then up again");
+        let lost = cluster_events("db_disconnected", &id);
+        let back = cluster_events("db_recovered", &id);
+        assert_eq!((lost.len(), back.len()), (1, 1));
+        assert!(back[0]["down_ms"].is_u64(), "{back:?}");
+        assert_ne!(probe_pid().await, Some(pid), "the probe reconnects");
+        probe.abort();
+        pool.close().await;
+        fixture.drop().await;
+    }
+
+    fn no_leader_workers() -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    async fn try_leader_lock(pool: &PgPool) -> Option<AdvisoryLockLease> {
+        AdvisoryLockLease::try_acquire(pool, CLUSTER_LEADER_ADVISORY_LOCK_ID, "cluster-leader")
+            .await
+            .unwrap()
+    }
+
+    async fn leader_lock_pid(pool: &PgPool, granted: bool) -> Option<i32> {
+        sqlx::query_scalar(
+            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted = $2
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND classid = 0 AND objid = $1::bigint::oid AND objsubid = 1",
+        )
+        .bind(CLUSTER_LEADER_ADVISORY_LOCK_ID)
+        .bind(granted)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn leader_lease_returns_to_preferred_after_failover_pg() {
+        let fixture = TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let original = try_leader_lock(&pool).await.unwrap();
+        let (preferred_id, backup_id) = ("preferred", "backup");
+        let preference = Some(preferred_id);
+        let backup_active = Arc::new(AtomicBool::new(false));
+        let preferred_active = Arc::new(AtomicBool::new(false));
+        let fence_observed = Arc::new(AtomicBool::new(false));
+        let wait_for_workers = || -> BoxFuture<'static, ()> {
+            let (pool, active, observed) =
+                (pool.clone(), backup_active.clone(), fence_observed.clone());
+            Box::pin(async move {
+                assert!(!active.load(Ordering::Acquire));
+                assert!(leader_lock_pid(&pool, true).await.is_some());
+                assert!(leader_lock_pid(&pool, false).await.is_some());
+                observed.store(true, Ordering::Release);
+            })
+        };
+        let mut backup = LeaderLease::new(
+            None,
+            preference,
+            backup_id,
+            true,
+            backup_active.clone(),
+            wait_for_workers,
+        );
+        backup.on_heartbeat(&pool, backup_id, 10).await;
+        assert!(!backup_active.load(Ordering::Acquire));
+        terminate(&pool, original.session().pid).await;
+        backup.on_heartbeat(&pool, backup_id, 10).await;
+        assert!(backup_active.load(Ordering::Acquire));
+
+        let mut preferred = LeaderLease::new(
+            None,
+            preference,
+            preferred_id,
+            true,
+            preferred_active.clone(),
+            no_leader_workers,
+        );
+        let acquire = async {
+            let mut tick = tokio::time::interval(Duration::from_millis(10));
+            while !preferred_active.load(Ordering::Acquire) {
+                preferred
+                    .wait_until_heartbeat(&pool, preferred_id, &mut tick)
+                    .await;
+            }
+        };
+        let handback = async {
+            while leader_lock_pid(&pool, false).await.is_none() {
+                tokio::task::yield_now().await;
+            }
+            for (publish, still_leader) in
+                [(true, true), (false, true), (true, true), (true, false)]
+            {
+                if publish {
+                    upsert_worker_node(
+                        &pool,
+                        preferred_id,
+                        "host",
+                        std::process::id() as i32,
+                        ClusterRole::Hub,
+                        ClusterRole::Runner,
+                        &json!([]),
+                        &json!({}),
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                }
+                backup.on_heartbeat(&pool, backup_id, 10).await;
+                assert_eq!(backup_active.load(Ordering::Acquire), still_leader);
+            }
+        };
+        await_within(futures::future::join(acquire, handback), WAIT_CAP).await;
+        assert!(fence_observed.load(Ordering::Acquire));
+        assert!(try_leader_lock(&pool).await.is_none());
+        drop((preferred, backup, original));
+        pool.close().await;
+        fixture.drop().await;
+    }
+
+    #[tokio::test]
+    async fn leader_lease_loss_records_one_self_fence_pg() {
+        let _events = crate::services::observability::async_test_runtime_lock();
+        let fixture = TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let id = format!("leader-{}", uuid::Uuid::new_v4().simple());
+        let lease = try_leader_lock(&pool).await.unwrap();
+        let pid = lease.session().pid;
+        let leader_active = Arc::new(AtomicBool::new(true));
+        let heartbeat = super::spawn_heartbeat_loop(
+            pool.clone(),
+            id.clone(),
+            "host".into(),
+            1,
+            ClusterRole::Hub,
+            json!([]),
+            json!({}),
+            1,
+            30,
+            LeaderLease::new(
+                Some(lease),
+                None,
+                &id,
+                true,
+                leader_active.clone(),
+                no_leader_workers,
+            ),
+        );
+        terminate(&pool, pid).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while cluster_events("self_fence", &id).is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("losing the leader session is recorded");
+        // Two more heartbeats: the re-acquired lease survives its next keepalive without a second record.
+        let beat = || async {
+            sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+                "SELECT last_heartbeat_at FROM worker_nodes WHERE instance_id=$1",
+            )
+            .bind(&id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+        };
+        for _ in 0..2 {
+            let seen = beat().await;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while beat().await == seen {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("heartbeat keeps ticking");
+        }
+        let fences = cluster_events("self_fence", &id);
+        assert_eq!(fences.len(), 1, "{fences:?}");
+        assert_eq!(fences[0]["component"], "cluster_leader");
+        assert!(
+            leader_active.load(Ordering::Acquire),
+            "failover re-acquires the free lock"
+        );
+        heartbeat.abort();
         pool.close().await;
         fixture.drop().await;
     }

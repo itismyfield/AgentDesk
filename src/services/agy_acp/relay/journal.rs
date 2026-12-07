@@ -1,0 +1,381 @@
+//! A cursor advances only across complete, hash-linked records in the synced prefix.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::domain::file_sync::fsync_parent_dir;
+use crate::services::tui_o::store::{append_file_synced, replace_private};
+
+pub const LOG: &str = "relay.log";
+pub const SOCKET: &str = "control.sock";
+const FRONTIER: &str = "durable-end";
+const VERSION: u16 = 1;
+const LENGTH: usize = 8;
+const HASH: usize = 32;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Header {
+    pub log_id: Uuid,
+    pub execution_nonce: Uuid,
+    pub destination: u64,
+    pub config_id: String,
+    pub wire_version: u16,
+    pub log_version: u16,
+    pub procedure_version: u16,
+}
+
+impl Header {
+    pub fn new(destination: u64, execution_nonce: Uuid, config_id: String) -> Self {
+        Self {
+            log_id: Uuid::new_v4(),
+            execution_nonce,
+            destination,
+            config_id,
+            wire_version: VERSION,
+            log_version: VERSION,
+            procedure_version: VERSION,
+        }
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        if self.wire_version != VERSION
+            || self.log_version != VERSION
+            || self.procedure_version != VERSION
+            || self.log_id.is_nil()
+            || self.execution_nonce.is_nil()
+            || self.destination == 0
+            || self.config_id.is_empty()
+        {
+            return Err(invalid("unsupported relay header"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn invalid(msg: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+pub(super) fn check_directory(dir: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(dir)?;
+    private(&meta, 0o700)?;
+    if !meta.is_dir() {
+        return Err(invalid("invalid relay directory"));
+    }
+    Ok(())
+}
+
+pub(super) fn check_socket(dir: &Path) -> io::Result<()> {
+    check_directory(dir)?;
+    let meta = fs::symlink_metadata(dir.join(SOCKET))?;
+    private(&meta, 0o600)?;
+    if !meta.file_type().is_socket() {
+        return Err(invalid("invalid relay endpoint"));
+    }
+    Ok(())
+}
+
+fn private(meta: &fs::Metadata, mode: u32) -> io::Result<()> {
+    if meta.permissions().mode() & 0o777 != mode || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "invalid relay ownership or mode",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn open_private(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    private(&meta, 0o600)?;
+    if !meta.is_file() {
+        return Err(invalid("invalid relay file"));
+    }
+    Ok(file)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum Direction {
+    Request,
+    Notification,
+    Response,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Action {
+    pub key: String,
+    /// Start of the Intent or Inbound record which caused this action, in this log.
+    pub cause: u64,
+    pub members: Vec<String>,
+    pub direction: Direction,
+    pub rpc_id: Option<Value>,
+    #[serde(rename = "raw_b64", with = "raw_bytes")]
+    pub raw: Vec<u8>,
+}
+
+mod raw_bytes {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(raw: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&base64::display::Base64Display::new(raw, &STANDARD))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<u8>, D::Error> {
+        STANDARD
+            .decode(String::deserialize(input)?)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Record {
+    Header {
+        header: Header,
+    },
+    Intent {
+        epoch: u64,
+        body: Value,
+    },
+    Accepted {
+        epoch: u64,
+        action: Action,
+    },
+    Inbound {
+        #[serde(rename = "raw_b64", with = "raw_bytes")]
+        raw: Vec<u8>,
+    },
+    WriteResult {
+        accepted_start: u64,
+        complete: bool,
+    },
+    Barrier {
+        frozen_epoch: u64,
+        epoch: u64,
+    },
+    Exit {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+    Seal,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Span {
+    pub log_id: Uuid,
+    pub start: u64,
+    pub end: u64,
+}
+
+#[derive(Debug)]
+pub struct Entry {
+    pub span: Span,
+    pub record: Record,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct Frontier {
+    log_id: Uuid,
+    end: u64,
+    digest: [u8; HASH],
+}
+
+impl Frontier {
+    fn empty(log_id: Uuid) -> Self {
+        Self {
+            log_id,
+            end: 0,
+            digest: [0; HASH],
+        }
+    }
+
+    fn advance(&self, payload: &[u8]) -> io::Result<Self> {
+        let len = payload.len() as u64;
+        let end = self
+            .end
+            .checked_add(len)
+            .and_then(|n| n.checked_add((LENGTH + HASH) as u64))
+            .ok_or_else(|| invalid("relay offset overflow"))?;
+        let mut hash = blake3::Hasher::new();
+        hash.update(&self.digest);
+        hash.update(&len.to_be_bytes());
+        hash.update(payload);
+        Ok(Self {
+            log_id: self.log_id,
+            end,
+            digest: *hash.finalize().as_bytes(),
+        })
+    }
+}
+
+pub(super) struct Journal {
+    file: File,
+    path: PathBuf,
+    frontier_path: PathBuf,
+    committed: Frontier,
+    held: bool,
+}
+
+impl Journal {
+    pub(super) fn create(dir: &Path, header: &Header) -> io::Result<Self> {
+        header.validate()?;
+        fs::DirBuilder::new().mode(0o700).create(dir)?;
+        check_directory(dir)?;
+        fsync_parent_dir(dir)?;
+        let path = dir.join(LOG);
+        let file = OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        fsync_parent_dir(&path)?;
+        let mut journal = Self {
+            file,
+            path,
+            frontier_path: dir.join(FRONTIER),
+            committed: Frontier::empty(header.log_id),
+            held: false,
+        };
+        journal.append(&Record::Header {
+            header: header.clone(),
+        })?;
+        Ok(journal)
+    }
+
+    pub(super) fn digest(&self) -> [u8; HASH] {
+        self.committed.digest
+    }
+
+    pub(super) fn end(&self) -> u64 {
+        self.committed.end
+    }
+
+    pub(super) fn append(&mut self, record: &Record) -> io::Result<Span> {
+        if self.held {
+            return Err(invalid("relay log is held"));
+        }
+        // A short write or an uncertain frontier publication forbids all later appends.
+        self.held = true;
+        let bytes = serde_json::to_vec(record)?;
+        let next = self.committed.advance(&bytes)?;
+        let mut frame = Vec::with_capacity(LENGTH + bytes.len() + HASH);
+        frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+        frame.extend_from_slice(&bytes);
+        frame.extend_from_slice(&next.digest);
+        append_file_synced(&mut self.file, &self.path, &frame)?;
+        replace_private(&self.frontier_path, &serde_json::to_vec(&next)?)?;
+        let span = Span {
+            log_id: next.log_id,
+            start: self.end(),
+            end: next.end,
+        };
+        self.committed = next;
+        self.held = false;
+        Ok(span)
+    }
+}
+
+/// Reads one execution. The header is checked on open and the first position is just after it.
+pub struct Prefix {
+    file: File,
+    frontier_path: PathBuf,
+    cursor: Frontier,
+    limit: Frontier,
+}
+
+impl Prefix {
+    pub fn open(dir: &Path, expected: &Header) -> io::Result<Self> {
+        expected.validate()?;
+        check_directory(dir)?;
+        let cursor = Frontier::empty(expected.log_id);
+        let mut reader = Self {
+            file: open_private(&dir.join(LOG))?,
+            frontier_path: dir.join(FRONTIER),
+            cursor,
+            limit: cursor,
+        };
+        let end = reader.durable_end()?;
+        match reader.next_until(end)? {
+            Some(Entry {
+                record: Record::Header { header },
+                ..
+            }) if header == *expected => Ok(reader),
+            _ => Err(invalid("relay header mismatch")),
+        }
+    }
+
+    pub(super) fn digest(&self) -> [u8; HASH] {
+        self.cursor.digest
+    }
+
+    pub fn position(&self) -> u64 {
+        self.cursor.end
+    }
+
+    pub fn durable_end(&mut self) -> io::Result<u64> {
+        let next: Frontier = serde_json::from_reader(open_private(&self.frontier_path)?)
+            .map_err(|_| invalid("invalid relay frontier"))?;
+        if next.log_id != self.cursor.log_id
+            || next.end < self.limit.end
+            || (next.end == self.limit.end && next.digest != self.limit.digest)
+            || next.end > self.file.metadata()?.len()
+        {
+            return Err(invalid("invalid relay frontier"));
+        }
+        // Rename becomes visible before its directory sync. An independent reader also
+        // confirms that entry before publishing its snapshot, including after a writer crash.
+        fsync_parent_dir(&self.frontier_path)?;
+        self.limit = next;
+        Ok(next.end)
+    }
+
+    pub fn next_until(&mut self, end: u64) -> io::Result<Option<Entry>> {
+        if end > self.limit.end && end > self.durable_end()? {
+            return Err(invalid("beyond durable relay frontier"));
+        }
+        let start = self.position();
+        if start == end {
+            return Ok(None);
+        }
+        let room = end
+            .checked_sub(start)
+            .and_then(|n| n.checked_sub((LENGTH + HASH) as u64))
+            .ok_or_else(|| invalid("incomplete relay record"))?;
+        self.file.seek(SeekFrom::Start(start))?;
+        let mut length = [0; LENGTH];
+        self.file.read_exact(&mut length)?;
+        let len = u64::from_be_bytes(length);
+        if len > room {
+            return Err(invalid("incomplete relay payload"));
+        }
+        let mut bytes = Vec::new();
+        (&mut self.file).take(len).read_to_end(&mut bytes)?;
+        let mut digest = [0; HASH];
+        self.file.read_exact(&mut digest)?;
+        let next = self.cursor.advance(&bytes)?;
+        if next.digest != digest || (next.end == self.limit.end && digest != self.limit.digest) {
+            return Err(invalid("damaged relay prefix"));
+        }
+        let record = serde_json::from_slice(&bytes).map_err(|_| invalid("invalid relay record"))?;
+        self.cursor = next;
+        Ok(Some(Entry {
+            span: Span {
+                log_id: next.log_id,
+                start,
+                end: next.end,
+            },
+            record,
+        }))
+    }
+}

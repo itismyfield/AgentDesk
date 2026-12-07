@@ -95,7 +95,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E2 | 핵심 | `thread_host.rs:48` | `left_herdr` | `parent_policy`(Unknown → false) | false | B | S1(journal) |
 | E3 | 핵심 | `thread_host.rs:87,90,103` | `JUDGED`/`record_judged`/`current_execution_cached` | 판정 기록(쓰는 곳은 `turn_host.rs:165` 하나) | 미판정·재시작 뒤 Unknown | D: boot seed(Q10) | S1 `Restart`/`BootRestore` |
 | E4 | 핵심 | `thread_host.rs:137,153,158` | `next_host`/`next_host_cached`/`next_is_herdr` | 부모 Herdr ∧ 판정 Herdr | 판정된 Herdr일 때만 Herdr | **A: 본문을 바꾼다**(selector·실행 부재 입력, 델타 4 ①②) | S2 `LaunchHost` |
-| E5 | 핵심 | `thread_host.rs:163` | `runs_herdr` | `current_execution_cached` | 판정된 Herdr일 때만 | D | S1 `SyncRead` |
+| E5 | 핵심 | `thread_host.rs` | `runs_herdr` | `current_execution_cached` | 판정된 Herdr일 때만 | D | S1 `SyncRead` |
 | E6 | 핵심 | `turn_host.rs:157,165,171-187` | `for_turn`/`recorded_execution` | `resolve(execution=true)` → 기록 | Bound 일치면 Herdr/거절, 그 밖 Tmux | A + P2-2(검증 증거) | S2 `Launch`, S1 `Turn` |
 | E7 | 핵심 | `turn_host.rs:191` | `for_observation` | `resolve(false)`, 기록 안 함 | E6과 같음 | A(같은 판정) | — |
 | E8 | 핵심 | `turn_host.rs:200-252` | `resolve` | 자기 boot → configured. 스레드: `is_live_thread_endpoint`(`:255`) Bound만 configured. 행 오류 → 거절. Herdr 흔적 → `HostedHerdrUnconfigured`(`:239-241`). 그 밖 **Tmux(`:242`)** | Tmux | **A: 판정 지점**(§5) | S2 `Launch`, `Rejudge` |
@@ -167,7 +167,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E74 | 서버 교체 | `discord/recovery_engine/herdr_server_replaced.rs:27-44`(호출 `:35,:42,:177`; `recovery_engine/herdr_row_end.rs:171`; `herdr_row_end/owner.rs:67,88,96`; `intake_gate/stale_turn.rs:323`) | `local_endpoint`/`demand`/`ensure_server`/`recover` | `herdr_consent::endpoint`(자기) | demand no-op, hold 없음 | C(Q8) | 모델 밖 |
 | E75 | 재시작 probe | `recovery_engine/tmux_probe.rs:127`; `herdr_row_end.rs:78`; `herdr_reader.rs:189` | `hosted_provider` | provider 스위치만 | 채널 무관 | B | — |
 | E76 | thread_gc | `dispatched_sessions/hosted_cleanup/thread_gc.rs:50-96`; `src/db/dispatched_sessions/thread_gc.rs:55-75,92-118`; `migrations/postgres/0131_sessions_hosted_execution.sql:7` | `gc_stale_thread_sessions_retiring_pg` | tmux Missing ∧ deletable(NULL 또는 retired) | Bound/Pending 행은 지우지 않음 | B(Retired만 지움) | S2 `Gc` |
-| E77 | selector 지움 | `src/db/dispatched_sessions.rs:2086,2123` | `clear_stale_session_id_pg`/`clear_session_id_by_key_pg` | 설정 채널 목록 vs 행 채널 | 행 모양에 따라 다름 | Q2(selector 출처) | 모델 밖 |
+| E77 | selector 지움 | `src/db/dispatched_sessions.rs,2123` | `clear_stale_session_id_pg`/`clear_session_id_by_key_pg` | 설정 채널 목록 vs 행 채널 | 행 모양에 따라 다름 | Q2(selector 출처) | 모델 밖 |
 | E78 | 슬롯 리셋 | `auto_queue/runtime.rs:389-392,498-507`(호출 `:248`; `dispatches/discord_delivery/transport.rs:648`; `orchestration.rs:758,775`; `auto_queue/control_routes.rs:65`) | `filter_safe_slot_thread_reset_targets` | `host_decision_for_rows` | Bound → Herdr → **건너뜀**, Pending → Hold → 건너뜀 | A?: Bound 자식 슬롯 회전(Q6) | S2 `SlotReset` |
 | E79 | 슬롯 리셋 | `auto_queue/runtime.rs:555-590` → `host_teardown_gate.rs:223` | `slot_thread_host_refusal` | keyed row gate | 행 기준 | B | S2 `SlotReset` |
 | E80 | 출력 | `discord/tui_prompt_relay.rs:754` | `owner_channel_for_tmux_session` | `runs_herdr` | JUDGED | D | S1 `SyncRead` |
@@ -193,7 +193,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 
 | # | 입력 출처 | 작성자 | 진입 file:line | 소유자·경로 | 호스트 판정 지점 | 첫 입력(세션 생성) 가능? | S2 뒤 기대 |
 |---|---|---|---|---|---|---|---|
-| I1 | 스레드에 친 Discord 메시지 | 사람 | `discord/router/intake_gate.rs:122`(부모 조회 `:230`, 관계 기록 `:239-246`) | `intake_dispatch.rs:230`(동의 `:236`) / `:605` / `:637` → `:787`(동의 재확인 `:804`) → `queue_io/input_owner/ingress.rs:407` → `provider_dispatch/owner_input.rs:165` → `intake_turn.rs:161` | `intake_turn/host_refusal.rs:19`, `herdr_consent/admission.rs:41-48`, `intake_turn.rs:1940` | 예(지금 tmux) | Herdr fresh + 첫 launch 허가 |
+| I1 | 스레드에 친 Discord 메시지 | 사람 | `discord/router/intake_gate.rs:122`(부모 조회 `:230`, 관계 기록 `:239-246`) | `intake_dispatch.rs:230`(동의 `:236`) / `:605` / `:637` → 동의 재확인(줄 번호는 이후 변경으로 이동) → `queue_io/input_owner/ingress.rs:407` → `provider_dispatch/owner_input.rs:165` → `intake_turn.rs:161` | `intake_turn/host_refusal.rs:19`, `herdr_consent/admission.rs:41-48`, `intake_turn.rs:1940` | 예(지금 tmux) | Herdr fresh + 첫 launch 허가 |
 | I2 | 스레드에 올라온 봇 메시지(dispatch 카드, 리뷰 후속, 알림) | announce·허용 봇 | 게시 `dispatches/discord_delivery/orchestration.rs:608`(스레드 생성 `:904`, 게시 `:926`, 재사용 `:816`). 수신 `intake_gate.rs:122`(봇 허용 `:374-386`, `:522`) | I1과 같음. 턴 중이면 큐에 넣음(`intake_gate.rs:950-991`) | I1과 같음 | 예. 슬롯 스레드 생성의 주 경로 | Herdr(fresh dispatch 스레드는 일반 `o_writer_ready` 경로. 개정 3 §2.1-2) |
 | I3 | 부모 채널에 온 dispatch를 스레드로 돌림 | announce 봇 | `intake_turn.rs:624` → `intake_turn/adk_thread.rs:82`(재사용 `:171`, 생성 `:234`) → `session_runtime.rs:407` | 부모에서 I1 뒤 `channel_id = route.target`(`intake_turn.rs:645`) | 동의·사전 판정은 **부모 ID**. 재사용은 `host_refusal.rs:67`. 최종 `intake_turn.rs:1940`(스레드) | 예 | Herdr. 부모 ID 판정 문제는 Q15 |
 | I4 | 바쁜 pane에 붙이는 legacy live 입력 | 사람·봇 | `intake_gate.rs:1012` → `intake_gate/busy_inject.rs:283,311` → `health/turn_deliver/inject.rs:492` | owner가 가지면 건너뜀(`busy_inject.rs:302`). `covers` false(부모 Herdr) | `inject.rs:440` → `host_defer_gate.rs:27,109` | 아니오 | Herdr 자식이면 owner 경로(#8114) |
@@ -205,7 +205,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | I10 | 클러스터 intake worker·보호 요청 정확 재시도 | 원 작성자 / 시스템 재생 | `intake_turn/worker_entry.rs:7,44,62,76,138` ← `gateway.rs:767` ← `turn_bridge/retry_state.rs:57` | owner 또는 `handle_text_message` | `intake_turn.rs:1940` | 예 | I1과 같음(중복 0: Q12) |
 | I11 | 실패한 resume의 이력 재시도 | 시스템(사용자 입력 재생) | `discord/turn_bridge/recovery_text.rs:765` ← `gateway.rs:724`, `retry_state.rs:44` | 내부 개입 → I6 | I6과 같음 | 예 | 〃 |
 | I12 | HTTP deliver `POST /api/agents/{id}/turn/deliver` | API를 쓴 사람 | `src/server/routes/agents_turn_deliver.rs:137` → `health/turn_deliver/prepared.rs:13,27` | `health/thread_turn.rs:79` `check_live` 필수 → `turn_deliver.rs:198` | `thread_turn.rs:148`(비스레드 `preflight.rs:20`) | 아니오(`thread_cold`) | Bound Herdr 자식에 주입 |
-| I13 | HTTP start(스레드 지정) | API 호출자 | `src/server/routes/agents.rs:858` → `agents_turn_target.rs:223,252,261` → `health/headless_turn.rs:503,525` | `router/message_handler/headless_turn.rs:35,222` → `owner_input.rs:713` | `thread_turn.rs:148` → `headless_turn/admission.rs:46-52` → `headless_turn.rs:993` | 아니오(`check_live`) | B |
+| I13 | HTTP start(스레드 지정) | API 호출자 | `src/server/routes/agents.rs:858` → `agents_turn_target.rs:223,252,261` → `health/headless_turn.rs,525` | `router/message_handler/headless_turn.rs:35,222` → `owner_input.rs:713` | `thread_turn.rs:148` → `headless_turn/admission.rs:46-52` → `headless_turn.rs:993` | 아니오(`check_live`) | B |
 | I14 | 루틴(스레드) | 루틴 스케줄러 | `routines/agent_executor/launch.rs:79,213,227`; `agent_executor.rs:1052`; `routines/agent_executor/owner_input.rs:165`; `health/consumer_ports.rs:130` → `health/headless_turn.rs:295,351` | owner(`InputOrigin::Routine`) 또는 legacy headless | `headless_turn.rs:157-159`, `admission.rs:51`, `headless_turn.rs:993` | 예(라벨 tmux 세션) | Q13(S1r과의 경계) |
 | I15 | 대상이 스레드인 예약 메시지 | 스케줄러 | `scheduled_messages.rs:361,443` → `consumer_ports.rs:130` | I14와 같음(`check_live` 없음) | `admission.rs:46-52`, `headless_turn.rs:993` | 예 | Q13 |
 | I16 | 스레드에서 친 `/restart`·`!restart` 시드 | 사람 명령 → 시스템 시드 | `discord/commands/restart.rs:370,395` → `:143` → entrypoints `:200` | `host_decision` `restart.rs:291` → headless/owner 시작 | `restart.rs:291`, `headless_turn.rs:993` | 예 | 실행 없는 스레드: E51 |
@@ -224,7 +224,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 
 ## 5. 증상 경로 — 18:12 launch 줄에서 거꾸로
 
-로그 줄: `[session-strategy] launch provider=claude tmux=AgentDesk-claude-adk-cc-t1570308839910412348 … resumed=false`. 부모 adk-cc는 `session_hosts.herdr.channels`에 있다(검증 사본 근거. 운영 설정은 읽지 않았다).
+로그 줄: `[session-strategy] launch provider=claude tmux=AgentDesk-claude-adk-cc-t<thread-id> … resumed=false`. 부모 adk-cc는 `session_hosts.herdr.channels`에 있다(검증 사본 근거. 운영 설정은 읽지 않았다).
 
 1. `src/services/claude_tui/session.rs:498-502`(`write_launch_script` `:475`)가 이 줄을 남긴다. `resumed`는 argv에 `--resume <id>`가 있는지로 정한다.
 2. 호출 경로: `claude_tui/session.rs:398` `prepare_claude_tui_launch_with_continuation_owner` ← `claude/tui_session_launch/prepared.rs:87-88`(`prepare`, `:18`) ← `claude/tui_session_launch.rs:136` ← `prepare_and_create_claude_tui_session`(`:67`) ← `claude.rs:1799`(`execute_streaming_local_tui_tmux`, `:1695`).

@@ -2,6 +2,8 @@ use super::super::runtime_store::worktrees_root;
 use super::restore_cwd::restore_thread_worktree_path_from_db;
 use super::*;
 use crate::services::git::GitCommand;
+use crate::services::git::worktree_cleanup::{Removal, cleanup, log_preserved};
+use std::path::Path;
 
 pub use crate::services::engine_runtime::session::WorktreeInfo;
 
@@ -301,73 +303,39 @@ fn worktree_has_unmerged_commits(wt_info: &WorktreeInfo) -> Result<bool, String>
 
 /// Clean up a git worktree after session ends.
 pub fn cleanup_git_worktree(pg_pool: Option<&sqlx::PgPool>, wt_info: &WorktreeInfo) {
-    let ts = chrono::Local::now().format("%H:%M:%S");
-
+    let path = Path::new(&wt_info.worktree_path);
     let has_changes = match worktree_has_local_changes(wt_info) {
         Ok(value) => value,
-        Err(err) => {
-            tracing::warn!(
-                "  [{ts}] ⚠ Could not inspect worktree {} for cleanup: {} — preserving",
-                wt_info.worktree_path,
-                err
-            );
+        Err(_) => {
+            log_preserved(path, "status_failed");
             return;
         }
     };
 
     let has_commits = match worktree_has_unmerged_commits(wt_info) {
         Ok(value) => value,
-        Err(err) => {
-            tracing::warn!(
-                "  [{ts}] ⚠ Could not inspect branch {} for cleanup: {} — preserving",
-                wt_info.branch_name,
-                err
-            );
+        Err(_) => {
+            log_preserved(path, "merge_check_failed");
             return;
         }
     };
 
     if has_changes || has_commits {
-        tracing::info!(
-            "  [{ts}] 🌿 Worktree {} has changes/unmerged commits — preserving until merge cleanup",
-            wt_info.worktree_path
-        );
-        tracing::info!(
-            "  [{ts}] 🌿 Branch: {} | Original: {}",
-            wt_info.branch_name,
-            wt_info.original_path
-        );
-    } else {
-        if let Err(err) = GitCommand::new()
-            .repo(&wt_info.original_path)
-            .args(["worktree", "remove"])
-            .arg(&wt_info.worktree_path)
-            .run_output()
-        {
-            tracing::warn!(
-                "  [{ts}] ⚠ Failed to remove worktree {}: {} — preserving DB session path",
-                wt_info.worktree_path,
-                err
-            );
-            return;
-        }
-
-        let branch_delete = GitCommand::new()
-            .repo(&wt_info.original_path)
-            .args(["branch", "-D"])
-            .arg(&wt_info.branch_name)
-            .run_output();
-        let _ = std::fs::remove_dir_all(&wt_info.worktree_path);
-        disconnect_sessions_for_worktree_path(pg_pool, &wt_info.worktree_path);
-        if let Err(err) = branch_delete {
-            tracing::warn!(
-                "  [{ts}] ⚠ Removed worktree {} but could not delete branch {}: {}",
-                wt_info.worktree_path,
-                wt_info.branch_name,
-                err
-            );
-        }
-        tracing::info!("  [{ts}] 🧹 Cleaned up worktree: {}", wt_info.worktree_path);
+        log_preserved(path, if has_changes { "dirty" } else { "unmerged" });
+        return;
+    }
+    let repo = Path::new(&wt_info.original_path);
+    if cleanup(path, Removal::Git(repo, false, Some(&wt_info.branch_name))).is_err() {
+        return;
+    }
+    let branch_delete = GitCommand::new()
+        .repo(repo)
+        .args(["branch", "-D"])
+        .arg(&wt_info.branch_name)
+        .run_output();
+    disconnect_sessions_for_worktree_path(pg_pool, &wt_info.worktree_path);
+    if let Err(error) = branch_delete {
+        tracing::warn!(branch = %wt_info.branch_name, %error, "could not remove worktree branch");
     }
 }
 

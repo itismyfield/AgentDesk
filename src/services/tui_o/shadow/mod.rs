@@ -10,13 +10,16 @@ pub mod unit_plan;
 
 pub mod tap;
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 pub const MAX_READ_BYTES: u64 = 1024 * 1024;
+pub const THINKING_LABEL_VERSION: u32 = 9;
+pub const THINKING_FENCE_REPAIR_VERSION: u32 = 10;
 /// Raised when unit identity, turn extraction or historical rules change; old samples do not mix.
-pub const IDENTITY_VERSION: u32 = 9;
+pub const IDENTITY_VERSION: u32 = THINKING_FENCE_REPAIR_VERSION;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +48,43 @@ pub struct UnitKey {
     pub provider: ShadowProvider,
     pub native_key: String,
     pub kind: UnitKind,
+}
+
+/// A borrowed unit identity with the same field order for hashing as `UnitKey`.
+#[derive(Clone, Copy, Hash)]
+pub(super) struct UnitKeyRef<'a> {
+    pub channel_id: u64,
+    pub provider: ShadowProvider,
+    pub native_key: &'a str,
+    pub kind: UnitKind,
+}
+
+impl<'a> From<&'a UnitKey> for UnitKeyRef<'a> {
+    fn from(key: &'a UnitKey) -> Self {
+        Self {
+            channel_id: key.channel_id,
+            provider: key.provider,
+            native_key: &key.native_key,
+            kind: key.kind,
+        }
+    }
+}
+
+impl UnitKeyRef<'_> {
+    pub(super) fn unit_hash(self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        self.hash(&mut hash);
+        hash.finish()
+    }
+
+    pub(super) fn into_owned(self) -> UnitKey {
+        UnitKey {
+            channel_id: self.channel_id,
+            provider: self.provider,
+            native_key: self.native_key.to_owned(),
+            kind: self.kind,
+        }
+    }
 }
 
 /// Transcript identity: a path is the same source only while dev/ino stay equal.

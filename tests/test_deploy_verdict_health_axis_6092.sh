@@ -30,8 +30,10 @@ expect_blocked() {
 
 echo "§1 the measured incident: two relay reasons and a queue depth together"
 
-INCIDENT='["relay_verdict_transport_unknown_claude_1479671298497183835","relay_verdict_unknown_codex_1479671301387059200","provider:codex:pending_queue_depth:4"]'
-expect_ready "the exact 2026-09-22 payload verifies instead of polling to the deadline" \
+SHARED_FIXTURE_CHANNEL_ID=9000000000000000001
+printf -v INCIDENT '["relay_verdict_transport_unknown_claude_%s","relay_verdict_unknown_codex_9000000000000000002","provider:codex:pending_queue_depth:4"]' \
+    "$SHARED_FIXTURE_CHANNEL_ID"
+expect_ready "the reconstructed 2026-09-22 payload verifies instead of polling to the deadline" \
     "$(body "$INCIDENT" true)"
 
 echo "§2 membership, not homogeneity: mixing two accepted classes stays accepted"
@@ -290,7 +292,8 @@ else
 fi
 # Nothing may build the set except through the wrapper, or a call site could
 # supply its own structural proof and drift from the body.
-for f in "$REPO_ROOT/scripts/deploy-release.sh" "$REPO_ROOT/scripts/deploy.sh" \
+PEER_VERDICT_SH="$REPO_ROOT/scripts/lib/deploy_peer_verdict.sh"
+for f in "$REPO_ROOT/scripts/deploy-release.sh" "$REPO_ROOT/scripts/deploy.sh" "$PEER_VERDICT_SH" \
     "$REPO_ROOT/scripts/_defaults.sh"; do
     [ -e "$f" ] || continue
     builders=$(grep -n "_health_json_deploy_nonblocking_ere " "$f" \
@@ -319,8 +322,7 @@ done
 HEALTHY_WITH_STALE='{"db":true,"dashboard":true,"server_up":true,"status":"healthy","ok":true,"degraded_reasons":["some_stale_reason"]}'
 expect_ready "a healthy body is ready whatever stale reasons it carries" "$HEALTHY_WITH_STALE"
 # The diagnostic must not classify reasons the health axis never refused.
-DEPLOY_SH="$REPO_ROOT/scripts/deploy-release.sh"
-diag=$(grep -n -B4 '_health_json_deploy_blocking_reasons' "$DEPLOY_SH" || true)
+diag=$(grep -n -B4 '_health_json_deploy_blocking_reasons' "$PEER_VERDICT_SH" || true)
 if grep -q 'health_ready' <<<"$diag" && grep -q 'degraded' <<<"$diag"; then
     pass "the timeout diagnostic runs only when the health axis refused a degraded body"
 else
@@ -329,8 +331,24 @@ fi
 
 echo "§10f a TUI O channel released to Legacy is not a deploy blocker; a halted one is"
 
+printf -v RELEASED '["tui_o:released:%s","tui_o:released:7"]' \
+    "$SHARED_FIXTURE_CHANNEL_ID"
+
+# Keep incident-derived fixtures free of live channel IDs.
+if jq -es '
+    def ids($prefix): map(select(startswith($prefix)) | ltrimstr($prefix));
+    "9000000000000000001" as $shared
+    | (.[0] | ids("relay_verdict_transport_unknown_claude_")) == [$shared]
+      and (.[0] | ids("relay_verdict_unknown_codex_")) == ["9000000000000000002"]
+      and (.[1] | ids("tui_o:released:") | sort) == ["7", $shared]
+' >/dev/null 2>&1 <<< "$INCIDENT"$'\n'"$RELEASED"; then
+    pass "relay and O release fixtures use the specified synthetic channel IDs"
+else
+    fail "relay and O release fixtures must use the specified synthetic channel IDs"
+fi
+
 expect_ready "released channels alone verify" \
-    "$(body '["tui_o:released:1479671298497183835","tui_o:released:7"]' true)"
+    "$(body "$RELEASED" true)"
 expect_ready "a released channel mixes with an accepted reason" \
     "$(body '["relay_verdict_unknown_codex_c1","tui_o:released:7"]' true)"
 expect_blocked "a halted channel blocks alongside released ones" \

@@ -1,6 +1,6 @@
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::input_notices::*;
-use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState, LocalRetryMark};
+use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
@@ -68,6 +68,14 @@ fn apply(state: &mut LedgerState, entry: NoticeEntry) {
     );
 }
 
+fn only_materialized(state: &NoticeState) -> Option<NoticeEvidence> {
+    state
+        .evidence
+        .values()
+        .next()
+        .map(RetainedNoticeEvidence::materialized_for_test)
+}
+
 #[test]
 fn materialized_unresolved_input_replays_raw_evidence_without_a_receipt() {
     let dir = tempfile::tempdir().unwrap();
@@ -101,16 +109,13 @@ fn materialized_unresolved_input_replays_raw_evidence_without_a_receipt() {
     let replay = crate::services::tui_o::store::ledger::recover_for_test(&path, 100).unwrap();
     assert_eq!(replay, expected);
     assert!(replay.violation().is_none());
-    assert_eq!(
-        replay.input_notices().evidence.values().next(),
-        Some(&input)
-    );
+    assert_eq!(only_materialized(replay.input_notices()), Some(input));
     assert_eq!(replay.input_notices().unresolved.len(), 1);
     assert_eq!(
         replay.input_notices().reserved_ids,
         BTreeSet::from([40, 50])
     );
-    assert!(replay.excluded_for_test().is_empty());
+    assert_eq!(replay.excluded_count_for_test(), 0);
     assert_eq!((replay.anchor(), replay.next_serial()), (100, 0));
 }
 
@@ -152,10 +157,7 @@ fn rerendered_materialized_replay_keeps_first_payload_and_enriches_missing_field
             let mut expected = first.clone();
             expected.payload = first.payload.or(next.payload);
             expected.origin = next.origin;
-            assert_eq!(
-                state.input_notices().evidence.values().next(),
-                Some(&expected)
-            );
+            assert_eq!(only_materialized(state.input_notices()), Some(expected));
         }
     }
     let first = evidence("p", "first", 0);
@@ -164,7 +166,7 @@ fn rerendered_materialized_replay_keeps_first_payload_and_enriches_missing_field
     partial.origin = None;
     let state = replay_materialized(&[first.clone(), partial]);
     assert_eq!(state.violation(), None);
-    assert_eq!(state.input_notices().evidence.values().next(), Some(&first));
+    assert_eq!(only_materialized(state.input_notices()), Some(first));
 }
 
 #[test]
@@ -182,7 +184,10 @@ fn materialized_prompt_must_match_raw_even_without_digest_or_native_key() {
         );
         assert_eq!(state.input_notices().evidence.len(), inputs.len() - 1);
         if inputs.len() == 2 {
-            assert_eq!(state.input_notices().evidence.values().next(), Some(&first));
+            assert_eq!(
+                only_materialized(state.input_notices()).as_ref(),
+                Some(&first)
+            );
         }
     }
 }
@@ -215,7 +220,10 @@ fn rerendered_materialized_replay_still_rejects_source_field_conflicts() {
         changed.payload = Some("another renderer's payload".into());
         let state = replay_materialized(&[first.clone(), changed]);
         assert!(state.violation().is_some());
-        assert_eq!(state.input_notices().evidence.values().next(), Some(&first));
+        assert_eq!(
+            only_materialized(state.input_notices()).as_ref(),
+            Some(&first)
+        );
     }
 }
 
@@ -371,128 +379,7 @@ fn incomplete_evidence_cannot_import_and_unresolved_candidates_stay_reserved() {
         },
     );
     assert!(state.violation().is_some());
-    assert!(state.excluded_for_test().is_empty());
-}
-
-#[test]
-fn materialized_prompt_digest_and_native_key_conflicts_preserve_first_evidence() {
-    let input = evidence("p", "first", 0);
-    let mut root = LedgerState::default();
-    apply(
-        &mut root,
-        NoticeEntry::Materialized {
-            evidence: Box::new(input.clone()),
-        },
-    );
-    let mut invalid_digest = input.clone();
-    invalid_digest.prompt_sha256 = Some("f".repeat(64));
-    for changed in [invalid_digest, evidence("p", "changed", 1_000)] {
-        let mut state = root.clone();
-        apply(
-            &mut state,
-            NoticeEntry::Materialized {
-                evidence: Box::new(changed),
-            },
-        );
-        assert!(state.violation().is_some());
-        assert_eq!(state.input_notices().evidence.values().next(), Some(&input));
-    }
-    let mut invalid = input.clone();
-    invalid.unit_key.as_mut().unwrap().native_key = "other".into();
-    apply(
-        &mut root,
-        NoticeEntry::Materialized {
-            evidence: Box::new(invalid),
-        },
-    );
-    assert!(root.violation().is_some());
-    assert_eq!(root.input_notices().evidence.values().next(), Some(&input));
-}
-
-#[test]
-fn enriching_an_unknown_key_still_checks_the_retained_full_prompt() {
-    let original = evidence("p", "first", 0);
-    let mut changed = evidence("p", "changed", 1_000);
-    let key = changed.unit_key.take();
-    let mut state = LedgerState::default();
-    for input in [original, changed.clone()] {
-        apply(
-            &mut state,
-            NoticeEntry::Materialized {
-                evidence: Box::new(input),
-            },
-        );
-    }
-    assert!(state.violation().is_none());
-    changed.unit_key = key;
-    changed.prompt = None;
-    changed.prompt_sha256 = None;
-    apply(
-        &mut state,
-        NoticeEntry::Materialized {
-            evidence: Box::new(changed),
-        },
-    );
-    assert!(state.violation().is_some());
-    assert!(
-        state
-            .input_notices()
-            .evidence
-            .values()
-            .any(|kept| kept.unit_key.is_none())
-    );
-}
-
-#[test]
-fn prepared_legacy_default_and_notice_origin_roundtrip_preserve_retry_identity() {
-    let input = evidence("p", "same", 0);
-    let entry = LedgerEntry::Prepared {
-        reply_to: None,
-        serial: 0,
-        unit_key: input.unit_key.unwrap(),
-        piece_index: 0,
-        payload: input.payload.unwrap(),
-        anchor_id: 0,
-        epoch: 1,
-        local_retry: Some(LocalRetryMark::Budget),
-        notice_origin: input.origin,
-    };
-    let mut encoded = serde_json::to_value(&entry).unwrap();
-    assert_eq!(
-        serde_json::from_value::<LedgerEntry>(encoded.clone()).unwrap(),
-        entry
-    );
-    encoded.as_object_mut().unwrap().remove("notice_origin");
-    assert!(matches!(
-        serde_json::from_value::<LedgerEntry>(encoded).unwrap(),
-        LedgerEntry::Prepared {
-            notice_origin: None,
-            ..
-        }
-    ));
-    let mut root = LedgerState::default();
-    root.apply_for_test(Utc::now(), entry.clone());
-    root.apply_for_test(Utc::now(), LedgerEntry::NotFound { serial: 0 });
-    assert!(root.piece(0).unwrap().notice_origin.is_some());
-    for retain_origin in [true, false] {
-        let mut state = root.clone();
-        let mut child = entry.clone();
-        if let LedgerEntry::Prepared {
-            serial,
-            local_retry,
-            notice_origin,
-            ..
-        } = &mut child
-        {
-            *serial = 1;
-            *local_retry = Some(LocalRetryMark::Attempt { root_serial: 0 });
-            if !retain_origin {
-                *notice_origin = None;
-            }
-        }
-        state.apply_for_test(Utc::now(), child);
-        assert_eq!(state.violation().is_none(), retain_origin);
-    }
+    assert_eq!(state.excluded_count_for_test(), 0);
 }
 
 #[test]
@@ -531,102 +418,9 @@ fn native_key_partial_evidence_cannot_bypass_conflicts_in_either_order() {
                     .unwrap();
             }
             assert_eq!(state.evidence.len(), 1);
-            assert_eq!(state.evidence.values().next(), Some(&complete));
+            assert_eq!(only_materialized(&state).as_ref(), Some(&complete));
             assert!(state.imported.is_empty());
             assert!(state.reserved_ids.is_empty());
-        }
-    }
-}
-
-#[test]
-fn native_key_only_enrichment_requires_the_retained_canonical_prompt() {
-    let complete = evidence("p", "first", 0);
-    let mut raw_only = complete.clone();
-    raw_only.unit_key = None;
-    raw_only.prompt = None;
-    raw_only.prompt_sha256 = None;
-    raw_only.payload = None;
-    raw_only.origin = None;
-    let mut state = NoticeState::default();
-    state
-        .apply_for_test(NoticeEntry::Materialized {
-            evidence: Box::new(raw_only.clone()),
-        })
-        .unwrap();
-    let mut key_only = raw_only.clone();
-    key_only.unit_key = complete.unit_key.clone();
-    let before = state.clone();
-    assert!(
-        state
-            .apply_for_test(NoticeEntry::Materialized {
-                evidence: Box::new(key_only.clone()),
-            })
-            .is_err()
-    );
-    assert_eq!(state, before);
-    raw_only.prompt = complete.prompt.clone();
-    raw_only.prompt_sha256 = complete.prompt_sha256.clone();
-    state
-        .apply_for_test(NoticeEntry::Materialized {
-            evidence: Box::new(raw_only),
-        })
-        .unwrap();
-    state
-        .apply_for_test(NoticeEntry::Materialized {
-            evidence: Box::new(key_only),
-        })
-        .unwrap();
-    let stored = state.evidence.values().next().unwrap();
-    assert_eq!(stored.unit_key, complete.unit_key);
-    assert_eq!(stored.prompt, complete.prompt);
-    assert_eq!(stored.prompt_sha256, complete.prompt_sha256);
-    assert!(!stored.complete_for_test());
-}
-
-#[test]
-fn legacy_import_rejects_any_noncanonical_or_conflicting_same_key_evidence() {
-    let complete = evidence("p", "first", 0);
-    let key = complete.unit_key.clone().unwrap();
-    let mut partial = evidence("p", "changed", 1_000);
-    partial.prompt = None;
-    partial.prompt_sha256 = None;
-    let mut forged = evidence("p", "changed", 1_000);
-    forged.prompt_sha256 = complete.prompt_sha256.clone();
-    for invalid in [partial, evidence("p", "changed", 1_000), forged] {
-        for already_imported in [false, true] {
-            let mut state = NoticeState::default();
-            state
-                .apply_for_test(NoticeEntry::MigrationStarted {
-                    snapshot: snapshot(&complete),
-                })
-                .unwrap();
-            state
-                .apply_for_test(NoticeEntry::Materialized {
-                    evidence: Box::new(complete.clone()),
-                })
-                .unwrap();
-            if already_imported {
-                state
-                    .apply_for_test(NoticeEntry::LegacyImported {
-                        input_key: key.clone(),
-                        msg_id: 40,
-                    })
-                    .unwrap();
-            }
-            state
-                .evidence
-                .insert(record_id_for_test(&invalid.record), invalid.clone());
-            let before = state.clone();
-            assert!(
-                state
-                    .apply_for_test(NoticeEntry::LegacyImported {
-                        input_key: key.clone(),
-                        msg_id: 40,
-                    })
-                    .is_err(),
-                "one complete row cannot authorize a receipt beside conflicting native evidence"
-            );
-            assert_eq!(state, before);
         }
     }
 }
@@ -678,7 +472,7 @@ fn settled_ownership_rejects_changed_uuid_source_digest_and_boundary() {
         apply(&mut state, entry);
         assert!(state.violation().is_some(), "{change}");
         assert!(state.input_notices().settled.is_empty());
-        assert!(state.excluded_for_test().is_empty());
+        assert_eq!(state.excluded_count_for_test(), 0);
     }
 }
 

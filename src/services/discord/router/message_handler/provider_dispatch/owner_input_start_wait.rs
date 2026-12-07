@@ -1,15 +1,19 @@
 //! Exact host observation for a queued start and its held-front watch.
 use super::{
-    ChannelId, ChannelMailboxHandle, FrontClaim, ProviderKind, Screen, Shared, TurnHost, Value,
-    claude_handoff, owned_busy::dead_bound, start_target,
+    ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
+    Value, claude_handoff, owned_busy::dead_bound, start_target,
 };
+use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
 pub(super) enum Observed {
     Legacy,
     Refused,
     Native(Screen),
-    /// The dead-Bound recovery left the execution's row for a later look, for this reason.
-    Unrecovered(String),
+    /// The dead-Bound recovery left the execution's row for a later look.
+    Unrecovered {
+        reason: String,
+        held_reason: Option<&'static str>,
+    },
     /// This owner can never recover the channel's Bound execution.
     Reject(String),
 }
@@ -18,7 +22,7 @@ impl Observed {
     pub(super) fn native(self) -> Option<Screen> {
         match self {
             Self::Native(screen) => Some(screen),
-            Self::Unrecovered(_) => Some(Screen::Unknown),
+            Self::Unrecovered { .. } => Some(Screen::Unknown),
             Self::Legacy | Self::Refused | Self::Reject(_) => None,
         }
     }
@@ -34,6 +38,39 @@ impl super::Wait {
     }
 }
 
+pub(super) async fn note_wait(
+    cause: Option<Screen>,
+    shared: &Shared,
+    channel: ChannelId,
+    (mailbox, front): (&ChannelMailboxHandle, &Front),
+    context: Option<&Value>,
+) {
+    let Some(cause) = cause else { return };
+    super::held_watch::readiness::start_clock(mailbox, channel.get(), front, cause).await;
+    let Some(context) = context.filter(|context| context["origin"] == "routine") else {
+        return;
+    };
+    let reason = match cause {
+        Screen::Ready => return,
+        Screen::Blocked => "screen_blocked",
+        Screen::ActiveTurn => "active_turn",
+        Screen::Gone => "pane_gone",
+        Screen::Unknown => "readiness_unknown",
+    };
+    use super::super::super::super::turn_start::discord_turn_id;
+    let turn_id = discord_turn_id(
+        channel,
+        poise::serenity_prelude::MessageId::new(front.1.message_id),
+    );
+    observe_agent_start(
+        shared.pg_pool.as_ref(),
+        context.get("metadata"),
+        &turn_id,
+        AgentObservation::Wait(reason),
+    )
+    .await;
+}
+
 /// The durable hold a start reads before any reserve: a prior process's Herdr row or an unread one
 /// is unproven (`Unknown`) and read first; any other row AgentDesk did not start is a turn's.
 pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Screen> {
@@ -44,7 +81,7 @@ pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Scre
     }
     load_inflight_state_read_only(provider, channel)
         .is_some_and(|row| row.turn_source != TurnSource::Managed)
-        .then_some(Screen::Blocked)
+        .then_some(Screen::ActiveTurn)
 }
 
 /// A removal (including an archive) re-runs normal admission, regardless of which recovery
@@ -122,18 +159,18 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
         matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
     });
     let host = TurnHost::Herdr(plan);
-    let (screen, logical) = if *provider != ProviderKind::Claude {
+    let (screen, logical, held_reason) = if *provider != ProviderKind::Claude {
         use crate::services::discord::turn_presence::activity::{Activity, activity_now};
         let screen = match activity_now(shared, provider, channel).await.activity {
             Activity::Idle => Screen::Ready,
-            Activity::Busy => Screen::Blocked,
+            Activity::Busy => Screen::ActiveTurn,
             Activity::Unknown => Screen::Unknown,
         };
         let alive = match screen {
-            Screen::Ready | Screen::Blocked if bound => execution_alive(&host).await,
+            Screen::Ready | Screen::ActiveTurn if bound => execution_alive(&host).await,
             _ => true,
         };
-        (live_rollout(screen, bound, alive), None)
+        (live_rollout(screen, bound, alive), None, None)
     } else {
         let logical = match bound {
             true => match start_target(shared, channel, context).await {
@@ -148,10 +185,10 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
             claude_handoff::observe_busy(channel.get(), named, &host, &shared.token_hash);
         let screen = match observation.state() {
             BusyState::Idle => Screen::Ready,
-            BusyState::Busy => Screen::Blocked,
+            BusyState::Busy => Screen::ActiveTurn,
             BusyState::Held | BusyState::Legacy => Screen::Unknown,
         };
-        (screen, logical)
+        (screen, logical, observation.held_reason())
     };
     // Ready or Busy is a live execution's read here (Claude's reader checks it first); anything
     // else on a Bound row may be a dead one.
@@ -172,7 +209,10 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
         Ok(()) => Observed::Native(Screen::Ready),
         Err(dead_bound::DeadBound::Refused(reason)) => Observed::Reject(reason),
         Err(dead_bound::DeadBound::Reobserve(reason) | dead_bound::DeadBound::Retry(reason)) => {
-            Observed::Unrecovered(reason)
+            Observed::Unrecovered {
+                reason,
+                held_reason,
+            }
         }
     }
 }
@@ -181,7 +221,7 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
 /// row it counts only while that execution is alive.
 fn live_rollout(screen: Screen, bound: bool, alive: bool) -> Screen {
     match screen {
-        Screen::Ready | Screen::Blocked if bound && !alive => Screen::Unknown,
+        Screen::Ready | Screen::ActiveTurn if bound && !alive => Screen::Unknown,
         screen => screen,
     }
 }
@@ -232,8 +272,11 @@ pub(super) fn wait(
     let cause = match observed {
         Observed::Native(Screen::Ready) => return super::Wait::Go,
         Observed::Reject(reason) => return super::Wait::Reject(reason),
-        Observed::Unrecovered(reason) => {
-            note(channel, &reason, &mut said);
+        Observed::Unrecovered {
+            reason,
+            held_reason,
+        } => {
+            note(channel, &reason, held_reason, &mut said);
             Screen::Unknown
         }
         Observed::Native(screen) => screen,
@@ -243,8 +286,12 @@ pub(super) fn wait(
     let read = move || {
         tokio::runtime::Handle::current().block_on(async {
             let observed = observe(&shared, channel, &context).await;
-            if let Observed::Unrecovered(reason) = &observed {
-                note(channel, reason, &mut said);
+            if let Observed::Unrecovered {
+                reason,
+                held_reason,
+            } = &observed
+            {
+                note(channel, reason, *held_reason, &mut said);
             }
             observed.native().unwrap_or(Screen::Ready)
         })
@@ -252,12 +299,18 @@ pub(super) fn wait(
     super::Wait::Watch(cause, Box::new(read))
 }
 
-/// A waiting recovery's reason reaches info once per change; a repeated one stays at debug.
-fn note(channel: ChannelId, reason: &str, said: &mut Option<String>) {
-    if said.as_deref() == Some(reason) {
+/// Changes to either waiting reason reach info; a repeated pair stays at debug.
+fn note(
+    channel: ChannelId,
+    reason: &str,
+    held_reason: Option<&'static str>,
+    said: &mut Option<(String, Option<&'static str>)>,
+) {
+    if said.as_ref().map(|(reason, held)| (reason.as_str(), *held)) == Some((reason, held_reason)) {
         tracing::debug!(
             channel_id = channel.get(),
             reason,
+            held_reason,
             "start dead-Bound recovery waits"
         );
         return;
@@ -265,9 +318,10 @@ fn note(channel: ChannelId, reason: &str, said: &mut Option<String>) {
     tracing::info!(
         channel_id = channel.get(),
         reason,
+        held_reason,
         "start dead-Bound recovery waits"
     );
-    *said = Some(reason.to_string());
+    *said = Some((reason.to_string(), held_reason));
 }
 
 /// A claimed start whose Bound execution this owner can never recover: its originals go with a

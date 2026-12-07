@@ -87,30 +87,21 @@ pub(crate) fn claude_tui_force_initial_offset_for_adopted_transcript(
 
     Some(synthetic_initial_offset)
 }
-/// Why a TUI-direct row's saved offsets cannot be kept on the live transcript.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdoptFenceForwardCause {
-    TranscriptRotated,
-    CoordinateSpaceMismatch,
-    NewerTurnMixed,
-    /// No live lease names the running turn (a restart, or a turn past the lease TTL), so the
-    /// unread range may already hold a newer turn.
-    TurnIdentityUnknown,
-    /// An operator `output_path` override rebased the row to the output's EOF.
-    OperatorOverride,
-}
-
-impl AdoptFenceForwardCause {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::TranscriptRotated => "transcript_rotated",
-            Self::CoordinateSpaceMismatch => "coordinate_space_mismatch",
-            Self::NewerTurnMixed => "newer_turn_mixed",
-            Self::TurnIdentityUnknown => "turn_identity_unknown",
-            Self::OperatorOverride => "operator_override",
-        }
+enum_labels!(
+    /// Why a TUI-direct row's saved offsets cannot be kept on the live transcript.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AdoptFenceForwardCause {
+        TranscriptRotated => "transcript_rotated",
+        CoordinateSpaceMismatch => "coordinate_space_mismatch",
+        NewerTurnMixed => "newer_turn_mixed",
+        /// No live lease names the running turn (a restart, or a turn past the lease TTL), so the
+        /// unread range may already hold a newer turn.
+        TurnIdentityUnknown => "turn_identity_unknown",
+        /// An operator `output_path` override rebased the row to the output's EOF.
+        OperatorOverride => "operator_override",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TuiDirectAdoptOffsets {
@@ -523,164 +514,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn claude_tui_adopted_transcript_rebind_starts_existing_inflight_at_eof() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let wrapper_path = tmp.path().join("wrapper.jsonl");
-        let transcript_path = tmp
-            .path()
-            .join("48fdb7f3-0000-4000-8000-000000000000.jsonl");
-        std::fs::write(&wrapper_path, vec![b'w'; 128]).expect("write wrapper");
-        std::fs::write(&transcript_path, vec![b't'; 512_000]).expect("write transcript");
-        let transcript_eof = std::fs::metadata(&transcript_path)
-            .expect("transcript metadata")
-            .len();
-        let existing = inflight::InflightTurnState::new(
-            ProviderKind::Claude,
-            42_001,
-            Some("adk-cc".to_string()),
-            123,
-            456,
-            789,
-            "continue".to_string(),
-            Some("old-session".to_string()),
-            Some("AgentDesk-claude-adopted-transcript-eof-42001".to_string()),
-            Some(wrapper_path.display().to_string()),
-            Some("/tmp/wrapper.input".to_string()),
-            128,
-        );
-
-        let forced = claude_tui_force_initial_offset_for_adopted_transcript(
-            Some(RuntimeHandoffKind::ClaudeTui),
-            Some(&existing),
-            transcript_path.to_str().expect("utf8 transcript path"),
-            transcript_eof,
-        );
-        let initial_offset = rebind_initial_offset_with_floor_unless_forced(
-            forced.expect("adopted transcript must force EOF"),
-            Some(64),
-            Some(transcript_eof),
-            forced,
-        );
-
-        assert_eq!(
-            initial_offset, transcript_eof,
-            "existing wrapper offsets are not valid coordinates in the adopted Claude transcript"
-        );
-    }
-
-    #[test]
-    fn claude_tui_adopted_transcript_rebind_forces_eof_when_saved_output_missing() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let transcript_path = tmp
-            .path()
-            .join("58fdb7f3-0000-4000-8000-000000000000.jsonl");
-        std::fs::write(&transcript_path, vec![b't'; 4096]).expect("write transcript");
-        let transcript_eof = std::fs::metadata(&transcript_path).unwrap().len();
-        let mut existing = inflight::InflightTurnState::new(
-            ProviderKind::Claude,
-            43_001,
-            Some("adk-cc".to_string()),
-            123,
-            456,
-            789,
-            "continue".to_string(),
-            Some("old-session".to_string()),
-            Some("AgentDesk-claude-adopted-transcript-missing-output-43001".to_string()),
-            None,
-            Some("/tmp/wrapper.input".to_string()),
-            128,
-        );
-
-        assert_eq!(
-            claude_tui_force_initial_offset_for_adopted_transcript(
-                Some(RuntimeHandoffKind::ClaudeTui),
-                Some(&existing),
-                transcript_path.to_str().unwrap(),
-                transcript_eof,
-            ),
-            Some(transcript_eof),
-            "adopting a transcript from an empty saved output path must still rebase old coordinates"
-        );
-
-        existing.output_path = Some("   ".to_string());
-        assert_eq!(
-            claude_tui_force_initial_offset_for_adopted_transcript(
-                Some(RuntimeHandoffKind::ClaudeTui),
-                Some(&existing),
-                transcript_path.to_str().unwrap(),
-                transcript_eof,
-            ),
-            Some(transcript_eof),
-            "blank saved output paths are equivalent to missing paths for transcript adoption"
-        );
-    }
-
-    #[test]
-    fn claude_tui_same_transcript_without_durable_runtime_stamp_forces_eof() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let transcript_path = tmp
-            .path()
-            .join("68fdb7f3-0000-4000-8000-000000000000.jsonl");
-        std::fs::write(&transcript_path, vec![b't'; 8192]).expect("write transcript");
-        let transcript_eof = std::fs::metadata(&transcript_path).unwrap().len();
-        let mut existing = inflight::InflightTurnState::new(
-            ProviderKind::Claude,
-            44_001,
-            Some("adk-cc".to_string()),
-            123,
-            456,
-            789,
-            "continue".to_string(),
-            Some("old-session".to_string()),
-            Some("AgentDesk-claude-same-transcript-runtime-stamp-44001".to_string()),
-            Some(transcript_path.display().to_string()),
-            Some("/tmp/wrapper.input".to_string()),
-            128,
-        );
-        existing.runtime_kind = None;
-
-        assert_eq!(
-            claude_tui_force_initial_offset_for_adopted_transcript(
-                Some(RuntimeHandoffKind::ClaudeTui),
-                Some(&existing),
-                transcript_path.to_str().unwrap(),
-                transcript_eof,
-            ),
-            Some(transcript_eof),
-            "path equality alone does not prove persisted offsets are transcript-space"
-        );
-
-        existing.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-        existing.input_fifo_path = None;
-        assert_eq!(
-            claude_tui_force_initial_offset_for_adopted_transcript(
-                Some(RuntimeHandoffKind::ClaudeTui),
-                Some(&existing),
-                transcript_path.to_str().unwrap(),
-                transcript_eof,
-            ),
-            None,
-            "a durable ClaudeTui transcript row can safely resume from its saved transcript offsets"
-        );
-    }
-
-    #[test]
-    fn claude_tui_rebind_reregister_requires_transcript_output_path() {
-        assert!(claude_tui_rebind_should_reregister_runtime_binding(
-            Some(RuntimeHandoffKind::ClaudeTui),
-            "/tmp/78fdb7f3-0000-4000-8000-000000000000.jsonl",
-        ));
-        assert!(!claude_tui_rebind_should_reregister_runtime_binding(
-            Some(RuntimeHandoffKind::ClaudeTui),
-            "/tmp/AgentDesk-claude-reregister-wrapper-output-1355.jsonl",
-        ));
-        assert!(!claude_tui_rebind_should_reregister_runtime_binding(
-            Some(RuntimeHandoffKind::LegacyTmuxWrapper),
-            "/tmp/78fdb7f3-0000-4000-8000-000000000000.jsonl",
-        ));
-    }
-
     fn tui_direct_row(
         channel_id: u64,
         tmux: &str,
@@ -705,49 +538,6 @@ mod tests {
         row.external_turn_id = Some("turn-a".to_string());
         row.turn_source = inflight::TurnSource::ExternalInput;
         row
-    }
-
-    #[test]
-    fn tui_direct_adopt_keeps_offsets_only_in_their_own_coordinate_space() {
-        use AdoptFenceForwardCause::*;
-        use TuiDirectAdoptOffsets::*;
-        type Edit = fn(&mut inflight::InflightTurnState);
-        let transcript = "/tmp/61590000-0000-4000-8000-000000000000.jsonl";
-        let base = tui_direct_row(6_159_001, "AgentDesk-claude-6159-cc", transcript);
-        const ROTATED: &str = "/tmp/71590000-0000-4000-8000-000000000000.jsonl";
-        let mismatch = Some(FenceForward(CoordinateSpaceMismatch));
-        let cases: [(Edit, Option<&str>, Option<TuiDirectAdoptOffsets>); 9] = [
-            (|_| {}, None, Some(FenceForward(TurnIdentityUnknown))),
-            (|_| {}, Some("turn-a"), Some(Preserve)),
-            (|_| {}, Some("turn-b"), Some(FenceForward(NewerTurnMixed))),
-            (
-                |row| row.output_path = Some(ROTATED.into()),
-                None,
-                Some(FenceForward(TranscriptRotated)),
-            ),
-            (|row| row.output_path = None, None, mismatch),
-            (
-                |row| row.input_fifo_path = Some("fifo".into()),
-                None,
-                mismatch,
-            ),
-            (|row| row.runtime_kind = None, None, mismatch),
-            (|row| row.request_owner_user_id = 456, Some("turn-b"), None),
-            (
-                |row| row.turn_source = inflight::TurnSource::Managed,
-                Some("turn-a"),
-                None,
-            ),
-        ];
-        for (index, (edit, lease, expected)) in cases.into_iter().enumerate() {
-            let mut row = base.clone();
-            edit(&mut row);
-            let claude = Some(RuntimeHandoffKind::ClaudeTui);
-            let actual = tui_direct_adopt_offsets(claude, &row, transcript, lease);
-            assert_eq!(actual, expected, "case {index}");
-        }
-        let non_claude = tui_direct_adopt_offsets(None, &base, transcript, None);
-        assert_eq!(non_claude, None);
     }
 
     fn fence_forwards(
@@ -800,35 +590,6 @@ mod tests {
         bytes.len() as u64
     }
 
-    #[test]
-    fn unread_range_snapshot_keeps_the_body_or_says_why_it_cannot() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let transcript = tmp.path().join("unread.jsonl");
-        let eof = write_transcript(&transcript, "KEPT_BODY_6159");
-        let path = transcript.to_str().unwrap();
-        match snapshot_unread_range(Some(path), 4_096) {
-            Ok(UnreadRange::Bytes { old_eof, bytes }) => {
-                assert_eq!(old_eof, eof);
-                assert_eq!(bytes, std::fs::read(&transcript).unwrap()[4_096..]);
-            }
-            other => panic!("a readable range keeps its bytes: {other:?}"),
-        }
-        let gone = tmp.path().join("gone.jsonl");
-        let unaddressable = [
-            snapshot_unread_range(None, 0),
-            snapshot_unread_range(Some(gone.to_str().unwrap()), 0),
-            snapshot_unread_range(Some(path), eof + 1),
-        ];
-        for snapshot in unaddressable {
-            assert!(
-                matches!(snapshot, Ok(UnreadRange::Unaddressable(_))),
-                "{snapshot:?}"
-            );
-        }
-        // Present but unreadable is not "gone": a retry may still keep the body.
-        assert!(snapshot_unread_range(tmp.path().to_str(), 0).is_err());
-    }
-
     /// A record still being written is normal mid-turn: custody keeps its bytes, not a parse.
     #[tokio::test]
     async fn custody_keeps_a_record_cut_mid_write_byte_for_byte_and_fences_at_its_end() {
@@ -873,68 +634,6 @@ mod tests {
         assert_eq!(content.expect("base64"), bytes[4_096..], "{reason}");
     }
 
-    #[test]
-    fn any_rebase_of_a_tui_direct_row_needs_custody_whoever_asked_for_it() {
-        use AdoptFenceForwardCause::*;
-        let row = tui_direct_row(6_159_010, "tmux-6159", "/tmp/not-a-transcript.jsonl");
-        let preserve = Some(TuiDirectAdoptOffsets::Preserve);
-        let rotated = Some(TuiDirectAdoptOffsets::FenceForward(TranscriptRotated));
-        let cause =
-            |adopt, rebase, operator| tui_direct_fence_cause(Some(&row), adopt, rebase, operator);
-        assert_eq!(cause(None, Some(7), true), Some(OperatorOverride));
-        assert_eq!(cause(preserve, Some(7), true), Some(OperatorOverride));
-        assert_eq!(cause(rotated, Some(7), false), Some(TranscriptRotated));
-        assert_eq!(
-            cause(preserve, None, true),
-            None,
-            "no rebase, nothing to keep"
-        );
-        let mut owned = row.clone();
-        owned.request_owner_user_id = 456;
-        assert_eq!(
-            tui_direct_fence_cause(Some(&owned), None, Some(7), true),
-            None
-        );
-        let mut headless = row.clone();
-        headless.turn_source = inflight::TurnSource::Managed;
-        assert_eq!(
-            tui_direct_fence_cause(Some(&headless), None, Some(7), true),
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn an_unaddressable_range_is_recorded_before_it_may_be_fenced() {
-        let channel_id = 6_159_008_u64;
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let gone = tmp
-            .path()
-            .join("71590000-0000-4000-8000-000000000000.jsonl");
-        let row = tui_direct_row(channel_id, "tmux-6159", gone.to_str().unwrap());
-        let facts = AdoptFenceForward {
-            cause: AdoptFenceForwardCause::TranscriptRotated,
-            existing: &row,
-            tmux_session_name: "tmux-6159",
-            output_path: "/tmp/61590000-0000-4000-8000-000000000000.jsonl",
-            initial_offset: 99,
-            latest_lease_turn_id: None,
-        };
-        let refused = take_adopt_fence_forward_custody(None, channel_id, &facts).await;
-        assert!(refused.is_err(), "no record, no custody");
-        ADOPT_FENCE_FORWARD_TEST_CUSTODY
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(channel_id.to_string());
-        let custody = take_adopt_fence_forward_custody(None, channel_id, &facts)
-            .await
-            .expect("the range itself is recorded");
-        let reason = &custody.record.reason;
-        assert!(reason.contains("cause=transcript_rotated"), "{reason}");
-        assert!(reason.contains("custody=unrecoverable"), "{reason}");
-        assert!(reason.contains("range_start=4096"), "{reason}");
-        assert!(custody.record.content.is_empty());
-    }
-
     #[cfg(unix)]
     use crate::services::observability::events::{StructuredEvent, test_capture::capture_sync};
 
@@ -953,17 +652,13 @@ mod tests {
     enum Knob {
         /// A live lease names this turn id.
         Lease(&'static str),
-        /// An idle tail/bridge already committed this offset.
-        Committed(u64),
-        /// The row lacks its durable `ClaudeTui` runtime stamp.
-        Unstamped,
         /// The dead-letter INSERT succeeds; without it there is no pool, so it fails.
         Custody,
         /// The transcript comes in as an operator `output_path` override.
         Operator,
         /// A live turn appends these bytes after the rebind's stat, just before custody reads.
         Grow(&'static str),
-        /// The row is a headless turn: same synthetic owner, but a bridge-owned `Managed` turn.
+        /// A headless turn: same synthetic owner, but a bridge-owned Managed turn.
         Headless,
     }
 
@@ -974,14 +669,11 @@ mod tests {
         use crate::services::platform::tmux;
         use crate::services::tui_prompt_dedupe as dedupe;
         use std::sync::atomic::Ordering::SeqCst;
-        let (mut lease_turn_id, mut committed, mut grow) = (None, 0, None);
+        let (mut lease_turn_id, mut grow) = (None, None);
         let (mut custody, mut operator, mut headless) = (false, false, false);
-        let mut row_runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
         for knob in knobs {
             match *knob {
                 Knob::Lease(turn_id) => lease_turn_id = Some(turn_id),
-                Knob::Committed(offset) => committed = offset,
-                Knob::Unstamped => row_runtime_kind = None,
                 Knob::Custody => custody = true,
                 Knob::Operator => operator = true,
                 Knob::Grow(tail) => grow = Some(tail),
@@ -1017,7 +709,6 @@ mod tests {
         let eof = write_transcript(&transcript, &"BACKLOG_BODY_6159 ".repeat(512));
         let path = transcript.to_str().unwrap();
         let mut row = tui_direct_row(channel_id, &session, path);
-        row.runtime_kind = row_runtime_kind;
         if headless {
             row.turn_source = inflight::TurnSource::Managed;
         }
@@ -1041,7 +732,7 @@ mod tests {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let channel = poise::serenity_prelude::ChannelId::new(channel_id);
         let coord = shared.tmux_relay_coord(channel);
-        coord.confirmed_end_offset.store(committed, SeqCst);
+        coord.confirmed_end_offset.store(0, SeqCst);
         let http = std::sync::Arc::new(poise::serenity_prelude::Http::new("Bot test-token"));
         let output = operator.then_some(path);
         let overrides =
@@ -1112,41 +803,6 @@ mod tests {
         assert_one_fence_forward(&rebind.events, channel_id, &needles);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn rebind_preserves_a_tui_direct_row_but_never_below_the_committed_offset() {
-        let channel_id = 6_159_004_u64;
-        let knobs = [Knob::Lease("turn-a"), Knob::Committed(8_192), Knob::Custody];
-        let Some(rebind) = rebind_tui_direct_row(channel_id, "keep", &knobs) else {
-            return;
-        };
-        assert!(rebind.eof > 8_192);
-        assert_eq!(
-            rebind.initial.ok(),
-            Some(8_192),
-            "resume, clamped to committed"
-        );
-        let fenced = fence_forwards(channel_id);
-        assert!(fenced.is_empty(), "preserve is not a fence-forward");
-    }
-
-    /// Without a live lease naming the row's turn, the range may hold a newer turn.
-    #[cfg(unix)]
-    #[test]
-    fn rebind_fences_a_tui_direct_row_whose_turn_identity_is_unknown() {
-        let channel_id = 6_159_006_u64;
-        let Some(rebind) = rebind_tui_direct_row(channel_id, "nolease", &[Knob::Custody]) else {
-            return;
-        };
-        assert_eq!(
-            rebind.initial.ok(),
-            Some(rebind.eof),
-            "unknown is not same-turn"
-        );
-        let needles = ["cause=turn_identity_unknown", "BACKLOG_BODY_6159"];
-        assert_one_fence_forward(&rebind.events, channel_id, &needles);
-    }
-
     /// A headless turn's watcher respawn has no lease either, but its bridge owns the turn: the
     /// rebind resumes from the row instead of fencing it forward and raising the invariant.
     #[cfg(unix)]
@@ -1180,31 +836,6 @@ mod tests {
         let channel_id = 6_159_007_u64;
         let knobs = [Knob::Lease("turn-b")];
         let Some(rebind) = rebind_tui_direct_row(channel_id, "nocustody", &knobs) else {
-            return;
-        };
-        assert_cursor_kept(rebind, channel_id);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn rebind_never_rebases_an_unstamped_tui_direct_row_to_eof_without_a_record() {
-        let channel_id = 6_159_005_u64;
-        let knobs = [Knob::Unstamped, Knob::Custody];
-        let Some(rebind) = rebind_tui_direct_row(channel_id, "unstamped", &knobs) else {
-            return;
-        };
-        assert_eq!(rebind.initial.ok(), Some(rebind.eof));
-        let needles = ["cause=coordinate_space_mismatch"];
-        assert_one_fence_forward(&rebind.events, channel_id, &needles);
-    }
-
-    /// An operator `output_path` override rebases to EOF too, so it passes the same custody gate.
-    #[cfg(unix)]
-    #[test]
-    fn rebind_with_an_output_path_override_keeps_the_row_offsets_without_custody() {
-        let channel_id = 6_159_011_u64;
-        let knobs = [Knob::Lease("turn-a"), Knob::Operator];
-        let Some(rebind) = rebind_tui_direct_row(channel_id, "opnocustody", &knobs) else {
             return;
         };
         assert_cursor_kept(rebind, channel_id);

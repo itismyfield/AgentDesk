@@ -74,7 +74,7 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             )?;
             Ok(RoutineAction::Complete {
                 result_json: optional_value(obj, "result"),
-                checkpoint: optional_value(obj, "checkpoint"),
+                checkpoint: optional_value(obj, "checkpoint").map(without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
                 next_due_at: optional_datetime_alias(obj, "nextDueAt", "next_due_at")?,
             })
@@ -97,7 +97,7 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             Ok(RoutineAction::Skip {
                 reason: optional_string(obj, "reason")?,
                 result_json: optional_value(obj, "result"),
-                checkpoint: optional_value(obj, "checkpoint"),
+                checkpoint: optional_value(obj, "checkpoint").map(without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
                 next_due_at: optional_datetime_alias(obj, "nextDueAt", "next_due_at")?,
             })
@@ -118,7 +118,7 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             Ok(RoutineAction::Pause {
                 reason: optional_string(obj, "reason")?,
                 result_json: optional_value(obj, "result"),
-                checkpoint: optional_value(obj, "checkpoint"),
+                checkpoint: optional_value(obj, "checkpoint").map(without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
             })
         }
@@ -145,7 +145,7 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             Ok(RoutineAction::Agent {
                 prompt,
                 dm_user_id: optional_discord_snowflake_alias(obj, "dmUserId", "dm_user_id")?,
-                checkpoint: optional_value(obj, "checkpoint"),
+                checkpoint: optional_value(obj, "checkpoint").map(without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
                 next_due_at: optional_datetime_alias(obj, "nextDueAt", "next_due_at")?,
             })
@@ -171,6 +171,13 @@ fn required_string(obj: &Map<String, Value>, key: &str) -> Result<String> {
         Some(_) => bail!("RoutineAction.{key} must be a string"),
         None => bail!("RoutineAction.{key} is required"),
     }
+}
+
+pub(super) fn without_engine_state(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.remove("$adk");
+    }
+    value
 }
 
 fn optional_value(obj: &Map<String, Value>, key: &str) -> Option<Value> {
@@ -344,12 +351,12 @@ mod tests {
         let action = RoutineAction::validate(json!({
             "action": "agent",
             "prompt": "ask in DM",
-            "dmUserId": "343742347365974026"
+            "dmUserId": "100000000000000001"
         }))
         .unwrap();
         match action {
             RoutineAction::Agent { dm_user_id, .. } => {
-                assert_eq!(dm_user_id.as_deref(), Some("343742347365974026"));
+                assert_eq!(dm_user_id.as_deref(), Some("100000000000000001"));
             }
             other => panic!("unexpected action: {other:?}"),
         }

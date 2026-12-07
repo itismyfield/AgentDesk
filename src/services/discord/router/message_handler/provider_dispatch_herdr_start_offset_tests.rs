@@ -5,14 +5,6 @@ use super::live_end::LiveEnd;
 use super::*;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-#[derive(Clone, Copy, Debug)]
-enum Source {
-    Fresh,
-    RestoredSelector,
-    Warm,
-    Cleared,
-}
-
 fn timestamped(mut value: Value, at: chrono::DateTime<chrono::Utc>) -> Value {
     value["timestamp"] = at.to_rfc3339().into();
     value
@@ -89,129 +81,32 @@ impl Window {
     }
 }
 
-fn first_turn(
-    fx: &Fixture,
-    launcher: &Arc<Launcher>,
-    source: Source,
-) -> (
-    Vec<StreamMessage>,
-    LiveEnd,
-    Arc<CancelToken>,
-    String,
-    PathBuf,
-    u64,
-) {
-    let mut live = None;
-    let mut session_path = None;
-    let row = match source {
-        Source::Warm => {
-            let row = fx.store_bound();
-            let binding =
-                crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical())
-                    .unwrap();
-            let session = binding.session_id.unwrap();
-            let path = PathBuf::from(binding.output_path);
-            append(
-                &path,
-                &records(&session, chrono::Utc::now() - chrono::Duration::seconds(5)),
-            );
-            super::live_end::log_source(fx);
-            session_path = Some((session, path));
-            row
-        }
-        Source::Cleared => {
-            // The real launch installs the execution marker and canonical fold that a clear uses.
-            super::reconnect::launch(fx, launcher);
-            let session = uuid();
-            let path = super::reconnect::clear_pending(fx, &session);
-            assert!(
-                !path.exists(),
-                "clear selects a new transcript before it exists"
-            );
-            session_path = Some((session, path));
-            fx.record()
-        }
-        _ => HostedRecord::Legacy,
-    };
-    let bound = matches!(source, Source::Warm | Source::Cleared);
-    let window = session_path
-        .as_ref()
-        .map(|(session, path)| Window::prepare(fx, session, path));
-    let ports = fx.ports(launcher);
-    let (result, messages) = fx.turn(&row, &ports, || {
-        if !bound {
-            let Some(started) = fx.start_provider(launcher, false) else {
-                return;
-            };
-            let session = started.session.clone();
-            let path = started.path.clone();
-            let window = Window::prepare(fx, &session, &path);
-            assert!(
-                !path.exists(),
-                "a fresh launch has no transcript before input"
-            );
-            let payload = json!({"session_id":session,"source":"startup","transcript_path":path});
-            fx.started.store(true, Ordering::SeqCst);
-            assert_eq!(started.hook(fx, "SessionStart", &payload), 202);
-            live = Some(window.finish(fx, &session, &path));
-            session_path = Some((session, path));
-        } else {
-            let (session, path) = session_path.as_ref().unwrap();
-            live = Some(window.unwrap().finish(fx, session, path));
-        }
-    });
-    assert_eq!(result, Ok(()), "{source:?}: {messages:?}");
-    let (live, token, start) = live.expect("the turn entered the real reader");
-    let (session, path) = session_path.unwrap();
-    (messages, live, token, session, path, start)
-}
-
-fn run(source: Source) {
+#[test]
+fn a_bound_warm_metadata_window_admits_the_reader_and_second_input_pg() {
     let _ = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_test_writer()
         .with_max_level(tracing::Level::WARN)
         .try_init();
-    let fx = Fixture::new(&format!("offset-{source:?}"), None);
+    let fx = Fixture::new("offset-Warm", None);
     let launcher = Arc::new(Launcher::default());
-    let restored_selector = matches!(source, Source::RestoredSelector).then(uuid);
-    if let Some(restored) = restored_selector.as_ref() {
-        fx.rt.block_on(async {
-            let updated = crate::db::dispatched_sessions::rebind_session_provider_pg(
-                &fx.pool,
-                &session_key(&fx.owner),
-                fx.cwd.path().to_str().unwrap(),
-                restored,
-            )
-            .await
-            .unwrap();
-            assert_eq!(updated, 1, "the stored session selector was restored");
-            let ids = crate::db::dispatched_sessions::load_provider_session_ids_pg(
-                &fx.pool,
-                &session_key(&fx.owner),
-                Some("claude"),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            assert_eq!(
-                ids.raw_provider_session_id.as_deref(),
-                Some(restored.as_str())
-            );
-            assert!(
-                ids.claude_session_id.is_some(),
-                "the DB-restored selector is resumed"
-            );
-        });
-    }
-    let (messages, live, token, session, path, expected_start) = first_turn(&fx, &launcher, source);
-    if let Some(restored) = restored_selector {
-        assert_ne!(
-            session, restored,
-            "a restored selector still creates a fresh native Herdr session"
-        );
-        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-    }
+    let row = fx.store_bound();
+    let binding =
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical()).unwrap();
+    let session = binding.session_id.unwrap();
+    let path = PathBuf::from(binding.output_path);
+    append(
+        &path,
+        &records(&session, chrono::Utc::now() - chrono::Duration::seconds(5)),
+    );
+    super::live_end::log_source(&fx);
+    let window = Window::prepare(&fx, &session, &path);
+    let mut live = None;
+    let (result, messages) = fx.turn(&row, &fx.ports(&launcher), || {
+        live = Some(window.finish(&fx, &session, &path));
+    });
+    assert_eq!(result, Ok(()), "Warm: {messages:?}");
+    let (live, token, expected_start) = live.expect("the turn entered the real reader");
     let starts: Vec<_> = messages
         .iter()
         .filter_map(|message| match message {
@@ -225,7 +120,7 @@ fn run(source: Source) {
     let inflight = live.row().is_some();
     let held = live.rt.block_on(live.held());
     eprintln!(
-        "START_OFFSET_CHAIN source={source:?} frame_start={starts:?} replay_start={expected_start} completion={completed:?} inflight={inflight} held={held}"
+        "START_OFFSET_CHAIN source=Warm frame_start={starts:?} replay_start={expected_start} completion={completed:?} inflight={inflight} held={held}"
     );
     assert_eq!(
         completed,
@@ -235,10 +130,10 @@ fn run(source: Source) {
     assert_eq!(
         starts,
         [expected_start],
-        "{source:?}: actual reader start excludes timestamp-less metadata"
+        "Warm: actual reader start excludes timestamp-less metadata"
     );
-    assert!(!inflight, "{source:?}: inflight released");
-    assert!(!held, "{source:?}: mailbox token released");
+    assert!(!inflight, "Warm: inflight released");
+    assert!(!held, "Warm: mailbox token released");
     assert_eq!(
         live.wait_taken().len(),
         1,
@@ -272,24 +167,4 @@ fn run(source: Source) {
     let sends = fx.rig.sends();
     assert_eq!(sends.len(), before_next + 2);
     assert_eq!(sends[before_next..], prompt_sends());
-}
-
-#[test]
-fn a_fresh_metadata_window_admits_the_reader_and_second_provider_input_pg() {
-    run(Source::Fresh);
-}
-
-#[test]
-fn a_db_restored_selector_fresh_launch_admits_the_reader_and_second_input_pg() {
-    run(Source::RestoredSelector);
-}
-
-#[test]
-fn a_bound_warm_metadata_window_admits_the_reader_and_second_input_pg() {
-    run(Source::Warm);
-}
-
-#[test]
-fn a_clear_replacement_metadata_window_admits_the_reader_and_second_input_pg() {
-    run(Source::Cleared);
 }

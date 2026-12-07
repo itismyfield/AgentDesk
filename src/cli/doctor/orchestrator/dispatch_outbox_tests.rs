@@ -80,7 +80,7 @@ fn doctor_dispatch_outbox_missing_block_is_unmeasured() {
         assert_eq!(outbox.status, CheckStatus::Fail, "{}", outbox.detail);
         assert!(outbox.detail.contains("unmeasured"), "{}", outbox.detail);
         assert_eq!(outbox.fix_safety, FixSafety::NotFixable);
-        let reasons = check_degraded_reasons(&cut);
+        let reasons = runtime_checks::check_degraded_reasons(&cut);
         assert!(reasons.detail.contains("db_slow"), "{}", reasons.detail);
         assert!(
             reasons.detail.contains("mailbox_snapshot_unavailable"),

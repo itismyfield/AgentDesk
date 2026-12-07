@@ -9,6 +9,10 @@ use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
 use crate::services::tui_o::writer::local_retry;
 use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
 use chrono::Utc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 #[tokio::test]
 async fn local_retry_http_uses_the_ledger_payload_and_spends_only_one_additional_post() {
@@ -80,7 +84,10 @@ async fn local_retry_http_uses_the_ledger_payload_and_spends_only_one_additional
             .build();
         let gate = Arc::new(OwnershipGate::default());
         gate.acquired();
-        let port = Arc::new(GatewayPort::new(Arc::new(http), BOT));
+        let port = Arc::new(
+            GatewayPort::new(Arc::new(http), BOT)
+                .with_settlement_look_delays(Duration::from_millis(10), Duration::from_millis(30)),
+        );
         let open = || {
             ChannelWriter::new(
                 store.open_channel(&era, channel).unwrap().unwrap(),

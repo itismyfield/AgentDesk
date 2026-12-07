@@ -471,11 +471,11 @@ function AccountRow({
           {tr("이 계정을 쓰는 채널", "Channels using this account")}: {(account.bound_channels ?? []).join(", ")}
         </Cap>
       ) : null}
-      {account.usage?.unsupported ? (
+      {account.usage?.unsupported || buckets.length === 0 ? (
         <p className="m-0 mt-2 text-xs leading-5 break-keep text-[var(--fg-muted)]">
           {tr(`${providerName} 사용량은 아직 볼 수 없어요.`, `${providerName} usage is not available yet.`)}
         </p>
-      ) : buckets.length > 0 ? (
+      ) : (
         <div className="mt-2.5 space-y-2.5">
           {account.usage?.stale ? (
             <Cap className="block leading-5 break-keep">
@@ -492,7 +492,7 @@ function AccountRow({
             />
           ))}
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

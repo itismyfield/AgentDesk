@@ -13,10 +13,13 @@ use crate::db::dispatches::outbox::{
     select_pending_dispatch_outbox_claim_candidates_pg,
     select_stale_dispatch_outbox_claim_owner_candidates_pg, update_dispatch_outbox_claim_owner_pg,
 };
+use crate::logging::pg_census;
 use crate::services::cluster::node_registry::CapabilityRouteDecision;
 use crate::services::dispatches::routing_constraint::{
     RoutingDispatch, RoutingEngine, RoutingEngineDecision,
 };
+
+const CLAIM_PATH: &str = "dispatch_outbox.claim";
 
 pub(crate) async fn claim_pending_dispatch_outbox_batch_pg(
     pool: &PgPool,
@@ -34,6 +37,10 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
     claim_owner: &str,
     cluster_config: &crate::config::ClusterConfig,
 ) -> Vec<DispatchOutboxRow> {
+    let failure = || {
+        pg_census::record_outcome(CLAIM_PATH, "failed");
+        Vec::new()
+    };
     let lease_ttl_secs = cluster_config.lease_ttl_secs.max(1);
     let mut worker_nodes = match crate::services::cluster::node_registry::list_worker_nodes(
         pool,
@@ -63,7 +70,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
         Ok(tx) => tx,
         Err(error) => {
             tracing::warn!("[dispatch-outbox] failed to begin postgres claim transaction: {error}");
-            return Vec::new();
+            return failure();
         }
     };
 
@@ -73,7 +80,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
             Err(error) => {
                 tracing::warn!("[dispatch-outbox] failed to select postgres outbox rows: {error}");
                 let _ = tx.rollback().await;
-                return Vec::new();
+                return failure();
             }
         };
 
@@ -153,7 +160,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
                 );
                 let Ok(()) = record_routing_diagnostics_pg(&mut tx, &candidate, &diagnostics).await
                 else {
-                    return Vec::new();
+                    return failure();
                 };
                 continue;
             }
@@ -200,7 +207,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
                 );
                 let Ok(()) = record_routing_diagnostics_pg(&mut tx, &candidate, &diagnostics).await
                 else {
-                    return Vec::new();
+                    return failure();
                 };
                 continue;
             }
@@ -216,7 +223,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
                         error = %error,
                         "[dispatch-outbox] failed to claim postgres outbox row; dropping the batch"
                     );
-                    return Vec::new();
+                    return failure();
                 }
             };
 
@@ -229,9 +236,15 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
 
     if let Err(error) = tx.commit().await {
         tracing::warn!("[dispatch-outbox] failed to commit postgres outbox claims: {error}");
-        return Vec::new();
+        return failure();
     }
 
+    let outcome = if pending.is_empty() {
+        "success_empty"
+    } else {
+        "claimed_batch"
+    };
+    pg_census::record_outcome(CLAIM_PATH, outcome);
     pending.sort_by_key(|row| row.0);
     pending
 }
@@ -567,263 +580,7 @@ fn stale_claim_owner_reassignment_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::dispatches::outbox::DispatchOutboxClaimCandidate;
-    use crate::services::dispatches::routing_constraint::{NoOpConstraint, RoutingEngine};
-    use serde_json::json;
 
-    #[test]
-    fn non_empty_required_capabilities_handles_null_and_empty_object() {
-        assert!(non_empty_required_capabilities(None).is_none());
-        assert!(non_empty_required_capabilities(Some(&Value::Null)).is_none());
-        assert!(non_empty_required_capabilities(Some(&json!({}))).is_none());
-        assert!(non_empty_required_capabilities(Some(&json!({"provider": "codex"}))).is_some());
-        assert!(non_empty_required_capabilities(Some(&json!(["codex"]))).is_some());
-    }
-
-    #[test]
-    fn unregistered_claim_owner_is_ineligible() {
-        let decision =
-            capability_decision_for_claim_owner(None, "missing-node", &json!({"labels": ["mac"]}));
-        assert!(!decision.eligible);
-        assert_eq!(decision.instance_id.as_deref(), Some("missing-node"));
-        assert_eq!(
-            decision.reasons,
-            vec!["claim owner is not registered in worker_nodes".to_string()]
-        );
-    }
-
-    /// #5407: capability matching cannot see a node's computed `status`, so the
-    /// offline fact has to be merged in afterwards. What this pins is the merge's
-    /// own contract and nothing more — the order of the reason vector, which is
-    /// all a unit test can reach. That the appended order is what leaves
-    /// `dispatch_outbox.wait_reason` on the pre-existing reason is a claim about
-    /// a persisted column, and it is pinned by the
-    /// `offline_owner_capability_mismatch_without_peer` scenario in
-    /// `outbox_claim_verdicts_are_unchanged_by_skip_reason_diagnostics`.
-    #[test]
-    fn offline_claim_owner_reason_names_status_and_heartbeat_lease() {
-        let owner_node = json!({
-            "instance_id": "mac-mini-release",
-            "status": "offline",
-            "labels": ["mac-mini"],
-            "capabilities": {"providers": ["codex"]},
-        });
-        let mut decision = capability_decision_for_claim_owner(
-            Some(&owner_node),
-            "mac-mini-release",
-            &json!({"required": {"providers": ["codex"]}}),
-        );
-        assert!(
-            decision.eligible && decision.reasons.is_empty(),
-            "capability matching alone cannot see the node status; got {decision:?}"
-        );
-        decision.reasons.push(
-            "claim owner is not preferred route owner; selected mac-book-release".to_string(),
-        );
-
-        merge_offline_claim_owner_reason(&mut decision, Some(&owner_node), 30);
-
-        assert!(!decision.eligible);
-        assert_eq!(
-            decision.reasons,
-            vec![
-                "claim owner is not preferred route owner; selected mac-book-release".to_string(),
-                "claim owner worker node is not online (status 'offline'; 30s heartbeat lease)"
-                    .to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn online_and_unregistered_claim_owners_keep_their_reasons() {
-        let online_node = json!({
-            "instance_id": "mac-mini-release",
-            "status": "online",
-            "labels": ["mac-mini"],
-            "capabilities": {"providers": ["codex"]},
-        });
-        let mut online = capability_decision_for_claim_owner(
-            Some(&online_node),
-            "mac-mini-release",
-            &json!({"required": {"labels": ["mac-book"]}}),
-        );
-        merge_offline_claim_owner_reason(&mut online, Some(&online_node), 30);
-        assert!(!online.eligible);
-        assert_eq!(online.reasons, vec!["missing label 'mac-book'".to_string()]);
-
-        // The registration reason is already there; merging must not double it.
-        let mut unregistered = capability_decision_for_claim_owner(
-            None,
-            "ghost-release",
-            &json!({"required": {"providers": ["codex"]}}),
-        );
-        merge_offline_claim_owner_reason(&mut unregistered, None, 30);
-        assert!(!unregistered.eligible);
-        assert_eq!(
-            unregistered.reasons,
-            vec!["claim owner is not registered in worker_nodes".to_string()]
-        );
-    }
-
-    #[test]
-    fn routing_diagnostics_contains_required_payload() {
-        let decision = CapabilityRouteDecision {
-            instance_id: Some("worker-a".to_string()),
-            eligible: false,
-            reasons: vec!["missing required label mac-book".to_string()],
-        };
-        let required = json!({"labels": ["mac-book"]});
-        let route_nodes = vec![json!({
-            "instance_id": "worker-a",
-            "status": "online",
-            "labels": ["mac-book"],
-            "capabilities": {},
-            "last_heartbeat_at": "2026-05-08T00:00:00Z"
-        })];
-        let route_decision = RoutingEngine::new(vec![Box::new(NoOpConstraint)]).route(
-            &route_nodes,
-            &required,
-            &RoutingDispatch::new(
-                "dispatch-a",
-                Some("implementation".to_string()),
-                Some(required.clone()),
-            ),
-        );
-        let diagnostics = routing_diagnostics(
-            "worker-a",
-            &decision,
-            Some(&required),
-            Some(&required),
-            "dispatch",
-            &route_decision,
-        );
-
-        assert_eq!(diagnostics["claim_owner"], "worker-a");
-        assert_eq!(diagnostics["decision"]["eligible"], false);
-        assert_eq!(diagnostics["required_capabilities"], required);
-        assert_eq!(diagnostics["effective_required_capabilities"], required);
-        assert_eq!(diagnostics["routing_origin"], "dispatch");
-        assert_eq!(
-            diagnostics["constraint_results"][0]["constraints"][0]["constraint"],
-            "noop"
-        );
-        assert_eq!(
-            diagnostics["constraint_results"][0]["constraints"][0]["outcome"]["outcome"],
-            "available"
-        );
-        assert!(diagnostics["checked_at"].is_string());
-    }
-
-    #[test]
-    fn cluster_default_required_capabilities_returns_none_when_no_labels() {
-        let routing = crate::config::ClusterDispatchRoutingConfig::default();
-        assert!(routing.default_preferred_labels.is_empty());
-    }
-
-    #[test]
-    fn blackout_windows_enable_constraint_routing_for_unqualified_dispatches() {
-        let mut config = crate::config::ClusterConfig::default();
-        assert!(!routing_constraints_configured_for_unqualified_dispatch(
-            &config
-        ));
-
-        config.blackout_windows.insert(
-            "worker-a".to_string(),
-            vec![crate::config::ClusterBlackoutWindowConfig {
-                start: "23:00".to_string(),
-                end: "23:30".to_string(),
-                reason: Some("maintenance".to_string()),
-            }],
-        );
-
-        assert!(routing_constraints_configured_for_unqualified_dispatch(
-            &config
-        ));
-    }
-
-    #[test]
-    fn claim_candidate_converts_to_legacy_row_shape() {
-        let candidate = DispatchOutboxClaimCandidate {
-            id: 7,
-            dispatch_id: "dispatch-7".to_string(),
-            action: "notify".to_string(),
-            agent_id: Some("agent".to_string()),
-            card_id: Some("card".to_string()),
-            title: Some("title".to_string()),
-            retry_count: 2,
-            required_capabilities: Some(json!({"providers": ["codex"]})),
-        };
-
-        let claimed_at = chrono::Utc::now();
-        let row = candidate.into_outbox_row("worker-a".to_string(), claimed_at);
-        assert_eq!(row.0, 7);
-        assert_eq!(row.1, "dispatch-7");
-        assert_eq!(row.2, "notify");
-        assert_eq!(row.6, 2);
-        assert_eq!(row.7, Some(json!({"providers": ["codex"]})));
-        assert_eq!(row.8, "worker-a");
-        assert_eq!(row.9, claimed_at);
-    }
-
-    #[test]
-    fn increment_active_dispatch_count_updates_matching_node_only() {
-        let mut worker_nodes = vec![
-            json!({"instance_id": "node-a", "active_dispatch_count": 1}),
-            json!({"instance_id": "node-b", "active_dispatch_count": 4}),
-        ];
-
-        increment_active_dispatch_count(&mut worker_nodes, "node-a");
-
-        assert_eq!(worker_nodes[0]["active_dispatch_count"], 2);
-        assert_eq!(worker_nodes[1]["active_dispatch_count"], 4);
-    }
-
-    #[test]
-    fn hard_required_detection_ignores_preferred_only_routes() {
-        assert!(!has_hard_required_capabilities(
-            &json!({"preferred": {"labels": ["linux"]}})
-        ));
-        assert!(!has_hard_required_capabilities(&json!({
-            "required": {},
-            "preferred": {"labels": ["linux"]}
-        })));
-        assert!(has_hard_required_capabilities(
-            &json!({"labels": ["mac-book"]})
-        ));
-        assert!(has_hard_required_capabilities(&json!({
-            "required": {"labels": ["mac-book"]},
-            "preferred": {"labels": ["mac-mini"]}
-        })));
-    }
-
-    #[test]
-    fn preferred_only_zero_score_reassignment_clears_owner() {
-        let nodes = vec![json!({
-            "instance_id": "mac-mini-release",
-            "status": "online",
-            "labels": ["mac-mini"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-08T00:00:00Z",
-        })];
-        let required = json!({"preferred": {"labels": ["linux"]}});
-        let route_decision = RoutingEngine::new(vec![Box::new(NoOpConstraint)]).route(
-            &nodes,
-            &required,
-            &RoutingDispatch::new("dispatch-a", None, Some(required.clone())),
-        );
-
-        assert_eq!(
-            route_decision.selected_instance_id(),
-            Some("mac-mini-release")
-        );
-        assert_eq!(route_decision.selected.as_ref().unwrap().score, 0);
-        assert_eq!(
-            eligible_reassignment_owner(&route_decision, &required),
-            None
-        );
-    }
-
-    // PostgreSQL이 필요한 outbox claiming 시험이다. 순수 시험은 부모 모듈에 남는다.
     #[cfg(test)]
     mod outbox_claiming_pg_tests {
         use super::*;

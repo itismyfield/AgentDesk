@@ -1,12 +1,18 @@
 //! Restore execution authority before any local watcher or actor can resume.
 use super::*;
+use crate::logging::pg_census;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
 use crate::services::tui_o::{cutover, ownership::execution};
+use std::future::Future;
+use std::time::Instant;
+
+const OWNER_READ_TIMEOUT: Duration = Duration::from_secs(3);
+type Observation = Result<Option<Arc<execution::OwnerPermit>>, execution::ReadError>;
 
 struct RefreshDiagnostic {
-    held_since: std::time::Instant,
+    held_since: Instant,
     retirement: Option<&'static str>,
 }
 
@@ -21,7 +27,7 @@ fn record_hold(provider: &str, channel: u64) {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .entry((provider.into(), channel))
         .or_insert_with(|| RefreshDiagnostic {
-            held_since: std::time::Instant::now(),
+            held_since: Instant::now(),
             retirement: None,
         });
 }
@@ -67,7 +73,26 @@ fn record_readmission(provider: &str, channel: u64) {
     }
 }
 
-pub(super) async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
+async fn read_with_deadline<T, E>(
+    path: &'static str,
+    read: impl Future<Output = Result<T, E>>,
+) -> Result<Result<T, E>, tokio::time::error::Elapsed> {
+    let result = tokio::time::timeout(OWNER_READ_TIMEOUT, read).await;
+    pg_census::record_outcome(
+        path,
+        match &result {
+            Ok(Ok(_)) => "success",
+            Ok(Err(_)) => "failure",
+            Err(_) => "timeout",
+        },
+    );
+    result
+}
+
+pub(in crate::services::discord) async fn prepare(
+    provider: &ProviderKind,
+    pool: Option<&sqlx::PgPool>,
+) {
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
     };
@@ -89,27 +114,27 @@ pub(super) async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
     for channel in channels {
         let result = match (pool, &local) {
             (Some(pool), Ok(local)) => {
-                let read = execution::read(pool, provider.as_str(), channel, local, || {
-                    legacy_present(provider, channel, shadow)
-                });
-                tokio::time::timeout(Duration::from_secs(3), read)
+                let read =
+                    execution::read_observation(pool, provider.as_str(), channel, local, || {
+                        legacy_present(provider, channel, shadow)
+                    });
+                read_with_deadline("owner_execution.prepare", read)
                     .await
-                    .map_err(|_| "execution owner PG read timed out".to_owned())
+                    .map_err(|_| {
+                        execution::ReadError::temporary("execution owner PG read timed out")
+                    })
                     .and_then(|r| r)
             }
-            (None, _) => Err("execution owner PG pool unavailable".into()),
-            (_, Err(reason)) => Err(reason.clone()),
+            (None, _) => Err(execution::ReadError::temporary(
+                "execution owner PG pool unavailable",
+            )),
+            (_, Err(reason)) => Err(execution::ReadError::temporary(reason)),
         };
-        let view = match result {
-            Ok(None) => None,
-            Ok(Some(permit)) => Some(Ok(permit)),
-            Err(reason) => {
-                record_hold(provider.as_str(), channel);
-                tracing::warn!(provider=provider.as_str(),channel_id=channel,%reason,"execution restore held");
-                Some(Err(reason))
-            }
-        };
-        snapshot.install_execution(channel, view);
+        if let Err(error) = &result {
+            record_hold(provider.as_str(), channel);
+            tracing::warn!(provider=provider.as_str(),channel_id=channel,reason=%error.reason,"execution restore held");
+        }
+        snapshot.install_execution_observation(channel, result);
     }
 }
 
@@ -143,6 +168,70 @@ fn legacy_present(
     }
 }
 
+async fn read_refresh(
+    runtime_pool: &sqlx::PgPool,
+    read_pool: &sqlx::PgPool,
+    provider: &ProviderKind,
+    channel: u64,
+    local: &str,
+    shadow: ShadowProvider,
+) -> (Observation, u64, Option<u64>) {
+    let started = Instant::now();
+    let mut acquired_at = None;
+    let result = tokio::time::timeout(OWNER_READ_TIMEOUT, async {
+        let mut conn = read_pool.acquire().await?;
+        acquired_at = Some(Instant::now());
+        Ok(execution::read_observation_on(
+            &mut conn,
+            runtime_pool,
+            provider.as_str(),
+            channel,
+            local,
+            || legacy_present(provider, channel, shadow),
+        )
+        .await)
+    })
+    .await;
+    let finished = Instant::now();
+    let pool_wait_us = acquired_at
+        .unwrap_or(finished)
+        .duration_since(started)
+        .as_micros() as u64;
+    let execution_us = acquired_at.map(|at| finished.duration_since(at).as_micros() as u64);
+    let (observation, outcome) = match result {
+        Err(_) | Ok(Err(sqlx::Error::PoolTimedOut)) => (
+            Err(execution::ReadError::temporary(
+                "execution owner PG read timed out",
+            )),
+            "timeout",
+        ),
+        Ok(Err(error)) => (Err(execution::ReadError::temporary(error)), "failure"),
+        Ok(Ok(observation)) => {
+            let outcome = if observation.is_ok() {
+                "success"
+            } else {
+                "failure"
+            };
+            (observation, outcome)
+        }
+    };
+    pg_census::record_owner_refresh(
+        "owner_cleanup.execution_refresh",
+        outcome,
+        pool_wait_us,
+        execution_us,
+    );
+    tracing::debug!(
+        provider = provider.as_str(),
+        channel_id = channel,
+        pool_wait_us,
+        ?execution_us,
+        outcome,
+        "execution owner refresh read timing"
+    );
+    (observation, pool_wait_us, execution_us)
+}
+
 /// A failed observation pauses admission without discarding the last verified execution.
 pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
     let Some(snapshot) = cutover::boot_snapshot() else {
@@ -160,20 +249,21 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
         if snapshot.kind(channel) != Some(kind) {
             continue;
         }
-        let result = match (pool, &local) {
-            (Some(pool), Ok(local)) => tokio::time::timeout(
-                Duration::from_secs(3),
-                execution::read_observation(pool, provider.as_str(), channel, local, || {
-                    legacy_present(provider, channel, shadow)
-                }),
-            )
-            .await
-            .map_err(|_| execution::ReadError::temporary("execution owner PG read timed out"))
-            .and_then(|result| result),
-            (None, _) => Err(execution::ReadError::temporary(
-                "execution owner PG pool unavailable",
-            )),
-            (_, Err(reason)) => Err(execution::ReadError::temporary(reason)),
+        let (result, pool_wait_us, execution_us) = match (pool, &local) {
+            (Some(pool), Ok(local)) => {
+                let read_pool = snapshot.execution_read_pool(pool);
+                let (result, pool_wait_us, execution_us) =
+                    read_refresh(pool, &read_pool, provider, channel, local, shadow).await;
+                (result, Some(pool_wait_us), execution_us)
+            }
+            (None, _) => (
+                Err(execution::ReadError::temporary(
+                    "execution owner PG pool unavailable",
+                )),
+                None,
+                None,
+            ),
+            (_, Err(reason)) => (Err(execution::ReadError::temporary(reason)), None, None),
         };
         let permit = match result {
             Err(error) => {
@@ -188,10 +278,12 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
                         channel_id = channel,
                         reason = %error.reason,
                         temporary = error.temporary,
+                        ?pool_wait_us,
+                        ?execution_us,
                         "execution owner refresh read failed"
                     );
                 }
-                snapshot.suspend_execution(channel, error.reason, error.temporary);
+                snapshot.suspend_execution_observation(channel, error);
                 continue;
             }
             Ok(permit) => permit,

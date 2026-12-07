@@ -14,7 +14,6 @@ import {
   type DecisionRule,
   type DecisionTableLabels,
 } from "../../kit/pro/decision-table";
-import { PiiRedaction, detectPii, type PiiMatch } from "../../kit/pro/pii-redaction";
 import type { Agent } from "../../types";
 import { Cap, Chip, Desc, Eyebrow, InspSection, KitCard, Row, RowButton, RuleItem } from "../common/KitPrimitives";
 import { PROMPT_SOURCES, auditState, fullPromptText, sectionLabels, sourceLabel, sourceShares } from "./auditModel";
@@ -83,25 +82,6 @@ export function buildPromptRedactionSummaryText(
     ? tr(`[전체 가림 ${maskedCount}곳 · ${activeLabel}]`, `[${maskedCount} masked · ${activeLabel}]`)
     : tr(`[마스킹 구간 없음 (0곳) · ${activeLabel}]`, `[No masked spans (0) · ${activeLabel}]`);
   return `${header} ${summarizeSnippet(active.text, 200)}`;
-}
-
-export function detectServerMaskedSpans(text: string): PiiMatch[] {
-  const candidates: PiiMatch[] = [...detectPii(text, { names: [] })];
-  const maskRe = /\*{3,}|\[REDACTED[^\]]*\]|<redacted>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = maskRe.exec(text)) !== null) {
-    candidates.push({ type: "name", start: match.index, end: match.index + match[0].length });
-  }
-  candidates.sort((a, b) => a.start - b.start || a.end - b.end);
-  const merged: PiiMatch[] = [];
-  let cursor = 0;
-  for (const span of candidates) {
-    if (span.start >= cursor && span.end > span.start) {
-      merged.push(span);
-      cursor = span.end;
-    }
-  }
-  return merged;
 }
 
 export function buildPromptDecisionModel(
@@ -448,22 +428,19 @@ export function PromptAuditDetail({ onOpenAnchors, ...detail }: AuditDetailProps
                     ))}
                   </div>
                 </div>
-                <div className="min-w-0 p-3 sm:p-4">
-                  <PiiRedaction
-                    key={`${agent.id}:${provider}:${redactionSummaryText}`}
-                    defaultMessage={redactionSummaryText}
-                    editable={false}
-                    names={[]}
-                    autoPlay={false}
-                    detect={(text) => detectServerMaskedSpans(text)}
-                    send={async () =>
-                      tr(
-                        `프롬프트 마스킹 감사 확인: 총 가림 ${count(data.masked_count)}곳 (마스킹 섹션 ${count(maskedSectionEntries.length)}개 / 전체 ${count(sections.length)}개). 원문 비밀값은 대시보드로 전송되지 않습니다.`,
-                        `Prompt masking audit verified: ${count(data.masked_count)} masked span(s) across ${count(maskedSectionEntries.length)} of ${count(sections.length)} section(s). Raw secrets never leave the server.`,
-                      )
-                    }
-                    model={{ name: tr(`${provider.toUpperCase()} 마스킹 감사`, `${provider.toUpperCase()} Redaction Audit`) }}
+                <div className="grid min-w-0 gap-2.5 p-3 sm:p-4">
+                  <CodeBlock
+                    code={redactionSummaryText}
+                    filename={tr(`${provider.toUpperCase()} 마스킹 미리보기`, `${provider.toUpperCase()} masked preview`)}
+                    wrap
+                    maxHeight={240}
                   />
+                  <p className="m-0 text-xs leading-5 text-[var(--fg-muted)]">
+                    {tr(
+                      `서버 경계에서 비밀값 ${count(data.masked_count)}곳(마스킹 섹션 ${count(maskedSectionEntries.length)}개 / 전체 ${count(sections.length)}개)을 *** 로 가린 뒤 전달했으며, 원문 비밀값은 대시보드로 전송되지 않습니다.`,
+                      `The server masked ${count(data.masked_count)} secret span(s) across ${count(maskedSectionEntries.length)} of ${count(sections.length)} section(s) with ***; raw secrets never leave the server.`,
+                    )}
+                  </p>
                 </div>
               </KitCard>
             </div>

@@ -1,6 +1,7 @@
 //! Local control work is independent of provider execution and the gateway role.
 use super::*;
 use crate::logging::pg_census;
+use crate::services::claude_tui::hook_relay::failure_sweep;
 use crate::services::cluster::intake_router_hook::owner_record::cleanup;
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -18,6 +19,21 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
         async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
+                // Claude and Codex TUI relays each sweep their own marker directory.
+                let marker_provider = match &provider {
+                    ProviderKind::Claude => Some("claude"),
+                    ProviderKind::Codex => Some("codex"),
+                    _ => None,
+                };
+                if let Some(marker_provider) = marker_provider
+                    && let Some(root) = crate::config::runtime_root()
+                {
+                    drop(failure_sweep::sweep_due(
+                        root,
+                        marker_provider,
+                        chrono::Utc::now(),
+                    ));
+                }
                 publish_routing_owner(&shared, &provider).await;
                 if let Err(error) = cleanup::advance_pending(&pool, provider.as_str())
                     .instrument(pg_census::path("owner_cleanup.advance_pending"))

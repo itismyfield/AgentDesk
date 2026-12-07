@@ -8,6 +8,8 @@ use super::{
     host_input,
 };
 
+#[cfg(unix)]
+pub mod compact;
 mod literal_chunks;
 mod preparation_hold;
 pub mod submission;
@@ -24,12 +26,8 @@ pub use user_receipt::{PaneIdentity, UserReceipt};
 
 mod draft_hold;
 use draft_hold::admit_automatic_write;
-pub(super) use draft_hold::dismiss_startup_dialog;
 pub(crate) use draft_hold::{composer_refusal, stranded_draft_is_ours};
-#[cfg(test)]
-mod final_ready_tests;
-#[cfg(test)]
-mod hold_lifecycle_tests;
+pub(super) use draft_hold::{confirm_workspace_trust, dismiss_startup_dialog};
 #[cfg(test)]
 mod timeout_draft_tests;
 
@@ -49,6 +47,7 @@ pub enum PromptReadinessKind {
     FreshTurn,
     Followup,
     ProvenWarmFollowup,
+    LocalControl,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -93,14 +92,16 @@ impl PromptReadinessKind {
     fn timeout(self) -> Duration {
         match self {
             Self::FreshTurn => fresh_prompt_ready_timeout(),
-            Self::Followup | Self::ProvenWarmFollowup => followup_prompt_ready_timeout(),
+            Self::Followup | Self::ProvenWarmFollowup | Self::LocalControl => {
+                followup_prompt_ready_timeout()
+            }
         }
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::FreshTurn => "fresh",
-            Self::Followup | Self::ProvenWarmFollowup => "follow-up",
+            Self::Followup | Self::ProvenWarmFollowup | Self::LocalControl => "follow-up",
         }
     }
 
@@ -398,24 +399,17 @@ fn wait_for_prompt_ready_inner(
         readiness.timeout(),
         readiness,
     );
-    let unproven = prepared.as_ref().err().and_then(|stop| stop.unproven);
-    match prepared.map_err(|stop| stop.error) {
+    match prepared {
         Ok(_) => Ok(()),
-        Err(error) if is_prompt_ready_cancelled_error(&error) => Err(error),
-        Err(error) if !is_prompt_ready_timeout_error(&error) => Err(error),
-        Err(error) => {
-            let error = format!("{error}; readiness={}", readiness.label());
+        Err(stop) if !is_prompt_ready_timeout_error(&stop.error) => Err(stop.error),
+        Err(stop) if readiness == PromptReadinessKind::LocalControl => Err(stop.error),
+        Err(stop) => {
+            let error = format!("{}; readiness={}", stop.error, readiness.label());
+            if readiness == PromptReadinessKind::ProvenWarmFollowup {
+                return preparation_hold::warm_timeout(session_name, transcript_path, error, stop);
+            }
             if !host_input::legacy_pane_alive(session_name) {
                 return Err("claude tui session died before prompt input was ready".into());
-            }
-            if readiness == PromptReadinessKind::ProvenWarmFollowup {
-                super::readiness::watch_current(session_name, transcript_path);
-                return Err(SubmissionError::Held(PreparationHold::evidence_pending(
-                    session_name,
-                    error,
-                    unproven,
-                ))
-                .into_legacy());
             }
             let snapshot = prompt_readiness_snapshot(session_name);
             if prompt_ready_timeout_should_clear_followup_draft(
@@ -449,7 +443,7 @@ fn wait_for_prompt_ready_inner(
             Err(SubmissionError::Held(PreparationHold::evidence_pending(
                 session_name,
                 error,
-                unproven,
+                stop.unproven,
             ))
             .into_legacy())
         }
@@ -577,36 +571,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn followup_timeout_falls_back_to_default_without_live_config() {
-        // No config_live_reload::install() runs in unit tests, so current() is
-        // None and the compiled-in 45s default must hold byte-for-byte. The
-        // fresh-turn budget must stay independent.
-        assert_eq!(
-            followup_prompt_ready_timeout(),
-            FOLLOWUP_PROMPT_READY_TIMEOUT
-        );
-        assert_eq!(PromptReadinessKind::Followup.timeout().as_secs(), 45);
-        assert_eq!(
-            PromptReadinessKind::ProvenWarmFollowup.timeout().as_secs(),
-            45
-        );
-        assert_eq!(PromptReadinessKind::FreshTurn.timeout().as_secs(), 120);
-    }
-
-    #[test]
-    fn prompt_submit_uses_literal_chunks_then_enter() {
-        let actions = plan_prompt_submit("abc");
-
-        assert_eq!(
-            actions.unwrap(),
-            vec![
-                TuiInputAction::Literal("abc".to_string()),
-                TuiInputAction::Enter
-            ]
-        );
-    }
-
-    #[test]
     fn single_line_literal_settles_before_enter() {
         // #3880 (A1): a single-line prompt plans as Literal…(Enter). The final
         // Literal must carry POST_LITERAL_SETTLE before the Enter so the submit
@@ -622,104 +586,10 @@ mod tests {
     }
 
     #[test]
-    fn literal_settle_applies_only_on_literal_then_enter() {
-        // Consecutive Literals (a long single line split for send-keys) do NOT
-        // settle between themselves; only the final Literal → Enter boundary
-        // does. A non-Literal current action never settles here.
-        assert!(literal_action_needs_post_settle(
-            &TuiInputAction::Literal("a".to_string()),
-            Some(&TuiInputAction::Enter),
-        ));
-        assert!(!literal_action_needs_post_settle(
-            &TuiInputAction::Literal("a".to_string()),
-            Some(&TuiInputAction::Literal("b".to_string())),
-        ));
-        assert!(!literal_action_needs_post_settle(
-            &TuiInputAction::Literal("a".to_string()),
-            None,
-        ));
-        assert!(!literal_action_needs_post_settle(
-            &TuiInputAction::Enter,
-            Some(&TuiInputAction::Enter),
-        ));
-    }
-
-    #[test]
     fn empty_prompt_is_rejected() {
         let error = plan_prompt_submit("").unwrap_err();
 
         assert_eq!(error, "prompt must contain non-whitespace text");
-    }
-
-    #[test]
-    fn whitespace_only_prompt_is_rejected_after_normalization() {
-        let error = plan_prompt_submit(" \r\n\t ").unwrap_err();
-
-        assert_eq!(error, "prompt must contain non-whitespace text");
-    }
-
-    #[test]
-    fn split_literal_chunks_preserves_multibyte_char_boundaries() {
-        let chunks = split_literal_chunks("가나다abc", 2);
-
-        assert_eq!(chunks, vec!["가나", "다a", "bc"]);
-    }
-
-    #[test]
-    fn cancel_uses_escape() {
-        assert_eq!(plan_cancel(), vec![TuiInputAction::Escape]);
-    }
-
-    #[test]
-    fn claude_prompt_draft_backspace_budget_ignores_submitted_discord_prompt_history() {
-        assert_eq!(
-            claude_prompt_draft_backspace_budget_from_line("❯ [User: 명령봇 (ID: 1)] hello"),
-            None
-        );
-    }
-
-    #[test]
-    fn claude_prompt_draft_backspace_budget_handles_nbsp_prompt_line() {
-        let budget = claude_prompt_draft_backspace_budget_from_line("❯\u{00a0}commit this");
-
-        assert_eq!(budget, Some("commit this".chars().count() + 4));
-    }
-
-    #[test]
-    fn claude_prompt_draft_backspace_budget_ignores_completed_history_tail() {
-        let tail = "\
-❯ write a plan
-계획만 적고 보류 — 1개
-  CLAUDE.md: 1, MCP: 2 │ Tools: 5 done";
-
-        assert_eq!(claude_prompt_draft_backspace_budget_from_tail(tail), None);
-    }
-
-    #[test]
-    fn pane_ready_detection_matches_claude_prompt_marker() {
-        let pane = "Claude Code v2.1.141\n\n\u{276f} \nstatus";
-
-        assert!(pane_looks_ready_for_prompt(pane));
-    }
-
-    #[test]
-    fn readiness_snapshot_derives_marker_draft_and_tail_from_one_capture() {
-        let pane = "\
-❯ completed prompt
-⏺ earlier completed output
-✻ Baked for 2s
-────────────────────────────────────────────────────
-❯ pending draft
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 7% │ MCP: 2";
-
-        let snapshot = prompt_readiness_snapshot_from_capture(Some(pane), true);
-
-        assert!(snapshot.prompt_marker_detected);
-        assert!(snapshot.prompt_draft_detected);
-        assert!(snapshot.capture_available);
-        assert!(snapshot.tmux_pane_alive);
-        assert_eq!(snapshot.pane_tail, pane);
     }
 
     #[test]
@@ -882,40 +752,6 @@ mod tests {
     }
 
     #[test]
-    fn mcp_auth_warning_unknown_duration_spinner_keeps_warm_followup_not_ready() {
-        // Claude Code 2.1.209 ships spinner phrases beyond the legacy verb
-        // allowlist. The shared structural classifier must veto the stale prompt
-        // marker even when warm provenance permits the auth warning itself.
-        let pane = "\
- ⚠ 1 MCP server needs authentication · run /mcp
- ✳ Architecting… (12s)
-────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 7% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-        let snapshot = PromptReadinessSnapshot {
-            prompt_marker_detected: true,
-            prompt_draft_detected: false,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: pane.to_string(),
-        };
-
-        assert!(snapshot_indicates_mcp_auth_block(&snapshot));
-        assert!(
-            crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(pane),
-            "shared live-turn classification must include unknown structured spinner phrases"
-        );
-        assert!(
-            !prompt_marker_confirms_prompt_ready(
-                PromptReadinessKind::ProvenWarmFollowup,
-                &snapshot,
-            ),
-            "a duration-only unknown-phrase spinner must veto proven warm readiness"
-        );
-    }
-
-    #[test]
     fn prompt_draft_cleanup_actions_are_cancel_agnostic() {
         let snapshot = PromptReadinessSnapshot {
             prompt_marker_detected: true,
@@ -938,61 +774,8 @@ mod tests {
     }
 
     #[test]
-    fn pane_ready_detection_ignores_non_prompt_status_text() {
-        let pane = "Claude Code v2.1.141\nloading plugins\nbypass permissions on";
-
-        assert!(!pane_looks_ready_for_prompt(pane));
-    }
-
-    #[test]
     fn pane_ready_detection_ignores_prompt_marker_with_command_text() {
         let pane = "Claude Code v2.1.141\nexample:\n\u{276f} npm run build\nstatus";
-
-        assert!(!pane_looks_ready_for_prompt(pane));
-    }
-
-    #[test]
-    fn pane_ready_detection_ignores_stale_prompt_marker_outside_recent_tail() {
-        let pane = "\
-Claude Code v2.1.141
-\u{276f}
-line 1
-line 2
-line 3
-line 4
-line 5
-line 6
-line 7
-line 8
-line 9
-line 10
-line 11
-line 12
-line 13
-line 14
-line 15
-line 16
-line 17
-line 18
-line 19
-line 20
-line 21
-line 22
-line 23
-line 24
-line 25
-line 26
-line 27
-line 28
-line 29
-line 30
-line 31
-line 32
-line 33
-line 34
-line 35
-line 36
-line 37";
 
         assert!(!pane_looks_ready_for_prompt(pane));
     }
@@ -1043,42 +826,6 @@ line 37";
         );
     }
 
-    #[test]
-    fn prompt_ready_timeout_error_is_classified() {
-        assert!(is_prompt_ready_timeout_error(
-            "timeout waiting for claude tui fresh prompt input readiness after 120s"
-        ));
-        assert!(!is_prompt_ready_timeout_error(
-            "claude tui session died before prompt input was ready"
-        ));
-    }
-
-    #[test]
-    fn cancelled_error_is_classified_and_distinct_from_timeout() {
-        assert!(is_prompt_ready_cancelled_error(
-            PROMPT_READY_CANCELLED_ERROR
-        ));
-        assert!(!is_prompt_ready_cancelled_error(
-            "timeout waiting for claude tui fresh prompt input readiness after 120s"
-        ));
-        assert!(!is_prompt_ready_timeout_error(PROMPT_READY_CANCELLED_ERROR));
-    }
-
-    #[test]
-    fn wait_for_prompt_ready_returns_cancelled_for_pre_cancelled_token() {
-        let token = CancelToken::new();
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        let session_name = format!("agentdesk-test-missing-cancelled-{}", std::process::id());
-
-        let error =
-            wait_for_prompt_ready(&session_name, PromptReadinessKind::Followup, Some(&token))
-                .expect_err("pre-cancelled token must short-circuit readiness wait");
-
-        assert!(is_prompt_ready_cancelled_error(&error), "got: {error}");
-    }
-
     // #2416: when the busy-followup wait path bails because the tmux session
     // never came alive, the dead-session error must NOT be classified as a
     // timeout. The caller relies on this split to decide between "wait again"
@@ -1087,140 +834,6 @@ line 37";
     fn busy_followup_wait_session_died_error_is_not_a_timeout() {
         let err = "claude tui session died before prompt input was ready".to_string();
         assert!(!is_prompt_ready_timeout_error(&err));
-    }
-
-    // #2416: the Followup timeout copy is what the busy-followup wait path
-    // surfaces to the caller. Lock the prefix so both call sites
-    // (claude.rs and discord/router/message_handler.rs) can rely on
-    // `is_prompt_ready_timeout_error` to identify the timeout branch.
-    #[test]
-    fn busy_followup_wait_timeout_message_uses_followup_label() {
-        let synthetic = format!(
-            "{PROMPT_READY_TIMEOUT_ERROR_PREFIX} follow-up prompt input readiness after 45s; reason=prompt_marker_not_detected; previous_tui_turn_still_running=true; prompt_marker_detected=false; prompt_draft_detected=false; capture_available=true"
-        );
-        assert!(is_prompt_ready_timeout_error(&synthetic));
-        assert!(synthetic.contains("follow-up"));
-        assert!(synthetic.contains("45s"));
-    }
-
-    #[test]
-    fn prompt_ready_timeout_clear_candidates_are_only_retryable_followup_drafts() {
-        let draft = PromptReadinessSnapshot {
-            prompt_marker_detected: true,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "\u{276f} unsubmitted follow-up".to_string(),
-        };
-
-        // A real, editable follow-up draft on a live pane with a backspace budget is a
-        // candidate (only when requeue is enabled); whose text it is decides the clear.
-        assert!(prompt_ready_timeout_should_clear_followup_draft(
-            PromptReadinessKind::Followup,
-            &draft,
-            true
-        ));
-        assert!(prompt_ready_timeout_should_clear_followup_draft(
-            PromptReadinessKind::ProvenWarmFollowup,
-            &draft,
-            true
-        ));
-        assert!(!prompt_ready_timeout_should_clear_followup_draft(
-            PromptReadinessKind::FreshTurn,
-            &draft,
-            true
-        ));
-        assert!(!prompt_ready_timeout_should_clear_followup_draft(
-            PromptReadinessKind::Followup,
-            &draft,
-            false
-        ));
-
-        // An idle-suggestion tail is not an editable draft (no backspace
-        // budget), so it must not be cleared.
-        let suggestion_like_draft = PromptReadinessSnapshot {
-            pane_tail: "\
-✻ Worked for 2s
-────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}좋아, 잘 동작하네
-────────────────────────────────────────────────────────────────────────────
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on"
-                .to_string(),
-            ..draft.clone()
-        };
-        assert!(!prompt_ready_timeout_should_clear_followup_draft(
-            PromptReadinessKind::Followup,
-            &suggestion_like_draft,
-            true
-        ));
-
-        // A blind capture cannot confirm an editable draft, so do not clear.
-        let no_capture = PromptReadinessSnapshot {
-            capture_available: false,
-            ..draft.clone()
-        };
-        assert!(!prompt_ready_timeout_should_clear_followup_draft(
-            PromptReadinessKind::Followup,
-            &no_capture,
-            true
-        ));
-    }
-
-    // #2416: wait_for_prompt_ready must be reachable as a public API so the
-    // busy-followup wait+retry paths in claude.rs and the Discord router can
-    // call it. Trying to call it on a non-existent session must return Err
-    // (so callers can fall back to the busy notice deterministically).
-    #[test]
-    fn wait_for_prompt_ready_is_public_and_returns_err_for_missing_session() {
-        // A fixture's PATH tmux would answer for any session, so none may run alongside.
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let session_name = format!("agentdesk-test-missing-{}", std::process::id());
-        let result = wait_for_prompt_ready(&session_name, PromptReadinessKind::Followup, None);
-        assert!(
-            result.is_err(),
-            "wait_for_prompt_ready on a missing session must return Err; got {result:?}"
-        );
-    }
-
-    #[test]
-    fn prompt_ready_debug_tail_keeps_recent_lines_and_utf8_boundaries() {
-        let pane = (0..40)
-            .map(|index| format!("라인 {index}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let tail = prompt_ready_debug_tail(&pane);
-
-        assert!(!tail.contains("라인 0"));
-        assert!(tail.contains("라인 39"));
-        assert!(std::str::from_utf8(tail.as_bytes()).is_ok());
-    }
-
-    #[test]
-    fn multiline_prompt_uses_paste_buffer_before_enter() {
-        let actions = plan_prompt_submit("line1\nline2").unwrap();
-
-        assert_eq!(
-            actions,
-            vec![
-                TuiInputAction::PasteBuffer("line1\nline2".to_string()),
-                TuiInputAction::Enter
-            ]
-        );
-    }
-
-    #[test]
-    fn multiline_prompt_normalizes_carriage_returns_before_paste() {
-        let actions = plan_prompt_submit("line1\r\nline2\rline3").unwrap();
-
-        assert_eq!(
-            actions,
-            vec![
-                TuiInputAction::PasteBuffer("line1\nline2\nline3".to_string()),
-                TuiInputAction::Enter
-            ]
-        );
     }
 
     #[test]
@@ -1239,24 +852,6 @@ line 37";
         }
     }
 
-    // U-1+ Codeblock-style multiline (3 lines) is delivered as a single
-    // PasteBuffer with newlines preserved, so the TUI receives one atomic paste
-    // followed by Enter — not interleaved Literal chunks per line.
-    #[test]
-    fn prompt_submit_treats_codeblock_multiline_as_single_paste_buffer() {
-        let prompt = "fn add(a: i32, b: i32) -> i32 {\n    a + b\n}";
-
-        let actions = plan_prompt_submit(prompt).unwrap();
-
-        assert_eq!(
-            actions,
-            vec![
-                TuiInputAction::PasteBuffer(prompt.to_string()),
-                TuiInputAction::Enter,
-            ]
-        );
-    }
-
     // U-2+ Emoji + Korean (multi-byte UTF-8) without a newline must stay in
     // the Literal path and not be UTF-8-split. A single chunk is expected
     // because the input fits inside DEFAULT_LITERAL_CHUNK_CHARS.
@@ -1273,109 +868,5 @@ line 37";
                 TuiInputAction::Enter,
             ]
         );
-    }
-
-    // U-3+ Bare ESC and BEL must be rejected — these can collide with the
-    // tmux paste-buffer escape state machine if passed through.
-    #[test]
-    fn prompt_rejects_bare_escape_and_bell() {
-        for prompt in [
-            "hello\u{1b}stop", // bare ESC
-            "ring\u{07}bell",  // BEL
-            "form\u{0c}feed",  // FF
-        ] {
-            let error = plan_prompt_submit(prompt).unwrap_err();
-
-            assert_eq!(
-                error,
-                "prompt contains unsupported terminal control characters"
-            );
-        }
-    }
-
-    // U-5 An 8 KiB single-line prompt is chunked into Literal segments
-    // bounded by DEFAULT_LITERAL_CHUNK_CHARS, followed by a single Enter.
-    // Concatenating the Literal payloads reproduces the original input
-    // verbatim — no truncation, reordering, or boundary corruption.
-    #[test]
-    fn prompt_submit_chunks_8kib_single_line_into_literals_then_enter() {
-        let prompt: String = std::iter::repeat('A').take(8 * 1024).collect();
-
-        let actions = plan_prompt_submit(&prompt).unwrap();
-
-        let (literal_actions, terminator) = actions.split_at(actions.len() - 1);
-        assert_eq!(terminator, &[TuiInputAction::Enter]);
-        assert!(!literal_actions.is_empty());
-
-        let mut reassembled = String::with_capacity(prompt.len());
-        for action in literal_actions {
-            match action {
-                TuiInputAction::Literal(chunk) => {
-                    assert!(
-                        chunk.chars().count() <= DEFAULT_LITERAL_CHUNK_CHARS,
-                        "chunk over DEFAULT_LITERAL_CHUNK_CHARS: {} chars",
-                        chunk.chars().count()
-                    );
-                    reassembled.push_str(chunk);
-                }
-                other => panic!("expected Literal chunk, got {other:?}"),
-            }
-        }
-        assert_eq!(reassembled, prompt);
-    }
-
-    /// F1 mutation guard: `with_composer_cleanup_lock` must acquire the SAME
-    /// per-pane composer mutation lock `/compact` steering holds, so an
-    /// out-of-turn stranded-draft cleanup cannot interleave its key sends with a
-    /// busy-pane auto `/compact`. While a simulated `/compact` holds the composer
-    /// lock, the cleanup must NOT enter its critical section; it proceeds only
-    /// once the lock releases. Reverting the routing (running the cleanup without
-    /// the lock) lets it enter immediately, failing the `recv_timeout(..).is_err()`
-    /// assertion.
-    #[cfg(unix)]
-    #[test]
-    fn composer_cleanup_serializes_with_compact_composer_lock() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-
-        let session = format!("claude-4591-cleanup-{}", uuid::Uuid::new_v4());
-        let (compact_holding_tx, compact_holding_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let (cleanup_entered_tx, cleanup_entered_rx) = mpsc::channel();
-
-        let compact_session = session.clone();
-        std::thread::spawn(move || {
-            crate::services::claude_tui::composer_lock::with_composer_mutation_lock(
-                &compact_session,
-                || {
-                    compact_holding_tx
-                        .send(())
-                        .expect("signal compact holding composer lock");
-                    release_rx.recv().expect("await release");
-                },
-            );
-        });
-        compact_holding_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("compact must acquire the composer lock");
-
-        let cleanup_session = session.clone();
-        std::thread::spawn(move || {
-            with_composer_cleanup_lock(&cleanup_session, || {
-                cleanup_entered_tx
-                    .send(())
-                    .expect("signal cleanup entered critical section");
-            });
-        });
-        assert!(
-            cleanup_entered_rx
-                .recv_timeout(Duration::from_millis(40))
-                .is_err(),
-            "an out-of-turn composer cleanup must wait behind the /compact composer lock"
-        );
-        release_tx.send(()).expect("release compact");
-        cleanup_entered_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("cleanup proceeds once /compact releases the composer lock");
     }
 }

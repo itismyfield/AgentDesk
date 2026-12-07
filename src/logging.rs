@@ -11,6 +11,7 @@ use tracing_subscriber::fmt::writer::MakeWriter;
 pub mod auto_queue;
 pub mod intake_stage;
 pub mod intake_timing;
+pub mod observation;
 pub mod pg_census;
 
 const DEFAULT_DCSERVER_LOG_MAX_BYTES: u64 = 100 * 1024 * 1024;
@@ -26,7 +27,7 @@ const DEFAULT_DCSERVER_LOG_MAX_FILES: usize = 10;
 /// (`turn_bridge::…::body_mutation_telemetry_tests`), so a change here fails
 /// those tests instead of silently muting a production record.
 pub const DEFAULT_TRACING_DIRECTIVE: &str =
-    "agentdesk=info,adk_discord=info,adk_engine=info,adk_runtime=info";
+    "agentdesk=info,adk_discord=info,adk_engine=info,adk_runtime=info,maintenance=info";
 
 pub(crate) fn tracing_env_filter() -> Result<EnvFilter> {
     let mut filter = EnvFilter::from_default_env();
@@ -121,7 +122,7 @@ pub mod tests {
     fn trace_context_span_records_turn_correlation_fields() {
         let logs = capture_logs_with_default_filter(|| {
             let payload = serde_json::json!({
-                "channel_id": 1473922824350601297_u64,
+                "channel_id": u64::MAX,
                 "turn_id": "turn-4221",
                 "session_key": "session-4221"
             });
@@ -130,7 +131,7 @@ pub mod tests {
         });
 
         assert!(
-            logs.contains("channel_id=Some(\"1473922824350601297\")"),
+            logs.contains("channel_id=Some(\"18446744073709551615\")"),
             "logs={logs}"
         );
         assert!(logs.contains("turn_id=Some(\"turn-4221\")"), "logs={logs}");
@@ -666,13 +667,16 @@ mod rotation_tests {
     #[test]
     fn trace_context_prefers_numeric_canonical_channel_id_key() {
         let payload = serde_json::json!({
-            "channel_id": 1473922824350601297_u64,
+            "channel_id": u64::MAX,
             "discord_channel_id": "legacy-channel"
         });
 
         let context = super::TraceContext::from_payload(&payload);
 
-        assert_eq!(context.channel_id.as_deref(), Some("1473922824350601297"));
+        assert!(
+            context.channel_id.as_deref() == Some("18446744073709551615"),
+            "canonical numeric channel ID should render as u64::MAX in decimal"
+        );
     }
 
     #[test]

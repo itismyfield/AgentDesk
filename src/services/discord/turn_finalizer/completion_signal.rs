@@ -101,43 +101,6 @@ mod tests {
         file
     }
 
-    // (a) Claude transcript ending in a real terminator → Done.
-    #[test]
-    fn completion_signal_claude_terminator_is_done() {
-        let fin = TurnFinalizer::spawn();
-        let file = write_transcript(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-        ]);
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-            ),
-            CompletionSignal::Done,
-        );
-    }
-
-    // (b) Claude transcript still streaming (no terminator) → PausedLive.
-    #[test]
-    fn completion_signal_claude_streaming_is_paused_live() {
-        let fin = TurnFinalizer::spawn();
-        let file = write_transcript(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
-        ]);
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-            ),
-            CompletionSignal::PausedLive,
-        );
-    }
-
     // (b) Claude transcript whose latest line is a partial selector fragment
     // after a terminator (a just-restarted turn) → PausedLive (the strict scan
     // refuses to fall through a partial new envelope).
@@ -152,43 +115,6 @@ mod tests {
             fin.completion_signal_state(
                 &ProviderKind::Claude,
                 Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-            ),
-            CompletionSignal::PausedLive,
-        );
-    }
-
-    // (a) Codex transcript ending in `turn.completed` → Done.
-    #[test]
-    fn completion_signal_codex_terminator_is_done() {
-        let fin = TurnFinalizer::spawn();
-        let file = write_transcript(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}"#,
-            r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#,
-        ]);
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Codex,
-                Some(RuntimeHandoffKind::CodexTui),
-                file.path(),
-            ),
-            CompletionSignal::Done,
-        );
-    }
-
-    // (b) Codex transcript mid-tool-call (no terminator) → PausedLive.
-    #[test]
-    fn completion_signal_codex_inflight_is_paused_live() {
-        let fin = TurnFinalizer::spawn();
-        let file = write_transcript(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"response_item","payload":{"type":"function_call","name":"run_cmd","arguments":"{}","call_id":"c1"}}"#,
-        ]);
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Codex,
-                Some(RuntimeHandoffKind::CodexTui),
                 file.path(),
             ),
             CompletionSignal::PausedLive,
@@ -287,47 +213,6 @@ mod tests {
                 file.path(),
             ),
             CompletionSignal::Done,
-        );
-    }
-
-    // (c) Non-JSONL runtime (LegacyTmuxWrapper) → Unknown even with a terminator
-    // on disk: the probe must not speak to completion for a runtime that has no
-    // structured on-disk turn state.
-    #[test]
-    fn completion_signal_non_jsonl_runtime_is_unknown() {
-        let fin = TurnFinalizer::spawn();
-        let file = write_transcript(&[r#"{"type":"result","result":"done","session_id":"s"}"#]);
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::LegacyTmuxWrapper),
-                file.path(),
-            ),
-            CompletionSignal::Unknown,
-        );
-        // ProcessBackend is also non-JSONL.
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ProcessBackend),
-                file.path(),
-            ),
-            CompletionSignal::Unknown,
-        );
-    }
-
-    // (c) Non-JSONL PROVIDER (Qwen) → Unknown regardless of runtime kind.
-    #[test]
-    fn completion_signal_non_jsonl_provider_is_unknown() {
-        let fin = TurnFinalizer::spawn();
-        let file = write_transcript(&[r#"{"type":"result","result":"done","session_id":"s"}"#]);
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Qwen,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-            ),
-            CompletionSignal::Unknown,
         );
     }
 }

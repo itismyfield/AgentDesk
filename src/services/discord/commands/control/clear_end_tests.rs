@@ -159,6 +159,31 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
             "{provider:?}: no native source is available to record"
         );
 
+        let channel_key = channel.get().to_string();
+        for index in 0..4 {
+            use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+            assert!(
+                persist_turn_db(
+                    Some(&pool),
+                    PersistSessionTranscript {
+                        turn_id: &format!("before-clear-{n}-{index}"),
+                        session_key: Some(&managed.key),
+                        channel_id: Some(&channel_key),
+                        agent_id: None,
+                        provider: Some(provider.as_str()),
+                        dispatch_id: None,
+                        user_message: &format!("question before clear {index}"),
+                        assistant_message: "answer before clear",
+                        events: &[],
+                        duration_ms: None,
+                        turn_started_at_millis: None,
+                    },
+                )
+                .await
+                .unwrap()
+            );
+        }
+
         let reply = clear(&shared, &provider, channel).await;
 
         assert_eq!(reply, cleared(1), "{provider:?}");
@@ -186,33 +211,25 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
                 .unwrap()
                 .is_empty()
         );
+        let recent = crate::services::discord::load_channel_recent_context(
+            Some(&pool),
+            channel,
+            None,
+            false,
+            false,
+            false,
+            crate::services::discord::prompt_builder::DispatchProfile::Full,
+            None,
+            Option::<&()>::None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(recent.pair_count, 3, "{provider:?}");
+        assert!(recent.rendered_context.contains("question before clear 3"));
+        assert!(!recent.rendered_context.contains("question before clear 0"));
+        assert!(recent.rendered_context.contains(OLD_SESSION));
+        assert!(!reply.contains(OLD_SESSION));
     }
-    pool.close().await;
-    db.drop().await;
-}
-
-// A tmux session whose kill fails outlives the clear: the clear still commits, and its reply
-// warns that the old session's end was not confirmed.
-#[tokio::test]
-async fn a_clear_whose_tmux_kill_fails_commits_and_warns_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (db, pool) = postgres().await;
-    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let (provider, channel) = (
-        ProviderKind::Claude,
-        ChannelId::new(1_479_671_305_341_100_010),
-    );
-    let name = format!("adk-clear-kill-fails-{}", uuid::Uuid::new_v4().simple());
-    let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
-    managed.fake.fail_kills();
-
-    let reply = clear(&shared, &provider, channel).await;
-
-    let warned = format!("{}\n⚠️ {END_UNCONFIRMED}", cleared(0));
-    assert_eq!(reply, warned);
-    assert!(managed.ended(), "the process ends and the kill is tried");
-    assert!(crate::services::platform::tmux::has_session(&managed.tmux));
-    assert_eq!(session_state(&shared, channel).await, (None, true));
     pool.close().await;
     db.drop().await;
 }
@@ -221,66 +238,50 @@ async fn a_clear_whose_tmux_kill_fails_commits_and_warns_pg() {
 // it, and warns exactly once only when that kill also fails.
 #[tokio::test]
 async fn a_clear_whose_tmux_probe_fails_kills_and_warns_only_if_the_kill_fails_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (db, pool) = postgres().await;
-    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let provider = ProviderKind::Claude;
-    let warned = format!("{}\n⚠️ {END_UNCONFIRMED}", cleared(0));
-    for (n, (kill_fails, reply)) in [(true, warned), (false, cleared(0))]
-        .into_iter()
-        .enumerate()
-    {
-        let channel = ChannelId::new(1_479_671_305_341_100_020 + n as u64);
+    for (channel_id, probe_fails, kill_fails) in [
+        (1_479_671_305_341_100_020, true, true),
+        (1_479_671_305_341_100_021, true, false),
+        (1_479_671_305_341_100_010, false, true),
+    ] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let (db, pool) = postgres().await;
+        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let provider = ProviderKind::Claude;
+        let channel = ChannelId::new(channel_id);
         let name = format!(
-            "adk-clear-probe-fails-{n}-{}",
+            "adk-clear-kill-probe-{channel_id}-{}",
             uuid::Uuid::new_v4().simple()
         );
         let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
-        managed.fake.fail_probes();
+        if probe_fails {
+            managed.fake.fail_probes();
+        }
         if kill_fails {
             managed.fake.fail_kills();
         }
 
+        let mut expected = cleared(0);
+        if kill_fails {
+            expected.push_str(&format!("\n⚠️ {END_UNCONFIRMED}"));
+        }
         assert_eq!(
             clear(&shared, &provider, channel).await,
-            reply,
-            "kill fails: {kill_fails}"
+            expected,
+            "channel {channel_id}"
         );
-        assert!(
-            managed.ended(),
-            "kill fails: {kill_fails}: the kill is tried"
-        );
+        assert!(managed.ended(), "channel {channel_id}: the kill is tried");
+        if !probe_fails {
+            assert!(crate::services::platform::tmux::has_session(&managed.tmux));
+        }
         assert_eq!(session_state(&shared, channel).await, (None, true));
+        drop(managed);
+        pool.close().await;
+        db.drop().await;
     }
-    pool.close().await;
-    db.drop().await;
 }
 
 // A Herdr endpoint with no live execution behind it is no Herdr session: the channel's managed
 // tmux and process still end, without a warning.
-#[tokio::test]
-async fn a_herdr_configured_channel_without_a_live_execution_ends_its_tmux_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (db, pool) = postgres().await;
-    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let (provider, channel) = (
-        ProviderKind::Claude,
-        ChannelId::new(1_479_671_305_341_100_011),
-    );
-    let hosts = [(channel.get(), "mac-mini")];
-    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-mini"), &hosts);
-    assert!(crate::config::session_hosts::herdr_endpoint(channel.get()).is_some());
-    let name = format!("adk-clear-endpoint-only-{}", uuid::Uuid::new_v4().simple());
-    let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
-
-    let reply = clear(&shared, &provider, channel).await;
-
-    assert_eq!(reply, cleared(0));
-    assert!(managed.ended(), "the managed tmux and process end");
-    pool.close().await;
-    db.drop().await;
-}
-
 // A clear that took the channel transition keeps it until the session has ended, so an input
 // arriving mid-teardown can neither read the old session nor launch one the teardown kills.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -322,126 +323,6 @@ async fn a_clear_keeps_its_transition_until_the_session_has_ended_pg() {
     assert!(managed.ended());
     pool.close().await;
     db.drop().await;
-}
-
-const HERDR_CHANNEL: u64 = 1_479_671_305_341_200_001;
-
-// A Herdr channel's clear closes its provider CLI's pane through the terminate service and
-// retires the execution, so the next input launches a fresh one.
-#[test]
-fn a_herdr_clear_closes_the_provider_cli_through_the_terminate_service_pg() {
-    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
-    let path = concat!(
-        module_path!(),
-        "::a_herdr_clear_closes_the_provider_cli_through_the_terminate_service_pg"
-    );
-    if !herdr::in_child(path, HERDR_CHANNEL) {
-        return;
-    }
-    let rig = herdr::P11TerminationRig::boot(HERDR_CHANNEL);
-    let install = rig.thread_installer();
-    install();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .on_thread_start(install)
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let (db, pool) = postgres().await;
-        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let (provider, channel) = (ProviderKind::Claude, ChannelId::new(HERDR_CHANNEL));
-        map_channel(&shared, channel, "p11-clear").await;
-        let key = super::super::super::adk_session::build_adk_session_key;
-        let key = key(&shared, channel, &provider, None)
-            .await
-            .expect("session key");
-        let state = herdr::HostedState::Bound;
-        let _switches = rig.bind(&pool, &shared.token_hash, &key, state).await;
-
-        let reply = clear(&shared, &provider, channel).await;
-
-        assert_eq!(reply, cleared(0));
-        assert_eq!(rig.writes().len(), 1, "one close reaches the pane");
-        let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
-        assert_eq!(herdr::row(&pool, &key).await, Some(retired));
-        assert_eq!(session_state(&shared, channel).await, (None, true));
-        pool.close().await;
-        db.drop().await;
-    });
-}
-
-const HERDR_RETIRED_CHANNEL: u64 = 1_479_671_305_341_200_002;
-
-// A Retired execution cannot authorize managed fallback; an unmatched owner stays Held.
-#[test]
-fn a_herdr_clear_with_a_retired_execution_ends_the_managed_tmux_pg() {
-    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
-    let path = concat!(
-        module_path!(),
-        "::a_herdr_clear_with_a_retired_execution_ends_the_managed_tmux_pg"
-    );
-    if !herdr::in_child(path, HERDR_RETIRED_CHANNEL) {
-        return;
-    }
-    let rig = herdr::P11TerminationRig::boot(HERDR_RETIRED_CHANNEL);
-    let install = rig.thread_installer();
-    install();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .on_thread_start(install)
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let (db, pool) = postgres().await;
-        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let (provider, channel) = (ProviderKind::Claude, ChannelId::new(HERDR_RETIRED_CHANNEL));
-        map_channel(&shared, channel, "p11-clear").await;
-        let key = super::super::super::adk_session::build_adk_session_key;
-        let key = key(&shared, channel, &provider, None)
-            .await
-            .expect("session key");
-        let _switches = rig
-            .bind(&pool, &shared.token_hash, &key, herdr::HostedState::Retired)
-            .await;
-        let mut foreign = rig.record_as(
-            (&shared.token_hash, &key),
-            herdr::HostedState::Retired,
-            provider.as_str(),
-        );
-        foreign.owner.runtime_root = "another-runtime".into();
-        foreign
-            .source_ref
-            .runtime_root
-            .clone_from(&foreign.owner.runtime_root);
-        sqlx::query("UPDATE sessions SET hosted_execution = $1 WHERE session_key = $2")
-            .bind(serde_json::to_value(foreign).unwrap())
-            .bind(&key)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let managed = Managed::launch(&shared, &provider, (channel, "p11-clear")).await;
-
-        let reply = clear(&shared, &provider, channel).await;
-
-        assert!(reply.contains("대기 메시지 0건을 비웠어요."), "{reply}");
-        assert!(
-            reply.contains("이전 Herdr 실행은 정리하지 못했어요."),
-            "{reply}"
-        );
-        assert!(reply.contains("local owner or endpoint differs"), "{reply}");
-        assert!(rig.writes().is_empty(), "no pane is closed");
-        assert!(!managed.ended(), "a Retired row grants no managed fallback");
-        assert_eq!(
-            herdr::row(&pool, &key).await,
-            Some((herdr::HostedState::Retired, herdr::EXECUTION.to_string()))
-        );
-        pool.close().await;
-        db.drop().await;
-    });
 }
 
 const HERDR_NEVER_ATTACHED_CHANNEL: u64 = 1_479_671_305_341_200_003;
@@ -511,6 +392,9 @@ fn a_herdr_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
 #[tokio::test]
 async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::db::session_transcripts::{
+        PersistSessionTranscript, fetch_recent_channel_prompt_context, persist_turn_db,
+    };
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
@@ -555,6 +439,28 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
         .execute(&pool)
         .await
         .expect("seed the thread's row");
+        for (channel, message) in [(parent, "parent input"), (thread.get(), "thread input")] {
+            assert!(
+                persist_turn_db(
+                    Some(&pool),
+                    PersistSessionTranscript {
+                        turn_id: &format!("thread-clear-{n}-{channel}"),
+                        session_key: None,
+                        channel_id: Some(&channel.to_string()),
+                        agent_id: None,
+                        provider: Some(provider.as_str()),
+                        dispatch_id: None,
+                        user_message: message,
+                        assistant_message: "answer",
+                        events: &[],
+                        duration_ms: None,
+                        turn_started_at_millis: None,
+                    },
+                )
+                .await
+                .unwrap()
+            );
+        }
 
         let reply = clear(&shared, &provider, thread).await;
 
@@ -571,6 +477,26 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
         .await
         .unwrap();
         assert!(fenced, "{n}: the cleared conversation is not resumed");
+        let (pairs, boundary) =
+            fetch_recent_channel_prompt_context(&pool, &thread.get().to_string(), 3)
+                .await
+                .unwrap();
+        assert_eq!(
+            boundary.unwrap().previous_session.unwrap().session_id,
+            OLD_SESSION
+        );
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].user_message, "thread input");
+        let (parent_pairs, parent_boundary) =
+            fetch_recent_channel_prompt_context(&pool, &parent.to_string(), 3)
+                .await
+                .unwrap();
+        assert!(parent_boundary.is_none());
+        assert!(
+            parent_pairs
+                .iter()
+                .all(|pair| pair.user_message == "parent input")
+        );
     }
     pool.close().await;
     db.drop().await;

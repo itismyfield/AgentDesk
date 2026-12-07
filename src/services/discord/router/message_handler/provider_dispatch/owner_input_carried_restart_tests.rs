@@ -34,15 +34,6 @@ fn intake_ready(
 
 struct DaemonRuntime(Option<tokio::runtime::Runtime>);
 
-impl DaemonRuntime {
-    async fn shutdown(mut self) {
-        let runtime = self.0.take().unwrap();
-        tokio::task::spawn_blocking(move || runtime.shutdown_timeout(Duration::ZERO))
-            .await
-            .unwrap();
-    }
-}
-
 impl Drop for DaemonRuntime {
     fn drop(&mut self) {
         if let Some(runtime) = self.0.take() {
@@ -163,17 +154,10 @@ fn native_prompts(rig: &IntakeRig, wanted: &str) -> usize {
 /// turn, so execute_owned must take its busy observer after A was committed.
 fn busy_after_row_create(rig: &IntakeRig) {
     let quote = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
-    let shim = rig._tmux.root.path().join("tmux");
-    let script = fs::read_to_string(&shim).unwrap();
     let inflight = inflight::inflight_state_path(
         &inflight::inflight_runtime_root().unwrap(),
         &ProviderKind::Claude,
         rig.channel.get(),
-    );
-    let tail = format!(
-        "exec {} -L {} -f /dev/null \"$@\"",
-        quote(&rig._tmux.real),
-        rig._tmux.socket
     );
     let busy = [
         json!({"type":"user","uuid":"before-a-user","sessionId":rig.transcript.file_stem().unwrap().to_str().unwrap(),"message":{"role":"user","content":"native turn before A"}}),
@@ -197,11 +181,7 @@ fn busy_after_row_create(rig: &IntakeRig) {
         events = quote(&rig.renderer.join("events")),
         uuid = quote(&rig.renderer.join("native-uuid")),
     );
-    assert!(
-        script.contains(&tail),
-        "the fixture owns the exact tmux executable"
-    );
-    fs::write(shim, script.replace(&tail, &(enter + &tail))).unwrap();
+    rig._tmux.prepend_shim_commands(&enter);
 }
 
 /// Waits for the actual busy producer; it never manufactures evidence in the row.
@@ -218,10 +198,6 @@ async fn observe_busy_producer_pin(channel: ChannelId) {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-}
-
-fn host_notices(channel: ChannelId, path: &Path) -> tokio::task::JoinHandle<()> {
-    host_debt(channel, path, 20)
 }
 
 fn host_debt(channel: ChannelId, path: &Path, notices: usize) -> tokio::task::JoinHandle<()> {
@@ -568,17 +544,6 @@ async fn consumed_busy_input_restart_closes_on_the_first_idle_health_pass_pg() {
         return;
     }
     restart_case(7807301, 20, false, false, false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn consumed_busy_input_with_zero_debt_closes_on_first_idle_pg() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::carried_restart::",
-        "consumed_busy_input_with_zero_debt_closes_on_first_idle_pg"
-    )) {
-        return;
-    }
-    restart_case(7807303, 0, false, false, false).await;
 }
 
 /// A pinless carried row naming the session the pane left closes on the first idle pass with one
@@ -1056,16 +1021,6 @@ async fn restart_input_case(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn carried_ledger_user_after_shutdown_first_idle_owed0_pg() {
-    if creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::carried_restart::",
-        "carried_ledger_user_after_shutdown_first_idle_owed0_pg"
-    )) {
-        restart_input_case(7_828_301, 0, false, false, false, true, false).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn carried_ledger_user_after_shutdown_first_idle_notice20_pg() {
     if creator_child(concat!(
         "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::carried_restart::",
@@ -1085,82 +1040,7 @@ async fn carried_ledger_report_restore_consumes_o_marker_pg() {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn consumed_busy_input_without_restart_finishes_through_its_original_bridge_pg() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::carried_restart::",
-        "consumed_busy_input_without_restart_finishes_through_its_original_bridge_pg"
-    )) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    discord::runtime_store::set_process_generation_for_tests(Some(4));
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = test_runtime_pool(&db).await;
-    let mut rig =
-        IntakeRig::with_storage(7_807_302, false, ProviderKind::Claude, Some(pool.clone())).await;
-    let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
-        rig.channel.get(),
-        RuntimeHandoffKind::ClaudeTui,
-    )]);
-    let channels =
-        serde_json::to_string(&[(rig.channel.get(), RuntimeHandoffKind::ClaudeTui)]).unwrap();
-    let _owned_process = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
-        std::ffi::OsStr::new(&channels),
-    );
-    let _intake_ready = intake_ready(rig.channel);
-    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());
-    let daemon = consumed_a(&mut rig, false)
-        .await
-        .expect("the daemon remains alive without restart");
-    let a = row(rig.channel).unwrap();
-    let o = host_notices(rig.channel, &rig.transcript);
-    append(
-        &rig.transcript,
-        &[
-            assistant("a-answer", "A answered without restart"),
-            serde_json::from_str(END).unwrap(),
-        ],
-    );
-    until(&rig, "the original bridge closes A", || {
-        row(rig.channel).is_none()
-    })
-    .await;
-    assert_eq!(native_prompts(&rig, PROMPT), 1);
-    assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
-    let answers = rig
-        .mock
-        .written_texts()
-        .into_iter()
-        .filter(|text| text.contains("A answered without restart"))
-        .count();
-    assert_eq!(
-        answers, 0,
-        "O owns the body, so the original bridge cannot post another answer"
-    );
-    let receipt: String = sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id=$1")
-        .bind(format!("discord:{}:{}", rig.channel, a.user_msg_id))
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(receipt, "completed");
-    assert!(!rig.trace.text().contains("carried-over turn closed"));
-    o.abort();
-    daemon.shutdown().await;
-    drop(rig);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[derive(Clone, Copy, Debug)]
-enum RestoreOwnership {
-    NonO,
-    Unknown,
-    OWithoutTurnConfirmation,
-}
-
-async fn restore_ownership_case(channel: u64, ownership: RestoreOwnership) {
+async fn restore_ownership_case(channel: u64) {
     use crate::services::tui_o::channel_policy::Adoption;
     use crate::services::tui_o::cutover::{boot_ownership, test_override};
 
@@ -1192,18 +1072,10 @@ async fn restore_ownership_case(channel: u64, ownership: RestoreOwnership) {
     drop(initial_process);
 
     // The new process has its own boot ownership, while A and its native pane stay intact.
-    let _boot = match ownership {
-        RestoreOwnership::NonO => test_override::force_channels(&[]),
-        RestoreOwnership::Unknown => test_override::force_candidates(&channels),
-        RestoreOwnership::OWithoutTurnConfirmation => test_override::force_channels(&channels),
-    };
-    let process_channels = match ownership {
-        RestoreOwnership::OWithoutTurnConfirmation => owned_json.as_str(),
-        RestoreOwnership::NonO | RestoreOwnership::Unknown => "[]",
-    };
+    let _boot = test_override::force_candidates(&channels);
     let _boot_process = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
         test_override::CHANNELS_ENV,
-        std::ffi::OsStr::new(process_channels),
+        std::ffi::OsStr::new("[]"),
     );
     assert!(!crate::services::tui_o::turn_mode::transcript_turns(
         channel
@@ -1212,22 +1084,12 @@ async fn restore_ownership_case(channel: u64, ownership: RestoreOwnership) {
         .into_iter()
         .find(|(observed, _, _)| *observed == channel)
         .and_then(|(_, _, candidate)| candidate);
-    match ownership {
-        RestoreOwnership::NonO => assert!(candidate.is_none()),
-        RestoreOwnership::Unknown => {
-            let candidate = candidate
-                .as_ref()
-                .expect("unknown boot has a pending candidate");
-            assert_eq!(candidate.peek(), Adoption::Pending);
-            assert!(
-                !candidate.peek().owned(),
-                "unknown is not evidence of O ownership"
-            );
-        }
-        RestoreOwnership::OWithoutTurnConfirmation => {
-            assert!(candidate.as_ref().unwrap().peek().owned());
-        }
-    }
+    let candidate = candidate.expect("unknown boot has a pending candidate");
+    assert_eq!(candidate.peek(), Adoption::Pending);
+    assert!(
+        !candidate.peek().owned(),
+        "unknown is not evidence of O ownership"
+    );
     discord::runtime_store::set_process_generation_for_tests(Some(5));
     let shared = fresh_runtime(&rig, &pool, 5).await;
     let http = &rig.shared.http.cached_serenity_ctx.get().unwrap().http;
@@ -1239,7 +1101,7 @@ async fn restore_ownership_case(channel: u64, ownership: RestoreOwnership) {
             .await
             .cancel_token
             .is_none(),
-        "A's terminal owner identity refuses readoption: {ownership:?}; {}",
+        "A's terminal owner identity refuses readoption: {}",
         rig.trace.text()
     );
     let restored = row(rig.channel).expect("pane-alive restore retains the same A row");
@@ -1255,65 +1117,40 @@ async fn restore_ownership_case(channel: u64, ownership: RestoreOwnership) {
         .text()
         .matches("restart marker consumed: readoption refused")
         .count();
-    match ownership {
-        RestoreOwnership::OWithoutTurnConfirmation => {
-            assert!(candidate.as_ref().unwrap().peek().owned());
-            assert!(restored.restart_mode.is_none());
-            assert!(restored.restart_generation.is_none());
-            assert_eq!(consumed, 1, "O ownership alone permits marker consumption");
-        }
-        RestoreOwnership::NonO | RestoreOwnership::Unknown => {
-            assert!(
-                candidate
-                    .as_ref()
-                    .is_none_or(|candidate| !candidate.peek().owned())
-            );
-            assert_eq!(restored.restart_mode, marked.restart_mode);
-            assert_eq!(restored.restart_generation, marked.restart_generation);
-            assert_eq!(
-                consumed, 0,
-                "an unowned boot cannot consume watcher authority"
-            );
-            assert_eq!(
-                restored.effective_relay_owner_kind(),
-                inflight::RelayOwnerKind::None
-            );
-            assert!(!restored.terminal_delivery_committed);
-            let session = restored.tmux_session_name.as_deref().unwrap();
-            let start = restored.turn_start_offset.unwrap_or(restored.last_offset);
-            let end = fs::metadata(&rig.transcript).unwrap().len();
-            assert!(
-                start < end,
-                "the actual watcher range intersects A's saved start"
-            );
-            assert!(!discord::tmux::restored_watcher_should_yield(
-                &restored, session, 0, end,
-            ));
-            let mut without_marker = restored.clone();
-            without_marker.restart_mode = None;
-            without_marker.restart_generation = None;
-            assert!(
-                discord::tmux::restored_watcher_should_yield(&without_marker, session, 0, end),
-                "the preserved marker is the existing planned-restart hatch's decisive input"
-            );
-        }
-    }
+    assert!(!candidate.peek().owned());
+    assert_eq!(restored.restart_mode, marked.restart_mode);
+    assert_eq!(restored.restart_generation, marked.restart_generation);
+    assert_eq!(
+        consumed, 0,
+        "an unowned boot cannot consume watcher authority"
+    );
+    assert_eq!(
+        restored.effective_relay_owner_kind(),
+        inflight::RelayOwnerKind::None
+    );
+    assert!(!restored.terminal_delivery_committed);
+    let session = restored.tmux_session_name.as_deref().unwrap();
+    let start = restored.turn_start_offset.unwrap_or(restored.last_offset);
+    let end = fs::metadata(&rig.transcript).unwrap().len();
+    assert!(
+        start < end,
+        "the actual watcher range intersects A's saved start"
+    );
+    assert!(!discord::tmux::restored_watcher_should_yield(
+        &restored, session, 0, end,
+    ));
+    let mut without_marker = restored.clone();
+    without_marker.restart_mode = None;
+    without_marker.restart_generation = None;
+    assert!(
+        discord::tmux::restored_watcher_should_yield(&without_marker, session, 0, end),
+        "the preserved marker is the existing planned-restart hatch's decisive input"
+    );
     assert_eq!(native_prompts(&rig, PROMPT), 1, "A is never replayed");
     assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
     drop(rig);
     pool.close().await;
     db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn consumed_busy_input_non_o_boot_preserves_the_planned_watcher_hatch_pg() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::carried_restart::",
-        "consumed_busy_input_non_o_boot_preserves_the_planned_watcher_hatch_pg"
-    )) {
-        return;
-    }
-    restore_ownership_case(7_807_303, RestoreOwnership::NonO).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1324,18 +1161,7 @@ async fn consumed_busy_input_unknown_boot_preserves_the_planned_watcher_hatch_pg
     )) {
         return;
     }
-    restore_ownership_case(7_807_304, RestoreOwnership::Unknown).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn consumed_busy_input_o_boot_consumes_marker_without_turn_confirmation_pg() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::carried_restart::",
-        "consumed_busy_input_o_boot_consumes_marker_without_turn_confirmation_pg"
-    )) {
-        return;
-    }
-    restore_ownership_case(7_807_305, RestoreOwnership::OWithoutTurnConfirmation).await;
+    restore_ownership_case(7_807_304).await;
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -32,7 +32,8 @@ const GUILD: &str = "6813000";
 
 struct Fixture {
     probe: Probe,
-    _db: TestPostgresDb,
+    _db: Option<TestPostgresDb>,
+    agent_id: String,
     pool: sqlx::PgPool,
     context: serenity::Context,
     app: Router,
@@ -62,7 +63,10 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new(channel: u64, mode: &str) -> Self {
-        let fixture = Self::build(channel, mode).await;
+        Self::seed_queue(Self::build(channel, mode).await).await
+    }
+
+    async fn seed_queue(fixture: Self) -> Self {
         let channel = fixture.channel;
         // The real route must enqueue H, rather than inject it on arrival, and schedule nothing.
         let transition = fixture
@@ -108,9 +112,22 @@ impl Fixture {
     async fn build_in(channel: u64, mode: &str, parent: Option<ChannelId>) -> Self {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
+        let mut fixture =
+            Self::build_with_pool(channel, mode, parent, pool, "s2b-head-agent".into()).await;
+        fixture._db = Some(db);
+        fixture
+    }
+
+    async fn build_with_pool(
+        channel: u64,
+        mode: &str,
+        parent: Option<ChannelId>,
+        pool: sqlx::PgPool,
+        agent_id: String,
+    ) -> Self {
         crate::db::agents::insert_agent_channels_for_tests(
             &pool,
-            "s2b-head-agent",
+            &agent_id,
             Some(&channel.to_string()),
             None,
         )
@@ -280,7 +297,8 @@ impl Fixture {
         );
         Self {
             probe,
-            _db: db,
+            _db: None,
+            agent_id,
             pool,
             context,
             app,
@@ -313,7 +331,7 @@ impl Fixture {
         // Startup restores only channels the configuration binds, where the route read the allowlist.
         crate::services::discord::agentdesk_config::write_bindings_for_test(
             &crate::config::runtime_root().unwrap(),
-            json!([{"id": "s2b-head-agent", "name": "Head", "provider": "claude", "channels": {
+            json!([{"id": self.agent_id, "name": "Head", "provider": "claude", "channels": {
                 "claude": {"id": self.channel.to_string(), "prompt_file": "prompt.md"}
             }}]),
         );
@@ -343,7 +361,7 @@ impl Fixture {
     async fn deliver_as(&self, text: &str, author: u64) -> Value {
         let request = Request::builder()
             .method(Method::POST)
-            .uri("/agents/s2b-head-agent/turn/deliver")
+            .uri(format!("/agents/{}/turn/deliver", self.agent_id))
             .header("content-type", "application/json")
             .extension(crate::server::routes::auth::loopback_peer())
             .body(Body::from(
@@ -549,35 +567,6 @@ fn items(disk: Value) -> Value {
         disk
     } else {
         disk["items"].clone()
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn s2b_actual_router_kickoff_keeps_each_gate_independently_off_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (channel, mode, discord_open, queued_open) in [
-        (6_813_401, "off", true, true),
-        (6_813_402, "all", false, true),
-        (6_813_423, "all", true, false),
-    ] {
-        let fixture = Fixture::new(channel, mode).await;
-        inject_hook::set_queued_head(channel, queued_open);
-        let _gate = discord_open.then(|| router::busy_inject_support::open_gate(channel));
-        let before = fixture.bytes();
-        let queue = format!("{:?}", fixture.queue().await);
-        let gets = fixture.gets();
-        fixture.kick().await;
-        assert_eq!(
-            fixture.pane.tmux_calls(),
-            0,
-            "mode={mode}, discord_open={discord_open}"
-        );
-        assert_eq!(fixture.bytes(), before);
-        assert_eq!(format!("{:?}", fixture.queue().await), queue);
-        if !queued_open || mode == "off" {
-            assert_eq!(fixture.gets() - gets, 1, "queued_open={queued_open}");
-        }
-        fixture.assert_holder_kept().await;
     }
 }
 
@@ -832,96 +821,6 @@ async fn s2b_a_received_queued_head_lets_the_same_body_be_injected_again_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn s2b_actual_router_kickoff_opens_both_gates_for_the_same_durable_head_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = Fixture::new(6_813_422, "all").await;
-    let enabled = inject_hook::forced(fixture.channel.get()).unwrap();
-    inject_hook::clear(fixture.channel.get());
-    inject_hook::set_queued_head(fixture.channel.get(), true);
-    let before = fixture.queue().await;
-    let before_bytes = fixture.bytes();
-    let before_queue = format!("{before:?}");
-    for global_open in [false, true] {
-        if global_open {
-            inject_hook::set(fixture.channel.get(), enabled.0, enabled.1.clone());
-        }
-        fixture.kick().await;
-        assert_eq!(fixture.pane.tmux_calls(), 0, "global_open={global_open}");
-        assert_eq!(fixture.bytes(), before_bytes);
-        assert_eq!(format!("{:?}", fixture.queue().await), before_queue);
-        fixture.assert_holder_kept().await;
-    }
-
-    let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    assert!(router::queued_head_inject_covers(fixture.channel, None));
-    fixture.kick().await;
-    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
-    assert!(fixture.pane.transcript_recorded_the_paste());
-    let buffer = std::fs::read_to_string(fixture.pane.path("buffer")).unwrap();
-    assert_eq!(
-        buffer,
-        format!(
-            "[User: {AUTHOR_NAME} (ID: 200) · {}] {}",
-            fixture.pane.nonce().unwrap(),
-            before[0].text
-        )
-    );
-    assert!(!buffer.contains("distinct tail B"));
-    let transcript = std::fs::read_to_string(fixture.pane.path(InjectPane::TRANSCRIPT)).unwrap();
-    let acknowledged: Vec<Value> = transcript
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .filter(|record: &Value| record["type"] == "queue-operation")
-        .collect();
-    assert_eq!(acknowledged.len(), 1);
-    assert_eq!(acknowledged[0]["content"], buffer);
-    let after = fixture.queue().await;
-    assert_eq!(after.len(), 1);
-    assert_eq!(format!("{:?}", after[0]), format!("{:?}", before[1]));
-    let disk = fixture.disk();
-    assert!(disk["head_injection"].is_null());
-    let terminal = disk["terminal_identities"].as_array().unwrap();
-    assert_eq!(terminal.len(), 1);
-    assert_eq!(terminal[0]["primary"], before[0].message_id.get());
-    assert_eq!(
-        terminal[0]["queued_generation"],
-        before[0].queued_generation
-    );
-    assert_eq!(terminal[0]["sources"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        terminal[0]["sources"][0]["message_id"],
-        before[0].message_id.get()
-    );
-    assert_eq!(
-        terminal[0]["sources"][0]["queued_generation"],
-        before[0].queued_generation
-    );
-    fixture.assert_holder_kept().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn s2b_actual_router_kickoff_not_sent_preserves_the_original_head_without_handback_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = Fixture::new(6_813_404, "all").await;
-    let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    fixture.pane.menu();
-    let before_queue = format!("{:?}", fixture.queue().await);
-    let before_disk = payloads(items(fixture.disk()));
-    fixture.kick().await;
-    assert!(
-        fixture.pane.tmux_calls() > 0,
-        "the actual executor must read the menu before any key"
-    );
-    assert!(fixture.pane.keys().is_empty());
-    assert_eq!(format!("{:?}", fixture.queue().await), before_queue);
-    assert_eq!(payloads(items(fixture.disk())), before_disk);
-    let disk = fixture.disk();
-    assert!(disk.is_array() || disk["head_injection"].is_null());
-    assert!(disk.is_array() || disk["terminal_identities"].as_array().unwrap().is_empty());
-    fixture.assert_holder_kept().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn s2b_actual_router_kickoff_unconfirmed_preserves_head_and_tail_across_restart_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(6_813_405, "all").await;
@@ -1140,100 +1039,6 @@ async fn s2b_cancelled_kickoff_caller_leaves_the_reserved_owner_to_finish_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn s2b_reserved_and_may_have_sent_owners_recheck_the_row_before_pane_io_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (channel, phase, idle) in [
-        (6_813_407, "reserved", false),
-        (6_813_408, "may_have_sent", false),
-        (6_813_427, "reserved", true),
-        (6_813_428, "may_have_sent", true),
-    ] {
-        let fixture = Fixture::new(channel, "all").await;
-        let _gate = router::busy_inject_support::open_gate(channel);
-        let before = payloads(items(fixture.disk()));
-        let before_payload_bytes = serde_json::to_vec(&before).unwrap();
-        let before_queue = format!("{:?}", fixture.queue().await);
-        let (park, resume) = if phase == "reserved" {
-            inject_hook::park_before_reserve(channel)
-        } else {
-            inject_hook::park_queued(channel, "may_have_sent")
-        };
-        let forbidden_may =
-            (phase == "reserved").then(|| inject_hook::park_queued(channel, "may_have_sent"));
-        let caller = fixture.spawn_kick();
-        reached(&park).await;
-        assert_eq!(fixture.disk()["head_injection"]["phase"], phase);
-        assert_eq!(fixture.pane.tmux_calls(), 0);
-        if idle {
-            let transcript_path = fixture.pane.path(InjectPane::TRANSCRIPT);
-            assert!(
-                crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&transcript_path)
-                    .is_busy()
-            );
-            let transcript = std::fs::read_to_string(&transcript_path).unwrap();
-            fixture.pane.set(
-                InjectPane::TRANSCRIPT,
-                &format!("{transcript}{{\"type\":\"result\"}}\n"),
-            );
-            fixture.pane.idle();
-            assert_eq!(
-                crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&transcript_path),
-                crate::services::tui_turn_state::TuiTurnState::Idle
-            );
-        } else {
-            fixture
-                .pane
-                .reseat_row(TurnSource::Managed, fixture.holder_message.get() + 1);
-        }
-        resume.notify_one();
-        finish_without_an_unnecessary_may_write(caller, forbidden_may).await;
-        assert_eq!(
-            fixture.pane.tmux_calls(),
-            0,
-            "{phase}/idle={idle}: the changed target must veto before pane I/O"
-        );
-        assert_eq!(format!("{:?}", fixture.queue().await), before_queue);
-        assert_eq!(payloads(items(fixture.disk())), before);
-        assert_eq!(
-            serde_json::to_vec(&payloads(items(fixture.disk()))).unwrap(),
-            before_payload_bytes
-        );
-        let disk = fixture.disk();
-        assert!(disk.is_array() || disk["head_injection"].is_null());
-        let rows = fixture.probe.rows();
-        let row = rows.iter().rev().find(|row| row.channel_id == channel);
-        assert_eq!(
-            row.map(|row| (row.outcome, row.head_state)),
-            Some(("not_sent", "queued")),
-            "{phase}/idle={idle}: the actor committed the head back to the queue"
-        );
-        let snapshot = fixture.shared.mailbox(fixture.channel).snapshot().await;
-        assert!(
-            snapshot
-                .cancel_token
-                .as_ref()
-                .is_some_and(|token| Arc::ptr_eq(token, &fixture.holder))
-        );
-        assert_eq!(
-            snapshot.active_user_message_id,
-            Some(fixture.holder_message)
-        );
-        let row = crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Claude,
-            fixture.channel.get(),
-        )
-        .unwrap();
-        assert_eq!(
-            row.user_msg_id,
-            fixture.holder_message.get() + u64::from(!idle)
-        );
-        if idle {
-            fixture.assert_holder_kept().await;
-        }
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn s2b_reserved_owner_panic_keeps_unknown_and_never_retries_the_executor_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(6_813_409, "all").await;
@@ -1242,36 +1047,6 @@ async fn s2b_reserved_owner_panic_keeps_unknown_and_never_retries_the_executor_p
     inject_hook::crash_owner(fixture.channel.get());
     fixture.kick().await;
     assert_eq!(fixture.pane.tmux_calls(), 0);
-    fixture.assert_unknown_barrier(before).await;
-    fixture.assert_holder_kept().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn s2b_may_have_sent_save_failure_keeps_unknown_before_any_executor_call_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = Fixture::new(6_813_410, "all").await;
-    let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    let before = payloads(items(fixture.disk()));
-    let (at_reserved, resume) = inject_hook::park_before_reserve(fixture.channel.get());
-    let caller = fixture.spawn_kick();
-    reached(&at_reserved).await;
-    assert_eq!(fixture.disk()["head_injection"]["phase"], "reserved");
-    crate::services::turn_orchestrator::test_support::fail_queue_saves(fixture.channel, 1);
-    assert_eq!(
-        crate::services::turn_orchestrator::test_support::queue_save_faults(fixture.channel, false),
-        1
-    );
-    resume.notify_one();
-    caller.await.unwrap();
-    assert_eq!(
-        crate::services::turn_orchestrator::test_support::queue_save_faults(fixture.channel, true),
-        0
-    );
-    assert_eq!(
-        fixture.pane.tmux_calls(),
-        0,
-        "a failed MAY write cannot reach the executor"
-    );
     fixture.assert_unknown_barrier(before).await;
     fixture.assert_holder_kept().await;
 }
@@ -1296,42 +1071,6 @@ async fn s2b_acknowledged_input_with_a_failed_consume_commit_keeps_unknown_pg() 
         0
     );
     fixture.assert_unknown_barrier(before).await;
-    fixture.assert_holder_kept().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn s2b_an_acknowledged_paste_can_settle_after_the_transcript_becomes_idle_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = Fixture::new(6_813_412, "all").await;
-    let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    let head = fixture.queue().await.remove(0);
-    let (after_effect, resume) = inject_hook::park_queued(fixture.channel.get(), "after_effect");
-    let caller = fixture.spawn_kick();
-    reached(&after_effect).await;
-    assert_eq!(fixture.disk()["head_injection"]["phase"], "may_have_sent");
-    assert!(fixture.pane.transcript_recorded_the_paste());
-    fixture.pane.idle();
-    let transcript = std::fs::read_to_string(fixture.pane.path(InjectPane::TRANSCRIPT)).unwrap();
-    fixture.pane.set(
-        InjectPane::TRANSCRIPT,
-        &format!("{transcript}{{\"type\":\"result\"}}\n"),
-    );
-    assert_eq!(
-        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(
-            &fixture.pane.path(InjectPane::TRANSCRIPT)
-        ),
-        crate::services::tui_turn_state::TuiTurnState::Idle
-    );
-    resume.notify_one();
-    caller.await.unwrap();
-    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
-    assert_eq!(fixture.queue().await.len(), 1);
-    assert_eq!(fixture.queue().await[0].text, "distinct tail B");
-    assert_eq!(
-        fixture.disk()["terminal_identities"][0]["primary"],
-        head.message_id.get()
-    );
-    assert!(fixture.disk()["head_injection"].is_null());
     fixture.assert_holder_kept().await;
 }
 

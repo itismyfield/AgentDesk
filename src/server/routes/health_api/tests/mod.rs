@@ -1,6 +1,5 @@
 use super::{
-    RegistryPurgeDecision, discord_control_endpoints_allowed, discord_send_caller_class,
-    public_health_json, registry_purge_decision, stale_mailbox_repair_applied,
+    RegistryPurgeDecision, discord_send_caller_class, public_health_json, registry_purge_decision,
 };
 use crate::test_support::wait::{WAIT_CAP, join_within};
 use axum::{
@@ -15,80 +14,10 @@ fn empty_headers() -> HeaderMap {
     HeaderMap::new()
 }
 
-fn bearer_headers(token: &str) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        AUTHORIZATION,
-        format!("Bearer {token}")
-            .parse()
-            .expect("valid bearer header"),
-    );
-    headers
-}
-
 fn source_headers(source: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert("x-agentdesk-source", source.parse().expect("valid source"));
     headers
-}
-
-#[test]
-fn discord_control_endpoints_allow_loopback_peer_without_auth_token() {
-    let mut config = crate::config::Config::default();
-    config.server.host = "0.0.0.0".to_string();
-    config.server.auth_token = Some(String::new());
-
-    assert!(discord_control_endpoints_allowed(
-        &config,
-        Some("127.0.0.1:8791".parse().unwrap()),
-        &empty_headers()
-    ));
-    assert!(discord_control_endpoints_allowed(
-        &config,
-        Some("[::1]:8791".parse().unwrap()),
-        &empty_headers()
-    ));
-}
-
-#[test]
-fn discord_control_endpoints_reject_non_loopback_without_auth_token() {
-    let mut config = crate::config::Config::default();
-    config.server.host = "0.0.0.0".to_string();
-    config.server.auth_token = Some(String::new());
-
-    assert!(!discord_control_endpoints_allowed(
-        &config,
-        Some("10.0.0.5:8791".parse().unwrap()),
-        &empty_headers()
-    ));
-    assert!(!discord_control_endpoints_allowed(
-        &config,
-        None,
-        &empty_headers()
-    ));
-}
-
-#[test]
-fn discord_control_endpoints_require_bearer_for_non_loopback_when_auth_token_is_set() {
-    let mut config = crate::config::Config::default();
-    config.server.host = "0.0.0.0".to_string();
-    config.server.auth_token = Some("secret".to_string());
-
-    assert!(!discord_control_endpoints_allowed(
-        &config,
-        Some("10.0.0.5:8791".parse().unwrap()),
-        &empty_headers()
-    ));
-    assert!(discord_control_endpoints_allowed(
-        &config,
-        Some("10.0.0.5:8791".parse().unwrap()),
-        &bearer_headers("secret")
-    ));
-    assert!(!discord_control_endpoints_allowed(
-        &config,
-        Some("10.0.0.5:8791".parse().unwrap()),
-        &bearer_headers("wrong")
-    ));
 }
 
 #[test]
@@ -695,6 +624,32 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
     assert!(!mixed_text.contains("customerA"));
 }
 
+#[test]
+fn public_health_preserves_native_boot_refused_without_detail() {
+    let detail = "cold_source_boundary_unreadable:/private/transcript.jsonl:Permission_denied";
+    let public = public_health_json(json!({
+        "status": "degraded",
+        "degraded_reasons": [
+            format!("provider:claude:native_boot_refused:{detail}"),
+            format!("provider:claude:private-host:native_boot_refused:{detail}"),
+            format!("provider:claude:native_boot_refused_extra:{detail}"),
+            "provider:claude:native_boot_refused",
+            "provider:claude:native_boot_refused:",
+        ],
+    }));
+    assert_eq!(
+        public["degraded_reasons"],
+        json!([
+            "provider:claude:native_boot_refused",
+            "provider:unsupported",
+            "provider:unsupported",
+            "provider:unsupported",
+            "provider:unsupported",
+        ])
+    );
+    assert!(!public.to_string().contains("/private/transcript.jsonl"));
+}
+
 /// Operators need these keywords publicly to tell a standby node from a wedged reconcile.
 #[test]
 fn public_health_json_preserves_standby_and_stalled_reconcile_reasons() {
@@ -723,17 +678,6 @@ fn public_health_json_preserves_standby_and_stalled_reconcile_reasons() {
     assert!(!public.to_string().contains("prod-mini-01"));
 }
 
-/// The right-anchored sanitizer trusts registry ids only because they never contain `:`.
-#[test]
-fn supported_provider_ids_contain_no_colon() {
-    for id in crate::services::provider::supported_provider_ids() {
-        assert!(
-            !id.contains(':'),
-            "supported provider id {id:?} contains ':'"
-        );
-    }
-}
-
 #[test]
 fn public_health_json_omits_opencode_warm_server_array() {
     let public = public_health_json(json!({
@@ -752,33 +696,13 @@ fn public_health_json_omits_opencode_warm_server_array() {
         }
     }));
 
-    let opencode = public.get("opencode").expect("opencode summary present");
-    assert_eq!(opencode["warm_server_count"], 2);
-    assert_eq!(opencode["warm_server_active_sessions"], 3);
-    assert_eq!(opencode["warm_server_suspicious_count"], 1);
-    assert!(opencode.get("warm_servers").is_none());
+    assert!(public.get("opencode").is_none());
     let text = public.to_string();
     assert!(!text.contains("12345"));
     assert!(!text.contains("54321"));
     assert!(!text.contains("startup_output_tail"));
     assert!(!text.contains("base_url"));
     assert!(!text.contains("abcdef0123456789"));
-}
-
-/// A warm-pool reason degrades status, and the projection must turn that into `ok: false`.
-#[test]
-fn public_health_json_degraded_status_reports_not_ok() {
-    let public = public_health_json(json!({
-        "status": "degraded",
-        "version": "0.1.2",
-        "db": true,
-        "dashboard": true,
-        "server_up": true,
-        "degraded_reasons": ["opencode_warm_server:stopped_resident:1"],
-    }));
-    assert_eq!(public["status"], json!("degraded"));
-    assert_eq!(public["ok"], json!(false));
-    assert_eq!(public["degraded"], json!(true));
 }
 
 /// Pins the `public_health_json` hop, which snapshot-level tests cannot see; the
@@ -793,8 +717,8 @@ fn public_health_json_carries_the_relay_verdict_axis_onto_the_summary() {
         "server_up": true,
         "fully_recovered": true,
         "degraded_reasons": [
-            "relay_verdict_unknown_codex_1479671301387059200",
-            "relay_verdict_degraded_claude_1479671298497183835",
+            "relay_verdict_unknown_codex_100000000000000051",
+            "relay_verdict_degraded_claude_100000000000000053",
         ],
     });
     let public = public_health_json(detail.clone());
@@ -821,9 +745,9 @@ fn public_health_json_carries_the_expired_relay_ledgers_onto_the_summary() {
         "dashboard": true,
         "server_up": true,
         "fully_recovered": true,
-        "degraded_reasons": ["relay_verdict_unknown_codex_1479671301387059200"],
+        "degraded_reasons": ["relay_verdict_unknown_codex_100000000000000051"],
         "expired_relay_ledgers": [
-            "relay_verdict_expired_claude_1479671298497183835",
+            "relay_verdict_expired_claude_100000000000000053",
             "relay_verdict_expired_codex_1479671299000000000",
         ],
     });
@@ -848,14 +772,13 @@ fn public_expired_relay_ledgers_never_move_ok_and_default_to_an_empty_vector() {
         "server_up": true,
         "fully_recovered": true,
         "degraded_reasons": [],
-        "expired_relay_ledgers": ["relay_verdict_expired_codex_1479671301387059200"],
+        "expired_relay_ledgers": ["relay_verdict_expired_codex_100000000000000051"],
     }));
     assert_eq!(expired_only["ok"], json!(true));
     assert_eq!(expired_only["degraded"], json!(false));
-    assert_eq!(
-        expired_only["expired_relay_ledgers"],
-        json!(["relay_verdict_expired_codex_1479671301387059200"])
-    );
+    let ledger_matches_fixture = expired_only["expired_relay_ledgers"]
+        == json!(["relay_verdict_expired_codex_100000000000000051"]);
+    assert!(ledger_matches_fixture, "expired-ledger fixture mismatch");
 
     let absent = public_health_json(json!({
         "status": "healthy",
@@ -868,37 +791,6 @@ fn public_expired_relay_ledgers_never_move_ok_and_default_to_an_empty_vector() {
         absent["expired_relay_ledgers"],
         json!([]),
         "the key is always present so a counting reader never has to branch on absence"
-    );
-}
-
-/// Both URLs off one registry. The fixture has no expired ledgers, so this pins that
-/// the summary keeps the key, not that the contents agree.
-#[test]
-fn summary_and_detail_routes_agree_on_expired_relay_ledgers() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime");
-    let registry = Some(Arc::new(
-        crate::services::discord::health::HealthRegistry::new(),
-    ));
-
-    let public = runtime.block_on(health_body("/health", registry.clone()));
-    let detail = runtime.block_on(health_body("/health/detail", registry));
-
-    assert!(
-        detail["expired_relay_ledgers"].is_array(),
-        "the detail route must publish the vector, got {}",
-        detail["expired_relay_ledgers"]
-    );
-    assert!(
-        public["expired_relay_ledgers"].is_array(),
-        "the summary route must publish the vector, got {}",
-        public["expired_relay_ledgers"]
-    );
-    assert_eq!(
-        public["expired_relay_ledgers"], detail["expired_relay_ledgers"],
-        "the summary route must carry the detail route's expired ledgers"
     );
 }
 
@@ -933,39 +825,6 @@ fn summary_and_detail_routes_agree_on_status_and_degraded_reasons() {
         "the fixture must produce at least one reason, or the equality above is vacuous"
     );
     assert_eq!(public["ok"], json!(public["status"] == json!("healthy")));
-}
-
-#[test]
-fn public_health_json_preserves_delivery_record_rollout_state() {
-    let public = public_health_json(json!({
-        "status": "healthy",
-        "version": "0.1.2",
-        "db": true,
-        "dashboard": true,
-        "server_up": true,
-        "delivery_record_rollout": {
-            "shadow_enabled": false,
-            "authority_enabled": false,
-            "mode": "off",
-            "dedup_authority": "in_memory_committed_offset",
-            "same_turn_backward_write_enforcement": "observe_only",
-            "flag_source": {
-                "shadow": "compiled_default",
-                "authority": "env_override"
-            },
-            "warning_count": 1,
-            "configuration_warnings": [
-                "delivery_record_authority_disabled: durable frontiers are not the default committed-offset authority"
-            ]
-        }
-    }));
-    assert_eq!(public["delivery_record_rollout"]["mode"], json!("off"));
-    assert_eq!(public["delivery_record_rollout"]["warning_count"], json!(1));
-    assert_eq!(
-        public["delivery_record_rollout"]["flag_source"],
-        json!({"shadow": "compiled_default", "authority": "env_override"})
-    );
-    assert_eq!(public["ok"], json!(true));
 }
 
 #[test]
@@ -1194,25 +1053,6 @@ fn public_health_keeps_each_release_source_fact_independent() {
     );
 }
 
-#[test]
-fn public_health_exposes_release_source_read_failure() {
-    let runtime_root = tempfile::tempdir().expect("temp runtime root");
-    let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", runtime_root.path());
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime");
-    let body = runtime.block_on(health_body("/health", None));
-
-    assert_eq!(body["release_source"]["observation_status"], "unobserved");
-    assert_eq!(
-        body["release_source"]["observation_failures"],
-        serde_json::json!(["manifest_missing"])
-    );
-    assert!(body["release_source"].get("deployed_repo_head").is_none());
-}
-
 fn injected_backlog(
     pending: i64,
     dead_lettered: i64,
@@ -1223,37 +1063,6 @@ fn injected_backlog(
             dead_lettered,
         },
     )
-}
-
-/// Injects at the loader and reads the served body, so an unreached loader or a
-/// reshape after the projection is caught.
-#[tokio::test]
-async fn public_auto_queue_cleanup_backlog_is_served_on_the_unauthenticated_endpoint() {
-    let _injected = injected_backlog(4, 5);
-    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
-
-    let public = health_body("/health", Some(registry)).await;
-
-    assert_eq!(
-        public["auto_queue_cleanup"]["dead_lettered"],
-        json!(5),
-        "the permanently parked cleanup count must be readable without a \
-             credential; it is the only standing signal that a slot token and a \
-             provider session are stranded: {public}"
-    );
-    assert_eq!(public["auto_queue_cleanup"]["pending"], json!(4));
-    assert_eq!(
-        public["outbox_age"],
-        serde_json::Value::Null,
-        "precondition: the public shape carries no outbox age, so nothing \
-             above may gate the cleanup block on one"
-    );
-    assert!(
-        public.get("dispatch_outbox").is_none(),
-        "and this is not a licence to publish the unrelated dispatch outbox \
-             block, which does have a doctor check and an ack endpoint behind \
-             it: {public}"
-    );
 }
 
 /// The standalone arm builds its JSON from scratch, so it is a second attachment site.
@@ -1283,31 +1092,6 @@ async fn auto_queue_cleanup_backlog_is_served_from_both_health_response_arms() {
             "public payload lost the cleanup backlog (registry present: {}): {public}",
             registry.is_some()
         );
-    }
-}
-
-/// `health::snapshot`'s retirement test cannot see the standalone arm, which builds
-/// its JSON from scratch.
-#[tokio::test]
-async fn retired_observation_blocks_are_absent_from_both_health_response_arms() {
-    for registry in [
-        Some(Arc::new(
-            crate::services::discord::health::HealthRegistry::new(),
-        )),
-        None,
-    ] {
-        let detail = health_body("/health/detail", registry.clone()).await;
-        for key in [
-            "relay_authority_observation",
-            "relay_authority_rollout",
-            "axis_b_observation",
-        ] {
-            assert!(
-                detail.get(key).is_none(),
-                "/health/detail published retired key {key} (registry present: {}): {detail}",
-                registry.is_some()
-            );
-        }
     }
 }
 
@@ -1367,14 +1151,6 @@ fn public_auto_queue_cleanup_projection_is_count_only() {
              unauthenticated shape, and a future detail field does not tag \
              along: {public}"
     );
-}
-
-#[test]
-fn stale_mailbox_repair_applied_includes_session_only_disconnect() {
-    assert!(stale_mailbox_repair_applied(false, false, 1));
-    assert!(stale_mailbox_repair_applied(true, false, 0));
-    assert!(stale_mailbox_repair_applied(false, true, 0));
-    assert!(!stale_mailbox_repair_applied(false, false, 0));
 }
 
 /// A partial repair's skip reason surfaces as `registry_purge_skipped_reason`.

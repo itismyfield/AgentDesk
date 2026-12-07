@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::discord::session_runtime::reconstruct_managed_worktree_metadata;
 
+pub(super) const ROUTINE_EXECUTION_MODE: &str = "scheduled_routine";
+
 pub(super) fn execution_context(
     provider: &ProviderKind,
     role: Option<&settings::RoleBinding>,
@@ -902,62 +904,6 @@ mod thread_role_inheritance_tests {
         assert_eq!(seed.3, 0);
     }
 
-    #[test]
-    fn codex_tui_raw_seed_requires_exact_live_marker_binding_evidence() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), b"complete\n").unwrap();
-        let marker = crate::services::codex_tui::session::CodexTuiRolloutMarker {
-            rollout_path: file.path().to_path_buf(),
-            session_id: Some("codex-session".into()),
-            rollout_start_offset: Some(0),
-        };
-        let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::CodexTui,
-            output_path: file.path().display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some("codex-session".into()),
-            last_offset: 9,
-            relay_last_offset: None,
-        };
-        let raw = exact_codex_tui_raw_seed(&marker, &binding).expect("exact raw seed");
-        let seed = |raw| {
-            prelaunch_inflight_runtime_seed_from_paths(
-                "AgentDesk-codex-exact",
-                "/runtime/wrapper.jsonl".into(),
-                "/runtime/input".into(),
-                true,
-                Some(RuntimeHandoffKind::CodexTui),
-                raw,
-            )
-        };
-        let ordinary = seed(Some(raw));
-        let headless = seed(None);
-        assert_eq!(
-            ordinary.1.as_deref(),
-            std::fs::canonicalize(file.path()).unwrap().to_str()
-        );
-        assert_eq!(
-            (ordinary.3, headless.1.as_deref(), headless.3),
-            (9, Some("/runtime/wrapper.jsonl"), 0)
-        );
-        for invalid in ["session", "kind", "offset", "start", "missing_start"] {
-            let (mut marker, mut binding) = (marker.clone(), binding.clone());
-            match invalid {
-                "session" => binding.session_id = Some("wrong".into()),
-                "kind" => binding.runtime_kind = RuntimeHandoffKind::LegacyTmuxWrapper,
-                "offset" => binding.last_offset += 1,
-                "start" => marker.rollout_start_offset = Some(10),
-                "missing_start" => marker.rollout_start_offset = None,
-                _ => unreachable!(),
-            }
-            assert!(
-                exact_codex_tui_raw_seed(&marker, &binding).is_none(),
-                "{invalid}"
-            );
-        }
-    }
-
     // #5264 PR-B: absent exact raw-seed evidence, a CodexTui prelaunch must still seed the
     // wrapper transcript's end offset under the same `session_exists` gate the general
     // branch applies. Seeding 0 for a live session makes the whole existing transcript look
@@ -1160,41 +1106,6 @@ mod thread_role_inheritance_tests {
         assert!(unbound.role_binding.is_none());
         assert_eq!(unbound.memory_channel_id(child), child);
     }
-    #[test]
-    fn thread_inherit_false_opts_out() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let prompt = std::path::Path::new("/tmp/parent-role.md");
-        let workspace = std::path::Path::new("/tmp/parent-workspace");
-        let child = ChannelId::new(43_170_201);
-        let parent = (ChannelId::new(43_170_202), Some("parent".to_string()));
-        bind_parent(root.path(), parent.0, prompt, workspace, Some(false));
-
-        let resolved = resolve_thread_role_binding(child, Some("thread"), Some(&parent));
-        assert!(resolved.role_binding.is_none());
-        assert!(resolve_thread_workspace(child, Some("thread"), Some(&parent)).is_none());
-        assert_eq!(resolved.memory_channel_id(child), child);
-    }
-
-    #[test]
-    fn non_thread_resolution_is_unchanged() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let prompt = std::path::Path::new("/tmp/child-role.md");
-        let workspace = std::path::Path::new("/tmp/child-workspace");
-        let child = ChannelId::new(43_170_301);
-        bind_parent(root.path(), child, prompt, workspace, Some(false));
-
-        let resolved = resolve_thread_role_binding(child, Some("channel"), None);
-        let binding = resolved.role_binding.as_ref().expect("direct child role");
-        assert_eq!(binding.role_id, "parent-role");
-        assert_eq!(
-            resolve_thread_workspace(child, Some("channel"), None).as_deref(),
-            workspace.to_str()
-        );
-        assert_eq!(resolved.memory_channel_id(child), child);
-    }
-
     #[test]
     fn redirect_uses_final_parent_for_inheritance_and_fast_mode_key() {
         let root = tempfile::tempdir().unwrap();

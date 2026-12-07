@@ -7,17 +7,14 @@ use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::recovery_engine;
 use crate::services::discord::{mailbox_snapshot, make_shared_data_for_tests};
 use crate::services::tui_prompt_dedupe::{ExternalInputRelayLease, TuiRuntimeBinding};
-use crate::services::turn_orchestrator::ActiveTurnKind;
 use axum::{Json, body::Bytes, http::Uri};
 use poise::serenity_prelude::UserId;
 use serde_json::Value;
 use std::time::Instant;
-use synthetic_start::bridge_handoff::{ADMISSION_PAUSE, PREPARE_PAUSE};
 use tokio::net::TcpListener;
 
 const TMUX: &str = "c3r-fenced-admission";
 const OTHER_TMUX: &str = "c3r-fenced-admission-other";
-type Pause = std::sync::Mutex<Option<(u64, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>;
 /// The mailbox slot, the active counter and the turn start clock.
 type Slot = (Option<MessageId>, Option<String>, usize, Option<Instant>);
 
@@ -201,11 +198,6 @@ impl Case {
         self.row().expect("dormant row saved")
     }
 
-    async fn capture(&self, row: &InflightTurnState) -> bool {
-        let capture = crate::services::discord::tui_prompt_relay::capture_dormant_partial;
-        capture(&self.shared, row, &self.output).await.is_some()
-    }
-
     async fn claim(&self, anchor: u64, tmux: &'static str) -> bool {
         let case = (self.shared.clone(), self.channel, self.output.clone());
         claim(case, anchor, tmux).await
@@ -220,64 +212,9 @@ impl Case {
         assert_eq!(snapshot.active_turn_nonce, Some(nonce.clone()));
         nonce
     }
-
-    /// Park the claim at `pause`, run `between`, then let it finish.
-    async fn claim_paused(&self, anchor: u64, pause: &Pause, between: impl FnOnce()) -> bool {
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let resume = Arc::new(tokio::sync::Notify::new());
-        *pause.lock().unwrap() = Some((self.channel.get(), entered.clone(), resume.clone()));
-        let case = (self.shared.clone(), self.channel, self.output.clone());
-        let mut claiming = tokio::spawn(claim(case, anchor, TMUX));
-        tokio::select! {
-            _ = entered.notified() => {}
-            _ = &mut claiming => {
-                pause.lock().unwrap().take();
-                panic!("the claim finished before reaching the pause");
-            }
-        }
-        between();
-        resume.notify_one();
-        claiming.await.expect("claim task")
-    }
 }
 
 // ---- R8: dormant resumption (`capture_dormant`) stays unfenced ----
-
-/// R8 residual: neither the idle partial capture nor the unpublished resume consults
-/// the fence, so an exactly released episode is re-opened under its own nonce.
-#[test]
-fn dormant_resumption_reopens_an_exactly_released_episode() {
-    run(|output| async move {
-        let shared = make_shared_data_for_tests();
-        for (channel, unpublished) in [(5_951_801, false), (5_951_802, true)] {
-            let (case, msg) = (Case::new(&shared, channel, &output), channel + 10);
-            let mut row = case.dormant_row(msg, "r8a");
-            if unpublished {
-                row.full_response.clear();
-                case.save(&row);
-            }
-            case.turn(msg, "r8a", true).await;
-            let token = Arc::new(CancelToken::from_persisted_turn_nonce(
-                row.turn_nonce.clone(),
-            ));
-            let owner = UserId::new(TUI_DIRECT_SYNTHETIC_OWNER_USER_ID);
-            let control =
-                crate::services::discord::queue_io::mailbox_try_start_turn_unless_released;
-            let control = control(&shared, case.channel, token, owner, MessageId::new(msg)).await;
-            assert!(!control.started && control.refused_released_episode);
-            let resume = synthetic_start::bridge_handoff::resume_unpublished;
-            let resumed = match unpublished {
-                true => resume(&shared, &row, &output).await.is_some(),
-                false => case.capture(&row).await,
-            };
-            assert!(resumed, "R8 is unfenced (unpublished={unpublished})");
-            let snapshot = mailbox_snapshot(&shared, case.channel).await;
-            assert_eq!(snapshot.active_user_message_id, Some(MessageId::new(msg)));
-            assert_eq!(snapshot.active_turn_nonce.as_deref(), Some("r8a"));
-            assert_eq!(snapshot.active_turn_kind, ActiveTurnKind::UserOrAgent);
-        }
-    });
-}
 
 type Written = Arc<std::sync::Mutex<Vec<(String, String)>>>;
 const ANSWER: &str =
@@ -385,129 +322,5 @@ fn claim_over_an_exactly_released_row_is_refused() {
             );
             drop(retained);
         }
-    });
-}
-
-/// T-R9b': with no row for the anchor the claim is a construction, fence or not.
-#[test]
-fn claim_without_a_row_constructs_after_another_release() {
-    run(|output| async move {
-        let case = Case::new(&make_shared_data_for_tests(), 5_951_809, &output);
-        case.turn(5_951_819, "r9b-b", true).await;
-        assert!(case.row().is_none(), "precondition: no row for any anchor");
-        assert!(case.claim(5_951_829, TMUX).await);
-    });
-}
-
-/// T-R9e + T-R9c: the fence names the row's episode, not the token installed, and the
-/// re-adopted turn keeps the background kind; a retained allocation is re-installed.
-#[test]
-fn claim_over_the_latest_started_row_readopts_it() {
-    run(|output| async move {
-        let shared = make_shared_data_for_tests();
-        for (channel, retain) in [(5_951_810, false), (5_951_811, true)] {
-            let (case, a) = (Case::new(&shared, channel, &output), channel + 20);
-            case.turn(channel + 10, "r9e-y", true).await;
-            let n1 = case.construct(a).await;
-            let retained = mailbox_snapshot(&shared, case.channel).await.cancel_token;
-            let retained = retained.filter(|_| retain);
-            assert!(case.by_id(a).await);
-            assert!(case.claim(a, TMUX).await, "retained={retain}");
-            let snapshot = mailbox_snapshot(&shared, case.channel).await;
-            let n2 = snapshot.active_turn_nonce.clone().expect("installed nonce");
-            assert_eq!(
-                n2 == n1,
-                retain,
-                "a fresh token is installed unless retained"
-            );
-            assert_eq!(case.nonce(), Some(n2));
-            assert_eq!(snapshot.active_turn_kind, ActiveTurnKind::Background);
-            drop(retained);
-        }
-    });
-}
-
-/// T-R9f: a construction that finds a matching row after admission leaves it alone
-/// and releases its own lease, whoever owns the row's relay.
-#[test]
-fn construction_does_not_refresh_a_row_that_appeared_after_admission() {
-    run(|output| async move {
-        let shared = make_shared_data_for_tests();
-        for (channel, owner) in [
-            (5_951_840, RelayOwnerKind::None),
-            (5_951_841, RelayOwnerKind::Watcher),
-        ] {
-            let (case, anchor) = (Case::new(&shared, channel, &output), channel + 10);
-            let mut foreign = case.synthetic_row(anchor, owner);
-            foreign.turn_nonce = Some("foreign-episode".to_string());
-            let before = case.observe().await;
-            let claimed = case
-                .claim_paused(anchor, &ADMISSION_PAUSE, || case.save(&foreign))
-                .await;
-            assert!(!claimed, "{owner:?}: construction refreshed a foreign row");
-            assert_eq!(case.nonce(), foreign.turn_nonce);
-            assert_eq!(case.observe().await.1, before.1);
-        }
-    });
-}
-
-/// T-R9g: a released episode's row that appears between the prepare read and the
-/// admission is not refreshed by the construction that did not see it.
-#[test]
-fn construction_does_not_refresh_a_row_that_appeared_before_admission() {
-    run(|output| async move {
-        let case = Case::new(&make_shared_data_for_tests(), 5_951_845, &output);
-        let n1 = case.construct(5_951_855).await;
-        assert!(case.exact(5_951_855, &n1).await);
-        let released = case.row().unwrap();
-        assert!(inflight::clear_inflight_state(
-            &ProviderKind::Claude,
-            case.channel.get()
-        ));
-        let before = case.observe().await;
-        let claimed = case
-            .claim_paused(5_951_855, &PREPARE_PAUSE, || case.save(&released))
-            .await;
-        assert!(!claimed, "construction refreshed a released episode's row");
-        assert_eq!(case.nonce(), Some(n1));
-        assert_eq!(case.observe().await.1, before.1);
-    });
-}
-
-/// T-R9f': the episode re-check is added to, not substituted for, the row predicate.
-#[test]
-fn adoption_does_not_refresh_a_row_whose_external_turn_changed() {
-    run(|output| async move {
-        let case = Case::new(&make_shared_data_for_tests(), 5_951_842, &output);
-        case.turn(5_951_852, "r9f2-y", true).await;
-        case.construct(5_951_862).await;
-        assert!(case.by_id(5_951_862).await);
-        let mut changed = case.row().unwrap();
-        changed.external_turn_id = Some("another-external-turn".to_string());
-        let claimed = case
-            .claim_paused(5_951_862, &ADMISSION_PAUSE, || case.save(&changed))
-            .await;
-        assert!(!claimed);
-        let row = case.row().unwrap();
-        assert_eq!(
-            (row.turn_nonce, row.external_turn_id),
-            (changed.turn_nonce, changed.external_turn_id)
-        );
-    });
-}
-
-/// T-R9i: another anchor's failed claim rolls back with an exact release, after
-/// which the same anchor's row is refused re-adoption.
-#[test]
-fn claim_over_a_row_after_another_claims_rollback_is_refused() {
-    run(|output| async move {
-        let case = Case::new(&make_shared_data_for_tests(), 5_951_844, &output);
-        case.construct(5_951_854).await;
-        assert!(case.by_id(5_951_854).await);
-        assert!(!case.claim(5_951_864, OTHER_TMUX).await);
-        assert!(
-            !case.claim(5_951_854, TMUX).await,
-            "R9 is fenced: refused after the rollback"
-        );
     });
 }

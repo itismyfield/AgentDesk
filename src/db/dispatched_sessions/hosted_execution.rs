@@ -18,6 +18,8 @@ use crate::db::dispatched_session_canonical_identity::{
 pub mod http_force;
 #[path = "hosted_execution/legacy_return.rs"]
 pub mod legacy_return;
+#[path = "hosted_execution/resume_plan.rs"]
+pub mod resume_plan;
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
 const HERDR_HOST: &str = "herdr";
@@ -197,16 +199,55 @@ impl HostedRecord {
 }
 
 /// One row's record as read; the raw value is the CAS expectation for the next write.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct HostedObservation {
     session_id: i64,
     raw: Option<Value>,
     pub record: HostedRecord,
+    /// The row's `status` from the same read; equality sees only [`Self::legacy_disconnected`].
+    status: Option<String>,
+    // Launch evidence from the single-row read, independent of the hosted execution CAS.
+    claude_session_id: Option<Option<String>>,
+}
+
+impl PartialEq for HostedObservation {
+    fn eq(&self, other: &Self) -> bool {
+        fn key(o: &HostedObservation) -> (i64, &Option<Value>, &HostedRecord, bool) {
+            (o.session_id, &o.raw, &o.record, o.legacy_disconnected())
+        }
+        key(self) == key(other)
+    }
 }
 
 impl HostedObservation {
     pub fn session_id(&self) -> i64 {
         self.session_id
+    }
+
+    /// A pre-hosting row whose session was last reported disconnected.
+    pub fn legacy_disconnected(&self) -> bool {
+        self.record == HostedRecord::Legacy && self.status.as_deref() == Some("disconnected")
+    }
+
+    pub async fn provider_session_ids(
+        &self,
+        pool: &PgPool,
+    ) -> Result<Option<super::ProviderSessionIds>, String> {
+        let (Some(raw), HostedRecord::Known(record)) = (&self.raw, &self.record) else {
+            return Ok(None);
+        };
+        super::provider_session_selector::load_for_hosted_execution_pg(
+            pool,
+            self.session_id,
+            raw,
+            &record.owner,
+        )
+        .await
+    }
+
+    /// The selector from this read. The outer `None` means the column was not queried.
+    pub fn claude_session_id(&self) -> Option<Option<&str>> {
+        self.claude_session_id.as_ref().map(Option::as_deref)
     }
 
     /// Test seam: an observation as a row read would produce it, CAS value included.
@@ -217,6 +258,8 @@ impl HostedObservation {
             session_id,
             raw,
             record,
+            status: None,
+            claude_session_id: None,
         }
     }
 }
@@ -265,7 +308,8 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
         }
     };
     let row = sqlx::query(
-        "SELECT provider, identity_kind, discord_token_hash, channel_id, hosted_execution
+        "SELECT provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status,
+                claude_session_id
          FROM sessions WHERE id = $1",
     )
     .bind(session_id)
@@ -286,9 +330,11 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
         Ok((
             identity,
             row.try_get::<Option<Value>, _>("hosted_execution")?,
+            row.try_get::<Option<String>, _>("status")?,
+            row.try_get::<Option<String>, _>("claude_session_id")?,
         ))
     })();
-    let (identity, raw) = match decoded {
+    let (identity, raw, status, claude_session_id) = match decoded {
         Ok(decoded) => decoded,
         Err(error) => return HostedLookup::Unknown(format!("decode hosted execution: {error}")),
     };
@@ -302,6 +348,8 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
         session_id,
         raw,
         record,
+        status,
+        claude_session_id: Some(claude_session_id),
     })
 }
 
@@ -354,6 +402,30 @@ pub async fn list_local_unplaced_pending_pg(
     listed.map_err(|error| format!("decode unplaced herdr rows: {error}"))
 }
 
+/// Locks a channel's current records and dispatch markers for an idle workspace close.
+#[cfg(unix)]
+pub async fn lock_idle_workspace_channel(
+    connection: &mut sqlx::PgConnection,
+    channel: &str,
+) -> Result<(Vec<HostedRecord>, bool), sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution,
+                active_dispatch_id IS NOT NULL AS dispatch_in_flight
+         FROM sessions WHERE channel_id = $1 OR thread_channel_id = $1
+         ORDER BY id FOR UPDATE NOWAIT",
+    )
+    .bind(channel)
+    .fetch_all(connection)
+    .await?;
+    let mut dispatch_in_flight = false;
+    let mut records = Vec::new();
+    for row in &rows {
+        dispatch_in_flight |= row.try_get::<bool, _>("dispatch_in_flight")?;
+        records.push(observe_listed(row)?.record);
+    }
+    Ok((records, dispatch_in_flight))
+}
+
 /// A listed row's record; one naming another owner than its row reads as Unknown.
 fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
     let identity: [Option<String>; 4] = [
@@ -373,6 +445,8 @@ fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
         session_id: row.try_get("id")?,
         raw,
         record,
+        status: None,
+        claude_session_id: None,
     })
 }
 
@@ -574,8 +648,8 @@ fn plan_state_change(
 
 /// Single-statement CAS on row id, canonical identity and the observed value's jsonb text,
 /// so a numerically equal respelling the decoder reads differently counts as a change.
-async fn compare_and_set_pg(
-    pool: &PgPool,
+async fn compare_and_set_pg<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
     next: &HostedExecution,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
@@ -601,7 +675,7 @@ async fn compare_and_set_pg(
     .bind(&next.owner.provider)
     .bind(&next.owner.discord_token_hash)
     .bind(&next.owner.channel_id)
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(|error| HostedTransitionError::Database(format!("write hosted execution: {error}")))?;
     Ok(if updated.rows_affected() == 1 {
@@ -832,7 +906,3 @@ pub(crate) async fn delete_locked_session_pg(
 #[cfg(any(test, feature = "test-support"))]
 #[path = "hosted_execution/test_support.rs"]
 pub mod test_support;
-
-#[cfg(test)]
-#[path = "hosted_execution_tests.rs"]
-pub(crate) mod tests;

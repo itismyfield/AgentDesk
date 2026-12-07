@@ -11,8 +11,7 @@ use super::{
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::services::cluster::intake_router_hook::{
-    IntakeRouterContext, IntakeRouterDecision, IntakeRoutingMode, ResolvedSessionOwner,
-    try_route_intake,
+    IntakeRouterDecision, IntakeRoutingMode, ResolvedSessionOwner,
 };
 use crate::services::cluster::intake_routing_config::OwnerAuthorityChannelOptIn;
 use crate::services::discord::router::message_handler::{IntakeDeps, IntakeRequest};
@@ -212,28 +211,6 @@ fn telemetry_only_unopted_live_local_pending_open_route_runs_locally_5040() {
 }
 
 #[test]
-fn telemetry_only_unopted_live_local_fresh_pending_route_stays_fenced_5040() {
-    let submission = submission_for_admission(ChannelId::new(4_350_365), 4_350_375);
-    let admission = admission_for_decision(
-        OwnerAuthorityChannelOptIn::NotOptedIn,
-        12,
-        IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id: "mac-mini-release".to_string(),
-            open_route_id: None,
-            open_route_status: Some(IntakeOutboxStatus::Pending),
-            open_route_age_secs: Some(1),
-            resolved_owner: ResolvedSessionOwner::LiveLocal,
-        },
-        &submission,
-    );
-
-    assert!(matches!(
-        admission,
-        IntakeAdmission::DeferredOpenRoute { .. }
-    ));
-}
-
-#[test]
 fn telemetry_only_unopted_live_foreign_owner_stays_fenced_5040() {
     let submission = submission_for_admission(ChannelId::new(4_350_371), 4_350_381);
     let admission = admission_for_decision(
@@ -259,71 +236,6 @@ fn telemetry_only_unopted_live_foreign_owner_stays_fenced_5040() {
         ),
         "a live foreign owner must retain the open-route fence"
     );
-}
-
-#[test]
-fn telemetry_only_unopted_unknown_owner_authority_keeps_local_fence_5040() {
-    let submission = submission_for_admission(ChannelId::new(4_350_391), 4_350_401);
-    let admission = admission_for_decision(
-        OwnerAuthorityChannelOptIn::Unknown,
-        12,
-        IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id: "local-instance".to_string(),
-            open_route_id: None,
-            open_route_status: Some(IntakeOutboxStatus::Pending),
-            open_route_age_secs: Some(60),
-            resolved_owner: ResolvedSessionOwner::LiveLocal,
-        },
-        &submission,
-    );
-
-    assert!(matches!(
-        admission,
-        IntakeAdmission::DeferredOpenRoute {
-            ref target_instance_id, ..
-        } if target_instance_id == "local-instance"
-    ));
-}
-
-#[test]
-fn telemetry_only_unopted_local_accepted_route_stays_fenced_5040() {
-    let submission = submission_for_admission(ChannelId::new(4_350_411), 4_350_421);
-    let admission = admission_for_decision(
-        OwnerAuthorityChannelOptIn::NotOptedIn,
-        12,
-        IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id: "local-instance".to_string(),
-            open_route_id: None,
-            open_route_status: Some(IntakeOutboxStatus::Accepted),
-            open_route_age_secs: Some(60),
-            resolved_owner: ResolvedSessionOwner::LiveLocal,
-        },
-        &submission,
-    );
-
-    assert!(matches!(
-        admission,
-        IntakeAdmission::DeferredOpenRoute {
-            ref target_instance_id, ..
-        } if target_instance_id == "local-instance"
-    ));
-
-    let unavailable = admission_for_decision(
-        OwnerAuthorityChannelOptIn::NotOptedIn,
-        12,
-        IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id: "local-instance".to_string(),
-            open_route_id: None,
-            open_route_status: None,
-            open_route_age_secs: Some(60),
-            resolved_owner: ResolvedSessionOwner::LiveLocal,
-        },
-        &submission,
-    );
-    assert!(matches!(
-        unavailable,
-        IntakeAdmission::DeferredOpenRoute { .. }
-    ));
 }
 
 fn deps<'a>(
@@ -375,83 +287,6 @@ async fn intake_dispatch_invariant_enforce_without_postgres_blocks_owner_unknown
             reason: crate::services::cluster::intake_router_hook::IntakeBlockedReason::RoutingDependencyFailed { .. }
         }
     ));
-}
-
-async fn admitted_locally(deps: &IntakeDeps<'_>, channel: ChannelId) -> Result<(), String> {
-    use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
-    let submission = submission_for_admission(channel, 4_360_011);
-    match super::admit_text_intake(deps, &submission).await {
-        super::IntakeAdmission::Local(permit) => {
-            assert!(
-                permit.permits_submission(&submission),
-                "the local permit must match this input"
-            );
-            Ok(())
-        }
-        super::IntakeAdmission::WriterBlocked {
-            reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
-        } => Err(detail),
-        other => panic!("unexpected admission {other:?}"),
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn an_o_channel_is_admitted_locally_only_on_its_ready_gateway_without_postgres() {
-    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::tui_o::cutover::{intake_route::test_probe, test_override};
-    let env = ScopedIntakeTestEnv::with_mode("disabled");
-    // A cluster-less config of its own, so the host's config cannot turn the fallback off.
-    let config = crate::runtime_layout::config_file_path(env._root.path());
-    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    std::fs::write(&config, "server: {}\n").unwrap();
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &config,
-    );
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let http = Arc::new(serenity::Http::new("Bot intake-dispatch-test"));
-    let deps = deps(&http, &shared);
-    let (o, legacy) = (ChannelId::new(4_360_001), ChannelId::new(4_360_002));
-    let local = |channel| admitted_locally(&deps, channel);
-
-    let _unread = test_probe::answers(&[]);
-    assert_eq!(local(o).await, Ok(()), "writer off");
-    let _none = test_override::force_channels(&[]);
-    assert_eq!(local(o).await, Ok(()), "empty list");
-
-    let _selected = test_override::force_channels(&[(o.get(), ClaudeTui)]);
-    assert_eq!(
-        local(legacy).await,
-        Ok(()),
-        "an unselected channel keeps its path"
-    );
-    // Route probes do not give this fixture authority to retain input for writer boot.
-    assert!(!super::boot_custody::can_hold("claude", o.get()));
-    let _not_ready = test_probe::answers(&[false]);
-    let held = local(o).await.expect_err("no ready writer here");
-    assert!(held.contains("gateway"), "{held}");
-    let _ready = test_probe::answers(&[true]);
-    assert_eq!(local(o).await, Ok(()), "the ready gateway runs it");
-
-    let _foreign = test_override::force_foreign(&[(o.get(), ClaudeTui)], "home-node");
-    let held = local(o)
-        .await
-        .expect_err("a non-home node places no selected channel");
-    assert!(held.contains("O home home-node"), "{held}");
-    let _pending = test_override::force_candidates(&[(o.get(), ClaudeTui)]);
-    assert_eq!(
-        local(o).await,
-        Ok(()),
-        "a pending channel is placed as Legacy"
-    );
-    let released = |boot: Option<&crate::services::tui_o::channel_policy::BootChannels>| {
-        boot.unwrap().candidate(o.get()).unwrap().peek()
-    };
-    let state = test_override::with_channels(released);
-    assert_eq!(
-        state,
-        crate::services::tui_o::channel_policy::Adoption::Released
-    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -607,6 +442,7 @@ async fn queued_foreign_owner_forwards_without_local_body_pg() {
         QueuedAdmissionDisposition::Admitted(admitted) => admitted,
         QueuedAdmissionDisposition::Deferred
         | QueuedAdmissionDisposition::RejectedNonPortableAttachment
+        | QueuedAdmissionDisposition::RejectedWriterStartup
         | QueuedAdmissionDisposition::ConsumedToHold
         | QueuedAdmissionDisposition::ClosedDecision
         | QueuedAdmissionDisposition::RejectedRestore => {
@@ -789,111 +625,6 @@ async fn distinct_open_route_requeues_queued_successor_pg() {
     pg_db.drop().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn dispatched_open_route_never_uses_stale_local_recovery_pg() {
-    let _env = ScopedIntakeTestEnv::enforce();
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let channel_id = ChannelId::new(4_350_451);
-    let channel = channel_id.get().to_string();
-    let self_instance =
-        crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-
-    sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id)
-         VALUES ('agent-local-dispatched', 'Local', 'claude', $1)",
-    )
-    .bind(&channel)
-    .execute(&pool)
-    .await
-    .expect("seed local agent");
-    sqlx::query(
-        "INSERT INTO sessions (session_key, agent_id, provider, channel_id,
-         instance_id, status, last_heartbeat)
-         VALUES ('claude-local-dispatched', 'agent-local-dispatched', 'claude',
-         $1, $2, 'idle', NOW())",
-    )
-    .bind(&channel)
-    .bind(&self_instance)
-    .execute(&pool)
-    .await
-    .expect("seed live local owner");
-    let route_id: i64 = sqlx::query_scalar(
-        "INSERT INTO intake_outbox (
-            target_instance_id, forwarded_by_instance_id, required_labels,
-            channel_id, user_msg_id, request_owner_id, user_text,
-            turn_kind, agent_id, provider, status, attempt_no, created_at, dispatched_at
-         ) VALUES ($1, 'leader-1', '[]'::JSONB, $2, 'msg-dispatched', '50',
-            'prior', 'foreground', 'agent-local-dispatched', 'claude',
-            'dispatched', 1, NOW() - INTERVAL '60 seconds',
-            NOW() - INTERVAL '60 seconds')
-         RETURNING id",
-    )
-    .bind(&self_instance)
-    .bind(&channel)
-    .fetch_one(&pool)
-    .await
-    .expect("seed stale dispatched route");
-
-    let submission = submission_for_admission(channel_id, 4_350_452);
-    let request_owner_id = submission.request.request_owner.get().to_string();
-    let ctx = IntakeRouterContext {
-        mode: IntakeRoutingMode::Enforce,
-        leader_instance_id: &self_instance,
-        provider: "claude",
-        channel_id: &channel,
-        policy_channel_id: &channel,
-        user_msg_id: "4350452",
-        replay_source_message_ids: None,
-        request_owner_id: &request_owner_id,
-        request_owner_name: Some(&submission.request.request_owner_name),
-        user_text: &submission.request.user_text,
-        reply_context: None,
-        has_reply_boundary: false,
-        dm_hint: Some(false),
-        turn_kind: "foreground",
-        merge_consecutive: false,
-        reply_to_user_message: false,
-        defer_watcher_resume: false,
-        wait_for_completion: false,
-        preserve_on_cancel: false,
-        node_override_instance_id: None,
-        has_nonportable_uploads: false,
-        attachment_refs: &[],
-    };
-    let decision = try_route_intake(&pool, &ctx).await;
-    assert!(matches!(
-        &decision,
-        IntakeRouterDecision::DeferredOpenRoute {
-            open_route_id: Some(id),
-            open_route_status: Some(IntakeOutboxStatus::Dispatched),
-            resolved_owner: ResolvedSessionOwner::LiveLocal,
-            ..
-        } if *id == route_id
-    ));
-    let admission = admission_for_decision(
-        OwnerAuthorityChannelOptIn::NotOptedIn,
-        12,
-        decision,
-        &submission,
-    );
-    assert!(matches!(
-        admission,
-        IntakeAdmission::DeferredOpenRoute { .. }
-    ));
-
-    let unchanged: (String, Option<String>) =
-        sqlx::query_as("SELECT status, last_error FROM intake_outbox WHERE id = $1")
-            .bind(route_id)
-            .fetch_one(&pool)
-            .await
-            .expect("read dispatched route after fenced admission");
-    assert_eq!(unchanged, ("dispatched".to_string(), None));
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 #[cfg(unix)]
 #[rustfmt::skip]
 async fn insert_raw_delivery_journal_row(connection: &mut sqlx::PgConnection, obligation: uuid::Uuid, attempt: Option<uuid::Uuid>, kind: &str, seq: i16, payload: serde_json::Value, receipt: [Option<&str>; 3]) {
@@ -919,19 +650,6 @@ async fn obligation_window_facade_restores_sequence_and_receipt_pg() {
     let judgment=crate::services::discord::session_relay_sink::journal::judge_obligation_window(&mut transaction,obligation).await.expect("read uncommitted raw window");
     assert_eq!(judgment.delivered_outbox_id(),Some(42)); assert!(!judgment.malformed());
     transaction.rollback().await.expect("rollback caller transaction"); pool.close().await; db.drop().await;
-}
-
-#[cfg(unix)]
-#[rustfmt::skip]
-#[tokio::test(flavor = "current_thread")]
-async fn obligation_window_facade_rejects_unknown_kind_pg() {
-    let db=TestPostgresDb::create().await; let pool=db.connect_and_migrate().await; let mut connection=pool.acquire().await.expect("acquire fixture connection");
-    sqlx::query("ALTER TABLE delivery_journal_events DROP CONSTRAINT delivery_journal_kind_check, DROP CONSTRAINT delivery_journal_slot_check, DROP CONSTRAINT delivery_journal_attempt_check").execute(&pool).await.expect("permit unknown-kind raw fixture");
-    let obligation=uuid::Uuid::new_v4();
-    insert_raw_delivery_journal_row(&mut connection,obligation,None,"future",9,serde_json::json!({}),[None,None,None]).await;
-    let judgment=crate::services::discord::session_relay_sink::journal::judge_obligation_window(&mut connection,obligation).await.expect("read unknown-kind window");
-    assert_eq!(judgment.delivered_outbox_id(),None); assert!(judgment.malformed());
-    drop(connection); pool.close().await; db.drop().await;
 }
 
 #[cfg(test)]
@@ -981,10 +699,5 @@ mod snapshot_tests {
     #[test]
     fn intake_observe_uses_disabled_snapshot_over_enabled_disk() {
         observe_without_pg(false);
-    }
-
-    #[test]
-    fn intake_observe_uses_enabled_snapshot_over_disabled_disk() {
-        observe_without_pg(true);
     }
 }

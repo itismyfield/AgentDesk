@@ -274,6 +274,7 @@ pub async fn enqueue_headless_delivery(
 ) -> HeadlessDeliveryOutcome {
     let runtime = arguments.into_runtime_arguments();
     use crate::services::discord::outbound::body_census::BodyOffer;
+    use crate::services::discord::outbound::notification_policy;
     use crate::services::tui_o::{channel_policy::ClaimReason, cutover::BodySite};
     let body_source = runtime.body_source.clone().reason(ClaimReason::NoClaim);
     let HeadlessDeliveryRuntimeArguments {
@@ -284,6 +285,8 @@ pub async fn enqueue_headless_delivery(
         delivery_bot,
         provider,
         intake_outbox_id,
+        process_thread,
+        delivery_reason,
         content,
         cancel_token,
         ..
@@ -444,7 +447,7 @@ pub async fn enqueue_headless_delivery(
         }
     }
 
-    if output_origin.is_some() {
+    if process_thread || output_origin.is_some() {
         return HeadlessDeliveryOutcome::Ambiguous {
             surfaced_error: Some("original output remains held in PG".into()),
         };
@@ -507,8 +510,9 @@ pub async fn enqueue_headless_delivery(
             body_source.observe(
                 BodySite::BridgeHeadless,
                 BodyOffer::body(!content.trim().is_empty()),
-                super::super::outbound::body_census::forward(send_long_message_raw(
-                    &http, channel_id, content, shared,
+                super::super::outbound::body_census::forward(notification_policy::scoped(
+                    notification_policy::outbox_class("headless_turn", Some(delivery_reason)),
+                    send_long_message_raw(&http, channel_id, content, shared),
                 )),
             ),
         )
@@ -537,8 +541,7 @@ async fn enqueue_headless_turn_row(
         content: runtime.content,
         bot: headless_delivery_bot_alias(runtime.delivery_bot, runtime.provider),
         source: "headless_turn",
-        // Explicit reason_code keeps dedupe consistent across PG/SQLite.
-        reason_code: Some("headless.delivery"),
+        reason_code: Some(runtime.delivery_reason),
         session_key: runtime.session_key,
     };
     let delivery_cancel_token = runtime
@@ -551,7 +554,11 @@ async fn enqueue_headless_turn_row(
         runtime.provider,
         runtime.born_generation,
         delivery_cancel_token,
-        (output_origin, runtime.producer_turn_nonce),
+        (
+            output_origin,
+            runtime.producer_turn_nonce,
+            runtime.process_thread,
+        ),
     )
     .await
 }
@@ -607,6 +614,41 @@ pub async fn enqueue_claimed_headless_delivery(
         .await
 }
 
+pub async fn recover_routine_process_body(
+    shared: &Arc<SharedData>,
+    state: &InflightTurnState,
+    channel: ChannelId,
+    content: &str,
+) -> bool {
+    let Some(provider) = state.provider_kind() else {
+        return false;
+    };
+    if state
+        .restore_process_thread_scope(channel.get())
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let arguments = assemble_headless_delivery_arguments(
+        state,
+        HeadlessDeliveryInputs {
+            shared,
+            channel_id: channel,
+            owning_user_msg_id: (state.user_msg_id != 0).then(|| MessageId::new(state.user_msg_id)),
+            session_key: state.session_key.as_deref(),
+            provider: &provider,
+            content,
+            cancel_token: None,
+        },
+    );
+    let claim = state.tui_body_claim(channel.get()).direct(false);
+    matches!(
+        enqueue_claimed_headless_delivery(Some(claim), arguments).await,
+        HeadlessDeliveryOutcome::Delivered
+    )
+}
+
 #[cfg(test)]
 mod headless_delivery_tests {
     use super::*;
@@ -622,7 +664,6 @@ mod headless_delivery_tests {
         for provider in [
             ProviderKind::Claude,
             ProviderKind::Codex,
-            ProviderKind::OpenCode,
             ProviderKind::Qwen,
         ] {
             let bot = headless_delivery_bot_alias(None, &provider);

@@ -47,11 +47,32 @@ pub(crate) fn warnings(config: &OnboardingConfig) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ProviderKind, warnings};
+    use crate::config::{Config, OnboardingConfig};
     use crate::services::provider::ProviderRuntimeExt;
 
     fn parse(yaml: &str) -> OnboardingConfig {
         serde_yaml::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn onboarding_yaml_omits_empty_section_and_preserves_guild_override() {
+        for (onboarding, expected_override) in [("{}", None), ("{guild_id: '222'}", Some("222"))] {
+            let config: Config = serde_yaml::from_str(&format!(
+                "server: {{}}\ndiscord: {{guild_id: '111'}}\nonboarding: {onboarding}\n"
+            ))
+            .unwrap();
+            assert_eq!(
+                config.onboarding.effective_guild_id(&config.discord),
+                expected_override.or(Some("111"))
+            );
+
+            let serialized = serde_yaml::to_value(&config).unwrap();
+            let serialized_override = serialized
+                .get("onboarding")
+                .map(|onboarding| onboarding["guild_id"].as_str().unwrap());
+            assert_eq!(serialized_override, expected_override);
+        }
     }
 
     // Keep nested libtest summaries out of the parent lane's selection accounting.
@@ -110,7 +131,6 @@ mod tests {
         let historical = [
             ("-cc", "claude"),
             ("-cdx", "codex"),
-            ("-oc", "opencode"),
             ("-qw", "qwen"),
             ("-gx", "grok"),
             ("-ag", "antigravity"),
@@ -156,10 +176,7 @@ mod tests {
             config.provider_from_channel_suffix("dev-long-cc"),
             Some("qwen".into())
         );
-        assert_eq!(
-            config.provider_from_channel_suffix("dev-oc"),
-            Some("opencode".into())
-        );
+        assert_eq!(config.provider_from_channel_suffix("dev-oc"), None);
         assert_eq!(
             config.effective_default_provider(),
             Some(ProviderKind::Grok)

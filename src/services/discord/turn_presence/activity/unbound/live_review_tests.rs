@@ -190,15 +190,15 @@ fn s1e_runtime_marker_restore_preserves_legacy_and_canonical_priority() {
     )));
     let canonical = marker_path(&name, tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT);
     std::fs::create_dir_all(canonical.parent().unwrap()).unwrap();
-    std::fs::write(&legacy.0, "process_backend").unwrap();
+    std::fs::write(&legacy.0, "legacy_tmux_wrapper").unwrap();
     assert_eq!(
         local_trace(&name).runtime,
-        Ok(Some(RuntimeHandoffKind::ProcessBackend)),
+        Ok(Some(RuntimeHandoffKind::LegacyTmuxWrapper)),
         "legacy runtime evidence disappeared"
     );
     assert_eq!(
         tmux_common::resolve_tmux_runtime_kind_marker(&name),
-        Some(RuntimeHandoffKind::ProcessBackend)
+        Some(RuntimeHandoffKind::LegacyTmuxWrapper)
     );
     std::fs::write(&canonical, "claude_tui").unwrap();
     assert_eq!(
@@ -1010,12 +1010,8 @@ async fn hosted_row_during_publication_inventory(kind: Changed, id: u64) {
 #[tokio::test(flavor = "current_thread")]
 async fn s1f_publication_exact_change_during_inventory_pg() {
     hosted_row_during_publication_inventory(Changed::Exact, 69_182_013).await;
-}
-#[tokio::test(flavor = "current_thread")]
-async fn s1f_publication_canonical_change_during_inventory_pg() {
     hosted_row_during_publication_inventory(Changed::Canonical, 69_182_014).await;
 }
-
 #[tokio::test(flavor = "current_thread")]
 async fn unbound_notice_keeps_the_canonical_nonce_and_hold_leaf_in_its_publication_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{

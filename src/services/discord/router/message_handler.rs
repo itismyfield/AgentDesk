@@ -12,18 +12,15 @@ use super::response_format::{
     build_system_discord_context, dispatch_profile_label, merge_reply_contexts,
     wrap_user_prompt_with_author,
 };
+#[cfg(test)]
+use super::turn_start::HeadlessTurnStartStatus;
 pub(in crate::services::discord) use super::turn_start::reserve_headless_turn;
 pub(crate) use super::turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
-#[cfg(test)]
 use super::turn_start::{
-    HeadlessTurnStartStatus, session_strategy_lifecycle_event,
-    should_emit_session_strategy_lifecycle,
-};
-use super::turn_start::{
-    cli_just_spawned_for_emit, dispatch_reset_lifecycle_code, emit_session_strategy_lifecycle,
-    log_session_strategy_diagnostic, put_back_session_retry_context, put_back_turn_end_wip_warning,
+    dispatch_reset_lifecycle_code, emit_planned_session_strategy, log_session_strategy_diagnostic,
+    put_back_session_retry_context, put_back_turn_end_wip_warning,
     put_back_voluntary_feedback_reminder, refresh_session_strategy_after_pending_reset,
     release_mailbox_after_hosted_tui_busy_pre_submit,
     release_mailbox_after_placeholder_post_failure, take_and_merge_feedback_reminder,
@@ -35,8 +32,6 @@ use crate::services::cluster::intake_turn::{IntakeExecution, TurnKind};
 use crate::services::discord::session_runtime::load_session_runtime_state;
 #[cfg(unix)]
 use crate::services::discord::tmux_reaper::heal_stale_busy_mailbox;
-#[cfg(test)]
-use crate::services::observability::turn_lifecycle::TurnEvent;
 use crate::services::provider::CancelToken;
 use std::sync::Arc;
 use url::Url;
@@ -75,6 +70,10 @@ pub(in crate::services::discord) use self::provider_dispatch::producer_error_tes
 #[cfg(test)]
 pub(in crate::services::discord) use self::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,
+};
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use self::provider_dispatch::{
+    RootRecoveryDriveEvent, install_root_recovery_drive_probe,
 };
 #[cfg(unix)]
 pub(in crate::services::discord) use self::provider_dispatch::{
@@ -303,8 +302,6 @@ async fn refresh_claimed_runtime_for_launch(
 
 #[cfg(test)]
 pub(super) use self::attachments::TEST_DOWNLOADS;
-#[cfg(all(test, unix))]
-pub(super) use self::attachments::retain_busy_uploads;
 pub(super) use self::attachments::{
     AttachmentDescriptor, LocalAttachmentPreparationPermit, describe_attachments,
     prepare_admitted_local_attachment, prepare_busy_inject_uploads, prepare_portable_attachments,

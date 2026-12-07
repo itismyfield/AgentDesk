@@ -29,18 +29,12 @@ use self::injected_prompt_policy::{
     format_ssh_direct_prompt_notification, format_system_continuation_note,
     injected_prompt_suppresses_user_turn_lifecycle,
 };
-#[cfg(test)]
-use self::injected_prompt_policy::{
-    format_subagent_notification_card, is_start_anchored_task_notification,
-};
 use super::session_notice::injected_prompt_policy;
 mod hook_observer;
 mod task_notification_prompt;
 use self::hook_observer::spawn_tui_prompt_relay_observer;
 #[cfg(test)]
-use self::hook_observer::{
-    HookObserverProbe, hook_observation_target, spawn_tui_prompt_relay_observer_inner,
-};
+use self::hook_observer::{HookObserverProbe, spawn_tui_prompt_relay_observer_inner};
 
 mod scheduled_prompt;
 mod slash_command_output;
@@ -58,8 +52,6 @@ pub(super) fn install_observer_publication() {
 }
 
 use super::tmux_watcher_registry::idle_tail_state::CLAUDE_IDLE_RESPONSE_TAILS;
-#[cfg(all(test, unix))]
-use super::tmux_watcher_registry::idle_tail_state::claude_idle_tail_running;
 mod idle_transcript_scan;
 use self::idle_transcript_scan::{
     ClaudeIdleTranscriptScan, CodexIdleRolloutScan, claude_idle_compaction_reanchor,
@@ -72,10 +64,7 @@ use self::idle_transcript_scan::{
 #[cfg(unix)]
 pub(in crate::services::discord) mod rehydration;
 #[cfg(all(unix, test))]
-use self::rehydration::{
-    claude_tui_session_is_dead_orphaned, evict_dead_orphaned_claude_tui_mirrors,
-    pane_is_confirmed_dead_orphaned,
-};
+use self::rehydration::pane_is_confirmed_dead_orphaned;
 #[cfg(unix)]
 use self::rehydration::{
     codex_tui_rehydrated_binding_from_rollout_path, rehydrate_existing_claude_tui_bindings,
@@ -103,8 +92,6 @@ use self::launch_script::parse_claude_tui_launch_script;
 
 #[cfg(unix)]
 mod idle_offset_resolution;
-#[cfg(all(unix, test))]
-use self::idle_offset_resolution::claude_idle_response_start_offset_after_timestamp;
 #[cfg(unix)]
 use self::idle_offset_resolution::{
     clamp_idle_tail_start_offset_to_committed, resolve_idle_tail_start_offset,
@@ -145,14 +132,6 @@ use self::synthetic_start::{
     codex_ownerless_external_input_inflight_needs_rollout_recovery,
     finish_tui_direct_synthetic_turn_if_current, wait_for_tui_direct_synthetic_non_bridge_claim,
 };
-#[cfg(test)]
-use self::synthetic_start::{
-    finish_tui_direct_synthetic_pre_save_failure, pending_start_abort_cleanup_fn,
-};
-#[cfg(test)]
-use self::synthetic_start::{
-    release_stale_ownerless_tui_direct_mailbox_if_current, tui_direct_watcher_can_own_output,
-};
 use self::synthetic_start::{
     restore_pending_starts, tui_direct_synthetic_inflight_active_for_prompt,
 };
@@ -183,9 +162,7 @@ use self::claude_idle_bridge::{
 };
 #[cfg(all(unix, test))]
 use self::claude_idle_bridge::{
-    compose_tui_idle_response, forward_idle_stream_into_bridge,
-    tui_idle_tail_should_commit_runtime_binding_offset,
-    tui_idle_tail_stream_should_commit_runtime_binding_offset,
+    forward_idle_stream_into_bridge, tui_idle_tail_should_commit_runtime_binding_offset,
 };
 #[cfg(unix)]
 pub(super) use self::claude_idle_runtime::resolve_known_tmux_channel_id;
@@ -196,14 +173,6 @@ use self::claude_idle_runtime::{
     DEAD_ORPHANED_PANE_PROBE_DELAY, DEAD_ORPHANED_PANE_PROBE_SAMPLES,
     advance_claude_tmux_runtime_binding_offset, claude_tui_rehydrate_start_offset,
     resolve_rehydrated_tmux_channel_id, spawn_claude_idle_transcript_relay,
-};
-#[cfg(all(unix, test))]
-use self::claude_idle_runtime::{
-    rehydrated_channel_id_for_segment, rehydrated_claude_channel_id_for_segment,
-};
-#[cfg(all(unix, test))]
-use self::claude_idle_tail::{
-    inflight_is_current_turn_synthetic, wait_for_transient_state_to_clear,
 };
 #[cfg(unix)]
 use self::claude_idle_tail::{
@@ -225,6 +194,8 @@ use self::session_rotation_settle::settle_claude_session_rotations;
 
 const CODEX_IDLE_ROLLOUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+#[cfg(test)]
+pub(super) const CLAUDE_RECOVERY_PERIOD_FOR_TEST: Duration = CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
 const CLAUDE_IDLE_INFLIGHT_DRAIN_WAIT: Duration = Duration::from_secs(5);
 const CLAUDE_IDLE_INFLIGHT_DRAIN_POLL: Duration = Duration::from_millis(100);
 const TUI_DIRECT_SYNTHETIC_CLAIM_WAIT: Duration = Duration::from_secs(2);
@@ -305,7 +276,7 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
     );
 }
 
-async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: ObservedTuiPrompt) {
+pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: ObservedTuiPrompt) {
     let _unannounced_prompt_id = synthetic_start_wiring::UnannouncedPromptIdGuard(&prompt);
     let _unowned_native_turn = synthetic_start_wiring::UnownedNativeTurnGuard(&prompt);
     // Local-only controls were classified before publication, so this relay path

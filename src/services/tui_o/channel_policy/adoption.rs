@@ -144,6 +144,7 @@ pub struct LateBoundary {
 pub struct Candidate {
     init_scope: Option<Arc<crate::services::session_host::surface_policy::InitScope>>,
     state: Arc<Mutex<Adoption>>,
+    late_adoption_reason: Arc<Mutex<Option<&'static str>>>,
     sends: Arc<LegacySends>,
     /// Immutable boot origin, shared by every clone, distinct from ordinary Deferred retries.
     late_origin: bool,
@@ -163,11 +164,6 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    #[cfg(test)]
-    pub(crate) fn bound_init_scope(&self) -> bool {
-        self.init_scope.is_some()
-    }
-
     pub(crate) fn with_init_scope(
         mut self,
         scope: Arc<crate::services::session_host::surface_policy::InitScope>,
@@ -207,6 +203,7 @@ impl Candidate {
         Self {
             init_scope: None,
             state: Arc::new(Mutex::new(state)),
+            late_adoption_reason: Arc::default(),
             sends: Arc::default(),
             late_origin: false,
             late_boundary: Arc::default(),
@@ -358,9 +355,26 @@ impl Candidate {
         *self.lock()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn claim_for_test(&self, channel: u64) -> bool {
-        self.claim(channel)
+    pub(crate) fn observe_late_adoption_reason(&self, reason: &'static str) {
+        let state = self.lock();
+        if *state == Adoption::Deferred {
+            *self
+                .late_adoption_reason
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(reason);
+        }
+    }
+
+    /// The latest safe observation for this candidate while it remains unadopted.
+    pub fn late_adoption_reason(&self) -> Option<&'static str> {
+        let state = self.lock();
+        if state.owned() {
+            return None;
+        }
+        *self
+            .late_adoption_reason
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether O owns the channel for a placement, which carries no body; a pending adoption is
@@ -383,20 +397,82 @@ impl Candidate {
     ) -> BodyClaimed {
         let (state, reason) = self.take(channel);
         let owned = state.owned();
-        #[cfg(any(test, feature = "test-support"))]
-        if !owned {
-            crate::services::tui_o::writer::activation::test_hook::run(
-                channel,
-                crate::services::tui_o::writer::activation::test_hook::Step::BeforeLegacyStarted,
-            )
-            .expect("Legacy start hook");
-        }
         let send = (!owned).then(|| {
+            #[cfg(any(test, feature = "test-support"))]
+            Self::before_legacy_started(channel);
             let seq = self.sends.started.fetch_add(1, Ordering::SeqCst) + 1;
-            self.sends.stages.begin(seq, origin);
-            let sends = Arc::clone(&self.sends);
-            LegacySend { sends, seq }
+            self.begin_body_send(seq, origin)
         });
+        self.record_body_claim(channel, origin, owned, reason);
+        drop(state);
+        BodyClaimed {
+            owned,
+            send,
+            reason,
+        }
+    }
+
+    /// Why Legacy may post a routine process result here: O reads no process output, so a thread it
+    /// adopted, parked or may still adopt stays open. A pending one is not released by it.
+    pub(in crate::services::tui_o) fn process_body_reason(
+        &self,
+        state: Adoption,
+    ) -> Option<ClaimReason> {
+        let open = match state {
+            Adoption::Committed => true,
+            Adoption::Deferred => self.late_adopt_origin(),
+            Adoption::Released => self.child_parked_in(state),
+            Adoption::Pending | Adoption::Held => false,
+        };
+        open.then(|| state.claim_reason())
+    }
+
+    pub(in crate::services::tui_o) fn claim_process_body(
+        &self,
+        channel: u64,
+        origin: &'static std::panic::Location<'static>,
+    ) -> Option<BodyClaimed> {
+        let state = self.lock();
+        let reason = self.process_body_reason(*state)?;
+        #[cfg(any(test, feature = "test-support"))]
+        Self::before_legacy_started(channel);
+        let seq = self.sends.started.fetch_add(1, Ordering::SeqCst) + 1;
+        let send = self.begin_body_send(seq, origin);
+        self.record_body_claim(channel, origin, false, reason);
+        drop(state);
+        Some(BodyClaimed {
+            owned: false,
+            send: Some(send),
+            reason,
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn before_legacy_started(channel: u64) {
+        crate::services::tui_o::writer::activation::test_hook::run(
+            channel,
+            crate::services::tui_o::writer::activation::test_hook::Step::BeforeLegacyStarted,
+        )
+        .expect("Legacy start hook");
+    }
+
+    fn begin_body_send(
+        &self,
+        seq: u64,
+        origin: &'static std::panic::Location<'static>,
+    ) -> LegacySend {
+        self.sends.stages.begin(seq, origin);
+        let sends = Arc::clone(&self.sends);
+        LegacySend { sends, seq }
+    }
+
+    fn record_body_claim(
+        &self,
+        channel: u64,
+        origin: &'static std::panic::Location<'static>,
+        owned: bool,
+        reason: ClaimReason,
+    ) {
         let (started, finished) = self.sends();
         let (sent, settled) = self.sends.stages.counts();
         let mark = self.turn_mark();
@@ -405,12 +481,6 @@ impl Candidate {
             mark_used = mark.is_some_and(|m| m.order == self.baseline_order.load(Ordering::SeqCst)),
             mark_seq = mark.map(|m| m.seq), mark_sends = ?mark.map(|m| m.sends),
             "[tui_o] body claim");
-        drop(state);
-        BodyClaimed {
-            owned,
-            send,
-            reason,
-        }
     }
 
     fn take(&self, channel: u64) -> (MutexGuard<'_, Adoption>, ClaimReason) {

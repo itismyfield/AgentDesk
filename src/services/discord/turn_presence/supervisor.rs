@@ -308,7 +308,7 @@ pub trait Effects: Send + Sync + 'static {
     /// owner holds that queue.
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool);
     async fn typing(&self, channel: u64) -> Result<(), String>;
-    fn idle(&self, channel: u64);
+    fn idle(&self, channel: u64, aborted: bool);
     fn kickoff(&self, channel: u64);
     fn wake_owner(&self, channel: u64);
     async fn legacy_gate_blocked(&self, channel: u64) -> bool;
@@ -399,7 +399,7 @@ impl<E: Effects> Supervisor<E> {
                     notice.heartbeat(Instant::now());
                 }
             }
-            self.send_due(Instant::now()).await;
+            self.send_due(Instant::now());
             let now = Instant::now();
             let next_poll = now + TICK;
             let deadline = self
@@ -457,7 +457,12 @@ impl<E: Effects> Supervisor<E> {
                         self.effects.agent_id(channel),
                     );
                     if reading.observed.activity == Activity::Idle {
-                        self.effects.idle(channel);
+                        self.effects.idle(
+                            channel,
+                            reading
+                                .closed_boundary()
+                                .is_ok_and(|boundary| boundary.aborted),
+                        );
                     }
                     actions
                 })
@@ -473,38 +478,19 @@ impl<E: Effects> Supervisor<E> {
         }
     }
 
-    /// Re-sends typing at each due deadline; a mailbox token's own turn types for itself.
-    async fn send_due(&self, now: Instant) {
-        let channels: Vec<_> = self.channels.iter().map(|(c, p)| (*c, p.clone())).collect();
-        for (channel, presence) in channels {
+    /// The published Busy generation owns the refresh, including turns with a mailbox token.
+    fn send_due(&self, now: Instant) {
+        for (&channel, presence) in &self.channels {
             let generation = {
-                let presence = lock(&presence);
+                let presence = lock(presence);
                 (presence.activity == Activity::Busy
                     && presence.sending.is_none()
                     && presence.next_typing_at.is_some_and(|at| at <= now))
                 .then_some(presence.generation)
             };
-            let Some(generation) = generation else {
-                continue;
-            };
-            let (token, ..) = self.effects.mailbox(channel).await;
-            let now = Instant::now();
-            {
-                let mut guard = lock(&presence);
-                // The observation loop can publish Idle or replace the generation during I/O.
-                if guard.activity != Activity::Busy
-                    || guard.generation != generation
-                    || guard.sending.is_some()
-                    || guard.next_typing_at.is_none_or(|at| at > now)
-                {
-                    continue;
-                }
-                if token {
-                    guard.next_typing_at = Some(now + TYPING_EVERY);
-                    continue;
-                }
+            if let Some(generation) = generation {
+                self.start_typing(channel, presence, generation, now);
             }
-            self.start_typing(channel, &presence, generation, now);
         }
     }
 
@@ -656,7 +642,6 @@ pub fn apply(
         presence.queue_held = None;
         presence.held_noticed = false;
         match observed.activity {
-            Activity::Busy if token => presence.next_typing_at = Some(now + TYPING_EVERY),
             Activity::Busy => actions.push(Action::Typing(presence.generation)),
             Activity::Idle | Activity::Unknown => {}
         }
@@ -888,10 +873,12 @@ impl Effects for LiveEffects {
         self.kickoff(channel);
     }
 
-    fn idle(&self, channel: u64) {
-        self.shared
-            .turn_view_reconciler
-            .clear_busy_injected(self.shared.clone(), ChannelId::new(channel));
+    fn idle(&self, channel: u64, aborted: bool) {
+        self.shared.turn_view_reconciler.clear_busy_injected(
+            self.shared.clone(),
+            ChannelId::new(channel),
+            aborted,
+        );
     }
 
     async fn legacy_gate_blocked(&self, channel: u64) -> bool {

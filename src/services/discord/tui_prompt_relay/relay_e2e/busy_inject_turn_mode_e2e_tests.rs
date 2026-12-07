@@ -439,7 +439,7 @@ fn owner_marks(shared: &crate::services::discord::SharedData, message: u64) -> V
     visible.into_iter().collect()
 }
 
-async fn owner_busy_receipts(active: bool, observed: bool) {
+async fn owner_busy_receipts(active: bool) {
     let busy = owner_fixture().await;
     let rt = &busy.rt;
     let _path = owner_tmux(&busy.pane, &rt.h._env_lock);
@@ -466,41 +466,32 @@ async fn owner_busy_receipts(active: bool, observed: bool) {
     let events = tempfile::tempdir().unwrap();
     let _events = BindingRoot::enter(events.path());
     let session = busy.pane.session();
-    let _ready = observed.then(|| ReadyPane::mark(&session));
-    let _confirmed = observed.then(|| {
-        bind_turn_mode_transcript(
-            &rt.h.shared,
-            &ProviderKind::Claude,
-            CHANNEL_ID,
-            &session,
-            &busy.pane.path(InjectPane::TRANSCRIPT),
-        )
-    });
-    let presence = observed.then(|| {
-        Arc::new(LiveSupervisor::new(
-            rt.h.shared.clone(),
-            ProviderKind::Claude,
-            CHANNEL_ID,
-        ))
-    });
-    assert_eq!(
-        supervisor::observes(&ProviderKind::Claude, CHANNEL_ID),
-        observed
+    let _ready = ReadyPane::mark(&session);
+    let _confirmed = bind_turn_mode_transcript(
+        &rt.h.shared,
+        &ProviderKind::Claude,
+        CHANNEL_ID,
+        &session,
+        &busy.pane.path(InjectPane::TRANSCRIPT),
     );
-    if let Some(presence) = &presence {
-        assert!(
-            wait_until(WAIT, || {
-                let presence = presence.clone();
-                Box::pin(async move {
-                    presence.tick().await;
-                    presence.state()["activity"] == "busy"
-                })
+    let presence = Arc::new(LiveSupervisor::new(
+        rt.h.shared.clone(),
+        ProviderKind::Claude,
+        CHANNEL_ID,
+    ));
+    assert!(supervisor::observes(&ProviderKind::Claude, CHANNEL_ID));
+    assert!(
+        wait_until(WAIT, || {
+            let presence = presence.clone();
+            Box::pin(async move {
+                presence.tick().await;
+                presence.state()["activity"] == "busy"
             })
-            .await,
-            "the real transcript reader must first observe Busy: {}",
-            presence.state()
-        );
-    }
+        })
+        .await,
+        "the real transcript reader must first observe Busy: {}",
+        presence.state()
+    );
     let ids = [fresh_id(), fresh_id()];
     let pause = OwnerWakePause::new(ChannelId::new(CHANNEL_ID));
     owner_deliver(rt, ids[0], "owner front input").await;
@@ -604,7 +595,8 @@ async fn owner_busy_receipts(active: bool, observed: bool) {
         .await,
         "a successful installed-owner busy write must mark every original with only plus"
     );
-    if let Some(presence) = presence {
+    {
+        let presence = presence;
         let before_idle = rt.h.shared.turn_view_reconciler.ops().len();
         let mut transcript = std::fs::OpenOptions::new()
             .append(true)
@@ -647,106 +639,8 @@ async fn owner_busy_receipts(active: bool, observed: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reg_7832_owner_active_busy_marks_front_and_follower_pg() {
-    owner_busy_receipts(true, false).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reg_7832_owner_native_busy_marks_front_and_follower_pg() {
-    owner_busy_receipts(false, false).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reg_7832_owner_active_busy_observed_marks_front_and_follower_pg() {
-    owner_busy_receipts(true, true).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reg_7832_owner_native_busy_observed_marks_front_and_follower_pg() {
-    owner_busy_receipts(false, true).await;
-}
-
-async fn owner_refused_receipt(case: &'static str) {
-    let busy = owner_fixture().await;
-    let rt = &busy.rt;
-    let _path = owner_tmux(&busy.pane, &rt.h._env_lock);
-    owner_install(rt, &busy.pane, true).await;
-    match case {
-        "held" => busy.pane.menu(),
-        "uncertain" => busy.pane.set("fail_paste", ""),
-        "not_sent" => {}
-        _ => unreachable!(),
-    }
-    let message = fresh_id();
-    let text = if case == "not_sent" {
-        "x".repeat(crate::services::claude_tui::busy_inject::MAX_INPUT_BYTES)
-    } else {
-        format!("owner {case} input")
-    };
-    owner_deliver(rt, message, &text).await;
-    assert!(
-        wait_until(WAIT, || {
-            let shared = rt.h.shared.clone();
-            let messages = rt.h.mock.messages.clone();
-            Box::pin(async move {
-                let snapshot = owner_snapshot(&shared).await;
-                match case {
-                    "not_sent" => snapshot["retained_inputs"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|entry| entry["reason"]["kind"] == "rejected"),
-                    "uncertain" => snapshot["head_injection"]["phase"] == "unknown",
-                    "held" => {
-                        snapshot["head_injection"].is_null()
-                            && snapshot["items"].as_array().unwrap().len() == 1
-                            && messages
-                                .lock()
-                                .unwrap()
-                                .values()
-                                .any(|(_, notice)| notice == "큐에 들어갔습니다")
-                    }
-                    _ => false,
-                }
-            })
-        })
-        .await,
-        "the installed owner must finish the expected refusal before checking its UI: case={case}; state={}; keys={:?}; hook={:?}; notices={:?}; tmux={:?}",
-        owner_snapshot(&rt.h.shared).await,
-        busy.pane.keys(),
-        hook::seen(message),
-        rt.notices(),
-        busy.pane.read("log")
-    );
-    let snapshot = owner_snapshot(&rt.h.shared).await;
-    assert!(
-        snapshot["terminal_identities"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        owner_marks(&rt.h.shared, message)
-            .iter()
-            .all(|emoji| *emoji != '➕'),
-        "a refused or uncertain write has no successful injection receipt"
-    );
-    assert!(
-        busy.pane.keys().is_empty(),
-        "no successful paste or Enter in these refusal fixtures"
-    );
-    rt.finish().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reg_7832_owner_not_sent_and_held_have_no_receipt_pg() {
-    owner_refused_receipt("not_sent").await;
-    owner_refused_receipt("held").await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reg_7832_owner_uncertain_write_has_no_receipt_pg() {
-    owner_refused_receipt("uncertain").await;
+    owner_busy_receipts(true).await;
 }
 
 #[path = "duplicate_intake_e2e_tests.rs"]

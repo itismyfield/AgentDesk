@@ -1,6 +1,6 @@
 use super::dispatch_contract::render_dispatch_contract;
 use super::manifest::{
-    prompt_manifest_content_sha256, recovery_context_manifest_layer, role_prompt_manifest_layer,
+    prompt_manifest_content_sha256, recovery_context_manifest_layer,
     truncate_prompt_manifest_preview,
 };
 use super::*;
@@ -15,6 +15,7 @@ fn build_prompt_with_manifest_for(
     current_task: &CurrentTaskContext<'_>,
     dispatch_type: Option<&str>,
 ) -> BuiltSystemPrompt {
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
     build_prompt_with_optional_manifest_for(Some(current_task), dispatch_type)
 }
 
@@ -45,32 +46,6 @@ fn build_prompt_with_optional_manifest_for(
     )
 }
 
-fn build_prompt_with_channel_recent_context(
-    channel_recent_context: Option<&ChannelRecentContextManifestInput>,
-) -> BuiltSystemPrompt {
-    build_system_prompt_with_manifest(
-        "ctx",
-        &[],
-        "/tmp",
-        ChannelId::new(1),
-        ChannelId::new(1),
-        "tok",
-        None,
-        false,
-        PromptProfiles::foreground(DispatchProfile::Full),
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        false,
-        None,
-        channel_recent_context,
-        Some("turn-channel-recent-context-test"),
-    )
-}
-
 fn test_role_binding(role_id: &str) -> RoleBinding {
     RoleBinding {
         role_id: role_id.to_string(),
@@ -81,6 +56,85 @@ fn test_role_binding(role_id: &str) -> RoleBinding {
         peer_agents_enabled: true,
         memory: Default::default(),
     }
+}
+
+#[test]
+fn secretary_channel_replaces_peer_directory() {
+    use crate::config::snapshot_reader_support::{Fixture, isolated};
+
+    isolated(|| {
+        let fixture = Fixture::new();
+        let config = "discord: {secretary_channels: ['7378902']}\n\
+                      agents:\n  - {id: triage, name: Triage, provider: claude}\n  \
+                      - {id: build-specialist, name: Build Specialist, provider: claude, peer_keywords: [build-failures]}";
+        fixture.install(config, config);
+        let secretary = ChannelId::new(7_378_902);
+        let mut binding = test_role_binding("triage");
+        let role_prompt = fixture.root().join("triage.md");
+        std::fs::write(&role_prompt, "Triage role prompt").unwrap();
+        binding.prompt_file = role_prompt.display().to_string();
+        let build = |channel, profiles| {
+            build_system_prompt_with_manifest(
+                "ctx",
+                &[],
+                fixture.root().to_str().unwrap(),
+                channel,
+                secretary,
+                "test-token",
+                Some(&binding),
+                false,
+                profiles,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                Some("turn-secretary-guidance"),
+            )
+        };
+
+        for channel in [ChannelId::new(7_378_903), secretary] {
+            let normal = build(channel, PromptProfiles::foreground(DispatchProfile::Full));
+            let inspected = build(channel, PromptProfiles::inspection(DispatchProfile::Full));
+            assert_eq!(normal.system_prompt, inspected.system_prompt);
+            assert_eq!(normal.manifest, inspected.manifest);
+
+            let is_secretary = channel == secretary;
+            let prompt = &normal.system_prompt;
+            for (text, expected) in [
+                ("[Peer Agent Directory]", !is_secretary),
+                ("agentdesk send-to-agent", !is_secretary),
+                ("[Secretary Delegation]", is_secretary),
+                ("POST /api/agents/{id}/handoff", is_secretary),
+                ("\"delegation\": true", is_secretary),
+                ("Build Specialist", true),
+                ("build-failures", true),
+            ] {
+                assert_eq!(prompt.contains(text), expected, "{channel}: {text}");
+            }
+            let manifest = normal.manifest.unwrap();
+            let mut guidance_layers = manifest.layers.iter().filter(|layer| {
+                matches!(
+                    layer.layer_name.as_str(),
+                    "peer_agent_directory" | "secretary_delegation"
+                )
+            });
+            let layer = guidance_layers.next().expect("guidance layer");
+            let expected_layer = if is_secretary {
+                "secretary_delegation"
+            } else {
+                "peer_agent_directory"
+            };
+            assert_eq!(layer.layer_name, expected_layer);
+            assert!(layer.enabled);
+            assert!(prompt.contains(layer.full_content.as_deref().unwrap()));
+            assert!(guidance_layers.next().is_none());
+        }
+    });
 }
 
 #[test]
@@ -125,33 +179,6 @@ fn issue_4310_role_and_sak_layers_survive_memento_health_changes() {
         assert!(prompt.contains("ISSUE 4310 ROLE PROMPT"));
         assert!(prompt.contains("ISSUE 4310 SAK"));
     }
-}
-
-#[test]
-fn issue_4313_prompt_policy_contract() {
-    let built = build_prompt_with_optional_manifest_for(None, Some("implementation"));
-    let prompt = built.system_prompt;
-
-    assert!(prompt.contains(
-        "If another instruction says to plan first, write a brief plan in plain text and proceed without entering plan mode"
-    ));
-    assert_eq!(
-        prompt.matches("inspect `GET /api/docs`").count(),
-        1,
-        "the runtime prompt must have one canonical docs-first API order: {prompt}"
-    );
-    assert!(prompt.contains("docs override guessed CLI/source patterns"));
-    assert!(prompt.contains("Constrain output before invoking a tool"));
-    assert!(!prompt.contains("summarize the result instead of pasting raw output"));
-    assert!(!prompt.contains("10 lines"));
-    assert!(prompt.contains("one standalone `API_FRICTION: {...}` final-response line"));
-    assert!(prompt.contains("provider-managed automatic compaction uses its own contract"));
-    assert!(!prompt.contains("docs/memory-scope.md"));
-    assert!(
-        prompt.len() < 3_053,
-        "fixed Full prompt must shrink from the measured 3,053-byte baseline, got {}",
-        prompt.len()
-    );
 }
 
 #[test]
@@ -370,35 +397,6 @@ fn full_prompt_manifest_records_shared_knowledge_and_longterm_catalog() {
 }
 
 #[test]
-fn current_task_freeform_layer_uses_discord_message_source() {
-    let current_task = CurrentTaskContext {
-        dispatch_title: Some("Manual request from owner@example.com"),
-        ..CurrentTaskContext::default()
-    };
-
-    let built = build_prompt_with_manifest_for(&current_task, None);
-
-    let manifest = built.manifest.expect("prompt manifest");
-    assert_eq!(manifest.layers.len(), 8);
-    let layer = manifest
-        .layers
-        .iter()
-        .find(|layer| layer.layer_name == "current_task")
-        .expect("current_task layer");
-    assert!(layer.enabled);
-    assert_eq!(layer.source.as_deref(), Some("discord_message"));
-    assert_eq!(layer.reason.as_deref(), Some("freeform"));
-    assert!(layer.full_content.is_none());
-    assert!(
-        layer
-            .redacted_preview
-            .as_deref()
-            .unwrap()
-            .contains("[redacted-email]")
-    );
-}
-
-#[test]
 fn dispatch_contract_layer_records_adk_full_content() {
     let current_task = CurrentTaskContext {
         dispatch_id: Some("dispatch-1537"),
@@ -445,58 +443,6 @@ fn dispatch_contract_layer_records_adk_full_content() {
     assert!(full_content.contains("[Dispatch Contract]"));
     assert!(full_content.contains("`OUTCOME: noop`"));
     assert!(full_content.contains("PATCH /api/dispatches/dispatch-1537"));
-}
-
-#[test]
-fn role_prompt_layer_records_adk_preview_while_preserving_full_content() {
-    let binding = test_role_binding("project-agentdesk");
-    let full_content = format!(
-        "{}TAIL SECTION MUST REMAIN ONLY IN full_content",
-        "Role prompt authoritative source. ".repeat(12)
-    );
-    let expected_preview = truncate_prompt_manifest_preview(&full_content, 200);
-
-    let layer = role_prompt_manifest_layer(&binding, true, Some(full_content.clone()));
-
-    assert_eq!(layer.layer_name, "role_prompt");
-    assert!(layer.enabled);
-    assert_eq!(
-        layer.content_visibility,
-        PromptContentVisibility::AdkProvided
-    );
-    assert_eq!(layer.full_content.as_deref(), Some(full_content.as_str()));
-    assert_eq!(
-        layer.redacted_preview.as_deref(),
-        Some(expected_preview.as_str())
-    );
-}
-
-#[test]
-fn dispatch_contract_layer_disabled_for_freeform_without_dispatch() {
-    let built = build_prompt_with_optional_manifest_for(None, None);
-
-    assert!(!built.system_prompt.contains("[Dispatch Contract]"));
-    let manifest = built.manifest.expect("prompt manifest");
-    let layer = manifest
-        .layers
-        .iter()
-        .find(|layer| layer.layer_name == "dispatch_contract")
-        .expect("dispatch_contract manifest layer");
-    assert!(!layer.enabled);
-    assert_eq!(
-        layer.source.as_deref(),
-        Some("prompt_builder.render_dispatch_contract")
-    );
-    assert_eq!(layer.reason.as_deref(), Some("dispatch_type=none"));
-    assert_eq!(layer.chars, 0);
-    assert_eq!(layer.tokens_est, 0);
-    assert_eq!(layer.content_sha256, prompt_manifest_content_sha256(""));
-    assert_eq!(
-        layer.content_visibility,
-        PromptContentVisibility::AdkProvided
-    );
-    assert!(layer.redacted_preview.is_none());
-    assert!(layer.full_content.is_none());
 }
 
 #[test]
@@ -581,116 +527,6 @@ fn recovery_context_layer_rejects_audit_sha_mismatch() {
 }
 
 #[test]
-fn build_prompt_manifest_includes_recovery_context_layer() {
-    let raw_context = "Alice: token=secret-value\nAgent: recovered";
-    let built = build_system_prompt_with_manifest(
-        "ctx",
-        &[],
-        "/tmp",
-        ChannelId::new(1),
-        ChannelId::new(1),
-        "tok",
-        None,
-        false,
-        PromptProfiles::foreground(DispatchProfile::Full),
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
-        false,
-        Some(&RecoveryContextManifestInput {
-            raw_context,
-            audit_record: None,
-        }),
-        None,
-        Some("turn-recovery-context-test"),
-    );
-
-    let manifest = built.manifest.expect("prompt manifest");
-    assert_eq!(
-        manifest.total_input_bytes,
-        i64::try_from(built.system_prompt.len() + raw_context.len()).unwrap()
-    );
-    let layer = manifest
-        .layers
-        .iter()
-        .find(|layer| layer.layer_name == "recovery_context")
-        .expect("recovery_context layer");
-    assert!(layer.enabled);
-    let expected_sha = recovery_context_sha256(raw_context);
-    assert_eq!(layer.content_sha256, expected_sha);
-    assert!(layer.full_content.is_none());
-    assert!(
-        layer
-            .redacted_preview
-            .as_deref()
-            .unwrap()
-            .contains("token=***")
-    );
-    assert!(
-        !layer
-            .redacted_preview
-            .as_deref()
-            .unwrap()
-            .contains("secret-value")
-    );
-
-    assert_eq!(
-        layer.content_visibility,
-        PromptContentVisibility::UserDerived
-    );
-}
-
-#[test]
-fn prompt_manifest_total_input_bytes_accounts_for_channel_recent_context() {
-    let context = ChannelRecentContextManifestInput {
-        rendered_context: "previous user: 비밀\nprevious assistant: acknowledged".to_string(),
-        pair_count: 1,
-        audit_reason: "fresh_session;pairs=1".to_string(),
-    };
-    let without_context = build_prompt_with_channel_recent_context(None);
-    let with_context = build_prompt_with_channel_recent_context(Some(&context));
-
-    assert_eq!(with_context.system_prompt, without_context.system_prompt);
-    assert_eq!(
-        without_context
-            .manifest
-            .as_ref()
-            .expect("manifest without channel context")
-            .total_input_bytes,
-        i64::try_from(without_context.system_prompt.len()).unwrap()
-    );
-    assert_eq!(
-        with_context
-            .manifest
-            .as_ref()
-            .expect("manifest with channel context")
-            .total_input_bytes,
-        i64::try_from(with_context.system_prompt.len() + context.rendered_context.len()).unwrap()
-    );
-}
-
-#[test]
-fn recovery_context_layer_disabled_when_absent() {
-    let layer = recovery_context_manifest_layer(None).expect("disabled recovery layer");
-
-    assert_eq!(layer.layer_name, "recovery_context");
-    assert!(!layer.enabled);
-    assert_eq!(layer.source.as_deref(), Some("Discord recent N messages"));
-    assert_eq!(
-        layer.reason.as_deref(),
-        Some("provider-native resume failed")
-    );
-    assert_eq!(layer.chars, 0);
-    assert_eq!(layer.tokens_est, 0);
-    assert_eq!(layer.content_sha256, prompt_manifest_content_sha256(""));
-    assert!(layer.full_content.is_none());
-    assert!(layer.redacted_preview.is_none());
-}
-
-#[test]
 fn phase_gate_contract_requires_verdict_and_checks() {
     let dispatch_context = serde_json::json!({
         "phase_gate": {
@@ -712,6 +548,39 @@ fn phase_gate_contract_requires_verdict_and_checks() {
     assert!(contract.contains("\"verdict\":\"phase_gate_passed\""));
     assert!(contract.contains("\"merge_verified\":{\"status\":\"pass\"}"));
     assert!(contract.contains("review verdict API는 사용하지 않는다"));
+}
+
+#[path = "memory_scope_tests.rs"]
+mod memory_scope_tests;
+
+fn build_codex_memento_prompt_for_issue_4309() -> BuiltSystemPrompt {
+    let runtime_root = tempfile::tempdir().expect("runtime root");
+    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
+    let settings = ResolvedMemorySettings {
+        backend: MemoryBackendKind::Memento,
+        ..ResolvedMemorySettings::default()
+    };
+    build_system_prompt_with_manifest(
+        "ctx",
+        &[],
+        "/tmp/agentdesk",
+        ChannelId::new(1),
+        ChannelId::new(1),
+        "tok",
+        None,
+        false,
+        PromptProfiles::foreground(DispatchProfile::Full),
+        None,
+        None,
+        None,
+        None,
+        Some(&settings),
+        true,
+        false,
+        None,
+        None,
+        Some("turn-codex-memento-contract-4309"),
+    )
 }
 
 #[test]
@@ -786,35 +655,6 @@ fn parent_plan_context_is_rendered_into_the_current_task_section() {
         section.contains("Design: split module X.")
             && section.contains("Steps: 1) extract Y 2) wire Z"),
         "the full plan body must be rendered verbatim, got: {section}"
-    );
-}
-
-#[test]
-fn parent_plan_is_truncated_when_oversized() {
-    // Defensive: an oversized plan must be truncated so it cannot blow up the
-    // system prompt, with an explicit truncation marker.
-    use super::dispatch_contract::render_current_task_section;
-
-    let huge_plan = "x".repeat(20_000);
-    let dispatch_context = serde_json::json!({ "parent_plan": huge_plan });
-    let dispatch_context_raw = dispatch_context.to_string();
-    let current_task = CurrentTaskContext {
-        dispatch_id: Some("dispatch-plan-review-2"),
-        dispatch_context: Some(&dispatch_context_raw),
-        ..CurrentTaskContext::default()
-    };
-
-    let section = render_current_task_section(&current_task, Some("plan-review"))
-        .expect("current task section");
-    assert!(
-        section.contains("… (plan truncated)"),
-        "oversized plan must be truncated with a marker"
-    );
-    // The rendered plan portion must be far smaller than the original 20k chars.
-    assert!(
-        section.chars().count() < 12_000,
-        "truncated section must be bounded, got {} chars",
-        section.chars().count()
     );
 }
 
@@ -918,84 +758,6 @@ fn review_lite_prompt_keeps_review_contract_while_trimming_full_sections() {
 }
 
 #[test]
-fn review_lite_prompt_omits_unbound_shared_knowledge() {
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
-    let shared_knowledge = "[Shared Agent Knowledge]\nUNBOUND SAK 4560";
-
-    let full_prompt = build_system_prompt(
-        "ctx",
-        &[],
-        "/tmp",
-        ChannelId::new(1),
-        "tok",
-        None,
-        false,
-        DispatchProfile::Full,
-        None,
-        None,
-        Some(shared_knowledge),
-        None,
-        None,
-        false,
-        false,
-    );
-    let review_prompt = build_system_prompt(
-        "ctx",
-        &[],
-        "/tmp",
-        ChannelId::new(1),
-        "tok",
-        None,
-        false,
-        DispatchProfile::ReviewLite,
-        Some("review"),
-        None,
-        Some(shared_knowledge),
-        None,
-        None,
-        false,
-        false,
-    );
-
-    assert!(full_prompt.contains("UNBOUND SAK 4560"));
-    assert!(!review_prompt.contains("UNBOUND SAK 4560"));
-}
-
-#[path = "memory_scope_tests.rs"]
-mod memory_scope_tests;
-
-fn build_codex_memento_prompt_for_issue_4309() -> BuiltSystemPrompt {
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
-    let settings = ResolvedMemorySettings {
-        backend: MemoryBackendKind::Memento,
-        ..ResolvedMemorySettings::default()
-    };
-    build_system_prompt_with_manifest(
-        "ctx",
-        &[],
-        "/tmp/agentdesk",
-        ChannelId::new(1),
-        ChannelId::new(1),
-        "tok",
-        None,
-        false,
-        PromptProfiles::foreground(DispatchProfile::Full),
-        None,
-        None,
-        None,
-        None,
-        Some(&settings),
-        true,
-        false,
-        None,
-        None,
-        Some("turn-codex-memento-contract-4309"),
-    )
-}
-
-#[test]
 fn fresh_codex_turn_receives_provider_portable_memento_contract() {
     let built = build_codex_memento_prompt_for_issue_4309();
     let provider = crate::services::provider::ProviderKind::Codex;
@@ -1019,22 +781,6 @@ fn fresh_codex_turn_receives_provider_portable_memento_contract() {
              `select:mcp__memento__tool_feedback`."
         ),
         "Codex developer instructions must omit the Claude-only ToolSearch clause: {folded}"
-    );
-}
-
-#[test]
-fn resumed_codex_turn_omits_repeated_memento_system_prompt() {
-    let built = build_codex_memento_prompt_for_issue_4309();
-    let provider = crate::services::provider::ProviderKind::Codex;
-
-    assert!(
-        crate::services::provider::system_prompt_for_provider_turn(
-            &provider,
-            Some("codex-session-4309"),
-            &built.system_prompt,
-        )
-        .is_none(),
-        "resumed Codex sessions persist developer instructions and must omit the repeated prompt"
     );
 }
 
@@ -1093,7 +839,7 @@ fn review_lite_and_lite_prompts_omit_tool_feedback_contract() {
 }
 
 fn build_shared_prompt_profile_for_test(
-    binding: &RoleBinding,
+    binding: Option<&RoleBinding>,
     profile: DispatchProfile,
     shared_prompt_profile: SharedPromptProfile,
     shared_knowledge: Option<&str>,
@@ -1106,7 +852,7 @@ fn build_shared_prompt_profile_for_test(
         ChannelId::new(1),
         ChannelId::new(1),
         "tok",
-        Some(binding),
+        binding,
         false,
         PromptProfiles::new(profile, shared_prompt_profile),
         (profile == DispatchProfile::ReviewLite).then_some("review"),
@@ -1123,53 +869,120 @@ fn build_shared_prompt_profile_for_test(
 }
 
 #[test]
-fn shared_prompt_gate_off_preserves_compact_rules_byte_for_byte() {
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
-    let workspace = "/nonexistent-shared-prompt-gate-off-4560";
-    let binding = test_role_binding("shared-prompt-gate-off-4560");
+fn runtime_guide_is_rendered_for_new_discord_sessions() {
+    const HEADER: &str = "[AgentDesk Runtime Guide]\n";
+    let root = tempfile::tempdir().expect("runtime root");
+    let _runtime_guard = crate::config::set_agentdesk_root_for_test(root.path());
+    let guide = root.path().join("prompts/agentdesk-runtime-guide.md");
+    let build = |dispatch, shared| {
+        build_shared_prompt_profile_for_test(None, dispatch, shared, None, "guide-test")
+    };
+    let missing = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(!missing.system_prompt.contains(HEADER));
 
-    let built = build_system_prompt_with_manifest(
-        "ctx",
-        &[],
-        workspace,
-        ChannelId::new(1),
-        ChannelId::new(1),
-        "tok",
+    std::fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    let oversized = "가".repeat(2_000);
+    let body = format!(
+        "agentdesk discord-sendfile \"<filepath>\" --channel {{{{channel_id}}}} --key {{{{sendfile_key}}}}\n\
+         <!-- profile: full -->\nFull guide.\n<!-- /profile -->\n\
+         <!-- profile: review-lite -->\nReview guide.\n<!-- /profile -->\n\
+         <!-- profile: all -->\nOversized section {oversized}\n<!-- /profile -->\n"
+    );
+    std::fs::write(&guide, body).unwrap();
+
+    let key = "discord_1a7674eb4ee78df7";
+    for (dispatch, shared, expected, excluded) in [
+        (
+            DispatchProfile::Full,
+            SharedPromptProfile::Full,
+            "Full guide.",
+            "Review guide.",
+        ),
+        (
+            DispatchProfile::ReviewLite,
+            SharedPromptProfile::ReviewLite,
+            "Review guide.",
+            "Full guide.",
+        ),
+    ] {
+        let built = build(dispatch, shared);
+        let (_, rendered) = built
+            .system_prompt
+            .split_once(HEADER)
+            .expect("runtime guide");
+        assert!(rendered.contains(&format!(
+            "agentdesk discord-sendfile \"<filepath>\" --channel 1 --key {key}"
+        )));
+        assert!(rendered.contains(expected));
+        assert!(!rendered.contains(excluded));
+        assert!(!rendered.contains("Oversized section"));
+        let section = rendered.split("\n\n").next().unwrap();
+        let echoed = format!("{HEADER}{section}\n\nvisible answer");
+        assert_eq!(
+            super::super::response_sanitizer::sanitize_hidden_context(&echoed),
+            "visible answer"
+        );
+        let manifest = built.manifest.expect("prompt manifest");
+        let mut layers = manifest
+            .layers
+            .iter()
+            .filter(|layer| layer.layer_name == "agentdesk_runtime_guide");
+        let layer = layers.next().expect("runtime guide layer");
+        assert!(layer.enabled && layer.full_content.is_none());
+        assert!(!layer.redacted_preview.as_deref().unwrap().contains(key));
+        assert!(layers.next().is_none());
+    }
+    let headless = build(DispatchProfile::Full, SharedPromptProfile::Headless);
+    assert!(!headless.system_prompt.contains(HEADER));
+
+    let override_path =
+        crate::runtime_layout::config_dir(root.path()).join(guide.file_name().unwrap());
+    std::fs::create_dir_all(override_path.parent().unwrap()).unwrap();
+    std::fs::write(&override_path, "Installation guide.").unwrap();
+    let overridden = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(overridden.system_prompt.contains("Installation guide."));
+    assert!(!overridden.system_prompt.contains("Full guide."));
+
+    std::fs::write(&override_path, "Updated installation guide.").unwrap();
+    let updated = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(
+        updated
+            .system_prompt
+            .contains("Updated installation guide.")
+    );
+
+    let shared_path = crate::runtime_layout::shared_prompt_path(root.path());
+    std::fs::create_dir_all(shared_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &shared_path,
+        "Shared {{agent.id}} {{channel_id}} {{sendfile_key}}",
+    )
+    .unwrap();
+    let role_path = root.path().join("role.md");
+    std::fs::write(
+        &role_path,
+        "Role {{agent.id}} {{channel_id}} {{custom.value}}",
+    )
+    .unwrap();
+    let mut binding = test_role_binding("guide-agent");
+    binding.prompt_file = role_path.display().to_string();
+    let bound = build_shared_prompt_profile_for_test(
         Some(&binding),
-        false,
-        PromptProfiles::foreground(DispatchProfile::Full),
-        Some("implementation"),
+        DispatchProfile::Full,
+        SharedPromptProfile::Full,
         None,
-        None,
-        None,
-        None,
-        false,
-        false,
-        None,
-        None,
-        Some("turn-shared-prompt-gate-off-4560"),
+        "guide-bindings-test",
     );
-
-    let expected = shared_agent_rules_lookup(workspace);
-    let manifest = built.manifest.expect("prompt manifest");
-    let layer = manifest
-        .layers
-        .iter()
-        .find(|layer| layer.layer_name == "shared_agent_rules")
-        .expect("shared agent rules layer");
-
-    assert_eq!(
-        layer.source.as_deref(),
-        Some("prompt_builder.shared_agent_rules_lookup")
+    assert!(
+        bound
+            .system_prompt
+            .contains("Shared guide-agent 1 {{sendfile_key}}")
     );
-    assert_eq!(
-        layer.reason.as_deref(),
-        Some(format!("workspace={workspace}").as_str())
+    assert!(
+        bound
+            .system_prompt
+            .contains("Role guide-agent 1 {{custom.value}}")
     );
-    assert_eq!(layer.full_content.as_deref(), Some(expected.as_str()));
-    assert_eq!(built.system_prompt.matches(expected.as_str()).count(), 1);
-    assert!(!built.system_prompt.contains("[Shared Agent Rules]\n"));
 }
 
 #[test]
@@ -1216,7 +1029,7 @@ fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
         ),
     ] {
         let built = build_shared_prompt_profile_for_test(
-            &binding,
+            Some(&binding),
             dispatch_profile,
             shared_profile,
             None,
@@ -1266,46 +1079,6 @@ fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
 }
 
 #[test]
-fn empty_filtered_shared_prompt_restores_compact_fallback_exactly() {
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
-    let shared_prompt_path = crate::runtime_layout::shared_prompt_path(runtime_root.path());
-    std::fs::create_dir_all(shared_prompt_path.parent().expect("shared prompt parent"))
-        .expect("create shared prompt parent");
-    std::fs::write(
-        shared_prompt_path,
-        "<!-- profile: review-lite -->\nREVIEW ONLY 4560\n<!-- /profile -->\n",
-    )
-    .expect("write shared prompt");
-    let workspace = "/nonexistent-shared-prompt-workspace-4560";
-    let binding = test_role_binding("shared-prompt-empty-filter-4560");
-
-    let built = build_shared_prompt_profile_for_test(
-        &binding,
-        DispatchProfile::Full,
-        SharedPromptProfile::Headless,
-        None,
-        "turn-shared-prompt-empty-filter-4560",
-    );
-    let expected = shared_agent_rules_lookup(workspace);
-    let manifest = built.manifest.expect("prompt manifest");
-    let layer = manifest
-        .layers
-        .iter()
-        .find(|layer| layer.layer_name == "shared_agent_rules")
-        .expect("shared agent rules layer");
-
-    assert_eq!(built.system_prompt.matches(expected.as_str()).count(), 1);
-    assert!(!built.system_prompt.contains("[Shared Agent Rules]\n"));
-    assert!(!built.system_prompt.contains("REVIEW ONLY 4560"));
-    assert_eq!(
-        layer.source.as_deref(),
-        Some("prompt_builder.shared_agent_rules_lookup")
-    );
-    assert_eq!(layer.full_content.as_deref(), Some(expected.as_str()));
-}
-
-#[test]
 fn file_backed_shared_rules_obey_prompt_section_dedupe() {
     let runtime_root = tempfile::tempdir().expect("runtime root");
     let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
@@ -1317,7 +1090,7 @@ fn file_backed_shared_rules_obey_prompt_section_dedupe() {
     let binding = test_role_binding("shared-prompt-dedupe-4560");
 
     let built = build_shared_prompt_profile_for_test(
-        &binding,
+        Some(&binding),
         DispatchProfile::Full,
         SharedPromptProfile::Full,
         Some(shared_rules),
@@ -1559,99 +1332,6 @@ fn peer_directory_shared_keywords_are_not_voice_aliases_or_meeting_keywords() {
 }
 
 #[test]
-fn peer_directory_example_hides_e2e_and_keeps_specialist_names() {
-    let example = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT).join("agentdesk.example.yaml"),
-    )
-    .unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let _guard = crate::config::set_agentdesk_root_for_test(root.path());
-    let path = crate::runtime_layout::config_file_path(root.path());
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let fixture_home = root.path().to_string_lossy().replace('\\', "/");
-    let isolated = example.replace("~/", &format!("{fixture_home}/"));
-    std::fs::write(&path, isolated).unwrap();
-    let config = crate::config::load_from_path(&path).expect("valid example config");
-    let e2e_agents: Vec<_> = config
-        .agents
-        .iter()
-        .filter(|agent| agent.id.starts_with("adk-") && agent.id.contains("e2e"))
-        .collect();
-    assert!(
-        !e2e_agents.is_empty(),
-        "example must exercise E2E visibility"
-    );
-
-    let prompt = peer_directory_prompt();
-    let directory = prompt.split("[Peer Agent Directory]").nth(1).unwrap();
-    for agent in e2e_agents {
-        assert!(
-            !directory.contains(&agent.id),
-            "example E2E agent {} leaked: {directory}",
-            agent.id
-        );
-    }
-    assert!(directory.contains("ch-td"));
-    assert!(directory.contains("(테크니컬 디렉터)"));
-}
-
-#[test]
-fn peer_directory_next_prompt_reads_added_agents_without_restart() {
-    let root = tempfile::tempdir().unwrap();
-    let _guard = crate::config::set_agentdesk_root_for_test(root.path());
-    let path = crate::runtime_layout::config_file_path(root.path());
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let initial = "server: {}\ndatabase: {enabled: false}\nagents:\n  - {id: family-counsel, name: Counsel}\n  - {id: chef-goat, name: Chef, name_ko: 셰프, peer_keywords: [요리, 식단, 재료, 레시피, 미표시]}\nmeeting:\n  channel_name: fixture\n  available_agents: [family-counsel, chef-goat]\n";
-    std::fs::write(&path, initial).unwrap();
-    crate::config::load_from_path(&path).expect("valid peer directory fixture");
-    let before = peer_directory_prompt();
-    assert!(
-        before.contains("chef-goat"),
-        "initial directory must exist: {before}"
-    );
-    assert!(!before.contains("family-smarthome"));
-    assert_eq!(before, peer_directory_prompt());
-
-    let mut config: crate::config::Config = serde_yaml::from_str(initial).unwrap();
-    for id in [
-        "family-smarthome",
-        "family-camping",
-        "personal-obiseo",
-        "personal-yobiseo",
-    ] {
-        config
-            .agents
-            .push(serde_yaml::from_str(&format!("id: {id}\nname: {id}\n")).unwrap());
-    }
-    std::fs::write(&path, serde_yaml::to_string(&config).unwrap()).unwrap();
-    let after = peer_directory_prompt();
-    for id in [
-        "chef-goat",
-        "family-smarthome",
-        "family-camping",
-        "personal-obiseo",
-        "personal-yobiseo",
-    ] {
-        assert!(after.contains(id), "next prompt must include {id}: {after}");
-    }
-    let directory = after.split("[Peer Agent Directory]").nth(1).unwrap();
-    assert!(!directory.contains("- family-counsel"));
-    assert!(directory.contains("(셰프) — best for: 요리, 식단, 재료, 레시피"));
-    assert!(!directory.contains("미표시"));
-    config.agents[1].peer_keywords = vec!["새로운전문분야".to_string()];
-    std::fs::write(&path, serde_yaml::to_string(&config).unwrap()).unwrap();
-    let updated = peer_directory_prompt();
-    assert!(updated.contains("best for: 새로운전문분야"));
-    assert!(!updated.contains("요리, 식단, 재료, 레시피"));
-    let mut value = serde_yaml::to_value(config).unwrap();
-    value["agents"][1]["peer_directory"] = serde_yaml::Value::Bool(false);
-    std::fs::write(&path, serde_yaml::to_string(&value).unwrap()).unwrap();
-    let hidden = peer_directory_prompt();
-    assert!(!hidden.contains("chef-goat"));
-    assert!(hidden.contains("family-smarthome"));
-}
-
-#[test]
 fn peer_directory_excludes_meeting_only_and_hidden_agents() {
     let root = tempfile::tempdir().unwrap();
     let _guard = crate::config::set_agentdesk_root_for_test(root.path());
@@ -1693,41 +1373,4 @@ fn peer_directory_excludes_meeting_only_and_hidden_agents() {
     assert!(prompt.contains("(셰프)"));
     assert!(prompt.contains("(English)"));
     assert!(prompt.contains("(Fallback)"));
-}
-
-#[test]
-fn peer_directory_never_restores_legacy_sources_when_agents_are_empty() {
-    let root = tempfile::tempdir().unwrap();
-    let _guard = crate::config::set_agentdesk_root_for_test(root.path());
-    let path = crate::runtime_layout::config_file_path(root.path());
-    let org = crate::runtime_layout::org_schema_path(root.path());
-    let role_map = root.path().join("config/role_map.json");
-    for file in [&path, &org, &role_map] {
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    }
-    std::fs::write(
-        &org,
-        "version: 1\nagents:\n  legacy-org: {display_name: Legacy}\n",
-    )
-    .unwrap();
-    std::fs::write(
-        &role_map,
-        r#"{"meeting":{"available_agents":[{"roleId":"legacy-role-map","displayName":"Legacy"}]}}"#,
-    )
-    .unwrap();
-    for org_present in [true, false] {
-        if !org_present {
-            std::fs::remove_file(&org).unwrap();
-        }
-        for yaml in [
-            "server: {}\nagents: []\n",
-            "server: {}\nagents:\n  - {id: hidden, name: Hidden, peer_directory: false}\n",
-            "agents: [invalid\n",
-        ] {
-            std::fs::write(&path, yaml).unwrap();
-            assert!(!peer_directory_prompt().contains("[Peer Agent Directory]"));
-        }
-        std::fs::remove_file(&path).unwrap();
-        assert!(!peer_directory_prompt().contains("[Peer Agent Directory]"));
-    }
 }

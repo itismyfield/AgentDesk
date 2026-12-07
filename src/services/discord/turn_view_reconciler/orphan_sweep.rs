@@ -32,6 +32,8 @@ use super::*;
 
 mod intake;
 
+pub(super) const INTAKE_RETENTION_SOURCE: &str = "intake_view_retention";
+
 /// #4278: grace window before the orphan-`⏳` defense sweep may remove a
 /// persisted TUI-direct bot-anchor hourglass. A record younger than this is
 /// skipped so a legitimately slow-starting turn (whose inflight row has not
@@ -100,14 +102,7 @@ pub async fn sweep_orphan_tui_anchor_reactions(
         "orphan_tui_anchor_sweep",
     )
     .await;
-    cleared
-        + intake::sweep(
-            &shared.turn_view_reconciler,
-            shared,
-            now,
-            &holds_before_removal,
-        )
-        .await
+    cleared + intake::sweep(&shared.turn_view_reconciler, shared, now).await
 }
 
 /// A persisted `tui_direct_bot_anchor` target currently in the `⏳` (Pending)
@@ -401,6 +396,7 @@ mod tests {
             identity_label: target.kind.identity_label().to_string(),
             token_hash: Some(shared.token_hash.clone()),
             start_attempt_id: None,
+            accept_attempt_id: None,
         };
         let path = TurnViewReconciler::persisted_target_path(target).expect("persisted path");
         let json = serde_json::to_string_pretty(&record).expect("serialize persisted anchor");
@@ -463,6 +459,7 @@ mod tests {
             identity_label: completed.kind.identity_label().to_string(),
             token_hash: Some(shared.token_hash.clone()),
             start_attempt_id: None,
+            accept_attempt_id: None,
         };
         let path = TurnViewReconciler::persisted_target_path(completed).expect("path");
         crate::services::discord::runtime_store::atomic_write(
@@ -680,6 +677,7 @@ mod tests {
                 identity_label: target.kind.identity_label().into(),
                 token_hash: Some(shared.token_hash.clone()),
                 start_attempt_id: None,
+                accept_attempt_id: None,
             };
             crate::services::discord::runtime_store::atomic_write(
                 &path,
@@ -737,6 +735,382 @@ mod tests {
                 .any(|op| op.target.message_id.get() == 152)
         );
         drop(root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn intake_sweep_clears_only_unowned_messages_beside_a_v2_queue() {
+        use crate::services::turn_orchestrator::v2_queue;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let mut paths = Vec::new();
+        for (channel, live_owner) in [(61, true), (62, false)] {
+            let channel = ChannelId::new(channel);
+            let [orphan, primary, merged] = [101, 102, 103].map(|offset| channel.get() + offset);
+            let persistence = crate::services::discord::queue_dispatch::persistence_context(
+                &shared,
+                &shared.provider,
+                channel,
+            );
+            let (queue, namespace) = v2_queue(&persistence, channel).unwrap();
+            fs::create_dir_all(queue.parent().unwrap()).unwrap();
+            fs::write(
+                &queue,
+                serde_json::json!({
+                    "version": 2, "namespace": namespace,
+                    "items": [{"author_id": 7, "message_id": primary, "text": "queued input",
+                               "queued_generation": 7, "source_message_ids": [primary, merged]}],
+                    "head_injection": null, "retained_inputs": [], "terminal_identities": [],
+                })
+                .to_string(),
+            )
+            .unwrap();
+            if live_owner {
+                shared
+                    .mailbox(channel)
+                    .v2_ensure(queue, namespace)
+                    .await
+                    .unwrap();
+            }
+            for message in [orphan, primary, merged] {
+                let target = TurnViewTarget::intake_user_message(channel, MessageId::new(message));
+                let path = write_pending_target(&shared, target);
+                crate::services::discord::test_fixtures::age_file(&path, 8 * 24 * 60 * 60);
+                paths.push((path, target, message != orphan));
+            }
+        }
+
+        let cleared = sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await;
+        let remaining: Vec<_> = paths.iter().map(|(path, _, _)| path.exists()).collect();
+        assert_eq!(remaining, [false, true, true, false, true, true]);
+        assert_eq!(cleared, 2);
+        for (_, target, owned) in paths {
+            assert_eq!(
+                shared
+                    .turn_view_reconciler
+                    .ops()
+                    .iter()
+                    .any(|op| { op.target == target && !op.add && op.emoji == '⏳' }),
+                !owned,
+                "{target:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn intake_sweep_cleans_other_views_when_a_native_transcript_is_missing() {
+        use crate::services::discord::{inflight, test_fixtures::age_file};
+        use crate::services::tui_input::human_frame::history::v2::{
+            Registry,
+            native::{Disposition, registrations_fingerprint},
+            native_support::Fixture,
+        };
+        use crate::services::tui_o::writer::input_facts::native::Barrier;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use serde_json::json;
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let runtime = root.path().join("runtime");
+        let history_path = runtime.join("injected_frames.json");
+        let ns = "native-fixture";
+        let first_channel = 1_200_000_000_100_000_000;
+        let expired = Fixture::at(runtime.join("old-frames.json"), first_channel, true);
+        let transcript = &expired.ticket.source.as_ref().unwrap().transcript;
+        expired
+            .history
+            .note_native_any_key(ns, &expired.ticket)
+            .unwrap();
+        assert_eq!(
+            expired.history.receipt(
+                ns,
+                &expired.ticket.key,
+                (transcript, 0, "user", Some("own"), "한국어 원본 입력"),
+            ),
+            Some(true)
+        );
+        let registrations = expired
+            .history
+            .native_classification_registrations()
+            .unwrap();
+        let barrier: Barrier = serde_json::from_value(json!({
+            "namespace": ns, "ticket": expired.ticket,
+            "membership_range": [0, 1], "membership_row": "own",
+            "foreign_range": [1, 2], "foreign_row": "interrupt",
+            "foreign_hashes": ["interrupt"], "through": 2,
+            "registrations_fingerprint": registrations_fingerprint(&registrations).unwrap(),
+        }))
+        .unwrap();
+        assert!(expired.history.record_native_barrier(&barrier).unwrap());
+        let cancelled = Fixture::outcome(Disposition::Cancelled);
+        expired
+            .history
+            .record_native_outcome(ns, &expired.ticket, &cancelled)
+            .unwrap();
+        expired
+            .history
+            .ack_native_cleanup(ns, &expired.ticket, &cancelled)
+            .unwrap();
+        let archived = expired
+            .history
+            .native_boot_record(ns, &expired.ticket)
+            .unwrap();
+        Registry::at(history_path.clone())
+            .adopt_native_records(std::slice::from_ref(&archived))
+            .unwrap();
+        await_within(
+            inflight::persist_native_boot_record_off_worker(runtime.clone(), archived),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 2;
+        let reconciler = &shared.turn_view_reconciler;
+        let orphan_channel = first_channel + 3;
+        let mut views = Vec::new();
+        for channel in first_channel..=orphan_channel {
+            let aged = channel == first_channel || channel == orphan_channel;
+            if !aged {
+                let healthy = Fixture::at(history_path.clone(), channel, true);
+                let executed = Fixture::outcome(Disposition::Executed);
+                healthy
+                    .history
+                    .record_native_outcome(ns, &healthy.ticket, &executed)
+                    .unwrap();
+                healthy
+                    .history
+                    .ack_native_cleanup(ns, &healthy.ticket, &executed)
+                    .unwrap();
+                healthy.history.project(&json!({
+                    "namespace": ns, "terminal_identities": [{"identity": healthy.ticket.key["identity"]}],
+                })).unwrap();
+            }
+            let (channel, message) = (ChannelId::new(channel), MessageId::new(channel + 1));
+            let target = TurnViewTarget::intake_user_message(channel, message);
+            assert!(
+                await_within(
+                    reconciler.note_turn_started(
+                        &shared,
+                        target,
+                        TurnViewOwner::for_message(channel, message, 1),
+                        TurnViewIdentity::IntakeShared,
+                        "test_intake_sweep",
+                    ),
+                    WAIT_CAP,
+                )
+                .await
+            );
+            let path = TurnViewReconciler::persisted_target_path(target).unwrap();
+            if aged {
+                age_file(&path, 8 * 24 * 60 * 60);
+            }
+            views.push((message.get(), path));
+        }
+        fs::rename(transcript, root.path().join("expired-transcript.jsonl")).unwrap();
+        let missing_transcript = fs::metadata(transcript).unwrap_err().to_string();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish(),
+        );
+
+        let cleared = await_within(
+            sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
+            WAIT_CAP,
+        )
+        .await;
+        assert!(
+            !views[3].1.exists(),
+            "the next sweep must delete unrelated expired intake"
+        );
+        assert_eq!(cleared, 3);
+        assert!(views[0].1.exists());
+        assert!(!hourglass_removed(reconciler, views[0].0));
+        for (message, path) in &views[1..] {
+            assert!(!path.exists());
+            assert!(hourglass_removed(reconciler, *message));
+        }
+        assert_eq!(
+            await_within(
+                sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
+                WAIT_CAP,
+            )
+            .await,
+            0
+        );
+        drop(capture);
+        let logs = fs::read_to_string(log.path()).unwrap();
+        let mut deferrals = logs
+            .lines()
+            .filter(|line| line.contains("intake reaction cleanup deferred"));
+        let deferral = deferrals.next().unwrap_or_else(|| panic!("{logs}"));
+        assert!(
+            deferral.contains("native_custody_channel_refused"),
+            "{logs}"
+        );
+        assert!(deferral.contains(INTAKE_RETENTION_SOURCE), "{logs}");
+        assert!(deferral.contains(&missing_transcript), "{logs}");
+        assert!(deferrals.next().is_none(), "{logs}");
+    }
+
+    /// A not-sent copy of a first input settled in the same generation never
+    /// finishes cleanup, so it must not hold the settled residue forever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn intake_sweep_clears_settled_residue_beside_a_not_sent_copy() {
+        use crate::services::tui_input::human_frame::history::v2::{
+            native::Disposition, native_support::Fixture,
+        };
+        use serde_json::json;
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let history_path = root.path().join("runtime").join("injected_frames.json");
+        let ns = "native-fixture";
+        let channel = 1_200_000_000_200_000_000;
+        let settled = Fixture::at(history_path.clone(), channel, true);
+        let executed = Fixture::outcome(Disposition::Executed);
+        settled
+            .history
+            .record_native_outcome(ns, &settled.ticket, &executed)
+            .unwrap();
+        settled
+            .history
+            .ack_native_cleanup(ns, &settled.ticket, &executed)
+            .unwrap();
+        settled.history.project(&json!({
+            "namespace": ns, "terminal_identities": [{"identity": settled.ticket.key["identity"]}],
+        })).unwrap();
+        let copy = Fixture::at_execution(history_path, channel, true, "incarnation-2");
+        copy.history
+            .native_not_sent_blocking(ns, &copy.ticket)
+            .unwrap();
+
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 2;
+        let (channel, message) = (ChannelId::new(channel), MessageId::new(channel + 1));
+        let target = TurnViewTarget::intake_user_message(channel, message);
+        assert!(
+            shared
+                .turn_view_reconciler
+                .note_turn_started(
+                    &shared,
+                    target,
+                    TurnViewOwner::for_message(channel, message, 1),
+                    TurnViewIdentity::IntakeShared,
+                    "test_intake_sweep",
+                )
+                .await
+        );
+        let path = TurnViewReconciler::persisted_target_path(target).unwrap();
+
+        assert_eq!(
+            sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await,
+            1
+        );
+        assert!(!path.exists());
+        assert!(hourglass_removed(
+            &shared.turn_view_reconciler,
+            message.get()
+        ));
+    }
+
+    #[tokio::test]
+    async fn intake_retention_unknown_channel_logs_once() {
+        use crate::services::discord::test_fixtures::{age_file, discord_http::MockDiscord};
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let discord = await_within(
+            MockDiscord::start_with(Arc::new(|method, path| {
+                (method == axum::http::Method::DELETE).then(|| {
+                    if path.contains("/channels/51/") {
+                        (
+                            404,
+                            serde_json::json!({"code": 10003, "message": "Unknown Channel"}),
+                        )
+                    } else {
+                        (
+                            503,
+                            serde_json::json!({"code": 0, "message": "Service Unavailable"}),
+                        )
+                    }
+                })
+            })),
+            WAIT_CAP,
+        )
+        .await;
+        shared
+            .turn_view_reconciler
+            .use_test_reaction_http(discord.http.clone());
+
+        let cases = [
+            (52, &["WARN", "WARN"][..], true),
+            (51, &["INFO"][..], false),
+        ];
+        let paths = cases.map(|(channel, _, _)| {
+            let target = TurnViewTarget::intake_user_message(
+                ChannelId::new(channel),
+                MessageId::new(940_000_000_000_000 + channel),
+            );
+            let path = write_pending_target(&shared, target);
+            age_file(&path, 8 * 24 * 60 * 60);
+            path
+        });
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish(),
+        );
+        for expected_cleared in [1, 0] {
+            let cleared = await_within(
+                sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
+                WAIT_CAP,
+            )
+            .await;
+            assert_eq!(cleared, expected_cleared);
+        }
+        drop(capture);
+
+        let logs = fs::read_to_string(log.path()).unwrap();
+        for ((channel, levels, retained), path) in cases.into_iter().zip(paths) {
+            assert_eq!(path.exists(), retained);
+            let calls = discord.calls_for(channel);
+            assert_eq!(calls.len(), levels.len(), "{calls:?}");
+            assert!(
+                calls
+                    .iter()
+                    .all(|call| call.starts_with("DELETE ") && call.contains("/reactions/")),
+                "{calls:?}"
+            );
+            let channel_field = format!("channel_id={channel} ");
+            let observed: Vec<_> = logs
+                .lines()
+                .filter(|line| {
+                    line.contains("turn view reaction apply failed")
+                        && line.contains(&channel_field)
+                })
+                .filter_map(|line| line.split_whitespace().next())
+                .collect();
+            assert_eq!(observed, levels, "{logs}");
+        }
     }
 
     #[tokio::test]

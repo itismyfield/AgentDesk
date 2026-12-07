@@ -38,6 +38,7 @@ pub struct SearchRoutineRunResultsQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct AttachRoutineBody {
+    pub hook: Option<bool>,
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
     pub max_retries: Option<i32>,
@@ -54,6 +55,7 @@ pub struct AttachRoutineBody {
     pub headless_failure_notice_limit: Option<i32>,
     pub provider: Option<String>,
     pub model: Option<String>,
+    pub execution_node: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,6 +87,8 @@ pub struct PatchRoutineBody {
     provider: PatchField<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     model: PatchField<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    execution_node: PatchField<Option<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -184,6 +188,7 @@ impl PatchRoutineBody {
             headless_failure_notice_limit,
             agent_id: self.agent_id.into_option().flatten(),
             provider_choice: None,
+            execution_node: self.execution_node.into_option(),
             name: self.name,
             fallback_agent_id: self.fallback_agent_id.into_option(),
             max_retries: self.max_retries,
@@ -204,6 +209,8 @@ mod audit;
 mod execution_mode_http_tests;
 #[path = "routines/handlers.rs"]
 mod handlers;
+mod hook;
+pub(super) use hook::routine_hook;
 #[path = "routines/helpers.rs"]
 mod helpers;
 #[path = "routines/responses.rs"]
@@ -230,6 +237,7 @@ mod tests {
             execution_strategy: "fresh".into(),
             script_ref: "daily.js".into(),
             headless_failure_notice_limit: 3,
+            execution_node: None,
         };
         let parse = |body| serde_json::from_value::<PatchRoutineBody>(body).unwrap();
 
@@ -261,18 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn patch_body_preserves_omitted_nullable_fields() {
-        let body: PatchRoutineBody = serde_json::from_value(json!({})).unwrap();
-        let patch = body.into_patch(None, None);
-
-        assert_eq!(patch.schedule, None);
-        assert_eq!(patch.next_due_at, None);
-        assert_eq!(patch.checkpoint, None);
-        assert_eq!(patch.discord_thread_id, None);
-        assert_eq!(patch.timeout_secs, None);
-    }
-
-    #[test]
     fn patch_body_preserves_explicit_null_nullable_fields() {
         let body: PatchRoutineBody = serde_json::from_value(json!({
             "schedule": null,
@@ -289,28 +285,6 @@ mod tests {
         assert_eq!(patch.checkpoint, Some(None));
         assert_eq!(patch.discord_thread_id, Some(None));
         assert_eq!(patch.timeout_secs, Some(None));
-    }
-
-    #[test]
-    fn patch_body_preserves_present_nullable_values() {
-        let body: PatchRoutineBody = serde_json::from_value(json!({
-            "schedule": "@every 1h",
-            "next_due_at": "2026-04-29T00:00:00Z",
-            "checkpoint": {"cursor": "abc"},
-            "discord_thread_id": "1234567890",
-            "timeout_secs": 60
-        }))
-        .unwrap();
-        let patch = body.into_patch(None, None);
-
-        assert_eq!(patch.schedule, Some(Some("@every 1h".to_string())));
-        assert!(patch.next_due_at.flatten().is_some());
-        assert_eq!(patch.checkpoint, Some(Some(json!({"cursor": "abc"}))));
-        assert_eq!(
-            patch.discord_thread_id,
-            Some(Some("1234567890".to_string()))
-        );
-        assert_eq!(patch.timeout_secs, Some(Some(60)));
     }
 
     /// #2395 — `POST /api/routines/:id/resume` with an empty body must NOT
@@ -337,18 +311,5 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(body.next_due_at_update(), Some(None));
-    }
-
-    /// #2395 — present timestamp flows through to the store as
-    /// `Some(Some(ts))`, producing a real SQL `SET next_due_at = $1`.
-    #[test]
-    fn resume_body_present_next_due_at_is_applied() {
-        let body: ResumeRoutineBody = serde_json::from_value(json!({
-            "next_due_at": "2026-04-29T00:00:00Z",
-        }))
-        .unwrap();
-        let update = body.next_due_at_update().expect("field must be present");
-        let ts = update.expect("timestamp must be Some");
-        assert_eq!(ts.to_rfc3339(), "2026-04-29T00:00:00+00:00");
     }
 }

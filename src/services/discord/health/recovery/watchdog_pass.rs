@@ -6,6 +6,9 @@ use super::super::tick_mailboxes::{TickMailboxes, WatcherRead};
 use crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_via_shared as tv_clear;
 use crate::services::engine_runtime::health_port::AxisBSite;
 
+#[cfg(unix)]
+mod completed_idle;
+
 pub(super) fn stop_hard_stop_cleanup_watcher_if_current(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
@@ -273,14 +276,20 @@ pub(crate) async fn run_stall_watchdog_pass(
             now_unix_secs,
         )
         .await;
-        #[cfg(test)]
-        retirement_await_tests::hold_reattach_return(channel_id.get()).await;
         if reattach_lane.handled_tick() {
             // A reused live incumbent owns the tick without repairing anything,
             // so it stops the remaining branches but adds nothing to `cleaned`.
             if reattach_lane.counts_as_cleaned() {
                 cleaned += 1;
             }
+            continue;
+        }
+        #[cfg(unix)]
+        let completed_idle = completed_idle::clear(&shared, provider, channel_id, &snapshot).await;
+        #[cfg(not(unix))]
+        let completed_idle = None;
+        if completed_idle == Some(true) {
+            cleaned += 1;
             continue;
         }
         // #3668 F2: if JSONL still holds an unrelayed final answer after
@@ -573,12 +582,14 @@ pub(crate) async fn run_stall_watchdog_pass(
                         .is_some_and(|s| s.terminal_delivery_committed);
                     let this_turn_user_msg_id =
                         leak_inflight.as_ref().map(|s| s.user_msg_id).unwrap_or(0);
-                    if completed_stale_no_answer_orphan_should_clean(
-                        terminal_committed,
-                        this_turn_user_msg_id,
-                    ) && !leak_inflight
-                        .as_ref()
-                        .is_some_and(|s| s.terminal_receipt.is_some())
+                    if completed_idle.is_none()
+                        && completed_stale_no_answer_orphan_should_clean(
+                            terminal_committed,
+                            this_turn_user_msg_id,
+                        )
+                        && !leak_inflight
+                            .as_ref()
+                            .is_some_and(|s| s.terminal_receipt.is_some())
                     {
                         // Identity-guarded removal: a newer turn that has since
                         // written this channel's row yields UserMsgMismatch and

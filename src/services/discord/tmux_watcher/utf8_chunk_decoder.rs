@@ -125,6 +125,7 @@ pub(super) fn authority_for_decoded_text(
 ) -> super::loop_poll_prologue::WatcherSourceAuthority {
     super::loop_poll_prologue::WatcherSourceAuthority {
         source_stamp: (!mixed).then_some(authority.source_stamp).flatten(),
+        claude_read: authority.claude_read.filter(|_| !mixed),
         ..authority
     }
 }
@@ -137,6 +138,7 @@ pub(super) fn source_authority_for_read(
 ) -> super::loop_poll_prologue::WatcherSourceAuthority {
     super::loop_poll_prologue::WatcherSourceAuthority {
         source_file: file,
+        claude_read: base.claude_read.filter(|_| base.source_file == file),
         source_stamp: witness.and_then(|witness| {
             crate::services::discord::delivery_lease_cell::source_epoch_observer::source_stamp(
                 session, witness, file,
@@ -206,30 +208,6 @@ impl super::loop_poll_prologue::WatcherSourceAuthority {
             });
         }
         Ok(None)
-    }
-}
-
-#[cfg(all(test, unix))]
-mod source_epoch_read_tests {
-    use super::*;
-    use crate::services::cluster::stream_relay::GenerationSourceIdentity;
-
-    #[test]
-    #[rustfmt::skip]
-    fn same_fd_identity_mode_resample_and_mixed_utf8_policy() {
-        let session = format!("watcher-source-{}", uuid::Uuid::new_v4().simple()); let base = super::super::loop_poll_prologue::WatcherSourceAuthority { source_file: SourceFileIdentity::Unavailable, generation_mtime_ns: 77, reset_incarnation: 9, source_stamp: None };
-        let witness = SourceWitness { generation: Some(GenerationSourceIdentity::Unix { mtime_ns: 88, dev: 1, ino: 2 }), spawn_nonce_hash: Some([3; 32]) };
-        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("source.jsonl"); let replacement = dir.path().join("replacement.jsonl");
-        std::fs::write(&path, b"old-bytes").unwrap(); let old_file = std::fs::File::open(&path).unwrap();
-        std::fs::write(&replacement, b"new-bytes").unwrap(); std::fs::rename(&replacement, &path).unwrap();
-        let (old_bytes, _, old_id) = read_watcher_source_chunk_from_file(old_file, 0).unwrap().into_parts();
-        let (new_bytes, _, new_id) = read_watcher_source_chunk(path.to_str().unwrap(), 0).unwrap().into_parts();
-        assert_eq!((old_bytes.as_slice(), new_bytes.as_slice()), (b"old-bytes".as_slice(), b"new-bytes".as_slice())); assert_ne!(old_id, new_id);
-        let first = source_authority_for_read(base, &session, Some(witness), old_id); let known = first.source_stamp;
-        let legacy = source_authority_for_read(first, &session, None, new_id); assert_eq!((legacy.source_stamp, legacy.generation_mtime_ns, legacy.reset_incarnation), (None, 77, 9));
-        let next = source_authority_for_read(legacy, &session, Some(witness), new_id); assert_ne!(known, next.source_stamp);
-        let mixed = authority_for_decoded_text(next, true); assert_eq!(o_evidence_source(mixed, true), None); assert_eq!(mixed.source_file, next.source_file); let mut forwarded = super::super::supervisor_relay::SupervisorFrameSourceAuthority::from(mixed); forwarded.producer = Some(7); assert_eq!(forwarded.read_source().unwrap().file, new_id); assert_eq!((mixed.source_stamp, mixed.generation_mtime_ns, mixed.reset_incarnation), (None, 77, 9));
-        let mut decoder = Utf8ChunkDecoder::default(); let bytes = "안".as_bytes(); assert!(!decoder.decode(&bytes[..1], 0).mixed_read_provenance); assert!(decoder.decode(&bytes[1..], 1).mixed_read_provenance);
     }
 }
 
@@ -373,3 +351,27 @@ impl Utf8ChunkDecoder {
 #[cfg(test)]
 #[path = "utf8_chunk_decoder_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod source_epoch_read_tests {
+    use super::*;
+    use crate::services::cluster::stream_relay::GenerationSourceIdentity;
+
+    #[test]
+    #[rustfmt::skip]
+    fn same_fd_identity_mode_resample_and_mixed_utf8_policy() {
+        let session = format!("watcher-source-{}", uuid::Uuid::new_v4().simple()); let base = super::super::loop_poll_prologue::WatcherSourceAuthority { source_file: SourceFileIdentity::Unavailable, generation_mtime_ns: 77, reset_incarnation: 9, source_stamp: None, claude_read: None };
+        let witness = SourceWitness { generation: Some(GenerationSourceIdentity::Unix { mtime_ns: 88, dev: 1, ino: 2 }), spawn_nonce_hash: Some([3; 32]) };
+        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("source.jsonl"); let replacement = dir.path().join("replacement.jsonl");
+        std::fs::write(&path, b"old-bytes").unwrap(); let old_file = std::fs::File::open(&path).unwrap();
+        std::fs::write(&replacement, b"new-bytes").unwrap(); std::fs::rename(&replacement, &path).unwrap();
+        let (old_bytes, _, old_id) = read_watcher_source_chunk_from_file(old_file, 0).unwrap().into_parts();
+        let (new_bytes, _, new_id) = read_watcher_source_chunk(path.to_str().unwrap(), 0).unwrap().into_parts();
+        assert_eq!((old_bytes.as_slice(), new_bytes.as_slice()), (b"old-bytes".as_slice(), b"new-bytes".as_slice())); assert_ne!(old_id, new_id);
+        let first = source_authority_for_read(base, &session, Some(witness), old_id); let known = first.source_stamp;
+        let legacy = source_authority_for_read(first, &session, None, new_id); assert_eq!((legacy.source_stamp, legacy.generation_mtime_ns, legacy.reset_incarnation), (None, 77, 9));
+        let next = source_authority_for_read(legacy, &session, Some(witness), new_id); assert_ne!(known, next.source_stamp);
+        let mixed = authority_for_decoded_text(next, true); assert_eq!(o_evidence_source(mixed, true), None); assert_eq!(mixed.source_file, next.source_file); let mut forwarded = super::super::supervisor_relay::SupervisorFrameSourceAuthority::from(mixed); forwarded.producer = Some(7); assert_eq!(forwarded.read_source().unwrap().file, new_id); assert_eq!((mixed.source_stamp, mixed.generation_mtime_ns, mixed.reset_incarnation), (None, 77, 9));
+        let mut decoder = Utf8ChunkDecoder::default(); let bytes = "안".as_bytes(); assert!(!decoder.decode(&bytes[..1], 0).mixed_read_provenance); assert!(decoder.decode(&bytes[1..], 1).mixed_read_provenance);
+    }
+}

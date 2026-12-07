@@ -33,6 +33,7 @@ MEM = dict(zip(M.MEMORY_KEYS, (16000, 9000, 4000, 3900)))
 META = {"run_id": "9001", "run_attempt": "1", "commit_sha": "c" * 40, "container": "agentdesk-postgres"}
 IDENTITY = ["--run-id", "9001", "--run-attempt", "1", "--commit-sha", "c" * 40]
 STATE = {"Status": "running", "ExitCode": 0, "OOMKilled": False, "Error": "", "scope": "postgres-container-only"}
+SENTINEL = "import threading; threading.Event().wait(600)"
 
 
 def valid_records(status=0):
@@ -93,6 +94,14 @@ def read_lines(path):
     return path.read_text().splitlines() if path.is_file() else []
 
 
+def run_verifier(directory, *, container=META["container"]):
+    return subprocess.run(
+        [sys.executable, "-B", str(HELPER), "verify", "--directory", str(directory), *IDENTITY],
+        env={**os.environ, "POSTGRES_SERVICE_CONTAINER": container},
+        capture_output=True, text=True, timeout=30,
+    )
+
+
 @contextlib.contextmanager
 def launch(script=None, *, enabled=True, mode="ok", broken=None, container="", cargo_gate=None):
     with tempfile.TemporaryDirectory() as raw:
@@ -106,7 +115,7 @@ def launch(script=None, *, enabled=True, mode="ok", broken=None, container="", c
                      ' hang) printf R >&"$CASE_CARGO_GATE"; read -r _ <&"$CASE_CARGO_GATE";;\nesac\n',
             "docker": '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CASE/docker"\n'
                       f'if [ "$BROKEN" = docker ]; then exec {shlex.quote(sys.executable)} '
-                      '-c "import threading; threading.Event().wait()"; fi\n'
+                      '-c "import threading; threading.Event().wait(600)"; fi\n'
                       'if [ "$BROKEN" = state ] && [ "$1" = inspect ]; then echo \'{"Status":"not-a-container-state","ExitCode":0,"OOMKilled":false,"Error":""}\'; exit 0; fi\n'
                       'if [ "$1" = inspect ]; then echo \'{"Status":"running","ExitCode":0,"OOMKilled":false,"Error":""}\'; '
                       'else echo "64MiB / 15.6GiB;0.40%"; fi\n',
@@ -272,7 +281,7 @@ class BoundaryRuntimeTests(unittest.TestCase):
     def test_group_signals_preserve_status_and_leave_no_sampler(self):
         for received, status in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
             with self.subTest(signal=received), launch_hung_cargo() as (p, d, _gate):
-                sentinel = subprocess.Popen([sys.executable, "-c", "import threading; threading.Event().wait()"])
+                sentinel = subprocess.Popen([sys.executable, "-c", SENTINEL])
                 try:
                     self.assertIn('"phase": "before"', (d / "stdout").read_text())
                     self.assertIsNone(p.poll())
@@ -288,14 +297,52 @@ class BoundaryRuntimeTests(unittest.TestCase):
                     sentinel.terminate()
                     sentinel.wait(timeout=30)
 
+    def test_blocking_fixture_exits_after_owner_sigkill(self, *, wait_override=0.01):
+        child = """
+import sys
+import threading
+
+original_wait = threading.Event.wait
+
+def observe_wait(event, timeout=None):
+    print(f"ready {timeout}", flush=True)
+    if sys.stdin.buffer.read(1) != b"R":
+        raise RuntimeError("fixture was not released")
+    return original_wait(event, float(sys.argv[2]) if sys.argv[2] else timeout)
+
+threading.Event.wait = observe_wait
+exec(sys.argv[1])
+print("exited", flush=True)
+"""
+        spawn = "import subprocess, sys; subprocess.Popen(sys.argv[1:]).wait(timeout=30)"
+        override = "" if wait_override is None else str(wait_override)
+        with subprocess.Popen(
+            [sys.executable, "-c", spawn, sys.executable, "-c", child, SENTINEL, override],
+            start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        ) as owner:
+            exited = False
+            try:
+                self.assertTrue(select.select([owner.stdout], [], [], 30)[0], "fixture did not enter wait")
+                ready = owner.stdout.readline()
+                self.assertTrue(ready.startswith(b"ready "), ready)
+                owner.kill()
+                self.assertEqual(owner.wait(timeout=30), -signal.SIGKILL)
+                output, _ = owner.communicate(input=b"R", timeout=630 if wait_override is None else 30)
+                self.assertEqual(output, b"exited\n")
+                exited = True
+                self.assertEqual(ready, b"ready 600\n")
+            finally:
+                if not exited:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(owner.pid, signal.SIGKILL)
+
     def test_owner_sigkill_leaves_incomplete_evidence(self):
         with launch_hung_cargo() as (p, d, _gate):
             directory = read_lines(d / "output")[0].split("=", 1)[1]
             p.kill()
             p.wait(timeout=30)
             try:
-                check = subprocess.run([sys.executable, "-B", str(HELPER), "verify", "--directory", directory, *IDENTITY],
-                                       capture_output=True, text=True, timeout=30)
+                check = run_verifier(directory)
                 self.assertEqual(check.returncode, 1)
                 self.assertEqual(len(read_lines(Path(directory, "samples.jsonl"))), 1)
             finally:
@@ -320,16 +367,16 @@ class BoundaryRuntimeTests(unittest.TestCase):
                 self.assertEqual(sum(line.startswith("inspect ") for line in o.docker), 1)
                 self.assertTrue(all("--no-stream --format" in line for line in o.docker if line.startswith("stats ")))
                 self.assertNotIn("{{json .State}}", "\n".join(o.docker))
+                self.assertEqual(BoundaryVerifierTests().check(o.records, container=override), 0)
 
 
 class BoundaryVerifierTests(unittest.TestCase):
-    def check(self, records=None, *, raw=None, absent=False):
+    def check(self, records=None, *, raw=None, absent=False, container=META["container"]):
         with tempfile.TemporaryDirectory() as directory:
             if not absent:
                 Path(directory, "samples.jsonl").write_text(raw if raw is not None else ''.join(json.dumps(r)+'\n' for r in records))
             target = str(Path(directory, "absent")) if absent == "directory" else directory
-            p = subprocess.run([sys.executable, "-B", str(HELPER), "verify", "--directory", target, *IDENTITY],
-                               capture_output=True, text=True, timeout=30)
+            p = run_verifier(target, container=container)
             self.assertNotIn("Traceback", p.stderr)
             return p.returncode
 
@@ -388,7 +435,7 @@ class BoundaryVerifierTests(unittest.TestCase):
 
 class BoundaryProbeTests(unittest.TestCase):
     def test_probe_hang_descendants_and_output_allocation_bound(self):
-        block = "import threading; threading.Event().wait()"
+        block = "import threading; threading.Event().wait(600)"
         child = (
             "import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
             "print('R', end='', flush=True); " + block
@@ -484,6 +531,41 @@ class BoundaryProbeTests(unittest.TestCase):
                 self.assertEqual(set(fields), {"workspace_target", "runner_temp"})
                 with mock.patch.object(M.shutil, "disk_usage", side_effect=OSError("unreadable")):
                     self.assertIn("error", M.filesystems()["workspace_target"])
+
+
+class PostgresServiceIsolation(unittest.TestCase):
+    def test_self_hosted_start_and_stop_never_touch_docker_with_shared_defaults(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            docker = root / "docker"
+            docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
+            docker.chmod(0o755)
+            log = root / "docker.log"
+            service = ROOT / "scripts/ci/postgres-service.sh"
+            env = {**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                   "RUNNER_ENVIRONMENT": "self-hosted", "DOCKER_LOG": str(log)}
+            for port, container in (("", "agentdesk-postgres-r3"), ("15433", "")):
+                for action in ("start", "stop"):
+                    with self.subTest(port=port, container=container, action=action):
+                        result = subprocess.run(["bash", str(service), action], capture_output=True, text=True,
+                                                env={**env, "POSTGRES_SERVICE_PORT": port,
+                                                     "POSTGRES_SERVICE_CONTAINER": container})
+                        self.assertEqual(result.returncode, 64, result.stdout + result.stderr)
+                        self.assertFalse(log.exists())
+
+            for runner, port, container in (("github-hosted", "", ""),
+                                            ("self-hosted", "15433", "agentdesk-postgres-r3")):
+                with self.subTest(runner=runner):
+                    log.unlink(missing_ok=True)
+                    configured = {**env, "RUNNER_ENVIRONMENT": runner, "POSTGRES_SERVICE_PORT": port,
+                                  "POSTGRES_SERVICE_CONTAINER": container}
+                    for action in ("start", "stop"):
+                        subprocess.run(["bash", str(service), action], check=True, capture_output=True, env=configured)
+                    expected_container = container or "agentdesk-postgres"
+                    commands = read_lines(log)
+                    self.assertEqual(commands.count(f"rm -fv {expected_container}"), 2)
+                    self.assertTrue(any(f"--publish 127.0.0.1:{port or '5432'}:5432" in line for line in commands))
+                    self.assertIn(f"exec {expected_container} pg_isready -h 127.0.0.1 -U postgres -d postgres", commands)
 
 
 if __name__ == "__main__":

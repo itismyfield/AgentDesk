@@ -5,10 +5,17 @@ use crate::services::discord::router::message_handler::provider_dispatch as disp
 use crate::services::tui_prompt_dedupe::binding_events::{
     BindingTarget, binding_events_since, subscribe_binding_events,
 };
+use std::cell::Cell;
+use tokio::sync::{mpsc, watch};
 
-type Passes = tokio::sync::mpsc::UnboundedReceiver<Option<Result<(), String>>>;
+enum Pass {
+    Handoff(Option<Result<(), String>>),
+    Settled,
+}
 
-fn actual_drive(intake: &Intake) -> (Arc<Drive>, Passes) {
+type Passes = mpsc::UnboundedReceiver<Pass>;
+
+fn actual_drive(intake: &Intake) -> (Arc<Drive>, mpsc::UnboundedSender<Pass>, Passes) {
     let shared = intake.shared.clone();
     let channel = ChannelId::new(CHANNEL);
     let idle: Handoff = Arc::new(move |front| {
@@ -33,17 +40,18 @@ fn actual_drive(intake: &Intake) -> (Arc<Drive>, Passes) {
         })
     });
     let settled = drive.settled.clone();
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let handoff_sender = sender.clone();
     Arc::get_mut(&mut drive).unwrap().settled = Some(Arc::new(move || {
-        let (result, settled, sender) = (result.clone(), settled.clone(), sender.clone());
+        let (result, settled, sender) = (result.clone(), settled.clone(), handoff_sender.clone());
         Box::pin(async move {
             if let Some(settled) = settled {
                 settled().await;
             }
-            let _ = sender.send(result.lock().unwrap().take());
+            let _ = sender.send(Pass::Handoff(result.lock().unwrap().take()));
         })
     }));
-    (drive, receiver)
+    (drive, sender, receiver)
 }
 
 async fn queued(intake: &Intake) -> PendingQueueItem {
@@ -74,11 +82,18 @@ async fn state(intake: &Intake) -> Value {
         .unwrap()
 }
 
-async fn next_pass(passes: &mut Passes) -> Option<Result<(), String>> {
+async fn next_pass(passes: &mut Passes) -> Pass {
     tokio::time::timeout(LIMIT, passes.recv())
         .await
         .expect("the actual owner drive settles")
         .expect("the drive stays observed")
+}
+
+async fn next_handoff_pass(passes: &mut Passes) -> Option<Result<(), String>> {
+    match next_pass(passes).await {
+        Pass::Handoff(result) => result,
+        Pass::Settled => panic!("unexpected watch drive notification"),
+    }
 }
 
 fn unknown_source(started: &Started) {
@@ -87,8 +102,12 @@ fn unknown_source(started: &Started) {
     let identity = std::fs::metadata(&started.path).unwrap();
     append(
         &started.path,
-        &[json!({"type":"permission-mode",
-        "permissionMode":"bypassPermissions","sessionId":started.session})],
+        &[
+            // The new marker has no completed assistant reply of its own.
+            json!({"type":"result","sessionId":started.session}),
+            json!({"type":"permission-mode",
+            "permissionMode":"bypassPermissions","sessionId":started.session}),
+        ],
     );
     let current = std::fs::metadata(&started.path).unwrap();
     assert_eq!(
@@ -117,11 +136,13 @@ async fn late_unknown(
     let before = dispatch::OwnerTurn::probes(CHANNEL);
     let original = queued(intake).await;
     let heads = write_on_enter(fx, intake, &started.session, &started.path, false);
-    let (drive, mut passes) = actual_drive(intake);
+    let (drive, _, mut passes) = actual_drive(intake);
     let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
     wake(drive.clone());
     if let Err(error) = entered.recv_timeout(LIMIT) {
-        let result = next_pass(&mut passes).await.expect("the real intake ran");
+        let result = next_handoff_pass(&mut passes)
+            .await
+            .expect("the real intake ran");
         assert_eq!(result, Ok(()), "the baseline actual Idle caller completes");
         let heads = heads.lock().unwrap();
         assert_eq!(
@@ -148,7 +169,7 @@ async fn late_unknown(
         crate::services::tui_turn_state::TuiTurnState::Unknown
     ));
     release.send(()).unwrap();
-    let result = next_pass(&mut passes)
+    let result = next_handoff_pass(&mut passes)
         .await
         .expect("the first pass ran an actual intake");
     assert!(
@@ -253,22 +274,28 @@ fn resolved(session: &str, path: &Path, logical: &str, nonce: &str) -> bool {
         })
 }
 
+async fn wait_for_resolution(resolved: impl Fn() -> bool, changes: &mut watch::Receiver<u64>) {
+    while !resolved() {
+        changes
+            .changed()
+            .await
+            .expect("the canonical binding log stays observed");
+    }
+}
+
 async fn resolved_and_settled(
     intake: &Intake,
-    fx: &Fixture,
-    session: &str,
-    path: &Path,
-    nonce: &str,
-    heads: &Arc<Mutex<Vec<Value>>>,
-    mut changes: tokio::sync::watch::Receiver<u64>,
+    resolved: impl Fn() -> bool,
+    heads: &Mutex<Vec<Value>>,
+    mut changes: watch::Receiver<u64>,
+    passes: &mut Passes,
+    state_reads: &Cell<usize>,
 ) -> Value {
-    tokio::time::timeout(LIMIT, async {
-        while !resolved(session, path, fx.logical(), nonce) {
-            changes
-                .changed()
-                .await
-                .expect("the canonical binding log stays observed");
+    loop {
+        if !matches!(next_pass(passes).await, Pass::Settled) {
+            continue;
         }
+        wait_for_resolution(&resolved, &mut changes).await;
         let attempt = heads
             .lock()
             .unwrap()
@@ -277,85 +304,17 @@ async fn resolved_and_settled(
             .as_str()
             .unwrap()
             .to_string();
-        loop {
-            let snapshot = state(intake).await;
-            let settled = snapshot["admission_binds"].as_array().is_some_and(|binds| {
-                binds
-                    .iter()
-                    .any(|bind| bind["at"]["kind"] == "settled" && bind["at"]["attempt"] == attempt)
-            });
-            if settled {
-                return snapshot;
-            }
-            tokio::task::yield_now().await;
+        state_reads.set(state_reads.get() + 1);
+        let snapshot = state(intake).await;
+        let settled = snapshot["admission_binds"].as_array().is_some_and(|binds| {
+            binds
+                .iter()
+                .any(|bind| bind["at"]["kind"] == "settled" && bind["at"]["attempt"] == attempt)
+        });
+        if settled && resolved() {
+            return snapshot;
         }
-    })
-    .await
-    .expect("the production watch drive resolves and settles the same attempt")
-}
-
-#[test]
-fn held_unknown_reobserves_verified_clear_then_delegates_idle_pg() {
-    let fx = Fixture::new("busy-late-clear-entry", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
-    let before = fx.rig.sends().len();
-    let _registry = fx.rig.registry_on_this_thread();
-    let _admission = open_admission();
-    let intake = Intake::new(&fx, &started);
-    intake.runtime.block_on(async {
-        let (_drive, _passes, original) = late_unknown(&fx, &intake, &started).await;
-        let held_late_reads = dispatch::OwnerTurn::probes(CHANNEL).1;
-        assert_eq!(fx.rig.sends().len(), before, "the Held input keyed nothing");
-        assert!(
-            host::channel_accepts(CHANNEL),
-            "the real O actor remains ready"
-        );
-        let session = uuid();
-        let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
-            fx.cwd.path(),
-            &session,
-            None,
-        )
-        .unwrap();
-        let (retried, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
-        let heads = write_on_enter(&fx, &intake, &session, &path, true);
-        assert_eq!(awaited(&fx, &nonce, &session).await, path);
-        retried
-            .recv_timeout(LIMIT)
-            .expect("the source watch reaches actual execute_owned again");
-        assert!(!path.exists(), "the retry reaches Idle with no new JSONL");
-        let changes = subscribe_binding_events(CHANNEL).unwrap();
-        release.send(()).unwrap();
-        // The helper's production Drive owns this retry, so its canonical effects are observed.
-        let final_state =
-            resolved_and_settled(&intake, &fx, &session, &path, &nonce, &heads, changes).await;
-        let sends = fx.rig.sends();
-        assert_eq!(sends.len() - before, 2, "{sends:?}");
-        assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
-        assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
-        for head in heads.lock().unwrap().iter() {
-            assert_eq!(head["original"]["message_id"], original.message_id);
-            assert_eq!(
-                head["original"]["queued_generation"],
-                original.queued_generation
-            );
-            assert_eq!(head["attempt"]["target"]["execution_nonce"], nonce);
-        }
-        assert_eq!(heads.lock().unwrap().len(), 2);
-        assert!(
-            dispatch::OwnerTurn::probes(CHANNEL).1 > held_late_reads,
-            "the retry uses actual execute_owned again"
-        );
-        assert!(
-            resolved(&session, &path, fx.logical(), &nonce),
-            "the existing Idle path resolves the clear Pending"
-        );
-        assert_eq!(final_state["items"], json!([]), "{final_state}");
-        assert!(final_state["head_injection"].is_null(), "{final_state}");
-        assert_eq!(final_state["retained_inputs"], json!([]), "{final_state}");
-        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-    });
+    }
 }
 
 #[test]
@@ -384,7 +343,7 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
         for _ in 0..2 {
             wake(drive.clone());
             assert_eq!(
-                next_pass(&mut passes).await,
+                next_handoff_pass(&mut passes).await,
                 None,
                 "there is no front to retry"
             );
@@ -401,71 +360,14 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
     });
 }
 
-#[test]
-fn an_unknown_kept_herdr_original_never_returns_on_verified_clear_pg() {
-    let fx = Fixture::new("busy-unknown-keep-entry", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
-    let before = fx.rig.sends().len();
-    let _registry = fx.rig.registry_on_this_thread();
-    let _admission = open_admission();
-    let intake = Intake::new(&fx, &started);
-    intake.runtime.block_on(async {
-        let original = queued(&intake).await;
-        let (drive, mut passes) = actual_drive(&intake);
-        fx.rig.answer_sends_then_leave_unanswered(1);
-        wake(drive.clone());
-        let first = next_pass(&mut passes)
-            .await
-            .expect("an actual idle submit ran");
-        assert!(
-            first.is_err(),
-            "the lost Enter reply is uncertain: {first:?}"
-        );
-        assert_eq!(fx.rig.sends().len() - before, 2);
-        fx.rig.leave_sends_unanswered(false);
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64 + 31_000;
-        intake
-            .mailbox
-            .v2_request(move |slot| {
-                let owner = slot.as_mut().ok_or("no owner")?;
-                owner.tick(now)?;
-                assert!(
-                    owner.requeue_known_not_sent()?.is_empty(),
-                    "Unknown is not proven unsent"
-                );
-                Ok(())
-            })
-            .await
-            .unwrap();
-        let kept = state(&intake).await;
-        assert_eq!(kept["items"], json!([]), "{kept}");
-        assert!(kept["head_injection"].is_null(), "{kept}");
-        assert_eq!(
-            kept["retained_inputs"].as_array().unwrap().len(),
-            1,
-            "{kept}"
-        );
-        assert_eq!(
-            kept["retained_inputs"][0]["input"]["original"]["message_id"],
-            original.message_id
-        );
-        let path = awaited(&fx, &nonce, &uuid()).await;
-        for _ in 0..2 {
-            wake(drive.clone());
-            assert_eq!(next_pass(&mut passes).await, None);
-        }
-        assert!(!path.exists());
-        assert_eq!(
-            fx.rig.sends().len() - before,
-            2,
-            "a possibly keyed input is never replayed"
-        );
-        assert_eq!(state(&intake).await["items"], json!([]));
-    });
+struct WatchPassObserver;
+
+impl Drop for WatchPassObserver {
+    fn drop(&mut self) {
+        dispatch::OwnerTurn::set_drive_pass_observer(CHANNEL, None);
+    }
 }
 
-// Append inside busy_entry_tests::late_tests after applying the canonical retry observer proposal.
 #[test]
 fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
     let fx = Fixture::new("busy-held-own-unwind", None);
@@ -477,7 +379,7 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
     let intake = Intake::new(&fx, &started);
     intake.runtime.block_on(async {
         let original = queued(&intake).await;
-        let (drive, mut passes) = actual_drive(&intake);
+        let (drive, sender, mut passes) = actual_drive(&intake);
         let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
         wake(drive.clone());
         entered
@@ -495,7 +397,7 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
         assert_eq!(row.turn_nonce.as_deref(), token.turn_nonce());
         unknown_source(&started);
         release.send(()).unwrap();
-        let held = next_pass(&mut passes)
+        let held = next_handoff_pass(&mut passes)
             .await
             .expect("the held actual input settles locally");
         assert!(held.is_err_and(|error| error.starts_with("NotSent(")));
@@ -586,13 +488,70 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
         retried
             .recv_timeout(LIMIT)
             .expect("own unwind releases the pending source wake");
-        let changes = subscribe_binding_events(CHANNEL).unwrap();
+        let mut changes = subscribe_binding_events(CHANNEL).unwrap();
+        let is_resolved = || resolved(&session, &path, fx.logical(), &nonce);
+        // The late hold builds its own drive. Observe its real settlement callback too.
+        let (release_pass, publish) = watch::channel(false);
+        let observer = Arc::new(move || {
+            let (mut publish, sender) = (publish.clone(), sender.clone());
+            tokio::spawn(async move {
+                if publish.wait_for(|ready| *ready).await.is_ok() {
+                    let _ = sender.send(Pass::Settled);
+                }
+            });
+        });
+        assert!(dispatch::OwnerTurn::set_drive_pass_observer(CHANNEL, Some(observer)).is_none());
+        let _observer = WatchPassObserver;
+        let deadline = tokio::time::Instant::now() + LIMIT;
         release.send(()).unwrap();
-        let settled =
-            resolved_and_settled(&intake, &fx, &session, &path, &nonce, &heads, changes).await;
+        tokio::time::timeout_at(deadline, wait_for_resolution(is_resolved, &mut changes))
+            .await
+            .expect("the exact binding resolves");
+        let settled = tokio::time::timeout_at(deadline, async {
+            let state_reads = Cell::new(0);
+            let settlement = resolved_and_settled(
+                &intake,
+                is_resolved,
+                &heads,
+                changes,
+                &mut passes,
+                &state_reads,
+            );
+            tokio::pin!(settlement);
+            // Binding is visible while retry pass publication is gated.
+            let pending = futures::poll!(&mut settlement).is_pending();
+            assert_eq!(
+                state_reads.get(),
+                0,
+                "mailbox reads before drive completion notification"
+            );
+            assert!(pending, "settlement waits for the completed pass");
+            release_pass.send_replace(true);
+            settlement.await
+        })
+        .await;
+        let settled = match settled {
+            Ok(settled) => settled,
+            Err(error) => {
+                let snapshot = tokio::time::timeout(LIMIT, state(&intake)).await;
+                panic!(
+                    "retry settlement {error}: snapshot={snapshot:?}, drive results={:?}, writer={}",
+                    dispatch::OwnerTurn::drive_results(CHANNEL),
+                    intake.writer_state()
+                );
+            }
+        };
         assert_eq!(settled["items"], json!([]));
         assert!(settled["head_injection"].is_null());
-        assert_eq!(fx.rig.sends().len() - before, 2);
+        let sends = fx.rig.sends();
+        let [paste, enter] = &sends[before..] else {
+            panic!(
+                "expected one paste and one Enter, got {:?}",
+                &sends[before..]
+            );
+        };
+        assert!(paste["text"].as_str().unwrap().contains(INPUT));
+        assert_eq!(enter["keys"], json!(["enter"]));
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     });
 }

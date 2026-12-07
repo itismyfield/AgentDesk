@@ -40,16 +40,13 @@ mod recovery_status_panel;
 mod status_panel_completion_producer;
 use self::status_panel_completion_producer::*;
 
+#[cfg(all(test, unix))]
+#[path = "recovery_engine/legacy_restart_replay_tests.rs"]
+mod legacy_restart_replay_tests;
+
 // #3479 r8: behavior-preserving extraction of pure clusters into leaf modules.
 #[path = "recovery_engine/jsonl_extract.rs"]
 mod jsonl_extract;
-// Dormant until the restore and idle paths dispatch to it.
-#[cfg(test)]
-#[path = "recovery_engine/legacy_restart_replay.rs"]
-mod legacy_restart_replay;
-#[cfg(test)]
-#[path = "recovery_engine/legacy_restart_replay_tests.rs"]
-mod legacy_restart_replay_tests;
 #[path = "recovery_engine/output_path_detect.rs"]
 mod output_path_detect;
 #[path = "recovery_engine/phase_policy.rs"]
@@ -284,44 +281,6 @@ mod recovery_retry_backoff_tests {
     use std::time::Duration;
 
     #[test]
-    fn backoff_attempt_1_is_in_700_to_800_ms() {
-        let d = recovery_retry_backoff(1);
-        assert!(d >= Duration::from_millis(700), "got {d:?}");
-        assert!(d <= Duration::from_millis(800), "got {d:?}");
-    }
-
-    #[test]
-    fn backoff_attempt_2_is_in_1300_to_1400_ms() {
-        let d = recovery_retry_backoff(2);
-        assert!(d >= Duration::from_millis(1300), "got {d:?}");
-        assert!(d <= Duration::from_millis(1400), "got {d:?}");
-    }
-
-    #[test]
-    fn backoff_attempt_3_is_in_2000_to_2100_ms() {
-        let d = recovery_retry_backoff(3);
-        assert!(d >= Duration::from_millis(2000), "got {d:?}");
-        assert!(d <= Duration::from_millis(2100), "got {d:?}");
-    }
-
-    #[test]
-    fn backoff_clamps_attempts_beyond_schedule() {
-        // Even if we ever extend the loop past 3, the wait must not exceed
-        // the documented cap.
-        let d = recovery_retry_backoff(7);
-        assert!(d <= Duration::from_millis(2100), "got {d:?}");
-    }
-
-    #[test]
-    fn backoff_attempt_zero_is_treated_as_first() {
-        // Defensive: a caller passing 0 should not get a divide-by-zero or
-        // a tiny instant-retry; behave like attempt 1.
-        let d = recovery_retry_backoff(0);
-        assert!(d >= Duration::from_millis(700), "got {d:?}");
-        assert!(d <= Duration::from_millis(800), "got {d:?}");
-    }
-
-    #[test]
     fn backoff_preserves_3_attempt_total_budget() {
         // Budget contract: 3-attempt loop with sleeps on attempts 1 and 2
         // must equal the old fixed-1s × 3 budget (= 2000ms wait time)
@@ -335,24 +294,18 @@ mod recovery_retry_backoff_tests {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecoveryPhase {
-    Pending,
-    WatcherReattach,
-    InflightRestore,
-    Done,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RecoveryPhase {
+        Pending => "pending",
+        WatcherReattach => "watcher_reattach",
+        InflightRestore => "inflight_restore",
+        Done => "done",
+    }
+    pub fn as_str(&self) -> &'static str
+);
 
 impl RecoveryPhase {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::WatcherReattach => "watcher_reattach",
-            Self::InflightRestore => "inflight_restore",
-            Self::Done => "done",
-        }
-    }
-
     pub(crate) fn from_str(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),

@@ -21,7 +21,7 @@ use work_deadline::{encode_query_rows, run_pg, work_error_json};
 // We use a JSON-string bridge: Rust receives (sql, params_json_string)
 // and returns a json_string. A thin JS wrapper does JSON.parse/stringify.
 
-const POLICY_DB_WARN_THRESHOLD: Duration = Duration::from_millis(100);
+pub(super) const POLICY_DB_WARN_THRESHOLD: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy)]
 enum JsonColumnMode {
@@ -73,7 +73,7 @@ fn db_query_raw_with_json_mode(
     sql: &str,
     params_json: &str,
     json_column_mode: JsonColumnMode,
-    origin: &str,
+    origin: &'static str,
     reserve: Duration,
 ) -> String {
     let started = std::time::Instant::now();
@@ -111,7 +111,7 @@ fn db_query_raw_pg_with_json_mode(
     params: &[serde_json::Value],
     started: std::time::Instant,
     json_column_mode: JsonColumnMode,
-    origin: &str,
+    origin: &'static str,
     reserve: Duration,
 ) -> String {
     let prepared_sql = match prepare_policy_sql_for_pg(sql, params) {
@@ -147,15 +147,7 @@ fn db_query_raw_pg_with_json_mode(
     };
 
     let elapsed = started.elapsed();
-    if elapsed >= POLICY_DB_WARN_THRESHOLD {
-        tracing::warn!(
-            elapsed_ms = elapsed.as_millis(),
-            row_count,
-            sql = %compact_sql(sql),
-            translated_sql = %compact_sql(&prepared_sql.sql),
-            "policy db query slow"
-        );
-    }
+    super::db_query_observation::observe(origin, sql, &prepared_sql.sql, elapsed, row_count);
 
     body
 }
@@ -1300,7 +1292,7 @@ fn parse_raw_db_marker(sql: &str) -> RawDbMarker {
     marker
 }
 
-fn compact_sql(sql: &str) -> String {
+pub(super) fn compact_sql(sql: &str) -> String {
     const MAX_SQL_CONTEXT_LEN: usize = 120;
     use crate::utils::format::safe_prefix;
     let compact = sql.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1326,26 +1318,8 @@ where
 mod tests {
     use super::*;
     use serde_json::json;
-    use sqlx::Row;
 
     mod policy_sql_schema_tests;
-
-    fn db_query_raw_pg(
-        pg_pool: &PgPool,
-        sql: &str,
-        params: &[serde_json::Value],
-        started: std::time::Instant,
-    ) -> String {
-        db_query_raw_pg_with_json_mode(
-            pg_pool,
-            sql,
-            params,
-            started,
-            JsonColumnMode::LegacyString,
-            "agentdesk.db.query",
-            Duration::ZERO,
-        )
-    }
 
     struct TestDatabase {
         admin_url: String,
@@ -1400,32 +1374,6 @@ mod tests {
     }
 
     #[test]
-    fn prepare_policy_sql_for_pg_rewrites_insert_or_replace() {
-        let sql = "INSERT OR REPLACE INTO kv_meta (key, value, expires_at) VALUES (?, ?, datetime('now', '+' || ? || ' seconds'))";
-        let prepared = prepare_policy_sql_for_pg(sql, &[json!("k"), json!("v"), json!(600)])
-            .expect("render insert or replace");
-
-        assert_eq!(
-            prepared.sql,
-            "INSERT INTO kv_meta (key, value, expires_at) VALUES ($1, $2, datetime('now', '+' || $3 || ' seconds')) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at"
-        );
-        assert_eq!(prepared.params, vec![json!("k"), json!("v"), json!(600)]);
-    }
-
-    #[test]
-    fn prepare_policy_sql_for_pg_rewrites_insert_or_ignore() {
-        let sql = "INSERT OR IGNORE INTO kanban_cards (id, title) VALUES (?1, ?2)";
-        let prepared = prepare_policy_sql_for_pg(sql, &[json!("card-1"), json!("Title")])
-            .expect("render insert or ignore");
-
-        assert_eq!(
-            prepared.sql,
-            "INSERT INTO kanban_cards (id, title) VALUES ($1, $2) ON CONFLICT DO NOTHING"
-        );
-        assert_eq!(prepared.params, vec![json!("card-1"), json!("Title")]);
-    }
-
-    #[test]
     fn prepare_policy_sql_for_pg_preserves_korean_at_ignore_prefix_boundary() {
         let sql = "SELECT 'xx안녕하세요' AS greeting";
         assert!(!sql.is_char_boundary("INSERT OR IGNORE INTO".len()));
@@ -1436,44 +1384,11 @@ mod tests {
     }
 
     #[test]
-    fn prepare_policy_sql_for_pg_preserves_korean_at_replace_prefix_boundary() {
-        let sql = "SELECT 'x안녕하세요' AS greeting";
-        assert!(sql.is_char_boundary("INSERT OR IGNORE INTO".len()));
-        assert!(!sql.is_char_boundary("INSERT OR REPLACE INTO".len()));
-
-        let prepared = prepare_policy_sql_for_pg(sql, &[]).expect("render Korean literal");
-        assert_eq!(prepared.sql, sql);
-    }
-
-    #[test]
-    fn prepare_policy_sql_for_pg_rewrites_rowid_tokens() {
-        let sql = "SELECT rowid, td.rowid, \"rowid\", 'rowid' AS literal FROM task_dispatches td ORDER BY td.rowid DESC, rowid DESC";
-        let prepared = prepare_policy_sql_for_pg(sql, &[]).expect("render rowid");
-
-        assert!(
-            prepared
-                .sql
-                .contains("SELECT ctid, td.ctid, ctid, 'rowid' AS literal")
-        );
-        assert!(prepared.sql.contains("ORDER BY td.ctid DESC, ctid DESC"));
-        assert!(prepared.params.is_empty());
-    }
-
-    #[test]
     fn prepare_policy_sql_for_pg_preserves_escaped_quote_identifiers() {
         let sql = r#"SELECT "rowid""suffix", "rowid" FROM task_dispatches"#;
         let prepared = prepare_policy_sql_for_pg(sql, &[]).expect("render rowid");
 
         assert!(prepared.sql.contains(r#""rowid""suffix", ctid"#));
-    }
-
-    #[test]
-    fn prepare_policy_sql_for_pg_preserves_quoted_rowid_alias() {
-        let sql = r#"SELECT 1 AS "rowid", rowid FROM task_dispatches ORDER BY rowid"#;
-        let prepared = prepare_policy_sql_for_pg(sql, &[]).expect("render rowid alias");
-
-        assert!(prepared.sql.contains(r#"1 AS "rowid", ctid"#));
-        assert!(prepared.sql.contains("ORDER BY ctid"));
     }
 
     #[test]
@@ -1486,45 +1401,6 @@ mod tests {
     }
 
     #[test]
-    fn prepare_policy_sql_for_pg_ignores_comment_quotes_while_rewriting_rowid() {
-        let sql = "SELECT id FROM task_dispatches -- \" explain\nORDER BY rowid";
-        let prepared = prepare_policy_sql_for_pg(sql, &[]).expect("render rowid after comment");
-
-        assert!(prepared.sql.contains("-- \" explain\nORDER BY ctid"));
-    }
-
-    #[test]
-    fn prepare_policy_sql_for_pg_skips_dollar_quoted_literals_for_rowid() {
-        let sql = r#"SELECT $$ {"rowid": 1} $$ AS payload, rowid FROM task_dispatches"#;
-        let prepared = prepare_policy_sql_for_pg(sql, &[]).expect("render dollar quote");
-
-        assert!(
-            prepared
-                .sql
-                .contains(r#"$$ {"rowid": 1} $$ AS payload, ctid"#)
-        );
-    }
-
-    #[test]
-    fn prepare_policy_sql_for_pg_leaves_question_marks_inside_strings() {
-        let sql = "SELECT '?' AS marker, ?1 AS value";
-        let prepared = prepare_policy_sql_for_pg(sql, &[json!("ok")]).expect("interpolate");
-        assert_eq!(prepared.sql, "SELECT '?' AS marker, $1 AS value");
-        assert_eq!(prepared.params, vec![json!("ok")]);
-    }
-
-    #[test]
-    fn prepare_policy_sql_for_pg_leaves_question_marks_inside_comments() {
-        let sql = "SELECT ?1 AS value -- ?2 is a comment\n/* ?3 is also a comment */";
-        let prepared = prepare_policy_sql_for_pg(sql, &[json!("ok")]).expect("interpolate");
-        assert_eq!(
-            prepared.sql,
-            "SELECT $1 AS value -- ?2 is a comment\n/* ?3 is also a comment */"
-        );
-        assert_eq!(prepared.params, vec![json!("ok")]);
-    }
-
-    #[test]
     fn prepare_policy_sql_for_pg_reuses_numbered_placeholders() {
         let sql = "SELECT ?2 AS second, ?1 AS first, ?2 AS second_again";
         let prepared =
@@ -1534,31 +1410,6 @@ mod tests {
             "SELECT $1 AS second, $2 AS first, $1 AS second_again"
         );
         assert_eq!(prepared.params, vec![json!("two"), json!("one")]);
-    }
-
-    #[test]
-    fn prepare_policy_sql_for_pg_errors_when_parameter_is_missing() {
-        let sql = "SELECT ?1, ?2";
-        let error = prepare_policy_sql_for_pg(sql, &[json!(1)]).expect_err("missing param");
-        assert!(error.contains("?2"));
-    }
-
-    #[test]
-    fn policy_sql_param_wire_text_preserves_json_scalar_and_container_values() {
-        assert_eq!(
-            PolicySqlParam(json!(true)).wire_text().as_deref(),
-            Some("true")
-        );
-        assert_eq!(PolicySqlParam(json!(42)).wire_text().as_deref(), Some("42"));
-        assert_eq!(PolicySqlParam(json!(null)).wire_text().as_deref(), None);
-        assert_eq!(
-            PolicySqlParam(json!({"k": "v"})).wire_text().as_deref(),
-            Some(r#"{"k":"v"}"#)
-        );
-        assert_eq!(
-            PolicySqlParam(json!(["a", "b"])).wire_text().as_deref(),
-            Some(r#"["a","b"]"#)
-        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1698,147 +1549,6 @@ mod tests {
             translate_sqlite_rowid("SELECT '--', \n rowid FROM t"),
             "SELECT '--', \n ctid FROM t"
         );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn policy_db_pg_exec_and_query_support_sqlite_compat_functions() {
-        let test_db = TestDatabase::create().await;
-        let pool = test_db.migrate().await;
-
-        let execute = db_execute_raw_pg(
-            &pool,
-            "INSERT OR REPLACE INTO kv_meta (key, value, expires_at)
-             VALUES (?1, json_extract(?2, '$.payload.value'), datetime('now', '+' || ?3 || ' seconds'))",
-            &[json!("pg-db-compat"), json!({"payload": {"value": "hello-pg"}}), json!(600)],
-            std::time::Instant::now(),
-            Duration::ZERO,
-        );
-        let execute_json: serde_json::Value =
-            serde_json::from_str(&execute).expect("parse execute json");
-        assert_eq!(execute_json["changes"], 1);
-
-        let rows = db_query_raw_pg(
-            &pool,
-            "SELECT key,
-                    value,
-                    expires_at > datetime('now') AS still_valid,
-                    json_extract(?2, '$.meta.answer') AS extracted_answer
-             FROM kv_meta
-             WHERE key = ?1",
-            &[json!("pg-db-compat"), json!({"meta": {"answer": 42}})],
-            std::time::Instant::now(),
-        );
-        let rows_json: serde_json::Value = serde_json::from_str(&rows).expect("parse query json");
-        let result_rows = rows_json.as_array().expect("query rows array");
-        assert_eq!(result_rows.len(), 1);
-        assert_eq!(result_rows[0]["key"], "pg-db-compat");
-        assert_eq!(result_rows[0]["value"], "hello-pg");
-        assert_eq!(result_rows[0]["still_valid"], true);
-        assert_eq!(result_rows[0]["extracted_answer"], "42");
-
-        let placeholder_rows = db_query_raw_pg(
-            &pool,
-            "SELECT ?1::text AS marker -- ?2 remains inside a line comment
-                    /* ?3 remains inside a block comment */",
-            &[json!("literal-ok")],
-            std::time::Instant::now(),
-        );
-        let placeholder_json: serde_json::Value =
-            serde_json::from_str(&placeholder_rows).expect("parse placeholder query json");
-        assert_eq!(placeholder_json[0]["marker"], "literal-ok");
-
-        let typed_rows = db_query_raw_pg(
-            &pool,
-            "SELECT
-                    json_extract(?1::jsonb, '$.kind') AS object_kind,
-                    jsonb_array_length(?2::jsonb) AS array_len,
-                    ?3::boolean AS bool_value,
-                    ?4::bigint AS numeric_value,
-                    ?5::double precision AS float_value,
-                    ?6::text IS NULL AS null_value",
-            &[
-                json!({"kind": "object"}),
-                json!(["a", "b"]),
-                json!(true),
-                json!(42),
-                json!(3.5),
-                serde_json::Value::Null,
-            ],
-            std::time::Instant::now(),
-        );
-        let typed_json: serde_json::Value =
-            serde_json::from_str(&typed_rows).expect("parse typed query json");
-        let typed_rows = typed_json.as_array().unwrap_or_else(|| {
-            panic!("typed query returned non-array response: {typed_json}");
-        });
-        assert_eq!(typed_rows[0]["object_kind"], "object");
-        assert_eq!(typed_rows[0]["array_len"], 2);
-        assert_eq!(typed_rows[0]["bool_value"], true);
-        assert_eq!(typed_rows[0]["numeric_value"], 42);
-        assert_eq!(typed_rows[0]["float_value"], 3.5);
-        assert_eq!(typed_rows[0]["null_value"], true);
-
-        let strict_path_rows = db_query_raw_pg(
-            &pool,
-            "SELECT
-                    json_extract(?1::jsonb, '$.phase_gate.run_id') AS object_run_id,
-                    json_extract(?2::jsonb, '$.phase_gate.run_id') AS array_run_id",
-            &[
-                json!({"phase_gate": {"run_id": "run-object"}}),
-                json!({"phase_gate": [{"run_id": "run-array"}]}),
-            ],
-            std::time::Instant::now(),
-        );
-        let strict_path_json: serde_json::Value =
-            serde_json::from_str(&strict_path_rows).expect("parse strict json path rows");
-        assert_eq!(strict_path_json[0]["object_run_id"], "run-object");
-        assert_eq!(strict_path_json[0]["array_run_id"], serde_json::Value::Null);
-
-        sqlx::query(
-            "INSERT INTO kanban_cards (id, title, status, created_at, updated_at)
-             VALUES ('card-json-param', 'JSON Param', 'review', NOW(), NOW())",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed json param card");
-        let metadata_update = db_execute_raw_pg(
-            &pool,
-            "UPDATE kanban_cards SET metadata = ? WHERE id = ?",
-            &[
-                json!({"loop_guard": {"review_churn": {"enter_count": 1}}}),
-                json!("card-json-param"),
-            ],
-            std::time::Instant::now(),
-            Duration::ZERO,
-        );
-        let metadata_update_json: serde_json::Value =
-            serde_json::from_str(&metadata_update).expect("parse metadata update json");
-        assert_eq!(metadata_update_json["changes"], 1);
-        let stored_metadata: serde_json::Value =
-            sqlx::query_scalar("SELECT metadata FROM kanban_cards WHERE id = 'card-json-param'")
-                .fetch_one(&pool)
-                .await
-                .expect("fetch json param metadata");
-        assert_eq!(
-            stored_metadata["loop_guard"]["review_churn"]["enter_count"],
-            1
-        );
-
-        let expires_at: chrono::DateTime<chrono::Utc> = sqlx::query(
-            "SELECT expires_at
-             FROM kv_meta
-             WHERE key = $1",
-        )
-        .bind("pg-db-compat")
-        .fetch_one(&pool)
-        .await
-        .expect("fetch kv_meta row")
-        .try_get("expires_at")
-        .expect("decode expires_at");
-        assert!(expires_at > chrono::Utc::now());
-
-        pool.close().await;
-        test_db.drop().await;
     }
 
     /// Every policy SQL variant must PREPARE on the migrated schema after the

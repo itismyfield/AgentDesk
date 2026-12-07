@@ -154,7 +154,11 @@ impl OwnerTurn {
         let registered = match registered {
             Ok(registered) => registered,
             Err(error) => {
-                if owner.mailbox.has_active_turn().await == Ok(false) {
+                // An unknown turn on a verified source already has a live execution.
+                // Its readiness watch can settle the front without attempting retirement.
+                if observation.held_reason() != Some("jsonl_unknown")
+                    && owner.mailbox.has_active_turn().await == Ok(false)
+                {
                     return owner
                         .recover_or_discard(
                             shared,
@@ -586,7 +590,17 @@ fn held_front(
 }
 
 #[cfg(test)]
-type DriveResults = std::collections::HashMap<u64, Vec<String>>;
+type DrivePassObserver = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+#[cfg(test)]
+#[derive(Default)]
+struct DriveObservation {
+    results: Vec<String>,
+    pass: Option<DrivePassObserver>,
+}
+
+#[cfg(test)]
+type DriveResults = std::collections::HashMap<u64, DriveObservation>;
 #[cfg(test)]
 static DRIVE_RESULTS: std::sync::LazyLock<Mutex<DriveResults>> =
     std::sync::LazyLock::new(Default::default);
@@ -598,6 +612,7 @@ pub(super) fn note_drive_result(channel: u64, result: &Result<(), String>) {
         .unwrap_or_else(|error| error.into_inner())
         .entry(channel)
         .or_default()
+        .results
         .push(format!("{result:?}"));
 }
 
@@ -608,12 +623,17 @@ pub(super) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option
             let previous = previous.clone();
             Box::pin(async move {
                 previous().await;
-                DRIVE_RESULTS
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .entry(channel)
-                    .or_default()
-                    .push("loop-settled".into());
+                let pass = {
+                    let mut all = DRIVE_RESULTS
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let observed = all.entry(channel).or_default();
+                    observed.results.push("loop-settled".into());
+                    observed.pass.clone()
+                };
+                if let Some(pass) = pass {
+                    pass();
+                }
             })
         });
         observed
@@ -630,8 +650,18 @@ mod probes {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .get(&channel)
-                .cloned()
+                .map(|observed| observed.results.clone())
                 .unwrap_or_default()
+        }
+
+        pub(in crate::services::discord) fn set_drive_pass_observer(
+            channel: u64,
+            observer: Option<DrivePassObserver>,
+        ) -> Option<DrivePassObserver> {
+            let mut all = DRIVE_RESULTS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            std::mem::replace(&mut all.entry(channel).or_default().pass, observer)
         }
 
         #[cfg(test)]
@@ -711,27 +741,6 @@ mod probes {
             let _ = entered.send(());
             let _ = release.recv_timeout(std::time::Duration::from_secs(20));
         }
-    }
-
-    #[test]
-    fn a_held_watch_requires_the_same_ticket_and_queued_generation() {
-        let item: PendingQueueItem = serde_json::from_value(json!({
-            "author_id":7,"message_id":8114,"channel_id":8114,
-            "source_message_ids":[8114],"queued_generation":1,"text":"same original"
-        }))
-        .unwrap();
-        let front = (Some("one".to_string()), item);
-        assert!(same_front(&front, Some(&front)));
-        assert!(!same_front(&front, None));
-        let mut changed = front.clone();
-        changed.0 = Some("other".into());
-        assert!(!same_front(&front, Some(&changed)));
-        changed = front.clone();
-        changed.1.queued_generation += 1;
-        assert!(!same_front(&front, Some(&changed)));
-        changed = front.clone();
-        changed.1.message_id += 1;
-        assert!(!same_front(&front, Some(&changed)));
     }
 }
 

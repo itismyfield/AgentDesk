@@ -1,6 +1,8 @@
 //! How a restarted turn's row settles once its end is seen: silently when O relayed the turn, with
 //! a notice only when nothing named its end, and with new idle starts held until the clear.
 use super::*;
+use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
+use crate::test_support::wait::WAIT_CAP;
 
 /// Says neither that the turn finished nor that it was cut off.
 const NEUTRAL: &str = "이전 요청의 완료 여부는 확인하지 못했습니다";
@@ -11,18 +13,6 @@ fn aborted(row: &inflight::InflightTurnState) -> String {
     let interrupt = json!({"type": "user", "timestamp": stamp(row), "message": {"role": "user",
         "content": [{"type": "text", "text": "[Request interrupted by user]"}]}});
     format!("{interrupt}\n")
-}
-
-/// A second prompt before the turn's terminal, then that turn's own reply and end.
-fn later_prompt(row: &inflight::InflightTurnState) -> String {
-    let at = stamp(row);
-    let records = [
-        json!({"type": "user", "timestamp": at, "message": {"role": "user", "content": "follow-up"}}),
-        json!({"type": "assistant", "timestamp": at, "message": {"content": [{"type": "text", "text": "the follow-up's reply"}]}}),
-        json!({"type": "system", "subtype": "stop_hook_summary", "timestamp": at}),
-        json!({"type": "system", "subtype": "turn_duration", "timestamp": at, "durationMs": 900}),
-    ];
-    records.map(|record| format!("{record}\n")).concat()
 }
 
 /// The row ended without a recovery notice, a neutral one or the turn's body on Discord.
@@ -250,9 +240,15 @@ fn an_unrecorded_input_holds_its_row_and_the_next_input_until_its_turn_lands_pg(
                     "turn_presence_idle",
                 )
             };
+            let completion = KickoffCompletion::install(run.channel);
             kick(&run);
+            assert!(
+                completion.started_requests() > 0,
+                "the kickoff was received"
+            );
             run.pass().await;
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            completion.processed(0, WAIT_CAP).await;
+            drop(completion);
             let row = run.durable().expect("the row stays while the turn shows");
             assert_eq!(row.user_msg_id, first, "no other turn starts over it");
             assert!(herdr::held(), "the input hold stays");
@@ -320,76 +316,6 @@ fn an_o_owned_aborted_turn_clears_its_spinner_silently_pg() {
             run.pass().await;
             assert_silent(&run).await;
             assert_card_deleted(&run).await;
-            run.close().await;
-        },
-    );
-}
-
-const LATER: u64 = 1_479_671_399_000_123;
-
-/// The input reached the provider and a later prompt's turn closed before its terminal: on an
-/// O-owned channel nothing was lost, so the row ends silently.
-#[test]
-fn an_o_owned_turn_with_a_later_prompt_ends_silently_pg() {
-    let path = concat!(
-        module_path!(),
-        "::an_o_owned_turn_with_a_later_prompt_ends_silently_pg"
-    );
-    in_child(
-        path,
-        LATER,
-        ProviderKind::Claude,
-        Owner::O,
-        |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: LATER,
-                    routed: true,
-                },
-            )
-            .await;
-            append(&run.source, &later_prompt(&run.row));
-            run.relay.set(|pane| pane.screen = Some(READY.into()));
-            run.pass().await;
-            assert_silent(&run).await;
-            run.close().await;
-        },
-    );
-}
-
-const ENDED: u64 = 1_479_671_399_000_124;
-
-/// The execution ended right after its terminal: E reads the source after the end, so an O-owned
-/// turn ends silently, the execution retired, never with the interrupt marker.
-#[test]
-fn an_o_owned_turn_ended_after_its_terminal_ends_silently_pg() {
-    let path = concat!(
-        module_path!(),
-        "::an_o_owned_turn_ended_after_its_terminal_ends_silently_pg"
-    );
-    in_child(
-        path,
-        ENDED,
-        ProviderKind::Claude,
-        Owner::O,
-        |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: ENDED,
-                    routed: true,
-                },
-            )
-            .await;
-            rig.restore_shell();
-            append(&run.source, &terminal(&ProviderKind::Claude, &run.row));
-            run.pass().await;
-            assert_silent(&run).await;
-            let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
-            assert_eq!(run.hosted().await, Some(retired));
             run.close().await;
         },
     );

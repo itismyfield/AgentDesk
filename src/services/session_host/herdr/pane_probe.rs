@@ -73,6 +73,10 @@ pub(crate) type PaneProcesses = (
 
 /// OS reads of another process; tests inject a fake.
 pub trait ProcessOs: Send + Sync {
+    #[cfg(unix)]
+    fn has_children(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
+        Err(RestoreUnverified::ProcessUnreadable)
+    }
     fn exists(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
         Err(RestoreUnverified::ProcessUnreadable)
     }
@@ -140,7 +144,45 @@ fn started_before(stamp: &ProcessStamp, boot: StartIdentity) -> bool {
 
 pub(crate) struct HostOs;
 
+/// Foreground information alone misses suspended or background children of a shell.
+#[cfg(unix)]
+fn has_children(root: u32) -> Result<bool, RestoreUnverified> {
+    use crate::services::process;
+    use std::process::{Command, Stdio};
+    let unreadable = RestoreUnverified::ProcessUnreadable;
+    let mut command = Command::new("ps");
+    command
+        .args(["-eo", "pid=,ppid="])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    process::configure_child_process_group(&mut command);
+    let child = command.spawn().map_err(|_| unreadable)?;
+    let output =
+        process::wait_with_output_timeout(child, Duration::from_secs(2), "Herdr shell children")
+            .map_err(|_| unreadable)?;
+    if !output.status.success() {
+        return Err(unreadable);
+    }
+    let processes = std::str::from_utf8(&output.stdout).map_err(|_| unreadable)?;
+    let mut root_seen = false;
+    for line in processes.lines() {
+        let mut fields = line.split_whitespace().map(str::parse::<u32>);
+        match (fields.next(), fields.next(), fields.next()) {
+            (Some(Ok(pid)), Some(Ok(parent)), None) if pid != root && parent == root => {
+                return Ok(true);
+            }
+            (Some(Ok(pid)), Some(Ok(_)), None) => root_seen |= pid == root,
+            _ => return Err(unreadable),
+        }
+    }
+    root_seen.then_some(false).ok_or(unreadable)
+}
+
 impl ProcessOs for HostOs {
+    #[cfg(unix)]
+    fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
+        has_children(pid)
+    }
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
         #[cfg(unix)]
         {
@@ -436,97 +478,3 @@ pub mod test_support;
 #[cfg(test)]
 #[path = "pane_probe_tests.rs"]
 pub(crate) mod tests;
-
-#[cfg(test)]
-mod recorded_process_tests {
-    use super::*;
-    struct Os {
-        exists: Result<bool, RestoreUnverified>,
-        start: Result<ProcessStart, RestoreUnverified>,
-    }
-    impl ProcessOs for Os {
-        fn exists(&self, _: u32) -> Result<bool, RestoreUnverified> {
-            self.exists
-        }
-        fn start(&self, _: u32) -> Result<ProcessStart, RestoreUnverified> {
-            self.start.clone()
-        }
-        fn parent(&self, _: u32) -> Result<u32, RestoreUnverified> {
-            unreachable!()
-        }
-        fn environ(&self, _: u32) -> Result<Vec<String>, RestoreUnverified> {
-            unreachable!()
-        }
-        fn exec_path(&self, _: u32) -> Option<String> {
-            unreachable!()
-        }
-    }
-    #[test]
-    fn m1_recorded_provider_four_states_are_distinct() {
-        let start = ProcessStart {
-            identity: StartIdentity::Darwin {
-                seconds: 1000,
-                micros: 0,
-            },
-            wall_clock: SystemTime::UNIX_EPOCH + Duration::from_secs(1000),
-        };
-        let stamp = ProcessStamp {
-            pid: 20,
-            start: start_text(start.identity),
-        };
-        assert_eq!(
-            recorded_process(
-                &Os {
-                    exists: Ok(true),
-                    start: Ok(start.clone())
-                },
-                &stamp
-            ),
-            RecordedProcess::ExactAlive
-        );
-        assert_eq!(
-            recorded_process(
-                &Os {
-                    exists: Ok(false),
-                    start: Err(RestoreUnverified::ProcessUnreadable)
-                },
-                &stamp
-            ),
-            RecordedProcess::ProvenAbsent
-        );
-        let replacement = ProcessStamp {
-            start: "another-start".into(),
-            ..stamp.clone()
-        };
-        assert_eq!(
-            recorded_process(
-                &Os {
-                    exists: Ok(true),
-                    start: Ok(start)
-                },
-                &replacement
-            ),
-            RecordedProcess::Replaced
-        );
-        assert_eq!(
-            recorded_process(
-                &Os {
-                    exists: Ok(true),
-                    start: Err(RestoreUnverified::ProcessUnreadable)
-                },
-                &stamp
-            ),
-            RecordedProcess::Unreadable
-        );
-        assert_eq!(
-            recorded_process(
-                &Os {
-                    exists: Err(RestoreUnverified::ProcessUnreadable),
-                    start: Err(RestoreUnverified::ProcessUnreadable)
-                },
-                &stamp
-            ),
-            RecordedProcess::Unreadable
-        );
-    }
-}

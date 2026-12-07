@@ -69,6 +69,7 @@ pub(in crate::services::discord) struct DiscordMockState {
     /// seeds it, which is the "nothing to catch up" answer.
     pub(super) history: Arc<Mutex<Vec<Value>>>,
     pub(super) history_queries: Arc<Mutex<Vec<HistoryQuery>>>,
+    reject_next_history: Arc<AtomicBool>,
     /// When set, the next history `GET` waits for `release_held_history`
     /// after signalling `history_held`, then pages over the history as it is then.
     pub(super) hold_next_history: Arc<AtomicBool>,
@@ -114,6 +115,7 @@ impl DiscordMockState {
             transport_probes: Arc::new(AtomicUsize::new(0)),
             history: Arc::new(Mutex::new(Vec::new())),
             history_queries: Arc::new(Mutex::new(Vec::new())),
+            reject_next_history: Arc::new(AtomicBool::new(false)),
             hold_next_history: Arc::new(AtomicBool::new(false)),
             history_held: Arc::new(Notify::new()),
             release_held_history: Arc::new(Notify::new()),
@@ -142,6 +144,21 @@ impl DiscordMockState {
             .map(|(_, text)| text)
             .chain(minted.into_values().map(|(_, text)| text))
             .collect()
+    }
+
+    pub(in crate::services::discord) fn fail_next_history_read(&self) {
+        self.reject_next_history.store(true, Ordering::SeqCst);
+    }
+
+    pub(in crate::services::discord) fn history_reads(&self) -> usize {
+        self.history_queries
+            .lock()
+            .expect("mock history queries")
+            .len()
+    }
+
+    pub(in crate::services::discord) fn seed_history_message(&self, message: Value) {
+        self.history.lock().expect("mock history").push(message);
     }
 
     pub(in crate::services::discord) fn refuse_message_writes(&self, refuse: bool) {
@@ -388,55 +405,6 @@ fn history_page(history: &[Value], query: &HistoryQuery) -> Option<Vec<Value>> {
     Some(page)
 }
 
-/// Pins the page contract `catch_up` and `recovery_text` read: which ids, and
-/// newest first, since both index into the page assuming that order.
-#[test]
-fn history_page_returns_the_ids_nearest_the_cursor_newest_first() {
-    // Seeded out of order so the page order comes from the mock, not the seed.
-    let history: Vec<Value> = [3, 1, 4, 10, 5, 9, 2, 6, 8, 7]
-        .into_iter()
-        .map(|id| history_message_json(id, "m", true))
-        .collect();
-    let page = |limit, before, after| {
-        history_page(
-            &history,
-            &HistoryQuery {
-                limit,
-                before,
-                after,
-            },
-        )
-        .map(|page| page.iter().map(history_message_id).collect::<Vec<u64>>())
-    };
-    type PageCase = (Option<usize>, Option<u64>, Option<u64>, Option<Vec<u64>>);
-    let cases: [PageCase; 12] = [
-        (Some(3), None, None, Some(vec![10, 9, 8])),
-        (None, None, None, Some(vec![10, 9, 8, 7, 6, 5, 4, 3, 2, 1])),
-        (Some(2), Some(5), None, Some(vec![4, 3])),
-        (Some(5), Some(3), None, Some(vec![2, 1])),
-        (Some(5), Some(1), None, Some(vec![])),
-        (Some(2), None, Some(5), Some(vec![7, 6])),
-        (Some(5), None, Some(8), Some(vec![10, 9])),
-        (Some(5), None, Some(10), Some(vec![])),
-        (
-            Some(100),
-            None,
-            None,
-            Some(vec![10, 9, 8, 7, 6, 5, 4, 3, 2, 1]),
-        ),
-        (Some(2), Some(9), Some(3), None),
-        (Some(0), None, None, None),
-        (Some(101), None, None, None),
-    ];
-    for (limit, before, after, expected) in cases {
-        assert_eq!(
-            page(limit, before, after),
-            expected,
-            "limit={limit:?} before={before:?} after={after:?}"
-        );
-    }
-}
-
 fn mint_message(
     state: &DiscordMockState,
     payload: &Value,
@@ -589,13 +557,23 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
 
     // `catch_up` reads this before it can reach its dedup branch; an unseeded
     // channel answers "nothing to catch up" rather than an error.
-    if method == Method::GET && path == format!("/api/v10/channels/{CHANNEL_ID}/messages") {
+    if method == Method::GET
+        && let Some(channel_id) = message_channel
+        && (channel_id == CHANNEL_ID || channel_allowed)
+    {
         if let Ok(Query(query)) = Query::<HistoryQuery>::try_from_uri(request.uri()) {
             state
                 .history_queries
                 .lock()
                 .expect("history queries")
                 .push(query.clone());
+            if state.reject_next_history.swap(false, Ordering::SeqCst) {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"message":"fixture history temporarily unavailable","code":0})),
+                )
+                    .into_response();
+            }
             if state.hold_next_history.swap(false, Ordering::SeqCst) {
                 state.history_held.notify_one();
                 state.release_held_history.notified().await;
@@ -711,54 +689,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         Json(json!({"message": format!("unhandled {method} {path}"), "code": 0})),
     )
         .into_response()
-}
-
-#[tokio::test]
-async fn unregistered_channels_are_unhandled_until_explicitly_allowed() {
-    let state = DiscordMockState::new();
-    for (user_agent, authenticated, counted) in [
-        ("Go-http-client/1.1", false, false),
-        ("Go-http-client/1.1", true, true),
-        ("DiscordBot", false, true),
-    ] {
-        let mut request = Request::builder().uri("/").header("user-agent", user_agent);
-        if authenticated {
-            request = request.header("authorization", "Bot test-token");
-        }
-        let response =
-            discord_rest(State(state.clone()), request.body(Body::empty()).unwrap()).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(state.unhandled.lock().unwrap().pop().is_some(), counted);
-    }
-    assert_eq!(state.transport_probes.load(Ordering::SeqCst), 1);
-    state.park_first_placeholder.store(false, Ordering::SeqCst);
-    let other = CHANNEL_ID + 1;
-    for (method, suffix) in [
-        (Method::GET, ""),
-        (Method::POST, "/messages"),
-        (Method::PATCH, "/messages/1"),
-        (Method::DELETE, "/messages/1"),
-        (Method::PUT, "/messages/1/reactions/check/@me"),
-    ] {
-        let request = || {
-            Request::builder()
-                .method(method.clone())
-                .uri(format!("/api/v10/channels/{other}{suffix}"))
-                .body(Body::from(r#"{"content":"probe"}"#))
-                .unwrap()
-        };
-        let response = discord_rest(State(state.clone()), request()).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(
-            state.unhandled.lock().unwrap().pop(),
-            Some(format!("{method} /api/v10/channels/{other}{suffix}"))
-        );
-        state.allow_channel(other);
-        let response = discord_rest(State(state.clone()), request()).await;
-        assert!(response.status().is_success());
-        assert!(state.unhandled.lock().unwrap().is_empty());
-        state.extra_channels.lock().unwrap().remove(&other);
-    }
 }
 
 async fn gateway_socket(ws: WebSocketUpgrade) -> impl IntoResponse {

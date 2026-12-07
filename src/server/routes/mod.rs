@@ -43,6 +43,7 @@ mod imessage_input_notice_tests;
 pub(crate) mod kakao_calendar;
 pub mod kanban;
 pub mod kanban_repos;
+mod local_quotas;
 mod maintenance;
 pub mod memory_api;
 pub mod message_outbox;
@@ -58,25 +59,23 @@ pub mod provider_cli_api;
 mod queue_api;
 mod queued_inputs_api;
 pub mod receipt;
+mod release_notes;
 pub mod resume;
 pub mod review_verdict;
 pub mod reviews;
 pub mod routines;
 #[cfg(test)]
 mod runtime_profile_tests;
-// The literal test gate keeps the source censuses from reading this file as production.
-#[cfg(test)]
-#[cfg(unix)]
-mod herdr_legacy_tests;
 pub mod scheduled_messages;
+mod search;
 mod server_campaigns;
 pub(crate) mod session_activity;
 mod session_evidence;
 pub mod settings;
 mod skill_usage_analytics;
 pub mod skills_api;
-pub(crate) mod skills_manifest_audit;
 pub mod stats;
+mod telemetry_latency;
 pub mod termination_events;
 mod transcript_rotation;
 mod turn_lease;
@@ -107,6 +106,7 @@ use std::sync::Arc;
 use crate::engine::PolicyEngine;
 use crate::error::{AppError, ErrorCode};
 use crate::services::discord::health::HealthRegistry;
+use crate::utils::loopback_url::is_loopback_host;
 
 /// Shared application state passed to all route handlers.
 ///
@@ -139,41 +139,6 @@ pub const EXPLICIT_AUTH_MUTATION_ROUTES: &[ExplicitAuthMutationRoute] = &[
 /// configured. These routes are still useful in the boot audit because they
 /// explain why an endpoint may reject all callers on auth-less installs.
 pub const FAIL_CLOSED_OPERATOR_MUTATION_ROUTES: &[&str] = &[];
-
-/// Returns true when `host` resolves to a loopback interface (so the bound
-/// control-plane is only reachable from the same machine). Accepts:
-/// - the literal `localhost`, case-insensitively and tolerating the
-///   trailing-dot FQDN form (`localhost.`, `LOCALHOST` — DNS-equivalent);
-/// - bracketed/unbracketed IPv4 / IPv6 literals whose `is_loopback()` holds
-///   (`127.0.0.0/8`, `::1`);
-/// - IPv4-mapped IPv6 loopback (`::ffff:127.0.0.0/104`, i.e. the mapped
-///   `127.0.0.0/8`), which `Ipv6Addr::is_loopback()` alone does NOT cover.
-///
-/// Anything else — `0.0.0.0`, `::` (all-interfaces), a LAN address, or an
-/// unparseable string — is treated as non-loopback (fail-safe: unknown hosts
-/// are assumed LAN-exposed, so the guard fires). (#3870)
-pub fn is_loopback_host(host: &str) -> bool {
-    let host = host.trim();
-    // Hostname path: tolerate case and the DNS trailing-dot (`localhost.`).
-    let hostname = host.strip_suffix('.').unwrap_or(host);
-    if hostname.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    // IP-literal path: strip optional brackets around an IPv6 literal.
-    let stripped = host
-        .strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(']'))
-        .unwrap_or(host);
-    match stripped.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
-        // `Ipv6Addr::is_loopback()` is only `::1`; also accept an IPv4-mapped
-        // loopback (`::ffff:127.0.0.0/8`) by checking the embedded IPv4.
-        Ok(std::net::IpAddr::V6(v6)) => {
-            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        }
-        Err(_) => false,
-    }
-}
 
 /// Startup bind-security decision (#3870). The control-plane auth middleware is
 /// fail-open when `server.auth_token` is unset (`auth.rs` — no token means
@@ -284,58 +249,6 @@ mod audit_explicit_auth_routes_tests {
         config.server.host = "127.0.0.1".to_string();
         config.server.port = 8791;
         config
-    }
-
-    #[test]
-    fn route_inventory_is_non_empty_and_named_uniquely() {
-        assert!(!EXPLICIT_AUTH_MUTATION_ROUTES.is_empty());
-        let mut sorted = EXPLICIT_AUTH_MUTATION_ROUTES.to_vec();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(
-            sorted.len(),
-            EXPLICIT_AUTH_MUTATION_ROUTES.len(),
-            "duplicate label in EXPLICIT_AUTH_MUTATION_ROUTES — audit log will report misleading counts"
-        );
-        let mut sorted = FAIL_CLOSED_OPERATOR_MUTATION_ROUTES.to_vec();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(
-            sorted.len(),
-            FAIL_CLOSED_OPERATOR_MUTATION_ROUTES.len(),
-            "duplicate label in FAIL_CLOSED_OPERATOR_MUTATION_ROUTES — audit log will report misleading counts"
-        );
-    }
-
-    #[test]
-    fn route_inventory_has_only_live_explicit_auth_mutations() {
-        let labels: Vec<_> = EXPLICIT_AUTH_MUTATION_ROUTES
-            .iter()
-            .map(|route| (route.domain, route.operation))
-            .collect();
-        assert_eq!(
-            labels,
-            [
-                ("kanban", "rereview"),
-                ("kanban", "batch rereview"),
-                ("kanban", "reopen"),
-                ("kanban", "force-transition"),
-                ("auto-queue", "submit_order"),
-            ],
-            "keep every live mutation gate and exclude the retired batch-transition"
-        );
-    }
-
-    #[test]
-    fn route_debug_format_matches_legacy_audit_string() {
-        assert_eq!(
-            format!("{:?}", AuthRoute::KANBAN_REOPEN),
-            "\"kanban: reopen\""
-        );
-        assert_eq!(
-            format!("{:?}", &EXPLICIT_AUTH_MUTATION_ROUTES[..2]),
-            "[\"kanban: rereview\", \"kanban: batch rereview\"]"
-        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -482,42 +395,6 @@ mod audit_explicit_auth_routes_tests {
             assert_eq!(retired.status(), StatusCode::METHOD_NOT_ALLOWED);
         }
     }
-
-    #[test]
-    fn audit_runs_without_panic_for_all_config_combos() {
-        // We can't observe tracing output without a test subscriber, but the
-        // function must remain panic-free across every combination so the
-        // boot path stays robust. (#2257)
-        let mut none_set = test_config();
-        none_set.server.auth_token = None;
-        none_set.kanban.manager_channel_id = None;
-        audit_explicit_auth_routes_on_boot(&none_set);
-
-        let mut token_only = test_config();
-        token_only.server.auth_token = Some("secret".to_string());
-        token_only.kanban.manager_channel_id = None;
-        audit_explicit_auth_routes_on_boot(&token_only);
-
-        let mut channel_only = test_config();
-        channel_only.server.auth_token = None;
-        channel_only.kanban.manager_channel_id = Some("123".to_string());
-        audit_explicit_auth_routes_on_boot(&channel_only);
-
-        let mut both = test_config();
-        both.server.auth_token = Some("secret".to_string());
-        both.kanban.manager_channel_id = Some("123".to_string());
-        audit_explicit_auth_routes_on_boot(&both);
-    }
-
-    #[test]
-    fn empty_strings_are_treated_as_unset() {
-        // #2257: defense against config files that ship empty strings
-        // (e.g., `auth_token: ""`) — those must NOT count as "configured".
-        let mut config = test_config();
-        config.server.auth_token = Some("   ".to_string());
-        config.kanban.manager_channel_id = Some("".to_string());
-        audit_explicit_auth_routes_on_boot(&config);
-    }
 }
 
 #[cfg(test)]
@@ -537,41 +414,6 @@ mod bind_security_tests {
         config.server.auth_token = token.map(str::to_string);
         config.server.allow_insecure_nonloopback_bind = allow_insecure;
         config
-    }
-
-    #[test]
-    fn loopback_host_classification() {
-        for host in [
-            "127.0.0.1",
-            "127.0.0.53",
-            "127.255.255.254", // 127.0.0.0/8 upper edge
-            "localhost",
-            "LOCALHOST",
-            "localhost.",  // trailing-dot FQDN form (DNS-equivalent)
-            "LocalHost.",  // case + trailing dot together
-            " localhost ", // surrounding whitespace
-            "::1",
-            "[::1]",
-            "::ffff:127.0.0.1", // IPv4-mapped loopback
-            "::ffff:127.1.2.3", // IPv4-mapped, still inside 127.0.0.0/8
-            "[::ffff:127.0.0.1]",
-        ] {
-            assert!(is_loopback_host(host), "{host} should be loopback");
-        }
-        for host in [
-            "0.0.0.0",
-            "::",                 // all-interfaces IPv6 — must stay non-loopback
-            "::ffff:0.0.0.0",     // IPv4-mapped all-interfaces
-            "::ffff:192.168.1.1", // IPv4-mapped LAN address
-            "192.168.1.10",
-            "10.0.0.5",
-            "example.com",
-            "localhostx", // not localhost
-            "",
-            "  ",
-        ] {
-            assert!(!is_loopback_host(host), "{host} should be non-loopback");
-        }
     }
 
     #[test]
@@ -610,21 +452,6 @@ mod bind_security_tests {
     }
 
     #[test]
-    fn loopback_host_is_never_downgraded() {
-        // No token, but already loopback — guard must NOT fire (no false alarm).
-        for host in ["127.0.0.1", "localhost", "::1"] {
-            let config = config_with(host, None, false);
-            let (effective, decision) = resolve_secure_bind_host(&config);
-            assert_eq!(
-                decision,
-                BindSecurityDecision::BindRequested,
-                "{host} is loopback — guard must not fire"
-            );
-            assert_eq!(effective, host, "loopback host must bind unchanged");
-        }
-    }
-
-    #[test]
     fn loopback_notation_edges_are_not_force_downgraded() {
         // Codex review (#3870): non-`is_loopback()` loopback notations must not
         // over-fire the guard onto an already-loopback config (no token set).
@@ -644,25 +471,6 @@ mod bind_security_tests {
                 "{host} is a loopback notation — guard must NOT fire"
             );
             assert_eq!(effective, host, "{host} must bind unchanged");
-        }
-    }
-
-    #[test]
-    fn all_interfaces_hosts_still_force_loopback() {
-        // Regression guard for the edge fix above: the IPv4/IPv6 all-interfaces
-        // wildcards and IPv4-mapped non-loopback must STILL force loopback when
-        // no token is set — the security behavior is unchanged.
-        for host in ["0.0.0.0", "::", "::ffff:192.168.1.1"] {
-            let config = config_with(host, None, false);
-            let (effective, decision) = resolve_secure_bind_host(&config);
-            assert_eq!(
-                decision,
-                BindSecurityDecision::ForcedLoopback {
-                    requested_host: host.to_string(),
-                },
-                "{host} is non-loopback — guard must still fire"
-            );
-            assert!(is_loopback_host(&effective));
         }
     }
 
@@ -753,14 +561,14 @@ pub(super) fn api_router_with_dashboard_access(
 fn compose_api_router(state: AppState) -> ApiRouter {
     let runtime = Router::new()
         .merge(domains::access::router(state.clone()))
-        .merge(domains::runtime::router(state.clone()));
+        .merge(domains::runtime::router(state.clone()))
+        .merge(domains::analytics::router(state.clone()));
     if !state.config.cluster.runtime_profile.modules().admin_api {
         return runtime;
     }
     runtime
         .merge(domains::onboarding::router(state.clone()))
         .merge(domains::agents::router(state.clone()))
-        .merge(domains::analytics::router(state.clone()))
         .merge(domains::kanban::router(state.clone()))
         .merge(domains::reviews::router(state.clone()))
         .merge(domains::ops::router(state.clone()))

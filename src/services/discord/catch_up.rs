@@ -57,7 +57,6 @@ fn catch_up_intervention_text(text: &str, author_is_bot: bool) -> String {
 }
 
 mod api;
-mod checkpoint_retention;
 mod classification;
 mod clock;
 pub(in crate::services::discord) mod consumed_commands;
@@ -65,12 +64,13 @@ mod deps;
 mod frontier_evidence;
 pub(in crate::services::discord) mod handled_command;
 mod held_range;
+mod o_threads;
 mod phase1_sweep;
 mod phase2;
 mod phase2_sweep;
 pub(in crate::services::discord) mod retry_state;
 mod scan_progress;
-use checkpoint_retention::prune_stale_checkpoint_files;
+use crate::services::maintenance::checkpoint_retention::prune_stale_checkpoint_files;
 mod settled_frontier;
 mod settled_ledger_consult;
 pub(in crate::services::discord) mod tenure_gate;
@@ -90,14 +90,14 @@ use classification::{classify_catch_up_message, is_restart_gap_notice};
 use clock::SystemClock;
 use deps::CatchUpDeps;
 use handled_command::{TextCommandEvidence, defer_unrecognized_command};
+#[cfg(test)]
+use phase2::catch_up_enqueue_accepted;
 use phase2::{
     Phase2EnqueueCommit, Phase2Frontier, Phase2PreGate, Phase2RecoveryStats,
     advance_phase2_checkpoint, catch_up_last_item_dedup_is_checkpoint_safe,
     catch_up_remaining_queue_capacity, classify_phase2_enqueue_commit,
     log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out, phase2_pre_gate,
 };
-#[cfg(test)]
-use phase2::{catch_up_enqueue_accepted, phase2_retry_after_checkpoint};
 #[cfg(test)]
 use retry_state::arm_catch_up_retry_state;
 use retry_state::{
@@ -112,11 +112,6 @@ use settled_frontier::{RetainedBarrier, SettledFrontier};
 #[cfg(test)]
 fn new_retry_state(checkpoint: u64) -> CatchUpRetryState {
     CatchUpRetryState::new_at(checkpoint, Instant::now())
-}
-
-#[cfg(test)]
-fn arm_catch_up_retry_pending(shared: &SharedData, channel_id: ChannelId, retry_after: u64) -> u64 {
-    arm_catch_up_retry_state(shared, channel_id, new_retry_state(retry_after)).checkpoint
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,27 +174,6 @@ fn insert_configured_catch_up_candidate(
             true
         }
     }
-}
-
-fn catch_up_candidate_allowed_for_bot(
-    settings: &DiscordBotSettings,
-    provider: &ProviderKind,
-    candidate: &CatchUpChannelCandidate,
-) -> bool {
-    if candidate.disk_checkpoint.is_some()
-        || scan_progress::has_file(provider, candidate.channel_id)
-    {
-        return settings::bot_settings_allow_channel(settings, candidate.channel_id, false);
-    }
-
-    settings::validate_bot_channel_routing(
-        settings,
-        provider,
-        candidate.channel_id,
-        candidate.fallback_name.as_deref(),
-        false,
-    )
-    .is_ok()
 }
 
 fn collect_catch_up_channel_candidates(
@@ -532,6 +506,7 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
                 disk_checkpoint: None,
             });
     }
+    o_threads::collect(api, shared, provider, &mut candidates).await;
     if candidates.is_empty() {
         return;
     }
@@ -594,26 +569,27 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
 
 #[cfg(test)]
 mod catch_up_recovery_tests {
+    use super::classification_order_tests::{
+        discord_message, message_id_with_age as recent_message_id_with_age, scoped_runtime_root,
+        write_checkpoint as write_last_message_checkpoint,
+    };
     use super::retry_state::merge_catch_up_retry_checkpoint;
     use super::{
         CATCH_UP_RECENT_MAX_PAGES, CATCH_UP_RETRY_DEFERRED_REARM_LIMIT,
-        CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CATCH_UP_SCAN_PACE_DEFAULT_MS, CatchUpClassification,
-        CatchUpDeps, CatchUpDiscordApi, CatchUpFetchMode, CatchUpMessageView,
-        CatchUpRetryScanDecision, CatchUpRetryState, ChannelId, MessageId, Phase2EnqueueCommit,
-        ProviderKind, RecentPageDecision, RuntimeChannelBindingStatus, SystemClock,
-        advance_phase2_checkpoint, arm_catch_up_retry_pending, catch_up_enqueue_accepted,
+        CATCH_UP_SCAN_PACE_DEFAULT_MS, CatchUpClassification, CatchUpDeps, CatchUpDiscordApi,
+        CatchUpFetchMode, CatchUpMessageView, CatchUpRetryScanDecision, CatchUpRetryState,
+        ChannelId, MessageId, ProviderKind, RecentPageDecision, RuntimeChannelBindingStatus,
+        SystemClock, advance_phase2_checkpoint, catch_up_enqueue_accepted,
         catch_up_fetch_mode_for_scan, catch_up_intervention_created_at,
-        catch_up_last_item_dedup_is_checkpoint_safe, catch_up_message_age_reference_time,
-        catch_up_remaining_queue_capacity, classify_catch_up_message,
-        classify_phase2_enqueue_commit, collect_catch_up_retry_pending_channels,
-        consume_catch_up_retry_state_for_scan, insert_configured_catch_up_candidate,
-        is_restart_gap_notice, parse_catch_up_scan_pace, phase2_retry_after_checkpoint,
-        prune_stale_checkpoint_files, rearm_catch_up_retry_after_defer,
-        rearm_catch_up_retry_after_fetch_failure, recent_page_decision, run_catch_up_sweep,
-        should_pace_before_scan, take_catch_up_retry_checkpoint_after_queue_drain,
+        catch_up_last_item_dedup_is_checkpoint_safe, classify_catch_up_message,
+        collect_catch_up_retry_pending_channels, consume_catch_up_retry_state_for_scan,
+        insert_configured_catch_up_candidate, is_restart_gap_notice, parse_catch_up_scan_pace,
+        prune_stale_checkpoint_files, rearm_catch_up_retry_after_defer, recent_page_decision,
+        run_catch_up_sweep, should_pace_before_scan,
+        take_catch_up_retry_checkpoint_after_queue_drain,
     };
     use crate::services::turn_orchestrator::{
-        EnqueueRefusalReason, Intervention, InterventionMode, MAX_INTERVENTIONS_PER_CHANNEL,
+        Intervention, InterventionMode, MAX_INTERVENTIONS_PER_CHANNEL,
     };
     use poise::serenity_prelude as serenity;
     use std::collections::{BTreeMap, HashMap, HashSet};
@@ -623,40 +599,7 @@ mod catch_up_recovery_tests {
 
     /// Satisfies the owner requirement without being any author, so fixtures
     /// stay authorized through `allow_all_users`.
-    const OTHER_OWNER_ID: u64 = 343_742_347_365_974_030;
-
-    type ScopedRuntimeRoot = crate::config::TestRuntimeRootGuard;
-
-    fn scoped_runtime_root() -> ScopedRuntimeRoot {
-        ScopedRuntimeRoot::with_isolated_config()
-    }
-
-    fn write_last_message_checkpoint(
-        root: &std::path::Path,
-        provider: &ProviderKind,
-        channel_id: ChannelId,
-        checkpoint: u64,
-    ) {
-        let dir = root
-            .join("runtime")
-            .join("last_message")
-            .join(provider.as_str());
-        std::fs::create_dir_all(&dir).expect("create last_message provider dir");
-        std::fs::write(
-            dir.join(format!("{}.txt", channel_id.get())),
-            checkpoint.to_string(),
-        )
-        .expect("write last_message checkpoint");
-        let progress = serde_json::json!({
-            "version": 1, "provider": provider.as_str(), "channel_id": channel_id.get(),
-            "after": checkpoint, "origin": "observed_frontier",
-        });
-        std::fs::write(
-            dir.join(format!("{}.sweep.json", channel_id.get())),
-            progress.to_string(),
-        )
-        .expect("seed scanner checkpoint");
-    }
+    const OTHER_OWNER_ID: u64 = 990_000_000_000_000_103;
 
     type CleanupHook =
         Arc<dyn Fn(&Arc<super::super::SharedData>, ChannelId, MessageId) + Send + Sync>;
@@ -672,23 +615,14 @@ mod catch_up_recovery_tests {
     }
 
     impl TestCatchUpDiscordApi {
-        fn transient_fetch_failure() -> Self {
+        fn failure(
+            binding_status: RuntimeChannelBindingStatus,
+            fetch_error: Option<&'static str>,
+        ) -> Self {
             Self {
                 current_user_id: Some(9001),
-                binding_status: RuntimeChannelBindingStatus::Owned,
-                fetch_error: Some("temporary test fetch failure"),
-                messages: Vec::new(),
-                fetch_attempts: None,
-                empty_after_first_fetch: false,
-                cleanup_hook: None,
-            }
-        }
-
-        fn unknown_binding() -> Self {
-            Self {
-                current_user_id: Some(9001),
-                binding_status: RuntimeChannelBindingStatus::Unknown,
-                fetch_error: None,
+                binding_status,
+                fetch_error,
                 messages: Vec::new(),
                 fetch_attempts: None,
                 empty_after_first_fetch: false,
@@ -745,32 +679,13 @@ mod catch_up_recovery_tests {
         recent_message_id_with_age(sequence, Duration::from_secs(30))
     }
 
-    fn recent_message_id_with_age(sequence: u64, age: Duration) -> MessageId {
-        const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
-        let age_ms = i64::try_from(age.as_millis()).expect("test age fits in i64 millis");
-        let timestamp_ms = chrono::Utc::now().timestamp_millis() - age_ms;
-        let discord_ms = u64::try_from(timestamp_ms - DISCORD_EPOCH_MS)
-            .expect("test timestamp must be after Discord epoch");
-        MessageId::new((discord_ms << 22) | sequence)
-    }
-
     fn catch_up_test_message(
         channel_id: ChannelId,
         message_id: MessageId,
         author_id: u64,
         text: &str,
     ) -> serenity::Message {
-        let mut author = serenity::User::default();
-        author.id = serenity::UserId::new(author_id);
-        author.name = format!("user-{author_id}");
-
-        let mut message = serenity::Message::default();
-        message.id = message_id;
-        message.channel_id = channel_id;
-        message.author = author;
-        message.content = text.to_string();
-        message.timestamp = message_id.created_at();
-        message
+        discord_message(channel_id, message_id, author_id, false, text)
     }
 
     #[test]
@@ -803,8 +718,8 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn first_scan_runs_immediately_then_subsequent_scans_pace() {
-        // Mirrors the loop contract: the very first eligible channel scans with
-        // no delay; once one scan has happened, every later channel is paced.
+        // 7ebeb06100: an unpaced post-restart sweep exhausted the PG pool. The
+        // first eligible channel scans with no delay; every later one is paced.
         assert!(!should_pace_before_scan(false), "first scan must not wait");
         assert!(
             should_pace_before_scan(true),
@@ -813,10 +728,18 @@ mod catch_up_recovery_tests {
     }
 
     #[test]
+    fn retry_checkpoint_overrides_live_cursor_for_recent_scan_retry() {
+        assert_eq!(
+            catch_up_fetch_mode_for_scan(Some(1504812094456070999), Some(1504812094456070000)),
+            CatchUpFetchMode::After(1504812094456070000)
+        );
+    }
+
+    #[test]
     fn stale_checkpoint_prune_preserves_last_message_lock_sidecars() {
         let root = scoped_runtime_root();
         let provider = ProviderKind::Codex;
-        let channel_id = ChannelId::new(1479671298497183835);
+        let channel_id = ChannelId::new(990000000000000101);
         write_last_message_checkpoint(root.path(), &provider, channel_id, 1504812094456070174);
 
         let dir = root
@@ -849,107 +772,44 @@ mod catch_up_recovery_tests {
 
     #[test]
     fn configured_channel_is_scanned_without_checkpoint_file() {
-        let mut candidates = BTreeMap::new();
+        let channel_id = ChannelId::new(990000000000000101);
+        let path = std::path::PathBuf::from("runtime/last_message/claude/990000000000000101.txt");
+        for has_checkpoint in [false, true] {
+            let mut candidates = BTreeMap::new();
+            let expected_path = has_checkpoint.then(|| path.clone());
+            let expected_checkpoint = has_checkpoint.then_some(1504812094456070174);
+            if has_checkpoint {
+                candidates.insert(
+                    channel_id.get(),
+                    super::CatchUpChannelCandidate {
+                        channel_id,
+                        fallback_name: None,
+                        checkpoint_path: expected_path.clone(),
+                        disk_checkpoint: expected_checkpoint,
+                    },
+                );
+            }
 
-        assert!(insert_configured_catch_up_candidate(
-            &mut candidates,
-            &ProviderKind::Claude,
-            &ProviderKind::Claude,
-            1479671298497183835,
-            Some("adk-cc".to_string()),
-        ));
+            assert_eq!(
+                insert_configured_catch_up_candidate(
+                    &mut candidates,
+                    &ProviderKind::Claude,
+                    &ProviderKind::Claude,
+                    channel_id.get(),
+                    Some("adk-cc".to_string()),
+                ),
+                !has_checkpoint,
+            );
 
-        let candidate = candidates.get(&1479671298497183835).unwrap();
-        assert_eq!(candidate.channel_id, ChannelId::new(1479671298497183835));
-        assert_eq!(candidate.fallback_name.as_deref(), Some("adk-cc"));
-        assert!(candidate.checkpoint_path.is_none());
-        assert!(candidate.disk_checkpoint.is_none());
+            let candidate = candidates.get(&channel_id.get()).unwrap();
+            assert_eq!(candidate.channel_id, channel_id);
+            assert_eq!(candidate.fallback_name.as_deref(), Some("adk-cc"));
+            assert_eq!(candidate.checkpoint_path, expected_path);
+            assert_eq!(candidate.disk_checkpoint, expected_checkpoint);
+        }
         assert_eq!(
             catch_up_fetch_mode_for_scan(None, None),
             CatchUpFetchMode::Recent
-        );
-    }
-
-    #[test]
-    fn configured_channel_metadata_does_not_replace_checkpoint_file() {
-        let mut candidates = BTreeMap::new();
-        candidates.insert(
-            1479671298497183835,
-            super::CatchUpChannelCandidate {
-                channel_id: ChannelId::new(1479671298497183835),
-                fallback_name: None,
-                checkpoint_path: Some(std::path::PathBuf::from(
-                    "runtime/last_message/claude/1479671298497183835.txt",
-                )),
-                disk_checkpoint: Some(1504812094456070174),
-            },
-        );
-
-        assert!(!insert_configured_catch_up_candidate(
-            &mut candidates,
-            &ProviderKind::Claude,
-            &ProviderKind::Claude,
-            1479671298497183835,
-            Some("adk-cc".to_string()),
-        ));
-
-        let candidate = candidates.get(&1479671298497183835).unwrap();
-        assert_eq!(candidate.disk_checkpoint, Some(1504812094456070174));
-        assert!(candidate.checkpoint_path.is_some());
-        assert_eq!(candidate.fallback_name.as_deref(), Some("adk-cc"));
-        assert_eq!(
-            catch_up_fetch_mode_for_scan(None, None),
-            CatchUpFetchMode::Recent
-        );
-    }
-
-    #[test]
-    fn retry_checkpoint_overrides_live_cursor_for_recent_scan_retry() {
-        assert_eq!(
-            catch_up_fetch_mode_for_scan(Some(1504812094456070999), Some(1504812094456070000)),
-            CatchUpFetchMode::After(1504812094456070000)
-        );
-    }
-
-    #[test]
-    fn owner_message_is_not_self_authored_when_bot_identity_is_used() {
-        let owner_user_id = 343742347365974026;
-        let current_bot_id = 9001;
-        let view = CatchUpMessageView {
-            message_id: 1504813049431724053,
-            author_id: owner_user_id,
-            author_is_bot: false,
-            is_processable_kind: true,
-            age_secs: 60,
-            trimmed_text: "야~~~".to_string(),
-        };
-        let existing = HashSet::new();
-
-        assert_eq!(
-            classify_catch_up_message(
-                &view,
-                Some(current_bot_id),
-                &existing,
-                &HashSet::new(),
-                300,
-                &[],
-                None,
-                None,
-            ),
-            CatchUpClassification::Recover
-        );
-        assert_eq!(
-            classify_catch_up_message(
-                &view,
-                Some(owner_user_id),
-                &existing,
-                &HashSet::new(),
-                300,
-                &[],
-                None,
-                None,
-            ),
-            CatchUpClassification::SelfAuthored
         );
     }
 
@@ -1014,7 +874,7 @@ mod catch_up_recovery_tests {
         // recovers — the guard is prefix + bot-author scoped.
         let human = CatchUpMessageView {
             message_id: 1504813049431724100,
-            author_id: 343742347365974026,
+            author_id: 990000000000000102,
             author_is_bot: false,
             is_processable_kind: true,
             age_secs: 60,
@@ -1082,19 +942,6 @@ mod catch_up_recovery_tests {
         );
     }
 
-    // #3668 F3: backward-pagination budget / age-window early-exit contract for
-    // the no-checkpoint `Recent` scan.
-    #[test]
-    fn recent_pagination_continues_while_within_age_window_and_under_budget() {
-        // First page (pages_fetched=1) whose oldest message is still inside the
-        // 300s window → a buried older user message may exist → fetch more.
-        assert_eq!(
-            recent_page_decision(1, Some(120), 300),
-            RecentPageDecision::FetchOlder,
-            "in-window oldest under budget should page backward",
-        );
-    }
-
     #[test]
     fn recent_pagination_stops_when_oldest_exceeds_age_window() {
         // The oldest message in the page is already older than the window —
@@ -1124,77 +971,6 @@ mod catch_up_recovery_tests {
     }
 
     #[test]
-    fn recent_pagination_stops_on_empty_page() {
-        // No oldest message (empty page) → no cursor to page before → stop.
-        assert_eq!(
-            recent_page_decision(1, None, 300),
-            RecentPageDecision::Complete,
-            "empty page proves there is no older cursor",
-        );
-    }
-
-    #[test]
-    fn after_mode_is_unchanged_by_recent_pagination() {
-        // Regression guard: the `After` (checkpoint) fetch mode keeps its single
-        // precise lower bound; the backward-pagination loop is gated on
-        // `matches!(fetch_mode, Recent)` only.
-        assert!(matches!(
-            catch_up_fetch_mode_for_scan(Some(1_500_000_000_000_000_000), None),
-            CatchUpFetchMode::After(_)
-        ));
-    }
-
-    #[test]
-    fn enqueue_acceptance_requires_queue_success_without_persistence_error() {
-        let accepted = super::super::MailboxEnqueueOutcome {
-            enqueued: true,
-            merged: false,
-            refusal_reason: None,
-            persistence_error: None,
-            owner_pending: false,
-        };
-        assert!(catch_up_enqueue_accepted(&accepted));
-
-        let refused = super::super::MailboxEnqueueOutcome {
-            enqueued: false,
-            merged: false,
-            refusal_reason: Some(
-                crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued,
-            ),
-            persistence_error: None,
-            owner_pending: false,
-        };
-        assert!(!catch_up_enqueue_accepted(&refused));
-
-        let persistence_failed = super::super::MailboxEnqueueOutcome {
-            enqueued: true,
-            merged: false,
-            refusal_reason: None,
-            persistence_error: Some("disk unavailable".to_string()),
-            owner_pending: false,
-        };
-        assert!(!catch_up_enqueue_accepted(&persistence_failed));
-    }
-
-    #[test]
-    fn phase2_capacity_uses_remaining_mailbox_slots() {
-        let max = crate::services::turn_orchestrator::MAX_INTERVENTIONS_PER_CHANNEL;
-
-        assert_eq!(catch_up_remaining_queue_capacity(0), max);
-        assert_eq!(catch_up_remaining_queue_capacity(max - 1), 1);
-        assert_eq!(catch_up_remaining_queue_capacity(max), 0);
-        assert_eq!(catch_up_remaining_queue_capacity(max + 10), 0);
-    }
-
-    #[test]
-    fn phase2_retry_anchor_falls_back_to_last_bot_response_without_checkpoint() {
-        assert_eq!(phase2_retry_after_checkpoint(None, None, 90), 90);
-        assert_eq!(phase2_retry_after_checkpoint(None, Some(100), 90), 100);
-        assert_eq!(phase2_retry_after_checkpoint(Some(110), Some(100), 90), 110);
-        assert_eq!(phase2_retry_after_checkpoint(Some(120), Some(150), 90), 150);
-    }
-
-    #[test]
     fn retry_pending_preserves_oldest_unrecovered_checkpoint() {
         assert_eq!(merge_catch_up_retry_checkpoint(None, 150), 150);
         assert_eq!(merge_catch_up_retry_checkpoint(Some(100), 150), 100);
@@ -1204,7 +980,7 @@ mod catch_up_recovery_tests {
     #[test]
     fn periodic_sweep_consumes_pending_retry_checkpoints() {
         let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(1479671298497183835);
+        let channel_id = ChannelId::new(990000000000000101);
         let older_armed_at = Instant::now()
             .checked_sub(Duration::from_secs(30))
             .expect("test instant can subtract old arm age");
@@ -1218,6 +994,7 @@ mod catch_up_recovery_tests {
                 fetch_failures: 2,
                 deferred_rearms: 0,
                 armed_at: older_armed_at,
+                phase2_range: None,
             },
         );
 
@@ -1228,6 +1005,7 @@ mod catch_up_recovery_tests {
                 fetch_failures: 1,
                 deferred_rearms: 0,
                 armed_at: newer_armed_at,
+                phase2_range: None,
             },
         )]);
 
@@ -1251,67 +1029,18 @@ mod catch_up_recovery_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn periodic_sweep_inherits_retry_reserved_by_queue_drain() {
-        let root = scoped_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1479671298497183835);
-        let checkpoint = 1504812094456070200;
-        write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
-        shared.catch_up_retry_pending.insert(
-            channel_id,
-            CatchUpRetryState {
-                checkpoint,
-                fetch_failures: 1,
-                deferred_rearms: 0,
-                armed_at: Instant::now(),
-            },
-        );
-
-        let pending_retry_channels = collect_catch_up_retry_pending_channels(&shared);
-        let consumed = take_catch_up_retry_checkpoint_after_queue_drain(&shared, channel_id, 0)
-            .expect("concurrent drain should consume the pending retry first");
-        assert_eq!(consumed.checkpoint, checkpoint);
-        assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-
-        let fetch_attempts = Arc::new(AtomicUsize::new(0));
-        let api = TestCatchUpDiscordApi {
-            current_user_id: Some(9001),
-            binding_status: RuntimeChannelBindingStatus::Owned,
-            fetch_error: None,
-            messages: Vec::new(),
-            fetch_attempts: Some(Arc::clone(&fetch_attempts)),
-            empty_after_first_fetch: false,
-            cleanup_hook: None,
-        };
-        run_catch_up_sweep(
-            CatchUpDeps::new(&api, &shared, &provider)
-                .with_pending_retry_channels(&pending_retry_channels),
-        )
-        .await;
-
-        // The periodic owner consumes the reservation and reads the pinned phase-1 cursor.
-        assert_eq!(fetch_attempts.load(Ordering::SeqCst), 2);
-        assert!(!shared.catch_up_scan_in_progress.contains_key(&channel_id));
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn phase1_deferred_commit_arms_retry_and_stops_before_later_message() {
         let root = scoped_runtime_root();
         let shared = super::super::make_shared_data_for_tests();
-        // #6042: phase 1 now gates on `author_is_authorized`, and
-        // `user_is_authorized` is false for every id under default test
-        // settings. Without this the fresh human message classifies
-        // `NotAllowed` and the sweep never reaches the behaviour this test
-        // exists to pin.
+        // Default settings reject fresh messages before the sweep reaches queue persistence.
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(OTHER_OWNER_ID);
             settings.allow_all_users = true;
         }
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1479671298497183835);
-        let author_id = 343742347365974026;
+        let channel_id = ChannelId::new(990000000000000101);
+        let author_id = 990000000000000102;
         let first_id = recent_message_id(1);
         let deferred_id = recent_message_id(2);
         let later_id = recent_message_id(3);
@@ -1355,7 +1084,11 @@ mod catch_up_recovery_tests {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
         std::fs::remove_file(&pending_queue_dir).expect("remove queue persistence blocker");
         std::fs::rename(&saved_dir, &pending_queue_dir).expect("restore committed queue directory");
-        assert_eq!(cleanup_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            cleanup_calls.load(Ordering::SeqCst) == 1
+                && shared.settings.read().await.owner_user_id == Some(990_000_000_000_000_103),
+            "expected one cleanup call with the synthetic non-author owner"
+        );
 
         let saved_checkpoint = *shared
             .last_message_ids
@@ -1409,8 +1142,8 @@ mod catch_up_recovery_tests {
             settings.allow_all_users = true;
         }
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1479671298497183835);
-        let author_id = 343742347365974026;
+        let channel_id = ChannelId::new(990000000000000101);
+        let author_id = 990000000000000102;
         let capped_id = recent_message_id(1);
         super::agentdesk_config::write_bindings_for_test(
             root.path(),
@@ -1479,284 +1212,127 @@ mod catch_up_recovery_tests {
         assert_eq!(pending.fetch_failures, 0);
     }
 
-    #[test]
-    fn catch_up_intervention_created_at_preserves_message_gap() {
-        let scan_wall_time = chrono::Utc::now();
-        let scan_instant = Instant::now();
-        let first_id = recent_message_id_with_age(1, Duration::from_secs(240));
-        let resent_id = recent_message_id_with_age(2, Duration::from_secs(60));
-
-        let first_created_at =
-            catch_up_intervention_created_at(scan_wall_time, scan_instant, first_id);
-        let resent_created_at =
-            catch_up_intervention_created_at(scan_wall_time, scan_instant, resent_id);
-        let gap = resent_created_at.duration_since(first_created_at);
-
-        assert!(
-            (Duration::from_secs(179)..=Duration::from_secs(181)).contains(&gap),
-            "catch-up should preserve the real inter-message gap, got {gap:?}"
-        );
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn phase1_resend_after_real_dedup_window_survives_catch_up() {
-        let root = scoped_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
-        // #6042: phase 1 now gates on `author_is_authorized`, and
-        // `user_is_authorized` is false for every id under default test
-        // settings. Without this the fresh human message classifies
-        // `NotAllowed` and the sweep never reaches the behaviour this test
-        // exists to pin.
+        for (first_age, resent_age, text, rapid) in
+            [(240, 60, "진행해줘", false), (35, 30, "repeat turn", true)]
         {
-            let mut settings = shared.settings.write().await;
-            settings.owner_user_id = Some(OTHER_OWNER_ID);
-            settings.allow_all_users = true;
+            let root = scoped_runtime_root();
+            let shared = super::super::make_shared_data_for_tests();
+            // #6042: phase 1 now gates on `author_is_authorized`, and
+            // `user_is_authorized` is false for every id under default test
+            // settings. Without this the fresh human message classifies
+            // `NotAllowed` and the sweep never reaches the behaviour this test
+            // exists to pin.
+            {
+                let mut settings = shared.settings.write().await;
+                settings.owner_user_id = Some(OTHER_OWNER_ID);
+                settings.allow_all_users = true;
+            }
+            let provider = ProviderKind::Claude;
+            let channel_id = ChannelId::new(990000000000000101);
+            let author_id = 990000000000000102;
+            let scan_wall_time = chrono::Utc::now();
+            let scan_instant = Instant::now();
+            let first_id = recent_message_id_with_age(1, Duration::from_secs(first_age));
+            let resent_id = recent_message_id_with_age(2, Duration::from_secs(resent_age));
+            if !rapid {
+                let first_created_at =
+                    catch_up_intervention_created_at(scan_wall_time, scan_instant, first_id);
+                let resent_created_at =
+                    catch_up_intervention_created_at(scan_wall_time, scan_instant, resent_id);
+                let gap = resent_created_at.duration_since(first_created_at);
+                assert!(
+                    (Duration::from_secs(179)..=Duration::from_secs(181)).contains(&gap),
+                    "catch-up should preserve the real inter-message gap, got {gap:?}",
+                );
+            }
+            let checkpoint = first_id.get() - 1;
+            write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
+
+            let api = TestCatchUpDiscordApi {
+                current_user_id: Some(9001),
+                binding_status: RuntimeChannelBindingStatus::Owned,
+                fetch_error: None,
+                messages: vec![
+                    catch_up_test_message(channel_id, first_id, author_id, text),
+                    catch_up_test_message(channel_id, resent_id, author_id, text),
+                ],
+                fetch_attempts: None,
+                empty_after_first_fetch: false,
+                cleanup_hook: None,
+            };
+            run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+
+            let saved_checkpoint = *shared
+                .last_message_ids
+                .get(&channel_id)
+                .expect("phase1 should checkpoint through the committed resend");
+            assert_eq!(saved_checkpoint, resent_id.get());
+            assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
+
+            let snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
+            assert_eq!(snapshot.intervention_queue.len(), 1);
+            let queued = &snapshot.intervention_queue[0];
+            if rapid {
+                assert_eq!(queued.message_id, first_id);
+                assert!(catch_up_last_item_dedup_is_checkpoint_safe(
+                    Some(queued),
+                    resent_id
+                ));
+            } else {
+                assert_eq!(queued.message_id, resent_id);
+                assert_eq!(queued.source_message_ids, vec![first_id, resent_id]);
+                assert_eq!(queued.text, "진행해줘\n진행해줘");
+            }
         }
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1479671298497183835);
-        let author_id = 343742347365974026;
-        let first_id = recent_message_id_with_age(1, Duration::from_secs(240));
-        let resent_id = recent_message_id_with_age(2, Duration::from_secs(60));
-        let checkpoint = first_id.get() - 1;
-        write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
-
-        let api = TestCatchUpDiscordApi {
-            current_user_id: Some(9001),
-            binding_status: RuntimeChannelBindingStatus::Owned,
-            fetch_error: None,
-            messages: vec![
-                catch_up_test_message(channel_id, first_id, author_id, "진행해줘"),
-                catch_up_test_message(channel_id, resent_id, author_id, "진행해줘"),
-            ],
-            fetch_attempts: None,
-            empty_after_first_fetch: false,
-            cleanup_hook: None,
-        };
-        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-        let saved_checkpoint = *shared
-            .last_message_ids
-            .get(&channel_id)
-            .expect("phase1 should checkpoint through the committed resend");
-        assert_eq!(saved_checkpoint, resent_id.get());
-        assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-
-        let snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
-        assert_eq!(snapshot.intervention_queue.len(), 1);
-        let queued = &snapshot.intervention_queue[0];
-        assert_eq!(queued.message_id, resent_id);
-        assert_eq!(queued.source_message_ids, vec![first_id, resent_id]);
-        assert_eq!(queued.text, "진행해줘\n진행해줘");
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn phase1_true_rapid_resend_dedups_and_advances_checkpoint() {
-        let root = scoped_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
-        // #6042: phase 1 now gates on `author_is_authorized`, and
-        // `user_is_authorized` is false for every id under default test
-        // settings. Without this the fresh human message classifies
-        // `NotAllowed` and the sweep never reaches the behaviour this test
-        // exists to pin.
-        {
-            let mut settings = shared.settings.write().await;
-            settings.owner_user_id = Some(OTHER_OWNER_ID);
-            settings.allow_all_users = true;
-        }
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1479671298497183835);
-        let author_id = 343742347365974026;
-        let first_id = recent_message_id_with_age(1, Duration::from_secs(35));
-        let duplicate_id = recent_message_id_with_age(2, Duration::from_secs(30));
-        let checkpoint = first_id.get() - 1;
-        write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
-
-        let api = TestCatchUpDiscordApi {
-            current_user_id: Some(9001),
-            binding_status: RuntimeChannelBindingStatus::Owned,
-            fetch_error: None,
-            messages: vec![
-                catch_up_test_message(channel_id, first_id, author_id, "repeat turn"),
-                catch_up_test_message(channel_id, duplicate_id, author_id, "repeat turn"),
-            ],
-            fetch_attempts: None,
-            empty_after_first_fetch: false,
-            cleanup_hook: None,
-        };
-        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-        let saved_checkpoint = *shared
-            .last_message_ids
-            .get(&channel_id)
-            .expect("phase1 should checkpoint through a genuine rapid duplicate");
-        assert_eq!(saved_checkpoint, duplicate_id.get());
-        assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-
-        let snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
-        assert_eq!(snapshot.intervention_queue.len(), 1);
-        assert_eq!(snapshot.intervention_queue[0].message_id, first_id);
-        assert!(catch_up_last_item_dedup_is_checkpoint_safe(
-            snapshot.intervention_queue.last(),
-            duplicate_id,
-        ));
-    }
-
-    #[test]
-    fn retry_age_window_uses_original_arm_time() {
-        let scan_instant = Instant::now();
-        let armed_at = scan_instant
-            .checked_sub(Duration::from_secs(240))
-            .expect("test instant can subtract retry age");
-        let scan_wall_time = chrono::Utc::now();
-        let message_time = scan_wall_time - chrono::Duration::seconds(400);
-        let retry_state = CatchUpRetryState {
-            checkpoint: 1504812094456070130,
-            fetch_failures: 1,
-            deferred_rearms: 0,
-            armed_at,
-        };
-
-        let normal_reference =
-            catch_up_message_age_reference_time(scan_wall_time, scan_instant, None);
-        assert_eq!(
-            normal_reference
-                .signed_duration_since(message_time)
-                .num_seconds(),
-            400
-        );
-
-        let retry_reference =
-            catch_up_message_age_reference_time(scan_wall_time, scan_instant, Some(retry_state));
-        assert_eq!(
-            retry_reference
-                .signed_duration_since(message_time)
-                .num_seconds(),
-            160
-        );
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn catch_up_inner_rearms_pending_on_retry_fetch_failure() {
-        let root = scoped_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1479671298497183835);
-        let checkpoint = 1504812094456070130;
-        write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
-        let armed_at = Instant::now()
-            .checked_sub(Duration::from_secs(20))
-            .expect("test instant can subtract retry age");
-        let retry_state = CatchUpRetryState {
-            checkpoint,
-            fetch_failures: 1,
-            deferred_rearms: 0,
-            armed_at,
-        };
-        let retry_checkpoints = HashMap::from([(channel_id, retry_state)]);
+        for (binding_status, fetch_error) in [
+            (
+                RuntimeChannelBindingStatus::Owned,
+                Some("temporary test fetch failure"),
+            ),
+            (RuntimeChannelBindingStatus::Unknown, None),
+        ] {
+            let root = scoped_runtime_root();
+            let shared = super::super::make_shared_data_for_tests();
+            let provider = ProviderKind::Claude;
+            let channel_id = ChannelId::new(990000000000000101);
+            let checkpoint = 1504812094456070130;
+            write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
+            let armed_at = Instant::now()
+                .checked_sub(Duration::from_secs(20))
+                .expect("test instant can subtract retry age");
+            let retry_state = CatchUpRetryState {
+                checkpoint,
+                fetch_failures: 1,
+                deferred_rearms: 0,
+                armed_at,
+                phase2_range: None,
+            };
+            let retry_checkpoints = HashMap::from([(channel_id, retry_state)]);
 
-        run_catch_up_sweep(
-            CatchUpDeps::new(
-                &TestCatchUpDiscordApi::transient_fetch_failure(),
-                &shared,
-                &provider,
+            run_catch_up_sweep(
+                CatchUpDeps::new(
+                    &TestCatchUpDiscordApi::failure(binding_status, fetch_error),
+                    &shared,
+                    &provider,
+                )
+                .with_retry_checkpoints(&retry_checkpoints),
             )
-            .with_retry_checkpoints(&retry_checkpoints),
-        )
-        .await;
+            .await;
 
-        let pending = shared
-            .catch_up_retry_pending
-            .get(&channel_id)
-            .expect("retry fetch failure should re-arm pending retry");
-        assert_eq!(pending.checkpoint, checkpoint);
-        assert_eq!(pending.fetch_failures, 2);
-        assert_eq!(pending.armed_at, armed_at);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn catch_up_inner_rearms_pending_on_retry_unknown_binding() {
-        let root = scoped_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1479671298497183835);
-        let checkpoint = 1504812094456070130;
-        write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
-        let armed_at = Instant::now()
-            .checked_sub(Duration::from_secs(20))
-            .expect("test instant can subtract retry age");
-        let retry_state = CatchUpRetryState {
-            checkpoint,
-            fetch_failures: 1,
-            deferred_rearms: 0,
-            armed_at,
-        };
-        let retry_checkpoints = HashMap::from([(channel_id, retry_state)]);
-
-        run_catch_up_sweep(
-            CatchUpDeps::new(
-                &TestCatchUpDiscordApi::unknown_binding(),
-                &shared,
-                &provider,
-            )
-            .with_retry_checkpoints(&retry_checkpoints),
-        )
-        .await;
-
-        let pending = shared
-            .catch_up_retry_pending
-            .get(&channel_id)
-            .expect("unknown binding in retry mode should re-arm pending retry");
-        assert_eq!(pending.checkpoint, checkpoint);
-        assert_eq!(pending.fetch_failures, 2);
-        assert_eq!(pending.armed_at, armed_at);
-    }
-
-    #[test]
-    fn retry_fetch_failure_rearms_pending_for_next_drain() {
-        let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(1479671298497183835);
-        let checkpoint = 1504812094456070130;
-
-        assert_eq!(
-            arm_catch_up_retry_pending(&shared, channel_id, checkpoint),
-            checkpoint
-        );
-        let first_retry = take_catch_up_retry_checkpoint_after_queue_drain(&shared, channel_id, 0)
-            .expect("pending retry should be consumed by the first drain");
-        assert_eq!(first_retry.checkpoint, checkpoint);
-        assert_eq!(first_retry.fetch_failures, 0);
-        assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-        drop(super::retry_state::try_channel_scan(&shared, channel_id, Some(first_retry)).unwrap());
-
-        let rearmed = rearm_catch_up_retry_after_fetch_failure(&shared, channel_id, first_retry)
-            .expect("transient retry fetch failure should re-arm the same backlog cursor");
-        assert_eq!(rearmed.checkpoint, checkpoint);
-        assert_eq!(rearmed.fetch_failures, 1);
-        assert_eq!(rearmed.armed_at, first_retry.armed_at);
-
-        let second_retry = take_catch_up_retry_checkpoint_after_queue_drain(&shared, channel_id, 0)
-            .expect("subsequent drain should retry the over-cap backlog again");
-        assert_eq!(second_retry, rearmed);
-    }
-
-    #[test]
-    fn retry_fetch_failure_gives_up_after_bounded_attempts() {
-        let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(1479671298497183835);
-        let checkpoint = 1504812094456070130;
-        let exhausted_retry = CatchUpRetryState {
-            checkpoint,
-            fetch_failures: CATCH_UP_RETRY_FETCH_FAILURE_LIMIT,
-            deferred_rearms: 0,
-            armed_at: Instant::now(),
-        };
-
-        assert!(
-            rearm_catch_up_retry_after_fetch_failure(&shared, channel_id, exhausted_retry)
-                .is_none(),
-            "retry fetch failures must not re-arm forever"
-        );
-        assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
+            let pending = shared
+                .catch_up_retry_pending
+                .get(&channel_id)
+                .unwrap_or_else(|| panic!("{binding_status:?} should re-arm pending retry"));
+            assert_eq!(pending.checkpoint, checkpoint);
+            assert_eq!(pending.fetch_failures, 2);
+            assert_eq!(pending.armed_at, armed_at);
+        }
     }
 
     // #4156: a channel whose fetch keeps succeeding but whose messages keep
@@ -1764,7 +1340,7 @@ mod catch_up_recovery_tests {
     #[test]
     fn deferred_rearm_gives_up_after_bounded_attempts_and_preserves_arm_time() {
         let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(1479671298497183835);
+        let channel_id = ChannelId::new(990000000000000101);
         let checkpoint = 1504812094456070130;
         let armed_at = Instant::now();
 
@@ -1774,6 +1350,7 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT,
             armed_at,
+            phase2_range: None,
         };
         assert!(
             rearm_catch_up_retry_after_defer(
@@ -1803,6 +1380,7 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT - 1,
             armed_at,
+            phase2_range: None,
         };
         assert_eq!(
             rearm_catch_up_retry_after_defer(
@@ -1822,114 +1400,6 @@ mod catch_up_recovery_tests {
         assert_eq!(pending.armed_at, armed_at);
     }
 
-    // #4156 (opus review): phase-1 CONSUMES the pending entry before phase-2
-    // runs, so phase-2 must recover the Deferred budget from the state phase-1
-    // consumed this cycle (`threaded_prior`) even when the pending map is empty
-    // — otherwise a phase-2-origin defer would reset the budget to 1 forever and
-    // the cap would never bind. This asserts the budget still climbs to the cap
-    // through the threaded path with NO surviving map entry.
-    #[test]
-    fn deferred_rearm_accumulates_via_threaded_prior_when_map_entry_absent() {
-        let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_156_222);
-        let checkpoint = 1504812094456070130;
-        let armed_at = Instant::now();
-
-        // Simulate phase-2 re-arming with the budget phase-1 consumed this cycle
-        // while the pending map is empty (phase-1 removed it and did not re-arm).
-        let mut budget = 2u8;
-        loop {
-            let consumed = CatchUpRetryState {
-                checkpoint,
-                fetch_failures: 0,
-                deferred_rearms: budget,
-                armed_at,
-            };
-            // The pending map is empty each iteration (phase-1 consumed it).
-            shared.catch_up_retry_pending.remove(&channel_id);
-            let result = rearm_catch_up_retry_after_defer(
-                &shared,
-                channel_id,
-                checkpoint,
-                Some(consumed),
-                &SystemClock,
-            );
-            if budget >= CATCH_UP_RETRY_DEFERRED_REARM_LIMIT {
-                assert!(
-                    result.is_none(),
-                    "at/over the cap the threaded path must give up, not reset to 1"
-                );
-                let hold = *shared
-                    .catch_up_retry_pending
-                    .get(&channel_id)
-                    .expect("exhausted hold");
-                assert!(hold.is_exhausted_hold());
-                assert_eq!((hold.checkpoint, hold.armed_at), (checkpoint, armed_at));
-                assert!(collect_catch_up_retry_pending_channels(&shared).is_empty());
-                break;
-            }
-            assert_eq!(result, Some(checkpoint));
-            let pending = *shared
-                .catch_up_retry_pending
-                .get(&channel_id)
-                .expect("below cap should re-arm");
-            // Budget climbs by exactly one — never resets to 1.
-            assert_eq!(pending.deferred_rearms, budget + 1);
-            budget += 1;
-        }
-        assert_eq!(budget, CATCH_UP_RETRY_DEFERRED_REARM_LIMIT);
-    }
-
-    #[test]
-    fn exhausted_recovery_consumes_reserved_cursor_and_origin_into_actual_hold() {
-        let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(6_813_293);
-        let hold = CatchUpRetryState {
-            checkpoint: 200,
-            fetch_failures: 1,
-            deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT + 1,
-            armed_at: Instant::now(),
-        };
-        let reserved = CatchUpRetryState {
-            checkpoint: 100,
-            fetch_failures: CATCH_UP_RETRY_FETCH_FAILURE_LIMIT,
-            deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT,
-            armed_at: hold.armed_at - Duration::from_secs(60),
-        };
-        shared.catch_up_retry_pending.insert(channel_id, hold);
-        shared
-            .catch_up_scan_in_progress
-            .insert(channel_id, (true, Some(reserved)));
-        let expected = CatchUpRetryState {
-            checkpoint: reserved.checkpoint,
-            armed_at: reserved.armed_at,
-            ..hold
-        };
-        assert_eq!(
-            consume_catch_up_retry_state_for_scan(
-                &shared,
-                channel_id,
-                &HashMap::new(),
-                &HashSet::new()
-            ),
-            CatchUpRetryScanDecision::Proceed(Some(expected))
-        );
-        assert_eq!(
-            shared
-                .catch_up_retry_pending
-                .get(&channel_id)
-                .map(|entry| *entry),
-            Some(expected)
-        );
-        assert_eq!(
-            shared
-                .catch_up_scan_in_progress
-                .get(&channel_id)
-                .map(|entry| *entry),
-            Some((true, None))
-        );
-    }
-
     #[test]
     fn exhausted_recovery_release_requires_durable_progress_past_remaining_cursor() {
         let shared = super::super::make_shared_data_for_tests();
@@ -1939,6 +1409,7 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT + 1,
             armed_at: Instant::now(),
+            phase2_range: None,
         };
         shared.catch_up_retry_pending.insert(channel_id, hold);
         let finish = super::retry_state::finish_hold_scan;
@@ -1990,145 +1461,9 @@ mod catch_up_recovery_tests {
     }
 
     #[test]
-    fn exhausted_recovery_stale_busy_retry_cannot_resurrect_ttl_retired_message() {
-        let _env = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let shared = super::super::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(6_813_299);
-        let retry = CatchUpRetryState {
-            checkpoint: 100,
-            fetch_failures: 0,
-            deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT,
-            armed_at: Instant::now(),
-        };
-        let hold = CatchUpRetryState {
-            deferred_rearms: retry.deferred_rearms + 1,
-            ..retry
-        };
-        let mut owner = super::retry_state::try_channel_scan(&shared, channel_id, None).unwrap();
-        shared.catch_up_retry_pending.insert(channel_id, hold);
-        owner.settled(Some(200));
-        super::retry_state::finish_hold_scan(&shared, channel_id, Some(hold), Some(200), None);
-        assert!(super::retry_state::try_channel_scan(&shared, channel_id, Some(retry)).is_none());
-        assert_eq!(
-            shared
-                .catch_up_scan_in_progress
-                .get(&channel_id)
-                .map(|e| *e),
-            Some((true, Some(retry)))
-        );
-        drop(owner);
-        assert!(!shared.catch_up_scan_in_progress.contains_key(&channel_id));
-        assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-        shared.last_message_ids.insert(channel_id, 200);
-        super::scan_progress::advance(
-            &shared.provider,
-            channel_id,
-            200,
-            super::scan_progress::Origin::ObservedFrontier,
-        );
-        assert!(super::retry_state::try_channel_scan(&shared, channel_id, Some(retry)).is_none());
-        assert_eq!(
-            super::retry_state::catch_up_retry_prior(&shared, channel_id, Some(hold)),
-            None
-        );
-    }
-
-    #[test]
     fn phase2_checkpoint_advances_only_to_known_recovered_or_duplicate_ids() {
         assert_eq!(advance_phase2_checkpoint(None, 100), Some(100));
         assert_eq!(advance_phase2_checkpoint(Some(100), 99), Some(100));
         assert_eq!(advance_phase2_checkpoint(Some(100), 101), Some(101));
-    }
-
-    #[test]
-    fn phase2_enqueue_commit_classifies_duplicate_refusals_without_recovery() {
-        let accepted = super::super::MailboxEnqueueOutcome {
-            enqueued: true,
-            merged: false,
-            refusal_reason: None,
-            persistence_error: None,
-            owner_pending: false,
-        };
-        assert_eq!(
-            classify_phase2_enqueue_commit(&accepted),
-            Phase2EnqueueCommit::Accepted
-        );
-
-        let duplicate = super::super::MailboxEnqueueOutcome {
-            enqueued: false,
-            merged: false,
-            refusal_reason: Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
-            persistence_error: None,
-            owner_pending: false,
-        };
-        assert_eq!(
-            classify_phase2_enqueue_commit(&duplicate),
-            Phase2EnqueueCommit::DuplicateQueued
-        );
-
-        let already_active = super::super::MailboxEnqueueOutcome {
-            enqueued: false,
-            merged: false,
-            refusal_reason: Some(EnqueueRefusalReason::AlreadyActiveTurn),
-            persistence_error: None,
-            owner_pending: false,
-        };
-        assert_eq!(
-            classify_phase2_enqueue_commit(&already_active),
-            Phase2EnqueueCommit::DuplicateActiveTurn
-        );
-
-        let absorbed = super::super::MailboxEnqueueOutcome {
-            enqueued: false,
-            merged: false,
-            refusal_reason: Some(EnqueueRefusalReason::AbsorbedByActiveTurn),
-            persistence_error: None,
-            owner_pending: false,
-        };
-        assert_eq!(
-            classify_phase2_enqueue_commit(&absorbed),
-            Phase2EnqueueCommit::NotYetEvidenced
-        );
-
-        let last_item_dedup = super::super::MailboxEnqueueOutcome {
-            enqueued: false,
-            merged: false,
-            refusal_reason: Some(EnqueueRefusalReason::LastItemDedup),
-            persistence_error: None,
-            owner_pending: false,
-        };
-        assert_eq!(
-            classify_phase2_enqueue_commit(&last_item_dedup),
-            Phase2EnqueueCommit::LastItemDedup
-        );
-    }
-
-    #[test]
-    fn phase2_enqueue_commit_defers_retryable_actor_and_persistence_failures() {
-        let actor_unreachable = super::super::MailboxEnqueueOutcome {
-            enqueued: false,
-            merged: false,
-            refusal_reason: Some(EnqueueRefusalReason::ActorUnreachable),
-            persistence_error: None,
-            owner_pending: false,
-        };
-        assert_eq!(
-            classify_phase2_enqueue_commit(&actor_unreachable),
-            Phase2EnqueueCommit::Deferred
-        );
-
-        let persistence_failed = super::super::MailboxEnqueueOutcome {
-            enqueued: true,
-            merged: false,
-            refusal_reason: None,
-            persistence_error: Some("disk unavailable".to_string()),
-            owner_pending: false,
-        };
-        assert_eq!(
-            classify_phase2_enqueue_commit(&persistence_failed),
-            Phase2EnqueueCommit::Deferred
-        );
     }
 }

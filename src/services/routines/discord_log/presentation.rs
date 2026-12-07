@@ -1,11 +1,12 @@
 //! Public results and attention notices exclude the run's diagnostic payload.
+use super::super::store::ROUTINE_HISTORY_GUIDANCE;
 use super::*;
 
 pub(super) const RUN_ATTENTION_REASON: &str = "routine_run_attention";
 
 pub(super) fn attention_message(routine: &RoutineRecord, summary: &str) -> String {
     format!(
-        "루틴 {} · {summary}\n[실행 이력](/routines)",
+        "루틴 {} · {summary}\n{ROUTINE_HISTORY_GUIDANCE}",
         compact(&routine.name, 80)
     )
 }

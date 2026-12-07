@@ -12,12 +12,12 @@ const LEASE_LABEL: &str = "cluster-leader";
 
 type PreferredWait = BoxFuture<'static, Result<AdvisoryLockLease, String>>;
 
-pub(super) struct LeaderLease {
+pub(super) struct LeaderLease<F = fn() -> BoxFuture<'static, ()>> {
     lease: Option<AdvisoryLockLease>,
     preference: Option<PreferredLeader>,
     eligible: bool,
     active: Arc<AtomicBool>,
-    wait_for_leader_workers: fn() -> BoxFuture<'static, ()>,
+    wait_for_leader_workers: F,
 }
 
 enum PreferredLeader {
@@ -66,14 +66,14 @@ impl Heartbeats {
     }
 }
 
-impl LeaderLease {
+impl<F: Fn() -> BoxFuture<'static, ()>> LeaderLease<F> {
     pub(super) fn new(
         lease: Option<AdvisoryLockLease>,
         preferred_leader: Option<&str>,
         instance_id: &str,
         eligible: bool,
         active: Arc<AtomicBool>,
-        wait_for_leader_workers: fn() -> BoxFuture<'static, ()>,
+        wait_for_leader_workers: F,
     ) -> Self {
         let preference = preferred_leader
             .map(str::trim)
@@ -100,6 +100,10 @@ impl LeaderLease {
             active,
             wait_for_leader_workers,
         }
+    }
+
+    pub(super) fn active_flag(&self) -> Arc<AtomicBool> {
+        self.active.clone()
     }
 
     pub(super) async fn wait_until_heartbeat(
@@ -159,6 +163,12 @@ impl LeaderLease {
             && let Err(error) = lease.keepalive().await
         {
             tracing::warn!("[cluster] leader lease keepalive failed: {error}");
+            crate::services::observability::record_cluster_event(
+                "self_fence",
+                "cluster_leader",
+                Some("lease_keepalive_failed"),
+                serde_json::json!({"instance_id": instance_id}),
+            );
             self.active.store(false, Ordering::Release);
             self.lease = None;
         }
@@ -256,7 +266,3 @@ async fn preferred_heartbeat(
     .fetch_optional(pool)
     .await
 }
-
-#[cfg(test)]
-#[path = "leader_lease_tests.rs"]
-mod tests;

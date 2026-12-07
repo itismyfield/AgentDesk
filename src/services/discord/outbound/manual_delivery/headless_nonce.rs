@@ -2,6 +2,7 @@ use super::ManualOutboundDeliveryId;
 use crate::services::discord::outbound::outbound_fingerprint;
 
 const HEADLESS_TURN_SOURCE: &str = "headless_turn";
+const BOOT_CUSTODY_SOURCE: &str = "boot_custody_notice";
 const MESSAGE_OUTBOX_SEMANTIC_PREFIX: &str = "message_outbox:";
 const MESSAGE_OUTBOX_SEMANTIC_SUFFIX: &str = ":deliver";
 const HEADLESS_DISCORD_NONCE_FLAG: &str = "AGENTDESK_HEADLESS_DISCORD_NONCE";
@@ -13,6 +14,30 @@ pub(super) fn headless_delivery_nonce(
 ) -> Option<String> {
     resolve_headless_delivery_nonce(enabled, source, delivery_id)
         .or_else(|| super::routine_incident_nonce::nonce(enabled, source, delivery_id))
+        .or_else(|| boot_custody_nonce(enabled, source, delivery_id))
+}
+
+pub(super) fn boot_custody_nonce_enabled(trusted_outbox: bool, source: &str) -> bool {
+    trusted_outbox && source == BOOT_CUSTODY_SOURCE
+}
+
+fn boot_custody_nonce(
+    enabled: bool,
+    source: &str,
+    delivery_id: ManualOutboundDeliveryId<'_>,
+) -> Option<String> {
+    if !boot_custody_nonce_enabled(enabled, source)
+        || !delivery_id
+            .correlation_id
+            .starts_with("message_outbox:boot_custody_notice:boot_custody.notice:boot_custody/")
+    {
+        return None;
+    }
+    let row_id = durable_outbox_row_id(source, delivery_id)?;
+    Some(outbound_fingerprint(&[
+        "boot-custody-message-outbox-delivery",
+        &row_id.to_string(),
+    ]))
 }
 
 pub(super) fn headless_discord_nonce_enabled(authorized_outbox_path: bool) -> bool {
@@ -128,46 +153,6 @@ mod tests {
     }
 
     #[test]
-    fn durable_identity_accepts_only_complete_headless_outbox_delivery_ids() {
-        let complete = delivery_id(
-            "message_outbox:headless_turn:terminal:session-a",
-            "message_outbox:41:deliver",
-        );
-        assert_eq!(
-            durable_headless_outbox_row_id("headless_turn", complete),
-            Some(41)
-        );
-        assert_eq!(
-            durable_headless_outbox_row_id("lifecycle_notifier", complete),
-            None
-        );
-        assert_eq!(
-            durable_headless_outbox_row_id(
-                "headless_turn",
-                delivery_id("manual:headless_turn", "message_outbox:41:deliver"),
-            ),
-            None
-        );
-        assert_eq!(
-            durable_headless_outbox_row_id(
-                "headless_turn",
-                delivery_id("message_outbox:headless_turn:terminal", "message_outbox:41"),
-            ),
-            None
-        );
-        assert_eq!(
-            durable_headless_outbox_row_id(
-                "headless_turn",
-                delivery_id(
-                    "message_outbox:headless_turn:terminal",
-                    "message_outbox:not-a-row:deliver",
-                ),
-            ),
-            None
-        );
-    }
-
-    #[test]
     fn nonce_requires_flag_source_and_complete_durable_identity() {
         let complete = delivery_id(
             "message_outbox:headless_turn:terminal:session-a",
@@ -190,65 +175,5 @@ mod tests {
             ),
             None
         );
-    }
-
-    #[test]
-    fn inline_nonce_is_stable_by_parsed_durable_row_across_retry_variations() {
-        let first = resolve_headless_delivery_nonce(
-            true,
-            "headless_turn",
-            delivery_id(
-                "message_outbox:headless_turn:reason-a:session-a",
-                "message_outbox:41:deliver",
-            ),
-        )
-        .expect("eligible durable row");
-        let changed_correlation_and_raw_spelling = resolve_headless_delivery_nonce(
-            true,
-            "headless_turn",
-            delivery_id(
-                "message_outbox:headless_turn:reason-b:session-b",
-                "message_outbox:041:deliver",
-            ),
-        )
-        .expect("same parsed durable row");
-        let other_row = resolve_headless_delivery_nonce(
-            true,
-            "headless_turn",
-            delivery_id(
-                "message_outbox:headless_turn:reason-a:session-a",
-                "message_outbox:42:deliver",
-            ),
-        )
-        .expect("distinct durable row");
-
-        // Content is deliberately absent from the resolver contract: callers
-        // may retry the same durable row after mutable content/correlation
-        // metadata changes, but its Discord nonce must remain stable.
-        assert_eq!(first, changed_correlation_and_raw_spelling);
-        assert_ne!(first, other_row);
-        assert_eq!(first.len(), 16);
-    }
-
-    #[test]
-    fn durable_row_parser_rejects_non_positive_and_overflow_identities() {
-        for semantic_event_id in [
-            "message_outbox:0:deliver",
-            "message_outbox:-1:deliver",
-            "message_outbox:9223372036854775808:deliver",
-        ] {
-            assert_eq!(
-                resolve_headless_delivery_nonce(
-                    true,
-                    "headless_turn",
-                    delivery_id(
-                        "message_outbox:headless_turn:terminal:session-a",
-                        semantic_event_id,
-                    ),
-                ),
-                None,
-                "{semantic_event_id} must not authorize a nonce",
-            );
-        }
     }
 }

@@ -27,9 +27,11 @@ pub fn queue_exit_card_body(kind: QueueExitKind) -> &'static str {
             "🚫 **큐에서 제거됨** — 사용자 요청으로 대기 목록에서 제외했습니다."
         }
         QueueExitKind::Expired => "⌛ **큐에서 제거됨** — 대기 시간 초과로 처리되지 않습니다.",
-        // #4260 dual r1: the pre-split ⏏ text carries over to `Overflow`.
-        QueueExitKind::Superseded | QueueExitKind::Overflow => {
+        QueueExitKind::Superseded => {
             "⏏ **큐에서 제거됨** — 후속 메시지로 대체되어 처리되지 않습니다."
+        }
+        QueueExitKind::Overflow => {
+            "⏏ **큐에서 제거됨** — 대기열 용량을 초과해 이 메시지를 처리하지 못했습니다. 처리가 필요하면 대기열이 줄어든 뒤 다시 보내 주세요."
         }
     }
 }
@@ -131,6 +133,8 @@ pub async fn apply_queue_exit_feedback(
     if queue_exit_events.is_empty() {
         return;
     }
+
+    super::queue_io::clear_exited_early(shared, channel_id, &queue_exit_events).await;
 
     // #1332: drop stale `📬 메시지 대기 중` placeholder mappings + controller
     // entries up front (Queued rows are exempt from the standard eviction

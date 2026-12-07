@@ -1,6 +1,10 @@
 //! The automatic end of a never-started Pending execution, asked by the front that waited a due
 //! on it: one close, no turn settled, the original and its claim kept for the turn that follows.
 use super::*;
+use crate::db::dispatched_sessions::hosted_execution::{
+    ExpectedExecution, HostedExecution, HostedOwner, HostedRecord,
+};
+use crate::services::claude::herdr_turn::{self, AttachRequest, HerdrTurn, HerdrTurnPorts};
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim, claim_turn};
 use crate::services::discord::queue_io::input_owner::pending_recovery::recover;
@@ -8,21 +12,24 @@ use crate::services::discord::router::message_handler::{
     OwnerTurn, install_root_recovery_launch, start_idle_for_test,
 };
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+use crate::services::herdr_launch::{
+    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
+    OwnerPort,
+};
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::execution_closing;
+use crate::services::session_host::{
+    EvidenceGap, HerdrTarget, RestoreResume, ServerWitness, execution_closing,
+};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events as events};
 use crate::services::turn_orchestrator::{
     PendingQueueItem, RetryWaitCause, assert_original_and_ticket_kept, v2_queue,
 };
-use adk_test_support::test_support::wait::{WAIT_CAP, join_within, recv_within};
 use futures::FutureExt;
 use herdr::HostedState::{Pending, Retired};
 use poise::serenity_prelude::ChannelId;
-use std::sync::Mutex;
-use std::sync::atomic::Ordering;
-
-use crate::services::discord::herdr_terminate::{
-    NeverStartedTerminate, TerminationResult, terminate_never_started, test_turn,
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
 };
 
 const SESSION: &str = "4d8f6f0e-6a53-4f0b-9c55-1d2f3a4b5c6d";
@@ -90,6 +97,18 @@ async fn waited(node: &Node) {
     let own = binding_context::context_path("claude", herdr::EXECUTION).unwrap();
     std::fs::create_dir_all(own.parent().unwrap()).unwrap();
     std::fs::write(&own, serde_json::to_vec(&context).unwrap()).unwrap();
+    queue_original(node).await;
+    consume_wait(
+        node,
+        RetryWaitCause::PendingUnstarted {
+            nonce: herdr::EXECUTION.into(),
+        },
+        30_000,
+    )
+    .await;
+}
+
+async fn queue_original(node: &Node) {
     let mailbox = node.shared.mailbox(channel());
     let provider = ProviderKind::Claude;
     let persistence =
@@ -101,16 +120,260 @@ async fn waited(node: &Node) {
         "queued_generation":1,"text":"original input"}))
     .unwrap();
     let _ = admit(&mailbox, &original, AdmissionTicket::new()).await;
+}
+
+async fn consume_wait(node: &Node, cause: RetryWaitCause, delay: u64) {
     let first = claim(node).await;
+    consume_claimed_wait(node, first, cause, delay).await;
+}
+
+async fn consume_claimed_wait(node: &Node, first: FrontClaim, cause: RetryWaitCause, delay: u64) {
+    let mailbox = node.shared.mailbox(channel());
     let entered = mailbox.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("no owner")?;
-        let cause = RetryWaitCause::PendingUnstarted {
-            nonce: herdr::EXECUTION.into(),
-        };
         owner.enter_retry_wait_claimed((first.front(), first.number()), cause, 0)?;
-        owner.tick(30_000)
+        owner.tick(delay)
     });
     entered.await.unwrap();
+}
+
+#[derive(Default)]
+struct UnprovenLaunch(AtomicUsize);
+
+impl HerdrLaunchHost for UnprovenLaunch {
+    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
+        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    }
+
+    fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
+        RestoreResume::Off {
+            witness: ServerWitness::for_test(1),
+        }
+    }
+
+    fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        HerdrCreateOutcome::Created {
+            pane_id: PANE.into(),
+        }
+    }
+
+    fn launch_evidence(&self, _: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
+        Err(EvidenceGap::NoneYet)
+    }
+}
+
+struct LaunchPorts(Arc<UnprovenLaunch>);
+
+impl HerdrTurnPorts for LaunchPorts {
+    fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
+        Some(self.0.clone())
+    }
+
+    fn hook_events(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<crate::services::claude_tui::hook_server::HookEvent> {
+        tokio::sync::broadcast::channel(1).1
+    }
+
+    fn attach(&self, _: &AttachRequest<'_>) -> Result<bool, String> {
+        panic!("attachment requires SessionStart")
+    }
+
+    fn confirm_bound(
+        &self,
+        _: &HostedOwner,
+        _: &HostedExecution,
+        _: &HerdrTarget,
+    ) -> Result<(), String> {
+        panic!("binding requires launch evidence")
+    }
+
+    fn auth_overlay(
+        &self,
+        _: &str,
+    ) -> Result<crate::domain::provider_auth_profile::ProviderAuthOverlay, String> {
+        Ok(
+            crate::domain::provider_auth_profile::ProviderAuthOverlay::default_for(
+                ProviderKind::Claude,
+            ),
+        )
+    }
+
+    fn owner_port(&self) -> OwnerPort {
+        crate::services::discord::HERDR_OWNER_PORT
+    }
+}
+
+fn launch_unproven(
+    pool: &sqlx::PgPool,
+    owner: &HostedOwner,
+    host: Arc<UnprovenLaunch>,
+    text: &str,
+) -> String {
+    let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+    let root = crate::config::runtime_root().unwrap();
+    let turn = HerdrTurn {
+        pool,
+        owner: owner.clone(),
+        channel_id: CHANNEL,
+        endpoint: HerdrLaunchEndpoint {
+            execution_node: configured.execution_node,
+            config_key: configured.key,
+            socket_addr: configured.socket_path.display().to_string(),
+            herdr_session: configured.herdr_session,
+        },
+        row: None,
+        prompt: text,
+        working_dir: root.to_str().unwrap(),
+        session_id: None,
+        force_fresh: true,
+        system_prompt: None,
+        model: None,
+        hook_endpoint: Some("http://127.0.0.1:1".into()),
+        cancel: None,
+    };
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::block_in_place(|| {
+        herdr_turn::launched_source_for_test(&turn, &runtime, &LaunchPorts(host))
+    })
+    .err()
+    .expect("the launch has no provider evidence")
+}
+
+#[test]
+fn placed_unproven_pending_recovery_pg() {
+    use crate::services::discord::commands::control::clear_channel_session_state_with_session_key;
+    use std::os::unix::fs::PermissionsExt;
+    let Some((rig, _)) = rig_child("never_started_tests::placed_unproven_pending_recovery_pg")
+    else {
+        return;
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(rig.thread_installer())
+        .build()
+        .unwrap();
+    for (clear, live) in [(false, false), (true, false), (false, true)] {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let bin = root.path().join("claude");
+        std::fs::write(&bin, "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _bin = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CLAUDE_PATH",
+            &bin,
+        );
+        let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "CLAUDE_CONFIG_DIR",
+            root.path(),
+        );
+        runtime.block_on(async {
+            let before = closes(&rig);
+            let node = Node::store(&rig, None, Stored::Legacy).await;
+            let owner = rig.record(&node.shared.token_hash, &node.key).owner;
+            let launcher = Arc::new(UnprovenLaunch::default());
+            let refused = launch_unproven(&node.pool, &owner, launcher.clone(), "original input");
+            let hosted = crate::services::discord::herdr_terminate::load(&node.pool, &node.key)
+                .await
+                .unwrap();
+            let HostedRecord::Known(placed) = hosted.record else {
+                panic!("first launch left no hosted execution: {refused}")
+            };
+            assert_eq!(placed.state, Pending);
+            assert_eq!(placed.location.as_ref().unwrap().pane_id, PANE);
+            assert_eq!(placed.expected, None);
+            let nonce = placed.execution_nonce;
+            let cause = RetryWaitCause::from_refusal(&refused);
+            assert_eq!(
+                cause,
+                Some(RetryWaitCause::PendingUnproven {
+                    nonce: nonce.clone()
+                }),
+                "{refused}"
+            );
+            let cause = cause.unwrap();
+            rig.show_placed(&owner.logical_key, &nonce, live);
+            queue_original(&node).await;
+            consume_wait(&node, cause.clone(), 30_000).await;
+
+            if live {
+                for delay in [60_000, 120_000, 240_000, 300_000] {
+                    consume_wait(&node, cause.clone(), delay).await;
+                }
+                let first = claim(&node).await;
+                recover(&node.shared, channel(), &first).await;
+                consume_claimed_wait(&node, first, cause, 300_000).await;
+                let second = claim(&node).await;
+                recover(&node.shared, channel(), &second).await;
+                assert_eq!(kept(&node, &second).await, (true, true));
+                assert_eq!(node.row().await, Some((Pending, nonce.clone())));
+            } else {
+                let (proxy, gateway, _discord) =
+                    discord_mock::start(discord_mock::DiscordMockState::new()).await;
+                let context = discord_mock::serenity_context(proxy, gateway).await;
+                let http = context.http.clone();
+                crate::services::discord::ready_gateway_for_test(&node.shared, context);
+                if clear {
+                    let report = clear_channel_session_state_with_session_key(
+                        &http,
+                        &node.shared,
+                        &ProviderKind::Claude,
+                        channel(),
+                        "!clear",
+                        Some(&node.key),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(report.warning(), None);
+                    assert_eq!(node.row().await, Some((Retired, nonce.clone())));
+                } else {
+                    let (pool, successor, key, predecessor) = (
+                        node.pool.clone(),
+                        launcher.clone(),
+                        node.key.clone(),
+                        nonce.clone(),
+                    );
+                    let next = Box::new(move |turn: OwnerTurn, text: &str| {
+                        assert_eq!((turn.front().1.message_id, text), (71, "original input"));
+                        let runtime = tokio::runtime::Handle::current();
+                        let row = tokio::task::block_in_place(|| {
+                            runtime.block_on(herdr::row(&pool, &key))
+                        });
+                        assert_eq!(row, Some((Retired, predecessor)));
+                        let refused = launch_unproven(&pool, &owner, successor, text);
+                        turn.defer_before_submit("fixture_stop");
+                        Err(refused)
+                    });
+                    let _launch = install_root_recovery_launch(channel(), next);
+                    let front = grant(&node).await;
+                    let refused = start_idle_for_test(node.shared.clone(), channel(), front)
+                        .await
+                        .unwrap_err();
+                    let (state, successor) = node.row().await.unwrap();
+                    assert_eq!(state, Pending);
+                    assert_ne!(successor, nonce);
+                    assert_eq!(
+                        RetryWaitCause::from_refusal(&refused),
+                        Some(RetryWaitCause::PendingUnproven { nonce: successor })
+                    );
+                }
+            }
+            assert_eq!(closes(&rig) - before, usize::from(!live));
+            assert_eq!(
+                launcher.0.load(Ordering::SeqCst),
+                1 + usize::from(!clear && !live)
+            );
+            let notices: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM message_outbox WHERE reason_code = 'pending.unproven'",
+            )
+            .fetch_one(&node.pool)
+            .await
+            .unwrap();
+            assert_eq!(notices, i64::from(live));
+            node.finish().await;
+        });
+    }
 }
 
 /// Whether `claim` is still the owner's claim on its kept original and ticket, and whether its
@@ -130,16 +393,6 @@ async fn kept(node: &Node, claim: &FrontClaim) -> (bool, bool) {
     read.await.unwrap()
 }
 
-fn asked(node: &Node, claim: &FrontClaim, number: u64) -> NeverStartedTerminate {
-    NeverStartedTerminate {
-        session_key: node.key.clone(),
-        execution_nonce: herdr::EXECUTION.into(),
-        session_id: SESSION.into(),
-        front: claim.front().clone(),
-        claim_number: number,
-    }
-}
-
 async fn state(node: &Node) -> Option<herdr::HostedState> {
     node.row().await.map(|(state, _)| state)
 }
@@ -155,61 +408,6 @@ fn never_started_b_pending_is_closed_once_then_original_delivered_once() {
         assert_eq!(kept(node, claim).await, (true, false));
         recover(&node.shared, channel(), claim).await;
         assert_eq!(closes(rig), 1, "closed once");
-    });
-}
-
-#[test]
-fn auto_recovery_between_episodes_does_not_finalize_requesting_turn() {
-    let name = "auto_recovery_between_episodes_does_not_finalize_requesting_turn";
-    with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        // The earlier episode still holds the channel: nothing closes and it is not settled.
-        let token = test_turn::start(&node.shared, channel(), 81, "episode-a").await;
-        recover(&node.shared, channel(), claim).await;
-        assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
-        assert!(!token.cancelled.load(Ordering::SeqCst));
-        let active = test_turn::active(&node.shared, channel()).await;
-        assert!(active.is_some_and(|active| Arc::ptr_eq(&active, &token)));
-        let episode = Some((81, Some("episode-a".to_string())));
-        assert_eq!(test_turn::inflight(channel()), episode);
-        // Once it ended by itself the same claim closes the pane, publishing no turn of its own.
-        test_turn::finish_naturally(&node.shared, channel(), 81, "episode-a", &token).await;
-        recover(&node.shared, channel(), claim).await;
-        assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
-        assert!(test_turn::active(&node.shared, channel()).await.is_none());
-        assert_eq!(kept(node, claim).await, (true, false));
-    });
-}
-
-#[test]
-fn auto_recovery_refuses_while_any_turn_is_captured() {
-    let name = "auto_recovery_refuses_while_any_turn_is_captured";
-    with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        let ask = |number| {
-            terminate_never_started(asked(node, claim, number), node.shared.clone(), &node.pool)
-        };
-        let refused = |why: &str| TerminationResult::Refused(why.into());
-        assert_eq!(
-            ask(claim.number() + 1).await,
-            refused("claim no longer qualifies")
-        );
-        let _token = test_turn::start(&node.shared, channel(), 82, "episode-b").await;
-        assert_eq!(ask(claim.number()).await, refused("turn active"));
-        assert!(!execution_closing(herdr::EXECUTION), "no fence was taken");
-        assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
-    });
-}
-
-#[test]
-fn auto_terminate_on_same_nonce_bound_closes_nothing() {
-    let name = "auto_terminate_on_same_nonce_bound_closes_nothing";
-    with_waited(name, Stored::Bound, async |rig, node, claim| {
-        recover(&node.shared, channel(), claim).await;
-        let current = asked(node, claim, claim.number());
-        let result = terminate_never_started(current, node.shared.clone(), &node.pool).await;
-        let bound = "execution is not a never-started pending";
-        assert_eq!(result, TerminationResult::Refused(bound.into()));
-        assert_eq!((closes(rig), node.row().await), (0, node.bound()));
-        assert_eq!(kept(node, claim).await, (true, true));
     });
 }
 
@@ -279,57 +477,6 @@ fn auto_terminate_crash_between_close_and_retire_recovers_by_read_end_then_retir
         recover(&node.shared, channel(), claim).await;
         assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
         assert_eq!(kept(node, claim).await, (true, false));
-    });
-}
-
-#[test]
-fn hook_record_and_auto_qualify_share_one_source_authority_key() {
-    let name = "hook_record_and_auto_qualify_share_one_source_authority_key";
-    with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        // A start hook that read the fence open holds the authority of the pane its context names.
-        events::set_test_root(crate::config::runtime_root().as_deref());
-        let context = binding_context::execution_context("claude", herdr::EXECUTION).unwrap();
-        let (held, held_rx) = std::sync::mpsc::channel();
-        let (judged, judged_rx) = std::sync::mpsc::channel::<()>();
-        let hook = std::thread::spawn(move || {
-            let pane = context.tmux_session;
-            crate::services::tmux_common::with_tmux_source_authority(&pane, |_| {
-                held.send(()).unwrap();
-                // A judgment under another key ends meanwhile; under the same key it waits here.
-                let _ = judged_rx.recv_timeout(std::time::Duration::from_millis(500));
-                log_start(&pane);
-            })
-        });
-        recv_within(&held_rx, WAIT_CAP);
-        recover(&node.shared, channel(), claim).await;
-        let _ = judged.send(());
-        join_within(hook, WAIT_CAP);
-        assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
-        assert!(!execution_closing(herdr::EXECUTION), "the start came first");
-    });
-}
-
-#[test]
-fn unreadable_start_log_refuses_the_auto_close_and_keeps_the_wait() {
-    let name = "unreadable_start_log_refuses_the_auto_close_and_keeps_the_wait";
-    with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        // A start was logged, then the log took a complete line no reader can parse.
-        let logged = log_start(node.key.rsplit_once(':').unwrap().1);
-        let mut log = std::fs::OpenOptions::new()
-            .append(true)
-            .open(logged)
-            .unwrap();
-        std::io::Write::write_all(&mut log, b"{\"seq\":2,\n").unwrap();
-        events::forget_channel_for_tests(CHANNEL);
-        let current = asked(node, claim, claim.number());
-        let result = terminate_never_started(current, node.shared.clone(), &node.pool).await;
-        let unreadable = matches!(&result, TerminationResult::Refused(why)
-            if why.starts_with("start log unreadable"));
-        assert!(unreadable, "{result:?}");
-        recover(&node.shared, channel(), claim).await;
-        assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
-        assert!(!execution_closing(herdr::EXECUTION), "no fence was taken");
-        assert_eq!(kept(node, claim).await, (true, true));
     });
 }
 

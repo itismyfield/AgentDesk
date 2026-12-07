@@ -4,20 +4,31 @@
 //! dispatch gate still defers on Claude's cached telemetry.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use anyhow::{Context, bail};
 use sqlx::PgPool;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::dispatch_gate;
+use crate::services::platform::apply_binary_resolution;
 
 pub(crate) mod backoff;
+mod codex_usage;
+mod openai_usage;
+
+pub(super) use codex_usage::fetch_codex_oauth_usage;
+use openai_usage::fetch_openai_rate_limits;
+
+use super::rate_limit_fetch;
+use super::rate_limit_headers::{parse_header_i64, parse_header_reset};
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
-    fetch_codex_oauth_usage, fetch_openai_rate_limits, parse_claude_oauth_usage_buckets,
-    parse_header_i64, parse_header_reset, refresh_dispatch_gate_snapshots,
-    upsert_rate_limit_cache_entry,
+    refresh_dispatch_gate_snapshots, upsert_rate_limit_cache_entry,
 };
 
 type Buckets = Vec<serde_json::Value>;
+const ANTIGRAVITY_USAGE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Classifies one Claude sync result for the backoff schedule.
 fn classify_claude_sync_result(
@@ -50,6 +61,14 @@ async fn claude_tick_should_attempt(
 }
 
 pub(super) async fn rate_limit_sync_loop(pg_pool: Arc<PgPool>) {
+    // Keep display-only collection off the dispatch snapshot refresh cadence.
+    tokio::join!(
+        sync_dispatch_rate_limits_loop(&pg_pool),
+        sync_antigravity_rate_limits_loop(&pg_pool),
+    );
+}
+
+async fn sync_dispatch_rate_limits_loop(pg_pool: &PgPool) {
     use backoff::{
         ClaudeSyncBackoff, ClaudeSyncOutcome, RATE_LIMIT_SYNC_BASE_INTERVAL,
         RATE_LIMIT_SYNC_MAX_BACKOFF,
@@ -73,12 +92,11 @@ pub(super) async fn rate_limit_sync_loop(pg_pool: Arc<PgPool>) {
         // — nothing bounds one iteration, so no longer hold is *provably* short enough to
         // re-observe that pressure before the stale window expires, and base is the pre-PR floor.
         let now_unix = chrono::Utc::now().timestamp();
-        if claude_tick_should_attempt(&mut claude_backoff, now, pg_pool.as_ref(), now_unix)
+        if claude_tick_should_attempt(&mut claude_backoff, now, pg_pool, now_unix)
             .await
             .0
         {
-            let claude_result =
-                sync_claude_rate_limit_cache_once_serialized(pg_pool.as_ref()).await;
+            let claude_result = sync_claude_rate_limit_cache_once_serialized(pg_pool).await;
             let outcome = classify_claude_sync_result(&claude_result);
             let is_rate_limited = matches!(outcome, ClaudeSyncOutcome::RateLimited { .. });
             let at = Instant::now();
@@ -120,8 +138,7 @@ pub(super) async fn rate_limit_sync_loop(pg_pool: Arc<PgPool>) {
             Ok(buckets) => {
                 let data = serde_json::json!({ "buckets": buckets }).to_string();
                 let now = chrono::Utc::now().timestamp();
-                upsert_rate_limit_cache_entry(pg_pool.as_ref(), "codex", "default", &data, now)
-                    .await;
+                upsert_rate_limit_cache_entry(pg_pool, "codex", "default", &data, now).await;
                 tracing::info!("[rate-limit-sync] Codex: {} buckets cached", buckets.len());
             }
             Err(e) => {
@@ -129,12 +146,132 @@ pub(super) async fn rate_limit_sync_loop(pg_pool: Arc<PgPool>) {
             }
         }
 
-        super::sync_named_profile_rate_limits(pg_pool.as_ref()).await;
+        super::sync_named_profile_rate_limits(pg_pool).await;
 
         // feature: rate-limit-aware-dispatch-gate — refresh the pressure +
         // agent→provider snapshots the gate reads O(1) off the dispatch path.
-        refresh_dispatch_gate_snapshots_serialized(pg_pool.as_ref()).await;
+        refresh_dispatch_gate_snapshots_serialized(pg_pool).await;
     }
+}
+
+async fn sync_antigravity_rate_limits_loop(pg_pool: &PgPool) {
+    let mut interval = tokio::time::interval(backoff::RATE_LIMIT_SYNC_BASE_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut warned_of_failure = false;
+    loop {
+        interval.tick().await;
+        let result = async {
+            let command = tokio::task::spawn_blocking(antigravity_usage_command).await??;
+            fetch_antigravity_usage(command, ANTIGRAVITY_USAGE_TIMEOUT).await
+        }
+        .await;
+        match cache_antigravity_usage(pg_pool, result).await {
+            Ok(()) => warned_of_failure = false,
+            Err(error) if !warned_of_failure => {
+                tracing::warn!("[rate-limit-sync] Antigravity rate_limit fetch failed: {error:#}");
+                warned_of_failure = true;
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+fn antigravity_usage_command() -> anyhow::Result<std::process::Command> {
+    let resolution = crate::services::stream_json_cli::dialects::agy::resolve_agy_binary();
+    let path = resolution
+        .resolved_path
+        .as_deref()
+        .context("agy not found")?;
+    let mut command = std::process::Command::new(path);
+    apply_binary_resolution(&mut command, &resolution);
+    crate::config::test_instance::environment::configure_child_command(&mut command)
+        .map_err(anyhow::Error::msg)?;
+    Ok(command)
+}
+
+async fn fetch_antigravity_usage(
+    command: std::process::Command,
+    timeout: Duration,
+) -> anyhow::Result<Buckets> {
+    let mut command = tokio::process::Command::from(command);
+    command
+        .args(["usage", "--json"])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(timeout, command.output())
+        .await
+        .context("agy usage timed out")?
+        .context("could not execute agy usage")?;
+    if !output.status.success() {
+        bail!("agy usage exited with {}", output.status);
+    }
+    parse_antigravity_usage(&output.stdout)
+}
+
+fn parse_antigravity_usage(stdout: &[u8]) -> anyhow::Result<Buckets> {
+    let data: serde_json::Value =
+        serde_json::from_slice(stdout).context("invalid agy usage JSON")?;
+    let groups = data["command"]["data"]["groups"]
+        .as_array()
+        .context("agy usage groups missing")?;
+    let mut buckets = Vec::new();
+    for group in groups {
+        for bucket in group["buckets"]
+            .as_array()
+            .context("agy usage buckets missing")?
+        {
+            let name = match bucket["id"]
+                .as_str()
+                .context("agy usage bucket id missing")?
+            {
+                "gemini-weekly" => "7d Gemini",
+                "gemini-5h" => "5h Gemini",
+                "3p-weekly" => "7d Claude·GPT",
+                "3p-5h" => "5h Claude·GPT",
+                _ => continue,
+            };
+            let fraction = bucket["remaining_fraction"]
+                .as_f64()
+                .filter(|fraction| (0.0..=1.0).contains(fraction))
+                .context("invalid agy usage remaining fraction")?;
+            let reset_time = bucket["reset_time"]
+                .as_str()
+                .context("agy usage reset missing")?;
+            let reset = chrono::DateTime::parse_from_rfc3339(reset_time)
+                .ok()
+                .context("invalid agy usage reset time")?
+                .timestamp();
+            let used = ((1.0 - fraction) * 100.0).round() as i64;
+            buckets.push(serde_json::json!({
+                "name": name,
+                "limit": 100,
+                "used": used,
+                "remaining": 100 - used,
+                "reset": reset,
+            }));
+        }
+    }
+    if buckets.is_empty() {
+        bail!("agy usage returned no recognized buckets");
+    }
+    Ok(buckets)
+}
+
+async fn cache_antigravity_usage(
+    pg_pool: &PgPool,
+    result: anyhow::Result<Buckets>,
+) -> anyhow::Result<()> {
+    let buckets = result?;
+    let data = serde_json::json!({ "buckets": buckets }).to_string();
+    upsert_rate_limit_cache_entry(
+        pg_pool,
+        ProviderKind::Antigravity.as_str(),
+        "default",
+        &data,
+        chrono::Utc::now().timestamp(),
+    )
+    .await;
+    Ok(())
 }
 
 async fn sync_claude_rate_limit_cache_once_serialized(
@@ -296,7 +433,7 @@ pub(super) async fn fetch_claude_oauth_usage(token: &str) -> Result<Buckets, any
     }
 
     let data: serde_json::Value = resp.json().await?;
-    Ok(parse_claude_oauth_usage_buckets(&data))
+    Ok(rate_limit_fetch::parse_claude_oauth_usage_buckets(&data))
 }
 
 /// Fetch Grok CLI billing usage for a named provider profile.
@@ -334,7 +471,7 @@ mod tests {
     use super::backoff::{ClaudeSyncBackoff, ClaudeSyncOutcome, ClaudeUsageRateLimited};
     use super::{
         anthropic_rate_limit_response, classify_claude_sync_result, claude_tick_should_attempt,
-        claude_usage_rate_limited_error,
+        claude_usage_rate_limited_error, parse_antigravity_usage,
     };
     use crate::services::dispatch_gate as gate;
     use reqwest::{StatusCode, header::HeaderMap};
@@ -342,6 +479,234 @@ mod tests {
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
+    }
+
+    #[tokio::test]
+    async fn openai_rate_limits_keep_header_bucket_contract() {
+        use super::openai_usage::fetch_openai_rate_limits_from;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use axum::{Router, response::IntoResponse, routing::get};
+        use serde_json::json;
+
+        let listener = await_within(tokio::net::TcpListener::bind("127.0.0.1:0"), WAIT_CAP)
+            .await
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/models",
+            get(|headers: HeaderMap| async move {
+                match headers[reqwest::header::AUTHORIZATION].to_str().unwrap() {
+                    "Bearer with-limits" => [
+                        ("x-ratelimit-limit-tokens", "1000"),
+                        ("x-ratelimit-limit-requests", "60"),
+                        ("x-ratelimit-remaining-requests", "42"),
+                        ("x-ratelimit-reset-requests", "2000-01-01T00:00:00Z"),
+                    ]
+                    .into_response(),
+                    "Bearer without-limits" => {
+                        [("x-ratelimit-remaining-requests", "42")].into_response()
+                    }
+                    _ => panic!("unexpected bearer authorization"),
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for (api_key, expected) in [
+            (
+                "with-limits",
+                vec![
+                    json!({"name":"requests", "limit":60, "used":18, "remaining":42, "reset":946_684_800}),
+                    json!({"name":"tokens", "limit":1000, "used":0, "remaining":1000, "reset":0}),
+                ],
+            ),
+            ("without-limits", vec![]),
+        ] {
+            let buckets = await_within(fetch_openai_rate_limits_from(&origin, api_key), WAIT_CAP)
+                .await
+                .unwrap();
+            assert_eq!(buckets, expected, "{api_key}");
+        }
+
+        server.abort();
+        assert!(
+            await_within(server, WAIT_CAP)
+                .await
+                .unwrap_err()
+                .is_cancelled()
+        );
+    }
+
+    #[test]
+    fn codex_oauth_usage_keeps_window_bucket_contract() {
+        use super::codex_usage::parse_codex_oauth_usage_buckets;
+        use serde_json::json;
+
+        let cases = [
+            (
+                "inclusive 5h and 1d boundaries",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 18000, "used_percent": 12.49, "reset_at": 1000},
+                    "secondary_window": {"limit_window_seconds": 86400, "used_percent": 12.5, "reset_at": 2000}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":12,"remaining":88,"reset":1000}),
+                    json!({"name":"1d","limit":100,"used":13,"remaining":87,"reset":2000}),
+                ],
+            ),
+            (
+                "one second past each boundary in response order",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 86401, "used_percent": 99.5, "reset_at": 3000},
+                    "secondary_window": {"limit_window_seconds": 18001, "used_percent": 0.49, "reset_at": 4000}
+                }}),
+                vec![
+                    json!({"name":"7d","limit":100,"used":100,"remaining":0,"reset":3000}),
+                    json!({"name":"1d","limit":100,"used":0,"remaining":100,"reset":4000}),
+                ],
+            ),
+            (
+                "missing and nonnumeric window fields",
+                json!({"rate_limit": {
+                    "primary_window": {},
+                    "secondary_window": {"limit_window_seconds": "86401", "used_percent": "25", "reset_at": null}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":null,"remaining":null,"reset":null}),
+                    json!({"name":"7d","limit":100,"used":null,"remaining":null,"reset":null}),
+                ],
+            ),
+            ("missing rate_limit", json!({}), vec![]),
+        ];
+
+        for (case, response, expected) in cases {
+            assert_eq!(
+                parse_codex_oauth_usage_buckets(&response),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_antigravity_usage_windows() {
+        let buckets = parse_antigravity_usage(br#"{
+            "status": "SUCCESS",
+            "command": {"name": "usage", "data": {"groups": [
+                {"buckets": [
+                    {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.871,"reset_time":"2000-01-01T00:00:00Z"},
+                    {"id":"gemini-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}
+                ]},
+                {"buckets": [
+                    {"id":"3p-weekly","window":"weekly","remaining_fraction":0.501,"reset_time":"2000-01-01T01:00:00+01:00"},
+                    {"id":"3p-5h","window":"5h","remaining_fraction":0,"reset_time":"2000-01-01T00:01:00Z"}
+                ]}
+            ]}}
+        }"#).unwrap();
+        assert_eq!(
+            buckets,
+            vec![
+                serde_json::json!({"name":"7d Gemini","limit":100,"used":13,"remaining":87,"reset":946_684_800}),
+                serde_json::json!({"name":"5h Gemini","limit":100,"used":0,"remaining":100,"reset":0}),
+                serde_json::json!({"name":"7d Claude·GPT","limit":100,"used":50,"remaining":50,"reset":946_684_800}),
+                serde_json::json!({"name":"5h Claude·GPT","limit":100,"used":100,"remaining":0,"reset":946_684_860}),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn antigravity_cli_errors_preserve_cached_usage_pg() {
+        use super::{cache_antigravity_usage, fetch_antigravity_usage};
+        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use std::process::Command;
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let cached =
+            r#"{"buckets":[{"name":"5h","limit":100,"used":20,"remaining":80,"reset":2000}]}"#;
+        sqlx::query(
+            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+             VALUES ('antigravity', 'default', $1, 1000),
+                    ('claude', 'default', $1, 1000), ('codex', 'default', $1, 1000)",
+        )
+        .bind(cached)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let temp = tempfile::tempdir().unwrap();
+        let missing = Command::new(temp.path().join("agy"));
+        let shell = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            command
+        };
+        for (command, timeout, expected_error) in [
+            (missing, secs(5), "could not execute agy usage"),
+            (shell("exit 2"), secs(5), "agy usage exited with"),
+            (shell("printf invalid"), secs(5), "invalid agy usage JSON"),
+            (
+                shell("exec sleep 60"),
+                Duration::from_millis(50),
+                "agy usage timed out",
+            ),
+        ] {
+            let error = fetch_antigravity_usage(command, timeout).await.unwrap_err();
+            assert!(error.to_string().contains(expected_error), "{error:#}");
+            assert!(cache_antigravity_usage(&pool, Err(error)).await.is_err());
+
+            let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
+                "SELECT provider, profile_id, data, fetched_at FROM rate_limit_cache
+                 ORDER BY provider, profile_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let expected: [(String, String, String, i64); 3] = ["antigravity", "claude", "codex"]
+                .map(|provider| (provider.into(), "default".into(), cached.into(), 1000));
+            assert_eq!(rows, expected, "{expected_error}");
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn antigravity_success_updates_cached_usage_pg() {
+        use super::cache_antigravity_usage;
+        use crate::db::auto_queue::test_support::TestPostgresDb;
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+             VALUES ('antigravity', 'default', $1, 1000)",
+        )
+        .bind(r#"{"buckets":[]}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let buckets = vec![serde_json::json!({
+            "name": "5h Gemini", "limit": 100, "used": 90, "remaining": 10, "reset": 2000,
+        })];
+        let expected = serde_json::json!({"buckets": buckets});
+        cache_antigravity_usage(&pool, Ok(buckets)).await.unwrap();
+
+        let (data, fetched_at): (String, i64) = sqlx::query_as(
+            "SELECT data, fetched_at FROM rate_limit_cache
+             WHERE provider = 'antigravity' AND profile_id = 'default'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&data).unwrap(),
+            expected
+        );
+        assert!(fetched_at > 1000);
+        pool.close().await;
+        db.drop().await;
     }
 
     fn rate_limited(retry_after: Option<Duration>) -> anyhow::Error {

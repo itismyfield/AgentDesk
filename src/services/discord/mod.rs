@@ -4,6 +4,7 @@ use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
 pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
+mod previous_provider_session;
 pub(crate) use adk_discord::services::discord::agentdesk_config;
 use adk_discord::services::discord::answer_flush_barrier;
 #[cfg(unix)]
@@ -155,7 +156,7 @@ use adk_discord::services::discord::tmux;
 pub(crate) use test_fixtures::{
     RestGuardForTest, claim_cross_channel_tmux_watcher_for_high_risk_test,
     gateway_context_for_test, input_mailbox_for_test, input_queue_path_for_test,
-    ready_gateway_for_test, rest_for_test, revoke_notice_author_for_test,
+    ready_gateway_for_test, rest_for_test,
 };
 #[cfg(test)]
 pub(crate) use test_fixtures::{register_resume_watcher_for_tests, resume_owner_channel_for_tests};
@@ -372,7 +373,7 @@ pub(crate) use runtime_bootstrap::run_bot;
 #[cfg(test)]
 use crate::services::turn_orchestrator::QueuePersistenceContext;
 pub(super) use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, Intervention, InterventionMode, PendingQueueItem,
+    ChannelMailboxRegistry, Intervention, InterventionMode,
 };
 use crate::services::turn_orchestrator::{
     ChannelMailboxSnapshot, FinishTurnResult, load_pending_dispatch_markers, load_pending_queues,
@@ -420,8 +421,6 @@ pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_ac
 pub(super) use bot_runtime::single_message_panel_enabled;
 #[cfg(test)]
 pub(super) use bot_runtime::status_update_interval;
-#[cfg(test)]
-pub(in crate::services::discord) use synthetic_headless_message_id::INTERNAL_MESSAGE_ID_START;
 pub(in crate::services::discord) use synthetic_headless_message_id::is_internal_message_id;
 /// Discord message length limit
 pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;

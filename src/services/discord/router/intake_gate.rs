@@ -226,24 +226,17 @@ pub(in crate::services::discord) async fn handle_event(
                 }
 
                 // Check if this arrival is from a thread context
-                let thread_parent = resolve_thread_parent(&ctx.http, new_message.channel_id).await;
+                let thread_parent = session_runtime::resolve_thread_parent_and_record(
+                    &ctx.http,
+                    new_message.channel_id,
+                )
+                .await;
                 let is_thread_context = thread_parent.is_some();
                 // A message under a Decision forum is not agent intake's, before any dedup.
                 let (pool, forum) = (data.shared.pg_pool.as_ref(), thread_parent.as_ref());
                 let forum = forum.map(|(parent, _)| *parent);
                 if super::super::decisions::ingress::consumes(ctx, pool, new_message, forum).await {
                     return Ok(());
-                }
-                // The best-effort parent only picks the checked read that records an O thread.
-                if let Some((parent, _)) = &thread_parent {
-                    let channel = new_message.channel_id.get();
-                    let recorded = crate::services::tui_o::cutover::record_thread_child_by_id(
-                        channel,
-                        parent.get(),
-                    );
-                    if let Err(detail) = recorded.await {
-                        tracing::warn!(channel, detail, "[tui_o] thread parent not recorded");
-                    }
                 }
 
                 // #2044 F6: when promoting a parent → thread arrival, verify
@@ -582,15 +575,8 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // #189: Generic DM reply tracking — consume pending entry if present.
-            // Keep this after auth so unauthorized DM senders cannot inject
-            // answers into pending workflows.
-            // Consumed DM answers must stop here; falling through into normal
-            // message handling produces a bogus "No active session" error in DMs.
-            if !text.is_empty() {
-                if try_handle_pending_dm_reply(data.shared.pg_pool.as_ref(), new_message).await {
-                    return Ok(());
-                }
+            if gate::consumes_before_intake(data, new_message, text).await {
+                return Ok(());
             }
 
             let attachments = super::message_handler::describe_attachments(new_message);
@@ -1303,14 +1289,14 @@ pub(in crate::services::discord) async fn handle_event(
             };
             // A replay-deferred direct dispatch checkpoints only once its custody is settled.
             let settle_checkpoint = attachment_local_permit.is_none()
-                && super::live_checkpoint_waits(&data.provider, channel_id);
+                && (data.shared.pg_pool.is_some()
+                    || super::live_checkpoint_waits(&data.provider, channel_id));
             let owner_custody =
                 queue_io::input_ingress::adopt(&data.shared, &data.provider, channel_id).await
                     != Ok(false);
             // The O-only adapter classifies once before this checkpoint, so a ready→Hold race
             // cannot move it before a failed custody commit. Other admissions keep their policy.
-            let o_selected = crate::services::tui_o::cutover::boot_snapshot()
-                .is_some_and(|snapshot| snapshot.channels().contains(&channel_id.get()));
+            let o_selected = gate::o_destination(channel_id);
             let settle_checkpoint = settle_checkpoint || owner_custody;
             if !settle_checkpoint && (!o_selected || attachment_local_permit.is_some()) {
                 checkpoint();
@@ -1414,22 +1400,3 @@ pub(in crate::services::discord) async fn handle_event(
 
 #[cfg(test)]
 pub(super) use queue_effects::queue_pending_reaction_for;
-
-#[cfg(test)]
-mod reply_context_tests {
-    use super::gate::{should_start_attachment_only_turn, strip_leading_bot_mention};
-
-    #[test]
-    fn attachment_only_empty_check_ignores_leading_bot_mention() {
-        assert_eq!(strip_leading_bot_mention("<@123456789>   "), "");
-        assert_eq!(strip_leading_bot_mention("<@!123456789> look"), "look");
-    }
-
-    #[test]
-    fn attachment_only_turn_accepts_any_saved_file_without_prompt() {
-        assert!(should_start_attachment_only_turn("", 1));
-        assert!(should_start_attachment_only_turn("<@123456789>   ", 1));
-        assert!(!should_start_attachment_only_turn("please inspect", 1));
-        assert!(!should_start_attachment_only_turn("", 0));
-    }
-}

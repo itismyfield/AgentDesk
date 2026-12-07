@@ -12,14 +12,36 @@ pub(super) async fn health_response(state: &AppState, detailed: bool) -> Respons
     };
     let snapshot = async {
         // The mailbox reads end by the same deadline as the database reads.
-        let snapshot = registry.health_snapshot_by(detailed, deadline).await;
-        let status = snapshot.status();
-        (
-            status,
-            serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({})),
-        )
+        RegistrySnapshot::Live(Box::new(
+            registry.health_snapshot_by(detailed, deadline).await,
+        ))
     };
     registry_response(state, registry, detailed, deadline, snapshot).await
+}
+
+pub(super) enum RegistrySnapshot {
+    Live(Box<health::DiscordHealthSnapshot>),
+    #[cfg(test)]
+    Injected(serde_json::Value),
+}
+
+impl RegistrySnapshot {
+    fn wire(&self) -> (health::HealthStatus, serde_json::Value) {
+        match self {
+            Self::Live(snapshot) => snapshot_wire(snapshot),
+            #[cfg(test)]
+            Self::Injected(json) => (health::HealthStatus::Healthy, json.clone()),
+        }
+    }
+}
+
+fn snapshot_wire(
+    snapshot: &health::DiscordHealthSnapshot,
+) -> (health::HealthStatus, serde_json::Value) {
+    (
+        snapshot.status(),
+        serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({})),
+    )
 }
 
 /// The registry arm; `snapshot` runs alongside the initial reads, then the late reads use
@@ -29,16 +51,39 @@ pub(super) async fn registry_response(
     registry: &health::HealthRegistry,
     detailed: bool,
     deadline: tokio::time::Instant,
-    snapshot: impl std::future::Future<Output = (health::HealthStatus, serde_json::Value)>,
+    snapshot: impl std::future::Future<Output = RegistrySnapshot>,
 ) -> Response {
     let alongside = async {
-        let (status, json) = snapshot.await;
-        let late = db_collection::read_late(state, detailed, &json, deadline).await;
-        (status, json, late)
+        let snapshot = snapshot.await;
+        let wire = snapshot.wire();
+        let late = db_collection::read_late(state, detailed, &wire.1, deadline).await;
+        (snapshot, wire, late)
     };
-    let (initial, snapshot) =
+    let (initial, (snapshot, wire, late)) =
         db_collection::read_initial_alongside(state, deadline, alongside).await;
-    assemble(state, detailed, initial, Some((registry, snapshot))).await
+    // Owner-only probes use the time left after both the mailbox and database reads.
+    #[cfg(unix)]
+    let wire = match snapshot {
+        RegistrySnapshot::Live(mut snapshot) => {
+            if snapshot.settle_idle_relay_votes(deadline).await {
+                snapshot_wire(&snapshot)
+            } else {
+                wire
+            }
+        }
+        #[cfg(test)]
+        RegistrySnapshot::Injected(_) => wire,
+    };
+    #[cfg(not(unix))]
+    let _ = snapshot;
+    let (status, json) = wire;
+    assemble(
+        state,
+        detailed,
+        initial,
+        Some((registry, (status, json, late))),
+    )
+    .await
 }
 
 type Snapshot<'a> = (
@@ -172,11 +217,6 @@ async fn assemble(
             )));
         }
 
-        for reason in opencode_warm_pool_degraded_reasons() {
-            status = status.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(reason);
-        }
-
         apply_worker_recovery_reasons(&mut status, &mut degraded_reasons);
         let worker_restart_flapping = crate::server::worker_recovery::recovery_flapping_info();
         if !worker_restart_flapping.is_empty() {
@@ -240,9 +280,6 @@ async fn assemble(
         }
         if let Some(report) = pipeline_override_report.clone() {
             json["pipeline_overrides"] = report;
-        }
-        if let Some(opencode_block) = opencode_warm_pool_json(detailed) {
-            json["opencode"] = opencode_block;
         }
 
         // Credential-free dispatch-gate counters. Attached on both paths, but only the detail
@@ -320,13 +357,6 @@ async fn assemble(
             degraded_reasons.push(serde_json::json!("db_slow"));
         }
 
-        // Mirror the registry branch so a bad resident warm server cannot sit under
-        // `opencode` while standalone health still reports `ok: true`.
-        for reason in opencode_warm_pool_degraded_reasons() {
-            health_state = health_state.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(reason);
-        }
-
         apply_worker_recovery_reasons(&mut health_state, &mut degraded_reasons);
         let worker_restart_flapping = crate::server::worker_recovery::recovery_flapping_info();
 
@@ -380,9 +410,6 @@ async fn assemble(
         }
         if let Some(report) = pipeline_override_report {
             json["pipeline_overrides"] = report;
-        }
-        if let Some(opencode_block) = opencode_warm_pool_json(detailed) {
-            json["opencode"] = opencode_block;
         }
         json["delivery_record_rollout"] = delivery_record_rollout_health_json();
         json["resident_loops"] = crate::services::resident_loops::health_json();

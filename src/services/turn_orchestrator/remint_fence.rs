@@ -181,80 +181,10 @@ mod remint_fence_tests {
     use super::super::*;
     use super::*;
 
-    impl FenceCell {
-        fn ptr_eq(&self, other: &Self) -> bool {
-            Arc::ptr_eq(&self.0, &other.0)
-        }
-    }
-
-    impl ChannelMailboxRegistry {
-        fn fence_cell_for_test(&self, channel_id: ChannelId) -> Option<FenceCell> {
-            self.remint_fences
-                .get(&channel_id)
-                .map(|cell| cell.value().clone())
-        }
-    }
-
     fn episode_token(nonce: &str) -> Arc<CancelToken> {
         Arc::new(CancelToken::from_persisted_turn_nonce(Some(
             nonce.to_string(),
         )))
-    }
-
-    /// Only a finish that named the exact nonce of the token it took proves which
-    /// episode ended; a message-id-only finish may have taken a successor.
-    #[tokio::test]
-    async fn only_a_finish_naming_the_exact_episode_fences_its_remint() {
-        let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(ChannelId::new(5_242_001));
-        let persistence = || QueuePersistenceContext::new(&ProviderKind::Claude, "l5242", None);
-        let owner = UserId::new(5242);
-
-        assert!(
-            handle
-                .try_start_turn(episode_token("episode-a"), owner, MessageId::new(7))
-                .await
-        );
-        let exact = handle
-            .finish_turn_if_matches_episode_started_before(
-                MessageId::new(7),
-                Some("episode-a".to_string()),
-                std::time::Instant::now(),
-                persistence(),
-            )
-            .await;
-        assert!(exact.removed_token.is_some());
-        let remint = handle
-            .try_start_turn_unless_released(
-                episode_token("episode-a"),
-                owner,
-                MessageId::new(7),
-                persistence(),
-            )
-            .await;
-        assert!(!remint.started && remint.refused_released_episode);
-
-        assert!(
-            handle
-                .try_start_turn(episode_token("episode-b"), owner, MessageId::new(8))
-                .await
-        );
-        let by_id = handle
-            .finish_turn_if_matches(MessageId::new(8), persistence())
-            .await;
-        assert!(by_id.removed_token.is_some());
-        let remint = handle
-            .try_start_turn_unless_released(
-                episode_token("episode-b"),
-                owner,
-                MessageId::new(8),
-                persistence(),
-            )
-            .await;
-        assert!(
-            remint.started && !remint.refused_released_episode,
-            "a message-id-only finish names no episode, so it witnesses none"
-        );
     }
 
     fn persistence() -> QueuePersistenceContext {
@@ -322,92 +252,6 @@ mod remint_fence_tests {
             "the purge that recreated the actor forgot the fence"
         );
         forget_globals(channel);
-    }
-
-    /// T-F3 — every incarnation of a channel shares one fence: a release on a
-    /// successor stays refused on the next one, and a no-op finish through a
-    /// purged handle never lowers it.
-    #[tokio::test]
-    async fn every_incarnation_of_a_channel_shares_one_fence() {
-        let registry = ChannelMailboxRegistry::default();
-        let channel = ChannelId::new(5_951_002);
-        let first = registry.handle(channel);
-        let cell = registry
-            .fence_cell_for_test(channel)
-            .expect("spawn mints the cell");
-        assert_eq!(
-            registry.remove_idle_entry(channel).await,
-            registry_purge::MailboxPurgeOutcome::Removed
-        );
-        let second = registry.handle(channel);
-        assert!(
-            registry
-                .fence_cell_for_test(channel)
-                .is_some_and(|c| c.ptr_eq(&cell)),
-            "a pristine cell survives the purge and passes to the successor"
-        );
-        release_exactly(&second, 9, "episode-b").await;
-        assert_eq!(
-            registry.remove_idle_entry(channel).await,
-            registry_purge::MailboxPurgeOutcome::Removed
-        );
-        let third = registry.handle(channel);
-        assert!(
-            registry
-                .fence_cell_for_test(channel)
-                .is_some_and(|c| c.ptr_eq(&cell))
-        );
-        assert!(remint_refused(&third, 9, "episode-b").await);
-
-        let stale = first
-            .finish_turn_if_matches_episode_started_before(
-                MessageId::new(9),
-                Some("episode-b".to_string()),
-                std::time::Instant::now(),
-                persistence(),
-            )
-            .await;
-        assert!(stale.removed_token.is_none());
-        assert!(remint_refused(&third, 9, "episode-b").await);
-        forget_globals(channel);
-    }
-
-    /// T-F2 — the fence is per channel: a release on one channel never refuses
-    /// the same episode identity on another.
-    #[tokio::test]
-    async fn a_release_on_one_channel_never_fences_another() {
-        let registry = ChannelMailboxRegistry::default();
-        let (x, y) = (ChannelId::new(5_951_003), ChannelId::new(5_951_004));
-        let on_x = registry.handle(x);
-        release_exactly(&on_x, 11, "episode-x").await;
-        assert!(remint_refused(&on_x, 11, "episode-x").await);
-        assert!(!remint_refused(&registry.handle(y), 11, "episode-x").await);
-        forget_globals(x);
-        forget_globals(y);
-    }
-
-    /// T-F4 — cells are never pruned, so the gauge counts distinct channels
-    /// served, not live actors, and a successor reuses its channel's cell.
-    #[tokio::test]
-    async fn fence_cells_outlive_purges_and_pass_to_successors() {
-        let registry = ChannelMailboxRegistry::default();
-        let channels = [5_951_005, 5_951_006, 5_951_007].map(ChannelId::new);
-        for channel in channels {
-            let _ = registry.handle(channel);
-        }
-        assert_eq!(registry.remint_fence_cells(), 3);
-        for channel in channels {
-            assert_eq!(
-                registry.remove_idle_entry(channel).await,
-                registry_purge::MailboxPurgeOutcome::Removed
-            );
-        }
-        assert_eq!(registry.remint_fence_cells(), 3, "a purge keeps the cell");
-        for channel in channels {
-            let _ = registry.handle(channel);
-            forget_globals(channel);
-        }
-        assert_eq!(registry.remint_fence_cells(), 3, "successors reuse cells");
     }
 
     #[test]

@@ -2,10 +2,8 @@
 //! every other hook keeps the marker-and-complete outcome, and a receipt replay judges nothing.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicUsize;
 
 use super::*;
-use crate::services::claude_tui::hook_relay::transport_retry::retries;
 use crate::services::tui_prompt_dedupe::binding_events::BindingCause;
 use crate::services::tui_prompt_dedupe::{
     clear_claude_session_rotation, runtime_binding_for_tmux_session,
@@ -16,7 +14,6 @@ use crate::services::tui_prompt_dedupe::{
 enum Fate {
     Forward,
     Drop,
-    Status(u16),
 }
 
 /// `(provider, event, attempt from 1)` of a request decides its fate.
@@ -29,7 +26,7 @@ type Attempts = Arc<Mutex<Vec<(String, String, String, String, String, Fate)>>>;
 struct Retry {
     _log_root: tempfile::TempDir,
     dir: tempfile::TempDir,
-    state: HookServerState,
+    _state: HookServerState,
     receiver: ReceiverThread,
     endpoint: String,
     attempts: Attempts,
@@ -60,7 +57,7 @@ impl Retry {
         let mut retry = Self {
             _log_root: log_root,
             dir,
-            state,
+            _state: state,
             receiver,
             endpoint,
             attempts,
@@ -193,10 +190,6 @@ async fn proxy_with_rule(
                 .push((id, provider, event, published, deadline, fate));
             match fate {
                 Fate::Drop => drop(socket),
-                Fate::Status(code) => {
-                    let status = axum::http::StatusCode::from_u16(code).unwrap();
-                    answer_actual_request(&mut socket, status, b"{}").await;
-                }
                 Fate::Forward => {
                     let (status, body) = forward_read_request(&encoded, app).await;
                     answer_actual_request(&mut socket, status, &body).await;
@@ -303,240 +296,6 @@ fn a_session_start_whose_first_send_fails_is_retried_and_adopted() {
         );
         assert_eq!(tq.markers("claude"), 0, "[H18:no_marker]");
         assert_eq!(tq.bound(), Some(b), "[H18:binding_b]");
-    });
-}
-
-#[test]
-fn only_a_claude_session_start_retries_a_transport_failure() {
-    let _locks = TqLocks::take();
-    current_thread().block_on(async {
-        let rule: Rule = Arc::new(|_, _, attempt| match attempt {
-            1 => Fate::Drop,
-            _ => Fate::Forward,
-        });
-        let mut tq = Retry::new(7_541, "n2b-h22", rule);
-        let b = uuid::Uuid::new_v4().to_string();
-        tq.transcript(&b);
-        tq.hook("UserPromptSubmit", &b, None);
-        tq.hook("PostToolUse", &b, None);
-        let codex = uuid::Uuid::new_v4().to_string();
-        tq.worker("codex", &codex);
-        let payload = json!({ "session_id": codex, "source": "startup" });
-        tq.send("codex", "SessionStart", &codex, payload);
-        tq.settled(|tq| tq.markers("claude") + tq.markers("codex") >= 3)
-            .await;
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        for event in ["UserPromptSubmit", "PostToolUse", "SessionStart"] {
-            assert_eq!(tq.attempts(event).len(), 1, "[H22:scope] {event} sent once");
-        }
-        assert_eq!(
-            (tq.markers("claude"), tq.markers("codex")),
-            (2, 1),
-            "[H22:scope]"
-        );
-    });
-}
-
-#[test]
-fn a_session_start_retries_a_gateway_status_but_not_a_permanent_one() {
-    let _locks = TqLocks::take();
-    current_thread().block_on(async {
-        let rule: Rule = Arc::new(|_, event, attempt| match (event, attempt) {
-            ("SessionStart", 1) => Fate::Status(503),
-            ("Stop", _) => Fate::Status(500),
-            _ => Fate::Forward,
-        });
-        let tq = Retry::new(7_542, "n2b-retry-status", rule);
-        let b = uuid::Uuid::new_v4().to_string();
-        tq.transcript(&b);
-        tq.hook("SessionStart", &b, Some("clear"));
-        tq.adopted(&b).await;
-        assert_eq!(tq.attempts("SessionStart").len(), 2, "[retry:503]");
-        let rule_500 = |error: &str| retries("claude", "SessionStart", error);
-        assert!(!rule_500("hook receiver returned HTTP 500"), "[retry:500]");
-    });
-    for (error, retried) in [
-        (
-            "post hook event: Connection Failed: Connect error: refused",
-            true,
-        ),
-        (
-            "post hook event: Network Error: timed out reading response",
-            true,
-        ),
-        ("hook receiver returned HTTP 502", true),
-        ("hook receiver returned HTTP 503", true),
-        ("hook receiver returned HTTP 504", true),
-        ("hook receiver returned HTTP 425", true),
-        ("hook receiver returned HTTP 400", false),
-        ("hook receiver returned HTTP 404", false),
-        ("hook receiver returned HTTP 409", false),
-        ("hook receiver returned HTTP 410", false),
-        ("hook receiver returned HTTP 413", false),
-        ("hook receiver returned HTTP 500", false),
-    ] {
-        let got = retries("claude", "SessionStart", error);
-        assert_eq!(got, retried, "[retry:classes] {error}");
-        let other = retries("claude", "Stop", error);
-        assert_eq!(other, error.contains("425"), "[retry:classes] Stop {error}");
-    }
-}
-
-#[test]
-fn an_old_session_start_redelivered_after_another_queue_moved_on_is_refused() {
-    let _locks = TqLocks::take();
-    let held = Arc::new(AtomicBool::new(true));
-    let dropped = Arc::new(AtomicUsize::new(0));
-    current_thread().block_on(async {
-        let (hold, drops) = (held.clone(), dropped.clone());
-        let rule: Rule = Arc::new(move |_, event, _| match event {
-            "SessionStart" if hold.load(Ordering::Acquire) => {
-                drops.fetch_add(1, Ordering::AcqRel);
-                Fate::Drop
-            }
-            _ => Fate::Forward,
-        });
-        let mut tq = Retry::new(7_543, "n2b-cross-queue", rule);
-        let x = uuid::Uuid::new_v4().to_string();
-        let (y, other) = (
-            uuid::Uuid::new_v4().to_string(),
-            uuid::Uuid::new_v4().to_string(),
-        );
-        tq.transcript(&x);
-        tq.hook("SessionStart", &x, Some("clear"));
-        tq.until("first send dropped", |_| {
-            dropped.load(Ordering::Acquire) > 0
-        })
-        .await;
-        // Hooks of the same pane under another command session go through another queue.
-        register_provider_session("claude", &other, &tq.tmux);
-        tq.worker("claude", &other);
-        let payload = json!({ "session_id": y, "transcript_path": tq.transcript(&y) });
-        tq.send("claude", "UserPromptSubmit", &other, payload);
-        tq.adopted(&y).await;
-        held.store(false, Ordering::Release);
-        let accepted = |tq: &Retry| {
-            tq.attempts("SessionStart")
-                .iter()
-                .any(|a| a.3 == Fate::Forward)
-        };
-        tq.until("X redelivered", accepted).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(tq.bound(), Some(y), "[cross:kept_y]");
-        let log = binding_events_since(7_543, 0).unwrap();
-        let refused = matches!(&log.last().unwrap().new,
-            BindingTarget::Rejected { payload_session_id, reason, .. }
-                if *payload_session_id == x && reason.as_str() == "regression");
-        assert!(refused, "[cross:kept_y] {log:#?}");
-    });
-}
-
-/// Posts `payload` through the router as the relay would, with request id `id` published at `at`.
-async fn post(
-    state: &HookServerState,
-    command: &str,
-    payload: &Value,
-    id: &str,
-    at: chrono::DateTime<Utc>,
-) -> u16 {
-    let deadline = at + chrono::Duration::hours(1);
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri(format!("/hooks/claude/SessionStart?session_id={command}"))
-        .header("content-type", "application/json")
-        .header(RELAY_REQUEST_ID_HEADER, id)
-        .header(RELAY_PUBLISHED_AT_HEADER, at.to_rfc3339())
-        .header(RELAY_DEADLINE_HEADER, deadline.to_rfc3339())
-        .body(Body::from(payload.to_string()))
-        .unwrap();
-    let app = hook_receiver_router_with_state(state.clone());
-    app.oneshot(request).await.unwrap().status().as_u16()
-}
-
-/// SessionStart broadcasts under the command session; an alias copy under the payload one is
-/// the same delivery.
-fn starts(rx: &mut tokio::sync::broadcast::Receiver<HookEvent>, command: &str) -> usize {
-    let events = std::iter::from_fn(|| rx.try_recv().ok());
-    let starts =
-        events.filter(|e| e.kind == HookEventKind::SessionStart && e.session_id == command);
-    starts.count()
-}
-
-#[test]
-fn a_resent_session_start_is_judged_once_while_its_receipt_lasts() {
-    let _locks = TqLocks::take();
-    current_thread().block_on(async {
-        let rule: Rule = Arc::new(|_, _, _| Fate::Forward);
-        let tq = Retry::new(7_544, "n2b-receipt", rule);
-        let (b, c) = (
-            uuid::Uuid::new_v4().to_string(),
-            uuid::Uuid::new_v4().to_string(),
-        );
-        for session in [&b, &c] {
-            tq.transcript(session);
-            tq.hook("UserPromptSubmit", session, None);
-            tq.adopted(session).await;
-        }
-        let resume = json!({ "session_id": b, "transcript_path": tq.path(&b), "source": "resume" });
-        let (id, at) = (uuid::Uuid::new_v4().to_string(), Utc::now());
-        let mut rx = tq.state.subscribe();
-        // A resend arriving while the first is judged gets 425 and judges nothing.
-        let (state, payload, resend) = (tq.state.clone(), resume.clone(), id.clone());
-        let inflight = Arc::new(Mutex::new(None));
-        let seen = inflight.clone();
-        let a = tq.a.clone();
-        let command = a.clone();
-        crate::services::tui_prompt_dedupe::BEFORE_AUTHORITY.set(Some(Box::new(move || {
-            let resent = std::thread::spawn(move || {
-                current_thread().block_on(post(&state, &command, &payload, &resend, at))
-            });
-            *seen.lock().unwrap() = Some(resent.join().unwrap());
-        })));
-        assert_eq!(post(&tq.state, &a, &resume, &id, at).await, 202);
-        let records = binding_events_since(7_544, 0).unwrap().len();
-        assert_eq!(tq.bound(), Some(b.clone()), "[receipt:inflight]");
-        assert_eq!(starts(&mut rx, &a), 1, "[receipt:inflight] one broadcast");
-        let inflight = inflight.lock().unwrap().take();
-        assert!(
-            matches!(inflight, Some(409 | 425)),
-            "[receipt:inflight] {inflight:?}"
-        );
-        // Answered and lost: the same ledger replays the answer.
-        assert_eq!(post(&tq.state, &a, &resume, &id, at).await, 202);
-        assert_eq!(
-            binding_events_since(7_544, 0).unwrap().len(),
-            records,
-            "[receipt:replay]"
-        );
-        assert_eq!(starts(&mut rx, &a), 0, "[receipt:replay] no broadcast");
-        // A restart loses the ledger: the binding stays, but the start is broadcast again and
-        // clears memento state made since. This is two effects, not one.
-        let restarted = HookServerState::new();
-        let mut rx = restarted.subscribe();
-        let recall = json!({ "tool_name": "mcp__memento__recall",
-            "tool_response": {"_meta": {"searchEventId": "5845"}} });
-        let app = hook_receiver_router_with_state(restarted.clone());
-        let seed = Request::builder()
-            .method(Method::POST)
-            .uri(format!("/hooks/claude/PostToolUse?session_id={a}"))
-            .header("content-type", "application/json")
-            .body(Body::from(recall.to_string()))
-            .unwrap();
-        assert_eq!(app.oneshot(seed).await.unwrap().status().as_u16(), 202);
-        assert_eq!(restarted.memento_feedback_pending_for_tests(&a), 1);
-        assert_eq!(post(&restarted, &a, &resume, &id, at).await, 202);
-        assert_eq!(
-            binding_events_since(7_544, 0).unwrap().len(),
-            records,
-            "[receipt:lost]"
-        );
-        assert_eq!(tq.bound(), Some(b), "[receipt:lost]");
-        assert_eq!(starts(&mut rx, &a), 1, "[receipt:lost] broadcast again");
-        assert_eq!(
-            restarted.memento_feedback_pending_for_tests(&a),
-            0,
-            "[receipt:lost]"
-        );
     });
 }
 

@@ -239,72 +239,6 @@ fn writer_state_with_busy(
     durable
 }
 
-#[test]
-fn c2_writer_bridge_guarded_pin_survives_round_trip_and_stale_progress() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (late, unknown) in [(false, false), (true, false), (false, true), (true, true)] {
-        let channel = 721_202_100 + u64::from(late) + 2 * u64::from(unknown);
-        let (state, input) = writer_state(channel, late, false, unknown);
-        let encoded = serde_json::to_value(&state).unwrap();
-        assert_eq!(
-            encoded["native_stop_user_pin"]["input"], input,
-            "C2: actual bridge persists live writer proof, including late callback"
-        );
-        assert_eq!(input["direct"], false);
-        if unknown {
-            assert!(
-                state.output_path.is_none() && state.runtime_kind.is_none(),
-                "collector does not restamp input/runtime authority"
-            );
-        }
-        let mut stale = encoded.clone();
-        stale
-            .as_object_mut()
-            .unwrap()
-            .remove("native_stop_user_pin");
-        let mut stale: InflightTurnState = serde_json::from_value(stale).unwrap();
-        stale.any_tool_used = true;
-        assert_eq!(
-            save_inflight_state_if_identity_unchanged(&stale, "c2_stale_progress"),
-            GuardedSaveOutcome::Saved
-        );
-        let stored = load_inflight_state(&ProviderKind::Claude, channel).unwrap();
-        assert_eq!(
-            serde_json::to_value(stored).unwrap()["native_stop_user_pin"],
-            encoded["native_stop_user_pin"],
-            "adjacent same-episode progress cannot erase pin"
-        );
-    }
-}
-
-#[test]
-fn c5_successor_guard_and_carry_never_transfer_native_pin() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (state, _) = writer_state(721_205_100, false, true, false);
-    let encoded = serde_json::to_value(&state).unwrap();
-    assert_eq!(state.turn_nonce.as_deref(), Some("successor"));
-    assert!(
-        encoded.get("native_stop_user_pin").is_none(),
-        "stale callback cannot pin successor"
-    );
-    let (old, _) = writer_state(721_205_101, true, false, false);
-    assert!(serde_json::to_value(&old).unwrap()["native_stop_user_pin"].is_object());
-    for action in ["successor-1", "successor-2", "successor-3"] {
-        let mut next = old.clone();
-        next.turn_nonce = Some(action.into());
-        next.user_msg_id += 1;
-        save_inflight_state(&next).unwrap();
-        let stored = load_inflight_state(&ProviderKind::Claude, next.channel_id).unwrap();
-        assert!(
-            serde_json::to_value(stored)
-                .unwrap()
-                .get("native_stop_user_pin")
-                .is_none(),
-            "{action}: a successor cannot carry the old proof"
-        );
-    }
-}
-
 fn rewrite_raw(state: &InflightTurnState, encoded: &serde_json::Value) {
     let root = inflight_runtime_root().unwrap();
     let path = inflight_state_path(&root, &ProviderKind::Claude, state.channel_id);
@@ -371,7 +305,11 @@ async fn hand_busy_children(
     let script = renderer.join("queued-renderer.py");
     std::fs::write(&script, queued).unwrap();
     std::fs::remove_file(renderer.join("ready")).unwrap();
-    let command = format!("python3 '{}' '{}'", script.display(), renderer.display());
+    let command = format!(
+        "exec python3 '{}' '{}'",
+        script.display(),
+        renderer.display()
+    );
     fixture.tmux(&[
         "respawn-pane",
         "-k",

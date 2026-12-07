@@ -11,20 +11,14 @@ mod response_offset_observation;
 pub(super) use response_offset_observation::StreamResponseOffsetInputs;
 use response_offset_observation::response_offset_details;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InflightDeliveryRewindReason {
-    TerminalErrorReset,
-    MissingWatcherReclaim,
-}
-
-impl InflightDeliveryRewindReason {
-    pub(in crate::services::discord) fn as_str(self) -> &'static str {
-        match self {
-            Self::TerminalErrorReset => "terminal_error_reset",
-            Self::MissingWatcherReclaim => "missing_watcher_reclaim",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum InflightDeliveryRewindReason {
+        TerminalErrorReset => "terminal_error_reset",
+        MissingWatcherReclaim => "missing_watcher_reclaim",
     }
-}
+    pub(in crate::services::discord) fn as_str(self) -> &'static str
+);
 
 /// Outcome of the identity-guarded durable inflight writes in `save_store`
 /// (#5951 S1). Decomposed along the two axes callers need: may I restore the
@@ -119,35 +113,13 @@ fn inflight_state_lock_path(path: &Path) -> PathBuf {
     path.with_extension("json.lock")
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) fn second_handle_try_lock(
-    path: &Path,
-) -> Result<(), std::fs::TryLockError> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(inflight_state_lock_path(path))
-        .map_err(std::fs::TryLockError::Error)?;
-    file.try_lock()
-}
-
 /// Acquires the canonical `<channel>.json.lock` sidecar as a blocking exclusive
-/// advisory file lock; the JSON row itself remains unlocked. The sidecar is
-/// never unlinked, even when no JSON row exists, so an open handle can never
-/// become a detached old inode while a new canonical inode admits another
-/// writer. Handle close (including process exit) releases the lock;
-/// network-filesystem behavior and non-cooperating writers are outside the
-/// contract.
+/// advisory lock. On Unix, a waiter reopens it if the locked handle no longer matches the path.
+/// Cooperating cleanup must keep held sidecars. Closing the handle, including on exit, unlocks it.
 pub fn lock_inflight_state_path(path: &Path) -> Result<InflightStateFileLock, String> {
     #[cfg(any(test, feature = "test-support"))]
     boot_observation::attempt(path, boot_observation::Attempt::Lock);
-    let file = open_inflight_lock_file(path)?;
-    file.lock().map_err(|e| e.to_string())?;
-    Ok(InflightStateFileLock {
-        file,
-        state_path: path.to_path_buf(),
-    })
+    acquire_inflight_lock(path, InflightLockMode::Blocking, |_| {}).map_err(TryLockRefusal::detail)
 }
 
 // Contention is retryable; scheduler callers must not wait for another open handle.
@@ -174,20 +146,67 @@ impl TryLockRefusal {
 pub(crate) fn try_lock_inflight_state_path_typed(
     path: &Path,
 ) -> Result<InflightStateFileLock, TryLockRefusal> {
-    let file = open_inflight_lock_file(path).map_err(TryLockRefusal::Failed)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => return Err(TryLockRefusal::Contended),
-        Err(error) => return Err(TryLockRefusal::Failed(error.to_string())),
-    }
-    Ok(InflightStateFileLock {
-        file,
-        state_path: path.to_path_buf(),
-    })
+    acquire_inflight_lock(path, InflightLockMode::NonBlocking, |_| {})
 }
 
-fn open_inflight_lock_file(path: &Path) -> Result<fs::File, String> {
+enum InflightLockMode {
+    Blocking,
+    NonBlocking,
+}
+
+fn acquire_inflight_lock(
+    path: &Path,
+    mode: InflightLockMode,
+    mut after_open: impl FnMut(&Path),
+) -> Result<InflightStateFileLock, TryLockRefusal> {
+    const MAX_ATTEMPTS: usize = 8;
+
     let lock_path = inflight_state_lock_path(path);
+    for _ in 0..MAX_ATTEMPTS {
+        let file = open_inflight_lock_file(&lock_path).map_err(TryLockRefusal::Failed)?;
+        after_open(&lock_path);
+        match mode {
+            InflightLockMode::Blocking => file
+                .lock()
+                .map_err(|error| TryLockRefusal::Failed(error.to_string()))?,
+            InflightLockMode::NonBlocking => match file.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => return Err(TryLockRefusal::Contended),
+                Err(error) => return Err(TryLockRefusal::Failed(error.to_string())),
+            },
+        }
+
+        #[cfg(unix)]
+        let is_current = inflight_lock_file_is_current(&file, &lock_path)
+            .map_err(|error| TryLockRefusal::Failed(error.to_string()))?;
+        #[cfg(not(unix))]
+        let is_current = true;
+        if is_current {
+            return Ok(InflightStateFileLock {
+                file,
+                state_path: path.to_path_buf(),
+            });
+        }
+    }
+    Err(TryLockRefusal::Failed(format!(
+        "inflight lock sidecar changed during all {MAX_ATTEMPTS} attempts: {}",
+        lock_path.display()
+    )))
+}
+
+#[cfg(unix)]
+fn inflight_lock_file_is_current(file: &fs::File, lock_path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let opened = file.metadata()?;
+    match fs::metadata(lock_path) {
+        Ok(current) => Ok(opened.dev() == current.dev() && opened.ino() == current.ino()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn open_inflight_lock_file(lock_path: &Path) -> Result<fs::File, String> {
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -195,7 +214,8 @@ fn open_inflight_lock_file(path: &Path) -> Result<fs::File, String> {
         .read(true)
         .write(true)
         .create(true)
-        .open(&lock_path)
+        .truncate(false)
+        .open(lock_path)
         .map_err(|e| e.to_string())
 }
 
@@ -303,124 +323,6 @@ pub(super) mod boot_observation {
     }
 }
 
-#[cfg(test)]
-mod population_tests {
-    use super::*;
-
-    #[test]
-    fn b2_off_lock_error_detail_and_representative_writer_results_are_unchanged() {
-        let root = tempfile::tempdir().unwrap();
-        let channel = 6_325_311;
-        let blocker = root.path().join("blocker");
-        fs::write(&blocker, b"not a directory").unwrap();
-        let path = blocker.join(format!("claude/{channel}.json"));
-        let expected = open_inflight_lock_file(&path).err().unwrap();
-        assert_eq!(lock_inflight_state_path(&path).err().unwrap(), expected);
-        assert_eq!(try_lock_inflight_state_path(&path).err().unwrap(), expected);
-        let mkdir_error = fs::create_dir_all(path.parent().unwrap()).unwrap_err();
-        #[cfg(not(windows))]
-        assert_eq!(mkdir_error.kind(), std::io::ErrorKind::NotADirectory);
-        #[cfg(windows)]
-        assert_eq!(mkdir_error.kind(), std::io::ErrorKind::AlreadyExists);
-        let state = InflightTurnState::new(
-            ProviderKind::Claude,
-            channel,
-            None,
-            7,
-            8,
-            0,
-            "input".into(),
-            None,
-            Some("off".into()),
-            None,
-            None,
-            0,
-        );
-        assert_eq!(
-            super::super::save_store::save_inflight_state_in_root(&blocker, &state).unwrap_err(),
-            mkdir_error.to_string()
-        );
-        use super::super::ownership_ops::{
-            StatusPanelBindGuard, StatusPanelBindOutcome, bind_status_panel_in_root,
-        };
-        assert_eq!(
-            bind_status_panel_in_root(
-                &blocker,
-                &ProviderKind::Claude,
-                channel,
-                100,
-                &StatusPanelBindGuard::default()
-            ),
-            StatusPanelBindOutcome::IoError
-        );
-        use super::super::watcher_state::{
-            WatcherProgressOutcome, WatcherStreamProgressPatch,
-            persist_watcher_stream_progress_locked_in_root,
-        };
-        let patch = WatcherStreamProgressPatch {
-            current_msg_id: None,
-            full_response: String::new(),
-            response_sent_offset: 0,
-            current_tool_line: None,
-            prev_tool_status: None,
-            task_notification_kind: None,
-            any_tool_used: false,
-            has_post_tool_text: false,
-            streaming_rollover_frozen_msg_ids: vec![],
-        };
-        assert_eq!(
-            persist_watcher_stream_progress_locked_in_root(
-                &blocker,
-                &ProviderKind::Claude,
-                channel,
-                None,
-                "off",
-                patch.clone()
-            ),
-            WatcherProgressOutcome::IoError
-        );
-        let empty = root.path().join("empty");
-        assert_eq!(
-            bind_status_panel_in_root(
-                &empty,
-                &ProviderKind::Claude,
-                channel,
-                100,
-                &StatusPanelBindGuard::default()
-            ),
-            StatusPanelBindOutcome::Missing
-        );
-        assert_eq!(
-            persist_watcher_stream_progress_locked_in_root(
-                &empty,
-                &ProviderKind::Claude,
-                channel,
-                None,
-                "off",
-                patch
-            ),
-            WatcherProgressOutcome::RowAbsent
-        );
-        let absent = empty.join(format!("claude/{channel}.json"));
-        assert!(!absent.exists());
-        assert!(
-            absent.with_extension("json.lock").exists(),
-            "original off writers create sidecar before missing-row result"
-        );
-        let held = lock_inflight_state_path(&absent).unwrap();
-        let baseline = open_inflight_lock_file(&absent)
-            .unwrap()
-            .try_lock()
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            try_lock_inflight_state_path(&absent).err().unwrap(),
-            baseline
-        );
-        drop(held);
-    }
-}
-
 // #3835: shared lock-held persist tail + save-side validation gate, consumed
 // by the CAS save/clear children and sibling modules via `use super::*`.
 
@@ -510,9 +412,7 @@ fn validate_inflight_state_for_save_with_offset_inputs(
     // violation; the enforcing variant lives in the standby/refresh path.
     let last_offset_monotonic = !same_turn_identity || state.last_offset >= existing.last_offset;
 
-    // #3552: enforce-skip or a legitimate rewind selects WARN below; anything
-    // else selects ERROR. A same-turn full reset (empty body, offset 0) is
-    // allowed by signature; a genuine regression always carries a non-empty body.
+    // A same-turn full reset (empty body, offset 0) is allowed by signature.
     let is_legitimate_full_reset =
         same_turn_identity && state.full_response.is_empty() && state.response_sent_offset == 0;
     // #4110: terminal-error reset / dead-watcher reclaim intentionally lower a
@@ -532,39 +432,45 @@ fn validate_inflight_state_for_save_with_offset_inputs(
         last_offset_monotonic,
         is_legitimate_delivery_rewind,
     );
-    // #3933: WARN when the enforce guard skips the write OR the rewind
-    // classifier permits it; this only changes the severity label, not the
-    // enforce guard or debug tripwire below.
-    let warn_downgrade_selected = enforce_skips_backward_write || is_legitimate_delivery_rewind;
-    let offset_monotonic_severity = offset_monotonic_invariant_severity(warn_downgrade_selected);
+    const STALE_OFFSET_MESSAGE: &str = "Skipped stale inflight offset write";
+    let offset_monotonic_severity = if enforce_skips_backward_write {
+        ObsSeverity::Debug
+    } else {
+        offset_monotonic_invariant_severity(is_legitimate_delivery_rewind)
+    };
 
     if !monotonic_offset {
+        let (message, severity) = if enforce_skips_backward_write {
+            (STALE_OFFSET_MESSAGE, offset_monotonic_severity)
+        } else if is_legitimate_full_reset {
+            ("Reset legacy inflight body and offset", ObsSeverity::Debug)
+        } else {
+            (
+                "inflight response_sent_offset must not move backwards for the same turn identity",
+                offset_monotonic_severity,
+            )
+        };
         record_inflight_invariant_with_severity(
             false,
             state,
             "response_sent_offset_monotonic",
             code_location,
-            "inflight response_sent_offset must not move backwards for the same turn identity",
+            message,
             serde_json::json!({
                 "previous": existing.response_sent_offset,
                 "next": state.response_sent_offset,
                 "same_turn_identity": same_turn_identity,
                 "path": path.display().to_string(),
                 "delivery_rewind_reason": delivery_rewind_reason.map(InflightDeliveryRewindReason::as_str),
-                // #5500: lets a stored event be triaged after the fact.
-                // `full_reset_signature_matched` is a SHAPE test (same_turn_identity
-                // + empty full_response + offset 0), not proof of legitimacy. Pair
-                // is exhaustive for WARN: enforce_skips_backward_write → skipped;
-                // only full_reset_signature_matched → proceeded (mutually
-                // exclusive); neither → #4110 reasoned rewind. Missing key = older
-                // event, never "false".
+                // These flags distinguish a skipped write from a permitted
+                // empty-body reset. The reason field identifies marked rewinds.
                 "full_reset_signature_matched": is_legitimate_full_reset,
                 "enforce_skips_backward_write": enforce_skips_backward_write,
                 "response_offset": response_offset_details(
                     state, offset_in_bounds, Some(&existing), code_location, offset_inputs,
                 ),
             }),
-            offset_monotonic_severity,
+            severity,
         );
     }
     // #3933: a write the enforce guard is about to SKIP never persists, so the
@@ -575,22 +481,22 @@ fn validate_inflight_state_for_save_with_offset_inputs(
         "inflight response_sent_offset must not move backwards for the same turn identity"
     );
 
+    let last_offset_message = if enforce_skips_backward_write && monotonic_offset {
+        STALE_OFFSET_MESSAGE
+    } else {
+        "inflight last_offset must not move backwards for the same turn identity"
+    };
     record_inflight_invariant_with_severity(
         last_offset_monotonic,
         state,
         "last_offset_monotonic",
         code_location,
-        "inflight last_offset must not move backwards for the same turn identity",
+        last_offset_message,
         serde_json::json!({
             "previous": existing.last_offset,
             "next": state.last_offset,
             "same_turn_identity": same_turn_identity,
             "path": path.display().to_string(),
-            // #5500: same discriminators as above (one severity decision for
-            // both invariants) — explain THIS event's severity, not its
-            // offsets. #3933's signature says nothing about last_offset; the
-            // #4110 rewind can't fire here (needs last_offset_monotonic, false
-            // here), so WARN is always exactly one of these keys.
             "full_reset_signature_matched": is_legitimate_full_reset,
             "enforce_skips_backward_write": enforce_skips_backward_write,
         }),
@@ -618,16 +524,7 @@ fn validate_inflight_state_for_save_with_offset_inputs(
         }),
     );
 
-    // Enforce the same-turn backward-write guard; the violation was already
-    // recorded above at WARN.
-    if enforce_skips_backward_write {
-        tracing::warn!(
-            "#3416 enforce: skipped backward inflight write at {}",
-            path.display()
-        );
-        return false;
-    }
-    true
+    !enforce_skips_backward_write
 }
 
 /// Reads + deserializes the inflight row at `path` while the caller holds the
@@ -863,5 +760,178 @@ mod relay_state_contract_refs {
         let _ = super::super::clear_store::refresh_inflight_last_offset_if_matches_identity_in_root;
         let _ = super::super::save_store::save_inflight_state;
         let _ = super::validate_inflight_state_for_save;
+    }
+}
+
+#[cfg(test)]
+pub(super) mod population_tests {
+    use super::*;
+
+    pub(in crate::services::discord::inflight) fn second_handle_try_lock(
+        path: &Path,
+    ) -> Result<(), std::fs::TryLockError> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(inflight_state_lock_path(path))
+            .map_err(std::fs::TryLockError::Error)?;
+        file.try_lock()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inflight_lock_reopens_replaced_sidecar() {
+        use super::super::removal::nondestructive_loader_tests::reap_orphan_sidecars;
+        use crate::services::discord::test_fixtures::age_file;
+
+        for boot_reap in [false, true] {
+            let results = [InflightLockMode::Blocking, InflightLockMode::NonBlocking].map(|mode| {
+                let root = tempfile::tempdir().unwrap();
+                let provider = ProviderKind::Claude;
+                let path = inflight_state_path(root.path(), &provider, 42);
+                let mut first_open = true;
+                let _guard = acquire_inflight_lock(&path, mode, |lock_path| {
+                    if std::mem::take(&mut first_open) {
+                        if boot_reap {
+                            age_file(lock_path, 8 * 24 * 60 * 60);
+                            assert_eq!(reap_orphan_sidecars(root.path(), &provider), 1);
+                        } else {
+                            fs::remove_file(lock_path).unwrap();
+                            fs::File::create(lock_path).unwrap();
+                        }
+                    }
+                })
+                .map_err(TryLockRefusal::detail)
+                .unwrap();
+                second_handle_try_lock(&path)
+            });
+            assert!(
+                matches!(
+                    results,
+                    [
+                        Err(fs::TryLockError::WouldBlock),
+                        Err(fs::TryLockError::WouldBlock)
+                    ]
+                ),
+                "boot_reap={boot_reap}: blocking and non-blocking second-handle results: {results:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn b2_off_lock_error_detail_and_representative_writer_results_are_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let channel = 6_325_311;
+        let blocker = root.path().join("blocker");
+        fs::write(&blocker, b"not a directory").unwrap();
+        let path = blocker.join(format!("claude/{channel}.json"));
+        let expected = open_inflight_lock_file(&inflight_state_lock_path(&path))
+            .err()
+            .unwrap();
+        assert_eq!(lock_inflight_state_path(&path).err().unwrap(), expected);
+        assert_eq!(try_lock_inflight_state_path(&path).err().unwrap(), expected);
+        let mkdir_error = fs::create_dir_all(path.parent().unwrap()).unwrap_err();
+        #[cfg(not(windows))]
+        assert_eq!(mkdir_error.kind(), std::io::ErrorKind::NotADirectory);
+        #[cfg(windows)]
+        assert_eq!(mkdir_error.kind(), std::io::ErrorKind::AlreadyExists);
+        let state = InflightTurnState::new(
+            ProviderKind::Claude,
+            channel,
+            None,
+            7,
+            8,
+            0,
+            "input".into(),
+            None,
+            Some("off".into()),
+            None,
+            None,
+            0,
+        );
+        assert_eq!(
+            super::super::save_store::save_inflight_state_in_root(&blocker, &state).unwrap_err(),
+            mkdir_error.to_string()
+        );
+        use super::super::ownership_ops::{
+            StatusPanelBindGuard, StatusPanelBindOutcome, bind_status_panel_in_root,
+        };
+        assert_eq!(
+            bind_status_panel_in_root(
+                &blocker,
+                &ProviderKind::Claude,
+                channel,
+                100,
+                &StatusPanelBindGuard::default()
+            ),
+            StatusPanelBindOutcome::IoError
+        );
+        use super::super::watcher_state::{
+            WatcherProgressOutcome, WatcherStreamProgressPatch,
+            persist_watcher_stream_progress_locked_in_root,
+        };
+        let patch = WatcherStreamProgressPatch {
+            current_msg_id: None,
+            full_response: String::new(),
+            response_sent_offset: 0,
+            current_tool_line: None,
+            prev_tool_status: None,
+            task_notification_kind: None,
+            any_tool_used: false,
+            has_post_tool_text: false,
+            streaming_rollover_frozen_msg_ids: vec![],
+        };
+        assert_eq!(
+            persist_watcher_stream_progress_locked_in_root(
+                &blocker,
+                &ProviderKind::Claude,
+                channel,
+                None,
+                "off",
+                patch.clone()
+            ),
+            WatcherProgressOutcome::IoError
+        );
+        let empty = root.path().join("empty");
+        assert_eq!(
+            bind_status_panel_in_root(
+                &empty,
+                &ProviderKind::Claude,
+                channel,
+                100,
+                &StatusPanelBindGuard::default()
+            ),
+            StatusPanelBindOutcome::Missing
+        );
+        assert_eq!(
+            persist_watcher_stream_progress_locked_in_root(
+                &empty,
+                &ProviderKind::Claude,
+                channel,
+                None,
+                "off",
+                patch
+            ),
+            WatcherProgressOutcome::RowAbsent
+        );
+        let absent = empty.join(format!("claude/{channel}.json"));
+        assert!(!absent.exists());
+        assert!(
+            absent.with_extension("json.lock").exists(),
+            "original off writers create sidecar before missing-row result"
+        );
+        let held = lock_inflight_state_path(&absent).unwrap();
+        let baseline = open_inflight_lock_file(&inflight_state_lock_path(&absent))
+            .unwrap()
+            .try_lock()
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            try_lock_inflight_state_path(&absent).err().unwrap(),
+            baseline
+        );
+        drop(held);
     }
 }

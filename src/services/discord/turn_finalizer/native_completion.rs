@@ -1,8 +1,11 @@
 //! A native-owned turn's completion records, read from its own proven run instead of the bridge
-//! body: the transcript row, the channel session selector, the scheduled outcome and work dispatch.
+//! body: the first input reaction, transcript, session selector, scheduled outcome and work dispatch.
 use super::*;
 use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscriptEvent};
+use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::discord::inflight::InflightTurnState;
+use crate::services::discord::outbound::completed_turn_ledger::o_pending;
+use crate::services::discord::tmux::tmux_output_stream::{WatcherToolState, process_watcher_lines};
 use crate::services::scheduled_messages::turn_completion::{
     ScheduledTurnOutcome, classify, terminal_error_event,
 };
@@ -10,7 +13,7 @@ use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Settlement};
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use poise::serenity_prelude::MessageId;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "native_completion_hook_test_support.rs"]
@@ -26,20 +29,24 @@ pub async fn record(
     captured: Option<&InflightTurnState>,
     actor: Option<&CancelToken>,
 ) {
-    let (Some(source), Some(captured)) = (evidence.ticket.source.as_ref(), captured) else {
+    let (Some(source), Some(episode), Some(captured)) = (
+        evidence.ticket.source.as_ref(),
+        evidence.ticket.owning_episode.as_ref(),
+        captured,
+    ) else {
         return;
     };
-    if evidence.ticket.owning_episode.is_none() || evidence.disposition != Disposition::Executed {
+    if evidence.disposition != Disposition::Executed {
         return;
     }
     #[cfg(any(test, feature = "test-support"))]
     let _registry_lock = hook_tests::lock_registry();
+    let Some(saved) = &settlement.outcome else {
+        return;
+    };
     if settlement.ticket != evidence.ticket
         || settlement.cleanup_complete
-        || !settlement
-            .outcome
-            .as_ref()
-            .is_some_and(|saved| saved.disposition == Disposition::Executed)
+        || saved.disposition != Disposition::Executed
     {
         return;
     }
@@ -59,7 +66,23 @@ pub async fn record(
         return;
     }
     match read_run(evidence, source) {
-        Ok((body, events)) => write(shared, &row, &source.session_id, &body, &events, actor).await,
+        Ok((body, events)) => {
+            if row.channel_id == evidence.ticket.channel_id
+                && row.user_msg_id == episode.user_message_id
+                && row.born_generation == episode.generation
+                && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
+                && saved.range == Some([evidence.range.0, evidence.range.1])
+            {
+                o_pending::mark_done(
+                    shared,
+                    &row,
+                    MessageId::new(row.user_msg_id),
+                    "native_input_turn_done",
+                )
+                .await;
+            }
+            write(shared, &row, &source.session_id, &body, &events, actor).await;
+        }
         Err(error) => tracing::warn!(
             channel_id = row.channel_id,
             user_msg_id = row.user_msg_id,
@@ -98,15 +121,24 @@ fn read_run(
         .run
         .as_ref()
         .map_or(start, |run| run.start.max(start));
-    let mut file = std::fs::File::open(&source.transcript).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(&source.transcript).map_err(|e| e.to_string())?;
     if super::native_terminal::stamp(source, &file)?.len < end || start > end {
         return Err("native completion range is not in the source".into());
     }
+    let mut file = BufReader::new(file);
+    let mut tools = match &evidence.run {
+        Some(run) => {
+            // The membership can follow the opener. Use its timestamp without widening replay.
+            WatcherToolState::for_native_claude_run(read_opener_timestamp(
+                &mut file, run.start, end,
+            ))
+        }
+        None => WatcherToolState::new(),
+    };
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(start))
         .map_err(|e| e.to_string())?;
-    (&file)
-        .take(end - start)
+    file.take(end - start)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 != end - start {
@@ -117,11 +149,7 @@ fn read_run(
     if !buffer.ends_with('\n') {
         buffer.push('\n');
     }
-    use crate::services::discord::tmux::tmux_output_stream::{
-        WatcherToolState, process_watcher_lines,
-    };
     let mut state = crate::services::session_backend::StreamLineState::new();
-    let mut tools = WatcherToolState::new();
     let mut body = String::new();
     while !buffer.is_empty() {
         let before = buffer.len();
@@ -135,6 +163,17 @@ fn read_run(
         }
     }
     Ok((body, tools.transcript_events))
+}
+
+fn read_opener_timestamp(
+    file: &mut BufReader<std::fs::File>,
+    start: u64,
+    end: u64,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut line = Vec::new();
+    file.take(end - start).read_until(b'\n', &mut line).ok()?;
+    claude_transcript_line_timestamp(&serde_json::from_slice(&line).ok()?)
 }
 
 /// The run's own session becomes the channel's stored and cached provider selector, as a bridge

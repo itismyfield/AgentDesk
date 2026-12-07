@@ -22,6 +22,8 @@ class PrNextestTest(Fixture):
         self.enterContext(mock.patch.dict(os.environ, {
             "GITHUB_HEAD_REF": "topic", "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1",
             "PR_HEAD_SHA": SHA, "GITHUB_STEP_SUMMARY": str(self.dir / "job-summary.md"),
+            "ADK_CI_PR_WORKERS": "", "ADK_CI_WORKER_MODE": "",
+            "ADK_CI_HOSTED_WORKERS": "", "ADK_CI_WSL_WORKERS": "",
         }))
         self.base = self.enterContext(mock.patch(
             "nextest_required.comparison_base", return_value=("merge", SHA)))
@@ -29,15 +31,19 @@ class PrNextestTest(Fixture):
         self.selector = self.enterContext(mock.patch(
             "nextest_scope.select_scope", return_value=ScopeSelection("scope", "fixture", frozenset(SCOPE))))
 
-    def pr_plan(self):
+    def pr_plan(self, names=NAMES, workers=2):
         rc, err = self.run_cli(
-            "plan", "--universe", self.write("list.json", nextest_list(NAMES)), "--archive", self.archive,
-            "--workers", 2, "--sha", SHA, "--scope", "linux-lib", "--base-config", self.dir / "base.toml",
+            "plan", "--universe", self.write("list.json", nextest_list(names)), "--archive", self.archive,
+            "--workers", workers, "--sha", SHA, "--scope", "linux-lib", "--base-config", self.dir / "base.toml",
             "--retry-policy", self.dir / "empty.toml", "--output", self.dir / "plan",
             "--pr-scope", self.dir / "matrix", *[value for pair in BUILD.items() for value in pair],
         )
         self.assertEqual(rc, 0, err)
         return nci.load_plan(self.dir / "plan/plan.json")
+
+    def matrices(self):
+        lines = (self.dir / "matrix").read_text().splitlines()
+        return {key: json.loads(value) for key, value in (line.split("=", 1) for line in lines)}
 
     def observe(self, scope_result="success", full_result="failure"):
         report = self.dir / "scope-observation.json"
@@ -56,7 +62,10 @@ class PrNextestTest(Fixture):
         phase = [{tuple(t) for w in workers for t in w["tests"]}
                  for workers in (plan["workers"][:count], plan["workers"][count:])]
         self.assertEqual(phase, [SCOPE, {(BIN, name) for name in NAMES} - SCOPE])
-        self.assertEqual((self.dir / "matrix").read_text(), "scope_workers=[0,1]\nfull_workers=[2,3]\n")
+        self.assertEqual(self.matrices(), {
+            "scope_workers": [{"worker": 0, "runs_on": "ubuntu-latest"}, {"worker": 1, "runs_on": "adk-test"}],
+            "full_workers": [{"worker": 2, "runs_on": "ubuntu-latest"}, {"worker": 3, "runs_on": "adk-test"}],
+        })
         self.assertEqual(self.selector.call_args.kwargs["core_ids"], CORE)
         diff_args = (
             "base-diff", "--plan", self.dir / "plan/plan.json", "--baseline", self.dir / "base/plan.json",
@@ -72,14 +81,55 @@ class PrNextestTest(Fixture):
         self.assertIn("does not match the full plan", err)
 
     def test_landing_batch_bypasses_git_and_selector_and_gets_full_sweep(self):
-        with mock.patch.dict(os.environ, {"GITHUB_HEAD_REF": "land/batch-example"}):
-            plan = self.pr_plan()
+        names = [f"m::t{i}" for i in range(24)]
+        with mock.patch.dict(os.environ, {
+            "GITHUB_HEAD_REF": "land/batch-example", "ADK_CI_PR_WORKERS": "100",
+            "ADK_CI_HOSTED_WORKERS": "13", "ADK_CI_WSL_WORKERS": "2",
+        }):
+            plan = self.pr_plan(names, workers=12)
         self.assertEqual(plan["pr_scope"], {"mode": "full", "reason": "landing-batch", "scope_workers": 0})
+        matrix = self.matrices()
+        self.assertEqual(matrix["scope_workers"], [])
+        full = matrix["full_workers"]
+        self.assertEqual([row["worker"] for row in full], list(range(20)))
+        self.assertEqual([row["runs_on"] for row in full], ["ubuntu-latest"] * 13 + ["adk-test"] * 5 + ["adk-wsl-test"] * 2)
         for ignored in (self.base, self.core, self.selector):
             ignored.assert_not_called()
-        self.worker_artifacts(plan)
+        artifacts = self.dir / "artifacts"
+        self.worker_artifacts(plan, results=artifacts.name)
+        for i in (row["worker"] for row in full):
+            (artifacts / f"worker-{i}").rename(artifacts / f"nextest-worker-{i}-attempt-1")
+        rc, err = self.run_cli("collect-results", "--plan", self.dir / "plan/plan.json",
+                               "--artifacts", artifacts, "--output", self.dir / "results")
+        self.assertEqual(rc, 0, err)
         rc, record = self.observe("skipped", "success")
         self.assertEqual((rc, record["scope_state"], record["full_state"]), (0, "not_run", "complete"))
+        self.assertEqual(json.loads((self.dir / "verdict.json").read_text())["totals"]["executed"], len(names))
+        (self.dir / "results/worker-19").rename(self.dir / "missing-worker-19")
+        rc, record = self.observe("skipped", "success")
+        self.assertEqual((rc, record["full_state"]), (1, "incomplete"))
+
+    def test_pr_worker_modes_select_only_supported_labels(self):
+        names = [f"m::t{i}" for i in range(24)]
+        for mode, labels in (
+            ("hosted", ["ubuntu-latest"] * 12),
+            ("self-hosted", ["adk-test"] * 12),
+            ("wsl", ["adk-wsl-test"] * 12),
+            ("unapproved-runner", ["ubuntu-latest"] * 6 + ["adk-test"] * 6),
+        ):
+            with self.subTest(mode=mode), mock.patch.dict(os.environ, {
+                "GITHUB_HEAD_REF": "land/batch-example", "ADK_CI_WORKER_MODE": mode,
+                "ADK_CI_PR_WORKERS": "invalid", "ADK_CI_HOSTED_WORKERS": "invalid",
+            }):
+                (self.dir / "matrix").unlink(missing_ok=True)
+                self.pr_plan(names, workers=12)
+                self.assertEqual([row["runs_on"] for row in self.matrices()["full_workers"]], labels)
+
+    def test_pr_worker_mode_accepts_surrounding_whitespace(self):
+        with mock.patch.dict(os.environ, {"ADK_CI_WORKER_MODE": " HOSTED "}):
+            self.pr_plan()
+        self.assertEqual({row["runs_on"] for rows in self.matrices().values() for row in rows},
+                         {"ubuntu-latest"})
 
     def test_missing_scope_results_fail_the_scope_worker(self):
         plan = self.pr_plan()

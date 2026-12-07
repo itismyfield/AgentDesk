@@ -153,19 +153,12 @@ export function buildCampaignLoopModel(
     return count;
   };
 
-  const hasOpenBefore = (stage: CanonicalStage): boolean => {
-    const orderIdx = MAINLINE_STAGES.indexOf(stage);
-    for (let i = 0; i < orderIdx; i += 1) {
-      if (openByStage[MAINLINE_STAGES[i]].length > 0) return true;
-    }
-    if (stage === "merge" && openByStage.repair.length > 0) return true;
-    return false;
-  };
-
   const steps: LoopStep[] = STAGE_ORDER.map((stage) => {
     const here = openByStage[stage];
-    const failedOrBlocked = here.filter((t) => t.status === "failed" || t.status === "blocked");
-    const running = here.filter((t) => t.status === "running");
+    const isHeldTask = (t: OverviewTask) =>
+      t.status === "failed" || t.status === "blocked" || (t.attention && !t.gate);
+    const failedOrBlocked = here.filter(isHeldTask);
+    const running = here.filter((t) => t.status === "running" && !isHeldTask(t));
     const gated = here.filter((t) => t.gate !== null);
     const passed = passedBeyond(stage);
 
@@ -193,17 +186,9 @@ export function buildCampaignLoopModel(
       const avg = running.reduce((acc, t) => acc + t.marker.ratio, 0) / running.length;
       progress = Math.min(0.92, Math.max(0.18, avg || 0.5));
     } else if (here.length > 0) {
-      if (passed > 0) {
-        status = "running";
-        progress = Math.min(0.9, Math.max(0.15, passed / tasks.length));
-      } else {
-        status = "queued";
-      }
-    } else if (passed > 0 && !hasOpenBefore(stage)) {
-      status = "done";
+      status = "queued";
     } else if (passed > 0) {
-      status = "running";
-      progress = Math.min(0.9, Math.max(0.2, passed / tasks.length));
+      status = "done";
     } else {
       status = "queued";
     }
@@ -444,51 +429,67 @@ export function buildCampaignPetriModel(
   }
 
   const createdPlaces = new Set<string>();
+  const orderedOpen = [...openTasks].sort(
+    (a, b) => (depthMemo.get(a.id) ?? 0) - (depthMemo.get(b.id) ?? 0),
+  );
 
-  // 1) Completed tasks in the selected graph become token-bearing input/output places (tokens: 1).
-  for (const task of selected) {
-    if (!isDone(task)) continue;
-    const pid = `place:${task.id}`;
-    const depth = depthMemo.get(task.id) ?? 0;
-    const col = depth * 2;
-    createdPlaces.add(pid);
-    places.push({
-      id: pid,
-      label: taskShortTitle(task, 22),
-      col,
-      row: nextRow(col),
-      tokens: 1,
-      kind: hasDependents.has(task.id) ? undefined : "end",
-    });
+  // Place completed predecessors right before the earliest open transition they feed so wires never leap across columns.
+  const minConsumerCol = new Map<string, number>();
+  for (const task of orderedOpen) {
+    const transCol = (depthMemo.get(task.id) ?? 0) * 2 + 1;
+    for (const depId of localDeps.get(task.id) ?? []) {
+      const prev = minConsumerCol.get(depId);
+      if (prev === undefined || transCol - 1 < prev) minConsumerCol.set(depId, transCol - 1);
+    }
   }
 
-  // 2) Open tasks become PetriTransitions wired to their predecessor places and output completion places.
-  for (const task of openTasks) {
+  // 1) Open tasks first so root in-place -> transition -> out-place stay aligned horizontally on the same row.
+  for (const task of orderedOpen) {
     const depth = depthMemo.get(task.id) ?? 0;
     const transCol = depth * 2 + 1;
     const outCol = depth * 2 + 2;
     const deps = localDeps.get(task.id) ?? [];
+    const transRow = nextRow(transCol);
 
     let inputPlaceIds: string[];
     if (deps.length > 0) {
+      for (const depId of deps) {
+        const pid = `place:${depId}`;
+        if (!createdPlaces.has(pid)) {
+          const depTask = allById.get(depId);
+          if (depTask && isDone(depTask)) {
+            const pCol = Math.max(0, minConsumerCol.get(depId) ?? depth * 2);
+            createdPlaces.add(pid);
+            places.push({
+              id: pid,
+              label: taskShortTitle(depTask, 22),
+              col: pCol,
+              row: nextRow(pCol),
+              tokens: 1,
+              kind: hasDependents.has(depId) ? undefined : "end",
+            });
+          }
+        }
+      }
       inputPlaceIds = deps.map((depId) => `place:${depId}`);
     } else {
-      // Check whether any unselected external dependency is still incomplete.
       const allDeps = fullDepsMap.get(task.id) ?? [];
       const externalBlocked = allDeps.some((depId) => {
         const ext = allById.get(depId);
         return ext ? !isDone(ext) : false;
       });
-      const held = task.status === "blocked" || task.status === "failed" || externalBlocked;
+      const held = task.status === "blocked" || task.status === "failed" || (task.attention && !task.gate) || externalBlocked;
       const readyId = `in:${task.id}`;
       const inCol = depth * 2;
+      const inRow = Math.max(nextRow(inCol), transRow);
+      rowCounterByCol.set(inCol, inRow + 1);
       places.push({
         id: readyId,
         label: held
           ? `${task.number ?? task.id} · ${tr("보류", "Held")}`
           : `${task.number ?? task.id} · ${tr("준비", "Ready")}`,
         col: inCol,
-        row: nextRow(inCol),
+        row: inRow,
         tokens: held ? 0 : 1,
       });
       createdPlaces.add(readyId);
@@ -498,11 +499,13 @@ export function buildCampaignPetriModel(
     const outId = `place:${task.id}`;
     if (!createdPlaces.has(outId)) {
       createdPlaces.add(outId);
+      const outRow = Math.max(nextRow(outCol), transRow);
+      rowCounterByCol.set(outCol, outRow + 1);
       places.push({
         id: outId,
         label: `${task.number ?? task.id} · ${tr("완료", "Done")}`,
         col: outCol,
-        row: nextRow(outCol),
+        row: outRow,
         tokens: 0,
         kind: hasDependents.has(task.id) ? undefined : "end",
       });
@@ -515,13 +518,30 @@ export function buildCampaignPetriModel(
         ? `${taskShortTitle(task, 20)} · ${gateLabel}`
         : taskShortTitle(task, 24),
       col: transCol,
-      row: nextRow(transCol),
+      row: transRow,
       inputs: inputPlaceIds,
       outputs: [outId],
       agent: task.agent ? { id: task.agent, name: task.agent } : undefined,
       person: gateLabel
         ? { name: tr(`${gateLabel} 승인 게이트`, `${gateLabel} approval gate`) }
         : undefined,
+    });
+  }
+
+  // 2) Any remaining completed tasks in selected (e.g. standalone completed sinks).
+  for (const task of selected) {
+    if (!isDone(task)) continue;
+    const pid = `place:${task.id}`;
+    if (createdPlaces.has(pid)) continue;
+    const pCol = Math.max(0, minConsumerCol.get(task.id) ?? (depthMemo.get(task.id) ?? 0) * 2);
+    createdPlaces.add(pid);
+    places.push({
+      id: pid,
+      label: taskShortTitle(task, 22),
+      col: pCol,
+      row: nextRow(pCol),
+      tokens: 1,
+      kind: hasDependents.has(task.id) ? undefined : "end",
     });
   }
 
@@ -588,14 +608,17 @@ export default function CampaignLoopPetriSection({
   tasks,
   tr,
   defaultMode = "loop",
+  forcedMode,
 }: {
   campaign?: Campaign;
   tasks: readonly CampaignTaskWithDeps[];
   tr: Tr;
   defaultMode?: CampaignLoopPetriMode;
+  forcedMode?: CampaignLoopPetriMode;
 }) {
   const panelId = useId();
-  const [mode, setMode] = useState<CampaignLoopPetriMode>(defaultMode);
+  const [innerMode, setMode] = useState<CampaignLoopPetriMode>(defaultMode);
+  const mode = forcedMode ?? innerMode;
 
   const loopModel = useMemo(
     () => buildCampaignLoopModel(tasks, campaign, tr),
@@ -616,8 +639,9 @@ export default function CampaignLoopPetriSection({
       aria-label={tr("재작업 루프 및 병렬 합류 게이트", "Rework loop and parallel join gates")}
       className="grid min-w-0 grid-cols-1 gap-3"
     >
+      {!forcedMode ? (
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0" style={TOUCH_SEGMENT_STYLE}>
+        <div className="min-w-0 max-w-full" style={TOUCH_SEGMENT_STYLE}>
           <SegmentedControl<CampaignLoopPetriMode>
             kind="tabs"
             size="lg"
@@ -653,6 +677,16 @@ export default function CampaignLoopPetriSection({
           </span>
         )}
       </div>
+      ) : (mode === "petri" && petriModel.clampedCount > 0 ? (
+        <div className="flex justify-end">
+          <span data-testid="campaign-petri-clamp-note" className="text-xs text-[var(--fg-muted)]">
+            {tr(
+              `주요 노드 ${MAX_PETRI_NODES}개 표시 · 외 ${petriModel.clampedCount}개 생략`,
+              `Showing ${MAX_PETRI_NODES} key tasks · ${petriModel.clampedCount} omitted`,
+            )}
+          </span>
+        </div>
+      ) : null)}
 
       <div id={`${panelId}-panel`} role="tabpanel" className="min-w-0 overflow-x-auto">
         {mode === "loop" ? (

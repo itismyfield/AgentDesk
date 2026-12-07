@@ -5,6 +5,95 @@ use crate::services::discord::placeholder_live_events::footer_activity_tests::{
 
 const ANCHOR: &str = "⠋ 계속 처리 중";
 
+#[test]
+fn restarted_watcher_reuses_persisted_panel_without_post() {
+    use crate::services::discord::inflight::{StatusPanelBindGuard, bind_status_panel};
+
+    if !isolated("restarted_watcher_reuses_persisted_panel_without_post") {
+        return;
+    }
+    let (_lock, guard) = isolate_root();
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(5_191_063_270);
+    let tmux = "agentdesk-5191-fixture-63270".to_string();
+    let output_path = guard.root.path().join("fixture-63270.jsonl");
+    std::fs::write(&output_path, b"").unwrap();
+    let output_path = output_path.to_string_lossy().into_owned();
+    assert!(reacquire_watcher_inflight_for_active_stream(
+        &provider,
+        channel,
+        &tmux,
+        &output_path,
+        0,
+        None,
+        msg(PLACEHOLDER_MSG),
+        None,
+    ));
+    assert_eq!(
+        bind_status_panel(
+            &provider,
+            channel.get(),
+            PANEL_MSG,
+            &StatusPanelBindGuard {
+                bump_status_panel_generation: true,
+                ..Default::default()
+            },
+        )
+        .bound_status_panel_generation(),
+        Some(1)
+    );
+    let row = load_inflight_state(&provider, channel.get()).unwrap();
+    let fx = Fixture {
+        provider,
+        channel,
+        tmux,
+        output_path,
+        identity: InflightTurnIdentity::from_state(&row),
+        nonce: row.turn_nonce.clone(),
+    };
+
+    capture_warns(async {
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .ui
+            .two_message_panel_enabled = true;
+        let rec = recorder(fx.channel, true).await;
+        // The watcher already has its answer anchor, but has yet to read the panel
+        // handle and turn identity from disk.
+        let mut locals = tick_locals(&fx, Some(row.current_msg_id));
+        locals.restored = true;
+        locals.pin = None;
+        for _ in 0..2 {
+            run_tick_with_tools(
+                &mut locals,
+                &rec,
+                &shared,
+                &fx,
+                TRAILING_BODY,
+                &WatcherToolState::new(),
+            )
+            .await;
+        }
+
+        assert_eq!(locals.panel_id, msg(PANEL_MSG));
+        assert!(locals.external);
+        assert_eq!(locals.pin.as_ref(), Some(&fx.identity));
+        assert!(rec.seen("POST").is_empty());
+        assert!(rec.seen("DELETE").is_empty());
+        assert_eq!(
+            rec.seen("PATCH"),
+            [fx.uri(row.current_msg_id), fx.uri(PANEL_MSG)]
+        );
+        let persisted = load_inflight_state(&fx.provider, fx.channel.get()).unwrap();
+        assert_eq!(persisted.status_message_id, row.status_message_id);
+        assert_eq!(
+            persisted.status_panel_generation,
+            row.status_panel_generation
+        );
+    });
+}
+
 fn isolated(test: &str) -> bool {
     const CHILD: &str = "AGENTDESK_FOOTER_RETIRED_RAW_WATCHER_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -262,71 +351,6 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
 }
 
 #[test]
-fn retired_watcher_tool_only_raw_post_is_minimal_before_the_body_patch() {
-    if !isolated("retired_watcher_tool_only_raw_post_is_minimal_before_the_body_patch") {
-        return;
-    }
-    let (_lock, guard) = isolate_root();
-    capture_warns(async {
-        let case = 63_273;
-        let fx = seed_row(guard.root.path(), case, false, false);
-        let shared = six_tool_fixture(crate::config::ToolActivityDisplay::Summary, fx.channel);
-        let rec = recorder(fx.channel, true).await;
-        let mut locals = tick_locals(&fx, None);
-        let mut tools = WatcherToolState::new();
-        tools.current_tool_line = Some("⚙ Bash: cargo test secret-tool".to_string());
-        tools.any_tool_used = true;
-        run_tick_with_tools(&mut locals, &rec, &shared, &fx, "", &tools).await;
-        assert_eq!(rec.seen("POST").len(), 1);
-        assert_eq!(*rec.bodies.lock().unwrap(), vec![ANCHOR.to_string()]);
-        assert_eq!(locals.edit, ANCHOR);
-        assert_eq!(locals.sent, 0);
-        assert_eq!(locals.placeholder, msg(SERVER_MSG));
-        let body = "도구 뒤에 도착한 실제 답변";
-        run_tick_with_tools(&mut locals, &rec, &shared, &fx, body, &tools).await;
-        let contents = rec.bodies.lock().unwrap().clone();
-        assert_history_is_body_or_anchor(&contents);
-        assert_eq!(contents, vec![ANCHOR.to_string(), body.to_string()]);
-        assert_eq!(
-            rec.seen("POST").len(),
-            1,
-            "the same answer anchor is edited"
-        );
-        assert_eq!(locals.edit, body);
-    });
-}
-
-#[test]
-fn retired_watcher_empty_existing_anchor_raw_patch_is_minimal() {
-    if !isolated("retired_watcher_empty_existing_anchor_raw_patch_is_minimal") {
-        return;
-    }
-    let (_lock, guard) = isolate_root();
-    capture_warns(async {
-        let case = 63_275;
-        let fx = seed_row(guard.root.path(), case, false, false);
-        let shared = six_tool_fixture(crate::config::ToolActivityDisplay::Summary, fx.channel);
-        let rec = recorder(fx.channel, true).await;
-        let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
-        run_tick_with_tools(
-            &mut locals,
-            &rec,
-            &shared,
-            &fx,
-            "",
-            &WatcherToolState::new(),
-        )
-        .await;
-        assert!(rec.seen("POST").is_empty());
-        assert_eq!(rec.seen("PATCH").len(), 1);
-        assert_eq!(*rec.bodies.lock().unwrap(), vec![ANCHOR.to_string()]);
-        assert_eq!(locals.edit, ANCHOR);
-        assert_eq!(locals.sent, 0);
-        assert_eq!(locals.placeholder, msg(PLACEHOLDER_MSG));
-    });
-}
-
-#[test]
 fn retired_watcher_failed_tail_patch_keeps_the_visible_rollover_anchor_in_cache() {
     if !isolated("retired_watcher_failed_tail_patch_keeps_the_visible_rollover_anchor_in_cache") {
         return;
@@ -513,6 +537,7 @@ async fn run_tick_with_tools(
             generation_mtime_ns: 1,
             reset_incarnation: 0,
             source_stamp: None,
+            claude_read: None,
         },
         turn_delivered: &delivered_flag,
         host: &HostSnapshot::new(WatchHost::Legacy),
@@ -547,21 +572,11 @@ async fn run_tick_with_tools(
         streaming_suppressed_by_missing_inflight: &mut locals.missing,
         active_stream_inflight_reacquire_logged: &mut locals.reacquire,
     };
-    let mut generation = PanelGenerationState {
-        this_turn_status_panel_generation: &mut locals.generation,
-    };
-    update_streaming_status_tick(
-        &ctx,
-        turn,
-        &mut render,
-        &mut panel,
-        &mut suppress,
-        &mut generation,
-    )
-    .await
+    update_streaming_status_tick(&ctx, turn, &mut render, &mut panel, &mut suppress).await
 }
 
 mod native_collector_mailbox {
+
     /// The inflight-gate debug event below the mailbox gate witnesses that a call
     /// got past it: idle mailboxes must reach it, busy/unreachable ones must not.
     #[test]

@@ -168,13 +168,15 @@ mod session_control_tests {
     fn provider_clear_behavior_documents_supported_reset_paths() {
         assert!(provider_clear_behavior(&ProviderKind::Claude).contains("/clear"));
         assert!(provider_clear_behavior(&ProviderKind::Codex).contains("managed process"));
-        assert!(provider_clear_behavior(&ProviderKind::OpenCode).contains("mailbox clear only"));
+        assert!(provider_clear_behavior(&ProviderKind::Grok).contains("mailbox clear only"));
     }
 
     #[test]
     fn fresh_teardown_fallback_tmux_name_matches_spawn_time_routine_label() {
+        const FIXTURE_THREAD_ID: &str = "100000000000000073";
+
         let provider = ProviderKind::Claude;
-        let mut routine = routine_with_thread("fresh", Some("1485506232256168011"));
+        let mut routine = routine_with_thread("fresh", Some(FIXTURE_THREAD_ID));
         routine.name = "Token Daily Report".to_string();
         routine.agent_id = Some("claude".to_string());
 
@@ -188,7 +190,7 @@ mod session_control_tests {
         assert_eq!(teardown_time, spawn_time);
 
         let old_channel_thread_fallback =
-            provider.build_tmux_session_name("1481478222-t1485506232256168011");
+            provider.build_tmux_session_name(&format!("1481478222-t{FIXTURE_THREAD_ID}"));
         assert_ne!(teardown_time, old_channel_thread_fallback);
     }
 

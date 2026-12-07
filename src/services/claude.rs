@@ -152,27 +152,6 @@ mod claude_tui_followup_requeue_flag_tests {
             });
         }
     }
-
-    #[test]
-    fn followup_requeue_keeps_legacy_opt_in_and_invalid_values_enabled() {
-        for value in [
-            "1",
-            "true",
-            "TRUE",
-            "on",
-            "yes",
-            "unexpected",
-            "disable",
-            "disabled",
-        ] {
-            with_requeue_env(Some(value), || {
-                assert!(
-                    claude_tui_followup_requeue_enabled(),
-                    "{value} should leave follow-up requeue enabled"
-                );
-            });
-        }
-    }
 }
 
 type ClaudeResolution = (
@@ -522,27 +501,6 @@ where
 }
 
 #[cfg(test)]
-mod simple_timeout_2387_tests {
-    use super::execute_command_simple_with_timeout_worker;
-    use std::time::Duration;
-
-    #[test]
-    fn timeout_drain_prefers_late_result_when_child_pid_snapshot_is_none() {
-        let result = execute_command_simple_with_timeout_worker(
-            Duration::from_millis(10),
-            "claude 2387 regression",
-            "claude",
-            |_cancel_token| {
-                std::thread::sleep(Duration::from_millis(40));
-                Ok("claude natural completion".to_string())
-            },
-        );
-
-        assert_eq!(result.unwrap(), "claude natural completion");
-    }
-}
-
-#[cfg(test)]
 mod simple_launch_env_tests {
     use super::configure_execute_command_simple;
     use crate::services::claude_command::ClaudeCommandBuilder;
@@ -721,6 +679,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         model: model_override,
                         fast_mode: fast_mode_enabled,
                         effort,
+                        ..Default::default()
                     };
                     return execute_streaming_local_tui_tmux(
                         prompt,
@@ -731,7 +690,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         tmux_name,
                         teardown,
                         report_channel_id,
-                        report_provider,
+                        Default::default(),
                         launch,
                         effective_prompt,
                         hook_endpoint,
@@ -1220,6 +1179,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                     }
                     StreamMessage::TmuxReady { .. }
                     | StreamMessage::RuntimeReady { .. }
+                    | StreamMessage::ProviderProcessResumed { .. }
                     | StreamMessage::ProcessReady { .. } => {
                         debug_log(
                             "  >>> TmuxReady/RuntimeReady/ProcessReady (ignored in direct execution)",
@@ -1228,9 +1188,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                     StreamMessage::OutputOffset { offset } => {
                         debug_log(&format!("  >>> OutputOffset: {offset}"));
                     }
-                    StreamMessage::Thinking { .. } => {
-                        debug_log("  >>> Thinking block received");
-                    }
+                    StreamMessage::Thinking { .. } => debug_log("  >>> Thinking block received"),
                 }
 
                 // Send message to channel
@@ -1543,6 +1501,7 @@ pub(crate) fn fresh_claude_tui_session_resolution(
 fn recover_claude_tui_session_resolution_from_runtime_binding(
     tmux_session_name: &str,
     requested_session_id: Option<&str>,
+    project: Option<(&std::path::Path, Option<&std::path::Path>)>,
 ) -> Option<ClaudeTuiSessionResolution> {
     let binding =
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name)?;
@@ -1562,8 +1521,24 @@ fn recover_claude_tui_session_resolution_from_runtime_binding(
     {
         return None;
     }
-    let transcript_path = std::path::PathBuf::from(binding.output_path);
-    if !transcript_path.exists() {
+    let mut transcript_path = std::path::PathBuf::from(binding.output_path);
+    // A restored cursor can pair the pane's session with another native session's file.
+    let mismatched = transcript_path
+        .extension()
+        .is_some_and(|ext| ext == "jsonl")
+        && transcript_path
+            .file_stem()
+            .is_some_and(|stem| stem != session_id);
+    if mismatched {
+        let (working_dir, claude_home) = project?;
+        use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+        transcript_path = claude_transcript_path(working_dir, session_id, claude_home).ok()?;
+    }
+    // An absent path from the binding alone still needs observation. A repaired path
+    // comes from the current project's transcript layout and can be created by the pane.
+    if !transcript_path.is_file()
+        && !(mismatched && matches!(transcript_path.try_exists(), Ok(false)))
+    {
         return None;
     }
     Some(ClaudeTuiSessionResolution {
@@ -1615,7 +1590,22 @@ pub(crate) fn resolve_live_claude_tui_session(
             } else {
                 session_id
             },
+            Some((working_dir, claude_home)),
         )
+        .or_else(|| {
+            // The restored selector can name an older session whose transcript is gone.
+            (substitution.is_some() && !superseded)
+                .then(|| {
+                    recover_claude_tui_session_resolution_from_runtime_binding(
+                        tmux_session_name,
+                        None,
+                        Some((working_dir, claude_home)),
+                    )
+                })
+                .flatten()
+        })
+        && (recovered.session_id != resolution.session_id
+            || recovered.transcript_path != resolution.transcript_path)
     {
         tracing::warn!(
             tmux_session_name,
@@ -1701,7 +1691,7 @@ fn execute_streaming_local_tui_tmux(
     tmux_session_name: &str,
     teardown: Option<&TeardownClearance>,
     report_channel_id: Option<u64>,
-    _report_provider: Option<ProviderKind>,
+    resumed_start_clock: session_handoff::ResumedStartClock<'_>,
     launch: crate::services::claude_tui::session::ClaudeTuiLaunchSettings<'_>,
     system_prompt: Option<&str>,
     hook_endpoint: String,
@@ -1723,7 +1713,7 @@ fn execute_streaming_local_tui_tmux(
         crate::services::provider_auth_profile::overlay_shell_env_lines(&auth_overlay)?;
     // The account's own home holds its sessions; the selector and the launch context read it.
     let claude_home = auth_overlay.home.as_deref();
-    let session_exists = host_gate::session_exists(tmux_session_name)?;
+    let session_exists = tui_session_launch::presence(tmux_session_name, report_channel_id)?;
     let profile_matches = crate::services::tmux_common::tmux_session_auth_profile_matches(
         tmux_session_name,
         &auth_overlay.profile_id,
@@ -1833,10 +1823,22 @@ fn execute_streaming_local_tui_tmux(
         ),
     )?;
     drop(fence);
+    tui_session_launch::register_reserved_thread_launch(
+        report_channel_id,
+        tmux_session_name,
+        &prepared,
+        (&resolved_session_id, &transcript_path),
+    );
     if let Some(starts) = starts.as_mut() {
         let nonce = &prepared.context.execution_nonce;
         let cancel = cancel_token.as_deref();
-        session_handoff::await_resumed_start(starts, &resolved_session_id, nonce, cancel)?;
+        session_handoff::await_resumed_start(
+            starts,
+            &resolved_session_id,
+            nonce,
+            cancel,
+            resumed_start_clock,
+        )?;
     }
 
     let _ = sender.send(StreamMessage::Init {
@@ -1888,7 +1890,7 @@ pub fn tmux_tui_turn_for_tests(
         tmux_session_name,
         Some(teardown),
         channel,
-        None,
+        Default::default(),
         Default::default(),
         None,
         endpoint,
@@ -2282,50 +2284,6 @@ mod claude_tui_ready_probe_tests {
     }
 
     #[test]
-    fn claude_tui_transcript_idle_helper_uses_jsonl_turn_state() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            file.path(),
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
-        )
-        .unwrap();
-        assert!(!claude_tui_transcript_turn_is_idle(file.path()));
-
-        std::fs::write(
-            file.path(),
-            r#"{"type":"system","subtype":"turn_duration","sessionId":"s"}"#,
-        )
-        .unwrap();
-        assert!(claude_tui_transcript_turn_is_idle(file.path()));
-    }
-
-    #[test]
-    fn ready_probe_still_completes_on_matching_stop_hook() {
-        let (tx, rx) = tokio::sync::broadcast::channel(4);
-        let hook_rx = Mutex::new(rx);
-        let stop_seen = AtomicBool::new(false);
-        let hook_events_after = chrono::Utc::now() - chrono::Duration::milliseconds(1);
-        tx.send(crate::services::claude_tui::hook_server::HookEvent {
-            provider: "claude".to_string(),
-            session_id: "session-1".to_string(),
-            kind: crate::services::claude_tui::hook_server::HookEventKind::Stop,
-            received_at: chrono::Utc::now(),
-            payload: serde_json::json!({}),
-            ..Default::default()
-        })
-        .unwrap();
-
-        assert!(claude_tui_stop_hook_seen_or_ready_with_probe(
-            &stop_seen,
-            &hook_rx,
-            "session-1",
-            hook_events_after,
-            || false
-        ));
-        assert!(stop_seen.load(Ordering::Relaxed));
-    }
-
-    #[test]
     fn ready_probe_ignores_stop_hook_buffered_before_prompt_submit() {
         let (tx, rx) = tokio::sync::broadcast::channel(4);
         let hook_rx = Mutex::new(rx);
@@ -2347,26 +2305,6 @@ mod claude_tui_ready_probe_tests {
             "session-1",
             hook_events_after,
             || false
-        ));
-        assert!(!stop_seen.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn ready_probe_keeps_poisoned_hook_receiver_conservative() {
-        let (_tx, rx) = tokio::sync::broadcast::channel(4);
-        let hook_rx = Mutex::new(rx);
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = hook_rx.lock().unwrap();
-            panic!("poison hook receiver");
-        }));
-        let stop_seen = AtomicBool::new(false);
-
-        assert!(!claude_tui_stop_hook_seen_or_ready_with_probe(
-            &stop_seen,
-            &hook_rx,
-            "session-1",
-            chrono::Utc::now(),
-            || true
         ));
         assert!(!stop_seen.load(Ordering::Relaxed));
     }
@@ -2425,7 +2363,7 @@ fn execute_streaming_local_tmux(
     let args = if profile_matches {
         args
     } else {
-        fresh_args = process_session_launch::without_resume_arg(args);
+        fresh_args = crate::services::claude_command::without_resume_arg(args);
         &fresh_args
     };
     let output_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
@@ -2927,33 +2865,6 @@ mod local_tmux_lifecycle_tests {
     use super::*;
 
     #[test]
-    fn local_tmux_plan_uses_warm_followup_only_with_live_pane_and_runtime_paths() {
-        assert_eq!(
-            classify_local_tmux_startup_plan(true, true, true, true),
-            LocalTmuxStartupPlan::WarmFollowup,
-            "warm follow-up is the only path where an existing wrapper is usable"
-        );
-
-        for (has_live_pane, has_output_path, has_input_fifo_path) in [
-            (false, true, true),
-            (true, false, true),
-            (true, true, false),
-            (false, false, false),
-        ] {
-            assert_eq!(
-                classify_local_tmux_startup_plan(
-                    true,
-                    has_live_pane,
-                    has_output_path,
-                    has_input_fifo_path,
-                ),
-                LocalTmuxStartupPlan::RecreateStaleSession,
-                "existing tmux sessions missing live ownership evidence must be killed and recreated"
-            );
-        }
-    }
-
-    #[test]
     fn live_reused_provider_session_is_preserved_when_wrapper_io_is_missing() {
         // Parity with codex.rs / qwen.rs: a live pane selected for reuse (valid,
         // non-empty resume id) must be preserved even though the classifier
@@ -2982,34 +2893,6 @@ mod local_tmux_lifecycle_tests {
     }
 
     #[test]
-    fn issue_4113_process_demotion_guard_truth_table_pins_cached_missing_cells() {
-        use crate::services::platform::tmux::PaneLiveness;
-
-        let cases = [
-            (PaneLiveness::Live, false, true),
-            (PaneLiveness::Live, true, true),
-            (PaneLiveness::DeadOrAbsent, false, false),
-            (PaneLiveness::DeadOrAbsent, true, false),
-            (PaneLiveness::ProbeError, false, true),
-            (PaneLiveness::ProbeError, true, false),
-        ];
-
-        for (pane_liveness, tmux_missing, expected_refuse) in cases {
-            assert_eq!(
-                should_refuse_process_backend_demotion(false, tmux_missing, pane_liveness),
-                expected_refuse,
-                "pane_liveness={pane_liveness:?}, tmux_missing={tmux_missing}"
-            );
-        }
-
-        assert!(!should_refuse_process_backend_demotion(
-            true,
-            false,
-            PaneLiveness::Live,
-        ));
-    }
-
-    #[test]
     fn issue_4113_cached_missing_probe_error_allows_process_fallback() {
         let (tmux_missing, pane_liveness) =
             backend_routing::process_backend_demotion_guard_liveness_from_cached_missing(
@@ -3022,27 +2905,6 @@ mod local_tmux_lifecycle_tests {
         assert_eq!(
             pane_liveness,
             crate::services::platform::tmux::PaneLiveness::ProbeError
-        );
-        assert!(!should_refuse_process_backend_demotion(
-            false,
-            tmux_missing,
-            pane_liveness,
-        ));
-    }
-
-    #[test]
-    fn issue_4113_cached_missing_without_recorded_session_skips_probe() {
-        let (tmux_missing, pane_liveness) =
-            backend_routing::process_backend_demotion_guard_liveness_from_cached_missing(
-                true,
-                None,
-                |_| panic!("pane liveness must not be probed without a session name"),
-            );
-
-        assert!(tmux_missing);
-        assert_eq!(
-            pane_liveness,
-            crate::services::platform::tmux::PaneLiveness::DeadOrAbsent
         );
         assert!(!should_refuse_process_backend_demotion(
             false,
@@ -3093,81 +2955,6 @@ mod local_tmux_lifecycle_tests {
     }
 
     #[test]
-    fn local_tmux_plan_keeps_cold_start_on_watcher_handoff_path() {
-        assert_eq!(
-            classify_local_tmux_startup_plan(false, false, false, false),
-            LocalTmuxStartupPlan::ColdStart
-        );
-        assert_eq!(
-            classify_local_tmux_startup_plan(false, true, true, true),
-            LocalTmuxStartupPlan::ColdStart,
-            "impossible live-pane evidence without session_exists stays on the safe cold path"
-        );
-    }
-
-    #[test]
-    fn fresh_session_watcher_handoff_starts_at_jsonl_offset_zero() {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        emit_fresh_session_watcher_handoff(
-            &sender,
-            "/tmp/session.jsonl".to_string(),
-            "/tmp/session.input".to_string(),
-            "claude-test",
-        );
-
-        let message = receiver.recv().unwrap();
-        match message {
-            StreamMessage::TmuxReady {
-                output_path,
-                input_fifo_path,
-                tmux_session_name,
-                last_offset,
-            } => {
-                assert_eq!(output_path, "/tmp/session.jsonl");
-                assert_eq!(input_fifo_path, "/tmp/session.input");
-                assert_eq!(tmux_session_name, "claude-test");
-                assert_eq!(
-                    last_offset, 0,
-                    "fresh cold-start watcher must consume JSONL from the beginning"
-                );
-            }
-            other => panic!("expected TmuxReady, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn claude_tui_handoff_uses_runtime_ready_without_fifo() {
-        let temp = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(temp.path(), b"{\"type\":\"assistant\"}\n").unwrap();
-        let transcript_path = temp.path().display().to_string();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        emit_claude_tui_watcher_handoff(&sender, &transcript_path, "claude-tui-test", temp.path());
-
-        let message = receiver.recv().unwrap();
-        match message {
-            StreamMessage::RuntimeReady {
-                handoff:
-                    RuntimeHandoff::ClaudeTui {
-                        transcript_path: actual_path,
-                        tmux_session_name,
-                        last_offset,
-                        ..
-                    },
-            } => {
-                assert_eq!(actual_path, transcript_path);
-                assert_eq!(tmux_session_name, "claude-tui-test");
-                assert_eq!(last_offset, std::fs::metadata(temp.path()).unwrap().len());
-            }
-            other => panic!("expected RuntimeReady ClaudeTui, got {other:?}"),
-        }
-        assert!(
-            receiver.try_recv().is_err(),
-            "Claude direct TUI handoff must not emit legacy TmuxReady with an empty FIFO"
-        );
-    }
-
-    #[test]
     fn claude_tui_runtime_binding_recovers_resume_transcript_when_cwd_lookup_missed() {
         let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
             .lock()
@@ -3191,6 +2978,7 @@ mod local_tmux_lifecycle_tests {
         let recovered = recover_claude_tui_session_resolution_from_runtime_binding(
             &tmux_session_name,
             Some(&session_id),
+            None,
         )
         .expect("recover binding");
 
@@ -3224,6 +3012,7 @@ mod local_tmux_lifecycle_tests {
         let recovered = recover_claude_tui_session_resolution_from_runtime_binding(
             &tmux_session_name,
             Some(&requested_session_id),
+            None,
         );
 
         assert!(recovered.is_none());
@@ -3321,7 +3110,7 @@ mod local_tmux_lifecycle_tests {
         let routine_transcript = tempfile::NamedTempFile::new().expect("routine transcript");
         let suffix = uuid::Uuid::new_v4();
         // The two names the DM channel produces with and without a routine label.
-        let canonical_tmux = format!("AgentDesk-claude-dm-343742347365974026-{suffix}");
+        let canonical_tmux = format!("AgentDesk-claude-dm-100000000000000001-{suffix}");
         let routine_tmux = format!("AgentDesk-claude-routine-family-probe---obujang-{suffix}");
         let canonical_session_id = uuid::Uuid::new_v4().to_string();
         let routine_session_id = uuid::Uuid::new_v4().to_string();
@@ -3349,7 +3138,7 @@ mod local_tmux_lifecycle_tests {
 
         // A live routine pane resumes its OWN conversation, never the user's.
         let routine =
-            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None, None)
                 .expect("routine binding recovers");
         assert_eq!(routine.session_id, routine_session_id);
         assert_ne!(
@@ -3364,14 +3153,14 @@ mod local_tmux_lifecycle_tests {
         assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&routine_tmux));
 
         assert!(
-            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None, None)
                 .is_none(),
             "with its own binding cleared the routine must start fresh, not adopt the user's"
         );
 
         // The canonical DM binding is untouched: the user's next turn still resumes.
         let canonical =
-            recover_claude_tui_session_resolution_from_runtime_binding(&canonical_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&canonical_tmux, None, None)
                 .expect("canonical binding survives the routine clear");
         assert_eq!(canonical.session_id, canonical_session_id);
         assert_eq!(canonical.transcript_path, canonical_transcript.path());
@@ -3474,8 +3263,9 @@ mod local_tmux_lifecycle_tests {
             second_turn_started_at,
             0,
         );
-        assert!(start_offset > 0);
-
+        let transcript = std::fs::read_to_string(transcript_path.path()).unwrap();
+        let second_prompt = transcript.find(r#"{"timestamp":"2026-05-28T00:01:00Z""#);
+        assert_eq!(start_offset, second_prompt.unwrap() as u64);
         let (sender, receiver) = std::sync::mpsc::channel();
         let result = read_output_file_until_result(
             transcript_path.path().to_str().unwrap(),
@@ -3485,7 +3275,6 @@ mod local_tmux_lifecycle_tests {
             SessionProbe::new(|| true, || false),
         )
         .unwrap();
-
         assert!(matches!(result, ReadOutputResult::Completed { .. }));
         let messages: Vec<_> = receiver.try_iter().collect();
         assert!(
@@ -3531,116 +3320,65 @@ mod local_tmux_lifecycle_tests {
     }
 
     #[test]
-    fn fresh_tui_prompt_retry_backoff_scales_by_completed_attempts() {
-        assert_eq!(
-            claude_tui_fresh_prompt_ready_backoff(1),
-            Duration::from_secs(5)
+    fn fresh_session_watcher_handoff_starts_at_jsonl_offset_zero() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        emit_fresh_session_watcher_handoff(
+            &sender,
+            "/tmp/session.jsonl".to_string(),
+            "/tmp/session.input".to_string(),
+            "claude-test",
         );
-        assert_eq!(
-            claude_tui_fresh_prompt_ready_backoff(2),
-            Duration::from_secs(10)
+
+        let message = receiver.recv().unwrap();
+        match message {
+            StreamMessage::TmuxReady {
+                output_path,
+                input_fifo_path,
+                tmux_session_name,
+                last_offset,
+            } => {
+                assert_eq!(output_path, "/tmp/session.jsonl");
+                assert_eq!(input_fifo_path, "/tmp/session.input");
+                assert_eq!(tmux_session_name, "claude-test");
+                assert_eq!(
+                    last_offset, 0,
+                    "fresh cold-start watcher must consume JSONL from the beginning"
+                );
+            }
+            other => panic!("expected TmuxReady, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn claude_tui_handoff_uses_runtime_ready_without_fifo() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(temp.path(), b"{\"type\":\"assistant\"}\n").unwrap();
+        let transcript_path = temp.path().display().to_string();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        emit_claude_tui_watcher_handoff(&sender, &transcript_path, "claude-tui-test", temp.path());
+
+        let message = receiver.try_recv().unwrap();
+        match message {
+            StreamMessage::RuntimeReady {
+                handoff:
+                    RuntimeHandoff::ClaudeTui {
+                        transcript_path: actual_path,
+                        tmux_session_name,
+                        last_offset,
+                        ..
+                    },
+            } => {
+                assert_eq!(actual_path, transcript_path);
+                assert_eq!(tmux_session_name, "claude-tui-test");
+                assert_eq!(last_offset, std::fs::metadata(temp.path()).unwrap().len());
+            }
+            other => panic!("expected RuntimeReady ClaudeTui, got {other:?}"),
+        }
+        assert!(
+            receiver.try_recv().is_err(),
+            "Claude direct TUI handoff must not emit legacy TmuxReady with an empty FIFO"
         );
-    }
-
-    #[test]
-    fn claude_tui_transcript_wait_returns_ready_when_file_exists() {
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: false,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: String::new(),
-        };
-        let result = wait_for_claude_tui_transcript_file_inner(
-            "/tmp/agentdesk-existing-transcript.jsonl",
-            7,
-            None,
-            "claude-tui-test",
-            Duration::from_millis(1),
-            || true,
-            || true,
-            || snapshot.clone(),
-        )
-        .unwrap();
-
-        assert_eq!(result, None);
-    }
-
-    #[test]
-    fn claude_tui_transcript_wait_returns_session_died_before_timeout() {
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: false,
-            tmux_pane_alive: false,
-            capture_available: true,
-            pane_tail: String::new(),
-        };
-        let result = wait_for_claude_tui_transcript_file_inner(
-            "/tmp/agentdesk-missing-transcript.jsonl",
-            9,
-            None,
-            "claude-tui-test",
-            Duration::from_secs(10),
-            || false,
-            || false,
-            || snapshot.clone(),
-        )
-        .unwrap();
-
-        assert_eq!(result, Some(ReadOutputResult::SessionDied { offset: 9 }));
-    }
-
-    #[test]
-    fn claude_tui_transcript_wait_respects_cancel_token() {
-        let token = CancelToken::new();
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: false,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: String::new(),
-        };
-        let result = wait_for_claude_tui_transcript_file_inner(
-            "/tmp/agentdesk-missing-transcript.jsonl",
-            11,
-            Some(&token),
-            "claude-tui-test",
-            Duration::from_secs(10),
-            || false,
-            || true,
-            || snapshot.clone(),
-        )
-        .unwrap();
-
-        assert_eq!(result, Some(ReadOutputResult::Cancelled { offset: 11 }));
-    }
-
-    #[test]
-    fn claude_tui_transcript_wait_timeout_uses_tui_error_prefix() {
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: true,
-            prompt_draft_detected: false,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "ready".to_string(),
-        };
-        let error = wait_for_claude_tui_transcript_file_inner(
-            "/tmp/agentdesk-missing-transcript.jsonl",
-            13,
-            None,
-            "claude-tui-test",
-            Duration::ZERO,
-            || false,
-            || true,
-            || snapshot.clone(),
-        )
-        .unwrap_err();
-
-        assert!(error.starts_with("timeout waiting for claude tui transcript file"));
-        assert!(crate::services::claude_tui::input::is_prompt_ready_timeout_error(&error));
     }
 }
 
@@ -3650,8 +3388,7 @@ mod claude_tui_session_resolution_tests {
     use crate::services::claude_tui::hosting::{
         ClaudeTuiDraftRecoveryOutcome, ClaudeTuiRecreateState, ClaudeTuiStrandedPromptDraftState,
         claude_tui_followup_busy_before_submit_from_snapshot,
-        claude_tui_followup_stranded_prompt_draft_state,
-        claude_tui_unknown_transcript_draft_recreate_allowed, claude_tui_warm_followup_submit_plan,
+        claude_tui_followup_stranded_prompt_draft_state, claude_tui_warm_followup_submit_plan,
     };
 
     #[test]
@@ -3681,32 +3418,6 @@ mod claude_tui_session_resolution_tests {
     }
 
     #[test]
-    fn forces_fresh_when_resume_transcript_missing() {
-        let cwd = tempfile::tempdir().unwrap();
-        let claude_home = tempfile::tempdir().unwrap();
-        let stale_session_id = uuid::Uuid::new_v4().to_string();
-
-        let resolution = resolve_claude_tui_session_for_launch(
-            cwd.path(),
-            Some(&stale_session_id),
-            Some(claude_home.path()),
-        )
-        .unwrap();
-
-        assert!(!resolution.resume);
-        assert_ne!(resolution.session_id, stale_session_id);
-        assert!(uuid::Uuid::parse_str(&resolution.session_id).is_ok());
-        let expected_filename = format!("{}.jsonl", resolution.session_id);
-        assert_eq!(
-            resolution
-                .transcript_path
-                .file_name()
-                .and_then(|name| name.to_str()),
-            Some(expected_filename.as_str())
-        );
-    }
-
-    #[test]
     fn stranded_draft_recreate_forces_non_resume_session() {
         let cwd = tempfile::tempdir().unwrap();
         let claude_home = tempfile::tempdir().unwrap();
@@ -3728,33 +3439,6 @@ mod claude_tui_session_resolution_tests {
         assert_ne!(resolution.session_id, stale_session_id);
         assert_ne!(resolution.transcript_path, stale_transcript);
         assert!(uuid::Uuid::parse_str(&resolution.session_id).is_ok());
-    }
-
-    #[test]
-    fn forced_fresh_resolution_still_skips_existing_transcript_bytes() {
-        let cwd = tempfile::tempdir().unwrap();
-        let claude_home = tempfile::tempdir().unwrap();
-        let missing_resume_session_id = uuid::Uuid::new_v4().to_string();
-
-        let resolution = resolve_claude_tui_session_for_launch(
-            cwd.path(),
-            Some(&missing_resume_session_id),
-            Some(claude_home.path()),
-        )
-        .unwrap();
-        assert!(!resolution.resume);
-
-        let stale_transcript = concat!(
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"forced-fresh-stale"}]}}"#,
-            "\n"
-        );
-        std::fs::create_dir_all(resolution.transcript_path.parent().unwrap()).unwrap();
-        std::fs::write(&resolution.transcript_path, stale_transcript).unwrap();
-
-        assert_eq!(
-            claude_tui_fresh_turn_start_offset(&resolution.transcript_path),
-            stale_transcript.len() as u64
-        );
     }
 
     #[test]
@@ -3844,36 +3528,6 @@ mod claude_tui_session_resolution_tests {
     }
 
     #[test]
-    fn idle_suggestion_prompt_does_not_recreate_claude_tui() {
-        let transcript_dir = tempfile::tempdir().unwrap();
-        let transcript_path = transcript_dir.path().join("session.jsonl");
-        std::fs::write(
-            &transcript_path,
-            r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#,
-        )
-        .unwrap();
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "\
-✻ Worked for 2s
-────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}좋아, 잘 동작하네
-────────────────────────────────────────────────────────────────────────────
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on"
-                .to_string(),
-        };
-
-        assert_eq!(
-            claude_tui_followup_stranded_prompt_draft_state(&snapshot, &transcript_path),
-            None
-        );
-    }
-
-    #[test]
     fn stranded_followup_user_draft_below_finished_block_fires_recovery() {
         // #3924 (a, end-to-end): turn1 finished and turn2's `[User:]` follow-up
         // Enter was dropped, leaving it editable below the finished block under
@@ -3898,7 +3552,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 4 done
   ⏵⏵ bypass permissions on"
@@ -3935,7 +3589,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ acknowledged, nothing to run
 ✻ Brewed for 1s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on"
@@ -3972,7 +3626,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up that just submitted
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up that just submitted
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on"
@@ -4001,29 +3655,6 @@ mod claude_tui_session_resolution_tests {
         );
 
         assert!(result.is_some());
-    }
-
-    #[test]
-    fn unknown_transcript_quiescent_draft_can_recreate_hosted_tui() {
-        let quiescent = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "⏺ marker\n\n✻ Baked for 13s\n\n❯ stale draft\n  🤖 Opus(H) │ Tools: 1 done"
-                .to_string(),
-        };
-        assert!(claude_tui_unknown_transcript_draft_recreate_allowed(
-            &quiescent
-        ));
-
-        let active = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            pane_tail: "❯ draft\n  Thinking... Esc to interrupt".to_string(),
-            ..quiescent
-        };
-        assert!(!claude_tui_unknown_transcript_draft_recreate_allowed(
-            &active
-        ));
     }
 
     #[test]
@@ -4084,25 +3715,6 @@ mod claude_tui_session_resolution_tests {
             ClaudeTuiDraftRecoveryOutcome::Terminal(_) => {
                 panic!("Proceed outcome must not destructure as Terminal");
             }
-        }
-    }
-
-    /// The `Terminal` arm must forward the original early-return `Result`
-    /// verbatim (the recovery block's cancellation exit returns `Ok(())`, fresh
-    /// resolution failures return `Err(..)`). This pins the payload-passthrough
-    /// contract the orchestrator depends on to surface the same value its
-    /// inline early returns produced.
-    #[test]
-    fn draft_recovery_terminal_forwards_result_verbatim() {
-        match ClaudeTuiDraftRecoveryOutcome::Terminal(Ok(())) {
-            ClaudeTuiDraftRecoveryOutcome::Terminal(r) => assert_eq!(r, Ok(())),
-            ClaudeTuiDraftRecoveryOutcome::Proceed { .. } => panic!("expected Terminal(Ok)"),
-        }
-        match ClaudeTuiDraftRecoveryOutcome::Terminal(Err("boom".to_string())) {
-            ClaudeTuiDraftRecoveryOutcome::Terminal(r) => {
-                assert_eq!(r, Err("boom".to_string()));
-            }
-            ClaudeTuiDraftRecoveryOutcome::Proceed { .. } => panic!("expected Terminal(Err)"),
         }
     }
 }

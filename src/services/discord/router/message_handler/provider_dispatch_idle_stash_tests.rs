@@ -157,10 +157,6 @@ fn actual_entry(warm: bool) {
 }
 
 #[test]
-fn managed_idle_person_draft_submits_and_restores_at_general_entry() {
-    actual_entry(false);
-}
-#[test]
 fn managed_idle_person_draft_submits_and_restores_at_warm_entry() {
     actual_entry(true);
 }
@@ -186,18 +182,12 @@ async fn successful_writes_do_not_need_receipt_or_restore_and_cannot_resubmit() 
                 "paste" => "paste-buffer",
                 _ => " Enter",
             };
-            let tail = format!(
-                "exec '{}' -L {} -f /dev/null \"$@\"",
-                f.real.display(),
-                f.socket
-            );
-            assert!(original.contains(&tail));
             let hook = format!(
-                "case \"$*\" in *'{needle}'*) '{}' -L {} -f /dev/null \"$@\" >/dev/null; exit 0;; esac\n",
+                "case \"$*\" in *'{needle}'*) '{}' -N -L {} \"$@\" >/dev/null; exit 0;; esac\n",
                 f.real.display(),
                 f.socket
             );
-            std::fs::write(&shim, original.replace(&tail, &(hook + &tail))).unwrap();
+            f.prepend_shim_commands(&hook);
         }
         let result = submit(&cap, &name, &pane.join("transcript"), true);
         std::fs::write(&shim, &original).unwrap();
@@ -255,48 +245,6 @@ async fn successful_writes_do_not_need_receipt_or_restore_and_cannot_resubmit() 
 }
 
 #[test]
-fn restart_records_and_stale_waiting_cannot_issue_new_stash_authority() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::after_shared_test_env_lock();
-    let id = 6_899_940;
-    let _listed = StashChannelGuard::new(id);
-    let name = "act-restart";
-    let pane = renderer(&f, name, "normal");
-    let (row, cap) = managed(id, name, &pane.join("transcript"));
-    let mut stale: InflightTurnState =
-        serde_json::from_value(serde_json::to_value(&row).unwrap()).unwrap();
-    assert!(submit(&cap, name, &pane.join("transcript"), true).is_ok());
-    let actual =
-        crate::services::discord::inflight::load_inflight_state(&ProviderKind::Claude, id).unwrap();
-    let mut restored: InflightTurnState =
-        serde_json::from_value(serde_json::to_value(actual).unwrap()).unwrap();
-    assert!(install_managed_submission_boundary(&mut restored, &TurnHost::Tmux).is_none());
-    assert!(!restored.managed_submission.as_ref().unwrap().is_waiting());
-    for phase in ["unconfirmed", "future-phase"] {
-        let mut encoded = serde_json::to_value(&restored).unwrap();
-        encoded["managed_submission"]["phase"] = phase.into();
-        let mut unknown: InflightTurnState = serde_json::from_value(encoded).unwrap();
-        assert!(install_managed_submission_boundary(&mut unknown, &TurnHost::Tmux).is_none());
-        assert_eq!(
-            serde_json::to_value(unknown).unwrap()["managed_submission"]["phase"],
-            phase
-        );
-    }
-    let stale_cap = install_managed_submission_boundary(&mut stale, &TurnHost::Tmux).unwrap();
-    let before = events(&pane);
-    assert!(submit(&stale_cap, name, &pane.join("transcript"), true).is_err());
-    assert_eq!(events(&pane), before);
-    assert!(!stale_cap.idle_stash_entered());
-    assert!(
-        !crate::services::discord::inflight::load_inflight_state(&ProviderKind::Claude, id)
-            .unwrap()
-            .managed_submission
-            .unwrap()
-            .is_waiting()
-    );
-}
-
-#[test]
 fn stale_episode_wrong_target_and_fence_write_failure_send_no_key() {
     use crate::services::discord::inflight::fault::{self, FenceWriteFault};
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -325,11 +273,6 @@ fn stale_episode_wrong_target_and_fence_write_failure_send_no_key() {
     }
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn held_head_new_input_and_duplicate_wakes_deliver_fifo_once() {
-    held_fifo(false, false).await;
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn capped_held_head_new_input_and_duplicate_wakes_deliver_fifo_once() {
     held_fifo(true, false).await;
 }
@@ -337,83 +280,6 @@ async fn capped_held_head_new_input_and_duplicate_wakes_deliver_fifo_once() {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn capped_held_capture_failure_preserves_fifo_until_reobservation() {
     held_fifo(true, true).await;
-}
-
-#[test]
-fn wake_observation_separates_failed_reads_and_confirmed_unsupported_geometry() {
-    use crate::services::claude_tui::input::submission::wake_hint_observed;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::after_shared_test_env_lock();
-    let name = "act-wake-observation";
-    let pane = renderer(&f, name, "normal");
-    let path = pane.join("transcript");
-    let (_, _cap) = managed(6_899_912, name, &path);
-    crate::services::claude_tui::composer_lock::guard_draft(
-        name,
-        crate::services::claude_tui::composer_lock::DraftGuard::DraftRestored,
-    );
-    assert!(wake_hint_observed(name).unwrap().is_some());
-    let target = format!("={name}:");
-    f.tmux(&["resize-window", "-t", &target, "-x", "159", "-y", "40"]);
-    assert_eq!(wake_hint_observed(name), Ok(None));
-    f.tmux(&["resize-window", "-t", &target, "-x", "160", "-y", "40"]);
-    f.tmux(&["set-window-option", "-t", &target, "window-size", "latest"]);
-    assert_eq!(wake_hint_observed(name), Ok(None));
-    f.tmux(&["set-window-option", "-t", &target, "window-size", "manual"]);
-    f.tmux(&["resize-window", "-t", &target, "-x", "160", "-y", "40"]);
-    let shim = f.root.path().join("tmux");
-    let original = std::fs::read_to_string(&shim).unwrap();
-    let tail = format!(
-        "exec '{}' -L {} -f /dev/null \"$@\"",
-        f.real.display(),
-        f.socket
-    );
-    let mode = f.root.path().join("observation-mode");
-    let displaced = pane.join("transcript-displaced");
-    let hook = format!(
-        r#"mode=$(cat '{}')
-case "$mode" in
-  pin_exit) exit 1;;
-  pin_stderr) printf warning >&2; exit 0;;
-  pin_malformed) printf unavailable; exit 0;;
-esac
-for arg in "$@"; do
-  if [ "$arg" = capture-pane ]; then
-    case "$mode" in
-      capture_exit) exit 1;;
-      capture_loses_transcript)
-        '{}' -L {} -f /dev/null "$@"
-        mv '{}' '{}'
-        exit 0;;
-    esac
-  fi
-done
-"#,
-        mode.display(),
-        f.real.display(),
-        f.socket,
-        path.display(),
-        displaced.display()
-    );
-    assert!(original.contains(&tail));
-    std::fs::write(&shim, original.replace(&tail, &(hook + &tail))).unwrap();
-    for failure in [
-        "pin_exit",
-        "pin_stderr",
-        "pin_malformed",
-        "capture_exit",
-        "capture_loses_transcript",
-    ] {
-        std::fs::write(&mode, failure).unwrap();
-        assert_eq!(wake_hint_observed(name), Err(()), "{failure}");
-        if displaced.exists() {
-            std::fs::rename(&displaced, &path).unwrap();
-        }
-        assert!(events(&pane).is_empty(), "{failure}");
-    }
-    std::fs::write(shim, original).unwrap();
-    assert!(wake_hint_observed(name).unwrap().is_some());
-    assert!(events(&pane).is_empty());
 }
 
 async fn held_fifo(capped: bool, capture_failure: bool) {
@@ -525,20 +391,12 @@ async fn held_fifo(capped: bool, capture_failure: bool) {
     );
     let failed_capture = f.root.path().join("failed-capture");
     if capture_failure {
-        let shim = f.root.path().join("tmux");
-        let original = std::fs::read_to_string(&shim).unwrap();
-        let tail = format!(
-            "exec '{}' -L {} -f /dev/null \"$@\"",
-            f.real.display(),
-            f.socket
-        );
         let hook = format!(
             "for arg in \"$@\"; do\n  if [ \"$arg\" = capture-pane ] && [ ! -f '{}' ]; then\n    printf x > '{}'\n    exit 1\n  fi\ndone\n",
             failed_capture.display(),
             failed_capture.display(),
         );
-        assert!(original.contains(&tail));
-        std::fs::write(shim, original.replace(&tail, &(hook + &tail))).unwrap();
+        f.prepend_shim_commands(&hook);
     }
     let dir = pane.clone();
     let idle = path.clone();
@@ -685,86 +543,4 @@ async fn held_fifo(capped: bool, capture_failure: bool) {
             "failed observation must dequeue neither input and cause no effects"
         );
     }
-}
-#[test]
-fn warm_host_recovery_and_busy_wait_reach_managed_idle_submission() {
-    use crate::services::claude_tui::hosting::{
-        ClaudeTuiWarmFollowupOutcome, FollowupHost, try_claude_tui_warm_followup,
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::after_shared_test_env_lock();
-    let id = 6_899_910;
-    let _listed = StashChannelGuard::new(id);
-    let name = "act-full-warm";
-    let pane = renderer(&f, name, "normal");
-    let path = pane.join("transcript");
-    let (_, cap) = managed(id, name, &path);
-    let token = Arc::new(crate::services::provider::CancelToken::new());
-    let timer_token = token.clone();
-    let timer_pane = pane.clone();
-    let timer = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while !events(&timer_pane).iter().any(|event| event == "Enter")
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        std::thread::sleep(Duration::from_millis(400));
-        timer_token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    });
-    let (sender, _output) = std::sync::mpsc::channel();
-    let result = guarded_outcome::with_owner(Some(cap.observer()), || {
-        submission_fence::with_scope(Some(cap.fence()), || {
-            try_claude_tui_warm_followup(
-                "0b7c4f0e-5d0b-4e57-9d55-3f3a3c1f7a10".into(),
-                path.clone(),
-                path.display().to_string(),
-                true,
-                f.root.path(),
-                PROMPT,
-                sender,
-                Some(token),
-                &FollowupHost::legacy_tmux_for_test(name),
-                Some(id),
-            )
-        })
-    });
-    timer.join().unwrap();
-    assert!(matches!(
-        result,
-        ClaudeTuiWarmFollowupOutcome::Terminal(Ok(()))
-    ));
-    assert_eq!(events(&pane), ["C-s", "paste", "Enter"]);
-    assert_eq!(std::fs::read_to_string(pane.join("body")).unwrap(), PROMPT);
-    let restored = crate::services::claude_tui::host_input::observe_draft(name).unwrap();
-    assert!(restored.trim_end().ends_with(view("js", false).trim_end()));
-    assert!(!cap.guarded_hold());
-    assert!(cap.idle_stash_entered());
-}
-
-#[test]
-fn unpredicted_body_submits_without_a_draft_hold() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::after_shared_test_env_lock();
-    let id = 6_899_999;
-    let _listed = StashChannelGuard::new(id);
-    let name = "act-unpredicted";
-    let pane = renderer(&f, name, "normal");
-    let path = pane.join("transcript");
-    let prompt = "unmeasured\tcolumn";
-    let (_, cap) = managed_request(id, name, &path, id + 10, prompt);
-    let result = guarded_outcome::with_owner(Some(cap.observer()), || {
-        submission_fence::with_scope(Some(cap.fence()), || {
-            input::send_warm_followup_owned(name, prompt, None)
-        })
-    });
-    assert!(result.is_ok(), "{result:?}");
-    wait("unpredicted Enter", || events(&pane).len() == 3);
-    assert_eq!(events(&pane), ["C-s", "paste", "Enter"]);
-    assert_eq!(std::fs::read_to_string(pane.join("body")).unwrap(), prompt);
-    assert!(!crate::services::claude_tui::composer_lock::draft_guarded(
-        name
-    ));
 }

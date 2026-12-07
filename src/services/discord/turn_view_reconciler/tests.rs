@@ -80,6 +80,7 @@ fn persisted_record_with_version(
         identity_label: target.kind.identity_label().to_string(),
         token_hash: Some(shared.token_hash.clone()),
         start_attempt_id: None,
+        accept_attempt_id: None,
     }
 }
 
@@ -1275,7 +1276,6 @@ async fn cold_terminal_uses_persisted_pending_adder_identity_after_identity_chan
         snapshot_reactions(&cold, target),
         vec![expected('✅', "adder-bot")]
     );
-    cold.evict_finalized(target, &owner);
 }
 
 #[tokio::test]
@@ -1897,7 +1897,7 @@ async fn reg_7832_observed_busy_injection_keeps_plus_through_idle() {
     );
     assert_eq!(reconciler.pending_injected_count(target.channel_id), 1);
 
-    reconciler.clear_busy_injected(shared.clone(), target.channel_id);
+    reconciler.clear_busy_injected(shared.clone(), target.channel_id, false);
     tokio::time::timeout(time::Duration::from_secs(2), async {
         while !reconciler
             .ops()
@@ -1960,7 +1960,7 @@ async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
             .all(|op| !op.add || op.emoji != '⏳')
     );
     assert_eq!(reconciler.pending_injected_count(target.channel_id), 0);
-    reconciler.clear_busy_injected(shared.clone(), target.channel_id);
+    reconciler.clear_busy_injected(shared.clone(), target.channel_id, false);
     tokio::task::yield_now().await;
     assert_eq!(
         snapshot_reactions(reconciler, target),
@@ -2084,7 +2084,7 @@ async fn reg_7832_cleanup_retry_restores_observed_receipt_and_idle_completion() 
         vec![expected('➕', target.kind.identity_label())]
     );
 
-    reconciler.clear_busy_injected(shared.clone(), target.channel_id);
+    reconciler.clear_busy_injected(shared.clone(), target.channel_id, false);
     tokio::time::timeout(time::Duration::from_secs(2), async {
         while !reconciler
             .ops()

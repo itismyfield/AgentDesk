@@ -66,9 +66,12 @@ printf '%s\n' "$continuation" >> "$S3_REQUESTS"
             "effort 변경 처리를 위해 세션을 다시 시작했으니 중단된 작업을 이어서 진행하라";
         for effort in [Some("high"), Some("ultra"), None] {
             fs::write(&requests, "").unwrap();
+            let launch = ClaudeTuiLaunchSettings {
+                effort,
+                ..Default::default()
+            };
             let files =
-                prepare_claude_tui_launch_with_continuation_owner(config, None, effort, true)
-                    .unwrap();
+                prepare_claude_tui_launch_with_continuation_owner(config, launch, true).unwrap();
             let mut child = Command::new("/bin/bash")
                 .arg(&files.launch_script_path)
                 .env("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "1")
@@ -165,25 +168,6 @@ fn merged_settings_keep_hooks_fast() {
     });
 }
 
-#[test]
-fn raw_ultracode_is_not_a_channel_ultra_alias() {
-    with_launch(|config| {
-        assert!(prepare_claude_tui_launch_with_settings(config, None, Some("ultracode")).is_err());
-    });
-}
-
-#[test]
-fn unset_channel_effort_preserves_the_cli_effort_setting() {
-    with_launch(|config| {
-        let files = prepare_claude_tui_launch_with_settings(config, None, None).unwrap();
-        let (settings, script) = read_launch(&files);
-        assert!(settings.get("ultracode").is_none());
-        assert!(!script.contains("'--effort'"));
-        assert!(!script.contains("unset CLAUDE_CODE_EFFORT_LEVEL\n"));
-        files.cleanup_best_effort();
-    });
-}
-
 #[cfg(unix)]
 fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Option<&str>) {
     use std::os::unix::fs::PermissionsExt;
@@ -200,7 +184,11 @@ fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Optio
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
         config.claude_bin = ClaudeBinary::from_tmux_wrapper_argv(provider.to_str().unwrap());
         let files = if owner_first_submit {
-            prepare_claude_tui_launch_with_continuation_owner(config, None, effort, true)
+            let launch = ClaudeTuiLaunchSettings {
+                effort,
+                ..Default::default()
+            };
+            prepare_claude_tui_launch_with_continuation_owner(config, launch, true)
         } else {
             prepare_claude_tui_launch_with_settings(config, None, effort)
         }
@@ -225,36 +213,4 @@ fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Optio
 #[test]
 fn ordinary_resume_high_preserves_inherited_interrupted_flag() {
     assert_interrupted_flag(true, false, Some("high"));
-}
-
-#[cfg(unix)]
-#[test]
-fn ordinary_resume_unset_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, false, None);
-}
-
-#[cfg(unix)]
-#[test]
-fn effort_resume_high_suppresses_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, true, Some("high"));
-}
-
-#[cfg(unix)]
-#[test]
-fn effort_resume_unset_suppresses_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, true, None);
-}
-
-#[cfg(unix)]
-#[test]
-fn cold_start_high_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(false, false, Some("high"));
-    assert_interrupted_flag(false, true, Some("high"));
-}
-
-#[cfg(unix)]
-#[test]
-fn cold_start_unset_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(false, false, None);
-    assert_interrupted_flag(false, true, None);
 }

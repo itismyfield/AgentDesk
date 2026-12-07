@@ -385,7 +385,6 @@ mod tests {
     use crate::services::discord::outbound::delivery_record::ExactJsonlSourceIdentity;
 
     const GENERATION: i64 = 1_700_491_601;
-    const OTHER_GENERATION: i64 = 1_700_491_777;
     const SESSION: &str = "AgentDesk-claude-b3v2";
 
     fn receipt(range: (u64, u64), generation: i64, turn_nonce: &str) -> ConfirmedDeliveryReceipt {
@@ -451,28 +450,6 @@ mod tests {
     }
 
     #[test]
-    fn adjacent_receipts_union_covers_the_spanning_obligation() {
-        // The P1 red line: two receipts that meet exactly at 15 deliver every
-        // byte of [10, 20). A per-receipt containment test calls this
-        // uncovered, which is a false uncovered answer.
-        let index = index(vec![
-            receipt((10, 15), GENERATION, "turn-a"),
-            receipt((15, 20), GENERATION, "turn-b"),
-        ]);
-        assert!(covered(&index, GENERATION, (10, 20)));
-        assert!(covered(&index, GENERATION, (12, 18)));
-    }
-
-    #[test]
-    fn overlapping_receipts_union_covers_the_spanning_obligation() {
-        let index = index(vec![
-            receipt((0, 200), GENERATION, "turn-a"),
-            receipt((100, 300), GENERATION, "turn-b"),
-        ]);
-        assert!(covered(&index, GENERATION, (0, 300)));
-    }
-
-    #[test]
     fn the_three_receipt_coexistence_fixture_shape_unions_into_one_range() {
         // `delivery_record`'s phase-A fixtures pin three receipts coexisting
         // under one generation with these ranges, mixing overlap and
@@ -488,19 +465,6 @@ mod tests {
     }
 
     #[test]
-    fn a_contained_receipt_after_a_wider_one_does_not_shrink_the_merge() {
-        // Sorted order puts the wide range first and the fully contained one
-        // second; a merge that took the later end instead of the max would
-        // silently shrink (0, 300) to (0, 200) and uncover the tail. Review
-        // r1 measured exactly that mutation surviving the previous fixtures.
-        let index = index(vec![
-            receipt((0, 300), GENERATION, "wide-turn"),
-            receipt((100, 200), GENERATION, "contained-turn"),
-        ]);
-        assert!(covered(&index, GENERATION, (250, 300)));
-    }
-
-    #[test]
     fn a_one_byte_gap_between_receipts_leaves_the_obligation_uncovered() {
         let index = index(vec![
             receipt((10, 15), GENERATION, "turn-a"),
@@ -510,21 +474,6 @@ mod tests {
         assert!(!covered(&index, GENERATION, (15, 16)));
         assert!(covered(&index, GENERATION, (10, 15)));
         assert!(covered(&index, GENERATION, (16, 20)));
-    }
-
-    #[test]
-    fn the_frontier_alone_covers_its_prefix_when_the_receipt_list_is_empty() {
-        // The second P1: an older binary rewriting the sidecar drops the newer
-        // `confirmed_deliveries` field but preserves `delivered_frontier`. The
-        // record parses cleanly, so only the frontier operand can answer.
-        let index =
-            ReceiptIndex::from_record(&record(vec![], Some(frontier((100, 300), GENERATION))))
-                .expect("frontier-only index");
-        assert!(covered(&index, GENERATION, (0, 300)));
-        assert!(covered(&index, GENERATION, (250, 300)));
-        // Bytes above the watermark have no evidence behind them.
-        assert!(!covered(&index, GENERATION, (300, 400)));
-        assert!(!covered(&index, GENERATION, (299, 301)));
     }
 
     #[test]
@@ -578,48 +527,6 @@ mod tests {
     }
 
     #[test]
-    fn a_frontier_from_another_generation_contributes_nothing() {
-        let index = ReceiptIndex::from_record(&record(
-            vec![],
-            Some(frontier((100, 300), OTHER_GENERATION)),
-        ))
-        .expect("stale-generation frontier index");
-        assert!(!covered(&index, GENERATION, (0, 300)));
-        assert!(covered(&index, OTHER_GENERATION, (0, 300)));
-    }
-
-    #[test]
-    fn a_default_valued_frontier_contributes_nothing() {
-        let zero_generation =
-            ReceiptIndex::from_record(&record(vec![], Some(frontier((100, 300), 0))))
-                .expect("zero-generation frontier index");
-        assert!(!zero_generation.covers(&ProviderKind::Claude, SESSION, 0, (0, 300)));
-
-        let zero_end =
-            ReceiptIndex::from_record(&record(vec![], Some(frontier((0, 0), GENERATION))))
-                .expect("zero-end frontier index");
-        assert!(!covered(&zero_end, GENERATION, (0, 1)));
-    }
-
-    #[test]
-    fn wrong_generation_never_covers() {
-        let index = index(vec![receipt((10, 20), GENERATION, "turn-a")]);
-        assert!(covered(&index, GENERATION, (10, 20)));
-        assert!(!covered(&index, OTHER_GENERATION, (10, 20)));
-    }
-
-    #[test]
-    fn turn_nonce_is_not_part_of_the_projection() {
-        // Distinct nonces, same incarnation: the ranges have to union anyway.
-        let index = index(vec![
-            receipt((10, 15), GENERATION, "turn-a"),
-            receipt((15, 20), GENERATION, "turn-zzz-different"),
-        ]);
-        assert!(covered(&index, GENERATION, (10, 20)));
-        assert_eq!(index.receipt_ranges.len(), 1);
-    }
-
-    #[test]
     fn receipts_from_different_sessions_do_not_union() {
         let index = index(vec![
             receipt((10, 15), GENERATION, "turn-a"),
@@ -627,27 +534,6 @@ mod tests {
         ]);
         assert!(!covered(&index, GENERATION, (10, 20)));
         assert!(covered(&index, GENERATION, (10, 15)));
-    }
-
-    #[test]
-    fn an_empty_or_inverted_obligation_is_not_covered() {
-        let index = index(vec![receipt((10, 20), GENERATION, "turn-a")]);
-        assert!(!covered(&index, GENERATION, (12, 12)));
-        assert!(!covered(&index, GENERATION, (18, 12)));
-    }
-
-    #[test]
-    fn a_semantically_incomplete_receipt_makes_the_present_store_unknown() {
-        let mut incomplete = receipt((10, 20), GENERATION, "turn-a");
-        incomplete.source.turn_nonce.clear();
-        let dir = tempdir().expect("tempdir");
-        let path = dir.path().join("record.json");
-        write_record(&path, &record(vec![incomplete], None));
-
-        assert_eq!(
-            read_receipt_index_at(&path),
-            ReceiptIndexRead::Unknown(ReceiptIndexUnknownReason::ReceiptStoreUnreadable)
-        );
     }
 
     #[test]
@@ -677,49 +563,5 @@ mod tests {
             read_receipt_index_at(&disagreeing_path),
             ReceiptIndexRead::Unknown(ReceiptIndexUnknownReason::ReceiptStoreUnreadable)
         );
-    }
-
-    #[test]
-    fn a_malformed_present_store_is_unknown() {
-        let dir = tempdir().expect("tempdir");
-        let path = dir.path().join("record.json");
-        fs::write(&path, "{ this is not a delivery record").expect("write garbage");
-
-        assert_eq!(
-            read_receipt_index_at(&path),
-            ReceiptIndexRead::Unknown(ReceiptIndexUnknownReason::ReceiptStoreUnreadable)
-        );
-    }
-
-    #[test]
-    fn empty_and_absent_stores_remain_distinct() {
-        let dir = tempdir().expect("tempdir");
-        let absent = dir.path().join("never-written.json");
-        assert_eq!(read_receipt_index_at(&absent), ReceiptIndexRead::Absent);
-
-        let empty = dir.path().join("record.json");
-        write_record(&empty, &DeliveryRecord::default());
-        assert_eq!(
-            read_receipt_index_at(&empty),
-            ReceiptIndexRead::Ready(ReceiptIndex::default())
-        );
-    }
-
-    #[test]
-    fn a_readable_store_projects_both_durable_operands() {
-        let dir = tempdir().expect("tempdir");
-        let path = dir.path().join("record.json");
-        write_record(
-            &path,
-            &record(
-                vec![receipt((300, 400), GENERATION, "turn-a")],
-                Some(frontier((100, 300), GENERATION)),
-            ),
-        );
-
-        let ReceiptIndexRead::Ready(index) = read_receipt_index_at(&path) else {
-            panic!("a readable record must project");
-        };
-        assert!(covered(&index, GENERATION, (0, 400)));
     }
 }

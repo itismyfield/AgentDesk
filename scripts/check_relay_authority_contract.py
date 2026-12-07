@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import importlib.util
 import os
@@ -27,7 +28,7 @@ JUDGE_NEEDS = ("changes", "rust_build", "rust_tests", "test_evidence", RELAY_AUT
 FLOOR_COMMAND = 'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"'
 CONDITION3_MUTATION_SCRIPT = Path("scripts/run_relay_authority_mutations.sh")
 CONDITION3_MUTATION_COMMAND = f"bash {CONDITION3_MUTATION_SCRIPT}"
-RUST_REQUIRED_IF = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}"
+RUST_REQUIRED_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}"
 VERIFIED_RUST_SKIP = ("${{ steps.comment_only.outcome == 'success' && "
                       "steps.comment_only.outputs.comment_only == 'true' && "
                       "steps.comment_only.outputs.rust_tests_skip == 'true' && 'true' || 'false' }}")
@@ -37,6 +38,8 @@ CONDITION3_MUTATION_IF = (
     " || steps.mutation_wiring.outputs.wiring_changed != 'false'"
 )
 MUTATION_FILTER_STEP_ID = "mutation_paths"
+ROOT_BINARY = "agentdesk"
+PACKAGE_OPTION = "--package="
 SURFACE_GUARD_KINDS = ("mutation_row", "named_target", "entry_test", "known_gap")
 
 
@@ -51,6 +54,16 @@ class Lane:
     module: str
     command: tuple[str, ...]
     minimum: int
+
+
+    @property
+    def binary(self) -> str:
+        """The lib binary the command tests: `--package=<name>`, else the root package `cargo test` runs."""
+        return next((item[len(PACKAGE_OPTION):] for item in self.command if item.startswith(PACKAGE_OPTION)), ROOT_BINARY)
+
+    @property
+    def filters(self) -> list[str]:
+        return [item for item in self.command[2:] if not item.startswith("-")]
 
 
 @dataclass(frozen=True)
@@ -237,6 +250,8 @@ def load_active_lanes(
             raise ManifestError(f"active lane {name} must select --lib and may not use --all-targets")
         if "--" in command:
             raise ManifestError(f"active lane {name} command must omit the libtest separator")
+        if any(item in ("-p", "--package") for item in command):
+            raise ManifestError(f"active lane {name} must name its package as {PACKAGE_OPTION}<name>")
         filters = [item for item in command[2:] if not item.startswith("-")]
         if not filters:
             raise ManifestError(f"active lane {name} must contain an explicit test filter")
@@ -277,12 +292,18 @@ def mutation_filter_patterns(repo_root: Path) -> set[str]:
     raise ManifestError(f"workflow jobs.{RELAY_AUTHORITY_MUTATIONS_JOB} must keep its {MUTATION_FILTER_STEP_ID} filter")
 
 
-def lib_test_ids(repo_root: Path) -> set[str]:
-    """Lib tests a linux `cargo test --lib` compiles, read from the sources src/lib.rs reaches."""
+@functools.cache
+def compiled_tests(repo_root: Path, package: str | None = None) -> frozenset[str]:
+    """Lib tests a linux `cargo test --lib` (or `-p package`) compiles, read from the sources."""
     sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
     import rust_test_sources as sources
+    return frozenset(sources.compiled_lib_tests(repo_root, package=package))
+
+
+def lib_test_ids(repo_root: Path) -> set[str]:
+    """Lib tests a linux `cargo test --lib` compiles, read from the sources src/lib.rs reaches."""
     try:
-        return sources.compiled_lib_tests(repo_root)
+        return set(compiled_tests(repo_root))
     except (OSError, ValueError) as error:
         raise ManifestError(f"cannot read the lib test sources: {error}") from error
 
@@ -362,21 +383,38 @@ def _nextest_ci():
     return module
 
 
-def nextest_test_names(path: Path) -> list[str]:
-    """Runnable test names from an unfiltered `cargo nextest list --message-format json`."""
+def nextest_test_names(path: Path) -> list[tuple[str, str]]:
+    """Runnable (binary, name) IDs from an unfiltered `cargo nextest list --message-format json`."""
     reader = _nextest_ci()
     try:
         runnable, _ignored = reader.load_universe(path)
     except reader.PlanError as error:
         raise ManifestError(str(error)) from error
-    return sorted(name for _binary, name in runnable)
+    return sorted(runnable)
 
 
-def select_lane(lane: Lane, names: Sequence[str]) -> LaneResult:
-    """libtest selection: a test runs when its name contains any positional filter."""
-    filters = [item for item in lane.command[2:] if not item.startswith("-")]
-    selected = [name for name in names if any(item in name for item in filters)]
+def select_lane(lane: Lane, names: Sequence[str | tuple[str, str]]) -> LaneResult:
+    """libtest selection in the binary the command builds: a test runs when its name contains any filter.
+    A bare name belongs to the root binary."""
+    ids = [(ROOT_BINARY, item) if isinstance(item, str) else item for item in names]
+    selected = [name for binary, name in ids
+                if binary == lane.binary and any(item in name for item in lane.filters)]
     return LaneResult(lane, len(selected))
+
+
+def lane_source_failures(lanes: Sequence[Lane], repo_root: Path) -> list[str]:
+    """Each declared command, run as written, must compile at least its floor of tests from the sources."""
+    failures = []
+    for lane in lanes:
+        try:
+            ids = [(lane.binary, name)
+                   for name in compiled_tests(repo_root, None if lane.binary == ROOT_BINARY else lane.binary)]
+        except (OSError, ValueError, KeyError) as error:
+            failures.append(f"lane {lane.name}: cannot read the lib test sources: {error}")
+            continue
+        result = select_lane(lane, ids)
+        failures += [f"lane {lane.name} ({shell_join(lane.command)}): {failure}" for failure in failures_for(result)]
+    return failures
 
 
 def failures_for(result: LaneResult) -> list[str]:
@@ -435,6 +473,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"module={gap['module']}: {gap['reason']}"
         )
     if args.check_manifest:
+        if (repo_root / "Cargo.toml").is_file():
+            failures = lane_source_failures(lanes, repo_root)
+            for failure in failures:
+                print(f"ERROR: {failure}", file=sys.stderr)
+            if failures:
+                return 1
         return 0
     if args.nextest_list is None:
         print("ERROR: --nextest-list is required unless --check-manifest", file=sys.stderr)

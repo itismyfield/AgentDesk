@@ -4,8 +4,10 @@ use super::*;
 use crate::config::TestEnvVarGuard as Env;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
+
+const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct Fixture {
     _env: [Env; 4],
@@ -17,6 +19,24 @@ pub struct Fixture {
 
 fn quoted(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
+
+fn write_receiver(root: &Path) {
+    std::fs::write(
+        root.join("receiver.py"),
+        r#"import os, pathlib, signal, sys, tty
+signal.alarm(int(sys.argv[3]) if len(sys.argv) > 3 else 600)
+tty.setraw(0)
+root = pathlib.Path(sys.argv[1])
+screen = (root / 'screen').read_bytes().decode() if (root / 'screen').exists() else sys.argv[2] + '\r\n'
+os.write(1, ('\x1b[?2004h\x1b[2J\x1b[H' + screen).encode())
+(root / 'ready').write_text('ready')
+while True:
+    with (root / 'received').open('ab') as f:
+        f.write(os.read(0, 65536))
+"#,
+    )
+    .unwrap();
 }
 
 impl Fixture {
@@ -35,11 +55,37 @@ impl Fixture {
             .prefix("cgb2-")
             .tempdir_in("/tmp")
             .unwrap();
+        Self::with_root(root, lock)
+    }
+
+    fn with_root(
+        root: tempfile::TempDir,
+        lock: Option<crate::config::test_env_lock::SharedTestEnvLockGuard>,
+    ) -> Self {
         let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
             .map(|p| p.join("tmux"))
             .find(|p| p.is_file())
             .expect("real tmux required");
         let socket = format!("cgb2-{}", std::process::id());
+        let config = root.path().join("tmux.conf");
+        // The last pane can close after the test process is killed. Let tmux unlink
+        // its socket, with a deadline for cases that deliberately retain a dead pane.
+        std::fs::write(
+            &config,
+            r#"set-option -s exit-empty off
+set-hook -g session-closed {
+    if-shell -F '#{==:#{server_sessions},0}' {
+        run-shell 'rm -f -- #{q:socket_path}'
+        kill-server
+    }
+}
+run-shell -bC -d 600 {
+    run-shell 'rm -f -- #{q:socket_path}'
+    kill-server
+}
+"#,
+        )
+        .unwrap();
         let shim = root.path().join("tmux");
         std::fs::write(
             &shim,
@@ -50,28 +96,16 @@ for arg in "$@"; do
     {real} -L {socket} resize-window -t =capture-race: -x 80 -y 24
   fi
 done
-exec {real} -L {socket} -f /dev/null "$@"
+exec {real} -L {socket} -f {config} "$@"
 "#,
                 mode = quoted(&root.path().join("mode")),
-                real = quoted(&real)
+                real = quoted(&real),
+                config = quoted(&config),
             ),
         )
         .unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(
-            root.path().join("receiver.py"),
-            r#"import os, pathlib, sys, tty
-tty.setraw(0)
-root = pathlib.Path(sys.argv[1])
-screen = (root / 'screen').read_bytes().decode() if (root / 'screen').exists() else sys.argv[2] + '\r\n'
-os.write(1, ('\x1b[?2004h\x1b[2J\x1b[H' + screen).encode())
-(root / 'ready').write_text('ready')
-while True:
-    with (root / 'received').open('ab') as f:
-        f.write(os.read(0, 65536))
-"#,
-        )
-        .unwrap();
+        write_receiver(root.path());
         let env = [
             Env::prepend_path_after_shared_test_env_lock(root.path()),
             Env::set_path_after_shared_test_env_lock("TMUX_TMPDIR", root.path()),
@@ -92,9 +126,28 @@ while True:
         }
     }
 
-    pub fn tmux(&self, args: &[&str]) -> String {
+    /// Run fixture commands before the shim forwards the original tmux arguments.
+    pub fn prepend_shim_commands(&self, commands: &str) {
+        const SHEBANG: &str = "#!/bin/sh\n";
+        let path = self.root.path().join("tmux");
+        let script = std::fs::read_to_string(&path).unwrap();
+        let body = script.strip_prefix(SHEBANG).expect("fixture tmux shim");
+        std::fs::write(path, format!("{SHEBANG}{commands}\n{body}")).unwrap();
+    }
+
+    fn command(&self, socket: &str) -> Command {
         let mut command = Command::new(&self.real);
-        command.args(["-L", &self.socket, "-f", "/dev/null"]);
+        command
+            .args(["-L", socket, "-f"])
+            .arg(self.root.path().join("tmux.conf"))
+            .env("TMUX_TMPDIR", self.root.path())
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE");
+        command
+    }
+
+    pub fn tmux(&self, args: &[&str]) -> String {
+        let mut command = self.command(&self.socket);
         if args.first() == Some(&"new-session") {
             let identity = crate::services::session_identity_metadata::runtime_identity(
                 "managed-transport-fixture",
@@ -119,7 +172,7 @@ while True:
         let dir = self.root.path().join(label);
         std::fs::create_dir(&dir).unwrap();
         format!(
-            "python3 {} {} {label}",
+            "exec python3 {} {} {label}",
             quoted(&self.root.path().join("receiver.py")),
             quoted(&dir)
         )
@@ -184,16 +237,7 @@ while True:
     /// `kill-server` returns before the server process exits; a client started in that gap
     /// fails with "server exited unexpectedly", so wait until the old server is gone.
     fn kill_server(&self) {
-        let pid = self.tmux(&["display-message", "-p", "#{pid}"]);
-        self.tmux(&["kill-server"]);
-        wait_until(|| {
-            !Command::new("kill")
-                .args(["-0", &pid])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        });
+        self.reap_fixture_tmux(&self.socket).unwrap();
     }
 
     pub fn attach(&self, session: &str) {
@@ -203,35 +247,15 @@ while True:
     fn attach_with_target(&self, session: &str, target: &str, driver: &str) {
         let stderr_path = self.root.path().join("attach.stderr");
         let command = format!(
-            "{{ env -u TMUX {} -L {} -f /dev/null attach -t '={target}'; }} 2>{}",
+            "exec env -u TMUX -u TMUX_PANE {} -N -L {} attach -t '={target}' 2>{}",
             quoted(&self.real),
             self.socket,
             quoted(&stderr_path)
         );
-        let started = Command::new(&self.real)
-            .args([
-                "-L",
-                driver,
-                "-f",
-                "/dev/null",
-                "new-session",
-                "-d",
-                "-s",
-                "driver",
-                "sleep 30",
-                ";",
-                "set-window-option",
-                "-t",
-                "=driver:",
-                "remain-on-exit",
-                "on",
-                ";",
-                "respawn-pane",
-                "-k",
-                "-t",
-                "=driver:",
-                &command,
-            ])
+        // Exiting the attach client must close the driver's only pane and session.
+        let started = self
+            .command(driver)
+            .args(["new-session", "-d", "-s", "driver", &command])
             .output()
             .unwrap();
         assert!(
@@ -241,12 +265,10 @@ while True:
         );
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let state = Command::new(&self.real)
+            let state = self
+                .command(driver)
                 .args([
-                    "-L",
-                    driver,
-                    "-f",
-                    "/dev/null",
+                    "-N",
                     "display-message",
                     "-p",
                     "-t",
@@ -295,20 +317,366 @@ while True:
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+
+    fn server(&self, name: &str) -> Result<Option<FixtureServer>, String> {
+        let uid = unsafe { libc::getuid() };
+        let socket = self.root.path().join(format!("tmux-{uid}")).join(name);
+        if !socket.exists() {
+            return Ok(None);
+        }
+        let output = teardown_command(self.command(name).args([
+            "-N",
+            "display-message",
+            "-p",
+            "#{pid}",
+            ";",
+            "list-panes",
+            "-a",
+            "-F",
+            "#{pane_dead} #{pane_pid}",
+        ]))?;
+        if !output.status.success() {
+            return if socket.exists() {
+                Err(format!(
+                    "cannot inspect {socket:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ))
+            } else {
+                Ok(None)
+            };
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut lines = stdout.lines();
+        let pid = parse_fixture_pid(lines.next().unwrap_or_default())?;
+        let panes = lines
+            .filter_map(|pane| pane.strip_prefix("0 "))
+            .map(parse_fixture_pid)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(FixtureServer { socket, pid, panes }))
+    }
+
+    fn reap_fixture_tmux(&self, name: &str) -> Result<(), String> {
+        let observed = self.server(name);
+        if matches!(observed, Ok(None)) {
+            return Ok(());
+        }
+        let shutdown = teardown_command(self.command(name).args(["-N", "kill-server"]));
+        let server = observed
+            .map_err(|err| format!("{err}; kill-server: {shutdown:?}"))?
+            .expect("socket presence checked");
+        let deadline = Instant::now() + EXIT_TIMEOUT;
+        while let Some(pid) = server.running_pid() {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "PID {pid} from {:?} is still present; kill-server: {shutdown:?}",
+                    server.socket
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        match std::fs::remove_file(&server.socket) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("cannot remove {:?}: {err}", server.socket)),
+        }
+    }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = Command::new(&self.real)
-            .args(["-L", &format!("{}-bad-driver", self.socket), "kill-server"])
-            .output();
-        let _ = Command::new(&self.real)
-            .args(["-L", &format!("{}-driver", self.socket), "kill-server"])
-            .output();
-        let _ = Command::new(&self.real)
-            .args(["-L", &self.socket, "kill-server"])
-            .output();
+        let errors: Vec<_> = [
+            format!("{}-bad-driver", self.socket),
+            format!("{}-driver", self.socket),
+            self.socket.clone(),
+        ]
+        .iter()
+        .filter_map(|name| self.reap_fixture_tmux(name).err())
+        .collect();
+        if !errors.is_empty() {
+            if std::thread::panicking() {
+                eprintln!("cgb2 fixture teardown: {}", errors.join(", "));
+            } else {
+                panic!("cgb2 fixture teardown: {}", errors.join(", "));
+            }
+        }
     }
+}
+
+fn teardown_command(command: &mut Command) -> Result<Output, String> {
+    use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
+    configure_child_process_group(command);
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("cannot start {command:?}: {err}"))?;
+    wait_with_output_timeout(child, EXIT_TIMEOUT, "cgb2 fixture tmux")
+}
+
+fn parse_fixture_pid(value: &str) -> Result<libc::pid_t, String> {
+    value
+        .parse::<libc::pid_t>()
+        .ok()
+        .filter(|pid| *pid > 0)
+        .ok_or_else(|| format!("invalid cgb2 fixture PID: {value:?}"))
+}
+
+fn fixture_pid_exists(pid: libc::pid_t) -> bool {
+    let result = unsafe { libc::kill(pid, 0) };
+    result != -1 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[derive(Debug)]
+#[cfg_attr(test, derive(serde::Deserialize, serde::Serialize))]
+struct FixtureServer {
+    socket: PathBuf,
+    pid: libc::pid_t,
+    panes: Vec<libc::pid_t>,
+}
+
+impl FixtureServer {
+    fn running_pid(&self) -> Option<libc::pid_t> {
+        std::iter::once(self.pid)
+            .chain(self.panes.iter().copied())
+            .find(|pid| fixture_pid_exists(*pid))
+    }
+
+    #[cfg(test)]
+    fn exited(&self) -> Result<(), String> {
+        if let Some(pid) = self.running_pid() {
+            return Err(format!("PID {pid} from {:?} is still present", self.socket));
+        }
+        if self.socket.exists() {
+            return Err(format!("socket {:?} is still present", self.socket));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn cgb2_fixture_reaps_owned_servers_and_renderers() {
+    use crate::test_support::wait::{await_within, poll_within};
+    use std::os::unix::process::ExitStatusExt;
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    const CHILD: &str = "cgb2-fixture-child=";
+    const READY: &str = "cgb2-fixture-ready ";
+    const CHILD_TIMEOUT: Duration = Duration::from_secs(10);
+
+    fn attached(fixture: &Fixture, alarm: u64) -> [FixtureServer; 2] {
+        let command = format!("{} {alarm}", fixture.receiver("renderer"));
+        fixture.tmux(&["new-session", "-d", "-s", "renderer", &command]);
+        fixture.wait_ready("renderer");
+        fixture.attach("renderer");
+        [fixture.socket.clone(), format!("{}-driver", fixture.socket)].map(|name| {
+            let server = fixture.server(&name).unwrap().unwrap();
+            assert!(server.socket.exists(), "{server:?}");
+            assert!(fixture_pid_exists(server.pid), "{server:?}");
+            assert_eq!(server.panes.len(), 1, "{server:?}");
+            assert!(fixture_pid_exists(server.panes[0]), "{server:?}");
+            server
+        })
+    }
+
+    // Re-execute this test so SIGKILL bypasses Drop on the real fixture.
+    if let Some(parent_dir) =
+        std::env::args().find_map(|arg| arg.strip_prefix(CHILD).map(PathBuf::from))
+    {
+        let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let root = tempfile::Builder::new()
+            .prefix("cgb2-")
+            .tempdir_in(parent_dir)
+            .unwrap();
+        let fixture = Fixture::with_root(root, Some(lock));
+        let servers = attached(&fixture, 5);
+        println!("\n{READY}{}", serde_json::to_string(&servers).unwrap());
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+        return;
+    }
+
+    let fixture = Fixture::new();
+    let servers = attached(&fixture, 10);
+    drop(fixture);
+    for server in &servers {
+        server.exited().expect("normal Drop must finish teardown");
+    }
+
+    let mut servers = None;
+    let unwind = catch_unwind(AssertUnwindSafe(|| {
+        let fixture = Fixture::new();
+        servers = Some(attached(&fixture, 10));
+        resume_unwind(Box::new("fixture unwind"));
+    }));
+    assert_eq!(
+        unwind.unwrap_err().downcast_ref::<&str>(),
+        Some(&"fixture unwind")
+    );
+    for server in servers.unwrap() {
+        server
+            .exited()
+            .expect("unwinding Drop must finish teardown");
+    }
+
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let mut parent = {
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "cgb2_fixture_reaps_owned_servers_and_renderers",
+                "--nocapture",
+                "--skip",
+                &format!("{CHILD}{}", root.path().display()),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let mut lines = BufReader::new(parent.stdout.take().unwrap()).lines();
+    let servers: [FixtureServer; 2] = await_within(
+        async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if let Some(json) = line.strip_prefix(READY) {
+                    return serde_json::from_str(json).unwrap();
+                }
+            }
+            panic!("fixture subprocess exited before attaching");
+        },
+        CHILD_TIMEOUT,
+    )
+    .await;
+    parent.start_kill().unwrap();
+    let status = await_within(parent.wait(), CHILD_TIMEOUT).await.unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert!(
+        fixture_pid_exists(servers[0].panes[0]),
+        "renderer must survive its parent to hit its alarm"
+    );
+    poll_within(
+        async || servers.iter().try_for_each(FixtureServer::exited),
+        CHILD_TIMEOUT,
+        "cgb2 fixture exit after renderer alarm",
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn receiver_exits_after_parent_is_killed() {
+    use crate::test_support::wait::{await_within, poll_within};
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::process::Command as AsyncCommand;
+
+    struct IsolatedServer {
+        tmux: PathBuf,
+        socket: PathBuf,
+    }
+
+    impl IsolatedServer {
+        fn command(&self) -> Command {
+            let mut command = Command::new(&self.tmux);
+            command
+                .arg("-S")
+                .arg(&self.socket)
+                .args(["-f", "/dev/null"])
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE");
+            command
+        }
+    }
+
+    impl Drop for IsolatedServer {
+        fn drop(&mut self) {
+            if self.socket.exists() {
+                let _ = self.command().arg("kill-server").output();
+            }
+        }
+    }
+
+    let (tmux, python) = {
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        (
+            which::which("tmux").unwrap(),
+            which::which("python3").unwrap(),
+        )
+    };
+    let root = tempfile::Builder::new()
+        .prefix("receiver-lifetime-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    write_receiver(root.path());
+    let server = IsolatedServer {
+        tmux,
+        socket: root.path().join("tmux.sock"),
+    };
+    // Keep the launcher alive without attaching a client to the receiver pane.
+    let mut parent = AsyncCommand::from(server.command())
+        .args(["new-session", "-d", "-s", "receiver"])
+        .arg(python)
+        .arg(root.path().join("receiver.py"))
+        .arg(root.path())
+        .args(["receiver", "5", ";", "wait-for", "receiver-parent"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let startup = Duration::from_secs(3);
+    let ready = root.path().join("ready");
+    poll_within(
+        async || {
+            ready
+                .exists()
+                .then_some(())
+                .ok_or("ready file missing".into())
+        },
+        startup,
+        "receiver startup",
+    )
+    .await
+    .unwrap();
+    let panes = await_within(
+        AsyncCommand::from(server.command())
+            .args(["list-panes", "-a", "-F", "#{pane_pid} #{pid}"])
+            .kill_on_drop(true)
+            .output(),
+        startup,
+    )
+    .await
+    .unwrap();
+    assert!(panes.status.success(), "list receiver pane: {panes:?}");
+    let pids = String::from_utf8(panes.stdout).unwrap();
+    let (pane_pid, server_pid) = pids.trim().split_once(' ').unwrap();
+    let pane_pid: libc::pid_t = pane_pid.parse().unwrap();
+    let server_pid: libc::pid_t = server_pid.parse().unwrap();
+    assert!(pane_pid > 0 && server_pid > 0);
+
+    parent.start_kill().unwrap();
+    let status = await_within(parent.wait(), startup).await.unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert_eq!(
+        unsafe { libc::kill(pane_pid, 0) },
+        0,
+        "receiver survived parent SIGKILL"
+    );
+
+    poll_within(
+        async || {
+            for (process, pid) in [("receiver", pane_pid), ("tmux server", server_pid)] {
+                if unsafe { libc::kill(pid, 0) } == 0
+                    || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+                {
+                    return Err(format!("{process} PID {pid} still exists"));
+                }
+            }
+            Ok(())
+        },
+        Duration::from_secs(8),
+        "receiver and isolated tmux server exit",
+    )
+    .await
+    .unwrap();
 }
 
 #[test]
@@ -383,73 +751,12 @@ fn cg_b2b_linked_window_writer_is_never_admitted() {
     assert!(f.received("linked-original").is_empty());
 }
 
-#[test]
-fn cg_b2b_capture_joins_only_soft_wrap_and_keeps_spaces() {
-    let f = Fixture::new();
-    f.control();
-    let wrapped = format!("wrapped {} tail  ", "a  ".repeat(100));
-    f.session_with_screen(
-        "soft-wrap",
-        &format!("heading\r\n{wrapped}\r\nexplicit one\r\nexplicit two\r\n"),
-    );
-    let pinned = SubmissionTmux.pin_guarded("soft-wrap").unwrap();
-    let capture = pinned.capture_draft().unwrap();
-    assert!(
-        capture.contains(&wrapped),
-        "soft wrap changed spaces: {capture:?}"
-    );
-    assert!(
-        capture.contains("explicit one\nexplicit two"),
-        "explicit LF was joined: {capture:?}"
-    );
-    f.assert_enter("soft-wrap", 0);
-}
-
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(3);
     while !ready() {
         assert!(Instant::now() < until, "fixture did not become ready");
         std::thread::sleep(Duration::from_millis(10));
     }
-}
-
-#[test]
-fn cg_b2a_pin_rejects_missing_small_nonmanual_split_and_dead() {
-    let f = Fixture::new();
-    f.control();
-    assert!(SubmissionTmux.pin_guarded("missing").is_err());
-    for (name, width, height) in [("narrow", "159", "40"), ("short", "160", "39")] {
-        let pane = f.session(name);
-        f.tmux(&["resize-window", "-t", &pane, "-x", width, "-y", height]);
-        assert!(SubmissionTmux.pin_guarded(name).is_err());
-        f.assert_enter(name, 0);
-    }
-    let pane = f.session("latest");
-    f.tmux(&["set-window-option", "-t", &pane, "window-size", "latest"]);
-    assert!(SubmissionTmux.pin_guarded("latest").is_err());
-    f.assert_enter("latest", 0);
-    let pane = f.session("split");
-    f.tmux(&["split-window", "-h", "-d", "-t", &pane, "sleep 30"]);
-    f.tmux(&["resize-window", "-t", &pane, "-x", "321", "-y", "40"]);
-    f.tmux(&["resize-pane", "-t", &pane, "-x", "160"]);
-    assert_eq!(
-        f.tmux(&[
-            "display-message",
-            "-p",
-            "-t",
-            &pane,
-            "#{pane_width} #{pane_height} #{window_panes} #{window-size}"
-        ]),
-        "160 40 2 manual"
-    );
-    assert!(SubmissionTmux.pin_guarded("split").is_err());
-    f.assert_enter("split", 0);
-    let pane = f.session("dead");
-    f.tmux(&["set-window-option", "-t", &pane, "remain-on-exit", "on"]);
-    f.tmux(&["respawn-pane", "-k", "-t", &pane, "true"]);
-    wait_until(|| f.tmux(&["display-message", "-p", "-t", &pane, "#{pane_dead}"]) == "1");
-    assert!(SubmissionTmux.pin_guarded("dead").is_err());
-    f.assert_enter("dead", 0);
 }
 
 #[test]

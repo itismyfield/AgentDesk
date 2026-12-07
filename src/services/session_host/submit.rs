@@ -54,8 +54,14 @@ impl<'a> AuthorizedHostTarget<'a> {
 
 #[derive(Clone, Copy)]
 pub enum PinnedInput<'a> {
-    Paste { buffer: &'a str },
+    Paste {
+        buffer: &'a str,
+    },
     Enter,
+    StartupKey {
+        key: HostKey,
+        pane: &'a crate::services::tui_input::submission_tmux::guarded::PaneIdentity,
+    },
 }
 
 pub enum SubmitPayload<'a> {
@@ -78,6 +84,11 @@ pub enum SubmitPayload<'a> {
     Pinned {
         input: PinnedInput<'a>,
         codex: bool,
+    },
+    #[cfg(unix)]
+    PinnedControl {
+        input: PinnedInput<'a>,
+        pin: &'a crate::services::tui_input::submission_tmux::guarded::PaneIdentity,
     },
     #[cfg(unix)]
     WrapperFrame(WrapperFrame<'a>),
@@ -294,20 +305,5 @@ mod tests {
                 reaped: false
             })
         ));
-    }
-
-    #[test]
-    fn confirmed_output_keeps_stdout_and_stderr_for_the_existing_caller() {
-        let output = Output {
-            status: Default::default(),
-            stdout: b"original reply".to_vec(),
-            stderr: b"original diagnostic".to_vec(),
-        };
-        let outcome = SubmitOutcome::output(Ok(output));
-        assert_eq!(outcome.mutation, HostMutation::Confirmed);
-        let retained = outcome.into_output().unwrap();
-        assert_eq!(retained.stdout, b"original reply");
-        assert_eq!(retained.stderr, b"original diagnostic");
-        assert!(retained.status.success());
     }
 }

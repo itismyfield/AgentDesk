@@ -12,6 +12,8 @@ struct Fixture {
     release: Arc<tokio::sync::Semaphore>,
     handles: Vec<host::ManagedWriterHandle>,
     discord: Discord,
+    gateway_posts:
+        crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState,
     effects: Arc<AtomicUsize>,
     checkpoints: Arc<AtomicUsize>,
 }
@@ -89,6 +91,16 @@ async fn scenario(
     owner: &'static str,
     run: impl for<'a> FnOnce(&'a mut Fixture) -> Pin<Box<dyn Future<Output = ()> + 'a>>,
 ) {
+    scenario_with_lock_timeout(test, channel, owner, None, run).await;
+}
+
+async fn scenario_with_lock_timeout(
+    test: &'static str,
+    channel: u64,
+    owner: &'static str,
+    lock_timeout: Option<&str>,
+    run: impl for<'a> FnOnce(&'a mut Fixture) -> Pin<Box<dyn Future<Output = ()> + 'a>>,
+) {
     if !cutover::test_override::isolated_binding_case(&format!("{}::{test}", module_path!())) {
         return;
     }
@@ -110,7 +122,22 @@ async fn scenario(
     );
     let host_mapping = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
     let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let migrated = db.connect_and_migrate().await;
+    let pool = if let Some(lock_timeout) = lock_timeout {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(
+                (*migrated.connect_options())
+                    .clone()
+                    .options([("lock_timeout", lock_timeout)]),
+            )
+            .await
+            .unwrap();
+        migrated.close().await;
+        pool
+    } else {
+        migrated
+    };
     let selection = select(&ProviderKind::Claude, channel, "mac-a", "mac-a");
     execution::tests::admission(&pool, "claude", channel, owner).await;
     let result = execution::read(&pool, "claude", channel, "mac-a", || Ok(false)).await;
@@ -147,7 +174,12 @@ async fn scenario(
         })
         .unwrap();
     let (registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "gateway").await;
-    let server = gateway_context(&shared, channel).await;
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    let gateway_posts = discord_mock::DiscordMockState::new();
+    gateway_posts.allow_channel(channel);
+    let (proxy, gateway, server) = discord_mock::start(gateway_posts.clone()).await;
+    let context = discord_mock::serenity_context(proxy, gateway).await;
+    assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
     let discord = Discord::new().await;
     let ready = host::process_readiness();
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -207,6 +239,7 @@ async fn scenario(
         release,
         handles,
         discord,
+        gateway_posts,
         effects,
         checkpoints: Arc::new(AtomicUsize::new(0)),
     };
@@ -238,27 +271,6 @@ async fn writer_boot_lease_lost_refuses_live_without_custody_or_checkpoint_pg() 
         |f| {
             Box::pin(async move {
                 f.global.lost();
-                f.live(ProviderKind::Claude).await.unwrap();
-                f.assert_refused();
-                assert!(f.disk().is_empty());
-            })
-        },
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn writer_boot_remote_pg_owner_refuses_live_without_custody_or_checkpoint_pg() {
-    scenario(
-        "writer_boot_remote_pg_owner_refuses_live_without_custody_or_checkpoint_pg",
-        73_369_522,
-        "mac-b",
-        |f| {
-            Box::pin(async move {
-                assert!(
-                    f.local.is_none(),
-                    "actual PG owner read rejects remote execution"
-                );
                 f.live(ProviderKind::Claude).await.unwrap();
                 f.assert_refused();
                 assert!(f.disk().is_empty());

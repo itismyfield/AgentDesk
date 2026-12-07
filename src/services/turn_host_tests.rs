@@ -5,7 +5,7 @@ use crate::config::session_hosts::force_for_test as force_hosts;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 use crate::services::herdr_admission::{Admission, force_for_test as force_admission};
 
-const CHANNEL: u64 = 1_490_141_479_707_086_938;
+const CHANNEL: u64 = 42_401;
 const SESSION_KEY: &str = "claude/discord_0123456789abcdef/test-node:AgentDesk-claude-hosted";
 
 async fn seed(pool: &PgPool, raw: Option<Value>) {
@@ -119,6 +119,16 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
         HerdrRefusal::HostedRowUnreadable { .. }
     ));
     seed(&pool, recorded(HostedState::Bound)).await;
+    let channel_id: String =
+        sqlx::query_scalar("SELECT channel_id FROM sessions WHERE session_key = $1")
+            .bind(SESSION_KEY)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        channel_id == "42401",
+        "the Bound session must use channel 42401"
+    );
     assert_eq!(
         refusal(judge().await),
         HerdrRefusal::AdmissionStopped {
@@ -223,7 +233,7 @@ async fn the_first_judgement_passes_only_a_tmux_policy_unread() {
             keys.fetch_add(1, Ordering::Relaxed);
             Some(SESSION_KEY.to_owned())
         };
-        let refusal = refusal_before_turn(None, &ProviderKind::Claude, channel, key).await;
+        let refusal = refusal_before_turn(None, &ProviderKind::Claude, channel, key, true).await;
         (refusal, keys.load(Ordering::Relaxed) - before)
     };
     assert_eq!(judged(tmux_child).await, (None, 0));
@@ -381,4 +391,116 @@ fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
     ] {
         assert_eq!(refused(row.clone()), None, "{row:?}");
     }
+}
+
+// With the ACP switch off a plan carries no relay and is judged as `for_turn` judges it; a relay
+// plan is judged on its relay and is never handed to tmux.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmux() {
+    use crate::services::agy_acp::plan::{ExecutionPlan, RecordedStdio};
+    let _hosts = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-mini")]);
+    let _open = force_admission(Admission::new(true, None));
+    let endpoint = HerdrLaunchEndpoint {
+        execution_node: "mac-mini".into(),
+        config_key: "mac-mini-endpoint".into(),
+        socket_addr: "/adk/herdr/agentdesk.sock".into(),
+        herdr_session: "agentdesk".into(),
+    };
+    let relay = |endpoint| RecordedStdio {
+        endpoint,
+        owner: HostedOwner {
+            provider: ProviderKind::Antigravity.as_str().into(),
+            ..owner(&CHANNEL.to_string())
+        },
+        identity:
+            crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
+        execution_nonce: uuid::Uuid::new_v4(),
+        witness: crate::services::session_host::ServerWitness::for_test(1),
+    };
+    let agy = ProviderKind::Antigravity;
+    let judge = |plan: ExecutionPlan, channel| async move {
+        let agy = ProviderKind::Antigravity;
+        for_planned_turn(None, &plan, &agy, channel, Some(SESSION_KEY)).await
+    };
+    let off = ExecutionPlan::select(false, true, Some(relay(endpoint.clone())));
+    assert_eq!(off.recorded, None);
+    let unsupported = HerdrRefusal::ProviderUnsupported {
+        provider: "antigravity".into(),
+    };
+    assert_eq!(refusal(judge(off.clone(), CHANNEL).await), unsupported);
+    assert_eq!(
+        refusal(for_turn(None, &agy, CHANNEL, Some(SESSION_KEY)).await),
+        unsupported
+    );
+    assert!(matches!(judge(off, 8).await, TurnHost::Tmux));
+
+    let on = |endpoint| ExecutionPlan::select(true, true, Some(relay(endpoint)));
+    let mut elsewhere = endpoint.clone();
+    elsewhere.socket_addr = "/adk/other.sock".into();
+    let held = HerdrRefusal::RecordedPlanHeld { detail: "endpoint" };
+    assert_eq!(refusal(judge(on(elsewhere), CHANNEL).await), held);
+    assert_eq!(refusal(judge(on(endpoint.clone()), 8).await), held);
+    // Past its plan the relay turn reads the row; it is neither tmux nor provider-refused.
+    assert!(matches!(
+        refusal(judge(on(endpoint), CHANNEL).await),
+        HerdrRefusal::HostedRowUnreadable { .. }
+    ));
+    assert_eq!(recorded_execution(&TurnHost::Refused(held), true), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_missing_or_legacy_row_pg()
+ {
+    use crate::services::agy_acp::plan::ExecutionPlan;
+    use crate::services::session_host::thread_host::current_execution_cached;
+
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let other = CHANNEL + 1;
+    let _hosts = force_hosts(
+        Some("mac-mini"),
+        &[(CHANNEL, "mac-mini"), (other, "mac-mini")],
+    );
+    let root = tempfile::tempdir().unwrap();
+    let _open = force_admission(Admission::new(
+        true,
+        Some(root.path().join("admission-off")),
+    ));
+    let agy = ProviderKind::Antigravity;
+    let relay = RecordedStdio {
+        endpoint: launch_endpoint(session_hosts::herdr_endpoint(CHANNEL).unwrap()),
+        owner: HostedOwner {
+            provider: agy.as_str().into(),
+            ..owner(&CHANNEL.to_string())
+        },
+        identity:
+            crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
+        execution_nonce: uuid::Uuid::new_v4(),
+        witness: crate::services::session_host::ServerWitness::for_test(1),
+    };
+    let plan = ExecutionPlan::select(true, true, Some(relay));
+    for legacy in [false, true] {
+        if legacy {
+            seed(&pool, None).await;
+        }
+        for (channel, provider) in [(other, &agy), (CHANNEL, &ProviderKind::Claude)] {
+            let prior = current_execution_cached(channel);
+            let host =
+                for_planned_turn(Some(&pool), &plan, provider, channel, Some(SESSION_KEY)).await;
+            assert!(
+                matches!(
+                    host,
+                    TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { .. })
+                ),
+                "{host:?}"
+            );
+            assert_eq!(current_execution_cached(channel), prior);
+        }
+        let host = for_planned_turn(Some(&pool), &plan, &agy, CHANNEL, Some(SESSION_KEY)).await;
+        assert!(matches!(host, TurnHost::Herdr(herdr) if herdr.row.is_some() == legacy));
+    }
+    pool.close().await;
+    db.drop().await;
 }

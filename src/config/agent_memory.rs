@@ -1,3 +1,6 @@
+use serde::de::Deserializer;
+
+use super::agent_channels::is_true;
 use super::*;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -15,6 +18,8 @@ pub struct AgentDef {
     pub name_ko: Option<String>,
     #[serde(default = "default_provider")]
     pub provider: String,
+    #[serde(default, skip_serializing_if = "AgentClaudeConfig::is_default")]
+    pub claude: AgentClaudeConfig,
     #[serde(default, skip_serializing_if = "AgentChannels::is_empty")]
     pub channels: AgentChannels,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -38,6 +43,18 @@ pub struct AgentDef {
     pub preferred_intake_node_labels: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AgentClaudeConfig {
+    #[serde(default)]
+    pub code_mode: bool,
+}
+
+impl AgentClaudeConfig {
+    fn is_default(&self) -> bool {
+        !self.code_mode
+    }
+}
+
 /// `memory.shared_knowledge_injection`: whether the SAK file goes into agent prompts.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -53,6 +70,64 @@ impl SharedKnowledgeInjection {
     pub fn is_auto(&self) -> bool {
         *self == Self::Auto
     }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct MemoryConfig {
+    #[serde(default = "default_memory_backend")]
+    pub backend: String,
+    pub file: FileMemoryConfig,
+    pub mcp: McpMemoryConfig,
+    #[serde(skip_serializing_if = "SharedKnowledgeInjection::is_auto")]
+    pub shared_knowledge_injection: SharedKnowledgeInjection,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct FileMemoryConfig {
+    #[serde(default = "default_sak_path")]
+    pub sak_path: String,
+    #[serde(default = "default_sam_path")]
+    pub sam_path: String,
+    #[serde(default = "default_ltm_root")]
+    pub ltm_root: String,
+    #[serde(default = "default_auto_memory_root")]
+    pub auto_memory_root: String,
+}
+
+impl Default for FileMemoryConfig {
+    fn default() -> Self {
+        Self {
+            sak_path: default_sak_path(),
+            sam_path: default_sam_path(),
+            ltm_root: default_ltm_root(),
+            auto_memory_root: default_auto_memory_root(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct McpMemoryConfig {
+    pub endpoint: String,
+    pub access_key_env: String,
+}
+
+fn default_memory_backend() -> String {
+    "auto".into()
+}
+fn default_sak_path() -> String {
+    "memories/shared-agent-knowledge/shared_knowledge.md".into()
+}
+fn default_sam_path() -> String {
+    "memories/shared-agent-memory".into()
+}
+fn default_ltm_root() -> String {
+    "memories/long-term".into()
+}
+fn default_auto_memory_root() -> String {
+    "~/.claude/projects/*{workspace}*/memory/".into()
 }
 
 impl Config {

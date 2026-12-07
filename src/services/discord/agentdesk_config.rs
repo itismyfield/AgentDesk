@@ -87,6 +87,7 @@ pub fn ensure_agent_setup_config(
         avatar_emoji: None,
         preferred_intake_node_labels: None,
         memory_group: None,
+        claude: Default::default(),
     });
 
     config.agents = next_agents;
@@ -96,13 +97,13 @@ pub fn ensure_agent_setup_config(
 
 fn agent_channel_for_setup(input: &AgentSetupConfigInput) -> Option<AgentChannel> {
     ProviderKind::from_str(&input.provider)?;
-    Some(AgentChannel::Detailed(AgentChannelConfig {
+    Some(AgentChannel::Detailed(Box::new(AgentChannelConfig {
         id: Some(input.channel_id.clone()),
         prompt_file: Some(input.prompt_file.clone()),
         workspace: Some(input.workspace.clone()),
         provider: Some(input.provider.clone()),
         ..AgentChannelConfig::default()
-    }))
+    })))
 }
 
 fn agent_setup_config_matches(agent: &AgentDef, input: &AgentSetupConfigInput) -> bool {
@@ -180,6 +181,16 @@ pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&s
             AgentChannel::Legacy(_) => true,
         })
         .unwrap_or(true)
+}
+
+pub fn channel_a2ui_enabled(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
+    let Some(config) = load_agentdesk_config() else {
+        return false;
+    };
+    match find_channel_binding(&config, channel_id, channel_name) {
+        Some((_, _, AgentChannel::Detailed(channel))) => channel.a2ui_enabled,
+        _ => false,
+    }
 }
 
 fn effective_channel_provider(provider_key: &str, channel: &AgentChannel) -> Option<ProviderKind> {
@@ -375,27 +386,30 @@ pub(super) fn load_shared_prompt_path() -> Option<String> {
 }
 
 pub(super) fn load_discord_bot_configs() -> Vec<ResolvedDiscordBotConfig> {
-    let Some(config) = load_agentdesk_config() else {
-        return Vec::new();
-    };
+    load_agentdesk_config()
+        .as_ref()
+        .map(resolve_discord_bot_configs)
+        .unwrap_or_default()
+}
 
+pub(super) fn resolve_discord_bot_configs(config: &Config) -> Vec<ResolvedDiscordBotConfig> {
     let owner_id = config.discord.owner_id;
     let mut bots = config
         .discord
         .bots
-        .into_iter()
+        .iter()
         .filter_map(|(name, bot)| {
-            let token = resolve_bot_token(&name, &bot)?;
+            let token = resolve_bot_token(name, bot)?;
             Some(ResolvedDiscordBotConfig {
-                name,
+                name: name.clone(),
                 token,
                 provider: bot
                     .provider
                     .as_deref()
                     .and_then(crate::services::provider::ProviderKind::from_str),
-                agent: bot.agent,
-                auth: bot.auth,
-                description: bot.description,
+                agent: bot.agent.clone(),
+                auth: bot.auth.clone(),
+                description: bot.description.clone(),
                 owner_id,
             })
         })
@@ -421,10 +435,13 @@ pub fn find_discord_bot_by_token(token: &str) -> Option<ResolvedDiscordBotConfig
 /// - bots explicitly scoped to agent channel IDs
 /// - bots explicitly pinned to a concrete agent id
 pub fn collect_agent_bot_names() -> HashSet<String> {
-    let Some(config) = load_agentdesk_config() else {
-        return HashSet::new();
-    };
+    load_agentdesk_config()
+        .as_ref()
+        .map(agent_bot_names)
+        .unwrap_or_default()
+}
 
+pub(super) fn agent_bot_names(config: &Config) -> HashSet<String> {
     let mut provider_keys = HashSet::new();
     let mut agent_ids = HashSet::new();
     let mut concrete_channel_ids = HashSet::new();
@@ -820,13 +837,13 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "100000000000000051"
         name: "adk-cdx"
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(1479671301387059200),
+                ChannelId::new(100000000000000051),
                 Some("adk-cdx"),
             )
             .expect("policy");
@@ -852,20 +869,25 @@ agents:
     provider: claude
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "100000000000000051"
         name: "adk-cdx"
         isolate_override: false
 "#,
             );
 
             let policy = resolve_worktree_isolation_policy(
-                ChannelId::new(1479671301387059200),
+                ChannelId::new(100000000000000051),
                 Some("adk-cdx"),
             )
             .expect("policy");
 
             assert!(policy.non_main_provider_channel);
             assert_eq!(policy.isolate_override, Some(false));
+            assert_eq!(
+                resolve_worktree_isolation_policy(ChannelId::new(100000000000000051), None)
+                    .and_then(|policy| policy.isolate_override),
+                Some(false)
+            );
         });
     }
 }

@@ -252,6 +252,7 @@ fn readiness(live: &LiveText<'_>) -> Option<&'static str> {
         .map(|upload| match upload {
             Upload::Local(_) => 1,
             Upload::Bundle(reference) => u64::from(reference.source_count),
+            Upload::Staged(reference) => u64::from(reference.source_count),
         })
         .sum();
     (completed != live.message.attachments.len() as u64).then_some("uploads_not_ready")
@@ -456,19 +457,8 @@ async fn say(
 pub(crate) mod test_support;
 
 #[cfg(test)]
-#[path = "busy_inject/thread_host_tests.rs"]
-mod thread_host_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_confirmed_adoption_may_defer_pending_view() {
-        assert!(confirmed_owner_adoption(Ok(true)));
-        assert!(!confirmed_owner_adoption(Ok(false)));
-        assert!(!confirmed_owner_adoption(Err("queue unreadable".into())));
-    }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]

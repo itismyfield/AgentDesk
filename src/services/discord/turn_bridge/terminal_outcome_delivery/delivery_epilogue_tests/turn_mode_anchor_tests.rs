@@ -269,7 +269,7 @@ fn assert_held(case: &str, delivered: &Delivered) {
 /// binding the list leaves out is held, and a non-TUI channel in the same config stays Legacy's.
 #[tokio::test]
 async fn o_delegated_tui_body_is_cut_on_direct_gateways_but_not_headless() {
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, ProcessBackend};
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, LegacyTmuxWrapper};
     use crate::services::tui_o::channel_policy::Adoption;
     // Alarms are process-wide, so the cases run in this order in a process of their own.
     if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
@@ -291,8 +291,8 @@ async fn o_delegated_tui_body_is_cut_on_direct_gateways_but_not_headless() {
     );
     let listed = || serde_json::json!({"channels": [LISTED_CHANNEL_ID]});
     assert_legacy(
-        "listed, pipe",
-        &deliver(bound(false, listed()), ProcessBackend).await,
+        "unselected non-TUI",
+        &deliver(bound(false, listed()), LegacyTmuxWrapper).await,
     );
     assert_held(
         "listed, tui",
@@ -340,7 +340,7 @@ async fn child_w10_tui_body_is_cut_on_direct_gateways() {
 /// The same split when the writer is explicitly off and the selection is empty.
 #[tokio::test]
 async fn explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_channels() {
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, ProcessBackend};
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, LegacyTmuxWrapper};
     if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
         "::explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_channels"
@@ -349,8 +349,115 @@ async fn explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_chann
     }
     let off = || serde_json::json!({"all_tui": false});
     assert_legacy(
-        "off, pipe",
-        &deliver(bound(false, off()), ProcessBackend).await,
+        "writer off, non-TUI",
+        &deliver(bound(false, off()), LegacyTmuxWrapper).await,
     );
     assert_held("off, tui", &deliver(bound(true, off()), ClaudeTui).await);
+}
+
+/// The reserved writer posts a body held from Legacy (`ChildDeliveryHeld`). The bridge
+/// leaves it undelivered and clears the inflight row so the next input can proceed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_body_held_for_an_unadopted_thread_writer_is_undelivered_and_frees_the_next_input() {
+    use super::super::rowless_receipt_test_support::run_postlude;
+    use crate::services::discord::inflight;
+    use crate::services::observability::events::test_capture;
+    use crate::services::session_host::surface_policy::VerifiedSurface;
+    use crate::services::tui_o::cutover::{BodyClaim, IdentityError, claude_thread, test_override};
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+    const PARENT: u64 = DRIVER_CHANNEL_ID + 9;
+    const NATIVE: &str = "c1a0de00-0000-4000-8000-000000008118";
+    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    driver.inflight.runtime_kind = Some(ClaudeTui);
+    crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
+    let config: crate::config::Config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{"id": "p", "name": "P",
+            "channels": {"claude": {"id": PARENT.to_string(), "runtime": "tui"}}}],
+        "tui_o": {"writer": {"channels": [PARENT], "late_adopt": true},
+            "turn": {"channels": [PARENT]}}
+    }))
+    .unwrap();
+    let pending = |_: &_, _| {
+        Ok(std::collections::BTreeMap::from([(
+            PARENT,
+            crate::services::tui_o::channel_policy::Adoption::Pending,
+        )]))
+    };
+    let boot = crate::services::tui_o::channel_policy::BootChannels::validate(&config)
+        .unwrap()
+        .seeded_for_test(&config, pending)
+        .unwrap();
+    let thread: poise::serenity_prelude::GuildChannel = serde_json::from_value(serde_json::json!({
+        "id": DRIVER_CHANNEL_ID.to_string(), "parent_id": PARENT.to_string(),
+        "type": 11, "name": "i8118"
+    }))
+    .unwrap();
+    boot.reserve_boot_children(&[(DRIVER_CHANNEL_ID, PARENT)]);
+    let surface = VerifiedSurface::from_discord_for_test(&thread, ClaudeTui).unwrap();
+    assert!(boot.resolve_child_for_test(DRIVER_CHANNEL_ID, surface, false));
+    let candidate = boot.output_candidate_for_test(DRIVER_CHANNEL_ID).unwrap();
+    assert!(candidate.defer_for_test(DRIVER_CHANNEL_ID));
+    let _boot = test_override::force_boot(boot);
+    // The thread's launch, as a reserved Claude thread's tmux launch records it.
+    let policy = claude_thread::launch_policy(DRIVER_CHANNEL_ID);
+    assert!(policy.is_some());
+    let launch = PreparedIncarnation::prepare_pinned(
+        "claude",
+        DRIVER_TMUX_SESSION,
+        Some(DRIVER_CHANNEL_ID),
+        Some(NATIVE),
+        false,
+        Some(driver._temp.path().to_owned()),
+        (None, policy),
+    )
+    .unwrap();
+    let marker =
+        crate::services::tmux_common::session_temp_path(DRIVER_TMUX_SESSION, "spawn_nonce");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(&marker, &launch.context.execution_nonce).unwrap();
+    assert_eq!(
+        BodyClaim::tmux(DRIVER_CHANNEL_ID, Some(DRIVER_TMUX_SESSION)).peek(),
+        Err(IdentityError::ChildDeliveryHeld),
+        "the writer's reservation holds this body from Legacy"
+    );
+
+    let (ctx, state) = driver.parts();
+    let output = tokio::time::timeout(DRIVER_TIMEOUT, run_terminal_outcome_delivery(ctx, state))
+        .await
+        .expect("terminal outcome delivery must not hang");
+    let calls: Vec<_> = driver.observations().into_iter().map(|o| o.call).collect();
+    let body_writes = calls
+        .iter()
+        .filter(|call| {
+            matches!(
+                call,
+                DriverCall::Replace | DriverCall::Send | DriverCall::Edit
+            )
+        })
+        .count();
+    let committed = output.terminal_delivery_committed;
+    let (finished, _) = test_capture::capture_async(async {
+        run_postlude(&driver, output, false, false).await;
+        test_capture::one("turn_finished")
+    })
+    .await;
+    let mut second = driver.inflight.clone();
+    second.user_msg_id += 1;
+    second.turn_nonce = Some("second".into());
+    assert_eq!(
+        (
+            body_writes,
+            committed,
+            inflight::save_inflight_state_create_new(&second).is_ok(),
+        ),
+        (0, false, true),
+        "no Legacy body, no committed delivery, and the next input starts: {calls:?}"
+    );
+    assert_eq!(
+        finished.payload["status"].as_str(),
+        Some("delivery_unresolved"),
+        "the held answer must not count as an SLO success"
+    );
 }

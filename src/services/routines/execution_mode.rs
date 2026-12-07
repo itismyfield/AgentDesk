@@ -19,13 +19,16 @@ const DEFINITION_CONSTRAINTS: [&str; 5] = [
     "routines_model_requires_provider_check",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoutineExecutionMode {
-    Headless,
-    Thread,
-    Channel,
-    Script,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RoutineExecutionMode {
+        Headless => "headless",
+        Thread => "thread",
+        Channel => "channel",
+        Script => "script",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl RoutineExecutionMode {
     pub fn parse(value: &str) -> Option<Self> {
@@ -35,15 +38,6 @@ impl RoutineExecutionMode {
             "channel" => Some(Self::Channel),
             "script" => Some(Self::Script),
             _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Headless => "headless",
-            Self::Thread => "thread",
-            Self::Channel => "channel",
-            Self::Script => "script",
         }
     }
 
@@ -70,6 +64,7 @@ pub struct StoredExecutionDefinition {
     pub execution_strategy: String,
     pub script_ref: String,
     pub headless_failure_notice_limit: i32,
+    pub execution_node: Option<String>,
 }
 
 /// API projection of a routine's execution definition.
@@ -80,6 +75,7 @@ pub struct ExecutionProjection {
     pub execution_compatibility: &'static str,
     pub runner: Value,
     pub headless_failure_notice_limit: i32,
+    pub execution_node: Option<String>,
 }
 
 impl StoredExecutionDefinition {
@@ -105,13 +101,15 @@ impl StoredExecutionDefinition {
             runner: self
                 .runner
                 .clone()
+                .map(super::action::without_engine_state)
                 .unwrap_or_else(|| quickjs_runner(&self.script_ref)),
             headless_failure_notice_limit: self.headless_failure_notice_limit,
+            execution_node: self.execution_node.clone(),
         }
     }
 }
 
-fn quickjs_runner(script_ref: &str) -> Value {
+pub(super) fn quickjs_runner(script_ref: &str) -> Value {
     json!({"kind": "quickjs", "script_ref": script_ref})
 }
 
@@ -294,6 +292,7 @@ mod tests {
             execution_strategy: strategy.into(),
             script_ref: "daily.js".into(),
             headless_failure_notice_limit: DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
+            execution_node: None,
         }
     }
 

@@ -22,6 +22,7 @@ pub mod run_diagnostics;
 pub mod runtime;
 pub mod runtime_config;
 pub mod script_refs;
+mod search;
 pub mod session_control;
 pub mod store;
 
@@ -33,13 +34,14 @@ pub use loader::{
 };
 pub use migrated::{is_migrated_launchd_script_ref, validate_migrated_launchd_activation};
 pub use runtime::{
-    after_startup_grace, execute_claimed_script_run, poll_agent_turns, run_due_tick,
+    DueTickOptions, after_startup_grace, execute_claimed_script_run, poll_agent_turns, run_due_tick,
 };
 pub use runtime_config::validate_routine_runtime_config;
 pub use script_refs::registered_routine_script_refs;
+pub use search::search_routines;
 pub use session_control::{RoutineSessionCommand, RoutineSessionController};
 pub use store::{
-    DeleteRoutineResult, NewRoutine, RoutinePatch, RoutineStore,
+    DeleteRoutineResult, HookClaim, NewRoutine, RoutinePatch, RoutineStore, hook_token_hash,
     is_resume_routine_requires_next_due_at, validate_routine_schedule,
 };
 
@@ -61,3 +63,5 @@ mod tests {
         assert!(!fresh_context_guaranteed("persistent", true));
     }
 }
+
+mod trigger;

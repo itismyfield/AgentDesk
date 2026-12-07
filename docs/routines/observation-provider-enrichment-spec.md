@@ -40,7 +40,7 @@ p0_pr: "https://github.com/itismyfield/AgentDesk/pull/1497"
 
 - JS runtime bootstrap은 `src/services/routines/loader.rs`에서 `agentdesk.routines.register`만 설치한다. `fetch`, HTTP client, DB, memento bridge는 없다.
 - runtime은 provider가 만든 observations를 `src/services/routines/runtime.rs` 경로에서 JS tick의 `ctx.observations`로 넣는다.
-- provider 진입점은 `src/services/routines/store.rs`의 observation fetch 경로이며, 현재 source는 `kv_meta routine_observation:*`, `api_friction_issues`, `message_outbox`, `routine_runs`다.
+- provider 진입점은 `src/services/routines/store/observations.rs`의 `fetch_recent_run_observations`이며, 현재 source는 `kv_meta routine_observation:*`, `api_friction_issues`, `message_outbox`, `routine_runs`다.
 - `kv_meta routine_observation:*`는 이미 `expires_at` 기반 제외 흐름을 갖고 있어, P0에서 새 `routine_observations` 테이블을 만들 필요가 낮다.
 - `automation-candidate-recommender.js`는 observations를 순회하며 evidence count와 score를 올리지만, 안정적인 `evidence_ref` 기반 dedup/anti-replay가 없다.
 - routine action model은 `complete`, `skip`, `pause`, `agent` 중심이다. observation write-side action은 없다.
@@ -77,7 +77,7 @@ p0_pr: "https://github.com/itismyfield/AgentDesk/pull/1497"
 - [TSK-P0-003] [x] recommender checkpoint에 bounded `seen_evidence` TTL/LRU 구조를 추가하고, 같은 evidence가 다음 tick에서 다시 score/evidence_count를 올리지 않게 한다.
 - [TSK-P0-004] [x] provider의 `routine_runs` source를 raw recent rows 중심에서 grouped observation 중심으로 개선한다. **구현 결정**: GROUP BY key는 `(script_ref, name, action, status)`. `error_fingerprint`는 REQ-007 "동등 key" 조항 적용으로 P1 deferred — P0 목표(score 포화 방지)는 현 key로 달성됨.
 - [TSK-P0-005] [x] provider source별 deterministic cap 또는 fair merge를 적용해 전체 100개/64KB cap 안에서 source diversity를 유지한다.
-- [TSK-P0-006] [x] `kv_meta routine_observation:*` contract를 precomputed digest ingestion surface로 문서화한다. key shape, TTL, 중복 정책, provider 제외 조건을 포함한다. → `store.rs` `precomputed_observation_from_kv` 함수 doc comment에 전체 contract 기재.
+- [TSK-P0-006] [x] `kv_meta routine_observation:*` contract를 precomputed digest ingestion surface로 문서화한다. key shape, TTL, 중복 정책, provider 제외 조건을 포함한다. → `store/observation_values.rs`의 `precomputed_observation_from_kv` 함수 doc comment에 전체 contract 기재.
 - [TSK-P0-007] [x] P0 변경에 대한 Rust/JS 테스트를 추가한다. → Rust 3개 (bounded_push item/byte cap, evidence_ref format), JS 5개 (dedup, TTL 만료, LRU cap, composite key, multi-pattern).
 
 ### P1

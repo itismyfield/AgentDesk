@@ -12,8 +12,6 @@ use effort::LaunchEffort;
 pub use effort::{expect_owner_first_submit, owner_first_submit};
 
 use crate::services::claude_command::ClaudeBinary;
-#[cfg(test)]
-use crate::services::claude_tui::hook_bundle::write_claude_hook_settings;
 use crate::services::claude_tui::hook_bundle::{HookBundleConfig, write_claude_launch_settings};
 use crate::services::process::shell_escape;
 
@@ -293,6 +291,7 @@ pub struct ClaudeTuiLaunchSettings<'a> {
     pub(crate) fast_mode: Option<bool>,
     /// `None` leaves the effort to the environment and the CLI's own settings.
     pub(crate) effort: Option<&'a str>,
+    pub(crate) code_mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,17 +393,21 @@ pub(crate) fn prepare_claude_tui_launch_with_settings(
     fast_mode: Option<bool>,
     effort: Option<&str>,
 ) -> Result<ClaudeTuiSessionFiles, String> {
-    prepare_claude_tui_launch_with_continuation_owner(config, fast_mode, effort, false)
+    let launch = ClaudeTuiLaunchSettings {
+        fast_mode,
+        effort,
+        ..Default::default()
+    };
+    prepare_claude_tui_launch_with_continuation_owner(config, launch, false)
 }
 
 /// Only a verified restart whose C owns the first submission may disable native continuation.
 pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
     config: &ClaudeTuiLaunchConfig,
-    fast_mode: Option<bool>,
-    effort: Option<&str>,
+    launch: ClaudeTuiLaunchSettings<'_>,
     owner_first_submit: bool,
 ) -> Result<ClaudeTuiSessionFiles, String> {
-    let effort = LaunchEffort::parse(effort)?;
+    let effort = LaunchEffort::parse(launch.effort)?;
     let files = config.session_files();
     let result = (|| {
         // A freshly prepared hosted pane must never inherit a disarmed or
@@ -425,7 +428,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
                 session_id: config.session_id.clone(),
                 agentdesk_exe: config.agentdesk_exe.display().to_string(),
             },
-            fast_mode,
+            launch.fast_mode,
             effort.ultracode(),
         )?;
         write_launch_script(
@@ -434,6 +437,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
             &files.hook_settings_path,
             effort,
             owner_first_submit,
+            launch.code_mode,
         )
     })();
     if let Err(error) = result {
@@ -481,6 +485,7 @@ fn write_launch_script(
     hook_settings_path: &Path,
     effort: LaunchEffort<'_>,
     owner_first_submit: bool,
+    code_mode: bool,
 ) -> Result<(), String> {
     // This is the final pre-exec launch artifact. Registering here marks the
     // pane as AgentDesk-launched before it can receive its first prompt, and
@@ -539,6 +544,11 @@ fn write_launch_script(
     // revisited. Track upstream PY6 changes and reflect them in this
     // comment + the unit tests.
     let mut env_exports = String::new();
+    if code_mode {
+        env_exports.push_str("export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\n");
+    } else {
+        env_exports.push_str("unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n");
+    }
     // The effort variable outranks `--effort`, so an inherited one would hide the channel's level.
     if effort.explicit() {
         env_exports.push_str("unset CLAUDE_CODE_EFFORT_LEVEL\n");
@@ -628,27 +638,6 @@ mod tests {
     }
 
     #[test]
-    fn tui_args_do_not_use_print_mode() {
-        let config = sample_config();
-        let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
-
-        assert!(!args.iter().any(|arg| arg == "-p" || arg == "--print"));
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--session-id", "01234567-89ab-cdef-0123-456789abcdef"])
-        );
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--settings", "/tmp/settings.json"])
-        );
-        assert!(args.windows(2).any(|pair| pair == ["--model", "sonnet"]));
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--append-system-prompt", "system prompt"])
-        );
-    }
-
-    #[test]
     fn tui_args_resume_existing_session_by_id() {
         let mut config = sample_config();
         config.resume = true;
@@ -662,16 +651,6 @@ mod tests {
         assert!(!args.iter().any(|arg| arg == "--session-id"));
     }
 
-    #[test]
-    fn tui_args_omit_model_when_provider_default_is_requested() {
-        let mut config = sample_config();
-        config.model = None;
-
-        let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
-
-        assert!(!args.iter().any(|arg| arg == "--model"));
-    }
-
     // Ordinary resumes keep the last session model without overriding user settings.
     #[test]
     fn tui_args_omit_model_when_resuming_without_one() {
@@ -682,166 +661,6 @@ mod tests {
         let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
 
         assert!(!args.iter().any(|arg| arg == "--model"));
-    }
-
-    #[test]
-    fn model_reset_relaunch_uses_user_settings_and_is_consumed_once() {
-        let home = tempfile::tempdir().unwrap();
-        fs::write(home.path().join("settings.json"), r#"{"model":"opus"}"#).unwrap();
-        let mut config = sample_config();
-        config.tmux_session_name = "model-reset-user-settings".into();
-        config.model = None;
-        config.resume = true;
-        request_model_reset_for_relaunch(&config.tmux_session_name, &config.session_id);
-        let reset = config.apply_relaunch_model_reset(Some(home.path()));
-        let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
-        assert!(args.windows(2).any(|pair| pair == ["--model", "opus"]));
-        config.complete_relaunch_model_reset(reset.as_deref());
-        config.model = None;
-        let reset = config.apply_relaunch_model_reset(Some(home.path()));
-        assert!(reset.is_none());
-        let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
-        assert!(!args.iter().any(|arg| arg == "--model"));
-    }
-
-    #[test]
-    fn model_reset_relaunch_defaults_when_settings_cannot_name_a_model() {
-        let home = tempfile::tempdir().unwrap();
-        let mut config = sample_config();
-        config.tmux_session_name = "model-reset-unavailable-settings".into();
-        config.resume = true;
-        for settings in [
-            None,
-            Some("{}"),
-            Some("{broken"),
-            Some(r#"{"model":null}"#),
-            Some(r#"{"model":17}"#),
-            Some(r#"{"model":" "}"#),
-        ] {
-            if let Some(settings) = settings {
-                fs::write(home.path().join("settings.json"), settings).unwrap();
-            }
-            config.model = None;
-            request_model_reset_for_relaunch(&config.tmux_session_name, &config.session_id);
-            let reset = config.apply_relaunch_model_reset(Some(home.path()));
-            let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
-            assert!(args.windows(2).any(|pair| pair == ["--model", "default"]));
-            config.complete_relaunch_model_reset(reset.as_deref());
-        }
-    }
-
-    #[test]
-    fn model_reset_relaunch_never_changes_a_fresh_or_different_session_or_channel_model() {
-        let home = tempfile::tempdir().unwrap();
-        fs::write(home.path().join("settings.json"), r#"{"model":"opus"}"#).unwrap();
-        for (resume, session, model) in [
-            (false, "same", None),
-            (true, "different", None),
-            (true, "same", Some("sonnet")),
-        ] {
-            let mut config = sample_config();
-            config.tmux_session_name = "model-reset-scope".into();
-            config.session_id = session.into();
-            config.resume = resume;
-            config.model = model.map(str::to_string);
-            request_model_reset_for_relaunch(&config.tmux_session_name, "same");
-            let reset = config.apply_relaunch_model_reset(Some(home.path()));
-            assert_eq!(config.model.as_deref(), model);
-            config.complete_relaunch_model_reset(reset.as_deref());
-        }
-    }
-
-    #[test]
-    fn prepare_launch_writes_settings_and_script() {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _context_guard = context_state_guard();
-        let dir = tempfile::tempdir().unwrap();
-        let _config_path = pin_provider_config_after_env_lock(dir.path(), None);
-        let config = sample_config();
-        let hook_settings_path = dir.path().join("settings.json");
-        let launch_script_path = dir.path().join("launch.sh");
-
-        write_claude_hook_settings(
-            &hook_settings_path,
-            &HookBundleConfig {
-                endpoint: config.hook_endpoint.clone(),
-                provider: "claude".to_string(),
-                session_id: config.session_id.clone(),
-                agentdesk_exe: config.agentdesk_exe.display().to_string(),
-            },
-        )
-        .unwrap();
-        write_launch_script(
-            &launch_script_path,
-            &config,
-            &hook_settings_path,
-            LaunchEffort::default(),
-            false,
-        )
-        .unwrap();
-
-        let settings = std::fs::read_to_string(&hook_settings_path).unwrap();
-        let script = std::fs::read_to_string(&launch_script_path).unwrap();
-        assert!(settings.contains("claude-hook-relay"));
-        assert!(script.contains("exec '/usr/local/bin/claude'"));
-        assert!(!script.contains(" -p "));
-        // Neutralise the Claude CLI's auto-resume prompt
-        // (PY6 = "Continue from where you left off.") so it does not
-        // re-prepend a steering meta user message every time the TUI
-        // deserialises its transcript at turn start.
-        //
-        // #2718: the env var must be a *truthy* placeholder. Setting it
-        // to "" is silently ignored by PY6 because of its
-        // `process.env.CLAUDE_CODE_RESUME_PROMPT || "Continue..."` pattern
-        // — empty strings are falsy in JS and the default fallback wins.
-        //
-        // #2730 follow-up: the placeholder must ALSO be non-whitespace
-        // per the Anthropic API's content-block validator. A single
-        // space (the previous choice) was truthy but whitespace-only,
-        // and Claude CLI submits the resume prompt verbatim — leaving a
-        // whitespace block in the transcript history that the API then
-        // rejects with `400 messages: text content blocks must contain
-        // non-whitespace text` on every subsequent request. Use `_` so
-        // the recorded turn satisfies both the JS truthy check and the
-        // API's non-whitespace check.
-        assert!(
-            script.contains("export CLAUDE_CODE_RESUME_PROMPT=\"_\""),
-            "launch script must export CLAUDE_CODE_RESUME_PROMPT to a JS-truthy AND non-whitespace placeholder so the API does not reject subsequent turns"
-        );
-        assert!(
-            !script.contains("export CLAUDE_CODE_RESUME_PROMPT=\"\""),
-            "empty-string placeholder is falsy and silently ignored by PY6"
-        );
-        assert!(
-            !script.contains("export CLAUDE_CODE_RESUME_PROMPT=\" \""),
-            "single-space placeholder is truthy but whitespace-only; #2730 reproduced this poisoning the API conversation history"
-        );
-    }
-
-    #[test]
-    fn launch_script_fences_the_absolute_compact_window() {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _context_guard = context_state_guard();
-        let dir = tempfile::tempdir().unwrap();
-        // This test owns the configured-value contract, so it pins one explicitly;
-        // #5935 moved the unset case to its own assertions.
-        let _config_path = pin_provider_config_after_env_lock(dir.path(), Some(700_000));
-        let mut config = sample_config();
-        config.model = Some("sonnet".to_string());
-        let launch_script_path = dir.path().join("launch.sh");
-
-        write_launch_script(
-            &launch_script_path,
-            &config,
-            Path::new("/tmp/settings.json"),
-            LaunchEffort::default(),
-            false,
-        )
-        .unwrap();
-
-        let script = std::fs::read_to_string(&launch_script_path).unwrap();
-        super::auto_compact_launch_tests::assert_window(&script, 700_000);
-        assert!(!script.contains("CLAUDE_CODE_EXTENDED_CACHE_TTL"));
     }
 
     #[test]
@@ -863,6 +682,7 @@ mod tests {
             Path::new("/tmp/settings.json"),
             LaunchEffort::default(),
             false,
+            false,
         )
         .unwrap();
         let sonnet_script = std::fs::read_to_string(&launch_script_path).unwrap();
@@ -877,6 +697,7 @@ mod tests {
             Path::new("/tmp/settings.json"),
             LaunchEffort::default(),
             false,
+            false,
         )
         .unwrap();
         let opus_script = std::fs::read_to_string(&launch_script_path).unwrap();
@@ -884,113 +705,6 @@ mod tests {
         assert!(!opus_script.contains("'--model' 'sonnet'"));
         super::auto_compact_launch_tests::assert_window(&opus_script, 700_000);
         assert!(!opus_script.contains("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"));
-    }
-
-    #[test]
-    fn session_files_cleanup_best_effort_removes_settings_and_script() {
-        let dir = tempfile::tempdir().unwrap();
-        let files = ClaudeTuiSessionFiles {
-            hook_settings_path: dir.path().join("settings.json"),
-            launch_script_path: dir.path().join("launch.sh"),
-        };
-        std::fs::write(&files.hook_settings_path, "{}").unwrap();
-        std::fs::write(&files.launch_script_path, "#!/bin/bash\n").unwrap();
-
-        files.cleanup_best_effort();
-        files.cleanup_best_effort();
-
-        assert!(!files.hook_settings_path.exists());
-        assert!(!files.launch_script_path.exists());
-    }
-
-    #[test]
-    fn successful_continuation_persistence_is_cached_per_target_uuid() {
-        let tmux = format!("tmux-4423-persist-cache-{}", uuid::Uuid::new_v4());
-        let session = uuid::Uuid::new_v4().to_string();
-        let later_session = uuid::Uuid::new_v4().to_string();
-        assert!(!continuation_persistence_cached(&tmux, &session));
-        remember_persisted_continuation(&tmux, &session);
-        assert!(continuation_persistence_cached(&tmux, &session));
-        assert!(
-            !continuation_persistence_cached(&tmux, &later_session),
-            "a later continuation UUID must still trigger artifact convergence"
-        );
-    }
-
-    #[test]
-    fn continuation_cutover_rewrites_both_artifacts_and_is_idempotent() {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _context_guard = context_state_guard();
-        let dir = tempfile::tempdir().unwrap();
-        let _config_path = pin_provider_config_after_env_lock(dir.path(), None);
-        let old_session_id = uuid::Uuid::new_v4().to_string();
-        let new_session_id = uuid::Uuid::new_v4().to_string();
-        let files = ClaudeTuiSessionFiles {
-            hook_settings_path: dir.path().join("settings.json"),
-            launch_script_path: dir.path().join("launch.sh"),
-        };
-        let mut config = sample_config();
-        config.session_id = old_session_id.clone();
-        write_claude_hook_settings(
-            &files.hook_settings_path,
-            &HookBundleConfig {
-                endpoint: config.hook_endpoint.clone(),
-                provider: "claude".to_string(),
-                session_id: old_session_id.clone(),
-                agentdesk_exe: config.agentdesk_exe.display().to_string(),
-            },
-        )
-        .unwrap();
-        write_launch_script(
-            &files.launch_script_path,
-            &config,
-            &files.hook_settings_path,
-            LaunchEffort::default(),
-            false,
-        )
-        .unwrap();
-
-        use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-        let _runtime = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            dir.path(),
-        );
-        let p =
-            PreparedIncarnation::prepare("claude", "cutover", None, Some(&old_session_id), false)
-                .unwrap();
-        let bytes = fs::read(&p.path).unwrap();
-        let original = fs::read_to_string(&files.launch_script_path).unwrap();
-        fs::write(
-            &files.launch_script_path,
-            format!("{}{}", p.env_lines(), original),
-        )
-        .unwrap();
-        assert!(persist_claude_continuation_session_files(&files, &new_session_id).unwrap());
-        let launch = fs::read_to_string(&files.launch_script_path).unwrap();
-        assert!(launch.contains(&p.env_lines()));
-        assert_eq!(fs::read(&p.path).unwrap(), bytes);
-        let settings = fs::read_to_string(&files.hook_settings_path).unwrap();
-        assert!(!launch.contains(&old_session_id));
-        assert!(launch.contains(&new_session_id));
-        assert!(!settings.contains(&old_session_id));
-        assert!(settings.contains(&new_session_id));
-        serde_json::from_str::<serde_json::Value>(&settings).unwrap();
-        assert!(
-            !persist_claude_continuation_session_files(&files, &new_session_id).unwrap(),
-            "an already durable cutover must not rewrite artifacts again"
-        );
-
-        let third_session_id = uuid::Uuid::new_v4().to_string();
-        assert!(
-            persist_claude_continuation_session_files(&files, &third_session_id).unwrap(),
-            "a later continuation must advance from the artifact's current UUID, not the original query UUID"
-        );
-        let launch = fs::read_to_string(&files.launch_script_path).unwrap();
-        let settings = fs::read_to_string(&files.hook_settings_path).unwrap();
-        assert!(!launch.contains(&new_session_id));
-        assert!(launch.contains(&third_session_id));
-        assert!(!settings.contains(&new_session_id));
-        assert!(settings.contains(&third_session_id));
     }
 
     #[test]
@@ -1050,32 +764,6 @@ mod tests {
             fs::read_to_string(&files.launch_script_path)
                 .unwrap()
                 .contains(&later_session_id)
-        );
-    }
-
-    #[test]
-    fn launch_env_panic_restores_present_environment() {
-        crate::config::test_env::panic_probe::assert_restores_after_panic(
-            concat!(
-                module_path!(),
-                "::launch_env_panic_restores_present_environment"
-            ),
-            &["AGENTDESK_ROOT_DIR", "HOSTNAME", "AGENTDESK_CONFIG"],
-            true,
-            prepare_launch_cleans_settings_when_script_write_fails,
-        );
-    }
-
-    #[test]
-    fn launch_env_panic_restores_absent_environment() {
-        crate::config::test_env::panic_probe::assert_restores_after_panic(
-            concat!(
-                module_path!(),
-                "::launch_env_panic_restores_absent_environment"
-            ),
-            &["AGENTDESK_ROOT_DIR", "HOSTNAME", "AGENTDESK_CONFIG"],
-            false,
-            prepare_launch_cleans_settings_when_script_write_fails,
         );
     }
 

@@ -198,7 +198,9 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
   const pendingQueue = data.queue_depth ?? 0;
   const activeWatchers = data.watcher_count ?? 0;
   const recoverySeconds = data.recovery_duration ?? 0;
-  const providerCount = data.providers?.length ?? 0;
+  const providers = data.providers ?? [];
+  const providerCount = providers.length;
+  const connectedProviderCount = providers.filter((p) => p.connected).length;
 
   return [
     {
@@ -237,9 +239,18 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
       value: formatNumber(activeWatchers),
       rawValue: activeWatchers,
       severity: resolveSeverity(activeWatchers, SIGNAL_THRESHOLDS.active_watchers),
-      note: isKo
-        ? `프로바이더 ${formatNumber(providerCount)}개 연결`
-        : `${formatNumber(providerCount)} providers in scope`,
+      note:
+        providerCount === 0
+          ? isKo
+            ? "등록된 프로바이더 없음"
+            : "no providers configured"
+          : connectedProviderCount === providerCount
+            ? isKo
+              ? `프로바이더 ${formatNumber(connectedProviderCount)}개 연결`
+              : `${formatNumber(connectedProviderCount)} providers connected`
+            : isKo
+              ? `프로바이더 ${formatNumber(connectedProviderCount)}/${formatNumber(providerCount)}개 연결`
+              : `${formatNumber(connectedProviderCount)}/${formatNumber(providerCount)} providers connected`,
     },
     {
       key: "recovery_seconds",

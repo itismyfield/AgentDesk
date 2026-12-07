@@ -14,6 +14,12 @@ use crate::services::discord::catch_up::tenure_gate;
 use crate::services::tui_o::ownership::release_gateway;
 use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
 
+mod admission;
+pub(super) use admission::try_acquire_standby_gateway;
+use admission::{
+    gateway_execution_available, refresh_gateway_waiter, resolve_self_instance_id_for_preference,
+};
+
 #[path = "gateway_lease_expiry.rs"]
 mod expiry;
 
@@ -50,36 +56,6 @@ fn resolve_gateway_preference(
         self_instance_id,
         yield_grace: Duration::from_secs(cluster.gateway_yield_grace_secs),
     })
-}
-
-/// Which instance are we, as far as the gateway preference is concerned?
-///
-/// #4356: **not** `resolve_self_instance_id_without_config()`. That falls back to
-/// `hostname-pid` whenever the `SELF_INSTANCE_ID` cell is still empty, and gateway
-/// acquisition runs *before* `cluster::bootstrap` fills it:
-///
-/// ```text
-/// 19:15:25.925  GATEWAY-LEASE: Claude launch skipped — singleton lease held elsewhere
-/// 19:15:26.543  [cluster] runtime bootstrapped instance_id="mac-book-release"
-/// ```
-///
-/// The preferred node therefore never recognized itself, never registered as a
-/// waiter, and the holder never saw a reason to yield.
-///
-/// `cluster.instance_id` is the same value bootstrap publishes, and we already hold
-/// the config here, so reading it directly removes the race rather than timing
-/// around it. Only an unset (`auto`) id needs to wait for bootstrap to derive one.
-async fn resolve_self_instance_id_for_preference(cluster: &crate::config::ClusterConfig) -> String {
-    if let Some(configured) = cluster
-        .instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return configured.to_string();
-    }
-    crate::services::cluster::node_registry::wait_for_self_instance_id(Duration::from_secs(10))
-        .await
 }
 
 async fn gateway_preference() -> Option<GatewayPreference> {
@@ -229,7 +205,26 @@ async fn yield_to_preferred_gateway(
     }
 }
 
-/// Wait indefinitely while advertising intent, then pass the guard to the backend.
+pub(super) enum GatewayLeaseAttempt {
+    Acquired(GatewayLeaseAcquisition),
+    Held,
+    #[cfg(unix)]
+    Stopped,
+}
+
+impl GatewayLeaseAttempt {
+    fn from_lease(lease: Option<crate::db::postgres::AdvisoryLockLease>) -> Self {
+        match lease {
+            Some(lease) => Self::Acquired(GatewayLeaseAcquisition {
+                lease,
+                waiter: None,
+            }),
+            None => Self::Held,
+        }
+    }
+}
+
+/// Wait while advertising intent, then pass the guard to the backend on acquisition.
 /// Cancellation, acquisition failure, and backend exit all clear the same intent.
 pub(super) async fn acquire_as_preferred_gateway(
     pool: &sqlx::PgPool,
@@ -237,7 +232,13 @@ pub(super) async fn acquire_as_preferred_gateway(
     provider: &ProviderKind,
     shared: &Arc<SharedData>,
     handback_breaker: &mut GatewayHandbackBreaker,
-) -> Result<Option<GatewayLeaseAcquisition>, String> {
+) -> Result<GatewayLeaseAttempt, String> {
+    #[cfg(unix)]
+    let mut sigterm = boot_sigterm::watch();
+    #[cfg(unix)]
+    if *sigterm.borrow() {
+        return Ok(GatewayLeaseAttempt::Stopped);
+    }
     let diagnostics = &shared.restart.gateway_lease_diagnostics;
     diagnostics.context(
         pool,
@@ -253,13 +254,7 @@ pub(super) async fn acquire_as_preferred_gateway(
         .unwrap_or_else(|e| e.into_inner()) = Some(waiter.cancellation());
     // Publish the intent immediately rather than waiting for the next heartbeat,
     // so a peer holding the lease can start yielding right away.
-    if let Err(error) =
-        crate::services::cluster::node_registry::refresh_worker_node_runtime_capabilities(
-            pool,
-            &crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
-        )
-        .await
-    {
+    if let Err(error) = refresh_gateway_waiter(pool).await {
         tracing::warn!("GATEWAY-LEASE: could not publish gateway waiter capability: {error}");
     } else {
         diagnostics.waiter_refreshed();
@@ -268,6 +263,30 @@ pub(super) async fn acquire_as_preferred_gateway(
     let mut long_wait = PreferredWaitWarning::start();
     let mut attempts: u64 = 0;
     loop {
+        #[cfg(unix)]
+        if *sigterm.borrow() {
+            return Ok(GatewayLeaseAttempt::Stopped);
+        }
+        if attempts != 0 {
+            let available = gateway_execution_available(pool, token_hash, provider).await;
+            #[cfg(unix)]
+            if *sigterm.borrow() {
+                return Ok(GatewayLeaseAttempt::Stopped);
+            }
+            if !available {
+                drop(waiter);
+                let _ = shared
+                    .restart
+                    .gateway_waiter_cancellation
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take();
+                if let Err(error) = refresh_gateway_waiter(pool).await {
+                    tracing::warn!(%error, "GATEWAY-LEASE: could not withdraw gateway waiter");
+                }
+                return Ok(GatewayLeaseAttempt::Held);
+            }
+        }
         let acquired = if attempts == 0 {
             try_acquire_with_startup_orphan_reap(
                 pool,
@@ -287,11 +306,17 @@ pub(super) async fn acquire_as_preferred_gateway(
             )
             .await
         };
+        // Let the PG attempt finish. If shutdown arrived during it, drop any grant
+        // and the waiter before run_bot gives up this provider's slot.
+        #[cfg(unix)]
+        if *sigterm.borrow() {
+            return Ok(GatewayLeaseAttempt::Stopped);
+        }
         match acquired {
             // The backend retains this intent for its lifetime. A starting peer checks
             // the granted lock to distinguish this holder from a waiter.
             Ok(Some(lease)) => {
-                return Ok(Some(GatewayLeaseAcquisition {
+                return Ok(GatewayLeaseAttempt::Acquired(GatewayLeaseAcquisition {
                     lease,
                     waiter: Some(waiter),
                 }));
@@ -302,7 +327,7 @@ pub(super) async fn acquire_as_preferred_gateway(
                     .shutting_down
                     .load(std::sync::atomic::Ordering::SeqCst)
                 {
-                    return Ok(None);
+                    return Ok(GatewayLeaseAttempt::Held);
                 }
                 // This wait holds the provider's shutdown-barrier slot, and only the
                 // standby path spawns the marker poller that can consume it.
@@ -312,10 +337,18 @@ pub(super) async fn acquire_as_preferred_gateway(
                         "  [{ts}] ⏭ GATEWAY-LEASE: {} stops waiting for the held lease — a restart request is pending; standing by so its marker poller can drain",
                         provider.display_name()
                     );
-                    return Ok(None);
+                    return Ok(GatewayLeaseAttempt::Held);
                 }
                 long_wait.observe(diagnostics, provider);
                 attempts += 1;
+                #[cfg(unix)]
+                tokio::select! {
+                    () = boot_sigterm::signalled(&mut sigterm) => {
+                        return Ok(GatewayLeaseAttempt::Stopped);
+                    }
+                    () = tokio::time::sleep(GATEWAY_PREFERENCE_POLL_INTERVAL) => {}
+                }
+                #[cfg(not(unix))]
                 tokio::time::sleep(GATEWAY_PREFERENCE_POLL_INTERVAL).await;
             }
             Err(error) => return Err(error),
@@ -445,7 +478,7 @@ pub(super) enum GatewayLeaseOutcome {
     /// Either the lease was acquired (`Some`) or there is no PG pool (`None`,
     /// the standalone/no-DB path). Either way, startup proceeds.
     Proceed(Option<GatewayLeaseAcquisition>),
-    /// Another node owns the lease, so this provider is a confirmed standby.
+    /// The lease is currently unavailable to this provider, so it runs in standby.
     /// The startup diagnostic has already run; run_bot must expose the standby
     /// runtime and leave its shutdown-barrier slot for the marker poller.
     Standby,
@@ -453,20 +486,27 @@ pub(super) enum GatewayLeaseOutcome {
     /// diagnostic has already run; run_bot must fail closed and return without
     /// classifying this provider as standby.
     Failed,
+    /// The preferred wait saw a peer handler's SIGTERM mark before startup.
+    #[cfg(unix)]
+    Stopped,
 }
 
 impl GatewayLeaseOutcome {
     pub(super) fn starts_provider_runtime(&self) -> bool {
-        !matches!(self, Self::Failed)
+        matches!(self, Self::Proceed(_) | Self::Standby)
+    }
+
+    pub(super) fn release_boot_slot(&self, shared: &SharedData) {
+        match self {
+            #[cfg(unix)]
+            Self::Stopped => boot_sigterm::stop_before_start(shared, true),
+            Self::Failed => boot_sigterm::release_failed_lease_slot(shared),
+            _ => unreachable!("a starting provider keeps its shutdown slot"),
+        }
     }
 }
 
-/// Acquire the Discord gateway singleton lease (advisory lock) when a PG pool
-/// is present. Returns `Proceed(Some(lease))` on success, `Proceed(None)` when
-/// there is no PG pool (standalone path), `Standby` when the lease is confirmed
-/// held elsewhere, or `Failed` when ownership could not be determined. Both
-/// non-proceed paths run the post-reconcile startup diagnostic exactly as the
-/// original early-returns did before run_bot decrements the shutdown barrier.
+/// Resolve the gateway role and run the startup diagnostic on standby or failure.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_bot_acquire_gateway_lease(
     shared: &Arc<SharedData>,
@@ -490,9 +530,15 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                 discord_gateway_lock_id(token_hash),
             );
             // #4351: honor the configured gateway owner before racing for the lock.
-            let preference = gateway_preference().await;
-            let acquired = match preference.as_ref() {
-                Some(pref) if pref.self_is_preferred() => {
+            let available = gateway_execution_available(pool, token_hash, provider).await;
+            let preference = if available {
+                gateway_preference().await
+            } else {
+                None
+            };
+            let acquired = match (available, preference.as_ref()) {
+                (false, _) => Ok(GatewayLeaseAttempt::Held),
+                (true, Some(pref)) if pref.self_is_preferred() => {
                     acquire_as_preferred_gateway(
                         pool,
                         token_hash,
@@ -502,13 +548,15 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                     )
                     .await
                 }
-                Some(pref) => {
+                (true, Some(pref)) => {
                     // Suppression only stops a serving holder from yielding; a restart has
                     // already freed the lock, so a waiting preferred node still gets the grace.
                     match yield_to_preferred_gateway(pool, token_hash, pref, provider, shared).await
                     {
-                        YieldEnd::RestartPending => Ok(None),
-                        YieldEnd::Acquire => {
+                        YieldEnd::RestartPending => Ok(GatewayLeaseAttempt::Held),
+                        YieldEnd::Acquire
+                            if gateway_execution_available(pool, token_hash, provider).await =>
+                        {
                             diagnostics.context(
                                 pool,
                                 "startup",
@@ -523,16 +571,12 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                                 diagnostics,
                             )
                             .await
-                            .map(|lease| {
-                                lease.map(|lease| GatewayLeaseAcquisition {
-                                    lease,
-                                    waiter: None,
-                                })
-                            })
+                            .map(GatewayLeaseAttempt::from_lease)
                         }
+                        YieldEnd::Acquire => Ok(GatewayLeaseAttempt::Held),
                     }
                 }
-                None => try_acquire_with_startup_orphan_reap(
+                (true, None) => try_acquire_with_startup_orphan_reap(
                     pool,
                     token_hash,
                     provider,
@@ -540,16 +584,11 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                     diagnostics,
                 )
                 .await
-                .map(|lease| {
-                    lease.map(|lease| GatewayLeaseAcquisition {
-                        lease,
-                        waiter: None,
-                    })
-                }),
+                .map(GatewayLeaseAttempt::from_lease),
             };
             match acquired {
-                Ok(Some(lease)) => {
-                    diagnostics.adopted();
+                Ok(GatewayLeaseAttempt::Acquired(lease)) => {
+                    diagnostics.adopted(Some(lease.lease.session()));
                     tenure_gate::begin(
                         shared,
                         preference
@@ -566,7 +605,7 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                     );
                     GatewayLeaseOutcome::Proceed(Some(lease))
                 }
-                Ok(None) => {
+                Ok(GatewayLeaseAttempt::Held) => {
                     diagnostics.context(
                         pool,
                         "standby",
@@ -582,10 +621,18 @@ pub(super) async fn run_bot_acquire_gateway_lease(
                     .await;
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(
-                        "  [{ts}] ⏭ GATEWAY-LEASE: {} launch skipped — singleton lease held elsewhere",
+                        "  [{ts}] ⏭ GATEWAY-LEASE: {} standing by without a singleton lease",
                         provider.display_name()
                     );
                     GatewayLeaseOutcome::Standby
+                }
+                #[cfg(unix)]
+                Ok(GatewayLeaseAttempt::Stopped) => {
+                    tracing::info!(
+                        provider = provider.as_str(),
+                        "GATEWAY-LEASE: preferred wait stopped after SIGTERM"
+                    );
+                    GatewayLeaseOutcome::Stopped
                 }
                 Err(error) => {
                     run_startup_diagnostic_after_reconcile_barrier(
@@ -747,6 +794,14 @@ pub(crate) async fn request_gateway_release(
     answer.await.map_err(|_| not_serving())?
 }
 
+struct ClearHolderOnEnd(Arc<SharedData>);
+
+impl Drop for ClearHolderOnEnd {
+    fn drop(&mut self) {
+        self.0.restart.gateway_lease_diagnostics.lease_lost();
+    }
+}
+
 /// Keep the lease alive while serving, and self-fence when another node holds it.
 /// Voluntary handback suppression never bypasses lease recovery or fencing.
 pub(super) fn run_bot_spawn_gateway_lease_keepalive(
@@ -776,6 +831,8 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
         .unwrap_or_else(|e| e.into_inner())
         .insert(provider.as_str().to_owned(), release_sender);
     tokio::spawn(async move {
+        // Every end of this task — yield, self-fence, or abort on backend exit — drops the lease.
+        let _holder = ClearHolderOnEnd(shared_for_lease.clone());
         // Resolved once, inside the task because it may await bootstrap (#4356):
         // the self-id is stable for the life of the process, and a hot config
         // reload that changed the preferred node mid-flight would race the yield
@@ -853,6 +910,10 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                             error
                         );
                         gate.uncertain();
+                        shared_for_lease
+                            .restart
+                            .gateway_lease_diagnostics
+                            .lease_lost();
                         current_lease = None;
                     }
                 }
@@ -886,7 +947,10 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     );
                     tenure_gate::restart(&shared_for_lease);
                     gate.reacquired();
-                    shared_for_lease.restart.gateway_lease_diagnostics.adopted();
+                    shared_for_lease
+                        .restart
+                        .gateway_lease_diagnostics
+                        .adopted(Some(new_lease.session()));
                     current_lease = Some(new_lease);
                 }
                 Err(error) => {
@@ -906,6 +970,12 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     tracing::error!(
                         "  [{ts}] ⛔ GATEWAY-LEASE: {} singleton lease taken by another instance — self-fencing",
                         provider_for_lease.display_name()
+                    );
+                    crate::services::observability::record_cluster_event(
+                        "self_fence",
+                        "gateway_lease",
+                        Some("lease_held_by_peer"),
+                        serde_json::json!({"provider": provider_for_lease.as_str()}),
                     );
                     let (shared, provider) = (&shared_for_lease, &provider_for_lease);
                     gate.lost();

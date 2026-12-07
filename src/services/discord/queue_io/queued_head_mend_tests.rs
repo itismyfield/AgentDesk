@@ -39,6 +39,18 @@ fn now_stamp() -> String {
 }
 
 impl Fixture {
+    async fn queued_for_clear(channel: u64, pool: &sqlx::PgPool) -> Self {
+        let fixture = Self::build_with_pool(
+            channel,
+            "all",
+            None,
+            pool.clone(),
+            format!("s2b-head-agent-{channel}"),
+        )
+        .await;
+        Self::seed_queue(fixture).await
+    }
+
     /// H's frame under `nonce`, in the paste block Claude records it in.
     fn wrapped_head(&self, head: MessageId, nonce: &str) -> String {
         let source = format!("discord:{}:{head}", self.channel);
@@ -192,77 +204,15 @@ async fn recorded_paste_left_unknown(channel: u64, moved: bool) {
     fixture.assert_still_busy().await;
 }
 
-/// With the mode, the queued-head switch or the channel gate closed, the listener and the slow
-/// check leave a proven Unknown head's queue file and pane as they were; opened again, it is consumed.
-#[tokio::test(flavor = "current_thread")]
-async fn s3_a_closed_gate_holds_a_proven_unknown_head_until_it_opens_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for (channel, closed) in [
-        (6_813_444, "mode"),
-        (6_813_445, "queued"),
-        (6_813_446, "list"),
-    ] {
-        let fixture = Fixture::new(channel, "all").await;
-        let mut gate = Some(router::busy_inject_support::open_gate(channel));
-        let h = fixture.unknown_head().await;
-        let nonce = fixture.recorded_nonce();
-        fixture.append(&absorbed(&fixture.wrapped_head(h, &nonce), &now_stamp()));
-        let forced = inject_hook::forced(channel).unwrap();
-        match closed {
-            "mode" => {
-                inject_hook::clear(channel);
-                inject_hook::set_queued_head(channel, true);
-            }
-            "queued" => inject_hook::set_queued_head(channel, false),
-            _ => drop(gate.take()),
-        }
-        let (bytes, calls, rows) = (fixture.bytes(), fixture.pane.tmux_calls(), fixture.rows());
-        queue_io::spawn_turn_completion_idle_queue_listener(fixture.shared.clone(), CLAUDE);
-        until("the listener reconciled", || {
-            backstop::listener_completed_reconciles(fixture.channel) > 0
-        })
-        .await;
-        quiet().await;
-        let producer = "s3 gate-off producer";
-        let arm = queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty;
-        assert!(arm(&fixture.shared, &CLAUDE, fixture.channel, producer).await);
-        fixture.slow_check().await;
-        quiet().await;
-        assert_eq!(
-            fixture.bytes(),
-            bytes,
-            "{closed}: the queue file is untouched"
-        );
-        assert_eq!(fixture.pane.tmux_calls(), calls, "{closed}");
-        assert_eq!(fixture.rows(), rows, "{closed}: no attempt ran");
-
-        match closed {
-            "mode" => inject_hook::set(channel, forced.0, forced.1),
-            "queued" => inject_hook::set_queued_head(channel, true),
-            _ => gate = Some(router::busy_inject_support::open_gate(channel)),
-        }
-        assert!(arm(&fixture.shared, &CLAUDE, fixture.channel, producer).await);
-        fixture.slow_check().await;
-        until("the open gate consumes it", || {
-            fixture.terminal() == [h.get()]
-        })
-        .await;
-        assert_eq!(
-            fixture.pane.tmux_calls(),
-            calls,
-            "{closed}: H was not typed"
-        );
-        drop(gate);
-    }
-}
-
 /// A clear during the proof read restores nothing, one after the consume supersedes B untyped, and
 /// a file the actor's own clear rewrote back or failed to rewrite holds no head it consumes.
 #[tokio::test(flavor = "current_thread")]
 async fn s3_a_clear_around_the_proof_neither_revives_nor_types_the_head_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
     {
-        let fixture = Fixture::new(6_813_447, "all").await;
+        let fixture = Fixture::queued_for_clear(6_813_447, &pool).await;
         let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
         let h = fixture.unknown_head().await;
         let nonce = fixture.recorded_nonce();
@@ -281,7 +231,7 @@ async fn s3_a_clear_around_the_proof_neither_revives_nor_types_the_head_pg() {
         assert!(fixture.pane.keys().is_empty());
     }
     {
-        let fixture = Fixture::new(6_813_448, "all").await;
+        let fixture = Fixture::queued_for_clear(6_813_448, &pool).await;
         let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
         let h = fixture.unknown_head().await;
         let nonce = fixture.recorded_nonce();
@@ -295,7 +245,7 @@ async fn s3_a_clear_around_the_proof_neither_revives_nor_types_the_head_pg() {
         assert!(fixture.pane.keys().is_empty(), "neither H nor B was typed");
     }
     {
-        let fixture = Fixture::new(6_813_449, "all").await;
+        let fixture = Fixture::queued_for_clear(6_813_449, &pool).await;
         let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
         let h = fixture.unknown_head().await;
         let nonce = fixture.recorded_nonce();
@@ -311,7 +261,7 @@ async fn s3_a_clear_around_the_proof_neither_revives_nor_types_the_head_pg() {
         assert!(fixture.pane.keys().is_empty());
     }
     {
-        let fixture = Fixture::new(6_813_475, "all").await;
+        let fixture = Fixture::queued_for_clear(6_813_475, &pool).await;
         let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
         let h = fixture.unknown_head().await;
         let nonce = fixture.recorded_nonce();

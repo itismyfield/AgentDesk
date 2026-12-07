@@ -63,6 +63,7 @@ print(json.dumps(dict(event='result', status='SUCCESS', conversation_id=conversa
             None,
             3,
             &ProviderChoice { provider: Some("antigravity".into()), model: Some("model-a".into()) },
+            None,
         ).await.unwrap();
         let key = headless_session_key(&host.shared, channel, &provider, None, None).await.unwrap();
         for (index, (patch, replace, expected_model, expected_session)) in [
@@ -115,6 +116,79 @@ print(json.dumps(dict(event='result', status='SUCCESS', conversation_id=conversa
             ).await;
             host.shared.core.lock().await.sessions.get_mut(&channel).unwrap().clear_provider_session();
             assert!(store.complete_agent_run(&run.run_id, None, None, None, NextDueAtUpdate::Preserve).await.unwrap());
+        }
+        host.close().await;
+    });
+}
+
+/// Repeated Antigravity deltas cannot duplicate a routine's final answer or raise a no-reply alarm.
+#[test]
+fn antigravity_routine_posts_no_body_for_a_repeated_no_reply_pg() {
+    if !child(concat!(
+        module_path!(),
+        "::antigravity_routine_posts_no_body_for_a_repeated_no_reply_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        let channels = [ChannelId::new(8_219_121), ChannelId::new(8_219_122)];
+        let trace = tempfile::NamedTempFile::new().unwrap();
+        let trace_writer = trace.reopen().unwrap();
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || trace_writer.try_clone().unwrap())
+            .try_init()
+            .unwrap();
+        let host = Host::with_provider(&channels, true, ProviderKind::Antigravity).await;
+        let cli = host._workspace.path().join("agy");
+        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+        let _cli = set("AGENTDESK_AGY_PATH", &cli);
+        let answers = ["점검 결과입니다.\n점검 결과입니다.\n모두 정상입니다.", "NO_REPLY"];
+        for (index, (channel, answer)) in channels.into_iter().zip(answers).enumerate() {
+            std::fs::write(&cli, format!(r#"#!/usr/bin/env python3
+import json, sys
+if sys.argv[1:] == ['--version']:
+    print('agy 1.0.0')
+    sys.exit(0)
+open({calls:?}, 'a').write('start\n')
+conversation = '82190000-0000-4000-8000-' + str({index} + 9).zfill(12)
+answer = {answer:?} + '\n'
+def emit(event, **payload):
+    print(json.dumps(dict(event=event, **{{event: dict(conversation_id=conversation, **payload)}})))
+emit('init')
+emit('step_update', step_index=1, state='DONE', step_type='agent_response', text_delta=answer)
+emit('step_update', step_index=2, state='DONE', step_type='tool', tool_name='run_command')
+emit('step_update', step_index=3, state='DONE', step_type='agent_response', text_delta=answer)
+emit('result', status='SUCCESS', response=answer)
+"#, calls = host.calls)).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let reservation = health::reserve_headless_agent_turn(channel);
+            let metadata = serde_json::json!({"routine_id": "quiet", "turn_id": reservation.turn_id(), "execution_strategy": "persistent"});
+            let started = host.start(channel, "routine", Some(metadata), reservation).await.unwrap();
+            host.native_started(index + 1).await;
+            host.settled(channel).await;
+            let completed: Vec<_> = crate::services::discord::turn_bridge::STREAM_TEST_EVENTS
+                .lock().unwrap().iter()
+                .filter(|(id, _)| *id == channel.get())
+                .filter_map(|(_, event)| event.strip_prefix("done-body="))
+                .filter_map(|event| event.rsplit_once('/'))
+                .map(|(body, _)| body.to_owned())
+                .collect();
+            assert_eq!(completed, [format!("{:?}", format!("{answer}\n"))], "completed routine answer");
+            let posted: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox WHERE source = 'headless_turn' AND target = $1 ORDER BY id")
+                .bind(format!("channel:{channel}")).fetch_all(&host.pool).await.unwrap();
+            if answer == "NO_REPLY" {
+                assert!(posted.is_empty(), "unexpected quiet-turn outbox: {posted:?}");
+                let logs = std::fs::read_to_string(trace.path()).unwrap();
+                let errors: Vec<_> = logs.lines().filter(|line| {
+                    line.contains("ERROR") && line.contains("turn_bridge_body_not_self_duplicated")
+                        && line.contains(&started.turn_id)
+                }).collect();
+                assert!(errors.is_empty(), "unexpected quiet-turn #5938 errors: {errors:?}");
+            } else {
+                assert_eq!(posted.len(), 1, "routine outbox: {posted:?}");
+                assert!(crate::services::discord::session_banner::relays_body(&posted[0], answer), "routine outbox: {posted:?}");
+            }
         }
         host.close().await;
     });
@@ -218,6 +292,7 @@ async fn routine_lifecycle_thread_uses_the_selected_provider_parent_pg() {
                 provider: Some("codex".into()),
                 model: None,
             },
+            None,
         )
         .await
         .unwrap();

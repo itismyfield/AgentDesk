@@ -22,6 +22,157 @@ use crate::services::session_host::herdr::wire::LineJsonFraming;
 
 const HOME: &str = "/srv/herdr-home";
 
+#[test]
+fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
+    use std::fs::{File, FileTimes};
+    use std::os::fd::FromRawFd;
+
+    use crate::services::session_host::herdr_host::HerdrHost;
+    use crate::services::session_host::{IdleWorkspaceSweep, InteractiveSessionHost};
+
+    const KEY: &str = "AgentDesk-codex-test";
+    let now = SystemTime::now();
+    let mut terminals = Vec::new();
+    let mut workspaces = Vec::new();
+    let mut panes = Vec::new();
+    let mut processes = std::collections::HashMap::new();
+    let current = [("current-pane".into(), format!("{KEY}#{:032x}", 5))];
+    for (index, (id, input, output, status, foreground)) in [
+        ("expired", 61, 61, "idle", false),
+        ("recent-input", 59, 61, "idle", false),
+        ("recent-output", 61, 59, "idle", false),
+        ("current-pane", 61, 61, "idle", false),
+        ("current-marker", 61, 61, "idle", false),
+        ("agent-status", 61, 61, "working", false),
+        ("agent-process", 61, 61, "idle", true),
+        ("foreign", 61, 61, "idle", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut master, mut slave) = (-1, -1);
+        let mut name = [0; 256];
+        // SAFETY: openpty writes the descriptors and a terminal name into live buffers.
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                name.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 0);
+        // SAFETY: the successful openpty supplied new descriptors and a NUL-terminated name.
+        let (master, slave, tty) = unsafe {
+            (
+                File::from_raw_fd(master),
+                File::from_raw_fd(slave),
+                std::ffi::CStr::from_ptr(name.as_ptr()),
+            )
+        };
+        slave
+            .set_times(
+                FileTimes::new()
+                    .set_accessed(now - Duration::from_secs(input * 60))
+                    .set_modified(now - Duration::from_secs(output * 60)),
+            )
+            .unwrap();
+        terminals.push((master, slave));
+        let label = match id {
+            "current-marker" => current[0].1.clone(),
+            "foreign" => format!("{KEY}-personal"),
+            _ => format!("{KEY}#{:032x}", index + 100),
+        };
+        workspaces
+            .push(json!({"workspace_id": id, "label": label, "pane_count": 1, "tab_count": 1}));
+        panes.push(json!({"pane_id": id, "workspace_id": id, "tab_id": id, "revision": 1, "agent_status": status}));
+        let foreground = if foreground {
+            json!([{"pid": 11, "name": "codex"}])
+        } else {
+            json!([{"pid": 10}])
+        };
+        processes.insert(id, json!({"type": "pane_process_info", "process_info": {
+            "pane_id": id, "shell_pid": 10, "foreground_processes": foreground, "tty": tty.to_str().unwrap()
+        }}));
+    }
+
+    let workspaces = Arc::new(Mutex::new(workspaces));
+    let server_workspaces = workspaces.clone();
+    let server = serve(Box::new(move |request, _| {
+        let mut workspaces = server_workspaces.lock().unwrap();
+        match request["method"].as_str().unwrap() {
+            "session.snapshot" => {
+                let present: Vec<_> = panes
+                    .iter()
+                    .filter(|pane| {
+                        workspaces
+                            .iter()
+                            .any(|workspace| workspace["workspace_id"] == pane["workspace_id"])
+                    })
+                    .collect();
+                json!({"type": "session_snapshot", "snapshot": {"version": "0.9.5", "protocol": 22, "workspaces": *workspaces, "panes": present}})
+            }
+            "pane.process_info" => {
+                processes[request["params"]["pane_id"].as_str().unwrap()].clone()
+            }
+            "workspace.close" => {
+                workspaces.retain(|workspace| {
+                    workspace["workspace_id"] != request["params"]["workspace_id"]
+                });
+                json!({"type": "ok"})
+            }
+            method => panic!("unexpected fixture request {method}"),
+        }
+    }));
+    let endpoint = HerdrEndpoint::new("mac-mini", "pilot", &server.path, "adk").unwrap();
+    let serving = server.serving.clone();
+    let transport = HerdrSocketTransport::new_for_test(
+        &endpoint,
+        HerdrSocketConfig::default(),
+        LineJsonFraming,
+    )
+    .with_peer_reader(Box::new(move |_| {
+        let pid = serving.load(Ordering::SeqCst);
+        Ok((pid, start_of(pid)))
+    }));
+    let witness = transport.server_witness().unwrap();
+    let host = HerdrHost::new_for_test(endpoint, transport);
+    let mut sweep = IdleWorkspaceSweep {
+        logical_key: KEY,
+        current: &current,
+        dispatch_in_flight: true,
+        idle_for: Duration::from_secs(60 * 60),
+        witness: &witness,
+    };
+    host.sweep_idle_workspaces(&sweep);
+    assert_eq!(
+        workspaces.lock().unwrap().len(),
+        8,
+        "dispatch protects the channel"
+    );
+
+    sweep.dispatch_in_flight = false;
+    host.sweep_idle_workspaces(&sweep);
+    let workspaces = workspaces.lock().unwrap();
+    let remaining: Vec<_> = workspaces
+        .iter()
+        .map(|w| w["workspace_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        remaining,
+        [
+            "recent-input",
+            "recent-output",
+            "current-pane",
+            "current-marker",
+            "agent-status",
+            "agent-process",
+            "foreign"
+        ]
+    );
+}
+
 /// Each serving pid has its own start, so a replaced server never reads as the old one.
 fn start_of(pid: u32) -> ProcessStart {
     ProcessStart {
@@ -292,51 +443,6 @@ fn unconfirmed_pane(outcome: &HerdrCreateOutcome) -> Option<&str> {
     }
 }
 
-// Ping, create and input each go out on their own connection, all to the one server.
-#[test]
-fn socket_launch_types_the_command_into_the_server_that_created_the_pane() {
-    let (_dir, cwd) = workdir();
-    let server = serve(created(cwd.display().to_string()));
-    let host = launch_host(&server);
-    let request = verified_request(&server, &host, &cwd);
-    assert_eq!(
-        host.create(&request),
-        HerdrCreateOutcome::Created {
-            pane_id: "w1:p1".into()
-        }
-    );
-    assert_eq!(
-        server.methods(),
-        [
-            "ping",
-            "ping",
-            "workspace.create",
-            "ping",
-            "pane.send_input"
-        ]
-    );
-    std::thread::sleep(Duration::from_millis(200));
-    for (request, bytes) in server.conns.lock().unwrap().iter() {
-        let carried = request
-            .as_ref()
-            .map_or(0, |request| format!("{request}").len() + 1);
-        assert_eq!(
-            *bytes, carried,
-            "one request at most per connection: {request:?}"
-        );
-    }
-    assert_eq!(
-        server.request("pane.send_input"),
-        Some(json!({"pane_id": "w1:p1", "text": "bash /run/launch.sh", "keys": ["enter"]}))
-    );
-    assert_eq!(
-        server.request("workspace.create"),
-        Some(
-            json!({"cwd": cwd.display().to_string(), "label": "AgentDesk-claude-x", "focus": false})
-        )
-    );
-}
-
 // Once the pane exists, a replaced server, a lost or foreign E7 reading, or another cwd
 // withholds the command and keeps the pane; nothing is created on a replaced server.
 #[test]
@@ -438,47 +544,6 @@ async fn a_pong_of_another_protocol_is_unsupported_at_both_gates_and_named_in_th
     assert_eq!(server.methods().iter().filter(|m| *m != "ping").count(), 0);
 }
 
-#[test]
-fn socket_launch_refuses_unknown_endpoints_and_bad_requests_before_any_call() {
-    let (_dir, cwd) = workdir();
-    let file = cwd.join("file");
-    std::fs::write(&file, b"x").unwrap();
-    let server = serve(created(cwd.display().to_string()));
-    let host = launch_host(&server);
-    let mut unknown = launch_endpoint(&server);
-    unknown.config_key = "other".into();
-    assert_eq!(
-        host.restore_resume(&unknown),
-        RestoreResume::Unverified(RestoreUnverified::NotBootstrapped)
-    );
-    let mut bad = verified_request(&server, &host, &cwd);
-    bad.endpoint = unknown;
-    assert!(matches!(host.create(&bad), HerdrCreateOutcome::NotSent(_)));
-    let verified = verified_request(&server, &host, &cwd);
-    // The server records a connection once it closes, after the client has moved on.
-    let settled = || {
-        std::thread::sleep(Duration::from_millis(200));
-        server.conns.lock().unwrap().len()
-    };
-    let calls = settled();
-    for (cwd, command) in [
-        (Path::new("tmp"), "x"),
-        (Path::new("/no/such/dir"), "x"),
-        (file.as_path(), "x"),
-        (cwd.as_path(), "a\nb"),
-        (cwd.as_path(), " "),
-    ] {
-        let mut bad = verified.clone();
-        (bad.cwd, bad.command) = (cwd.to_path_buf(), command.to_string());
-        assert!(
-            matches!(host.create(&bad), HerdrCreateOutcome::NotSent(_)),
-            "{cwd:?} {command:?}"
-        );
-    }
-    assert_eq!(server.request("workspace.create"), None);
-    assert_eq!(settled(), calls, "no connection at all");
-}
-
 fn process_info(shell: Value, foreground: Option<&[u32]>) -> Value {
     let mut info =
         json!({"pane_id": "w1:p1", "shell_pid": shell, "foreground_process_group_id": 1});
@@ -533,88 +598,146 @@ fn launch_evidence_waits_for_unreported_foreground_to_be_listed() {
     );
 }
 
-// The probe reads the located pane on its own connections, each from the launch's server.
-#[test]
-fn launch_evidence_probes_the_located_pane_on_the_launch_server() {
-    use crate::services::session_host::herdr::pane_probe::test_support::{
-        FakeOs, NONCE, context, env_naming,
+#[tokio::test]
+async fn a_recorded_relay_is_evidence_for_its_pane_and_is_never_a_lone_shell() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::OnceLock;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::test_support::owner;
+    use crate::services::agy_acp::lifecycle_tests::fake_launch;
+    use crate::services::agy_acp::plan::RecordedStdio;
+    use crate::services::agy_acp::relay::launch::RelayLaunch;
+    use crate::services::session_host::herdr::pane_probe::{HostOs, PaneOccupant, occupant};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, PreparedIncarnation,
     };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let location = |server: &Server| HostedLocation {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let entry = dir.path().join("relay-entry");
+    std::fs::write(
+        &entry,
+        "#!/bin/sh\nprintf '%s\\n' \"$$\"\nread -r release\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let observed = Arc::new(OnceLock::<(u32, u32)>::new());
+    let processes = Arc::clone(&observed);
+    let server = serve(Box::new(move |request, _| {
+        if request["method"] == "pane.process_info" {
+            let &(shell, foreground) = processes.get().unwrap();
+            process_info(json!(shell), Some(&[foreground]))
+        } else {
+            json!({"type": "ok"})
+        }
+    }));
+    let endpoint = launch_endpoint(&server);
+    let mut host = launch_host(&server);
+    host.os = Box::new(HostOs);
+    host.provider_window = Duration::ZERO;
+    let witness = host.restore_resume(&endpoint).admitted_witness().unwrap();
+    let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {
+        provider: "antigravity".into(),
+        logical_key: "AgentDesk-antigravity-evidence".into(),
+        ..owner("42401")
+    };
+    let plan = RecordedStdio {
+        endpoint: endpoint.clone(),
+        owner,
+        identity: SessionIdentityKind::DiscordChannel,
+        execution_nonce: uuid::Uuid::new_v4(),
+        witness: witness.clone(),
+    };
+    let nonce = plan.nonce();
+    let provider = plan.owner.provider.clone();
+    let logical = plan.owner.logical_key.clone();
+    let launch = fake_launch(dir.path(), "unused");
+    let relay = RelayLaunch::prepare(
+        &dir.path().join("relays"),
+        plan,
+        &launch,
+        "cfg".into(),
+        &entry,
+    )
+    .unwrap();
+    let (before_wrapper, _) = relay.command().split_once("/bin/sh -c ").unwrap();
+    assert!(!before_wrapper.contains("AGENTDESK_BINDING_CONTEXT="));
+    assert!(!before_wrapper.contains("AGENTDESK_AGY_ACP_RELAY_SPEC="));
+    let launched_at = SystemTime::now();
+    let mut pane = tokio::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            &format!("{}; status=$?; exit \"$status\"", relay.command()),
+        ])
+        .env("HERDR_PANE_ID", "w1:p1")
+        .env("AGENTDESK_BINDING_CONTEXT", "/stale-context.json")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let root = pane.id().unwrap();
+    let mut output = BufReader::new(pane.stdout.take().unwrap());
+    let mut pid = String::new();
+    await_within(output.read_line(&mut pid), WAIT_CAP)
+        .await
+        .unwrap();
+    let child = pid.trim().parse().unwrap();
+    observed.set((root, child)).unwrap();
+    assert_ne!(
+        root, child,
+        "the relay must leave the pane's root shell alive"
+    );
+
+    let incarnation = PreparedIncarnation::create(BindingContext {
+        schema: 1,
+        provider: provider.clone(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: nonce.clone(),
+        tmux_session: logical,
+        channel_id: Some(42401),
+        owner_runtime_root: relay.plan().owner.runtime_root.clone(),
+        host: None,
+        expected_native_session_id: None,
+        launch_mode: "fresh".into(),
+        provider_root: None,
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap();
+    let location = HostedLocation {
         host: "herdr".into(),
-        execution_node: "mac-mini".into(),
-        endpoint_config_key: "pilot".into(),
-        socket_addr: server.path.display().to_string(),
-        named_session: "adk".into(),
+        execution_node: endpoint.execution_node,
+        endpoint_config_key: endpoint.config_key,
+        socket_addr: endpoint.socket_addr,
+        named_session: endpoint.herdr_session,
         pane_id: "w1:p1".into(),
     };
-    let probe_on = |server: &Server, host: &SocketHerdrLaunchHost| EvidenceProbe {
-        location: location(server),
-        provider: "claude".into(),
-        execution_nonce: NONCE.into(),
-        launched_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
-        witness: host
-            .restore_resume(&launch_endpoint(server))
-            .admitted_witness()
-            .unwrap(),
+    let probe = EvidenceProbe {
+        location,
+        provider,
+        execution_nonce: nonce.clone(),
+        launched_at,
+        witness: witness.clone(),
     };
-    let environ = env_naming(&context(NONCE));
-    // The provider pid found, or the test its gap must pass.
-    type Expect = Result<u32, fn(&EvidenceGap) -> bool>;
-    let cases: Vec<(Value, Expect)> = vec![
-        (process_info(json!(10), Some(&[30, 20])), Ok(20)),
-        (
-            json!({"type": "ok"}),
-            Err(|gap| matches!(gap, EvidenceGap::ReadFailed(_))),
-        ),
-        (
-            process_info(json!(null), Some(&[20])),
-            Err(|gap| *gap == EvidenceGap::NoRoot),
-        ),
-        (
-            process_info(json!(10), None),
-            Err(|gap| *gap == EvidenceGap::Unreported),
-        ),
-    ];
-    for (reply, expected) in cases {
-        let server = serve(Box::new(move |_, _| reply.clone()));
-        let mut host = launch_host(&server);
-        host.provider_window = Duration::from_millis(700);
-        host.os = Box::new(FakeOs::launched(environ.clone()));
-        let probed = host.launch_evidence(&probe_on(&server, &host));
-        match expected {
-            Ok(provider) => {
-                assert_eq!(probed.map(|e| e.provider_process.pid), Ok(provider));
-                let reads = server
-                    .methods()
-                    .iter()
-                    .filter(|m| *m == "pane.process_info")
-                    .count();
-                assert_eq!(reads, 3);
-                assert_eq!(
-                    server.request("pane.process_info"),
-                    Some(json!({"pane_id": "w1:p1"}))
-                );
-            }
-            Err(gap) => assert!(probed.as_ref().is_err_and(gap), "{probed:?}"),
-        }
-    }
-    // A server replaced since the launch answers for another witness.
-    let server = serve(Box::new(|_, _| process_info(json!(10), Some(&[20]))));
-    let mut host = launch_host(&server);
-    host.os = Box::new(FakeOs::launched(environ));
-    let probe = probe_on(&server, &host);
-    server.serving.store(8, Ordering::SeqCst);
+    let evidence = host.launch_evidence(&probe).unwrap();
     assert_eq!(
-        host.launch_evidence(&probe),
-        Err(EvidenceGap::ServerChanged)
+        (
+            evidence.binding_nonce,
+            evidence.root.pid,
+            evidence.provider_process.pid
+        ),
+        (nonce, root, child)
     );
-    let mut elsewhere = probe;
-    elsewhere.location.endpoint_config_key = "other".into();
-    assert_eq!(
-        host.launch_evidence(&elsewhere),
-        Err(EvidenceGap::UnknownEndpoint)
-    );
+    let reading = host.read_processes(&host.endpoints[0].1, "w1:p1");
+    assert!(matches!(occupant(reading, &HostOs, &witness),
+        PaneOccupant::Provider { context, .. } if Path::new(&context) == incarnation.path));
+    drop(pane.stdin.take());
+    await_within(pane.wait(), WAIT_CAP).await.unwrap();
 }
 
 #[path = "launch_policy_tests.rs"]

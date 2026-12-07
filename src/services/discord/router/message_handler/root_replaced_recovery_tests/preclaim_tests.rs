@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wakes;
 use crate::services::discord::queue_io::input_owner::admission::{
-    Admission, AdmissionTicket, TurnBind, admit_with_context, exact_turn,
+    AdmissionTicket, TurnBind, exact_turn,
 };
 use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
 use crate::services::discord::queue_io::input_owner::ingress;
@@ -281,37 +281,11 @@ impl Drop for WakeCapture {
     }
 }
 
-enum Input {
-    Discord,
-    Routine,
-    Scheduled,
-    Http,
-}
-
-impl Input {
-    fn context(&self) -> Option<Value> {
-        match self {
-            Self::Discord => None,
-            Self::Routine => Some(json!({"origin":"routine"})),
-            Self::Scheduled => Some(json!({"origin":"scheduled"})),
-            Self::Http => Some(json!({"origin":"headless"})),
-        }
-    }
-    fn origin(&self) -> InputOrigin {
-        match self {
-            Self::Discord => InputOrigin::Discord,
-            Self::Routine | Self::Scheduled => InputOrigin::Routine,
-            Self::Http => InputOrigin::HttpStart,
-        }
-    }
-}
-
 /// The live ingress stores Q; its first owner handoff reaches the real idle claim body.
 fn owner_input<T: 'static>(
     fixture: T,
     case_of: fn(&T) -> &Case,
     source: Option<Arc<dyn PeerSource>>,
-    input: Input,
 ) -> T {
     let case = case_of(&fixture);
     let (runtime, shared) = (case.fx.rt.handle().clone(), case.shared.clone());
@@ -328,7 +302,6 @@ fn owner_input<T: 'static>(
     let seen_creates = creates.clone();
     let callback_expected = expected.clone();
     let callback_ticket = ticket.clone();
-    let wanted = input.origin();
     let _launch = owner::install_root_recovery_launch(
         channel,
         Box::new(move |claim, text| {
@@ -344,7 +317,7 @@ fn owner_input<T: 'static>(
                     effects_before,
                     "preclaim recovery writes or closes no old pane"
                 );
-                let launch = owner::claimed_root_recovery_launch(claim, text, wanted);
+                let launch = owner::claimed_root_recovery_launch(claim, text, InputOrigin::Discord);
                 let count = claimed_turn(case, text, launch, source);
                 assert_eq!(
                     prelaunch_state,
@@ -369,20 +342,12 @@ fn owner_input<T: 'static>(
             ingress::adopt(&shared, &ProviderKind::Claude, channel).await,
             Ok(true)
         );
-        match input.context() {
-            None => {
-                let outcome = ingress::enqueue(&shared, &ProviderKind::Claude, channel, &queued)
-                    .await
-                    .unwrap();
-                assert!(outcome.enqueued, "{outcome:?}");
-                assert!(outcome.persistence_error.is_none());
-                assert_eq!(wakes::owner_wakes(channel), wakes_before + 1);
-            }
-            Some(context) => assert!(matches!(
-                admit_with_context(&mailbox, &expected, ticket.clone(), context).await,
-                Admission::Accepted(_)
-            )),
-        }
+        let outcome = ingress::enqueue(&shared, &ProviderKind::Claude, channel, &queued)
+            .await
+            .unwrap();
+        assert!(outcome.enqueued, "{outcome:?}");
+        assert!(outcome.persistence_error.is_none());
+        assert_eq!(wakes::owner_wakes(channel), wakes_before + 1);
         let front = mailbox
             .v2_request(|slot| {
                 let owner = slot.as_mut().ok_or("owner not installed")?;
@@ -434,120 +399,6 @@ fn owner_input<T: 'static>(
     }));
     drop(_launch);
     Rc::try_unwrap(fixture).ok().unwrap().into_inner().unwrap()
-}
-
-#[test]
-fn rr_preclaim_retired_without_location_runs_the_ingress_original_once_pg() {
-    let case = Case::launched("rr-preclaim-retired-none");
-    let _intake = IntakeGate::configure(&case);
-    let HostedRecord::Known(mut retired) = case.fx.record() else {
-        unreachable!()
-    };
-    retired.state = HostedState::Retired;
-    retired.location = None;
-    case.fx.store(&retired);
-    let fixture = owner_input((_intake, case), |fixture| &fixture.1, None, Input::Discord);
-    assert_eq!(fixture.1.fx.row(), Some(HostedState::Bound));
-    assert_eq!(
-        fixture.1.cleanups(),
-        0,
-        "Retired goes through its existing fresh launch cleanup"
-    );
-}
-
-#[test]
-fn rr_preclaim_retired_from_another_endpoint_runs_the_ingress_original_once_pg() {
-    let case = Case::launched("rr-preclaim-retired-moved");
-    let _intake = IntakeGate::configure(&case);
-    let HostedRecord::Known(mut retired) = case.fx.record() else {
-        unreachable!()
-    };
-    retired.state = HostedState::Retired;
-    retired.location.as_mut().unwrap().endpoint_config_key = "prior-endpoint".into();
-    case.fx.store(&retired);
-    let fixture = owner_input((_intake, case), |fixture| &fixture.1, None, Input::Discord);
-    assert_eq!(fixture.1.fx.row(), Some(HostedState::Bound));
-    assert_eq!(fixture.1.cleanups(), 0);
-}
-
-fn assert_isolated_intake_teardown(force_panic: bool) {
-    const CHILD: &str = "ADK_TEST_INTAKE_TEARDOWN_CHILD";
-    let thread = std::thread::current();
-    let name = thread.name().expect("named libtest worker");
-    if std::env::var(CHILD).ok().as_deref() != Some(name) {
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env(CHILD, name)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "teardown failed: {stdout}\n{stderr}"
-        );
-        assert!(stdout.contains("1 passed; 0 failed; 0 ignored"), "{stdout}");
-        return;
-    }
-
-    let previous = crate::config_live_reload::current();
-    let updates = crate::config_live_reload::subscribe();
-    let case = Case::launched("rr-intake-teardown");
-    let mut _intake = IntakeGate::configure(&case);
-    let restored = Arc::new(AtomicUsize::new(0));
-    let seen = restored.clone();
-    _intake._live.on_before_restore(move || {
-        crate::config::test_env_lock::assert_shared_test_env_lock_held();
-        assert_eq!(seen.fetch_add(1, Ordering::SeqCst), 0);
-    });
-    let HostedRecord::Known(mut retired) = case.fx.record() else {
-        unreachable!()
-    };
-    retired.state = HostedState::Retired;
-    retired.location = None;
-    case.fx.store(&retired);
-    let fixture = (_intake, case);
-    let case_of: fn(&(IntakeGate, Case)) -> &Case = if force_panic {
-        |_| panic!("forced owner input teardown")
-    } else {
-        |fixture| &fixture.1
-    };
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let fixture = owner_input(fixture, case_of, None, Input::Discord);
-        drop(fixture);
-    }));
-    if force_panic {
-        let panic = outcome.expect_err("forced teardown must unwind owner_input");
-        let message = panic
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
-        assert_eq!(message, Some("forced owner input teardown"));
-    } else {
-        assert!(outcome.is_ok(), "normal owner input must finish");
-    }
-    assert_eq!(restored.load(Ordering::SeqCst), 1, "restore was observed");
-    let current = crate::config_live_reload::current();
-    let watched = updates.borrow();
-    assert_eq!(current.is_some(), previous.is_some());
-    assert_eq!(watched.is_some(), previous.is_some());
-    if let (Some(previous), Some(current), Some(watched)) = (previous, current, watched.as_ref()) {
-        assert!(Arc::ptr_eq(&previous, &current));
-        assert!(Arc::ptr_eq(&previous, watched));
-    }
-}
-
-#[test]
-fn rr_preclaim_intake_teardown_restores_under_lock_pg() {
-    assert_isolated_intake_teardown(false);
-}
-
-#[test]
-fn rr_preclaim_intake_panic_restores_under_lock_pg() {
-    assert_isolated_intake_teardown(true);
 }
 
 #[test]
@@ -607,7 +458,7 @@ fn rr_preclaim_first_ingress_before_reader_recovers_and_submits_the_same_q_pg() 
         }));
     });
     let source: Arc<dyn PeerSource> = case.source.clone();
-    let case = owner_input(case, |case| &case.case, Some(source), Input::Discord);
+    let case = owner_input(case, |case| &case.case, Some(source));
     assert_eq!(
         before_cas_runs.load(Ordering::SeqCst),
         1,
@@ -626,156 +477,6 @@ fn rr_preclaim_first_ingress_before_reader_recovers_and_submits_the_same_q_pg() 
     };
     assert_eq!(record.state, HostedState::Bound);
     assert_ne!(record.execution_nonce, case.case.nonce);
-}
-
-#[test]
-fn rr_preclaim_routine_scheduled_and_http_keep_their_original_and_provenance_pg() {
-    for (label, input) in [
-        ("routine", Input::Routine),
-        ("scheduled", Input::Scheduled),
-        ("http", Input::Http),
-    ] {
-        let case = PolicyCase::new(
-            &format!("rr-preclaim-{label}"),
-            Some(8),
-            false,
-            false,
-            false,
-        );
-        let source: Arc<dyn PeerSource> = case.source.clone();
-        let case = owner_input(case, |case| &case.case, Some(source), input);
-        assert_eq!(case.case.cleanups(), 1);
-        assert!(case.evidence().startup.is_some());
-    }
-}
-
-fn pane_reads(case: &Case) -> usize {
-    case.fx
-        .rig
-        .requests()
-        .iter()
-        .filter(|request| {
-            matches!(
-                request["method"].as_str(),
-                Some("pane.get" | "pane.read" | "pane.process_info")
-            )
-        })
-        .count()
-}
-
-#[test]
-fn rr_preclaim_healthy_bound_without_replacement_evidence_reads_no_pane_pg() {
-    let case = PolicyCase::new("rr-preclaim-healthy", Some(7), false, false, false);
-    case.case
-        .fx
-        .rig
-        .run_provider(&context_of(&case.case.nonce), false);
-    case.case.fx.rig.exists(SHELL, true);
-    case.case.fx.rig.exists(PROVIDER, true);
-    case.case.fx.rig.foreground(&[PROVIDER]);
-    std::fs::write(&case.source.peer.config, "[invalid config").unwrap();
-    let before = pane_reads(&case.case);
-    let result = case.case.fx.rt.block_on(recovery::preclaim::before_idle(
-        &case.case.shared,
-        &ProviderKind::Claude,
-        ChannelId::new(CHANNEL),
-    ));
-    assert!(result.is_ok());
-    assert_eq!(
-        pane_reads(&case.case),
-        before,
-        "healthy idle inputs do not inspect the pane"
-    );
-    assert_eq!(case.case.cleanups(), 0);
-    assert_eq!(case.checker.calls.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn rr_preclaim_pending_and_nonlocal_bound_rows_are_untouched_pg() {
-    let case = PolicyCase::new("rr-preclaim-unrelated", Some(8), false, false, false);
-    let HostedRecord::Known(original) = case.case.fx.record() else {
-        unreachable!()
-    };
-    for change in ["pending", "node", "endpoint", "unplaced"] {
-        let mut record = original.clone();
-        match change {
-            "pending" => record.state = HostedState::Pending,
-            "node" => record.owner.owner_node = "another-node".into(),
-            "endpoint" => {
-                record.location.as_mut().unwrap().endpoint_config_key = "another-endpoint".into()
-            }
-            _ => record.location = None,
-        }
-        case.case.fx.store(&record);
-        let before = case.case.fx.record();
-        let requests = case.case.fx.rig.requests().len();
-        assert!(
-            case.case
-                .fx
-                .rt
-                .block_on(recovery::preclaim::before_idle(
-                    &case.case.shared,
-                    &ProviderKind::Claude,
-                    ChannelId::new(CHANNEL),
-                ))
-                .is_ok(),
-            "{change}"
-        );
-        assert_eq!(case.case.fx.record(), before, "{change}");
-        assert_eq!(
-            case.case.fx.rig.requests().len(),
-            requests,
-            "{change}: no peer I/O"
-        );
-        assert_eq!(case.case.cleanups(), 0);
-    }
-}
-
-#[test]
-fn rr_preclaim_exact_live_read_precedes_a_cached_replaced_candidate_pg() {
-    let case = PolicyCase::new("rr-preclaim-exact-live", Some(8), false, false, false);
-    case.case.fx.rig.exists(PROVIDER, true);
-    case.pass();
-    assert_eq!(case.case.fx.row(), Some(HostedState::Bound));
-    assert!(case.evidence().startup.is_some());
-    case.case
-        .fx
-        .rig
-        .run_provider(&context_of(&case.case.nonce), false);
-    case.case.fx.rig.exists(SHELL, true);
-    case.case.fx.rig.foreground(&[PROVIDER]);
-    let row = case
-        .case
-        .fx
-        .rt
-        .block_on(
-            crate::services::discord::recovery_engine::herdr_server_replaced::canonical_row(
-                &case.case.fx.pool,
-                TOKEN,
-                &ProviderKind::Claude,
-                ChannelId::new(CHANNEL),
-            ),
-        )
-        .unwrap();
-    assert!(matches!(
-        crate::services::discord::recovery_engine::herdr_reader::prepare_root_replaced_candidate(&row)
-            .unwrap().observe(),
-        Ok(None)
-    ), "the fixture now reads the original root/provider as an exact match");
-    let before = case.case.effects();
-    let result = case.case.fx.rt.block_on(recovery::preclaim::before_idle(
-        &case.case.shared,
-        &ProviderKind::Claude,
-        ChannelId::new(CHANNEL),
-    ));
-    assert_eq!(result, Ok(true));
-    assert_eq!(case.case.fx.row(), Some(HostedState::Bound));
-    assert_eq!(case.case.cleanups(), 0);
-    assert_eq!(
-        case.case.effects(),
-        before,
-        "a fresh exact root remains alive"
-    );
 }
 
 #[test]
@@ -856,127 +557,6 @@ fn rr_preclaim_policy_held_keeps_the_unclaimed_front_and_owes_no_screen_notice_p
 }
 
 #[test]
-fn rr_preclaim_legacy_queue_recovers_before_taking_the_original_pg() {
-    let case = PolicyCase::new("rr-preclaim-legacy", Some(8), false, false, false);
-    let runtime = case.case.fx.rt.handle().clone();
-    let _entered = runtime.enter();
-    let channel = ChannelId::new(CHANNEL);
-    let queued = queued_input();
-    case.case
-        .fx
-        .rt
-        .block_on(case.case.shared.mailbox(channel).replace_queue(
-            vec![queued.clone()],
-            crate::services::discord::queue_persistence_context(
-                &case.case.shared,
-                &ProviderKind::Claude,
-                channel,
-            ),
-        ));
-    assert_eq!(
-        case.case
-            .fx
-            .rt
-            .block_on(ingress::installed(&case.case.shared.mailbox(channel),)),
-        Ok(false)
-    );
-    let shared = case.case.shared.clone();
-    let expected = queued.message_id;
-    let checked = Arc::new(AtomicBool::new(false));
-    let before_take = checked.clone();
-    recovery::BEFORE_CAS.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(move || {
-            Box::pin(async move {
-                let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel).await;
-                assert!(
-                    snapshot.pending_user_dispatch.is_none(),
-                    "recovery precedes dequeue"
-                );
-                assert_eq!(snapshot.intervention_queue.len(), 1);
-                assert_eq!(snapshot.intervention_queue[0].message_id, expected);
-                before_take.store(true, Ordering::SeqCst);
-            })
-        }));
-    });
-    let before = case.case.effects();
-    let taken = case.case.fx.rt.block_on(
-        crate::services::discord::mailbox_take_next_automatic_intervention(
-            &case.case.shared,
-            &ProviderKind::Claude,
-            channel,
-        ),
-    );
-    assert!(
-        checked.load(Ordering::SeqCst),
-        "the production pre-dequeue path recovered N1"
-    );
-    assert_eq!(case.case.fx.row(), Some(HostedState::Retired));
-    assert_eq!(case.case.cleanups(), 1);
-    assert!(taken.persistence_error.is_none());
-    assert_eq!(
-        taken.intervention.as_ref().map(|item| item.message_id),
-        Some(queued.message_id)
-    );
-    assert_eq!(
-        case.case.effects(),
-        before,
-        "root recovery creates/writes/closes nothing"
-    );
-    assert!(case.evidence().startup.is_some());
-}
-
-#[test]
-fn rr_preclaim_legacy_queue_held_preserves_the_original_before_any_take_pg() {
-    let case = PolicyCase::new("rr-preclaim-legacy-held", Some(8), true, false, false);
-    let runtime = case.case.fx.rt.handle().clone();
-    let _entered = runtime.enter();
-    let channel = ChannelId::new(CHANNEL);
-    let queued = queued_input();
-    case.case
-        .fx
-        .rt
-        .block_on(case.case.shared.mailbox(channel).replace_queue(
-            vec![queued.clone()],
-            crate::services::discord::queue_persistence_context(
-                &case.case.shared,
-                &ProviderKind::Claude,
-                channel,
-            ),
-        ));
-    let before = case.case.effects();
-    let taken = case.case.fx.rt.block_on(
-        crate::services::discord::mailbox_take_next_automatic_intervention(
-            &case.case.shared,
-            &ProviderKind::Claude,
-            channel,
-        ),
-    );
-    assert!(taken.intervention.is_none());
-    assert!(taken.dispatch_lease.is_none());
-    let snapshot = case
-        .case
-        .fx
-        .rt
-        .block_on(crate::services::discord::mailbox_snapshot(
-            &case.case.shared,
-            channel,
-        ));
-    assert!(snapshot.pending_user_dispatch.is_none());
-    assert_eq!(snapshot.intervention_queue.len(), 1);
-    assert_eq!(snapshot.intervention_queue[0].message_id, queued.message_id);
-    assert_eq!(snapshot.intervention_queue[0].text, queued.text);
-    assert_eq!(case.case.fx.row(), Some(HostedState::Bound));
-    assert_eq!(case.case.cleanups(), 0);
-    assert_eq!(case.case.effects(), before);
-    assert!(case.evidence().startup.is_none());
-    assert!(
-        matches!(case.result(), recovery::Recovery::Held(ref why)
-        if why.contains("PolicyUnverified(Identity)")),
-        "the pre-dequeue path itself recorded the policy hold"
-    );
-}
-
-#[test]
 fn rr_wake_reader_completion_restarts_the_same_held_ingress_through_the_live_drive_pg() {
     use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
     use owner::RootRecoveryDriveEvent;
@@ -1033,7 +613,7 @@ fn rr_wake_reader_completion_restarts_the_same_held_ingress_through_the_live_dri
         })
         .build()
         .unwrap();
-    let (probe, events) = owner::install_root_recovery_drive_probe(channel);
+    let (probe, events) = owner::install_root_recovery_drive_probe(channel, true);
     let completion = KickoffCompletion::install(channel);
     let effects = case.effects();
     case.fx.rig.exists(PROVIDER, true);

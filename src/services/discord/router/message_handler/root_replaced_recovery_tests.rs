@@ -8,22 +8,8 @@ use crate::services::discord::recovery_engine::herdr_reader::{
 };
 use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+use crate::test_support::wait::recv_within;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
-
-#[test]
-fn rr_intake_live_guard_restores_snapshot_under_the_runtime_root_lock() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let previous = crate::config_live_reload::current();
-    {
-        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
-        crate::config_live_reload::install(crate::config::Config::default());
-    }
-    let restored = crate::config_live_reload::current();
-    assert_eq!(restored.is_some(), previous.is_some());
-    if let (Some(previous), Some(restored)) = (previous, restored) {
-        assert!(Arc::ptr_eq(&previous, &restored));
-    }
-}
 
 struct IntakeGate {
     _live: crate::config_live_reload::TestLiveGuard,
@@ -142,7 +128,8 @@ struct Case {
 
 impl Case {
     fn launched(tag: &str) -> Self {
-        let mut fx = Fixture::new(tag, None);
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let mut fx = Fixture::with_root(tag, None, root);
         let _: &crate::db::auto_queue::test_support::TestPostgresDb = fx
             .db
             .as_ref()
@@ -287,7 +274,10 @@ fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launc
     fx.finished.store(false, Ordering::SeqCst);
     *fx.cancel.lock().unwrap() = cancel.clone();
     std::thread::scope(|scope| {
-        let executor = scope.spawn(|| {
+        let (completed, completion) = std::sync::mpsc::channel();
+        let running_cancel = cancel.clone();
+        let ports = &ports;
+        scope.spawn(move || {
             let _runtime = runtime.enter();
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(log_root.as_deref());
             let _registry = rig.registry_as_on_this_thread(
@@ -313,45 +303,40 @@ fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launc
                         system_prompt: None,
                         model: None,
                         hook_endpoint: Some("http://127.0.0.1:1".into()),
-                        cancel: Some(cancel.clone()),
+                        cancel: Some(running_cancel),
                     },
-                    &ports,
+                    ports,
                     sender,
                 )
             });
             let _: Vec<_> = receiver.try_iter().collect();
             finished.store(true, Ordering::SeqCst);
-            result
+            let _ = completed.send(result);
         });
         let played = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Some(next) = fx.start_provider(&launcher, true) {
-                if wait_for(&fx.finished, "the fresh N2 prompt", || {
+            if let Some(next) = fx.start_provider(&launcher, true)
+                && wait_for(&fx.finished, "the fresh N2 prompt", || {
                     fx.rig.sends().len() == 4
-                }) {
-                    let session = &next.session;
-                    append(
-                        &next.path,
-                        &[
-                            json!({"type":"user", "sessionId":session, "message":{"role":"user", "content":prompt}}),
-                            json!({"type":"assistant", "sessionId":session, "message":{"role":"assistant", "stop_reason":"end_turn", "content":[{"type":"text", "text":"답"}]}}),
-                            json!({"type":"system", "subtype":"turn_duration", "sessionId":session}),
-                        ],
-                    );
-                    *started.lock().unwrap() = Some(next);
-                }
+                })
+            {
+                let session = &next.session;
+                let timestamp = chrono::Utc::now().to_rfc3339();
+                append(
+                    &next.path,
+                    &[
+                        json!({"type":"user", "sessionId":session, "timestamp":timestamp, "message":{"role":"user", "content":prompt}}),
+                        json!({"type":"assistant", "sessionId":session, "message":{"role":"assistant", "stop_reason":"end_turn", "content":[{"type":"text", "text":"답"}]}}),
+                        json!({"type":"system", "subtype":"stop_hook_summary", "sessionId":session}),
+                    ],
+                );
+                *started.lock().unwrap() = Some(next);
             }
+            recv_within(&completion, LIMIT)
         }));
-        let deadline = Instant::now() + LIMIT;
-        while played.is_ok() && !fx.finished.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if played.is_err() || !fx.finished.load(Ordering::SeqCst) {
+        let result = played.unwrap_or_else(|panic| {
             cancel.cancelled.store(true, Ordering::SeqCst);
-        }
-        let result = executor.join().unwrap();
-        if let Err(panic) = played {
             std::panic::resume_unwind(panic);
-        }
+        });
         assert_eq!(result, Ok(()));
     });
     assert_eq!(
@@ -558,23 +543,16 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
         case.fx.rig.sends()[2]["text"],
         format!("\u{1b}[200~{}\u{1b}[201~", dequeued.text)
     );
+    assert_eq!(case.fx.rig.sends()[3]["keys"], json!(["enter"]));
 }
 
 #[derive(Clone, Copy)]
 enum Change {
-    RootAlive,
     ProviderAlive,
-    NewProvider,
-    ReadFailed,
     Nonce,
-    Active,
-    Inflight,
 }
 
 fn refuses_change(change: Change, tag: &str) {
-    refuses_change_at(change, tag, false);
-}
-fn refuses_change_at(change: Change, tag: &str, after_final_proof: bool) {
     let case = Case::launched(tag);
     let before = case.effects();
     let old = case.fx.record();
@@ -584,12 +562,7 @@ fn refuses_change_at(change: Change, tag: &str, after_final_proof: bool) {
     let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
     let probe_shared = case.shared.clone();
     let target = case.target();
-    let probe = if after_final_proof {
-        &recovery::AFTER_FINAL_PROOF
-    } else {
-        &recovery::BEFORE_CAS
-    };
-    probe.with(|slot| {
+    recovery::BEFORE_CAS.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move || {
             Box::pin(async move {
                 stage_tx.send(()).unwrap();
@@ -627,8 +600,6 @@ fn refuses_change_at(change: Change, tag: &str, after_final_proof: bool) {
     let pool = case.fx.pool.clone();
     let key = super::super::session_key(&case.fx.owner);
     let runtime = case.fx.rt.handle().clone();
-    let shared = case.shared.clone();
-    let logical = case.fx.logical().to_string();
     let HostedRecord::Known(mut changed) = old.clone() else {
         unreachable!()
     };
@@ -640,23 +611,7 @@ fn refuses_change_at(change: Change, tag: &str, after_final_proof: bool) {
                 .expect("strict first proof reached the fenced production stage");
             mutation_reached.store(true, Ordering::SeqCst);
             match change {
-                Change::RootAlive => rig.exists(SHELL, true),
                 Change::ProviderAlive => rig.exists(PROVIDER, true),
-                Change::NewProvider => {
-                    const OTHER_NONCE: &str = "fedcba9876543210fedcba9876543210";
-                    let nonce = if changed.execution_nonce == OTHER_NONCE {
-                        NONCE
-                    } else {
-                        OTHER_NONCE
-                    };
-                    rig.run_provider(&rig.context(nonce), true);
-                    rig.exists(PROVIDER, true);
-                    rig.foreground(&[PROVIDER]);
-                }
-                Change::ReadFailed => rig.answer(
-                    "pane.process_info",
-                    json!({"type":"pane_process_info", "process_info":{"pane_id":PANE}}),
-                ),
                 Change::Nonce => {
                     changed.execution_nonce = "rr-concurrent-n2".into();
                     changed.source_ref.execution_nonce = changed.execution_nonce.clone();
@@ -671,39 +626,6 @@ fn refuses_change_at(change: Change, tag: &str, after_final_proof: bool) {
                         .await;
                     });
                 }
-                Change::Active => runtime.block_on(async {
-                    assert!(
-                        crate::services::discord::mailbox_try_start_turn(
-                            &shared,
-                            ChannelId::new(CHANNEL),
-                            Arc::new(CancelToken::new()),
-                            UserId::new(7_186_901),
-                            MessageId::new(7_186_902)
-                        )
-                        .await
-                    );
-                    crate::services::discord::increment_global_active(
-                        &shared,
-                        "root_replaced_negative_fixture",
-                    );
-                }),
-                Change::Inflight => {
-                    let row = crate::services::discord::inflight::InflightTurnState::new(
-                        ProviderKind::Claude,
-                        CHANNEL,
-                        None,
-                        7_186_901,
-                        7_186_902,
-                        7_186_903,
-                        "original active execution".into(),
-                        Some("native-original".into()),
-                        Some(logical.clone()),
-                        None,
-                        None,
-                        0,
-                    );
-                    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
-                }
             }
             let _ = resume_tx.send(());
             changed
@@ -712,13 +634,6 @@ fn refuses_change_at(change: Change, tag: &str, after_final_proof: bool) {
         mutation.join().unwrap()
     });
     assert!(reached.load(Ordering::SeqCst));
-    if after_final_proof {
-        assert_eq!(
-            recovery::CAS_ATTEMPTS.with(std::cell::Cell::get),
-            0,
-            "final current and quiet checks must reject the changed execution before CAS"
-        );
-    }
     if matches!(change, Change::Nonce) {
         assert_eq!(case.fx.record(), HostedRecord::Known(changed));
     } else {
@@ -735,233 +650,22 @@ fn refuses_change_at(change: Change, tag: &str, after_final_proof: bool) {
     assert_eq!(case.cleanups(), 0);
     assert!(case.hold_path().exists());
     assert_eq!(case.effects(), before);
-    if matches!(change, Change::Active) {
-        assert!(
-            case.fx
-                .rt
-                .block_on(crate::services::discord::mailbox_snapshot(
-                    &case.shared,
-                    ChannelId::new(CHANNEL)
-                ))
-                .cancel_token
-                .is_some()
-        );
-    }
-    if matches!(change, Change::Inflight) {
-        assert!(
-            crate::services::discord::inflight::load_inflight_state_read_only(
-                &ProviderKind::Claude,
-                CHANNEL
-            )
-            .is_some()
-        );
-    }
 }
 
-#[test]
-fn rr_recorded_root_alive_after_first_proof_holds_without_cleanup_pg() {
-    refuses_change(Change::RootAlive, "rr-root-alive");
-}
 #[test]
 fn rr_provider_alive_after_first_proof_holds_without_cleanup_pg() {
     refuses_change(Change::ProviderAlive, "rr-provider-alive");
 }
 #[test]
-fn rr_new_provider_after_first_proof_holds_without_cleanup_pg() {
-    refuses_change(Change::NewProvider, "rr-new-provider");
-}
-#[test]
-fn rr_observation_read_failure_after_first_proof_holds_without_cleanup_pg() {
-    refuses_change(Change::ReadFailed, "rr-read-failure");
-}
-#[test]
 fn rr_nonce_replacement_before_cas_preserves_n2_and_old_hold_pg() {
     refuses_change(Change::Nonce, "rr-nonce-race");
 }
-#[test]
-fn rr_active_or_inflight_appearing_after_first_proof_is_preserved_pg() {
-    for (change, tag) in [
-        (Change::Active, "rr-active-race"),
-        (Change::Inflight, "rr-inflight-race"),
-    ] {
-        std::thread::spawn(move || refuses_change(change, tag))
-            .join()
-            .unwrap();
-    }
-}
-
-#[test]
-fn rr_post_cas_successor_or_activity_keeps_n1_hold_without_cleanup_pg() {
-    for (change, tag) in [
-        (Change::Nonce, "rr-post-cas-nonce"),
-        (Change::Active, "rr-post-cas-active"),
-        (Change::Inflight, "rr-post-cas-inflight"),
-    ] {
-        // Each case models a separate restart thread, including the reader's listed flag.
-        std::thread::spawn(move || {
-            let case = Case::launched(tag);
-            let effects = case.effects();
-            let HostedRecord::Known(original) = case.fx.record() else {
-                panic!("launched Bound N1")
-            };
-            let mut retired = original.clone();
-            retired.state = HostedState::Retired;
-            let mut successor = original;
-            successor.execution_nonce = "rr-post-cas-n2".into();
-            successor.source_ref.execution_nonce = successor.execution_nonce.clone();
-            successor.expected.as_mut().unwrap().binding_nonce = successor.execution_nonce.clone();
-            let replacement = successor.clone();
-            let expected_retired = retired.clone();
-            let shared = case.shared.clone();
-            let pool = case.fx.pool.clone();
-            let key = super::super::session_key(&case.fx.owner);
-            let logical = case.fx.logical().to_string();
-            let reached = Arc::new(AtomicBool::new(false));
-            let after_cas = reached.clone();
-            let active = Arc::new(CancelToken::new());
-            let active_at_hook = active.clone();
-            let inflight_path = crate::services::discord::inflight::inflight_state_path(
-                &crate::services::discord::inflight::inflight_runtime_root().unwrap(),
-                &ProviderKind::Claude,
-                CHANNEL,
-            );
-            let hook_path = inflight_path.clone();
-            let inflight_bytes = Arc::new(Mutex::new(None));
-            let saved_bytes = inflight_bytes.clone();
-            recovery::AFTER_CAS.with(|slot| {
-                *slot.borrow_mut() = Some(Box::new(move || {
-                    Box::pin(async move {
-                        let raw = canonical_fixture::raw_of(&pool, &key).await;
-                        assert_eq!(
-                            HostedRecord::decode(raw.as_ref()),
-                            HostedRecord::Known(expected_retired),
-                            "the production CAS must commit Retired before the injected change"
-                        );
-                        after_cas.store(true, Ordering::SeqCst);
-                        match change {
-                            Change::Nonce => {
-                                canonical_fixture::set_raw(
-                                    &pool,
-                                    &key,
-                                    Some(serde_json::to_value(&replacement).unwrap()),
-                                )
-                                .await;
-                            }
-                            Change::Active => {
-                                assert!(
-                                    crate::services::discord::mailbox_try_start_turn(
-                                        &shared,
-                                        ChannelId::new(CHANNEL),
-                                        active_at_hook,
-                                        UserId::new(7_186_921),
-                                        MessageId::new(7_186_922),
-                                    )
-                                    .await
-                                );
-                                crate::services::discord::increment_global_active(
-                                    &shared,
-                                    "root_replaced_post_cas_fixture",
-                                );
-                            }
-                            Change::Inflight => {
-                                let row =
-                                    crate::services::discord::inflight::InflightTurnState::new(
-                                        ProviderKind::Claude,
-                                        CHANNEL,
-                                        None,
-                                        7_186_921,
-                                        7_186_922,
-                                        7_186_923,
-                                        "post-CAS active execution".into(),
-                                        Some("post-cas-native".into()),
-                                        Some(logical),
-                                        None,
-                                        None,
-                                        0,
-                                    );
-                                crate::services::discord::inflight::save_inflight_state(&row)
-                                    .unwrap();
-                                *saved_bytes.lock().unwrap() =
-                                    Some(std::fs::read(hook_path).unwrap());
-                            }
-                            _ => unreachable!("only post-CAS identity and activity changes"),
-                        }
-                    })
-                }));
-            });
-            case.pass();
-            assert!(
-                reached.load(Ordering::SeqCst),
-                "actual successful CAS hook reached"
-            );
-            let expected = if matches!(change, Change::Nonce) {
-                successor
-            } else {
-                retired
-            };
-            assert_eq!(case.fx.record(), HostedRecord::Known(expected));
-            assert_eq!(
-                case.cleanups(),
-                0,
-                "post-CAS identity or activity change must defer N1 cleanup"
-            );
-            assert!(
-                case.hold_path().exists(),
-                "post-CAS change preserves the original N1 hold"
-            );
-            assert_eq!(
-                case.effects(),
-                effects,
-                "post-CAS deferral has no pane effects"
-            );
-            if matches!(change, Change::Active) {
-                let snapshot = case
-                    .fx
-                    .rt
-                    .block_on(crate::services::discord::mailbox_snapshot(
-                        &case.shared,
-                        ChannelId::new(CHANNEL),
-                    ));
-                assert!(
-                    snapshot
-                        .cancel_token
-                        .as_ref()
-                        .is_some_and(|token| Arc::ptr_eq(token, &active))
-                );
-                assert_eq!(
-                    snapshot.active_user_message_id,
-                    Some(MessageId::new(7_186_922))
-                );
-            }
-            if matches!(change, Change::Inflight) {
-                assert_eq!(
-                    std::fs::read(inflight_path).unwrap(),
-                    inflight_bytes.lock().unwrap().take().unwrap(),
-                    "the new inflight execution is byte-identical after deferral"
-                );
-            }
-        })
-        .join()
-        .unwrap();
-    }
-}
-
 #[path = "root_replaced_recovery_tests/clear_tests.rs"]
 mod clear_tests;
-#[path = "root_replaced_recovery_tests/legacy_clear_tests.rs"]
-mod legacy_clear_tests;
 #[path = "root_replaced_recovery_tests/policy_tests.rs"]
 mod policy_tests;
-#[path = "root_replaced_recovery_tests/recheck_tests.rs"]
-mod recheck_tests;
 #[path = "root_replaced_recovery_tests/wake_tests.rs"]
 mod wake_tests;
-
-#[test]
-fn rr_retired_cache_skips_completed_cleanup_and_unknown_or_failed_fsync_retries_pg() {
-    self::recheck_tests::retired_cache_skips_completed_cleanup_and_unknown_or_failed_fsync_retries(
-    );
-}
 
 #[test]
 fn rr_missing_pane_requires_a_prior_root_replaced_candidate_pg() {

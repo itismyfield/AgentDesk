@@ -12,6 +12,7 @@ use crate::services::discord::router::message_handler::{IntakeDeps, IntakeReques
 use crate::services::discord::router::{IntakeOrigin, IntakeSubmission, admit_text_intake};
 use crate::services::tui_o::cutover::{self, test_override};
 use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource, capture::SourceCapture};
+use crate::services::tui_o::store::ledger::prepared_payloads_for_test;
 use crate::services::tui_o::store::rotation::{Boundary, SourceLink};
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
@@ -28,11 +29,11 @@ const FIRST_REPLY: &str = "B1b fresh O first reply";
 const SECOND_REPLY: &str = "clear relaunch completed";
 const OLD_REPLY: &str = "B1b suspended historical reply";
 
-mod discord_mock_tests;
 #[path = "b1b_joint_owner_tests.rs"]
 mod joint_foreign;
 #[path = "b1b_terminal_tests.rs"]
 mod native_output;
+pub(in crate::services::discord::runtime_bootstrap::o_writer_host) use native_output::terminal;
 mod ordinary_restart_tests;
 #[path = "b1b_repeated_absence_tests.rs"]
 mod repeated_absence;
@@ -56,7 +57,6 @@ enum BeforeInput {
 
 struct Discord {
     http: Arc<serenity::Http>,
-    url: String,
     messages: Arc<Mutex<Vec<serde_json::Value>>>,
     server: tokio::task::AbortHandle,
     history_reads: Arc<std::sync::atomic::AtomicUsize>,
@@ -117,7 +117,6 @@ impl Discord {
         let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
         Self {
             http,
-            url: format!("http://127.0.0.1:{port}"),
             messages,
             server: server.abort_handle(),
             history_reads,
@@ -148,7 +147,7 @@ impl Drop for Discord {
     }
 }
 
-fn input() -> IntakeSubmission {
+pub(in crate::services::discord::runtime_bootstrap::o_writer_host) fn input() -> IntakeSubmission {
     let message = serenity::MessageId::new(CANARY_CHANNEL + 101);
     IntakeSubmission::text_for_tests(
         ProviderKind::Codex,
@@ -619,6 +618,14 @@ async fn scenario(retained: bool, before: BeforeInput) {
             4
         }
     );
+    let payloads = prepared_payloads_for_test(
+        &fixture
+            .root
+            .path()
+            .join("o_store")
+            .join(CANARY_CHANNEL.to_string())
+            .join("ledger.jsonl"),
+    );
     for (serial, reply) in [
         (0, FIRST_REPLY),
         (1, "-# ✅ 완료"),
@@ -626,7 +633,7 @@ async fn scenario(retained: bool, before: BeforeInput) {
         (3, "-# ✅ 완료"),
     ] {
         let piece = recovered.ledger().piece(serial).unwrap();
-        assert!(piece.payload.contains(reply));
+        assert!(payloads[&serial].contains(reply));
         assert!(matches!(
             piece.outcome,
             Some(crate::services::tui_o::store::ledger::PieceOutcome::Posted(

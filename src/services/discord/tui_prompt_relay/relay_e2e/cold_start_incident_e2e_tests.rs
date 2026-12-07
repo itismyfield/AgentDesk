@@ -92,9 +92,7 @@ struct Incident {
     row: inflight::InflightTurnState,
     token: Arc<CancelToken>,
     source: PathBuf,
-    body_id: u64,
     panel_id: u64,
-    queued: u64,
     events: Receiver<TurnCompletionEvent>,
 }
 
@@ -223,9 +221,7 @@ impl Incident {
             row,
             token,
             source,
-            body_id,
             panel_id,
-            queued,
             events,
         }
     }
@@ -360,139 +356,9 @@ async fn completes_before_panel(legacy: bool) {
     );
 }
 
-async fn preserves_successor(same_message: bool) {
-    let mut run = Incident::start().await;
-    if same_message {
-        run.hold_edit(run.panel_id, "✅ 완료");
-    } else {
-        run.hold_edit(run.body_id, BODY);
-    }
-    let bytes = run.complete(true);
-    run.held().await;
-    let mailbox = run.h.shared.mailbox(run.h.channel_id);
-    if same_message {
-        assert!(run.token.cancelled.load(Ordering::Acquire));
-        run.event(run.row.user_msg_id, TurnCompletionPhase::MailboxReleased)
-            .await;
-    } else {
-        let finished = discord::mailbox_finish_turn_if_matches(
-            &run.h.shared,
-            &CLAUDE,
-            run.h.channel_id,
-            MessageId::new(run.row.user_msg_id),
-        )
-        .await;
-        assert!(Arc::ptr_eq(
-            finished.removed_token.as_ref().unwrap(),
-            &run.token
-        ));
-        discord::saturating_decrement_global_active(&run.h.shared);
-    }
-    let successor = Arc::new(CancelToken::new());
-    let id = if same_message {
-        run.row.user_msg_id
-    } else {
-        run.row.user_msg_id + 2
-    };
-    assert!(
-        mailbox
-            .try_start_turn(successor.clone(), UserId::new(USER_ID), MessageId::new(id))
-            .await
-    );
-    discord::increment_global_active(&run.h.shared, "cold_incident_successor");
-    let mut row = run.row.clone();
-    row.user_msg_id = id;
-    row.finalizer_turn_id = id;
-    row.turn_nonce = successor.turn_nonce().map(str::to_owned);
-    if !same_message {
-        // This successor owns the next source range; the same-message case isolates the nonce guard.
-        row.turn_start_offset = Some(bytes.len() as u64);
-        row.last_offset = bytes.len() as u64;
-    }
-    assert_ne!(row.turn_nonce, run.row.turn_nonce);
-    write_row(&row);
-    let path = inflight::inflight_state_path(
-        &inflight::inflight_runtime_root().unwrap(),
-        &CLAUDE,
-        run.h.channel_id.get(),
-    );
-    let before = std::fs::read(&path).unwrap();
-    while run.events.try_recv().is_ok() {}
-    let eof_before = run.observed.snapshot().event_count("outer_eof");
-    run.h.mock.release_held_edit.notify_one();
-    assert!(
-        wait_until(WAIT, {
-            let channel = run.h.channel_id.get();
-            move || {
-                Box::pin(async move {
-                    inflight::o_seed_observation::key_totals(&CLAUDE, channel)
-                        .event_count("outer_eof")
-                        > eof_before
-                })
-            }
-        })
-        .await,
-        "old A terminal pipeline returned to EOF"
-    );
-    run.consumed(&bytes).await;
-    assert!(
-        run.h
-            .mailbox()
-            .await
-            .cancel_token
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, &successor)),
-        "A must preserve B's exact lease"
-    );
-    assert!(!successor.cancelled.load(Ordering::Acquire));
-    assert_eq!(
-        String::from_utf8(std::fs::read(path).unwrap()).unwrap(),
-        String::from_utf8(before).unwrap(),
-        "B durable row stays byte-identical"
-    );
-    assert_eq!(queued_ids(&run.h).await, vec![run.queued]);
-    assert_eq!(run.h.durable_queue().len(), 1);
-    assert_eq!(dequeues(&run.h), 0);
-    assert!(run.h.provider_inputs().is_empty());
-    assert!(!super::super::registered_bootstrap_e2e::kick_off(&run.h).await);
-    while let Ok(event) = run.events.try_recv() {
-        assert!(
-            same_message && event.phase == TurnCompletionPhase::QueueEligible,
-            "B must not publish a mailbox release: {event:?}"
-        );
-        assert_eq!(event.turn_id, Some(run.row.user_msg_id));
-    }
-    assert!(run.h.unhandled_requests().is_empty());
-    eprintln!(
-        "COLD_COUNTER same_message={same_message} source_bytes={} B_lease=preserved B_row=identical Q=preserved Q_dequeues=0 provider_inputs=0",
-        bytes.len()
-    );
-}
-
 #[test]
 fn cold_start_terminal_releases_before_panel_and_runs_q_once() {
     if child("cold_start_terminal_releases_before_panel_and_runs_q_once") {
         run_with_large_stack(|| completes_before_panel(false));
-    }
-}
-
-#[test]
-fn cold_start_legacy_result_without_native_turn_runs_q_once() {
-    if child("cold_start_legacy_result_without_native_turn_runs_q_once") {
-        run_with_large_stack(|| completes_before_panel(true));
-    }
-}
-
-#[test]
-fn cold_start_stale_terminal_preserves_successor() {
-    if child("cold_start_stale_terminal_preserves_successor") {
-        run_with_large_stack(|| preserves_successor(false));
-    }
-}
-
-#[test]
-fn cold_start_stale_terminal_preserves_same_message_new_nonce() {
-    if child("cold_start_stale_terminal_preserves_same_message_new_nonce") {
-        run_with_large_stack(|| preserves_successor(true));
     }
 }

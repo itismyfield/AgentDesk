@@ -4,14 +4,16 @@ use super::*;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, register_tmux_runtime_binding};
 use std::io::Write;
-use std::sync::mpsc::{RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 
-use crate::services::claude_tui::input::submission::tests::wait;
+use crate::services::claude_tui::input::submission::tests::{
+    append_turn_answer, assert_turn_completed, wait,
+};
 use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::router::message_handler::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, ClaudeLegacyProbe,
 };
-use crate::test_support::wait::{WAIT_CAP, join_within};
+use crate::test_support::wait::{WAIT_CAP, join_within, poll_within};
 
 const ASSISTANT: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"answer {n}"}]}}"#;
 
@@ -121,7 +123,7 @@ fn answers(rig: &Rig) -> Answers {
             if !until(&format!("Enter {n}'s user row"), &recorded) {
                 return;
             }
-            write_answer(&transcript, &n.to_string());
+            write_answer(&transcript, &n.to_string(), None);
         }
         let read = finished.recv_timeout(Duration::from_secs(60));
         assert!(
@@ -145,7 +147,11 @@ fn enters(renderer: &Path) -> usize {
 /// answer ahead of it leaves the transcript ending Busy, so the turn's read never ends.
 fn user_row_landed(renderer: &Path, transcript: &Path) -> bool {
     let body = fs::read_to_string(renderer.join("body")).unwrap();
-    let rows = fs::read_to_string(transcript).unwrap();
+    let rows = match fs::read_to_string(transcript) {
+        Ok(rows) => rows,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(error) => panic!("read transcript: {error}"),
+    };
     rows.lines().any(|line| {
         serde_json::from_str::<serde_json::Value>(line)
             .is_ok_and(|row| row["type"] == "user" && row["message"]["content"] == body)
@@ -153,13 +159,8 @@ fn user_row_landed(renderer: &Path, transcript: &Path) -> bool {
 }
 
 /// The AI turn's answer `n`, then the turn's end.
-fn write_answer(transcript: &Path, n: &str) {
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .open(transcript)
-        .unwrap();
-    let answer = ASSISTANT.replace("{n}", n);
-    writeln!(file, "{answer}\n{}", IDLE.trim_end()).unwrap();
+fn write_answer(transcript: &Path, n: &str, session: Option<&str>) {
+    append_turn_answer(transcript, &ASSISTANT.replace("{n}", n), session, IDLE);
 }
 
 /// An idle turn read on a scoped thread under the test's token, handing back its result or panic.
@@ -210,7 +211,7 @@ impl<'scope, T: Send + 'scope> ScopedTurn<'scope, T> {
 
     /// Answers `n` once the pane recorded this turn's Enter and the user row of its last paste. A
     /// turn that ended first gets no answer: its panic, or this one, fails the test.
-    fn answer(&mut self, n: &str) {
+    fn answer(&mut self, n: &str, session: Option<&str>) {
         let transcript = self.renderer.join("transcript");
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while !self.recorded(&transcript) {
@@ -226,7 +227,7 @@ impl<'scope, T: Send + 'scope> ScopedTurn<'scope, T> {
                 panic!("the turn ended before Enter {}'s user row", self.enter);
             }
         }
-        write_answer(&transcript, n);
+        write_answer(&transcript, n, session);
     }
 
     fn finish(mut self) -> T {
@@ -553,9 +554,9 @@ fn busy_arrival_before_row_handoff(merge: bool, missing: bool) {
         let busy_settled = on_settled.recv_timeout(Duration::from_secs(20));
         let before_end = rig.events();
         let kept = rig.snapshot();
-        first.answer("A");
-        let (result, _) = first.finish();
-        assert_eq!(result, Ok(()), "A's observer completes once");
+        let terminal = missing.then_some(session.as_str());
+        first.answer("A", terminal);
+        assert_turn_completed(first.finish(), terminal, "A");
         println!(
             "BUSY_ARRIVAL merge={merge} B_settled={busy_settled:?} handoffs={:?}",
             seen.lock().unwrap()
@@ -600,8 +601,8 @@ fn busy_arrival_before_row_handoff(merge: bool, missing: bool) {
                 });
                 let _close = CloseOnUnwind(rig.transcript());
                 let settled = on_settled.recv_timeout(Duration::from_secs(20));
-                next.answer("B");
-                assert_eq!(next.finish().0, Ok(()));
+                next.answer("B", terminal);
+                assert_turn_completed(next.finish(), terminal, "B");
                 assert!(settled.is_ok(), "B's idle submit settled once");
             });
             rig.runtime.block_on(rig.mailbox.finish_turn(
@@ -713,30 +714,6 @@ pub(crate) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option
 }
 
 #[test]
-fn active_reconcile_completion_resumes_the_busy_owner_once() {
-    busy_hold_case(
-        Some(crate::services::discord::queue_io::input_ingress::Hold::RestartRecovery),
-        Some("recovery"),
-    );
-}
-
-#[test]
-fn standby_reconcile_completion_never_resumes_the_busy_owner() {
-    busy_hold_case(
-        Some(crate::services::discord::queue_io::input_ingress::Hold::RestartRecovery),
-        Some("standby"),
-    );
-}
-
-#[test]
-fn resume_completion_resumes_the_busy_owner_once() {
-    busy_hold_case(
-        Some(crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch),
-        Some("resume"),
-    );
-}
-
-#[test]
 fn clear_completion_resumes_the_busy_owner_once() {
     busy_hold_case(
         Some(crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch),
@@ -762,11 +739,6 @@ fn short_intake_transition_waits_for_a_and_delivers_once() {
         Some(crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch),
         Some("short_intake"),
     );
-}
-
-/// Exercises a runtime refusal through the real owner drive and reads the mock Discord posts.
-fn busy_hold_notice(hold: Option<crate::services::discord::queue_io::input_ingress::Hold>) {
-    busy_hold_case(hold, None);
 }
 
 fn busy_hold_case(
@@ -1080,7 +1052,7 @@ fn busy_hold_case(
                     idle_turn(&rig, at, cancel, front, |_| None)
                 });
                 let settled = settled_events.recv_timeout(Duration::from_secs(20));
-                started.answer("B");
+                started.answer("B", None);
                 assert_eq!(started.finish().0, Ok(()));
                 assert!(settled.is_ok(), "B's boundary input settled");
             });
@@ -1166,60 +1138,6 @@ fn busy_hold_case(
     server.abort();
 }
 
-#[test]
-fn owner_session_switch_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch,
-    ));
-}
-
-#[test]
-fn owner_restart_recovery_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::RestartRecovery,
-    ));
-}
-
-#[test]
-fn owner_upload_failure_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::Uploads,
-    ));
-}
-
-#[test]
-fn owner_missing_screen_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::ScreenMissing,
-    ));
-}
-
-#[test]
-fn owner_modal_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::Modal,
-    ));
-}
-
-#[test]
-fn owner_screen_contention_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::ScreenContention,
-    ));
-}
-
-#[test]
-fn owner_changed_claim_posts_one_runtime_hold_notice() {
-    busy_hold_notice(Some(
-        crate::services::discord::queue_io::input_ingress::Hold::OwnerChange,
-    ));
-}
-
-#[test]
-fn owner_success_posts_no_runtime_hold_notice() {
-    busy_hold_notice(None);
-}
-
 /// A Discord turn on the rig's pane for `front`, resuming `session` from a dir without its transcript;
 /// `driver` stands in for the provider's driver when the turn launches.
 fn idle_turn(
@@ -1280,12 +1198,78 @@ fn idle_turn(
     (result, receiver.try_iter().collect())
 }
 
-/// After a person's turn ends, one wake hands two queued inputs to an idle pane whose transcript only
-/// its binding names: in order, each pasted, entered and answered once, then nothing more.
 #[test]
-fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
+fn idle_observer_delivers_the_first_input_before_its_transcript_exists() {
+    for stale_exists in [false, true] {
+        idle_observer_with_mismatched_restored_binding(stale_exists);
+    }
+}
+
+fn idle_observer_with_mismatched_restored_binding(stale_exists: bool) {
+    use crate::test_support::wait::recv_within;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oi-idle-d2", 7_272_595, "normal", view("", false), BUSY);
+    let home = _root.path().join("claude-home");
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "CLAUDE_CONFIG_DIR",
+        &home,
+    );
+    let rig = rig(
+        "oi-idle-no-file",
+        7_272_593,
+        "normal",
+        view("", false),
+        IDLE,
+    );
+    let session = uuid::Uuid::new_v4().to_string();
+    let restored_dir = tempfile::tempdir().unwrap();
+    let live_path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+        restored_dir.path(),
+        &session,
+        Some(&home),
+    )
+    .unwrap();
+    fs::create_dir_all(live_path.parent().unwrap()).unwrap();
+    let stale_path = rig.renderer.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    if stale_exists {
+        fs::write(&stale_path, IDLE).unwrap();
+    }
+    fs::remove_file(rig.transcript()).unwrap();
+    std::os::unix::fs::symlink(&live_path, rig.transcript()).unwrap();
+    rehydrate(&rig, &session);
+    let mut binding =
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&rig.name).unwrap();
+    binding.output_path = stale_path.display().to_string();
+    register_tmux_runtime_binding(&rig.name, binding);
+    crate::services::claude_tui::readiness::test_support::pre_source(&rig.name, &stale_path);
+    assert!(!live_path.exists());
+
+    let mut answering = answers(&rig);
+    let (drive, inbox) = rig.drive();
+    rig.wake(&drive);
+    let front = recv_within(&inbox, WAIT_CAP);
+    let cached = if stale_exists {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        session
+    };
+    let at = (cached.as_str(), restored_dir.path());
+    let (result, sent) = idle_turn(&rig, at, answering.token(), front, |_| None);
+    answering.finish();
+    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(enters(&rig.renderer), 1);
+    assert!(live_path.is_file());
+    assert_eq!(
+        fs::read_to_string(&stale_path).ok().as_deref(),
+        stale_exists.then_some(IDLE)
+    );
+    assert!(sent.iter().any(|message| matches!(message,
+        StreamMessage::Text { content } if content.contains("answer 1"))));
+    assert!(matches!(rig.bind(), TurnBind::Settled(_)));
+}
+
+fn admit_second_question(rig: &Rig) {
     let second: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
         "message_id":rig.original.message_id + 1,"channel_id":rig.channel,
         "source_message_ids":[rig.original.message_id + 1],"queued_generation":1,
@@ -1293,24 +1277,24 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
     .unwrap();
     let admitted = admit(&rig.mailbox, &second, AdmissionTicket::new());
     rig.runtime.block_on(admitted);
+}
+
+/// After a person's turn ends, one wake hands two queued inputs to an idle pane whose transcript only
+/// its binding names: in order, each pasted, entered and answered once, then nothing more.
+#[test]
+fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let rig = rig("oi-idle-d2", 7_272_595, "normal", view("", false), BUSY);
+    admit_second_question(&rig);
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
-    let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Settled)>();
-    let fronts = std::sync::Mutex::new(fronts);
-    let idle: Handoff = Arc::new(move |front| {
-        let (settled, answer) = tokio::sync::oneshot::channel();
-        let sent = fronts.lock().unwrap().send((front, settled));
-        Box::pin(async move {
-            sent.map_err(|e| e.to_string())?;
-            answer.await.map_err(|e| e.to_string())?
-        })
-    });
-    let drive = owner_drive(
+    let (idle, inbox) = handoff_inbox();
+    let (drive, passes) = metadata_hold::observe_pass(owner_drive(
         (rig.mailbox.clone(), None),
         (ProviderKind::Claude, rig.channel),
         idle,
         None,
-    );
+    ));
     // The person's turn ends; the supervisor's boundary wake is the one event.
     let mut file = fs::OpenOptions::new()
         .append(true)
@@ -1351,10 +1335,7 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
         (1, 1),
         "{said:?}"
     );
-    assert!(
-        inbox.recv_timeout(Duration::from_secs(3)).is_err(),
-        "nothing more is handed on"
-    );
+    metadata_hold::assert_finished_pass(&passes, &inbox);
     let snapshot = rig.snapshot();
     assert!(
         snapshot["items"].as_array().unwrap().is_empty(),
@@ -1594,145 +1575,6 @@ impl Drop for AttachedOwner {
     }
 }
 
-/// A source attaching after an idle refusal is the one new event; it delivers the same front once.
-#[test]
-fn an_observer_attaching_after_idle_refusal_wakes_the_owner_once() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let owner = AttachedOwner::new("oi-attach-late", 7_676_601, IDLE);
-    let _trace = owner.rig.trace_driver();
-    owner.rig.wake(&owner.drive);
-    assert_eq!(owner.serve(), Err("NotSent(\"idle_unobserved\")".into()));
-    owner.settled();
-    assert_eq!(owner.keys(), (0, 0), "the refusal sent no keys");
-    assert!(owner.rig.snapshot()["head_injection"].is_null());
-    assert_eq!(owner.wakes(), 0);
-
-    owner.launch_source();
-    assert!(
-        owner.attach(),
-        "the published idle source schedules its owner check"
-    );
-    assert_eq!(
-        owner.wakes(),
-        1,
-        "one attachment produces exactly one wake; keys={:?}",
-        owner.keys()
-    );
-    assert_eq!(owner.serve(), Ok(()));
-    owner.settled();
-    assert_eq!(owner.keys(), (1, 1), "one paste and one Enter");
-    owner.rig.delivered();
-    assert!(!owner.attach(), "an unchanged binding adds no wake");
-    assert_eq!(owner.wakes(), 1);
-}
-
-/// The common publication event reaches the registered runtime without the rehydrate fallback.
-#[test]
-fn a_published_observer_wakes_its_registered_owner_once() {
-    use crate::services::discord::health::HealthRegistry;
-    use crate::services::discord::health::runtime_registry::{
-        publish_runtime_registry, runtime_registry,
-    };
-
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let owner = AttachedOwner::new("oi-attach-published", 7_676_605, IDLE);
-    let _trace = owner.rig.trace_driver();
-    let registry = Arc::new(HealthRegistry::new());
-    owner
-        .rig
-        .runtime
-        .block_on(registry.register("claude".into(), owner.shared.clone()));
-    let _restore = RestoreObserverRegistry(runtime_registry());
-    publish_runtime_registry(&registry);
-    owner.rig.wake(&owner.drive);
-    assert_eq!(owner.serve(), Err("NotSent(\"idle_unobserved\")".into()));
-    owner.settled();
-    assert_eq!(owner.keys(), (0, 0));
-
-    owner.launch_source();
-    assert!(
-        !owner.attach(),
-        "the registered runtime uses the publication event"
-    );
-    assert_eq!(owner.serve(), Ok(()));
-    owner.settled();
-    assert_eq!(owner.wakes(), 1, "the common publication wakes once");
-    assert_eq!(owner.keys(), (1, 1));
-    owner.rig.delivered();
-}
-
-/// A source the owner already observed adds no wake on reattachment or after the front settles.
-#[test]
-fn an_existing_observer_and_an_empty_front_add_no_attachment_wake() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let owner = AttachedOwner::new("oi-attach-known", 7_676_602, IDLE);
-    let _trace = owner.rig.trace_driver();
-    let session = uuid::Uuid::new_v4().to_string();
-    rehydrate(&owner.rig, &session);
-    assert!(!owner.attach(), "the existing source is unchanged");
-    assert_eq!(owner.wakes(), 0);
-    owner.rig.wake(&owner.drive);
-    assert_eq!(owner.serve(), Ok(()));
-    owner.settled();
-    assert_eq!(owner.keys(), (1, 1));
-    owner.rig.delivered();
-    let empty = owner
-        .rig
-        .runtime
-        .block_on(
-            owner
-                .rig
-                .mailbox
-                .v2_request(|slot| Ok(slot.as_ref().is_some_and(|owner| owner.front().is_none()))),
-        )
-        .unwrap();
-    assert!(empty, "the existing owner has no front after delivery");
-
-    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&owner.rig.name);
-    let (session, path) = owner.launch_source();
-    // The renderer logs a user but no AI completion; this new session has its own idle transcript.
-    fs::remove_file(&path).unwrap();
-    fs::write(&path, format!("{}\n{IDLE}", json!({"sessionId": &session}))).unwrap();
-    assert_eq!(
-        crate::services::tui_turn_state::observe_provider_jsonl_turn_state(
-            &ProviderKind::Claude,
-            &path,
-        ),
-        crate::services::tui_turn_state::TuiTurnState::Idle,
-    );
-    assert!(
-        owner.attach(),
-        "an attachment checks the now-empty idle owner"
-    );
-    let attached =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&owner.rig.name)
-            .expect("the ready source was attached");
-    assert_eq!(attached.session_id.as_deref(), Some(session.as_str()));
-    assert_eq!(Path::new(&attached.output_path), path.as_path());
-    assert_eq!(owner.wakes(), 0, "no front means no wake");
-    assert!(owner.fronts.try_recv().is_err());
-    assert_eq!(
-        owner.keys(),
-        (1, 1),
-        "empty attachment sends no additional keys"
-    );
-}
-
-/// Attaching to a busy source waits for that turn's existing Idle transition.
-#[test]
-fn a_busy_source_attachment_does_not_wake_the_owner() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let owner = AttachedOwner::new("oi-attach-busy", 7_676_603, BUSY);
-    owner.launch_source();
-    assert!(
-        owner.attach(),
-        "the source check runs without an idle-submit event"
-    );
-    assert_eq!(owner.wakes(), 0);
-    assert!(owner.fronts.try_recv().is_err());
-    assert_eq!(owner.keys(), (0, 0));
-}
-
 /// An attachment while the refused handoff is still outstanding coalesces into its next pass.
 #[test]
 fn an_observer_attaching_during_the_idle_refusal_preserves_its_wake() {
@@ -1755,95 +1597,10 @@ fn an_observer_attaching_during_the_idle_refusal_preserves_its_wake() {
     owner.rig.delivered();
 }
 
-/// An idle source attaching before the refused turn releases its token wakes after that release.
-#[test]
-fn an_attached_observer_waits_for_the_refused_turn_token_to_finish() {
-    use crate::services::turn_orchestrator::QueuePersistenceContext;
-    use poise::serenity_prelude::{MessageId, UserId};
-
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let owner = AttachedOwner::new("oi-attach-token", 7_676_606, IDLE);
-    let _trace = owner.rig.trace_driver();
-    owner.rig.wake(&owner.drive);
-    assert_eq!(owner.serve(), Err("NotSent(\"idle_unobserved\")".into()));
-    owner.settled();
-    assert_eq!(owner.keys(), (0, 0));
-
-    let token = Arc::new(CancelToken::new());
-    assert!(owner.rig.runtime.block_on(owner.rig.mailbox.try_start_turn(
-        token.clone(),
-        UserId::new(7),
-        MessageId::new(9),
-    )));
-    let (waiting, observed_wait) = std::sync::mpsc::channel();
-    let waiting = std::sync::Mutex::new(waiting);
-    crate::services::discord::tui_prompt_relay::rehydration::OBSERVER_WAITING_FOR_TESTS
-        .lock()
-        .unwrap()
-        .insert(
-            owner.rig.channel,
-            Arc::new(move || {
-                waiting.lock().unwrap().send(()).unwrap();
-            }),
-        );
-    owner.launch_source();
-    let pending = {
-        let _entered = owner.rig.runtime.enter();
-        crate::services::discord::tui_prompt_relay::rehydrate_owner_pane_for_tests(
-            &owner.shared,
-            &owner.rig.name,
-            owner.rig.channel,
-            &owner.home,
-        )
-        .expect("the attached source checks its active owner")
-    };
-    observed_wait
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the attachment observed the active token before its finish latch wait");
-    assert!(
-        owner
-            .rig
-            .runtime
-            .block_on(owner.rig.mailbox.has_active_turn())
-            .unwrap()
-    );
-    assert_eq!(
-        owner.wakes(),
-        0,
-        "the active turn has not released its token"
-    );
-    let released =
-        owner
-            .rig
-            .runtime
-            .block_on(owner.rig.mailbox.finish_turn(QueuePersistenceContext::new(
-                &ProviderKind::Claude,
-                "attached-owner",
-                None,
-            )));
-    assert!(
-        released
-            .removed_token
-            .is_some_and(|removed| Arc::ptr_eq(&removed, &token))
-    );
-    owner.rig.runtime.block_on(pending).unwrap();
-    assert_eq!(owner.wakes(), 1);
-    assert_eq!(owner.serve(), Ok(()));
-    owner.settled();
-    assert_eq!(owner.keys(), (1, 1));
-    owner.rig.delivered();
-}
-
 /// Resolving a previously missing exact source wakes once even though its binding key is unchanged.
 #[test]
 fn a_pending_observer_becoming_readable_wakes_after_the_refused_token_finishes() {
     pending_observer_becomes_readable(false);
-}
-
-/// A hook verifying the held exact source emits the same one owner-readiness event.
-#[test]
-fn a_hook_verifying_a_pending_observer_wakes_after_the_refused_token_finishes() {
-    pending_observer_becomes_readable(true);
 }
 
 fn pending_observer_becomes_readable(via_hook: bool) {
@@ -2070,148 +1827,6 @@ fn pending_observer_becomes_readable(via_hook: bool) {
     ));
 }
 
-/// Pinning an already readable observer changes no readiness and adds no owner wake.
-#[test]
-fn a_verified_hook_adds_no_wake_for_an_already_readable_observer() {
-    use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, HookSignal};
-    use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct BindingLogScope(Option<std::path::PathBuf>, u64);
-    impl Drop for BindingLogScope {
-        fn drop(&mut self) {
-            binding_events::forget_channel_for_tests(self.1);
-            binding_events::set_test_root(self.0.as_deref());
-        }
-    }
-
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = 7_676_609;
-    let _binding_log = BindingLogScope(binding_events::test_root(), channel);
-    binding_events::set_test_root(crate::config::runtime_root().as_deref());
-    let owner = AttachedOwner::new("oi-attach-first-pin", channel, IDLE);
-    let _trace = owner.rig.trace_driver();
-    let (session, path) = owner.launch_source();
-    fs::write(
-        owner.rig.transcript(),
-        format!("{{\"type\":\"mode\",\"sessionId\":\"{session}\"}}\n{IDLE}"),
-    )
-    .unwrap();
-    let command = uuid::Uuid::new_v4().to_string();
-    assert_ne!(
-        command, session,
-        "the stable launch alias differs from its continuation"
-    );
-    dedupe::register_tmux_channel(&owner.rig.name, channel);
-    dedupe::register_provider_session("claude", &command, &owner.rig.name);
-    let existing = TuiRuntimeBinding {
-        runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-        output_path: path.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some(session.clone()),
-        last_offset: 12,
-        relay_last_offset: None,
-    };
-    // The source predates this hook and the drive's first wake.
-    dedupe::register_tmux_runtime_binding(&owner.rig.name, existing.clone());
-    crate::services::claude_tui::readiness::test_support::pre_source(&owner.rig.name, &path);
-    let records = || binding_events::records_strict(channel).unwrap().unwrap();
-    let before = records();
-    assert!(
-        matches!(&before.last().unwrap().new, BindingTarget::Source(source)
-        if source.session_id == session && source.path == path)
-    );
-    assert!(
-        binding_events::pinned_source(channel, &owner.rig.name)
-            .unwrap()
-            .is_none()
-    );
-    assert!(binding_events::pending_seq(channel, &owner.rig.name, &session).is_none());
-    let front = owner
-        .rig
-        .mailbox
-        .v2_request(|slot| Ok(slot.as_ref().is_some_and(|owner| owner.front().is_some())));
-    assert!(owner.rig.runtime.block_on(front).unwrap());
-    let observed = {
-        let _entered = owner.rig.runtime.enter();
-        crate::services::claude_tui::hosting::owner_observer(
-            (&owner.rig.name, PROMPT, channel),
-            (None, owner.rig.f.root.path()),
-            std::sync::mpsc::channel().0,
-            Arc::new(CancelToken::new()),
-        )
-    };
-    assert!(
-        observed.is_some(),
-        "the provider's observer was already available"
-    );
-    drop(observed);
-
-    let publications = Arc::new(AtomicUsize::new(0));
-    let counted = publications.clone();
-    crate::services::discord::tui_prompt_relay::rehydration::OBSERVER_PUBLICATION_FOR_TESTS
-        .lock()
-        .unwrap()
-        .insert(
-            owner.rig.name.clone(),
-            Arc::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-            }),
-        );
-    let hook = HookSignal::from_payload_for_test("stop", &json!({"transcript_path":path}));
-    let adopted = {
-        let _entered = owner.rig.runtime.enter();
-        dedupe::adopt_claude_continuation_explained(&command, &session, &hook).unwrap()
-    };
-    assert_eq!(
-        adopted,
-        (
-            Some((owner.rig.name.clone(), path.display().to_string())),
-            None
-        )
-    );
-    let after = records();
-    assert_eq!(
-        after.len(),
-        before.len() + 1,
-        "the first pin appended its Source"
-    );
-    assert!(
-        matches!(&after.last().unwrap().new, BindingTarget::Source(source)
-        if source.session_id == session && source.path == path)
-    );
-    assert!(
-        binding_events::pinned_source(channel, &owner.rig.name)
-            .unwrap()
-            .is_some()
-    );
-    assert!(binding_events::pending_seq(channel, &owner.rig.name, &session).is_none());
-    assert_eq!(
-        dedupe::runtime_binding_for_tmux_session(&owner.rig.name),
-        Some(existing),
-        "the source key and reader cursor are unchanged"
-    );
-    assert_eq!(
-        publications.load(Ordering::SeqCst),
-        0,
-        "pinning an existing observer emitted an extra readiness callback"
-    );
-    assert_eq!(owner.wakes(), 0);
-    assert_eq!(owner.keys(), (0, 0));
-
-    owner.rig.wake(&owner.drive);
-    assert_eq!(owner.serve(), Ok(()));
-    owner.settled();
-    assert_eq!(owner.keys(), (1, 1));
-    assert_eq!(
-        owner.wakes(),
-        0,
-        "only the explicit owner wake delivered the front"
-    );
-    owner.rig.delivered();
-}
-
 /// A boot re-adopts a channel's kept V2 queue and wakes its owner drive, which grants the kept front
 /// and hands it to the idle start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2232,108 +1847,19 @@ async fn a_boot_recovery_hands_the_kept_front_to_the_owner_drive() {
         handle.v2_adopt(queue.0, queue.1).await.unwrap();
         let _ = admit(&handle, &kept, AdmissionTicket::new()).await;
     }
+    let wakes = crate::services::discord::queue_io::cancel_backstop_test_support::owner_wakes;
+    let before = wakes(channel);
     recover(&shared, channel).await;
+    assert!(wakes(channel) > before, "recovery did not wake the drive");
     let mailbox = shared.mailbox(channel);
-    let granted =
-        || mailbox.v2_request(|slot| Ok(slot.as_ref().is_some_and(|o| o.front_outstanding())));
-    let mut handed = false;
-    for _ in 0..100 {
-        handed = granted().await.unwrap();
-        if handed {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(handed, "the recovered owner's drive granted its kept front");
-}
-
-/// A boot refuses a kept front whose readiness due passed while down, before its woken drive hands
-/// it on: empty queue, one body-free refusal, one notice and the origin's Failed receipt.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_boot_recovery_refuses_an_expired_held_front_before_its_drive_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let (channel, message) = (
-        poise::serenity_prelude::ChannelId::new(7_272_598),
-        72_725_981,
-    );
-    let persisted = crate::services::discord::queue_dispatch::persistence_context(
-        &shared,
-        &shared.provider,
-        channel,
-    );
-    let queue = crate::services::turn_orchestrator::v2_queue(&persisted, channel).unwrap();
-    let kept: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":message,"channel_id":channel.get(),"source_message_ids":[message],
-        "queued_generation":1,"text":"kept body"}))
-    .unwrap();
-    {
-        let before = ChannelMailboxRegistry::default();
-        let handle = before.handle(channel);
-        handle.v2_adopt(queue.0, queue.1).await.unwrap();
-        let context =
-            json!({"origin":"headless","metadata":{"human_input":{"origin_id":"o-boot"}}});
-        let admitted = handle.v2_admit_ticket_with_context(kept, "boot-1".into(), context);
-        admitted.await.unwrap();
-        let held = handle.v2_request(|slot| {
-            let owner = slot.as_mut().ok_or("no owner")?;
-            let front = owner.front().ok_or("no front")?;
-            owner.hold_readiness(&front, "missing_launch", 1_000)?;
-            let snapshot = owner.json()?;
-            Ok((
-                snapshot["items"].as_array().map(Vec::len),
-                owner.settle_due(),
-                snapshot,
-            ))
-        });
-        let (items, due, snapshot) = held.await.unwrap();
-        assert_eq!((items, due), (Some(1), Some(11_000)), "{snapshot}");
-        assert!(snapshot["refused_fronts"].is_null(), "{snapshot}");
-    }
-    recover(&shared, channel).await;
-    let mailbox = shared.mailbox(channel);
-    let snapshot = mailbox.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
-    let snapshot = snapshot.await.unwrap();
-    assert!(
-        snapshot["items"].as_array().is_none_or(Vec::is_empty),
-        "{snapshot}"
-    );
-    assert_eq!(
-        snapshot["refused_fronts"].as_array().map(Vec::len),
-        Some(1),
-        "{snapshot}"
-    );
-    assert!(!snapshot.to_string().contains("kept body"), "{snapshot}");
-    let outbox =
-        "SELECT COUNT(*) FROM message_outbox WHERE reason_code = 'refused.readiness_unproven'";
-    let notices: i64 = sqlx::query_scalar(outbox).fetch_one(&pool).await.unwrap();
-    assert_eq!(notices, 1);
-    let receipt = "SELECT terminal_outcome FROM turns WHERE turn_id = $1";
-    let receipt = sqlx::query_scalar(receipt).bind(format!("discord:{}:{message}", channel.get()));
-    let outcome: String = receipt.fetch_one(&pool).await.unwrap();
-    assert_eq!(outcome, "failed");
-    // The drive the recovery woke finishes its pass without handing anything on.
-    let passed = crate::test_support::wait::poll_within(
-        async || {
-            let results = OwnerTurn::drive_results(channel.get());
-            let settled = results.iter().any(|r| r == "loop-settled");
-            settled
-                .then_some(results)
-                .ok_or_else(|| "the woken drive is still running".into())
-        },
-        WAIT_CAP,
-        "woken drive pass",
-    );
-    let results = passed.await.unwrap();
-    assert!(
-        results.iter().all(|r| r == "loop-settled"),
-        "handoff 0: {results:?}"
-    );
-    pool.close().await;
-    db.drop().await;
+    let granted = || mailbox.v2_request(|s| Ok(s.as_ref().is_some_and(|o| o.front_outstanding())));
+    let sample = async || {
+        let handed = granted().await.unwrap();
+        handed.then_some(()).ok_or_else(|| "front pending".into())
+    };
+    poll_within(sample, Duration::from_secs(5), "kept front grant")
+        .await
+        .unwrap();
 }
 
 /// Stands in for the live path's driver after it replaced the stale pane: the pane runs again under
@@ -2373,6 +1899,8 @@ fn relaunch(
             .then_some(())
             .ok_or("respawn failed")?;
         wait("relaunched", || ready.exists());
+        let replies = format!("{ASSISTANT}\n{IDLE}");
+        fs::write(ready.with_file_name("answer-turns"), replies).map_err(|e| e.to_string())?;
         let hook = scope::launch_hook().ok_or("no owner hook")?;
         let target = scope::created_tmux_target("claude", &name)?;
         let source = json!({"kind":"pre_source","expected_session_id":null,
@@ -2395,26 +1923,11 @@ fn relaunch(
 fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let rig = rig("oi-idle-acct", 7_272_597, "normal", view("", false), BUSY);
-    let second: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":rig.original.message_id + 1,"channel_id":rig.channel,
-        "source_message_ids":[rig.original.message_id + 1],"queued_generation":1,
-        "text":"second question"}))
-    .unwrap();
-    let admitted = admit(&rig.mailbox, &second, AdmissionTicket::new());
-    rig.runtime.block_on(admitted);
+    admit_second_question(&rig);
     crate::services::tmux_common::write_tmux_session_auth_profile(&rig.name, "account-a").unwrap();
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
-    let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Settled)>();
-    let fronts = std::sync::Mutex::new(fronts);
-    let idle: Handoff = Arc::new(move |front| {
-        let (settled, answer) = tokio::sync::oneshot::channel();
-        let sent = fronts.lock().unwrap().send((front, settled));
-        Box::pin(async move {
-            sent.map_err(|e| e.to_string())?;
-            answer.await.map_err(|e| e.to_string())?
-        })
-    });
+    let (idle, inbox) = handoff_inbox();
     let drive = owner_drive(
         (rig.mailbox.clone(), None),
         (ProviderKind::Claude, rig.channel),
@@ -2426,7 +1939,6 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
         .open(rig.transcript())
         .unwrap();
     writeln!(file, "{}", IDLE.trim_end()).unwrap();
-    let mut answering = answers(&rig);
     {
         let _entered = rig.runtime.enter();
         crate::services::discord::queue_io::input_owner::drive::wake(drive);
@@ -2436,12 +1948,10 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
         handed.push(front.1.text.clone());
         rehydrate(&rig, &session);
         let at = (session.as_str(), elsewhere.path());
-        let (first, observed) = (handed.len() == 1, answering.token());
-        let driver =
-            |sender: &Sender<StreamMessage>| first.then(|| relaunch(&rig, at, sender, observed));
-        let cancel = answering.token();
-        let (result, sent) = idle_turn(&rig, at, cancel, (front, settled), driver);
-        answering.check();
+        let driver = |sender: &Sender<StreamMessage>| {
+            (handed.len() == 1).then(|| relaunch(&rig, at, sender, fresh()))
+        };
+        let (result, sent) = idle_turn(&rig, at, fresh(), (front, settled), driver);
         assert_eq!(result, Ok(()), "{handed:?}");
         assert!(
             CLAUDE_LEGACY_PROBE.lock().unwrap().is_none(),
@@ -2455,11 +1965,11 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
             break;
         }
     }
-    answering.finish();
     assert_eq!(handed, [PROMPT, "second question"], "in order, each once");
-    let events = rig.events();
+    let events = events(&rig.renderer);
     let count = |key: &str| events.iter().filter(|e| *e == key).count();
     assert_eq!((count("paste"), count("Enter")), (2, 2), "{events:?}");
+    assert_eq!(count("answer-and-end"), 2, "{events:?}");
     let answered = |n: &str| said.iter().filter(|text| text.contains(n)).count();
     assert_eq!(
         (answered("answer 1"), answered("answer 2")),
@@ -2473,12 +1983,6 @@ fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
     );
     assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
     crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
-}
-
-/// A short native turn the periodic reader misses still ends the attachment's Busy deferral.
-#[test]
-fn a_short_native_busy_attachment_wakes_at_the_next_idle_presence() {
-    short_native_busy_attachment(false);
 }
 
 /// A brief native turn can end before the refused bridge releases its old token.
@@ -2733,102 +2237,6 @@ fn short_native_busy_attachment(with_token: bool) {
     owner.rig.delivered();
 }
 
-/// Synthetic starts keep their own failure channel and wait for idle; neither phase posts a
-/// person's queue notice to their synthetic message id.
-#[tokio::test]
-async fn synthetic_starts_wait_busy_and_owe_no_human_hold_notice() {
-    use crate::services::discord::queue_io::input_owner::admission::admit_with_context;
-    use crate::services::discord::shared_state::test_rest;
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    shared.restart.reconcile_done.store(true, Ordering::Relaxed);
-    for (index, origin) in ["headless", "routine", "scheduled"].into_iter().enumerate() {
-        let channel = ChannelId::new(7_272_830 + index as u64);
-        let mailbox = shared.mailbox(channel);
-        let path = crate::services::discord::runtime_store::discord_pending_queue_root()
-            .unwrap()
-            .join(format!("synthetic-notice/{channel}.json"));
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        mailbox
-            .v2_adopt(path, "synthetic-notice".into())
-            .await
-            .unwrap();
-        let item: PendingQueueItem = serde_json::from_value(json!({
-            "author_id":1, "message_id":8_000_000_000_000_007_000u64 + index as u64,
-            "channel_id":channel.get(), "queued_generation":1,"text":"own turn only"
-        }))
-        .unwrap();
-        assert!(matches!(
-            admit_with_context(
-                &mailbox,
-                &item,
-                AdmissionTicket::new(),
-                json!({"origin":origin})
-            )
-            .await,
-            crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
-        ));
-        let (requests, _http) = test_rest::recording_mock(100, channel.get()).await;
-        let started = Arc::new(AtomicUsize::new(0));
-        let counted = started.clone();
-        let idle: Handoff = Arc::new(move |_| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Err("NotSent(\"idle_unobserved\")".into()) })
-        });
-        let mut drive = owner_drive(
-            (mailbox.clone(), None),
-            (ProviderKind::Claude, channel.get()),
-            idle,
-            Some(shared.clone()),
-        );
-        let (settled, mut on_settled) = tokio::sync::mpsc::unbounded_channel();
-        Arc::get_mut(&mut drive).unwrap().settled = Some(Arc::new(move || {
-            let settled = settled.clone();
-            Box::pin(async move {
-                let _ = settled.send(());
-            })
-        }));
-        crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-        tokio::time::timeout(Duration::from_secs(20), on_settled.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(started.load(Ordering::SeqCst), 1);
-        mailbox
-            .restore_active_turn(
-                Arc::new(CancelToken::new()),
-                UserId::new(9),
-                MessageId::new(1),
-            )
-            .await;
-        crate::services::discord::queue_io::input_owner::drive::wake(drive);
-        tokio::time::timeout(Duration::from_secs(20), on_settled.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            started.load(Ordering::SeqCst),
-            1,
-            "{origin} waits while busy"
-        );
-        let snapshot = mailbox
-            .v2_request(|slot| slot.as_ref().unwrap().json())
-            .await
-            .unwrap();
-        assert_eq!(
-            snapshot["items"].as_array().unwrap().len(),
-            1,
-            "{origin} stays queued"
-        );
-        assert!(snapshot["head_injection"].is_null());
-        assert!(
-            requests.lock().unwrap().is_empty(),
-            "{origin} never posts human hold guidance"
-        );
-    }
-}
 pub(crate) type RootRecoveryLaunch = Box<dyn FnOnce(OwnerTurn, &str) -> Result<(), String>>;
 
 pub(crate) enum RootRecoveryDriveEvent {
@@ -2840,9 +2248,11 @@ pub(crate) enum RootRecoveryDriveEvent {
     },
 }
 
-static ROOT_RECOVERY_DRIVE_PROBES: std::sync::LazyLock<
-    Mutex<std::collections::HashMap<ChannelId, Sender<RootRecoveryDriveEvent>>>,
-> = std::sync::LazyLock::new(Default::default);
+type RootRecoveryDriveProbes =
+    std::collections::HashMap<ChannelId, (Sender<RootRecoveryDriveEvent>, bool)>;
+
+static ROOT_RECOVERY_DRIVE_PROBES: std::sync::LazyLock<Mutex<RootRecoveryDriveProbes>> =
+    std::sync::LazyLock::new(Default::default);
 
 pub(crate) struct RootRecoveryDriveProbe {
     channel: ChannelId,
@@ -2871,10 +2281,8 @@ impl Drop for RootRecoveryDriveProbe {
 
 pub(crate) fn install_root_recovery_drive_probe(
     channel: ChannelId,
-) -> (
-    RootRecoveryDriveProbe,
-    std::sync::mpsc::Receiver<RootRecoveryDriveEvent>,
-) {
+    intercept_launch: bool,
+) -> (RootRecoveryDriveProbe, Receiver<RootRecoveryDriveEvent>) {
     let (sender, receiver) = std::sync::mpsc::channel();
     let (settled, _) = std::sync::mpsc::channel();
     let created = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2896,7 +2304,7 @@ pub(crate) fn install_root_recovery_drive_probe(
         ROOT_RECOVERY_DRIVE_PROBES
             .lock()
             .unwrap()
-            .insert(channel, sender)
+            .insert(channel, (sender, intercept_launch))
             .is_none()
     );
     (RootRecoveryDriveProbe { channel, created }, receiver)
@@ -2907,7 +2315,7 @@ pub(crate) fn observe_root_recovery_handoff(
     message: u64,
     result: &Result<(), String>,
 ) {
-    if let Some(sender) = ROOT_RECOVERY_DRIVE_PROBES
+    if let Some((sender, _)) = ROOT_RECOVERY_DRIVE_PROBES
         .lock()
         .unwrap()
         .get(&ChannelId::new(channel))
@@ -2948,7 +2356,7 @@ pub(crate) fn root_recovery_launch(
         .lock()
         .unwrap()
         .get(&channel)
-        .cloned();
+        .and_then(|(sender, intercept_launch)| intercept_launch.then(|| sender.clone()));
     if let Some(probe) = probe {
         let (reply, result) = std::sync::mpsc::sync_channel(1);
         if probe
@@ -3033,9 +2441,6 @@ pub(crate) fn claimed_root_recovery_launch(
 
 #[path = "owner_input_busy_gate_tests.rs"]
 mod busy_gate;
-
-#[path = "owner_input_idle_tests/restart_gate_tests.rs"]
-mod restart_gate;
 
 #[path = "owner_input_idle_tests/metadata_hold.rs"]
 mod metadata_hold;

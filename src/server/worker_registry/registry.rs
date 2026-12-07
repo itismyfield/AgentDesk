@@ -107,7 +107,7 @@ impl SupervisedWorkerRegistry {
         match spec.id {
             ServerWorkerId::GithubSync => {
                 let sync_interval = self.config.github.sync_interval_minutes;
-                if sync_interval <= 0 {
+                if sync_interval == 0 {
                     self.log_skip(spec, "github.sync_interval_minutes <= 0");
                     return Ok(None);
                 }
@@ -118,7 +118,8 @@ impl SupervisedWorkerRegistry {
                 self.register_leader_tokio(spec, move || {
                     let sync_pg_pool = sync_pg_pool.clone();
                     async move {
-                        super::super::github_sync_loop(sync_pg_pool, sync_interval).await;
+                        super::super::github_sync::github_sync_loop(sync_pg_pool, sync_interval)
+                            .await;
                     }
                 });
                 Ok(None)
@@ -172,7 +173,7 @@ impl SupervisedWorkerRegistry {
                             crate::services::discord::health::slot_row_host_refusal,
                         ) {
                             Ok(tick_engine) => {
-                                rt.block_on(super::super::policy_tick_loop(
+                                rt.block_on(super::super::policy_tick::policy_tick_loop(
                                     tick_engine,
                                     Some(tick_pg_pool.clone()),
                                     Some(tick_cluster_runtime.clone()),
@@ -214,23 +215,23 @@ impl SupervisedWorkerRegistry {
                 });
                 Ok(None)
             }
-            ServerWorkerId::MaintenanceScheduler => {
+            ServerWorkerId::MaintenanceScheduler | ServerWorkerId::LocalMaintenance => {
                 let Some(maintenance_pg_pool) = self.pg_pool.clone() else {
                     self.log_skip(spec, "postgres pool unavailable");
                     return Ok(None);
                 };
                 let prompt_manifest_retention = self.config.prompt_manifest_retention.clone();
-                self.register_leader_tokio(spec, move || {
-                    let maintenance_pg_pool = maintenance_pg_pool.clone();
-                    let prompt_manifest_retention = prompt_manifest_retention.clone();
-                    async move {
-                        super::super::maintenance::scheduler_loop(
-                            maintenance_pg_pool,
-                            prompt_manifest_retention,
-                        )
-                        .await;
-                    }
-                });
+                let run = move || {
+                    super::super::maintenance::scheduler_loop(
+                        maintenance_pg_pool.clone(),
+                        prompt_manifest_retention.clone(),
+                        spec.execution_scope,
+                    )
+                };
+                match spec.execution_scope {
+                    WorkerExecutionScope::LeaderOnly => self.register_leader_tokio(spec, run),
+                    WorkerExecutionScope::WorkerLocal => self.register_tokio(spec, run),
+                }
                 Ok(None)
             }
             ServerWorkerId::MessageOutbox => {
@@ -439,16 +440,21 @@ impl SupervisedWorkerRegistry {
                 };
                 let routines_config = self.config.routines.clone();
                 let routine_health_registry = self.health_registry.clone();
+                let instance_id = self.cluster_runtime.instance_id().to_owned();
+                let lease_ttl_secs = self.config.cluster.lease_ttl_secs;
                 self.register_leader_tokio(spec, move || {
                     let routine_pg_pool = routine_pg_pool.clone();
                     let routine_health_registry = routine_health_registry.clone();
                     let routines_config = routines_config.clone();
+                    let instance_id = instance_id.clone();
                     async move {
-                        super::super::routine_runtime_loop(
+                        super::super::routine_runtime::routine_runtime_loop(
                             routine_pg_pool,
                             routine_health_registry,
                             routines_config,
                             tick_secs,
+                            &instance_id,
+                            lease_ttl_secs,
                         )
                         .await;
                     }

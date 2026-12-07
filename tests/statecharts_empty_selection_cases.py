@@ -11,7 +11,7 @@ def empty_reports(test, count, name="reports"):
     for index in range(count):
         (reports / f"tlc-{index}.json").write_text(json.dumps({
             "shard_index": index, "shard_count": count, "run_attempt": 1, "selected": [],
-            "started": 0, "seconds": 0, "results": [], "problems": [],
+            "started": 0, "seconds": 0, "results": [], "pending": [], "problems": [],
         }))
     return reports
 

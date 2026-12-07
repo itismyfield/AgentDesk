@@ -19,6 +19,7 @@ mod renumber;
 #[cfg(test)]
 pub(crate) use renumber::boot_time_for_tests;
 use renumber::renumbered;
+pub(crate) use renumber::renumbered_file;
 
 /// Longest first line read to learn whose transcript a file is.
 const FIRST_RECORD_LIMIT: u64 = 1 << 20;
@@ -170,7 +171,13 @@ pub fn observe_transcript(path: &Path) -> io::Result<OpenedTranscript> {
         }
         Err(error) => return Err(error),
     };
-    let identity = SourceFileIdentity::from_open_file(&file);
+    observe_open_transcript(&file)
+}
+
+/// Reads the identity and first record from an already open transcript at offset zero.
+/// This advances the descriptor's offset.
+pub fn observe_open_transcript(file: &File) -> io::Result<OpenedTranscript> {
+    let identity = SourceFileIdentity::from_open_file(file);
     let mut line = Vec::new();
     BufReader::new(file.take(FIRST_RECORD_LIMIT)).read_until(b'\n', &mut line)?;
     let first = if line.last() != Some(&b'\n') {

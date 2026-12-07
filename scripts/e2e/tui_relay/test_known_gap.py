@@ -3,6 +3,7 @@
 import copy
 from datetime import datetime, timezone
 from argparse import Namespace
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -16,11 +17,17 @@ from tui_relay import assertions, discord, known_gap as gap
 from tui_relay.test_discord_client import _Response
 
 RUN = "offline-c5"
+CHANNEL_ID = "4000000000008478100"
 BASE = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
 SPEC = {"no_duplicate_marker_with_known_gap": {"marker": gap.PRE, "known_gap": gap.PROFILE}}
-BINDING = dict(scenario="E-22", cell="claude-tui", channel_id=gap.CHANNEL_ID,
-               bot_id=gap.BOT_ID, after_id="99")
+BINDING = dict(scenario="E-22", cell="claude-tui", channel_id=CHANNEL_ID,
+               expected_channel_id=CHANNEL_ID, bot_id=gap.BOT_ID, after_id="99")
 YAML = Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios/E-22-tool-use-text-completeness.yaml"
+
+
+def configured_scenario(scenario):
+    with patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": json.dumps({"e22_channel_id": CHANNEL_ID})}):
+        return driver.resolve_live_scenario_policy(scenario, cell="claude-tui")
 
 
 def compatibility_scenario():
@@ -34,7 +41,7 @@ def compatibility_scenario():
 
 
 def row(mid, content, *, edited=None, author=gap.BOT_ID):
-    return {"id": str(mid), "content": content, "channel_id": gap.CHANNEL_ID,
+    return {"id": str(mid), "content": content, "channel_id": CHANNEL_ID,
             "author": {"id": author, "bot": True}, "type": 0,
             "timestamp": datetime.fromtimestamp(BASE + mid - 100, timezone.utc).isoformat(),
             "edited_timestamp": edited, "attachments": [], "embeds": [], "components": []}
@@ -45,7 +52,7 @@ def fixture():
     before = row(101, gap.PRE + "\n\n⠋ ⚙ Bash: Sleep 20 seconds then print marker: " + gap.COMMAND + "\n• [Bash] 실행")
     after = row(101, gap.PRE, edited=datetime.fromtimestamp(BASE + 4, timezone.utc).isoformat())
     body, chrome = row(103, gap.BODY), row(104, "-# ✅ 완료")
-    return [{"pages": [{"channel_id": gap.CHANNEL_ID, "after_id": "99", "limit": 100,
+    return [{"pages": [{"channel_id": CHANNEL_ID, "after_id": "99", "limit": 100,
                         "observed_at": BASE + 10 + index, "messages": messages}]}
             for index, messages in enumerate(([setup], [setup, before], [setup, after, body, chrome]))]
 
@@ -148,8 +155,8 @@ class E22KnownGapContract(unittest.TestCase):
              patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}), \
              patch.object(assertions.Window, "mark_prompt_sent", mark):
             try:
-                record = driver.run_one_cell(scenario=compatibility_scenario(), cell="claude-tui",
-                    channel_id=gap.CHANNEL_ID, client=discord.DiscordClient("http://offline.invalid"),
+                record = driver.run_one_cell(scenario=configured_scenario(compatibility_scenario()), cell="claude-tui",
+                    channel_id=CHANNEL_ID, client=discord.DiscordClient("http://offline.invalid"),
                     run_id=RUN, dry_run=False, args=Namespace(queue_runtime_root="/offline-denied"))
             except driver.ScenarioStepAssertionError as error:
                 return error.record, error, requests, sleeps
@@ -334,6 +341,7 @@ class E22KnownGapContract(unittest.TestCase):
             with self.subTest(captures=captures, binding=binding), self.assertRaises(assertions.AssertionError):
                 consumer(captures, binding=binding, final=final)
         for key, value in (("cell", "claude-pipe"), ("scenario", "E-1"), ("channel_id", "999"),
+                           ("expected_channel_id", "999"), ("expected_channel_id", None),
                            ("bot_id", "999"), ("after_id", "98")):
             with self.subTest(key=key), self.assertRaises(assertions.AssertionError):
                 consumer(fixture(), binding={**BINDING, key: value})
@@ -371,7 +379,7 @@ class E22KnownGapContract(unittest.TestCase):
             return _Response({"messages": fixture()[-1]["pages"][0]["messages"]})
         client = discord.DiscordClient("http://offline.invalid", captures=captures, capture_after_id="99")
         with patch("urllib.request.urlopen", side_effect=fetch):
-            returned = client.fetch_messages(gap.CHANNEL_ID, after_id="100", limit=100)
+            returned = client.fetch_messages(CHANNEL_ID, after_id="100", limit=100)
         self.assertEqual(len(requests), 1)
         self.assertIn("after=99", requests[0])
         self.assertEqual(len(returned), 3)
@@ -386,7 +394,7 @@ class E22KnownGapContract(unittest.TestCase):
         def fetch(request, **_kwargs):
             requests.append(request.full_url)
             return _Response(pages[min(len(requests) - 1, 2)])
-        scenario = yaml.safe_load(YAML.read_text())
+        scenario = configured_scenario(yaml.safe_load(YAML.read_text()))
         original_mark = assertions.Window.mark_prompt_sent
         def mark(window):
             original_mark(window, datetime.fromtimestamp(BASE + 0.5, timezone.utc))
@@ -397,7 +405,7 @@ class E22KnownGapContract(unittest.TestCase):
              patch.object(driver, "wait_for_provider_hold_state", return_value={"ok_marker": gap.PRE, "ok_marker_seen": True}), \
              patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}), \
              patch.object(assertions.Window, "mark_prompt_sent", mark):
-            record = driver.run_one_cell(scenario=scenario, cell="claude-tui", channel_id=gap.CHANNEL_ID,
+            record = driver.run_one_cell(scenario=scenario, cell="claude-tui", channel_id=CHANNEL_ID,
                 client=client, run_id=RUN, dry_run=False, args=Namespace(queue_runtime_root="/offline-denied"))
         self.assertEqual(len(requests), 6)  # setup echo + two existing wait polls + two final refetches + post-idle
         self.assertTrue(all("after=99" in url for url in requests))

@@ -6,7 +6,7 @@ Model: [GatewayLease.tla](GatewayLease.tla). One provider (Claude), two nodes: P
 ## Rules
 
 - `LeaseReturnsToPreferred` (PROPERTY): `<>[](lease = "P")`. Restarts are bounded (`MaxRestarts = 2` each), so once they stop and P is online, the lease ends up on P and stays there.
-- `ForeignQueueDrains` (PROPERTY): `[](queued => <>~queued)`. An O-channel input that N (Foreign) can only queue does not stay queued forever.
+- `ForeignQueueDrains` (PROPERTY): `[](queued => <>~queued)`. An unread O-channel source held on N (Foreign) eventually reaches the home.
 - `LeaseMatchesRuntime` (INVARIANT): the lease holder is exactly the node whose runtime is serving.
 
 `PAcquire` (preferred-poll) is strong-fair. Between N's unlock and N's own retry the lock is free only intermittently. In code, P polls every 5 s and N's yield grace is 90 s.
@@ -55,47 +55,97 @@ states (1,351 generated) without an error. Removing the holder check at startup 
 | NStart / NYieldEnd | `gateway_lease.rs:500-529`, `yield_to_preferred_gateway` `:154-225` |
 | NStandbyTake | `gateway_lease_recovery.rs` `spawn_standby_gateway_retry` |
 | NKeepaliveYield | `gateway_lease.rs:787-822` (the `preferred_gateway_is_waiting` `:118` → `should_yield_to_preferred` `:98` → `node_awaits_gateway` `cluster/intake_worker_capabilities.rs:131`) |
-| Arrive/Deliver on N | O-home refusal "O channel … is served only on O home …" (Foreign queue) |
 
 Not modeled: the handback breaker (`gateway_handback_breaker.rs`). It suppresses the keepalive yield after dense empty handbacks; on 11-23 no handback happened, so the breaker was not involved.
 The preferred node's restart-pending standby (`gateway_lease.rs:304-311`) is not modeled either. That standby retries without advertising a waiter.
 
-## Boot gate and SIGTERM (#8351 rounds 3-4)
+## SIGTERM during a preferred lease wait (#8386)
 
-Model: [GatewayBootShutdown.tla](GatewayBootShutdown.tla). One SIGTERM reaches a process whose Claude runtime C has no SIGTERM handler yet. C may be in the native boot gate, in the gateway lease phase after a Ready gate, or out of run_bot after a failed lease or a refusal. With `Providers = 2`, another provider O already runs its handler. While no tokio SIGTERM listener exists, the signal keeps its default action and kills the process.
+In `GatewayBootShutdownMultiStuckLease.cfg`, another provider handles SIGTERM
+while Claude waits for a gateway held elsewhere. The holder need not yield, so
+`BarrierEnds` fails in the original configuration. With
+`GatewayBootShutdownMultiStuckLeaseAfter.cfg`, the preferred waiter sees the
+process mark and gives up its slot. TLC passes both `BarrierEnds` and
+`MarkedLeaseStops`. `GatewayBootShutdownMultiLeaseFail.cfg` reproduces the
+separate failed-acquisition gap. `GatewayBootShutdownMultiLeaseFailAfter.cfg`
+checks that the last provider exits in either release order. A failed
+acquisition reads the mark after taking the last slot.
 
-Rules:
-- `NoStartAfterTerm` (INVARIANT): a gate that decides after the shutdown request starts no runtime.
-- `BarrierEnds` (PROPERTY): `term ~> (done # "no")`. After SIGTERM, the last slot holder exits or the default action ends the process.
+The Rust subprocess test keeps the PostgreSQL holder in the parent. The child
+observes the held attempt, receives one OS SIGTERM, verifies that Claude's
+local waiter is withdrawn and that it consumed one slot, then exits when the
+last provider handles the same mark.
 
-| cfg | Mode / Providers / LeaseEnds / LeaseCanFail | result |
-|---|---|---|
-| GatewayBootShutdownSingleBefore | `r3` (2b93d60 latch) / 1 / FALSE / TRUE | RED: `BarrierEnds`. The latch removes the default action: after a failed lease, or in an endless preferred wait, nothing exits |
-| GatewayBootShutdownSingleAfter | `b` (round 4) / 1 / FALSE / TRUE | GREEN |
-| GatewayBootShutdownMultiBefore | `r2` (53de918) / 2 / TRUE / FALSE | RED: `NoStartAfterTerm`, `BarrierEnds` |
-| GatewayBootShutdownMultiAfter | `b` / 2 / TRUE / FALSE | GREEN |
-| GatewayBootShutdownMultiNoMark | mutation: the gate ignores the mark | RED: `NoStartAfterTerm` |
-| GatewayBootShutdownMultiNoHandoff | mutation: C's handler hears only its own stream | RED: `BarrierEnds` |
-| GatewayBootShutdownMultiNoExit | mutation: a slot the gate gives up never exits | RED: `BarrierEnds` |
-| GatewayBootShutdownMultiLeaseFailBefore | `r2` / 2 / TRUE / TRUE | RED: `NoStartAfterTerm`, `BarrierEnds` |
-| GatewayBootShutdownMultiLeaseFail | `b` / 2 / TRUE / TRUE | RED: `BarrierEnds`. Known gap, present since b012692: O takes its slot first, then C's failed lease does run_bot's raw `fetch_sub` on the last slot without exiting. `run_bot` is census-pinned, so this round leaves it |
-| GatewayBootShutdownMultiStuckLease | `b` / 2 / FALSE / FALSE | RED: `BarrierEnds`. Known gap, present since b012692: with a peer handler, preferred-poll does not read the mark and can wait forever behind a suppressed handback |
+## Foreign O intake (#8487)
 
-`Refusable = TRUE` in every config.
+The model follows one original received on N while it holds the gateway. Discord
+history retains the source until P returns as the gateway and authorized writer.
+`NoForeignRefusal` requires zero refusals. `UnreadSourcePreserved` requires the
+pending original to stay ahead of the checkpoint. `ForeignAtMostOnce` and
+`ForeignQueueDrains` require one durable recovery of that original.
 
-### Entry points that take SIGTERM or a barrier slot (round-4 head)
+TLC 1.7.4 matched all four retained configurations. `GatewayLeaseAfter.cfg`
+passed all four input rules and the lease rules, including the preferred-holder
+startup check. The three historical configurations retained their expected
+`ForeignQueueDrains` and `LeaseReturnsToPreferred` counterexamples.
 
-| Entry point | Code | Model |
-|---|---|---|
-| native gate | `runtime_bootstrap.rs:301-303` → `native_input.rs:33` reads the mark (`boot_sigterm::watch`), checked after each attempt `:101-104`, sleep raced `:137-144` | CAttempt / CWaitEnd / CRetry |
-| gate stop | `boot_sigterm.rs:45-48` `stop_before_start` → `release_boot_slot` `:27-43` (CAS once; exit only for the last slot after SIGTERM) | Take |
-| refused runtime | `native_input.rs:119` → `release_boot_slot` | CAttempt refused branch |
-| failed gateway lease | `runtime_bootstrap.rs:368-372` raw `fetch_sub` (unchanged; `run_bot` is pinned by `check_legacy_supervision_census.py`) | CLeaseFail |
-| utility bot skip | `runtime_bootstrap.rs:192` raw `fetch_sub` before any SharedData (unchanged) | not modeled |
-| preferred-poll wait | `gateway_lease.rs:229-319` (reads only its own `shutting_down` `:297` and the restart file) | CLeaseStart / CLeaseEnd fairness |
-| SIGTERM handler install | `runtime_bootstrap.rs:334` (worker), `:410` (gateway), `:455` (standby) | CLeaseStart → started |
-| SIGTERM handler | `shutdown.rs:14-54`: `legacy_sigterm` `:21`, mark `:22`, CAS + last `exit(0)` `:37-56`; signal stream registered when the handler is spawned (`:10` → `:93-96`), then raced with the mark `:109-117` | OHandle / CHandle |
-| process mark | `boot_sigterm.rs:7-16` (static `watch`; registers no signal) | `mark` |
-| deferred restart slot | `deferred_restart.rs:94` CAS, `:121-131` `fetch_sub`, `:195-208` rollback `fetch_add`; final `exit(0)` `spawns.rs:366-395` | not modeled (no SIGTERM) |
-| per-runtime flag / shared barrier | `shared_data.rs:163-180`, `shared_state.rs:617-621`, flag writers `:728-774` | model premise |
-| startup sigaction | `cli/dcserver_decision_boot.rs:68-87` (installed and restored during decision boot, before run_bot) | not modeled |
+The model treats the configured home as the authorized writer at handback. The
+Rust integration test separately exercises an actual remote PG owner observation
+and the owner's later recovery. Recovery uses the existing Discord history age
+and pagination policy. Dynamic child discovery uses the visible active threads
+of a verified O parent. Host polymorphism is inapplicable to this Discord
+intake and posting boundary.
+
+### Model transitions and code
+
+| Transition | Code coordinate |
+|---|---|
+| `Init` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:281` acquires the preferred lease. The keepalive installs the owned epoch at `src/services/discord/runtime_bootstrap/gateway_lease.rs:765`. |
+| `PRestart`, `NRestart` | `src/services/discord/runtime_bootstrap/shutdown.rs:21` receives the shutdown signal. |
+| `PBoot`, `NBoot` | `src/services/discord/runtime_bootstrap.rs:168` enters `run_bot`. |
+| `PPrepare` | `src/services/discord/runtime_bootstrap/native_input.rs:109` accepts native readiness. `src/services/discord/runtime_bootstrap/gateway_lease.rs:234` enters the preferred waiter path. |
+| `PRefuse` | `src/services/discord/runtime_bootstrap/native_input.rs:120` returns after an explicit native refusal. |
+| `ClearBlocker` | `src/services/discord/runtime_bootstrap/native_input.rs:125` retries the held restore and observes readiness at `src/services/discord/runtime_bootstrap/native_input.rs:109`. |
+| `PAcquire` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:281` checks and takes the lock while polling. |
+| `NTryLock`, `NStart` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:471` starts lease selection and uses the lock attempt at `src/services/discord/runtime_bootstrap/gateway_lease.rs:379`. |
+| `NYieldEnd`, `NAfterGrace` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:183` checks the holder and grace during the yield loop and `src/services/discord/runtime_bootstrap/gateway_lease.rs:522` attempts acquisition after that path. |
+| `NStandbyTake` | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:634` starts the standby acquisition loop. |
+| `NKeepaliveYield` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:804` decides to hand back and `src/services/discord/runtime_bootstrap/gateway_lease.rs:822` releases. |
+| `Arrive` | `src/services/discord/router/intake_gate.rs:585` checks for a remote writer before attachments and busy queue effects. `src/services/discord/router/intake_dispatch/writer_hold.rs:4` checks direct admission and its asynchronous placement recheck is at `src/services/discord/router/intake_dispatch/writer_hold.rs:18`. |
+| `Deliver` | `src/services/discord/catch_up.rs:552` runs both sweeps. `src/services/discord/catch_up/phase1_sweep.rs:703` and `src/services/discord/catch_up/phase2_sweep.rs:468` enqueue under the current owner observation and claim token. |
+
+### Entry points that affect the modeled intake
+
+All Discord entry points for these transitions share the placement or recovery
+paths below.
+
+| Entry point | State effect |
+|---|---|
+| Gateway boot, standby, handback and shutdown | `src/services/discord/runtime_bootstrap.rs:366` selects the boot lease path. `src/services/discord/runtime_bootstrap.rs:467` starts standby retry. `src/services/discord/runtime_bootstrap/gateway_lease.rs:730` requests release via the keepalive. `src/services/discord/runtime_bootstrap/gateway_lease.rs:752` owns the keepalive loop and `src/services/discord/runtime_bootstrap/shutdown.rs:5` owns signal shutdown. |
+| PG execution observation at boot and refresh | `src/services/discord/runtime_bootstrap.rs:274` prepares the observation. `src/services/discord/runtime_bootstrap/owner_cleanup.rs:98` refreshes it. `src/services/discord/runtime_bootstrap/owner_execution.rs:115` installs it at boot, `src/services/discord/runtime_bootstrap/owner_execution.rs:197` suspends on a remote observation and `src/services/discord/runtime_bootstrap/owner_execution.rs:202` and `src/services/discord/runtime_bootstrap/owner_execution.rs:238` resume or install the local view. |
+| Gateway live text and busy-inject | `src/services/discord/router/intake_gate/gate.rs:38` stops the remote input at the gateway. The early check also protects the busy branch at `src/services/discord/router/intake_gate.rs:993`. |
+| Gateway attachments and direct text dispatch | `src/services/discord/router/intake_gate.rs:639` handles attachment admission. `src/services/discord/router/intake_dispatch.rs:594` and `src/services/discord/router/intake_dispatch.rs:626` admit before moving the O checkpoint. `src/services/discord/router/intake_dispatch.rs:647` handles nonlocal attachments. `src/services/discord/router/intake_dispatch.rs:304` preserves the checkpoint on a writer block and `src/services/discord/router/intake_dispatch/notice.rs:33` returns silently for a remote O writer. |
+| Boot history catch-up | `src/services/discord/runtime_bootstrap/recovery_flush.rs:43` runs the boot sweep through `src/services/discord/catch_up/tenure_gate.rs:14`. Provisional tenure schedules a retry at `src/services/discord/catch_up/tenure_gate.rs:30`. |
+| Periodic catch-up | `src/services/discord/runtime_bootstrap/framework_setup.rs:117` starts the periodic job, which calls catch-up at `src/services/discord/runtime_bootstrap/spawns.rs:578`. |
+| Queue-drain catch-up | `src/services/discord/runtime_bootstrap/shared_data.rs:5` wires the retry entry at `src/services/discord/catch_up.rs:416`. |
+| Both sweep phases | `src/services/discord/catch_up/o_threads.rs:20` discovers active O children. `src/services/discord/catch_up/o_threads.rs:70` skips remote candidates without moving their recovery cursor. `src/services/discord/catch_up/o_threads.rs:119` prepares any original attachments and rechecks the owner at enqueue. The phases advance the durable frontier at `src/services/discord/catch_up/phase1_sweep.rs:242` and `src/services/discord/catch_up/phase2_sweep.rs:213`. |
+
+### Rust contracts
+
+- Category ②, retained. `foreign_o_input_waits_for_home` verifies zero
+  Discord posts and zero checkpoint or queue changes for both configured-home
+  Foreign and remote PG ownership. It also covers the ordinary writer refusal.
+- Category ②, replacement. `foreign_o_input_recovers_once_after_handback_pg`
+  exercises an actual PG owner observation, receives the source on the other
+  node, and recovers that same ID through Discord history on the home. It checks
+  the settled checkpoint, one provider effect and no second effect after a
+  repeated sweep. The fixture switches the node's execution view to reproduce
+  handback while TLC covers the lease transition.
+
+The deadline reaction producer, its sweep and its completion callback are
+deleted. Single, merged and busy-injected completions no longer call into the
+hold table through `note_intake_turn_completed_via_shared`. Native completion
+retains its ordinary receipt path at
+`src/services/discord/turn_finalizer/terminal_handler.rs:565`. The warning
+tests and the superseded remote-refusal test have removal entries in
+`scripts/ci/test-removal-justifications.txt`.

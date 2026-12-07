@@ -421,7 +421,7 @@ fn preserve_stop_failed_command_notice_once_and_reader_continues() {
             );
             append(
                 &path,
-                serde_json::json!({"type":"system", "subtype":"turn_duration"}),
+                serde_json::json!({"type":"system", "subtype":"stop_hook_summary"}),
             );
             mailbox_released(&shared, channel, &token, &reader, &fx, &path).await;
             assert!(

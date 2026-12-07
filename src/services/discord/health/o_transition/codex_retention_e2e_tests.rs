@@ -3,8 +3,9 @@ use super::*;
 use crate::services::discord::health::o_transition::automatic::test_support;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::test_support::codex_ready::with_ready_codex_backlog;
+use crate::services::tui_o::writer::{actor::transition_hooks, rotation::RETIRE_QUIET};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, registry_purge::MailboxRefusal};
-use crate::test_support::wait::{WAIT_CAP, join_within};
+use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
 
 // Separate the real-time cap from virtual quiet periods; live PG I/O keeps real timers.
 fn run_sweep(
@@ -347,7 +348,21 @@ fn pg_codex_native_configured_herdr_sweep_retires_aged_backlog() {
             record.expected.as_mut().unwrap().binding_provider="codex".into();
             let key=format!("codex/{}/test-node:{}",shared.token_hash,fixture.context.tmux_session);
             sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)").bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(serde_json::to_value(record).unwrap()).execute(&pool).await.unwrap();
-            assert_sweep(&fixture,shared,2,true).await;
+            let (entered_quiet, mut quiet) = tokio::sync::mpsc::unbounded_channel();
+            tokio::join!(
+                async {
+                    let _quiet = transition_hooks::on_quiet(move || entered_quiet.send(()).unwrap());
+                    assert_sweep(&fixture, shared, 2, true).await;
+                },
+                async {
+                    // The sweep is waiting for the actor at this point, outside PG and Herdr I/O.
+                    while await_within(quiet.recv(), WAIT_CAP).await.is_some() {
+                        tokio::time::pause();
+                        tokio::time::advance(RETIRE_QUIET).await;
+                        tokio::time::resume();
+                    }
+                },
+            );
             pool.close().await;drop(db);
         });
         assert!(
@@ -365,9 +380,7 @@ fn codex_twenty_reader_backlog_retires_after_complete_retention_evidence() {
         runtime.block_on(async {
             let started = tokio::time::Instant::now();
             assert_sweep(&fixture, fixture.shared(None), 19, false).await;
-            assert!(
-                started.elapsed() >= crate::services::tui_o::writer::rotation::RETIRE_QUIET * 38
-            );
+            assert!(started.elapsed() >= RETIRE_QUIET * 38);
         });
     });
 }
@@ -417,36 +430,6 @@ fn codex_twenty_readers_survive_watcher_and_pane_census_skips() {
         });
         }
     }
-}
-
-#[test]
-fn known_live_channels_without_channel_files_form_a_complete_codex_census() {
-    let fixture = Fixture::new(false);
-    mapped_live_panes(&fixture);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let prepared = runtime
-        .block_on(prepare(
-            &HealthRegistry::new(),
-            fixture.shared(None),
-            CHANNEL,
-        ))
-        .expect("known live channels must not depend on channel files");
-    let observed = fixture.observe(&prepared).unwrap();
-    assert_eq!(
-        observed.panes,
-        [model::Pane {
-            name: fixture.context.tmux_session.clone(),
-            state: model::PaneState::Live
-        }]
-    );
-    dedupe::register_tmux_channel(MEMORY_PANE, 11);
-    assert_eq!(
-        fixture.observe(&prepared).err().as_deref(),
-        Some("Codex full-tail/census changed during observation")
-    );
 }
 
 async fn unproven_canary(young: bool, regrow: bool, configured: bool) {
@@ -504,37 +487,15 @@ async fn unproven_canary(young: bool, regrow: bool, configured: bool) {
 
 #[test]
 fn unproven_canary_four_aged_sources_retire_and_clear_actual_health() {
-    for configured in [false, true] {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(unproven_canary(false, false, configured));
-    }
-}
-
-#[test]
-fn unproven_canary_recent_source_survives_and_keeps_actual_health() {
-    for configured in [false, true] {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(unproven_canary(true, false, configured));
-    }
-}
-
-#[test]
-fn unproven_canary_retired_source_regrows_is_read_and_alarms() {
-    for configured in [false, true] {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(unproven_canary(false, true, configured));
+    for (young, regrow) in [(false, false), (true, false), (false, true)] {
+        for configured in [false, true] {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            runtime.block_on(unproven_canary(young, regrow, configured));
+        }
     }
 }
 

@@ -19,7 +19,7 @@ fn owner_state(channel_id: u64, user_msg_id: u64, tmux_session: Option<&str>) ->
         ProviderKind::Codex,
         channel_id,
         Some("adk-stream-handoff".to_string()),
-        343_742_347_365_974_026,
+        42_001,
         user_msg_id,
         18,
         "user prompt".to_string(),
@@ -195,36 +195,6 @@ fn deterministic_tool_divergence_releases_done_and_cancel_without_requeue() {
 }
 
 #[test]
-fn disconnected_runtime_ready_retry_ahead_of_done_is_backed_off_before_done() {
-    let receiver_disconnected = true;
-    let pending = std::collections::VecDeque::from([
-        StreamMessage::RuntimeReady {
-            handoff: crate::services::agent_protocol::RuntimeHandoff::ProcessBackend {
-                output_path: "/runtime/retained.jsonl".to_string(),
-                session_name: "runtime-retained-r12".to_string(),
-                last_offset: 4259,
-            },
-        },
-        StreamMessage::Done {
-            result: "done behind runtime retry".to_string(),
-            session_id: Some("session-4259-r12".to_string()),
-        },
-    ]);
-
-    assert!(receiver_disconnected);
-    assert!(matches!(
-        pending.front(),
-        Some(StreamMessage::RuntimeReady { .. })
-    ));
-    assert!(matches!(pending.get(1), Some(StreamMessage::Done { .. })));
-    assert_eq!(
-        retained_stream_retry_backoff(true, false),
-        RETAINED_STREAM_RETRY_BACKOFF,
-        "runtime retry must yield even before Done/disconnect changes loop state",
-    );
-}
-
-#[test]
 fn saved_tmux_ready_first_fill_recaptures_and_allows_next_stream_tick_flush() {
     with_runtime_root(|| {
         let channel = ChannelId::new(4_836_001);
@@ -331,6 +301,7 @@ fn identity_mismatch_handoff_does_not_recapture_or_authorize_stream_tick_flush()
         let persisted =
             load_inflight_state(&ProviderKind::Codex, channel.get()).expect("persisted row");
         assert_eq!(persisted.user_msg_id, 99_999);
+        assert!(persisted.request_owner_user_id == 42_001);
         assert_eq!(persisted.full_response, "successor answer");
         assert_eq!(persisted.last_offset, 8_192);
     });

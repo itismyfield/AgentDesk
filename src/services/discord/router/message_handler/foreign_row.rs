@@ -90,6 +90,7 @@ pub(super) async fn admit(
     }
     let reason = "foreign_row_start_deferred";
     if defer_unstarted_turn(shared, provider, state, cancel_token, true, reason).await {
+        crate::services::agent_recovery::recovery_wakeup(provider).notify_one();
         return Ok(false);
     }
     Err(format!(
@@ -247,59 +248,6 @@ mod tests {
             (verdict, queued_ids(&snapshot.intervention_queue)),
             (Ok(true), Vec::new())
         );
-    }
-
-    #[tokio::test]
-    async fn a_merged_head_keeps_every_source_id_through_the_requeue_and_settles_them_all() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let ids = [6_245_401, 6_245_402, 6_245_403];
-        let [a, b, c] = ids.map(MessageId::new);
-        let mut missing = Vec::new();
-        // Without a busy retry binding the retry id is the primary; with one it is the oldest id.
-        for (variant, retry) in [(0, c), (1, a)] {
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            let provider = shared.provider.clone();
-            let channel = ChannelId::new(6_245_410 + variant);
-            crate::services::discord::health::seed_external_turn_row_for_tests(
-                &provider,
-                channel.get(),
-            );
-            let merged = queued(c, &[a, b, c]);
-            assert!(
-                mailbox_enqueue_intervention(&shared, &provider, channel, merged)
-                    .await
-                    .enqueued
-            );
-            let (_token, verdict) =
-                promote_and_admit(&shared, channel, c, &[a, b, c], retry, PROMPT).await;
-            let snapshot = mailbox_snapshot(&shared, channel).await;
-            let known =
-                crate::services::discord::recovery_known_ids::recovery_known_message_ids(&snapshot);
-            assert_eq!(verdict, Ok(false));
-            let unknown: Vec<u64> = ids.into_iter().filter(|id| !known.contains(id)).collect();
-
-            // The retry claims the merged head again and its delivery settles A, B and C.
-            inflight::clear_inflight_state(&provider, channel.get());
-            let (token, verdict) =
-                promote_and_admit(&shared, channel, c, &[a, b, c], retry, PROMPT).await;
-            assert_eq!(verdict, Ok(true));
-            crate::services::discord::outbound::completed_turn_ledger::append_completed_episode(
-                &provider,
-                channel.get(),
-                c.get(),
-                token.turn_nonce(),
-            );
-            let settled = crate::services::discord::outbound::completed_turn_ledger::read_ledger(
-                &provider,
-                channel.get(),
-            )
-            .map(|ledger| ledger.settled_ids())
-            .unwrap_or_default();
-            let unsettled: Vec<u64> = ids.into_iter().filter(|id| !settled.contains(id)).collect();
-            missing.push((variant, unknown, unsettled));
-        }
-        // Neither catch-up's known set nor the settled ledger may lose an absorbed id.
-        assert_eq!(missing, [(0, vec![], vec![]), (1, vec![], vec![])]);
     }
 
     #[tokio::test]

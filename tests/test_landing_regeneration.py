@@ -1,9 +1,13 @@
 """Merged documentation policy, real Git fixtures and required CI execution contracts."""
 from __future__ import annotations
 
+import ast
+from functools import partial
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,6 +15,8 @@ import unittest
 from unittest.mock import patch
 
 import yaml
+
+from scripts.ci.test_list_merge import FORMATS
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/landing/regen_after_merge.py"
@@ -38,6 +44,7 @@ class LandingRegeneration(unittest.TestCase):
         self.write("docs/agent-maintenance/change-surfaces.md", "manual giant\n" + block("GIANT PATHS"))
         for name in REGEN.WHOLE_FILES:
             self.write(name, "base\n")
+        self.write("scripts/check_crate_cfg_test.py", "")
         self.write("docs/architecture/layers.md", "manual layers\n")
         self.write("docs/generated/README.md", "manual readme\n")
         self.write(".gitattributes", "docs/generated/route-inventory.md merge=regen-inventory\n")
@@ -142,6 +149,24 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(self.git("ls-files", "--stage").stdout, index)
         self.assertTrue((self.root / "artifacts/1/regeneration.diff").read_bytes())
 
+    def test_regeneration_accepts_tla_footer_in_a_pending_merge(self) -> None:
+        name = "docs/statecharts/Model.tla"
+        model = "---- MODULE Model ----\nValue == 1\n=====================\n"
+        self.write(name, model)
+        self.git("add", "--", name)
+        self.git("commit", "-m", "add TLA module")
+        self.git("branch", "lane")
+        changed = model.replace("Value == 1", "Value == 2")
+        self.write(name, changed)
+        self.git("commit", "-am", "update TLA module on main")
+        self.git("switch", "lane")
+        self.write("docs/architecture/layers.md", "lane edit\n")
+        self.git("commit", "-am", "lane edit")
+        self.git("merge", "--no-commit", "main")
+
+        self.assertEqual(self.run_regen()["status"], "REGEN_OK")
+        self.assertEqual((self.root / name).read_text(), changed)
+
     def test_driver_registration_does_not_change_final_bytes(self) -> None:
         self.merge_fixture()
         self.run_regen()
@@ -154,6 +179,140 @@ p.write_text(json.dumps(data)+'\\n')
                          self.git("diff", "--name-only", "--diff-filter=U").stdout)
         self.run_regen()
         self.assertEqual(REGEN.snapshot(self.root), expected)
+
+    def test_landing_prepares_a_pr_head_mergeable_without_the_driver(self) -> None:
+        for name in (".gitattributes", "scripts/setup-merge-drivers.sh", "scripts/landing/merge_pr_base.sh"):
+            self.write(name, (ROOT / name).read_text())
+        for name in ("list_merge.py", "list_merge_guard.py", "merge_candidate.py", "nextest_removal.py",
+                     "rust_test_sources.py", "source_guard_rows.py", "statecharts_tlc.py"):
+            path = f"scripts/ci/{name}"
+            self.write(path, (ROOT / path).read_text())
+
+        wanted = {}
+        self.git("switch", "-c", "list-base")
+        for branch, keys in (("list-base", "bc"), ("pr", "cdf"), ("target", "abf")):
+            if branch != "list-base":
+                self.git("switch", "-c", branch, "list-base")
+            for path, (header, pattern) in FORMATS.items():
+                self.write(path, header + "".join(pattern.format(key=key, value="base") for key in keys))
+                wanted[path] = (header + "".join(pattern.format(key=key, value="base") for key in "adf")).encode()
+            self.git("add", ".")
+            self.git("commit", "-m", branch)
+
+        source = self.root
+        landing, ci = source / "landing", source / "ci"
+        self.git("clone", "-qb", "pr", str(source), str(landing))
+        self.git("clone", "-qb", "target", str(source), str(ci))
+        self.root = landing
+        self.git("config", "user.name", "Landing fixture")
+        self.git("config", "user.email", "landing@example.invalid")
+        self.git("config", "--get", "merge.agentdesk-list.driver", expected=1)
+        done = subprocess.run(["bash", "scripts/landing/merge_pr_base.sh", "origin/target"], cwd=landing,
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        prepared = self.git("rev-parse", "HEAD").stdout.strip()
+        prepared_tree = self.git("rev-parse", "HEAD^{tree}").stdout.strip()
+
+        self.root = ci
+        self.git("config", "user.name", "CI fixture")
+        self.git("config", "user.email", "ci@example.invalid")
+        self.git("config", "--get", "merge.agentdesk-list.driver", expected=1)
+        target = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("fetch", str(landing), "pr")
+        candidate_tree = self.git("merge-tree", "--write-tree", target, prepared).stdout.strip()
+        self.assertEqual(candidate_tree, prepared_tree)
+        self.git("merge", "--no-ff", "--no-edit", "FETCH_HEAD")
+        self.assertEqual(self.git("rev-parse", "HEAD^{tree}").stdout.strip(), candidate_tree)
+        self.assertEqual(REGEN.snapshot(ci, FORMATS), wanted)
+        guard = subprocess.run(
+            [sys.executable, "scripts/ci/list_merge_guard.py", "--ci"], cwd=ci, text=True, capture_output=True,
+            env={**os.environ, "GFP_EVENT_NAME": "pull_request", "GFP_BASE_SHA": target,
+                 "GFP_HEAD_SHA": prepared, "GFP_CANDIDATE_SHA": self.git("rev-parse", "HEAD").stdout.strip()},
+        )
+        self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
+
+    def test_check_detects_a_resurrected_list_row_in_a_merge_commit(self) -> None:
+        name = "docs/statecharts/expected.tsv"
+        header, pattern = FORMATS[name]
+        rows = {key: pattern.format(key=key, value="base") for key in "abcd"}
+        self.write(name, header + rows["b"] + rows["c"])
+        self.run_regen()
+        self.git("add", "--", *REGEN.OUTPUTS, name)
+        self.git("commit", "-m", "canonical base")
+        self.git("branch", "theirs")
+        self.git("switch", "-c", "ours")
+        self.write(name, header + rows["c"] + rows["d"])
+        self.git("commit", "-am", "remove b and add d")
+        self.git("switch", "theirs")
+        self.write(name, header + rows["a"] + rows["b"] + rows["c"])
+        self.git("commit", "-am", "add a")
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs", expected=1)
+        self.run_regen()
+        self.git("commit", "-m", "canonical merge")
+        self.assertEqual(self.run_regen(check=True)["status"], "REGEN_OK")
+
+        tampered = header + "".join(rows.values())
+        self.write(name, tampered)
+        self.git("commit", "-a", "--amend", "-m", "merge that resurrects b")
+        for pr_head in (False, True):
+            with self.subTest(pr_head=pr_head):
+                report = self.run_regen(expected=1, check=True, pr_head=pr_head)
+                self.assertEqual(report["status"], "DRIFT")
+                diff = self.root / f"artifacts/{self.count}/head.diff"
+                self.assertIn(f"+++ b/{name}\n", diff.read_text())
+                self.assertIn("-" + rows["b"], diff.read_text())
+        self.assertEqual(self.git("show", f":{name}").stdout, tampered)
+
+    def test_landing_preserves_reviewed_pins_after_protected_body_changes(self) -> None:
+        from scripts import check_legacy_supervision_census as census
+
+        pin_path = "scripts/check_legacy_supervision_census.py"
+        source_path = "src/services/discord/runtime_bootstrap.rs"
+        original = "fn run_bot() {\n    start();\n    serve();\n    finish();\n}\n"
+        pinned = census.digest(original)
+        self.write(pin_path, f"PROTECTED = {{'{source_path}': {{'run_bot': '{pinned}'}}}}\n")
+        self.write(source_path, original)
+        self.run_regen()
+        self.git("add", "--", *REGEN.OUTPUTS, pin_path, source_path)
+        self.git("commit", "-m", "reviewed base")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+
+        for branch, old, new in (("ours", "start", "prepare"), ("theirs", "finish", "release")):
+            self.git("switch", "-c", branch, base)
+            self.write(source_path, original.replace(old, new))
+            self.git("commit", "-am", branch)
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs")
+
+        before = (self.root / pin_path).read_bytes()
+        self.run_regen()
+        self.run_regen(check=True)
+        self.assertEqual((self.root / pin_path).read_bytes(), before)
+        self.assertEqual(self.git("diff", "HEAD", "--", pin_path).stdout, "")
+        source = (self.root / source_path).read_text()
+        self.assertEqual(source, original.replace("start", "prepare").replace("finish", "release"))
+        pins = ast.literal_eval(before.decode().split(" = ", 1)[1])
+        with patch.object(census.classifier, "_scan_inputs", return_value=([self.root / source_path], set())), \
+                patch.object(census, "audit", partial(census.audit, protected=pins)):
+            ok, report = census.check(self.root)
+        self.assertFalse(ok)
+        self.assertIn("B1_DORMANT=FAIL", report)
+        self.assertIn("protected boot/RETIRED body changed; after review re-pin", report)
+
+        self.git("merge", "--abort")
+        for branch in ("ours", "theirs"):
+            self.git("switch", branch)
+            body = (self.root / source_path).read_text()
+            self.write(pin_path, before.decode().replace(pinned, census.digest(body)))
+            self.git("commit", "-am", f"reviewed {branch} pin")
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs", expected=1)
+        conflicted = (self.root / pin_path).read_bytes()
+        report = self.run_regen(expected=2)
+        self.assertIn(pin_path, report["raw_conflicts"])
+        self.assertEqual(self.git("diff", "--name-only", "--diff-filter=U").stdout.strip(), pin_path)
+        self.assertEqual((self.root / pin_path).read_bytes(), conflicted)
 
     def test_duplicate_markers_fail_before_generator(self) -> None:
         self.merge_fixture()
@@ -201,9 +360,11 @@ p.write_text(json.dumps(data)+'\\n')
         self.run_regen(expected=2)
 
     def test_staged_manual_conflict_markers_still_fail(self) -> None:
-        self.write("docs/architecture/layers.md", "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n")
-        self.git("add", "docs/architecture/layers.md")
-        self.run_regen(expected=2)
+        name = "docs/architecture/layers.md"
+        self.write(name, "ours\n=======\ntheirs\n")
+        self.git("add", "--", name)
+        report = self.run_regen(expected=2)
+        self.assertIn(f"manual conflict markers: {name}", report["error"])
 
     def test_generator_cannot_change_manual_regions(self) -> None:
         p = self.root / "scripts/generate_inventory_docs.py"
@@ -358,20 +519,23 @@ p.write_text(json.dumps(data)+'\\n')
 
 
 class LandingRequiredCI(unittest.TestCase):
+    def setUp(self) -> None:
+        self.jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        self.steps = self.jobs["scripts"]["steps"]
+        self.gate = next(step for step in self.steps if step.get("name") == "Check generated documentation at PR head")
+
     def test_head_check_and_diff_upload_are_required_and_unconditional(self) -> None:
-        jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
-        self.assertIn("scripts", jobs["required_contexts"]["needs"])
-        job = jobs["scripts"]
+        self.assertIn("scripts", self.jobs["required_contexts"]["needs"])
+        job = self.jobs["scripts"]
         self.assertNotIn("continue-on-error", job)
-        steps = job["steps"]
-        gate = next(step for step in steps if step.get("name") == "Check generated documentation at PR head")
+        gate = self.gate
         self.assertNotIn("if", gate)
         self.assertNotIn("continue-on-error", gate)
         self.assertIn("set -euo pipefail", gate["run"])
-        self.assertIn('git worktree add --detach "$RUNNER_TEMP/landing-regen-head" "$PR_HEAD_SHA"', gate["run"])
+        self.assertIn('git worktree add --detach "$worktree" "$PR_HEAD_SHA"', gate["run"])
         self.assertEqual(gate["env"]["PR_HEAD_SHA"], "${{ github.event.pull_request.head.sha }}")
         self.assertIn("python3 scripts/landing/regen_after_merge.py --check --pr-head", gate["run"])
-        upload = next(step for step in steps if step.get("name") == "Upload landing regeneration diff")
+        upload = next(step for step in self.steps if step.get("name") == "Upload landing regeneration diff")
         self.assertEqual(upload["if"], "always()")
         self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
         self.assertEqual(upload["with"]["path"], "target/landing-regen/")
@@ -379,6 +543,31 @@ class LandingRequiredCI(unittest.TestCase):
         self.assertIn('if run_check contracts "Landing regeneration contracts"; then\n'
                       '"$PYTHON" -m unittest -v tests.test_landing_regeneration\nfi',
                       (ROOT / "scripts/ci-script-checks.sh").read_text())
+
+    def test_head_check_recovers_expired_runner_temp_and_cleans_up_on_reuse(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="landing reuse ") as raw:
+            root = Path(raw).resolve()
+            repo = root / "repo"
+            runner_temp = root / "temp"
+            repo.mkdir()
+            runner_temp.mkdir()
+            git = partial(subprocess.check_output, cwd=repo, text=True)
+            git(["git", "init", "-q"])
+            git(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "--allow-empty", "-qm", "fixture"])
+            sha = git(["git", "rev-parse", "HEAD"]).strip()
+            worktree = runner_temp / "landing-regen-head"
+            git(["git", "worktree", "add", "--detach", str(worktree), sha], stderr=subprocess.PIPE)
+            shutil.rmtree(worktree)  # Simulate RUNNER_TEMP cleanup after a cancelled job.
+            script = repo / "scripts/landing/regen_after_merge.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("import sys\nfrom pathlib import Path\nassert Path(sys.argv[4], '.git').is_file()\n")
+            env = {**os.environ, "RUNNER_TEMP": str(runner_temp), "PR_HEAD_SHA": sha}
+            for _ in range(2):
+                result = subprocess.run(["bash", "-c", self.gate["run"]], cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(worktree.exists())
+                self.assertNotIn(str(worktree), git(["git", "worktree", "list", "--porcelain"]))
 
 
 if __name__ == "__main__":
