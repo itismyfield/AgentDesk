@@ -103,13 +103,17 @@ impl RelayLaunch {
         file.write_all(&serde_json::to_vec(&spec)?)?;
         file.sync_all()?;
         let quote = |path: &Path| crate::services::process::shell_escape(&path.to_string_lossy());
-        // The child shell execs the relay; Herdr's pane shell remains its parent.
-        let child = format!("unset {}; exec \"$@\"", HERDR_PANE_ENV.join(" "));
+        // Herdr can inspect the child shell before it execs. Publish the binding
+        // only in the relay's exec environment, after removing the pane variables.
+        let child = format!(
+            "unset {} && export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
+            HERDR_PANE_ENV.join(" ")
+        );
         let command = format!(
-            "{CONTEXT_ENV}={} {RELAY_ENV}={} /bin/sh -c {} relay {}",
+            "unset {CONTEXT_ENV} {RELAY_ENV} && /bin/sh -c {} relay {} {} {}",
+            crate::services::process::shell_escape(&child),
             quote(&context),
             quote(&spec_path),
-            crate::services::process::shell_escape(&child),
             quote(relay_entry)
         );
         Ok(Self {
