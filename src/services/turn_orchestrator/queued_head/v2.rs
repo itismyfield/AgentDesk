@@ -668,8 +668,8 @@ impl Owner {
 
     /// Records the event wait of an unused grant while leaving an in-flight claim alone.
     #[cfg(unix)]
-    pub fn hold_unclaimed_front(&mut self, front: &Front) -> Result<(), String> {
-        if self.grant_number_of(front).is_some() {
+    pub fn hold_unclaimed_front(&mut self, front: &Front, grant: u64) -> Result<(), String> {
+        if self.grant_number_of(front) == Some(grant) {
             self.hold_front(front)?;
         }
         Ok(())
