@@ -371,6 +371,7 @@ hosted-cleanup/ThreadGCAfterGaps.cfg	HostedCleanup	GCAliasesRechecked,GCCurrentL
 hosted-cleanup/ThreadGCBefore.cfg	HostedCleanup	-	-
 hosted-cleanup/ThreadGCBeforeGaps.cfg	HostedCleanup	GCAliasesRechecked,GCCurrentLegacyMarkerSafe,GCCurrentOwnerLocal	-
 hosted-cleanup/ThreadGCNoRecheck.cfg	HostedCleanup	GCConditionalRefusalsKept,GCNewTurnKept	-
+inflight-lock/InflightLock.cfg	InflightLock	-	-
 input-single-path/ClaudeReadinessCurrentClearIgnoreCertificate.cfg	ClaudeReadiness	CurrentReadyRequiresCertificate	-
 input-single-path/ClaudeReadinessCurrentClearInvalid.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessCurrentClearToctou.cfg	ClaudeReadiness	-	-
@@ -1716,6 +1717,7 @@ session-activity/ActivityRestart.cfg	SessionActivity	-	-
 session-activity/ActivityStopWitness.cfg	SessionActivity	NeverEscape	-
 session-activity/ActivitySubmitted.cfg	SessionActivity	-	-
 session-activity/ActivityToolPair.cfg	SessionActivity	-	-
+session-activity/WatcherReacquire.cfg	WatcherReacquire	-	-
 session-lifecycle/ClaudeColdLaunchBindingAfter.cfg	ClaudeColdLaunchBinding	-	-
 session-lifecycle/ClaudeColdLaunchBindingBefore.cfg	ClaudeColdLaunchBinding	FirstTurnQueueEligible	-
 session-lifecycle/ClaudeColdLaunchBindingNoBind.cfg	ClaudeColdLaunchBinding	FirstTurnBound,FirstTurnQueueEligible	LaunchSettles
@@ -2277,6 +2279,7 @@ thread-host/ThreadHostS1bS2ExecNaive.cfg	ThreadHostS1b	LiveTmuxStaysTmux,NoInput
 thread-host/ThreadHostS1bS2MainAll.cfg	ThreadHostS1b	NewThreadFollowsParent	-
 thread-host/ThreadHostS1bS2MainFresh.cfg	ThreadHostS1b	NewThreadFollowsParent	-
 thread-host/ThreadHostS1bS2NaiveAll.cfg	ThreadHostS1b	NoInputRefused	EventuallyReleased,FirstInputResolves,SlotRotates
+thread-host/ThreadHostS1bS2Relation.cfg	ThreadHostS1b	-	-
 thread-host/ThreadHostS1bS2Replay.cfg	ThreadHostS1b	-	FirstInputSettles
 thread-host/ThreadHostS1bS2SeedAll.cfg	ThreadHostS1b	-	-
 thread-host/ThreadHostS1bS2W2All.cfg	ThreadHostS1b	-	-
@@ -2438,6 +2441,8 @@ tui-o-writer/WriterIdleProjectionFixed.cfg	WriterIdle	-	-
 tui-o-writer/WriterIdleRotationBusy.cfg	WriterIdle	IdleSkipsQuietReader	-
 tui-o-writer/WriterMissingHaltBefore.cfg	WriterMissingHalt	NoUnchangedReboot	-
 tui-o-writer/WriterMissingHaltBinding.cfg	WriterMissingHalt	-	-
+tui-o-writer/WriterMissingHaltCycle.cfg	WriterMissingHalt	-	-
+tui-o-writer/WriterMissingHaltCycleProgress.cfg	WriterMissingHalt	-	-
 tui-o-writer/WriterMissingHaltEarly.cfg	WriterMissingHalt	-	-
 tui-o-writer/WriterMissingHaltFixed.cfg	WriterMissingHalt	-	-
 tui-o-writer/WriterMissingHaltMetadata.cfg	WriterMissingHalt	-	-
@@ -2580,6 +2585,8 @@ turn-presence/TurnPresenceRetiredRestartBeforeLiveness.cfg	TurnPresence	-	NewInp
 turn-presence/TurnPresenceRetiredRestartFixed.cfg	TurnPresence	-	-
 turn-presence/TurnPresenceRetiredSweep.cfg	TurnPresence	RetiredOnlyQuietNotUnknown	NewInputEventuallyStarts
 turn-presence/TurnPresenceRetiredUnsafe.cfg	TurnPresence	NoForeignMarkerRemoval,NoLiveMarkerRemoval	-
+turn-presence/TurnPresenceTypingBefore.cfg	TurnPresenceTyping	NoTypingAfterIdle	-
+turn-presence/TurnPresenceTypingFixed.cfg	TurnPresenceTyping	-	-
 turn-view/BusyActiveBefore.cfg	TurnView	OneBusyResult	-
 turn-view/BusyActiveFixed.cfg	TurnView	-	-
 turn-view/BusyActiveNoFallback.cfg	TurnView	OneBusyResult,NoInvisibleSettled	AcceptedEventuallyVisible

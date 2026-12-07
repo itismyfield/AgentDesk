@@ -17,7 +17,8 @@ pub use runtime_validation::test_support as runtime_validation_fixtures;
 
 mod agent_memory;
 pub use agent_memory::{
-    AgentDef, FileMemoryConfig, McpMemoryConfig, MemoryConfig, SharedKnowledgeInjection,
+    AgentClaudeConfig, AgentDef, FileMemoryConfig, McpMemoryConfig, MemoryConfig,
+    SharedKnowledgeInjection,
 };
 mod agent_channels;
 use agent_channels::default_true;
@@ -45,6 +46,8 @@ mod github_settings;
 mod kanban_review;
 mod mcp_values;
 mod peer_filter;
+mod policy_settings;
+mod prompt_manifest_retention;
 pub mod reload_classes;
 pub mod retired_providers;
 mod routines_config;
@@ -59,6 +62,8 @@ pub use github_settings::GitHubConfig;
 pub use kanban_review::{KanbanConfig, ReviewConfig};
 pub use mcp_values::{McpConfig, McpServerAuthConfig, McpServerAuthType, McpServerConfig};
 pub use peer_filter::PeerFilterMode;
+pub use policy_settings::PoliciesConfig;
+pub use prompt_manifest_retention::{PromptManifestRetentionConfig, PromptManifestVisibilityKind};
 pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
@@ -209,22 +214,6 @@ pub fn default_cache_ttl_minutes_from_env() -> Option<u32> {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-pub struct PoliciesConfig {
-    #[serde(default = "default_policies_dir")]
-    pub dir: PathBuf,
-    #[serde(default = "default_true")]
-    pub hot_reload: bool,
-    /// QuickJS heap limit for policy runtimes. `0` disables the limit for
-    /// local diagnostics; release deployments should keep the default.
-    #[serde(default = "default_policy_memory_limit_bytes")]
-    pub memory_limit_bytes: usize,
-    /// Per-policy hook wall-clock deadline. `0` disables hook deadlines for
-    /// emergency diagnostics; hot-reload evals still use their own loader budget.
-    #[serde(default = "default_policy_hook_timeout_ms")]
-    pub hook_timeout_ms: u64,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct DataConfig {
     #[serde(default = "default_data_dir")]
     pub dir: PathBuf,
@@ -238,26 +227,21 @@ impl ClusterIntakeRoutingConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ClusterIntakeRoutingMode {
-    Disabled,
-    #[default]
-    Observe,
-    Enforce,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ClusterIntakeRoutingMode {
+        Disabled => "disabled",
+        #[default]
+        Observe => "observe",
+        Enforce => "enforce",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl ClusterIntakeRoutingMode {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Observe => "observe",
-            Self::Enforce => "enforce",
-        }
     }
 }
 
@@ -304,14 +288,17 @@ fn default_cluster_semaphore_capacity() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum ClusterSemaphoreScope {
-    #[serde(alias = "per_node")]
-    PerNode,
-    #[serde(alias = "per_cluster")]
-    PerCluster,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum ClusterSemaphoreScope {
+        #[serde(alias = "per_node")]
+        PerNode => "per-node",
+        #[serde(alias = "per_cluster")]
+        PerCluster => "per-cluster",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl Default for ClusterSemaphoreScope {
     fn default() -> Self {
@@ -320,13 +307,6 @@ impl Default for ClusterSemaphoreScope {
 }
 
 impl ClusterSemaphoreScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::PerNode => "per-node",
-            Self::PerCluster => "per-cluster",
-        }
-    }
-
     pub fn scope_key(self, instance_id: &str) -> String {
         match self {
             Self::PerNode => instance_id.to_string(),
@@ -484,85 +464,6 @@ intake_routing:
         );
         assert!(unknown_scope_key.is_err());
     }
-}
-
-/// Retention + per-layer size cap for `prompt_manifest_layers` (#1699).
-///
-/// Storage growth bound: rows older than `full_content_days` get their
-/// `full_content` trimmed to NULL by the periodic sweeper, while metadata and
-/// `content_sha256` are preserved. Layers whose original content exceeds the
-/// per-visibility byte cap are stored truncated at write-time with `is_truncated`
-/// set; the hash always reflects the *original* content.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct PromptManifestRetentionConfig {
-    /// When false, neither write-time truncation nor the periodic sweeper apply.
-    /// Defaults to true so deployments are bounded out of the box.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    /// Keep `full_content` for rows newer than this many days. Older rows have
-    /// `full_content` trimmed (set to NULL) by `prompt_manifest_retention` job.
-    #[serde(default = "default_prompt_full_content_days")]
-    pub full_content_days: u32,
-    /// Per-layer maximum stored bytes for `adk_provided` content. Layers larger
-    /// than this are stored truncated + flagged; the hash covers the original.
-    #[serde(default = "default_prompt_max_bytes_adk_provided")]
-    pub per_layer_max_bytes_adk_provided: u64,
-    /// Per-layer maximum stored bytes for `user_derived` redacted previews.
-    /// User-derived layers already store only a redacted preview, so this is the
-    /// upper bound on that preview to prevent pathological growth.
-    #[serde(default = "default_prompt_max_bytes_user_derived")]
-    pub per_layer_max_bytes_user_derived: u64,
-}
-
-impl Default for PromptManifestRetentionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            full_content_days: default_prompt_full_content_days(),
-            per_layer_max_bytes_adk_provided: default_prompt_max_bytes_adk_provided(),
-            per_layer_max_bytes_user_derived: default_prompt_max_bytes_user_derived(),
-        }
-    }
-}
-
-impl PromptManifestRetentionConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// Returns `Some(cap)` when the per-layer max is finite (> 0). A zero or
-    /// missing cap means "no truncation for this visibility".
-    pub fn cap_for(&self, visibility: PromptManifestVisibilityKind) -> Option<usize> {
-        let raw = match visibility {
-            PromptManifestVisibilityKind::AdkProvided => self.per_layer_max_bytes_adk_provided,
-            PromptManifestVisibilityKind::UserDerived => self.per_layer_max_bytes_user_derived,
-        };
-        if raw == 0 {
-            return None;
-        }
-        usize::try_from(raw).ok()
-    }
-}
-
-/// Lightweight enum mirror of `db::prompt_manifests::PromptContentVisibility`
-/// — kept here so `config` does not depend on `db`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptManifestVisibilityKind {
-    AdkProvided,
-    UserDerived,
-}
-
-fn default_prompt_full_content_days() -> u32 {
-    30
-}
-
-fn default_prompt_max_bytes_adk_provided() -> u64 {
-    64 * 1024
-}
-
-fn default_prompt_max_bytes_user_derived() -> u64 {
-    16 * 1024
 }
 
 /// A conservative bound that stays within chrono's duration and UTC datetime
@@ -954,17 +855,6 @@ mod compiled_defaults {
 fn default_provider() -> String {
     "claude".into()
 }
-fn default_policies_dir() -> PathBuf {
-    PathBuf::from("./policies")
-}
-
-fn default_policy_memory_limit_bytes() -> usize {
-    128 * 1024 * 1024
-}
-
-fn default_policy_hook_timeout_ms() -> u64 {
-    5_000
-}
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -1015,17 +905,6 @@ pub fn runtime_root() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod runtime_root_tests;
-
-impl Default for PoliciesConfig {
-    fn default() -> Self {
-        Self {
-            dir: default_policies_dir(),
-            hot_reload: true,
-            memory_limit_bytes: default_policy_memory_limit_bytes(),
-            hook_timeout_ms: default_policy_hook_timeout_ms(),
-        }
-    }
-}
 
 #[cfg(test)]
 mod routine_config_unit_tests {

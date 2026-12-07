@@ -271,6 +271,69 @@ pub(crate) fn claude_transcript_entrypoint(path: &Path) -> ClaudeTranscriptEntry
     }
 }
 
+/// Claude keeps the last `repl-mode` record for the native session.
+#[cfg(unix)]
+pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Record {
+        #[serde(rename = "type")]
+        kind: String,
+        session_id: Option<String>,
+        entrypoint: Option<String>,
+        repl_mode: Option<bool>,
+    }
+
+    const BLOCK_BYTES: usize = 64 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut offset = file.metadata().ok()?.len();
+    let mut block = [0; BLOCK_BYTES];
+    let mut reversed_line = Vec::new();
+    let mut interactive_turn = false;
+    let mut at_end = true;
+    while offset > 0 {
+        let len = offset.min(BLOCK_BYTES as u64) as usize;
+        offset -= len as u64;
+        let bytes = &mut block[..len];
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        file.read_exact(bytes).ok()?;
+        if at_end && !bytes.ends_with(b"\n") {
+            return None;
+        }
+        at_end = false;
+
+        // Keep a split record across blocks and flush the first row at offset zero.
+        for byte in bytes
+            .iter()
+            .rev()
+            .copied()
+            .chain((offset == 0).then_some(b'\n'))
+        {
+            if byte != b'\n' {
+                reversed_line.push(byte);
+                continue;
+            }
+            if reversed_line.iter().all(u8::is_ascii_whitespace) {
+                reversed_line.clear();
+                continue;
+            }
+            reversed_line.reverse();
+            let record: Record = serde_json::from_slice(&reversed_line).ok()?;
+            reversed_line.clear();
+            if record.session_id.as_deref() == Some(session_id) {
+                if record.kind == "repl-mode" {
+                    return record.repl_mode;
+                }
+                interactive_turn |=
+                    record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
+            }
+        }
+    }
+    interactive_turn.then_some(false)
+}
+
 /// True only when the transcript's recorded entrypoint is an SDK one.
 pub fn claude_transcript_is_headless_sdk(path: &Path) -> bool {
     claude_transcript_entrypoint(path) == ClaudeTranscriptEntrypoint::HeadlessSdk
@@ -363,7 +426,7 @@ pub fn claude_transcript_timestamp_at_or_after(
     }
 }
 
-fn claude_transcript_line_timestamp(value: &serde_json::Value) -> Option<DateTime<Utc>> {
+pub fn claude_transcript_line_timestamp(value: &serde_json::Value) -> Option<DateTime<Utc>> {
     let raw = value.get("timestamp")?.as_str()?;
     DateTime::parse_from_rfc3339(raw)
         .ok()

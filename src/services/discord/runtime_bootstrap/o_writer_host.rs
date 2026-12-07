@@ -655,7 +655,7 @@ mod fence_tests {
         }
     }
     #[cfg(unix)]
-    mod b1b_fresh_launch_tests;
+    pub(super) mod b1b_fresh_launch_tests;
     use crate::db::auto_queue::test_support::TestPostgresDb;
     use crate::services::tui_o::shadow::ShadowProvider::Claude;
 
@@ -905,7 +905,8 @@ pub(super) async fn resume_gateway(
         .filter(|(channel, _, _)| {
             // A child is served wherever its parent channel is allowed.
             snapshot.execution(*channel).is_none()
-                && (allowed.is_empty() || allowed.contains(&snapshot.policy_channel(*channel)))
+                && (allowed.is_empty()
+                    || allowed.contains(&snapshot.writer_policy_channel(*channel)))
         })
         .collect();
     // Reject changes during sampling; the host follows this gate after the sample.
