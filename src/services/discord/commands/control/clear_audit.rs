@@ -56,22 +56,37 @@ async fn record(
         Ok(report) if cleanup_unconfirmed(report) => "partial",
         Ok(_) => "cleared",
     };
-    let detail = serde_json::json!({ "command": command, "outcome": outcome });
-    if let Err(error) = sqlx::query(
-        "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail)
-         SELECT CASE WHEN session_key IS NULL THEN 'channel' ELSE 'session' END,
-                COALESCE(session_key, $3), 'reset', $4, $5
-         FROM (SELECT COALESCE($1, (SELECT session_key FROM sessions WHERE id = $2))
-                      AS session_key) AS target",
-    )
-    .bind(session_key)
-    .bind(hosted_session_id)
-    .bind(channel_id)
-    .bind(actor.get().to_string())
-    .bind(detail)
-    .execute(pool)
-    .await
-    {
+    let detail = serde_json::json!({
+        "channel_id": channel_id, "command": command, "outcome": outcome,
+    });
+    let actor = actor.get().to_string();
+    let insert = || {
+        sqlx::query(
+            "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail)
+             SELECT CASE WHEN session_key IS NULL THEN 'channel' ELSE 'session' END,
+                    COALESCE(session_key, $3), 'reset', $4,
+                    CASE WHEN session_key IS NULL THEN $5::jsonb
+                         ELSE $5::jsonb || jsonb_build_object('session_key', session_key) END
+             FROM (SELECT COALESCE($1, (SELECT session_key FROM sessions WHERE id = $2))
+                          AS session_key) AS target
+             RETURNING id",
+        )
+        .bind(session_key)
+        .bind(hosted_session_id)
+        .bind(&channel_id)
+        .bind(&actor)
+        .bind(&detail)
+        .fetch_one(pool)
+    };
+    let mut saved = insert().await;
+    // A rejected statement or pool timeout is safe to retry without running clear again.
+    if matches!(
+        &saved,
+        Err(sqlx::Error::Database(_) | sqlx::Error::PoolTimedOut)
+    ) {
+        saved = insert().await;
+    }
+    if let Err(error) = saved {
         tracing::warn!(channel_id = channel.get(), command, %error, "clear audit insert failed");
     }
 }

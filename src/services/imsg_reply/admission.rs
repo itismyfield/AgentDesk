@@ -8,8 +8,9 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::db::imsg_reply::{
-    AdmissionIdentity, AdmissionSettlement, Obligation, read_obligation, reserve_admission,
-    reserve_admission_for_source, settle_admission,
+    AdmissionIdentity, AdmissionSettlement, DeliveryAuditEntry, Obligation, read_obligation,
+    reserve_admission, reserve_admission_for_source, settle_admission, settle_audited_admission,
+    stage_audited_admission,
 };
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
@@ -50,7 +51,8 @@ fn failure(status: StatusCode, error: &str) -> AdmissionResponse {
     (status, Json(json!({"ok": false, "error": error})))
 }
 
-fn replay(
+async fn replay(
+    pool: &PgPool,
     row: &Obligation,
     identity: &AdmissionIdentity<'_>,
     source: &str,
@@ -73,21 +75,53 @@ fn replay(
         return failure(StatusCode::CONFLICT, "origin_conflict");
     }
     match row.admission.as_str() {
+        "admitting"
+            if let Some(pending) = row
+                .admission_result
+                .as_ref()
+                .filter(|result| result.get("pending_audit").is_some()) =>
+        {
+            finish_audited(pool, identity.origin_id, pending).await
+        }
         "admitting" => failure(StatusCode::ACCEPTED, "admission_pending"),
         "unknown" => failure(StatusCode::ACCEPTED, "admission_unknown"),
-        "admitted" | "refused" => {
-            let stored = row.admission_result.as_ref();
-            let status = stored
-                .and_then(|stored| stored["status"].as_u64())
-                .and_then(|status| u16::try_from(status).ok())
-                .and_then(|status| StatusCode::from_u16(status).ok());
-            match (status, stored.and_then(|stored| stored.get("body"))) {
-                (Some(status), Some(body)) => (status, Json(body.clone())),
-                _ => failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
-            }
-        }
+        "admitted" | "refused" => stored_response(row.admission_result.as_ref()),
         _ => failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
     }
+}
+
+fn stored_response(stored: Option<&Value>) -> AdmissionResponse {
+    let status = stored
+        .and_then(|stored| stored["status"].as_u64())
+        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| StatusCode::from_u16(status).ok());
+    match (status, stored.and_then(|stored| stored.get("body"))) {
+        (Some(status), Some(body)) => (status, Json(body.clone())),
+        _ => failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
+    }
+}
+
+async fn finish_audited(pool: &PgPool, origin_id: &str, pending: &Value) -> AdmissionResponse {
+    let response = pending.get("response");
+    match settle_audited_admission(pool, origin_id, pending).await {
+        Ok(true) => return stored_response(response),
+        Ok(false) => {
+            // A concurrent retry can have committed this exact result while we waited.
+            if let Ok(Some(row)) = read_obligation(pool, origin_id).await
+                && row.admission == "admitted"
+                && row.admission_result.as_ref() == response
+            {
+                return stored_response(response);
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "turn delivery audit settlement failed");
+        }
+    }
+    failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "admission_settlement_failed",
+    )
 }
 
 /// Existing admissions are authorized and replayed before a new delivery needs readiness.
@@ -129,8 +163,13 @@ pub async fn replay_with_hash(
         person_id,
         request_hash: hash,
     };
-    Some(replay(&row, &identity, source, &legacy_request_hash(input)))
+    Some(replay(pool, &row, &identity, source, &legacy_request_hash(input)).await)
 }
+
+pub type AuditedDelivery = (
+    Result<HumanInputDelivery, HumanInputError>,
+    Option<DeliveryAuditEntry>,
+);
 
 /// Authorize before reserving an origin; only the INSERT winner can enter the backend.
 pub async fn deliver_once<A, AF, D, DF, S>(
@@ -145,7 +184,7 @@ where
     A: FnOnce() -> AF,
     AF: Future<Output = Result<(), HumanInputError>>,
     D: FnOnce() -> DF,
-    DF: Future<Output = Result<HumanInputDelivery, HumanInputError>>,
+    DF: Future<Output = AuditedDelivery>,
     S: FnOnce(Result<HumanInputDelivery, HumanInputError>) -> AdmissionResponse,
 {
     let hash = request_hash(input);
@@ -163,7 +202,7 @@ where
     A: FnOnce() -> AF,
     AF: Future<Output = Result<(), HumanInputError>>,
     D: FnOnce() -> DF,
-    DF: Future<Output = Result<HumanInputDelivery, HumanInputError>>,
+    DF: Future<Output = AuditedDelivery>,
     S: FnOnce(Result<HumanInputDelivery, HumanInputError>) -> AdmissionResponse,
 {
     if let Err(error) = authorize().await {
@@ -190,14 +229,16 @@ where
         Ok(false) => {
             // Read after the INSERT completes: its conflict snapshot may predate the winning row.
             return match read_obligation(pool, input.origin_id).await {
-                Ok(Some(row)) => replay(&row, &identity, source, &legacy_request_hash(input)),
+                Ok(Some(row)) => {
+                    replay(pool, &row, &identity, source, &legacy_request_hash(input)).await
+                }
                 _ => failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
             };
         }
         Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
     }
 
-    let result = deliver().await;
+    let (result, audit) = deliver().await;
     let (admission, kind, confirmed, turn_id) = match &result {
         Ok(HumanInputDelivery::Started { turn_id }) => (
             "admitted",
@@ -233,6 +274,18 @@ where
         delivery_confirmed: confirmed,
         turn_id: turn_id.as_deref(),
     };
+    if let Some(audit) = audit {
+        return match stage_audited_admission(pool, input.origin_id, &settlement, audit).await {
+            Ok(pending) => finish_audited(pool, input.origin_id, &pending).await,
+            Err(error) => {
+                tracing::warn!(%error, "turn delivery audit staging failed");
+                failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "admission_settlement_failed",
+                )
+            }
+        };
+    }
     if matches!(
         settle_admission(pool, input.origin_id, &settlement).await,
         Ok(true)

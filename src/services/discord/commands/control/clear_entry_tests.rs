@@ -429,6 +429,21 @@ async fn discord_clear_audits_verified_actor_once_pg() {
     await_within(
         async {
             let rig = Rig::start().await;
+            sqlx::raw_sql(
+                "CREATE SEQUENCE reset_audit_attempt;
+                 CREATE FUNCTION reject_first_reset_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN
+                     IF NEW.action = 'reset' AND nextval('reset_audit_attempt') = 1 THEN
+                         RAISE EXCEPTION 'transient audit insert failure' USING ERRCODE = '40001';
+                     END IF;
+                     RETURN NEW;
+                 END; $$;
+                 CREATE TRIGGER reject_first_reset_audit BEFORE INSERT ON audit_logs
+                 FOR EACH ROW EXECUTE FUNCTION reject_first_reset_audit();",
+            )
+            .execute(&rig.pool)
+            .await
+            .unwrap();
             let text_author = UserId::new(42);
             rig.shared()
                 .settings
@@ -477,15 +492,21 @@ async fn discord_clear_audits_verified_actor_once_pg() {
                 [
                     (
                         "session".into(),
-                        session_key,
+                        session_key.clone(),
                         OWNER.to_string(),
-                        Some(serde_json::json!({"command": "/clear", "outcome": "cleared"})),
+                        Some(serde_json::json!({
+                            "channel_id": slash_channel.to_string(), "session_key": session_key,
+                            "command": "/clear", "outcome": "cleared",
+                        })),
                     ),
                     (
                         "channel".into(),
                         text_channel.get().to_string(),
                         text_author.get().to_string(),
-                        Some(serde_json::json!({"command": "!clear", "outcome": "partial"})),
+                        Some(serde_json::json!({
+                            "channel_id": text_channel.to_string(), "command": "!clear",
+                            "outcome": "partial",
+                        })),
                     ),
                 ],
                 "verified actors and fixed detail without message bodies or tokens",

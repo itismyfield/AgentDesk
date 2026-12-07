@@ -218,6 +218,24 @@ pub(crate) enum HumanInputCaller {
     ServerToken,
 }
 
+impl HumanInputCaller {
+    pub(super) fn auth_strength(self, config: &crate::config::Config) -> AuthStrength {
+        match self {
+            Self::ServerToken => AuthStrength::ServerAdmin,
+            Self::LocalProcess
+                if config
+                    .server
+                    .auth_token
+                    .as_deref()
+                    .is_none_or(str::is_empty) =>
+            {
+                AuthStrength::None
+            }
+            Self::LocalProcess => AuthStrength::Loopback,
+        }
+    }
+}
+
 fn human_input_caller(
     config: &crate::config::Config,
     headers: &axum::http::HeaderMap,

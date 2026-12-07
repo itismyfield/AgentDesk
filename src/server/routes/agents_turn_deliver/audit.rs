@@ -1,16 +1,17 @@
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
-use super::{
-    AgentTurnTarget, HealthRegistry, HumanInputCaller, HumanInputDelivery, HumanInputError,
-};
+use super::{AgentTurnTarget, HealthRegistry, HumanInputDelivery, HumanInputError};
+use crate::api_caller_observability::AuthStrength;
+use crate::db::imsg_reply::DeliveryAuditEntry;
 use crate::services::discord::session_locator;
+use crate::services::imsg_reply::admission::AuditedDelivery;
 
 pub(super) struct DeliveryAudit<'a> {
     pub(super) pool: &'a PgPool,
     pub(super) registry: &'a HealthRegistry,
     pub(super) target: &'a AgentTurnTarget,
-    actor: &'static str,
+    auth_strength: AuthStrength,
 }
 
 impl<'a> DeliveryAudit<'a> {
@@ -18,17 +19,13 @@ impl<'a> DeliveryAudit<'a> {
         pool: &'a PgPool,
         registry: &'a HealthRegistry,
         target: &'a AgentTurnTarget,
-        caller: HumanInputCaller,
+        auth_strength: AuthStrength,
     ) -> Self {
-        let actor = match caller {
-            HumanInputCaller::ServerToken => "api:server-admin",
-            HumanInputCaller::LocalProcess => "api:loopback",
-        };
         Self {
             pool,
             registry,
             target,
-            actor,
+            auth_strength,
         }
     }
 
@@ -38,44 +35,49 @@ impl<'a> DeliveryAudit<'a> {
         identity: &str,
         line: Option<&str>,
         result: Result<HumanInputDelivery, HumanInputError>,
-    ) -> Result<HumanInputDelivery, HumanInputError> {
-        self.record(&result).await;
-        super::super::imessage_input_notice::delivered(
+    ) -> AuditedDelivery {
+        let audit = self.entry(&result).await;
+        let result = super::super::imessage_input_notice::delivered(
             self.pool,
             self.target.channel_id,
             identity,
             line,
             result,
         )
-        .await
+        .await;
+        (result, audit)
     }
 
-    async fn record(&self, result: &Result<HumanInputDelivery, HumanInputError>) {
+    async fn entry(
+        &self,
+        result: &Result<HumanInputDelivery, HumanInputError>,
+    ) -> Option<DeliveryAuditEntry> {
         let (outcome, session_key) = match result {
             Ok(HumanInputDelivery::Started { .. }) => ("started", self.session_key().await),
             Ok(HumanInputDelivery::Queued { .. }) => ("queued", None),
             Ok(HumanInputDelivery::Injected { .. }) => ("injected", self.session_key().await),
-            Ok(HumanInputDelivery::Unconfirmed { .. }) | Err(_) => return,
+            Ok(HumanInputDelivery::Unconfirmed { .. }) | Err(_) => return None,
         };
         let channel_id = self.target.channel_id.to_string();
         let (entity_type, entity_id) = match session_key.as_deref() {
             Some(key) => ("session", key),
             None => ("channel", channel_id.as_str()),
         };
-        let detail = serde_json::json!({ "channel_id": channel_id, "outcome": outcome });
-        if let Err(error) = sqlx::query(
-            "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail)
-             VALUES ($1, $2, 'inject', $3, $4)",
-        )
-        .bind(entity_type)
-        .bind(entity_id)
-        .bind(self.actor)
-        .bind(detail)
-        .execute(self.pool)
-        .await
-        {
-            tracing::warn!(channel_id, outcome, %error, "turn delivery audit insert failed");
-        }
+        let mut detail = serde_json::json!({ "channel_id": channel_id, "outcome": outcome });
+        let actor = match self.auth_strength {
+            AuthStrength::ServerAdmin => "api:server-admin",
+            AuthStrength::Loopback => "api:loopback",
+            AuthStrength::None | AuthStrength::TailnetPeer => {
+                detail["auth_strength"] = serde_json::json!("none");
+                "api:unauthenticated"
+            }
+        };
+        Some(DeliveryAuditEntry {
+            entity_type: entity_type.to_owned(),
+            entity_id: entity_id.to_owned(),
+            actor: actor.to_owned(),
+            detail,
+        })
     }
 
     async fn session_key(&self) -> Option<String> {

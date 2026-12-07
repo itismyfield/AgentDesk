@@ -257,7 +257,8 @@ pub async fn deliver_turn_input(
         metadata: Some(human_input),
         channel_name_hint,
     };
-    let audit = audit::DeliveryAudit::new(pool, registry, &target, caller);
+    let audit =
+        audit::DeliveryAudit::new(pool, registry, &target, caller.auth_strength(&state.config));
     if let Some(selection) = imsg_reply::agy_input::selected(&target.provider, channel_id) {
         return agy_input::deliver(
             &audit,
@@ -286,13 +287,19 @@ pub async fn deliver_turn_input(
         origin_admission::deliver(&audit, &input, request, notice.as_deref(), reply).await
     } else {
         let identity = format!("request:{}", uuid::Uuid::new_v4());
-        let result = audit
+        let (result, entry) = audit
             .delivered(
                 &identity,
                 notice.as_deref(),
                 deliver_without_origin(registry, thread.as_ref(), request).await,
             )
             .await;
+        if let Some(entry) = entry
+            && let Err(error) = entry.insert(pool).await
+        {
+            tracing::warn!(channel_id, %error, "turn delivery audit insert failed");
+            return failure(StatusCode::SERVICE_UNAVAILABLE, "delivery_audit_failed");
+        }
         delivery_response(channel_id, result)
     }
 }

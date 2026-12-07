@@ -61,8 +61,8 @@ async fn owner_channel_external_hold_deliver_is_admitted_pg() {
         .scope(true, deliver(&app, "owner-deliver-agent", &body))
         .await;
     assert_eq!(replay, first);
-    let audited: Vec<(String, String, Value)> = sqlx::query_as(
-        "SELECT entity_type, entity_id, detail FROM audit_logs WHERE action = 'inject'",
+    let audited: Vec<(String, String, String, Value)> = sqlx::query_as(
+        "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject'",
     )
     .fetch_all(&pool)
     .await
@@ -72,7 +72,8 @@ async fn owner_channel_external_hold_deliver_is_admitted_pg() {
         [(
             "channel".into(),
             channel.to_string(),
-            json!({"channel_id": channel.to_string(), "outcome": "queued"}),
+            "api:unauthenticated".into(),
+            json!({"channel_id": channel.to_string(), "outcome": "queued", "auth_strength": "none"}),
         )],
         "replaying a stored delivery must leave its audit row unchanged",
     );
@@ -102,6 +103,71 @@ async fn owner_channel_external_hold_deliver_is_admitted_pg() {
             .unwrap()
             .contains("origin: owner-deliver-origin")
     );
+    drop(app);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn origin_retry_audits_the_already_delivered_input_once_pg() {
+    use std::sync::atomic::Ordering;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 7_896_403;
+    let agent = "audit-retry-agent";
+    let origin = "audit-retry-origin";
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        agent,
+        Some(&channel.to_string()),
+        None,
+    )
+    .await;
+    let registry = Arc::new(HealthRegistry::new());
+    register_bot_auth_for_tests(&registry, "claude", channel, Some(100), vec![200], false).await;
+    seed_external_turn_row_for_tests(&ProviderKind::Claude, channel);
+    let app = router(Some(pool.clone()), Some(registry));
+    let body = json!({
+        "text": "deliver once", "author_discord_user_id": "200",
+        "source": "imessage", "origin_id": origin,
+    })
+    .to_string();
+    let probe = super::DeliveryProbe::default();
+    let send = || {
+        super::DELIVERY_PROBE_FOR_TEST.scope(
+            probe.clone(),
+            super::ADMISSION_ENABLED_FOR_TEST.scope(false, deliver(&app, agent, &body)),
+        )
+    };
+    sqlx::query(
+        "ALTER TABLE audit_logs ADD CONSTRAINT reject_inject_audit CHECK (action <> 'inject')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, response) = send().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{response}");
+    assert_eq!(response["error"], "admission_settlement_failed");
+    let count_audits = || {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM audit_logs WHERE action = 'inject'")
+            .fetch_one(&pool)
+    };
+    assert_eq!(count_audits().await.unwrap(), 0);
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+    sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_inject_audit")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (retry, concurrent_retry) = tokio::join!(send(), send());
+    assert_eq!(retry.0, StatusCode::OK, "{}", retry.1);
+    assert_eq!(retry.1["delivery"], "queued");
+    assert_eq!(concurrent_retry, retry);
+    assert_eq!(send().await, retry);
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(count_audits().await.unwrap(), 1);
     drop(app);
     pool.close().await;
     db.drop().await;
