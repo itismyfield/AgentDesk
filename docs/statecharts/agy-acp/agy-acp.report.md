@@ -49,7 +49,7 @@ A forced stop (`ForceStop`: a force-kill or session cleanup) can come after a pe
 
 ## Results
 
-All 20 configs ran with `scripts/ci/statecharts_tlc.py`. Each config's broken set matches its `expected.tsv` row. State counts are the full state space of each config with every rule removed (plain TLC, the same method gives the earlier counts for the earlier model).
+The 20 turn configs ran with `scripts/ci/statecharts_tlc.py`. Each config's broken set matches its `expected.tsv` row. State counts are the full state space of each config with every rule removed (plain TLC, the same method gives the earlier counts for the earlier model).
 
 | Config | What it fixes | Distinct states | Broken |
 |---|---|---:|---|
@@ -156,6 +156,12 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 | `Clear`, `CloseAfterTurn` | Not in slice 1 (`/clear` handling; `per_turn` is the rejected alternative) |
 | `Crash` | Process exit (no code) |
 | `Settle` | `turn.rs:151` → spool `turn.rs:87` → turn_bridge |
+
+## Recorded relay (S1b)
+
+[`AgyAcpRelay.cfg`](AgyAcpRelay.cfg) checks `RelayAttachesOwnExecution`. The client attaches when its execution header matches the endpoint and is held when the endpoint serves another execution. This handshake only establishes the relay connection. When AgentDesk crashes, its connection drops and the relay can serve the next client after boot. Keeping these transitions in their own model avoids exploring every relay state alongside every turn state.
+
+`launch_herdr_session_as` in `src/services/herdr_launch.rs` checks the canonical owner, identity kind and endpoint before launch and holds a Pending pane owned by a different execution nonce. `admit_recorded` in `src/services/session_host/create.rs` checks the planned server and command before calling the host. The pane starts AgentDesk's relay entry in `src/lib.rs`, and `RelayLaunch::attach` in `src/services/agy_acp/relay/launch.rs` uses the relay's execution header.
 
 ## Not covered
 

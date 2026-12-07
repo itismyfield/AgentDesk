@@ -15,6 +15,7 @@ use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::Intervention;
 
 const ORIGIN: &str = "G-bridge-origin";
+const FOLLOWER_OFFSET: u64 = 1_000;
 
 /// A Discord gateway that delivers directly and always succeeds, so an answer is committed.
 struct DirectGateway;
@@ -132,6 +133,7 @@ async fn run_with(
     );
     row.turn_nonce = cancel.turn_nonce().map(str::to_owned);
     row.input_origin_ids = vec![ORIGIN.to_string()];
+    row.source_message_ids = vec![message, message + FOLLOWER_OFFSET];
     let (channel_id, message_id) = (ChannelId::new(channel), MessageId::new(message));
     let start = discord::mailbox_try_start_turn(
         &shared,
@@ -243,7 +245,7 @@ async fn run_with(
 }
 
 /// Each real ending of a managed execution commits one receipt naming the consumed origin,
-/// whether or not any answer text exists, and the origin lookup follows the row to it.
+/// and only an answer proves delivery for the merged inputs.
 #[tokio::test(flavor = "current_thread")]
 async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
     let root = tempfile::tempdir().unwrap();
@@ -266,7 +268,10 @@ async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
         let execution = format!("discord:{channel}:{message}");
         let mut origins = vec![ORIGIN.to_string()];
         if matches!(ending, Ending::Answer) {
-            origins.push(crate::db::turns::discord_delivery_origin(channel, message));
+            origins.extend(
+                [message, message + FOLLOWER_OFFSET]
+                    .map(|id| crate::db::turns::discord_delivery_origin(channel, id)),
+            );
         }
         origins.sort_unstable();
         assert_eq!(
@@ -429,6 +434,7 @@ async fn a_blocked_commit_keeps_the_row_marked_until_admission_records_it_pg() {
     let mut expected_origins = vec![
         ORIGIN.to_string(),
         crate::db::turns::discord_delivery_origin(channel, message),
+        crate::db::turns::discord_delivery_origin(channel, message + FOLLOWER_OFFSET),
     ];
     expected_origins.sort_unstable();
     assert_eq!(recorded.0, expected_origins);
