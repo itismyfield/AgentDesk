@@ -5,6 +5,7 @@ use crate::services::message_outbox::{
     ACTIONABLE_OPS_ALERT_BOT, OutboxMessage, enqueue_outbox_pg_on_tx_with_ttl,
     enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx,
 };
+use crate::services::routines::execution_mode::DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT;
 
 pub(crate) const HEADLESS_FAILURE_REASON_CODE: &str = "routine_headless_failure";
 pub(crate) const FAILURE_INCIDENT_REASON_CODE: &str = "routine_failure_incident";

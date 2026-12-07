@@ -20,7 +20,7 @@ use super::{
 use crate::{
     error::AppResult,
     server::routes::{AppState, auth::is_tailnet_peer},
-    services::routines::store::HookClaim,
+    services::routines::HookClaim,
 };
 
 pub(super) fn issue_hook_token() -> String {
