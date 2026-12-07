@@ -686,6 +686,7 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
                     .with_max_level(tracing::Level::INFO)
                     .with_ansi(false)
                     .finish();
+                let _trace = tracing::subscriber::set_default(subscriber);
                 prepare_gateway(f).await;
                 let provider = ProviderKind::Claude;
                 let channel = serenity::ChannelId::new(f.channel);
@@ -839,11 +840,6 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 use crate::services::discord::{queue_io::input_ingress, runtime_store};
                 use crate::test_support::wait::poll_within;
 
-                let _trace = tracing::subscriber::set_default(
-                    tracing_subscriber::fmt()
-                        .with_max_level(tracing::Level::INFO)
-                        .finish(),
-                );
                 prepare_gateway(f).await;
                 f.release.add_permits(1);
                 poll_within(
