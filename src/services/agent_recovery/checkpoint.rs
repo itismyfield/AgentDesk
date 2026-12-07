@@ -10,27 +10,20 @@ pub const READ_BYTE_CAP: usize = 24 * 1024;
 pub const LAST_USER_MESSAGE_MAX: usize = 4000;
 pub const DEFAULT_MAX_CHECKPOINT_BYTES: usize = 256 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckpointEventKind {
-    OwnerProgress,
-    Stall,
-    FallbackProgress,
-    Complete,
-    Restore,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CheckpointEventKind {
+        OwnerProgress => "owner_progress",
+        Stall => "stall",
+        FallbackProgress => "fallback_progress",
+        Complete => "complete",
+        Restore => "restore",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl CheckpointEventKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::OwnerProgress => "owner_progress",
-            Self::Stall => "stall",
-            Self::FallbackProgress => "fallback_progress",
-            Self::Complete => "complete",
-            Self::Restore => "restore",
-        }
-    }
-
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "owner_progress" => Some(Self::OwnerProgress),
@@ -43,31 +36,22 @@ impl CheckpointEventKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChannelRecoveryStatus {
-    Owner,
-    TakeoverPending,
-    FallbackRunning,
-    FallbackDone,
-    RestorePending,
-    Restored,
-    Aborted,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ChannelRecoveryStatus {
+        Owner => "owner",
+        TakeoverPending => "takeover_pending",
+        FallbackRunning => "fallback_running",
+        FallbackDone => "fallback_done",
+        RestorePending => "restore_pending",
+        Restored => "restored",
+        Aborted => "aborted",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl ChannelRecoveryStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Owner => "owner",
-            Self::TakeoverPending => "takeover_pending",
-            Self::FallbackRunning => "fallback_running",
-            Self::FallbackDone => "fallback_done",
-            Self::RestorePending => "restore_pending",
-            Self::Restored => "restored",
-            Self::Aborted => "aborted",
-        }
-    }
-
     pub fn lock_held(self) -> bool {
         matches!(
             self,

@@ -7,25 +7,18 @@ use serde_json::Value;
 
 use super::Config;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReloadClass {
-    /// Read from the live snapshot (or disk) at use time.
-    Live,
-    /// Captured at boot or on first access (OnceLock, long-lived task, global setter).
-    Restart,
-    /// Copied into the DB/kv at boot; runtime readers (Rust or policy JS) read the copy.
-    SeededAtBoot,
-}
-
-impl ReloadClass {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Live => "live",
-            Self::Restart => "restart",
-            Self::SeededAtBoot => "seeded-at-boot",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ReloadClass {
+        /// Read from the live snapshot (or disk) at use time.
+        Live => "live",
+        /// Captured at boot or on first access (OnceLock, long-lived task, global setter).
+        Restart => "restart",
+        /// Copied into the DB/kv at boot; runtime readers (Rust or policy JS) read the copy.
+        SeededAtBoot => "seeded-at-boot",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy)]
 pub enum Detect {

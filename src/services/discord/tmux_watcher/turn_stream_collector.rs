@@ -535,6 +535,7 @@ async fn collect_turn_stream_body(
         let mut streaming_suppressed_by_recent_stop = false;
         let mut streaming_suppressed_by_missing_inflight = false;
         let mut fresh_ready_for_input_idle = false;
+        let mut streaming_source_matches = true;
 
         while !found_result {
             // Loop can wait minutes for a long tool/test; keep the registry heartbeat
@@ -564,6 +565,7 @@ async fn collect_turn_stream_body(
 
             match read_more.map(|r| r.map(|r| r.map(|batch| batch.into_parts()))) {
                 Ok(Ok(Ok((chunk, off, file_identity)))) if !chunk.is_empty() => {
+                    streaming_source_matches &= file_identity == source_authority.source_file;
                     maybe_refresh_watcher_activity_heartbeat(
                         shared.pg_pool.as_ref(),
                         &shared.token_hash,
@@ -743,7 +745,16 @@ async fn collect_turn_stream_body(
                     watcher_provider: &watcher_provider,
                     tmux_session_name: &tmux_session_name,
                     output_path: &output_path,
-                    source_authority,
+                    source_authority: WatcherSourceAuthority {
+                        claude_read: source_authority.claude_read.filter(|_| {
+                            streaming_source_matches
+                                && !mixed_read_provenance
+                                && !found_result
+                                && !paused.load(Ordering::Acquire)
+                                && pause_epoch.load(Ordering::Acquire) == epoch_snapshot
+                        }),
+                        ..source_authority
+                    },
                     turn_identity: watcher_turn_identity.as_ref(),
                     turn_nonce: watcher_turn_nonce.as_deref(),
                     turn_delivered: &turn_delivered,

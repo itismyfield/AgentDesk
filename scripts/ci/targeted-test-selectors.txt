@@ -44,7 +44,6 @@ services::provider::cancel_watchdog::tests
 
 [High-risk recovery: Cancel-preserved queue observation regression]
 verified_codex_queued_followup_waits_before_dequeue_with_unknown_permission
-services::discord::dl_misc_test_host::codex_verified_tests::hold_detail_tests
 
 [High-risk recovery: Local model durable queue wake regression]
 services::discord::tui_prompt_relay::local_model_queue_wake_e2e

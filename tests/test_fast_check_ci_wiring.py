@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -187,6 +188,7 @@ def comment_out_in_filter(workflow: str, block: str, selector: str) -> str:
     return head + separator + body.replace(line, f"              # - '{selector}'", 1) + tail
 
 
+@functools.cache
 def glob_matcher(pattern: str) -> re.Pattern[str]:
     """Reproduce picomatch `{dot: true}` for the shapes dorny/paths-filter@v3 resolves.
 
@@ -2108,7 +2110,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 if clears:
                     self.assert_hosted_sccache_reset(fallback["run"])
 
-    def test_hardening_rejects_tool_downloads_without_their_fallback(self) -> None:
+    def test_hardening_rejection_catalog_tool_fallbacks(self) -> None:
         # A release outage must leave PR jobs building uncached, not red before the first rustc.
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         action = (REPO_ROOT / SCCACHE_ACTION).read_text(encoding="utf-8")
@@ -2116,12 +2118,20 @@ class FastCheckCiWiringTests(unittest.TestCase):
         warning_line = next(line for line in action.splitlines(keepends=True) if "::warning" in line)
         direct = "        uses: mozilla-actions/sccache-action@v0.0.10\n"
         cases = (
+            ("invalid sccache action", workflow, "runs: [\n", "cannot read the sccache fallback action"),
+            ("disabled by default", workflow, action.replace('    default: "true"\n', '    default: "false"\n'),
+             "sccache must be enabled by default"),
             ("direct sccache step", workflow.replace("        uses: ./.github/actions/sccache-or-nothing\n", direct, 1), action,
              "must install sccache through ./.github/actions/sccache-or-nothing"),
+            ("ignored setup failure", workflow.replace("        uses: ./.github/actions/sccache-or-nothing\n",
+             "        uses: ./.github/actions/sccache-or-nothing\n        continue-on-error: true\n", 1), action,
+             "must not set continue-on-error; the action owns the fallback"),
             ("fallback step removed", workflow, action.replace(fallback_step, ""),
              "composite action of exactly the setup and fallback steps"),
             ("setup fails the job", workflow, action.replace("      continue-on-error: true\n", "", 1),
              "with id sccache and continue-on-error: true"),
+            ("fallback skipped during outages", workflow, action.replace(" || steps.sccache.outcome != 'success'", ""),
+             "fallback step must run when sccache is disabled or setup fails"),
             ("case-variant direct step", workflow.replace("        uses: ./.github/actions/sccache-or-nothing\n", direct.replace("mozilla-actions", "Mozilla-Actions"), 1),
              action, "must install sccache through ./.github/actions/sccache-or-nothing"),
             ("silent fallback", workflow, action.replace(warning_line, ""), "fallback must leave a warning annotation"),
@@ -2145,6 +2155,35 @@ class FastCheckCiWiringTests(unittest.TestCase):
         rejected = self.run_hardening_fixture(workflow, extra_files={str(PR_NEXTEST_SETUP): no_ripgrep_fallback})
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn(f"{PR_NEXTEST_SETUP} content hash mismatch", rejected.stderr)
+
+        self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, (
+            ("rust_build", "Check preinstalled cargo-nextest", None, "",
+             "self-hosted install-action steps must sit behind a matching preinstalled-tool check"),
+        ))
+        self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, (
+            ("scripts_guards", "Run script checks", "          GFP_REF: ${{ github.ref }}\n", "",
+             "must preserve fail-closed giant-file selector and evidence wiring across every script-check shard"),
+            ("lint", "Setup sccache", None, "", 'job lint must retain exactly one "Setup sccache" step using'),
+        ))
+
+        # Exercise the workflow fallback independently of the pinned worker setup action.
+        main_worker = job_block(MAIN_WORKFLOW.read_text(encoding="utf-8"), "rust_tests")
+        install = step_block(main_worker, "Install ripgrep")
+        fallback = step_block(main_worker, "Install ripgrep from the OS package manager")
+        require = step_block(main_worker, "Require ripgrep")
+        prefix = (
+            "\n  ripgrep_probe:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    if: ${{ !github.event.pull_request.draft }}\n"
+            "    steps:\n"
+        )
+        for steps, reason in (
+            (install.replace("        id: ripgrep\n", "") + fallback + require, "must set an id and continue-on-error"),
+            (install + require, "must be followed by a warning package-manager fallback"),
+            (install + fallback, "must be followed by an unconditional rg --version step"),
+        ):
+            with self.subTest(diagnostic=reason):
+                self.assert_hardening_fixture_rejected(reason, workflow.rstrip() + "\n" + prefix + steps)
 
     def test_hardening_requires_main_hosted_sccache_fallback(self) -> None:
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
@@ -2292,6 +2331,9 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         mirror_helper: str | None = None,
         nested_checker: str | None = NESTED_CHECKER_STUB,
         extra_files: dict[str, str] | None = None,
+        workflows_directory_symlink: bool = False,
+        missing_file: str | None = None,
+        unreadable_file: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -2308,8 +2350,6 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (root / PR_NEXTEST_SETUP).write_bytes((REPO_ROOT / PR_NEXTEST_SETUP).read_bytes())
             for name, content in (extra_workflows or {}).items():
                 (workflows / name).write_text(content, encoding="utf-8")
-            for name, target in (workflow_symlinks or {}).items():
-                (workflows / name).symlink_to(target)
             script = hardening_script or (
                 REPO_ROOT / "scripts/check-ci-runner-hardening.sh"
             ).read_text(encoding="utf-8")
@@ -2333,6 +2373,16 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             for name, content in (extra_files or {}).items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(content, encoding="utf-8")
+            for name, target in (workflow_symlinks or {}).items():
+                (workflows / name).symlink_to(target)
+            if missing_file is not None:
+                (root / missing_file).unlink()
+            if unreadable_file is not None:
+                (root / unreadable_file).chmod(0)
+            if workflows_directory_symlink:
+                target = workflows.with_name("workflow-sources")
+                workflows.rename(target)
+                workflows.symlink_to(target.name, target_is_directory=True)
             return subprocess.run(
                 ["bash", "scripts/check-ci-runner-hardening.sh"],
                 cwd=root,
@@ -2340,6 +2390,279 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
                 capture_output=True,
                 check=False,
             )
+
+    def assert_hardening_fixture_rejected(self, diagnostic, pr_workflow=None, **fixture) -> None:
+        if pr_workflow is None:
+            pr_workflow = PR_WORKFLOW.read_text(encoding="utf-8")
+        result = self.run_hardening_fixture(pr_workflow, **fixture)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(diagnostic, result.stderr)
+
+    def assert_hardening_workflow_edits_rejected(self, path: Path, cases) -> None:
+        workflow = path.read_text(encoding="utf-8")
+        for job_name, step_name, old, new, diagnostic in cases:
+            with self.subTest(workflow=path.name, job=job_name, step=step_name, diagnostic=diagnostic):
+                job = job_block(workflow, job_name) if job_name else workflow
+                source = step_block(job, step_name) if step_name else job
+                edited = source.replace(old, new, 1) if old is not None else new
+                self.assertTrue(edited != source, f"fixture edit did not change {old!r}")
+                candidate = workflow.replace(job, job.replace(source, edited, 1), 1)
+                if path == PR_WORKFLOW:
+                    self.assert_hardening_fixture_rejected(diagnostic, candidate)
+                else:
+                    self.assert_hardening_fixture_rejected(diagnostic, extra_workflows={path.name: candidate})
+
+    def test_hardening_rejection_catalog_repository_inputs(self) -> None:
+        helper = "scripts/ci/generated_artifact_steps.rb"
+        mirror = "scripts/required-check-mirror.sh"
+        cases = (
+            ("nested declarations", "nested libtest declarations must pass validation",
+             {"nested_checker": None}),
+            ("filtered cargo command", "cargo test commands must not carry a name filter",
+             {"extra_workflows": {MAIN_WORKFLOW.name: MAIN_WORKFLOW.read_text().replace(
+                 "cargo test --doc ClaudeBinary", "cargo test --doc ClaudeBinary\n          cargo test --lib ignored", 1)}}),
+            ("missing pinned helper", f"missing {helper}", {"missing_file": helper}),
+            ("changed pinned helper", f"{helper} content hash mismatch", {"extra_files": {helper: "# changed\n"}}),
+            ("missing mirror", f"missing {mirror}", {"missing_file": mirror}),
+            ("changed mirror", f"{mirror} content hash mismatch", {"mirror_helper": "# changed\n"}),
+            ("missing PR", "ERROR: missing .github/workflows/ci-pr.yml",
+             {"missing_file": ".github/workflows/ci-pr.yml"}),
+        )
+        for label, diagnostic, fixture in cases:
+            with self.subTest(case=label):
+                self.assert_hardening_fixture_rejected(diagnostic, **fixture)
+        if os.geteuid() != 0:
+            for path in (helper, mirror):
+                with self.subTest(unreadable=path):
+                    self.assert_hardening_fixture_rejected(f"cannot hash {path}", unreadable_file=path)
+
+    def test_hardening_rejection_catalog_repository_workflows(self) -> None:
+        probe = "name: Policy probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
+        cases = (
+            ("workflow directory symlink", ".github/workflows must not be a symlink",
+             {"workflows_directory_symlink": True}),
+            ("workflow file symlink", "linked.yaml must not be a symlink",
+             {"workflow_symlinks": {"linked.yaml": "ci-pr.yml"}}),
+            ("nested entry symlink", ".github/workflows/nested/linked.yaml must not be a symlink",
+             {"extra_files": {".github/workflows/nested/target.yaml": probe},
+              "workflow_symlinks": {"nested/linked.yaml": "target.yaml"}}),
+            ("incomplete wrapper reset", "probe.yaml clears RUSTC_WRAPPER but not SCCACHE_GHA_ENABLED",
+             {"extra_workflows": {"probe.yaml": probe.replace("run: true", "run: echo RUSTC_WRAPPER=")}}),
+            ("alias", "probe.yaml: cannot parse YAML",
+             {"extra_workflows": {"probe.yaml": probe.replace("probe:", "probe: &job") + "  alias: *job\n"}}),
+            ("jobs shape", "probe.yaml: jobs must be a YAML mapping",
+             {"extra_workflows": {"probe.yaml": "name: No jobs\non: push\njobs: []\n"}}),
+            ("retired variable", "probe.yaml: hosted runner policy forbids vars.MACOS_RUNNER",
+             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-latest", "${{ vars.MACOS_RUNNER }}")}}),
+            ("hosted runner", "probe.yaml: jobs.probe.runs-on violates repository hosted runner policy",
+             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-latest", "self-hosted")}}),
+            ("typed YAML key", "probe.yaml: job IDs must be strings",
+             {"extra_workflows": {"probe.yaml": probe.replace("probe:", "yes:")}}),
+            ("duplicate YAML key", "probe.yaml: duplicate job IDs are forbidden: probe",
+             {"extra_workflows": {"probe.yaml": probe + probe.split("jobs:\n", 1)[1]}}),
+            ("required check publisher", "probe.yaml: required CI required check must be published only by",
+             {"extra_workflows": {"probe.yaml": probe.replace("  probe:\n", "  probe:\n    name: CI required\n")}}),
+            ("check-writing permission", "probe.yaml: <workflow> must not grant checks: write",
+             {"extra_workflows": {"probe.yaml": probe.replace("jobs:", "permissions: {checks: write}\njobs:")}}),
+            ("check-runs source", "scripts/check-probe.sh: no CI file may call the check-runs API",
+             {"extra_files": {"scripts/check-probe.sh": "# check-runs\n"}}),
+        )
+        for label, diagnostic, fixture in cases:
+            with self.subTest(case=label):
+                self.assert_hardening_fixture_rejected(diagnostic, **fixture)
+
+    def test_hardening_rejection_catalog_pr_contract(self) -> None:
+        pr = PR_WORKFLOW.read_text(encoding="utf-8")
+        scripts = "scripts"
+        changes = job_block(pr, "changes")
+        cases = (
+            (None, None, None, "jobs: [\n", "ci-pr.yml: cannot parse YAML"),
+            (None, None, None, "jobs: []\n", "ci-pr.yml: jobs must be a YAML mapping"),
+            (None, None, changes, changes * 2, "ci-pr.yml: duplicate job IDs are forbidden: changes"),
+            (None, None, "  cancel-in-progress: true\n", "  cancel-in-progress: false\n", "exact fork-safe cancellation policy"),
+            (None, None, "  pull_request:\n", "  workflow_dispatch:\n  pull_request:\n", "required PR contexts must be triggered only by pull_request"),
+            (None, None, ", ready_for_review]", "]", "pull_request must retain the default events plus ready_for_review"),
+            (scripts, None, None, "", "Script checks runner job (scripts) must be a YAML mapping"),
+            (scripts, None, "&& !cancelled()", "&& success()", "Script checks runner job must use !cancelled()"),
+            (scripts, None, "    needs: changes\n", "    needs: changes\n    continue-on-error: true\n", "Script checks runner job must not be allowed to continue on error"),
+            (scripts, None, "    needs: changes\n", "    needs: [changes]\n", "Script checks runner job must retain exact needs"),
+            ("changes", None, "    if: ${{ !github.event.pull_request.draft }}", "    if: always()", 'required needs closure job "changes" must exist with its exact if'),
+            ("rust_build", None, "    needs: changes\n", "    needs: {job: changes}\n", "required needs closure job rust_build has unsupported needs shape"),
+            ("required_contexts", None, "      - check_fast_cross_os_targets\n", "", "required needs closure changed"),
+            ("required_contexts", "Reject draft PR", "          exit 1\n", "          exit 0\n", "required_contexts must retain its exact judge, pins and needs"),
+            ("required_contexts", "Reject draft PR", "        shell: bash\n", '        shell: "bash"\n', "required_contexts source bytes changed"),
+            ("check_macos_tests", None, "    if: ${{ !github.event.pull_request.draft &&", "    if: ${{", "every non-judge job must defer draft PRs"),
+        )
+        self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, cases)
+
+    def test_hardening_rejection_catalog_pr_aggregate(self) -> None:
+        scripts = "scripts"
+        aggregate = "Run script checks"
+        writer = "Protect writer gate aggregate wiring (#5308)"
+        cap = "Production PR cap"
+        evidence = "Upload giant-file progress evidence"
+        cases = (
+            (scripts, aggregate, None, "", 'must retain exactly one "Run script checks" step'),
+            (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        if: false\n", '"Run script checks" step must not define if'),
+            (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Run script checks" step must not continue on error'),
+            (scripts, aggregate, "./scripts/ci-script-checks.sh", "true", '"Run script checks" step must run exactly'),
+            (scripts, writer, None, "", "must retain exactly one writer gate aggregate wiring step"),
+            (scripts, writer, "        shell: bash\n", "        shell: bash\n        if: false\n", "writer gate aggregate wiring step must not define if"),
+            (scripts, writer, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", "writer gate aggregate wiring step must not continue on error"),
+            (scripts, writer, "          scripts/check-ci-runner-hardening.sh\n", "", "writer gate aggregate wiring step must retain the exact external protection command list"),
+            (scripts, writer, "      - name: Protect", "      - run: true\n      - name: Protect", "Script checks protected step inventory changed"),
+            (scripts, aggregate, "        shell: bash\n", "        shell: sh\n", "Script checks aggregate effective execution changed"),
+            (scripts, cap, "        shell: bash\n", "        shell: bash\n        if: false\n", "production PR cap must retain its unconditional exact post-aggregate execution"),
+            (scripts, evidence, "        if: always()\n", "        if: success()\n", "giant-file progress evidence upload must remain exact and unconditional"),
+            ("scripts_guards", None, "    timeout-minutes: 45\n", "    timeout-minutes: 46\n", "Script checks shard job scripts_guards must retain the exact fixed job surface"),
+            # Raw YAML sees the last spelling of shell. Psych treats the tagged key as distinct.
+            ("scripts_guards", aggregate, "        shell: bash\n", "        shell: sh\n        !!binary shell: bash\n", "Script checks shard scripts_guards effective execution changed"),
+            (scripts, writer, "        shell: bash\n", "        shell: sh\n", "writer gate aggregate wiring effective execution changed"),
+        )
+        self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, cases)
+
+    def test_hardening_rejection_catalog_pr_setup(self) -> None:
+        scripts = "scripts"
+        toolchain = "Install Rust toolchain for lib inventory"
+        cases = (
+            (scripts, "Ensure swap for the lib test build", "        if: runner.environment == 'github-hosted'\n", "", "Script checks must retain the hosted-only swap step"),
+            (scripts, toolchain, "      - name: Install Rust", "      - name: Provision Rust", 'Script checks must retain exactly one "Install Rust toolchain for lib inventory"'),
+            (scripts, toolchain, "dtolnay/rust-toolchain@master", "dtolnay/rust-toolchain@stable", 'Script checks "Install Rust toolchain for lib inventory" must use'),
+            (scripts, toolchain, '"1.94.1"', '"1.94.0"', 'Script checks "Install Rust toolchain for lib inventory" must pin Rust'),
+            (scripts, "Cache Cargo dependencies for lib inventory", "          cache-bin: false\n", "          cache-bin: true\n", 'Script checks "Cache Cargo dependencies for lib inventory" must retain cache-bin'),
+            ("rust_build", "Upload nextest plan", "          name: nextest-plan\n", "          name: nextest-copy\n", "artifact uploads must stay in approved jobs with their exact names"),
+        )
+        self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, cases)
+
+    def test_hardening_rejection_catalog_pr_jobs(self) -> None:
+        cross = "check_fast_cross_os"
+        relay = "relay_authority_mutations"
+        rust_build = "rust_build"
+        cases = (
+            ("changes", None, "              - 'scripts/exact_rust_test_proof.py'\n", "", "exact Rust proof owner scripts/exact_rust_test_proof.py must select rust_compile exactly once"),
+            (cross, None, "    name: Fast check", "    name: Renamed check", "cross-OS job must retain exact name"),
+            (cross, None, "    needs: changes\n", "    needs: [changes]\n", "cross-OS job must retain exact needs"),
+            (cross, None, "    runs-on: ${{ matrix.os }}\n", "    runs-on: windows-latest\n", "cross-OS job must retain exact runs-on"),
+            (cross, None, "    strategy:\n", "    strategy: []\n    unused:\n", "cross-OS job must retain its matrix strategy"),
+            (cross, None, "      fail-fast: false\n", "      fail-fast: true\n", "cross-OS job matrix must fail independently"),
+            (cross, None, "        os: [windows-latest]\n", "        os: [ubuntu-latest]\n", "cross-OS job must retain the Windows matrix"),
+            (rust_build, "Ensure swap for the lib test build", 'with: {size-gb: "24"}', 'with: {size-gb: "25"}', "PR rust_build must retain the exact swap step"),
+            ("rust_scope", None, "      fail-fast: false\n", "      fail-fast: true\n", "must use the validated sweep matrix without fail-fast"),
+            (relay, None, "    timeout-minutes: 80\n", "    timeout-minutes: 0120\n", "relay-authority mutations job must retain exact raw timeout-minutes"),
+            (relay, None, '      CARGO_PROFILE_DEV_DEBUG: "0"\n', '      CARGO_PROFILE_DEV_DEBUG: "1"\n', "relay-authority mutations job must set job-level CARGO_PROFILE_DEV_DEBUG"),
+            (relay, None, "    timeout-minutes: 80\n", "    timeout-minutes: 80\n    extra: true\n", "relay-authority mutations job semantic structure or command inventory changed"),
+        )
+        self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, cases)
+
+    def test_hardening_rejection_catalog_pr_steps(self) -> None:
+        cross = "check_fast_cross_os"
+        relay = "relay_authority_mutations"
+        fetch = "Fetch Cargo dependencies"
+        cargo_check = "cargo check"
+        cases = (
+            (relay, fetch, "        run: cargo fetch --locked\n", "        run: false\n", '"Fetch Cargo dependencies" must use a shell run block'),
+            (relay, fetch, "        shell: bash\n", "        shell: sh\n", '"Fetch Cargo dependencies" must use explicit bash'),
+            (relay, fetch, "        if: steps.mutation_paths", "        if: false # steps.mutation_paths", '"Fetch Cargo dependencies" must retain exact if policy'),
+            (relay, fetch, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Fetch Cargo dependencies" must retain exact continue-on-error policy'),
+            (relay, fetch, "        timeout-minutes: 10\n", "        timeout-minutes: 11\n", '"Fetch Cargo dependencies" must retain exact timeout policy'),
+            (relay, fetch, "        timeout-minutes: 10\n", "        timeout-minutes: 012\n", '"Fetch Cargo dependencies" must retain exact raw timeout policy'),
+            (relay, fetch, "          BASH_ENV: /dev/null\n", "          BASH_ENV: /tmp/profile\n", '"Fetch Cargo dependencies" must pin exact step env'),
+            (relay, fetch, "cargo fetch --locked", "cargo fetch", '"Fetch Cargo dependencies" must retain the exact cargo/test command list'),
+            (cross, cargo_check, "      - name: cargo check\n", "      - run: true\n        env: {CARGO_PROFILE_DEV_DEBUG: '1'}\n      - name: cargo check\n", "must not set CARGO_PROFILE_DEV_DEBUG"),
+            (cross, cargo_check, "      - name: cargo check\n", "      - run: echo CARGO_PROFILE_DEV_DEBUG\n      - name: cargo check\n", "must not mutate CARGO_PROFILE_DEV_DEBUG at runtime"),
+            (cross, cargo_check, None, "", 'cross-OS job must retain exactly one "cargo check" step'),
+        )
+        self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, cases)
+
+    def test_hardening_rejection_catalog_runner_memory(self) -> None:
+        pr = PR_WORKFLOW.read_text(encoding="utf-8")
+        start = step_block(job_block(pr, "lint"), "Start runner memory sampler")
+        dashboard = "dashboard"
+        cases = (
+            (dashboard, "dashboard build/test", "      - name: dashboard build/test\n",
+             start + "      - name: dashboard build/test\n", "job dashboard must not contain runner memory observers"),
+            ("lint", "Save runner memory checkpoint", None, "", "job lint must upload its checkpoint before the build"),
+            ("lint", "just lint", "      - name: just lint\n", "      - name: Renamed lint\n", "job lint runner memory boundaries must surround exactly"),
+            ("lint", "Start runner memory sampler", "        shell: bash\n", "        shell: sh\n", "job lint must retain exact runner memory observer steps"),
+            ("lint", "Start runner memory sampler", "      - name: Start runner memory sampler", "      - run: true\n      - name: Start runner memory sampler", "job lint must start memory observation immediately after checkout"),
+            ("lint", "Upload runner memory", None, "", "job lint must summarize and upload memory last"),
+        )
+        self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, cases)
+
+    def test_hardening_rejection_catalog_main_lint(self) -> None:
+        main_lint = "Main lint and non-lib tests"
+        test_non_lib = "test_non_lib"
+        cases = (
+            (None, None, "  cancel-in-progress: false\n", "  cancel-in-progress: true\n", "main must retain its per-ref concurrency"),
+            (test_non_lib, None, None, "", "job test_non_lib is missing"),
+            ("lint", None, f"    name: {main_lint}\n", "    name: Renamed lint\n", f'job lint must be named "{main_lint}"'),
+            (test_non_lib, None, "  test_non_lib:\n", "  test_non_lib:\n    needs: lint\n", "job test_non_lib must not set needs"),
+            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        continue-on-error: false\n", 'job lint step "just fmt-check" must not set continue-on-error'),
+            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        if: false\n", 'job lint step "just fmt-check" must retain if'),
+            ("lint", "Policy JS unit tests", None, "", 'job lint must have exactly one "Policy JS unit tests" step'),
+            ("lint", "just lint", "          set -o pipefail\n", "", "main Clippy observation must retain exact argv and fail-closed compilation"),
+            ("lint", "Upload Clippy observation", None, "", "main Clippy observation upload must remain exact"),
+            ("lint", None, "    runs-on: ubuntu-latest\n", "    runs-on: macos-latest\n", "main lint must run on ubuntu-latest"),
+            ("lint", None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "main lint must cap concurrent Cargo builds at two"),
+            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        env: {CARGO_BUILD_JOBS: '3'}\n", "main lint steps must not override the Cargo build cap"),
+            ("lint", "just lint", "        shell: bash\n", "        shell: sh\n", "main warning ceiling must retain exact fail-closed execution"),
+            ("lint", None, "          fetch-depth: 2\n", "          fetch-depth: 1\n", "main warning baseline comparison requires the base commit checkout"),
+            ("lint", "Install Rust toolchain", '"1.94.1"', '"1.94.0"', "main warning ceiling requires the measured toolchain"),
+        )
+        self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, cases)
+
+    def test_hardening_rejection_catalog_main_and_nightly_tests(self) -> None:
+        test_non_lib = "test_non_lib"
+        cases = (
+            (test_non_lib, "Non-lib tests and doctests", "        shell: bash\n", "        shell: sh\n", "job test_non_lib must retain the exact non-lib tests and doctests step"),
+            (test_non_lib, None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "job test_non_lib must cap concurrent Cargo builds at two"),
+            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in the main self-hosted job"),
+            ("rust_tests", None, None, "", "job rust_tests must exist in both workflows"),
+            ("rust_tests", None, "    needs: rust_build\n", "    needs: [rust_build]\n", "main rust_tests must keep needs"),
+            ("rust_build", None, "--retry-mode all-once", "--retry-mode policy", "main rust_build must retain the full sweep job"),
+            ("rust_build", "Upload nextest baseline", "          retention-days: 14\n", "          retention-days: 3\n", "main rust_build must upload the plan as nextest-baseline for 14 days"),
+            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --lib\n", "only rust_build, rust_tests and test_evidence may run the main lib tests"),
+        )
+        self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, cases)
+        self.assert_hardening_workflow_edits_rejected(NIGHTLY_WORKFLOW, (
+            ("rust_build", None, "--retry-mode policy", "--retry-mode all-once", "nightly rust_build must retain the full sweep job"),
+            ("dashboard", None, "    steps:\n", "    steps:\n      - run: cargo test --lib\n", "nightly lib tests run only in rust_build, rust_tests, test_evidence"),
+        ))
+
+    def test_hardening_rejection_catalog_windows_warm(self) -> None:
+        job = "windows_cache_warm"
+        warm = WARM_WORKFLOW.read_text(encoding="utf-8")
+        cases = (
+            (None, None, job_block(warm, job), "  other:\n    runs-on: windows-latest\n", "job windows_cache_warm is missing"),
+            (None, None, "  workflow_dispatch:\n", "", "triggers must be exactly push, schedule and workflow_dispatch"),
+            (None, None, "      - main\n", "      - other\n", "push must run on main only, filtered by paths alone"),
+            (None, None, "      - Cargo.lock\n", "", "push paths must be exactly"),
+            (None, None, "30 16 * * *", "0 16 * * *", "must keep exactly one daily schedule"),
+            (None, None, "  SCCACHE_GHA_RW_MODE: READ_WRITE\n", "  SCCACHE_GHA_RW_MODE: READ_ONLY\n", "sccache must write the shared GHA cache"),
+            (None, None, "  CARGO_TERM_COLOR: always\n", "  CARGO_TERM_COLOR: never\n", "workflow CARGO/RUST env must equal"),
+        )
+        self.assert_hardening_workflow_edits_rejected(WARM_WORKFLOW, cases)
+
+    def test_hardening_rejection_catalog_windows_warm_jobs(self) -> None:
+        job = "windows_cache_warm"
+        cases = (
+            (job, None, '      CARGO_PROFILE_DEV_DEBUG: "0"\n', '      CARGO_PROFILE_DEV_DEBUG: "1"\n', "env must equal check_fast_cross_os"),
+            (job, "Provision Python 3.11", '"3.11"', '"3.12"', "setup steps before the compile must equal check_fast_cross_os"),
+            (job, "cargo check", "        shell: bash\n", "        shell: sh\n", "compile step shell/env must equal check_fast_cross_os"),
+            (job, "cargo check", "cargo check --workspace --all-targets", "cargo check --workspace", "cargo check must equal check_fast_cross_os"),
+            (job, "Cache Cargo dependencies", "          save-if:", "          unused:", "rust-cache must save the shared key from main only"),
+            (job, "Build lib test binary", " --no-run", "", "must build exactly check + lib test binary without running tests"),
+            (job, None, "    continue-on-error: true\n", "    continue-on-error: true\n    if: false\n", "must not gate or depend on other jobs"),
+            (job, None, "    continue-on-error: true\n", "    continue-on-error: false\n", "must stay advisory"),
+            (job, None, "    runs-on: windows-latest\n", "    runs-on: ubuntu-latest\n", "must run on windows-latest"),
+        )
+        self.assert_hardening_workflow_edits_rejected(WARM_WORKFLOW, cases)
+        self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, (
+            ("check_fast_cross_os", None, None, "", "ci-pr.yml job check_fast_cross_os is missing"),
+        ))
+        self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, (
+            (None, None, "jobs:\n", "jobs:\n  windows_cache_warm:\n    runs-on: windows-latest\n", "a second warm would double the Windows minutes"),
+        ))
 
     def test_hardening_rejects_routing_outside_repository_hosted_runner_policy(self) -> None:
         pr_workflow = PR_WORKFLOW.read_text(encoding="utf-8")
@@ -2772,7 +3095,7 @@ jobs:
         self.assertIn("job IDs must be strings", result.stderr)
         self.assertIn("non-string YAML job keys", result.stderr)
 
-    def test_hardening_rejects_yaml_11_booleanish_plain_job_keys(self) -> None:
+    def test_hardening_rejection_catalog_yaml_11_job_keys(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         for key in ("yes", "no", "on", "off", "true", "false", "y", "n"):
             with self.subTest(key=key):
@@ -2788,12 +3111,11 @@ jobs:
                     probe + "  required_contexts:\n",
                     1,
                 )
-                result = self.run_hardening_fixture(mutated)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertRegex(
-                    result.stderr,
-                    r"(?:non-string YAML job keys|ambiguous YAML plain job keys)",
+                diagnostic = (
+                    f"ambiguous YAML plain job keys must be quoted or renamed: {json.dumps(key)}"
+                    if key in ("y", "n") else "non-string YAML job keys"
                 )
+                self.assert_hardening_fixture_rejected(diagnostic, mutated)
         quoted = workflow.replace(
             "  required_contexts:\n",
             '  "yes":\n    name: quoted-key probe\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n\n  required_contexts:\n',
@@ -2818,14 +3140,6 @@ jobs:
                 self.assertNotEqual(mutated, workflow)
                 result = self.run_hardening_fixture(mutated)
                 self.assertEqual(result.returncode, 1, result.stderr)
-
-    def test_hardening_rejects_workflow_symlink(self) -> None:
-        result = self.run_hardening_fixture(
-            PR_WORKFLOW.read_text(encoding="utf-8"),
-            workflow_symlinks={"linked.yaml": "ci-pr.yml"},
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("linked.yaml must not be a symlink", result.stderr)
 
     def test_nightly_notification_suite_is_executable_and_failure_is_fatal(self) -> None:
         aggregate = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text()

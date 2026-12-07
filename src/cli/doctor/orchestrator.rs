@@ -45,22 +45,17 @@ pub(crate) struct DoctorOptions {
     pub(crate) artifact_path: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CheckGroup {
-    Core,
-    ProviderRuntime,
-    OptionalConnectors,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum CheckGroup {
+        Core => "core",
+        ProviderRuntime => "provider_runtime",
+        OptionalConnectors => "optional_connectors",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl CheckGroup {
-    fn as_str(self) -> &'static str {
-        match self {
-            CheckGroup::Core => "core",
-            CheckGroup::ProviderRuntime => "provider_runtime",
-            CheckGroup::OptionalConnectors => "optional_connectors",
-        }
-    }
-
     fn default_subsystem(self) -> &'static str {
         match self {
             CheckGroup::Core => "server",
@@ -70,22 +65,15 @@ impl CheckGroup {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CheckStatus {
-    Pass,
-    Warn,
-    Fail,
-}
-
-impl CheckStatus {
-    fn as_str(self) -> &'static str {
-        match self {
-            CheckStatus::Pass => "pass",
-            CheckStatus::Warn => "warn",
-            CheckStatus::Fail => "fail",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum CheckStatus {
+        Pass => "pass",
+        Warn => "warn",
+        Fail => "fail",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 #[derive(Clone)]
 struct Check {

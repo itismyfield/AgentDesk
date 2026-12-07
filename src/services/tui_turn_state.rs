@@ -32,24 +32,18 @@ pub use self::tool_open::{
     ToolCalls, latest_provider_record_unix_nanos_widening, provider_tool_calls,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TuiTurnState {
-    Idle,
-    Streaming,
-    UserSubmitted,
-    Unknown,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TuiTurnState {
+        Idle => "idle",
+        Streaming => "streaming",
+        UserSubmitted => "user_submitted",
+        Unknown => "unknown",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl TuiTurnState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Streaming => "streaming",
-            Self::UserSubmitted => "user_submitted",
-            Self::Unknown => "unknown",
-        }
-    }
-
     pub fn is_busy(self) -> bool {
         matches!(self, Self::Streaming | Self::UserSubmitted)
     }

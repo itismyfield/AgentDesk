@@ -152,11 +152,7 @@ pub(super) struct Sinks<'a> {
     #[cfg(unix)]
     pub(super) e2e_cells: &'a mut super::super::e2e_cells::E2eCells,
     #[cfg(unix)]
-    pub(super) degraded_reasons: &'a mut Vec<String>,
-    #[cfg(unix)]
-    pub(super) expired_relay_ledgers: &'a mut Vec<String>,
-    #[cfg(unix)]
-    pub(super) status: &'a mut HealthStatus,
+    pub(super) relay_polarity: super::relay_probe::RelayPolaritySinks<'a>,
     pub(super) mailbox_entries: &'a mut Vec<MailboxHealthSnapshot>,
     pub(super) read_failures: &'a mut Vec<MailboxReadFailure>,
 }
@@ -182,11 +178,7 @@ pub(super) async fn channel_entries<'s>(
         #[cfg(unix)]
         e2e_cells,
         #[cfg(unix)]
-        degraded_reasons,
-        #[cfg(unix)]
-        expired_relay_ledgers,
-        #[cfg(unix)]
-        status,
+        mut relay_polarity,
         mailbox_entries,
         read_failures,
     } = sinks;
@@ -266,23 +258,22 @@ pub(super) async fn channel_entries<'s>(
                 session.inflight.as_ref(),
             ),
         });
-        // The verdict is composed and applied to the polarity in the parent, a judgment consumer.
         #[cfg(unix)]
-        let relay_verdict = super::ChannelRelayVerdict::compose(
-            super::ChannelVerdictInput {
+        let relay_verdict = super::relay_probe::ChannelRelayVerdict::compose(
+            super::relay_probe::ChannelVerdictInput {
                 registry,
-                provider: &entry.name,
+                entry,
                 provider_kind: provider_kind.as_ref(),
                 channel,
                 session: &session,
+                mailbox: snapshot,
                 relay_health: &relay_health,
                 executor_witness,
                 governs: composite_governs_polarity && !o_owned_channels.contains(&channel.get()),
             },
             e2e_cells,
-            degraded_reasons,
-            expired_relay_ledgers,
-            status,
+            tmux,
+            &mut relay_polarity,
         );
         // #5736: this gate is the PAYLOAD boundary, not the judgement one.
         // The polarity pass above now runs on both builds; while it sat
