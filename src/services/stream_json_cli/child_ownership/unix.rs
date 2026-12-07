@@ -338,7 +338,7 @@ impl Guardian {
             return Err(io::Error::last_os_error());
         }
         let info = fs::symlink_metadata(&fifo)?;
-        let mut child = Command::new("/bin/sh")
+        let child = Command::new("/bin/sh")
             .args(["-ec", GUARDIAN, "agy-print-guardian"])
             .arg(&fifo)
             .arg(nonce.to_string())
@@ -348,6 +348,20 @@ impl Guardian {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn_reaping()?;
+
+        Self::activate(runtime, stage.path(), nonce, &info, child).inspect_err(|_| {
+            // The guardian's group exists and its exit has not been confirmed.
+            runtime.held.store(true, Ordering::Release);
+        })
+    }
+
+    fn activate(
+        runtime: &'static Runtime,
+        stage: &Path,
+        nonce: Uuid,
+        info: &fs::Metadata,
+        mut child: ReapingChild,
+    ) -> io::Result<Self> {
         let mut ready_pipe = child.stdout.take().expect("guardian readiness pipe");
         let mut poll = libc::pollfd {
             fd: ready_pipe.as_raw_fd(),
@@ -377,12 +391,12 @@ impl Guardian {
             fifo_device: info.dev(),
             fifo_inode: info.ino(),
         };
-        let mut file = File::create(stage.path().join("owner.json"))?;
+        let mut file = File::create(stage.join("owner.json"))?;
         serde_json::to_writer(&mut file, &record)?;
         file.sync_all()?;
-        File::open(stage.path())?.sync_all()?;
+        File::open(stage)?.sync_all()?;
         let path = runtime.directory.join(nonce.to_string());
-        fs::rename(stage.path(), &path)?;
+        fs::rename(stage, &path)?;
         fsync_parent_dir(&path)?;
         writeln!(
             child.stdin.take().expect("guardian activation pipe"),
@@ -432,9 +446,7 @@ pub(super) fn spawn(
         if cancel_requested(cancel) {
             return Err(io::Error::other("agy --print turn cancelled before launch"));
         }
-        let guardian = Guardian::start(runtime).inspect_err(|_| {
-            runtime.held.store(true, Ordering::Release);
-        })?;
+        let guardian = Guardian::start(runtime)?;
         let child = command
             .process_group(guardian.record.pgid)
             .spawn_reaping()?;
