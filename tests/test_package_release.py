@@ -51,6 +51,9 @@ class ReleasePackagingTests(unittest.TestCase):
                 path.write_text("runtime fixture\n", encoding="utf-8")
         for relative in ("scripts/runtime-assets.txt", "scripts/install_runtime_assets.py"):
             shutil.copyfile(ROOT / relative, self.root / relative)
+        guide = Path("prompts/agentdesk-runtime-guide.md")
+        (self.root / guide).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / guide, self.root / guide)
         for args in [["init", "-q"], ["add", "."],
                      ["-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "commit", "-qm", "fixture"]]:
             subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
@@ -195,6 +198,8 @@ class ReleasePackagingTests(unittest.TestCase):
             with self.subTest(source=source):
                 destination = Path(self.temp.name) / (source.name + "-install")
                 self.install_assets(source, destination)
+                guide = Path("prompts/agentdesk-runtime-guide.md")
+                self.assertEqual((destination / guide).read_bytes(), (ROOT / guide).read_bytes())
                 ledger = json.loads((destination / "runtime/install-assets.json").read_text())
                 self.assertEqual(set(ledger), expected)
                 for relative in expected:

@@ -1,11 +1,13 @@
 use anyhow::{Result, anyhow};
 mod agent_start;
+mod automation_inventory;
 mod definition_reads;
 mod execution_modes;
 mod hook;
 pub use hook::{HookClaim, hook_token_hash};
 mod metrics;
 mod observation_values;
+mod pause_resume;
 mod records;
 mod recovery;
 mod retirement;
@@ -324,7 +326,7 @@ impl RoutineStore {
 
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            claimed.push(Self::insert_running_run(&mut tx, candidate, false).await?);
+            claimed.push(Self::insert_scheduled_run(&mut tx, candidate).await?);
         }
 
         tx.commit().await?;
@@ -1374,54 +1376,6 @@ impl RoutineStore {
         kanban_dispatched_obs
     }
 
-    pub async fn fetch_active_routine_automation_inventory(
-        &self,
-        max_items: usize,
-        max_payload_bytes: usize,
-    ) -> Result<Vec<serde_json::Value>> {
-        let limit = (max_items as i64).min(100);
-        let rows = sqlx::query(
-            r#"
-            SELECT script_ref, name, updated_at
-            FROM routines
-            WHERE status <> 'detached'
-            ORDER BY updated_at DESC
-            LIMIT $1
-            "#,
-        )
-        .bind(limit)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("fetch active routine automation inventory: {e}"))?;
-
-        let mut inventory = Vec::with_capacity(rows.len());
-        let mut total_bytes: usize = 0;
-
-        for row in &rows {
-            let script_ref: String = row.try_get("script_ref").unwrap_or_default();
-            let name: String = row.try_get("name").unwrap_or_default();
-            let updated_at: DateTime<Utc> =
-                row.try_get("updated_at").unwrap_or_else(|_| Utc::now());
-
-            let item = serde_json::json!({
-                "pattern_id": format!("{script_ref}:*"),
-                "status": "implemented",
-                "reason": "registered routine",
-                "source_ref": format!("routine:{name}"),
-                "updated_at": updated_at.to_rfc3339(),
-            });
-
-            let bytes = item.to_string().len();
-            if total_bytes + bytes > max_payload_bytes {
-                break;
-            }
-            total_bytes += bytes;
-            inventory.push(item);
-        }
-
-        Ok(inventory)
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub async fn attach_routine(&self, new_routine: NewRoutine) -> Result<RoutineRecord> {
         self.attach_routine_with_execution(new_routine, None, DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT)
@@ -1920,125 +1874,6 @@ impl RoutineStore {
             },
         )
         .await
-    }
-
-    /// Pause an enabled routine; already-paused rows are treated as an
-    /// idempotent success so migrated launchd cutover scripts can safely call
-    /// pause after attaching rows that default to paused.
-    ///
-    /// `next_due_at` is preserved on purpose (#2395). Clearing it here makes
-    /// the resume PATCH-semantics meaningless for routines that only have an
-    /// explicit one-shot `next_due_at` (no `schedule`): after pause/resume
-    /// `{}`, the seeding path could not recover `next_due_at` because there
-    /// is no `schedule` to derive it from. While `paused`, the row is
-    /// excluded from `claim_due_runs` (status = 'enabled' guard), so the
-    /// retained timestamp does not cause spurious dispatches.
-    pub async fn pause_routine(&self, routine_id: &str) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routines
-            SET status = 'paused',
-                pause_reason = $2,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status IN ('enabled', 'paused')
-            "#,
-        )
-        .bind(routine_id)
-        .bind(PAUSE_REASON_MANUAL)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("pause routine {routine_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
-    /// Resume a paused routine.
-    ///
-    /// `next_due_at` follows PATCH semantics (#2395):
-    /// - `None` → leave the existing `next_due_at` column untouched (callers
-    ///   that POST `{}` no longer accidentally null the next-fire timestamp
-    ///   and strand the routine).
-    /// - `Some(Some(ts))` → set `next_due_at = ts`.
-    /// - `Some(None)` → explicitly clear `next_due_at` (manual-only routines).
-    pub async fn resume_routine(
-        &self,
-        routine_id: &str,
-        next_due_at: Option<Option<DateTime<Utc>>>,
-    ) -> Result<bool> {
-        let result = match next_due_at {
-            None => {
-                let mut tx = self
-                    .pool
-                    .begin()
-                    .await
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                let row = sqlx::query(
-                    r#"
-                    SELECT schedule, next_due_at
-                    FROM routines
-                    WHERE id = $1
-                      AND status = 'paused'
-                    FOR UPDATE
-                    "#,
-                )
-                .bind(routine_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-
-                let Some(row) = row else {
-                    return Ok(false);
-                };
-
-                let schedule: Option<String> = row
-                    .try_get("schedule")
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                let existing_next_due_at: Option<DateTime<Utc>> = row
-                    .try_get("next_due_at")
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                if resume_without_next_due_is_invalid(schedule.as_deref(), existing_next_due_at) {
-                    return Err(ResumeRoutineRequiresNextDueAt.into());
-                }
-
-                let result = sqlx::query(
-                    r#"
-                    UPDATE routines
-                    SET status = 'enabled',
-                        pause_reason = NULL,
-                        updated_at = NOW()
-                    WHERE id = $1
-                      AND status = 'paused'
-                    "#,
-                )
-                .bind(routine_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                tx.commit()
-                    .await
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                result
-            }
-            Some(value) => sqlx::query(
-                r#"
-                UPDATE routines
-                SET status = 'enabled',
-                    pause_reason = NULL,
-                    next_due_at = $2,
-                    updated_at = NOW()
-                WHERE id = $1
-                  AND status = 'paused'
-                "#,
-            )
-            .bind(routine_id)
-            .bind(value)
-            .execute(&*self.pool)
-            .await
-            .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?,
-        };
-
-        Ok(result.rows_affected() == 1)
     }
 
     /// Extend the lease for a running routine run.
