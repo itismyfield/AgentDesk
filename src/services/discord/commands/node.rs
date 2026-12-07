@@ -70,15 +70,14 @@ fn intake_routing_enforced(effective: &EffectiveIntakeRoutingConfig) -> bool {
 }
 
 pub(in crate::services::discord) async fn channel_node_override(
-    shared: &Arc<SharedData>,
+    pool: &sqlx::PgPool,
+    provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-) -> Result<Option<String>, String> {
-    let pool = shared.pg_pool.as_ref().ok_or("shared home requires PG")?;
-    let identity = OwnerIdentity::new(shared.provider.as_str(), &channel_id.get().to_string());
+) -> Result<Option<String>, sqlx::Error> {
+    let identity = OwnerIdentity::new(provider.as_str(), &channel_id.get().to_string());
     homes::read(pool, &identity)
         .await
         .map(|row| row.and_then(|preference| preference.home_instance_id))
-        .map_err(|error| format!("shared home read failed: {error}"))
 }
 
 async fn update_channel_node_override(

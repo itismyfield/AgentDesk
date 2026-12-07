@@ -19,7 +19,7 @@ use crate::services::provider_cli::upgrade::{
 };
 use crate::services::provider_cli::{build_retention_set, cleanup_dry_run};
 
-const SUPPORTED_PROVIDERS: &[&str] = &["codex", "claude", "qwen"];
+const SUPPORTED_PROVIDERS: &[&str] = &["codex", "claude"];
 
 #[derive(Args)]
 pub struct ProviderCliArgs {
@@ -31,7 +31,7 @@ pub struct ProviderCliArgs {
 pub enum ProviderCliAction {
     /// Show current registry channels and migration states
     Status {
-        /// Restrict output to a single provider (codex, claude, qwen)
+        /// Restrict output to a single provider (codex, claude)
         provider: Option<String>,
         /// Output raw JSON instead of the default table
         #[arg(long)]
@@ -39,7 +39,7 @@ pub enum ProviderCliAction {
     },
     /// Show what a migration would do without running it
     Plan {
-        /// Provider to plan (codex, claude, qwen)
+        /// Provider to plan (codex, claude)
         provider: String,
     },
     /// [step] Snapshot current binary and run upgrade

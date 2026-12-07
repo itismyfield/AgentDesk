@@ -61,8 +61,6 @@ pub(super) fn provider_from_channel_suffix(channel: &str) -> Option<&'static str
     ProviderKind::from_channel_suffix(channel).and_then(|provider| match provider {
         ProviderKind::Claude => Some("claude"),
         ProviderKind::Codex => Some("codex"),
-        ProviderKind::Qwen => Some("qwen"),
-        ProviderKind::Grok => Some("grok"),
         ProviderKind::Antigravity => Some("antigravity"),
         ProviderKind::Unsupported(_) => None,
     })

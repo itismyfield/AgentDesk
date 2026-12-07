@@ -134,7 +134,12 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
     let methods: Vec<&str> = writes.iter().map(|(method, _)| method.as_str()).collect();
     assert_eq!(
         methods,
-        ["workspace.create", "pane.send_input"],
+        [
+            "workspace.create",
+            "workspace.report_metadata",
+            "workspace.rename",
+            "pane.send_input"
+        ],
         "{writes:?}"
     );
     assert_launch_typed_its_script(&rig, &tmux);

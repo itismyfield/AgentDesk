@@ -437,7 +437,7 @@ pub fn spawn_turn_bridge_with_pin(
         resume_pin_tests::after_bridge_capture(channel_id).await;
         // #3813: observation-only bridge latency spans share `turn_start`.
         let mut bridge_spans = BridgeLatencySpans::starting_at(turn_start);
-        // #3805: pinned panel epoch; create bumps it and completion proves it.
+        // Pin the panel epoch. Panel creation advances it, and completion verifies it.
         let mut status_panel_generation = inflight_state.status_panel_generation;
         inflight_state.long_running_placeholder_active = false;
         let (mut resumed_placeholder_clear_applied, mut entry_was_rowless) = (false, false);

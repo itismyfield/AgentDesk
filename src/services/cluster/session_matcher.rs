@@ -15,7 +15,7 @@
 //! ```
 //!
 //! - `provider_id` is the lowercase provider registry id (`claude`, `codex`,
-//!   `opencode`, `qwen`).
+//!   `antigravity`).
 //! - `sanitized_channel` is the Discord channel name (or stable channel
 //!   identifier) with non-alphanumeric / non-`-_` characters replaced by `-`,
 //!   then prefix-truncated to 44 bytes. A trailing `-t{thread_id}` suffix is
@@ -471,7 +471,7 @@ pub fn expected_rollout_path_for(session_name: &str) -> String {
 /// changes — the registry stays the single source of truth.
 ///
 /// **Important**: AgentDesk-managed panes foreground the `agentdesk` tmux
-/// wrapper (a tmux-wrapper / codex-tmux-wrapper / qwen-tmux-wrapper
+/// wrapper (a tmux-wrapper / codex-tmux-wrapper
 /// subcommand), so `#{pane_current_command}` reports `agentdesk` rather than
 /// the provider binary even though the provider is alive as a child process.
 /// Use [`is_agentdesk_managed_wrapper_command`] to detect that case before
@@ -508,7 +508,7 @@ pub fn detect_provider_from_pane_command(pane_cmd: &str) -> Option<ProviderKind>
 
 /// Returns true when the pane current command looks like the AgentDesk binary
 /// itself — i.e. the pane is running one of the managed tmux-wrapper
-/// subcommands (`tmux-wrapper`, `codex-tmux-wrapper`, `qwen-tmux-wrapper`,
+/// subcommands (`tmux-wrapper`, `codex-tmux-wrapper`,
 /// etc.). In that case the pane's *foreground* process is a wrapper and the
 /// provider lives as a child; the matcher trusts the session-name-encoded
 /// provider for these.

@@ -1414,6 +1414,8 @@ mod relayerless_claim_tests {
     use crate::services::discord::session_relay_sink::tests::idle_relay_harness::{
         IdleRelayHarness, PAYLOAD, live_watcher,
     };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::time::Duration;
 
     fn enable_session_bound_delivery() {
         let health = Arc::new(crate::services::discord::health::HealthRegistry::new());
@@ -1465,21 +1467,13 @@ mod relayerless_claim_tests {
         )
     }
 
-    /// `row` as if its last update was `secs` ago.
-    fn aged(row: &inflight::InflightTurnState, secs: i64) -> inflight::InflightTurnState {
-        let mut row = row.clone();
-        let then = chrono::Local::now() - chrono::Duration::seconds(secs);
-        row.updated_at = then.format("%Y-%m-%d %H:%M:%S").to_string();
-        row
-    }
-
     fn row(channel: ChannelId) -> inflight::InflightTurnState {
         inflight::load_inflight_state(&ProviderKind::Claude, channel.get()).expect("claimed row")
     }
 
     /// The watcher, on an alias of the transcript, dies between the owner decision and the save.
     /// The pinned reclaim recovers the row; the idle relay waits the 300 s age, then sends once.
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     async fn watcher_lost_between_owner_decision_and_save_is_sent_once_after_the_age() {
         let root = tempfile::tempdir().expect("isolated inflight root");
         let _env = crate::config::set_agentdesk_root_for_test(root.path());
@@ -1504,11 +1498,11 @@ mod relayerless_claim_tests {
             let shared = shared.clone();
             async move { claim(&shared, channel, tmux, 6_210_105).await }
         });
-        entered.notified().await;
+        await_within(entered.notified(), WAIT_CAP).await;
         assert!(shared.tmux_watchers.remove(&channel).is_some());
         cancel.store(true, Ordering::Release);
         resume.notify_one();
-        let claim = claiming.await.expect("claim task");
+        let claim = await_within(claiming, WAIT_CAP).await.expect("claim task");
         assert!(claim.claimed);
         assert_eq!(
             claim.relay_owner,
@@ -1520,7 +1514,7 @@ mod relayerless_claim_tests {
         let mut transcript = std::fs::read(&harness.transcript).expect("transcript");
         transcript.extend_from_slice(PAYLOAD.as_bytes());
         std::fs::write(&harness.transcript, &transcript).expect("turn output");
-        tokio::time::sleep(std::time::Duration::from_millis(11_000)).await;
+        harness.scan_without_enqueue(Duration::from_secs(11)).await;
         assert!(harness.sent().is_empty(), "black-holed until reclaimed");
 
         assert_eq!(
@@ -1529,30 +1523,22 @@ mod relayerless_claim_tests {
         );
         let reclaimed = row(channel);
         assert_eq!(reclaimed.effective_relay_owner_kind(), RelayOwnerKind::None);
-        let stale =
-            |secs| inflight::ownerless_external_input_inflight_is_stale(&aged(&reclaimed, secs));
+        let updated =
+            inflight::parse_updated_at_unix(&reclaimed.updated_at).expect("row timestamp");
+        let stale = |secs| {
+            inflight::ownerless_external_input_inflight_is_stale_at(&reclaimed, updated + secs)
+        };
         assert!(
             !stale(0) && !stale(295) && stale(301),
             "300 s ownerless age"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(2_000)).await;
+        harness.scan_without_enqueue(Duration::from_secs(2)).await;
         assert!(
             harness.sent().is_empty(),
             "a fresh reclaimed row waits for the age"
         );
 
-        // Age the row past the threshold, as 300 s of quiet would.
-        let path = root.path().join(format!(
-            "runtime/discord_inflight/claude/{}.json",
-            channel.get()
-        ));
-        std::fs::write(
-            &path,
-            serde_json::to_string_pretty(&aged(&reclaimed, 301)).unwrap(),
-        )
-        .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(3_000)).await;
-        let sent = harness.sent();
+        let sent = harness.reclaimed_frames(Duration::from_secs(301)).await;
         assert_eq!(sent.len(), 1, "exactly one send: {sent:?}");
         assert_eq!(sent[0].relay_range, Some((start, transcript.len() as u64)));
         harness.stop().await;

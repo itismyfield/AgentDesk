@@ -103,7 +103,7 @@ applied=
 if [ -f "$d/pinned" ] && [ "$2" = if-shell ]; then
   case "$7" in
     paste-buffer\ *) set -- "$1" paste-buffer ;;
-    send-keys\ *) set -- "$1" send-keys Enter ;;
+    send-keys\ *) key=${7%% ;*}; set -- "$1" send-keys "${key##* }" ;;
     *) exit 1 ;;
   esac
   applied=PINNED_KEY_APPLIED
@@ -129,7 +129,9 @@ display-message) for last do :; done
   case "$last" in
     '#{pane_dead}'|'#{pane_in_mode}') echo 0 ;;
     '#{pid} #{session_id} #{window_id} #{pane_id} #{pane_pid}')
-      if [ -f "$d/pinned" ]; then echo '101 $1 @1 %1 102'; else echo 1; fi ;;
+      if [ -f "$d/replacement" ]; then echo '101 $1 @1 %2 103'
+      elif [ -f "$d/pinned" ]; then echo '101 $1 @1 %1 102'
+      else echo 1; fi ;;
     *) echo 1 ;;
   esac ;;
 capture-pane) [ ! -f "$d/capture_fail" ] || exit 1; cat "$d/screen"; if [ -f "$d/next_screen" ]; then mv "$d/next_screen" "$d/screen"; fi ;;
@@ -774,12 +776,25 @@ fn fresh_swallowed_enter_preserves_payload_and_never_retries() {
         };
         assert!(result.is_ok(), "managed={managed}: {result:?}");
         wait("swallowed-enter", || root.join("swallowed").exists());
-        std::thread::sleep(Duration::from_millis(300));
+        // Submission has returned. Send a marker through the same pane input stream so
+        // the renderer has recorded every preceding byte when the marker arrives.
+        let barrier = "[fixture input barrier]";
+        f.tmux(&["send-keys", "-t", &format!("={name}:"), "-l", barrier]);
+        let received = root.join("received");
+        wait("pane input barrier", || {
+            fs::read(&received).is_ok_and(|bytes| bytes.ends_with(barrier.as_bytes()))
+        });
         assert_eq!(events(&root), ["paste", "Enter"], "managed={managed}");
         assert_eq!(fs::read_to_string(root.join("body")).unwrap(), PROMPT);
-        let sent = [b"\x1b[200~".as_slice(), PROMPT.as_bytes(), b"\x1b[201~\r"].concat();
+        let sent = [
+            b"\x1b[200~".as_slice(),
+            PROMPT.as_bytes(),
+            b"\x1b[201~\r",
+            barrier.as_bytes(),
+        ]
+        .concat();
         assert_eq!(
-            fs::read(root.join("received")).unwrap(),
+            fs::read(&received).unwrap(),
             sent,
             "managed={managed}: one paste and one Enter, no cleanup key"
         );

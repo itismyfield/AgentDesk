@@ -332,6 +332,15 @@ mod retired_selector {
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
             let seeded = seeded(&rig, REPLACED, herdr::HostedState::Bound).await;
+            seeded
+                .shared
+                .core
+                .lock()
+                .await
+                .sessions
+                .get_mut(&seeded.channel)
+                .unwrap()
+                .session_id = Some("stale-memory-selector".into());
             rig.restore_shell();
 
             let report = seeded.clear().await;
@@ -342,6 +351,19 @@ mod retired_selector {
             assert_eq!(herdr::row(&seeded.pool, &seeded.key).await, retired());
             assert!(seeded.take_clear_flag().await, "the clear set its flag");
             assert_eq!(seeded.selected().await, None, "the next input starts fresh");
+            let (_, boundary) =
+                crate::db::session_transcripts::fetch_recent_channel_prompt_context(
+                    &seeded.pool,
+                    &seeded.channel.get().to_string(),
+                    3,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                boundary.unwrap().previous_session.unwrap().session_id,
+                SELECTOR
+            );
+            assert!(!report.reply().contains(SELECTOR));
             seeded.done().await;
         });
     }

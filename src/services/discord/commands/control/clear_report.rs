@@ -43,6 +43,7 @@ pub(in crate::services::discord) struct ClearReport {
     pub(super) transition_busy: bool,
     pub(super) stop_unconfirmed: bool,
     pub(super) end_unconfirmed: bool,
+    pub(super) previous_session_unconfirmed: bool,
     /// The waiting messages the clear discarded; `None` when the mailbox could not say.
     pub(super) discarded: Option<BTreeSet<MessageId>>,
 }
@@ -68,11 +69,19 @@ impl ClearReport {
         let busy = self.transition_busy.then_some(busy_message);
         let stop = self.stop_unconfirmed.then_some(STOP_UNCONFIRMED);
         let end = self.end_unconfirmed.then_some(END_UNCONFIRMED);
-        let causes: Vec<&str> = [kept, saved, busy, stop, end]
+        let previous = self
+            .previous_session_unconfirmed
+            .then_some("직전 세션 식별값을 확인하지 못했어요.");
+        let causes: Vec<&str> = [kept, saved, busy, stop, end, previous]
             .into_iter()
             .flatten()
             .collect();
         (!causes.is_empty()).then(|| format!("⚠️ {}", causes.join(" ")))
+    }
+
+    pub(super) fn note_previous_session_error(&mut self, error: &str) {
+        tracing::warn!(%error, "clear could not capture the previous provider session");
+        self.previous_session_unconfirmed = true;
     }
 
     /// The cleared notice, the discarded count, and the warning line under them.

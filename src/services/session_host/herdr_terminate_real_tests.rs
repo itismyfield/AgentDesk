@@ -729,6 +729,7 @@ pub(crate) fn control(real: &mut Real, label: &str) -> String {
     let request = HerdrCreateRequest {
         endpoint: real.launch_endpoint(),
         label: label.into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
         cwd: real.work(label),
         command: "/bin/sleep 3600".into(),
         restore_off_witness: witness,

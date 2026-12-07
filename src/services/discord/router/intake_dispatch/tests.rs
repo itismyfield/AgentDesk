@@ -442,6 +442,7 @@ async fn queued_foreign_owner_forwards_without_local_body_pg() {
         QueuedAdmissionDisposition::Admitted(admitted) => admitted,
         QueuedAdmissionDisposition::Deferred
         | QueuedAdmissionDisposition::RejectedNonPortableAttachment
+        | QueuedAdmissionDisposition::RejectedWriterStartup
         | QueuedAdmissionDisposition::ConsumedToHold
         | QueuedAdmissionDisposition::ClosedDecision
         | QueuedAdmissionDisposition::RejectedRestore => {

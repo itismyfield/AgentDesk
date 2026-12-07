@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
-use crate::services::herdr_launch::{clear_epoch, workspace_marker};
+use crate::services::herdr_launch::clear_epoch;
 use crate::services::session_host::{HostCreate, HostKind, host_for};
 
 fn nonce(provider: &str) -> String {
@@ -8,7 +8,7 @@ fn nonce(provider: &str) -> String {
 }
 
 pub(super) fn label(provider: &str) -> String {
-    workspace_marker(&format!("adk-t19-{provider}"), &nonce(provider))
+    format!("adk-t19-{provider}")
 }
 
 pub(super) fn create(
@@ -23,7 +23,7 @@ pub(super) fn create(
         provider: provider.into(),
         discord_token_hash: "w1-fixture".into(),
         channel_id: "1479671301387059404".into(),
-        logical_key: format!("adk-t19-{provider}"),
+        logical_key: label(provider),
         owner_node: endpoint.execution_node.clone(),
         runtime_root: server.dir.display().to_string(),
     };
@@ -31,7 +31,8 @@ pub(super) fn create(
     let permit = launching.scope_for_test().effect_permit_for_test().unwrap();
     let request = HerdrCreateRequest {
         endpoint,
-        label: workspace_marker(&owner.logical_key, &nonce(provider)),
+        label: owner.logical_key.clone(),
+        nonce: nonce(provider),
         cwd: server.dir.join("work"),
         command: format!("/bin/sh {}", script.display()),
         restore_off_witness: witness,

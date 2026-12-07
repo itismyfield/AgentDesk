@@ -276,14 +276,14 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
 }
 
 /// Refuses every row so the read stays on heartbeats and never probes or captures tmux.
-fn refuse_host<'a>(
-    _: &'a sqlx::PgPool,
-    _: Option<&'a str>,
-    _: Option<&'a str>,
-    _: &'a str,
-    _: &'a str,
-) -> futures::future::BoxFuture<'a, Option<String>> {
-    Box::pin(async { Some("test host".to_string()) })
+fn refuse_host(
+    _: crate::db::dispatched_sessions::hosted_execution::HostedLookup,
+    _: Option<&str>,
+    _: Option<&str>,
+    _: &str,
+    _: &str,
+) -> Option<String> {
+    Some("test host".to_string())
 }
 
 async fn seed_session(
@@ -316,7 +316,7 @@ async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Va
     for (key, status, thread, age) in seed {
         seed_session(&pool, key, status, *thread, *age).await;
     }
-    let status =
+    let (status, _) =
         crate::services::agents::turn::load_agent_turn_status_pg(&pool, "turn-agent", refuse_host)
             .await
             .unwrap_or_else(|_| panic!("turn status"));
@@ -327,6 +327,73 @@ async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Va
 
 const MAIN: &str = "remote-i8489:AgentDesk-claude-adk-cc";
 const THREAD: &str = "remote-i8489:AgentDesk-claude-adk-cc-t1489000000000000001";
+
+#[tokio::test(flavor = "current_thread")]
+async fn turn_status_pg_queries_do_not_grow_with_session_history() {
+    use crate::server::routes::stats::memento_feedback_stats_pg_tests::count_statements;
+    use crate::services::provider::ProviderKind;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use adk_discord::services::discord::inflight::o_seed_observation::Guard;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (pg_db, pool) = postgres().await;
+    let agent = "turn-agent";
+    let channel = 1_479_671_302_387_068_400;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        agent,
+        Some(&channel.to_string()),
+        None,
+    )
+    .await;
+    seed_session(&pool, MAIN, "idle", None, 5).await;
+    let host_reads = Guard::new(&ProviderKind::Claude, channel);
+    let state = state(pool.clone());
+    let read = || {
+        await_within(
+            super::agent_turn(State(state.clone()), Path(agent.into())),
+            WAIT_CAP,
+        )
+    };
+    let (single, single_queries) = count_statements(read()).await;
+    let single_host_reads = host_reads.snapshot().readonly_inflight_load_calls;
+
+    sqlx::query(
+        "INSERT INTO sessions (session_key, agent_id, provider, status, last_heartbeat)
+         SELECT 'remote-history:AgentDesk-claude-old-' || n, $1, 'claude',
+                CASE WHEN n % 2 = 0 THEN 'disconnected' ELSE 'turn_active' END,
+                NOW() - INTERVAL '1 hour'
+         FROM generate_series(1, 803) AS n",
+    )
+    .bind(agent)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (with_history, history_queries) = count_statements(read()).await;
+    let history_host_reads = host_reads.snapshot().readonly_inflight_load_calls - single_host_reads;
+    pool.close().await;
+    pg_db.drop().await;
+
+    let (status, Json(single)) = single.unwrap();
+    let (history_status, Json(with_history)) = with_history.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history_status, status);
+    assert_eq!(single["session_key"], MAIN);
+    assert_eq!(with_history, single);
+    assert!(single_queries > 0, "SQL statements were not observed");
+    assert_eq!(
+        history_queries, single_queries,
+        "SQL round trips grew for 804 sessions"
+    );
+    assert!(
+        single_host_reads > 0,
+        "host evidence reads were not observed"
+    );
+    assert_eq!(
+        history_host_reads, single_host_reads,
+        "inflight host evidence reads grew for 804 sessions"
+    );
+}
 
 /// The turn status lists every working session, so concurrent channel and thread turns all show.
 #[tokio::test(flavor = "current_thread")]

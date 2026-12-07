@@ -162,6 +162,8 @@ pub struct HerdrTurn<'a> {
     pub force_fresh: bool,
     pub system_prompt: Option<&'a str>,
     pub model: Option<&'a str>,
+    /// The saved ultra choice takes effect when a Herdr pane starts.
+    pub effort: Option<&'a str>,
     /// The hook receiver a launch reports to; only a launch needs it.
     pub hook_endpoint: Option<String>,
     pub cancel: Option<Arc<CancelToken>>,

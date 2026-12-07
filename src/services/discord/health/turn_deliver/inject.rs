@@ -46,9 +46,6 @@ use tokio::sync::OwnedMutexGuard;
 /// once per process: `external` or `all` opens it for any turn holder; anything else keeps it off.
 pub(crate) const INJECT_ENV: &str = "ADK_BUSY_INJECT";
 
-#[cfg(all(test, unix))]
-pub(super) const EARLIER_DRAIN_CHANNELS: std::ops::Range<u64> = 7_510_011..7_510_017;
-
 pub(super) const HOLDER_CHANGED: &str = "holder_changed";
 pub(super) const INPUT_IN_FLIGHT: &str = "input_in_flight";
 const MAILBOX_UNAVAILABLE: &str = "mailbox_unavailable";
@@ -480,6 +477,15 @@ pub(crate) async fn attempt(
     request: &HumanInputRequest,
     origin: Origin,
 ) -> InjectAttempt {
+    attempt_with_timing(shared, request, origin, &busy_inject::TIMING).await
+}
+
+pub(super) async fn attempt_with_timing(
+    shared: &Arc<SharedData>,
+    request: &HumanInputRequest,
+    origin: Origin,
+    timing: &'static busy_inject::Timing,
+) -> InjectAttempt {
     let origin = match catch_up_race::own_queued_head(shared, request, origin).await {
         Ok(attempt) => return attempt,
         Err(origin) => origin,
@@ -547,7 +553,7 @@ pub(crate) async fn attempt(
         reply,
     };
     // The owner outlives a cancelled request: it settles the reservation and any handback itself.
-    match tokio::spawn(owner.run(target, input.clone())).await {
+    match tokio::spawn(owner.run(target, input.clone(), timing)).await {
         Ok(attempt) => attempt,
         // The owner panicked; its reservation is an orphan and its paste is unknown.
         Err(_) => {
@@ -586,10 +592,15 @@ struct Owner {
 }
 
 impl Owner {
-    async fn run(self, target: Target, input: Arc<Input>) -> InjectAttempt {
+    async fn run(
+        self,
+        target: Target,
+        input: Arc<Input>,
+        timing: &'static busy_inject::Timing,
+    ) -> InjectAttempt {
         let channel = self.channel_id.get();
         let provider = self.provider.as_str().to_string();
-        let result = self.run_inner(target, input).await;
+        let result = self.run_inner(target, input, timing).await;
         let (outcome, reason, head_state) = result.queued_report();
         tracing::info!(
             channel_id = channel,
@@ -603,7 +614,12 @@ impl Owner {
         result
     }
 
-    async fn run_inner(self, target: Target, input: Arc<Input>) -> InjectAttempt {
+    async fn run_inner(
+        self,
+        target: Target,
+        input: Arc<Input>,
+        timing: &'static busy_inject::Timing,
+    ) -> InjectAttempt {
         let Owner {
             shared,
             provider,
@@ -662,6 +678,7 @@ impl Owner {
                         &transcript,
                         turn_id,
                         &input,
+                        timing,
                     ),
                     Some(native) => {
                         let target = (session.as_str(), transcript.as_path(), native.as_str());
@@ -796,6 +813,7 @@ fn run(
         turn_id,
         input,
         false,
+        &busy_inject::TIMING,
     )
 }
 
@@ -806,8 +824,9 @@ fn run_received(
     transcript: &std::path::Path,
     turn_id: Option<String>,
     input: &Input,
+    timing: &busy_inject::Timing,
 ) -> InjectAttempt {
-    run_with(pane, (session, transcript), turn_id, input, true)
+    run_with(pane, (session, transcript), turn_id, input, true, timing)
 }
 
 fn run_with(
@@ -816,6 +835,7 @@ fn run_with(
     turn_id: Option<String>,
     input: &Input,
     received: bool,
+    timing: &busy_inject::Timing,
 ) -> InjectAttempt {
     if let Some(herdr) = herdr {
         return herdr::run(herdr, session, transcript, turn_id, input);
@@ -838,17 +858,6 @@ fn run_with(
             busy_inject::inject_report_any_turn
         } else {
             busy_inject::inject_report
-        };
-        let timing = &busy_inject::TIMING;
-        #[cfg(all(test, unix))]
-        let timing = if EARLIER_DRAIN_CHANNELS.contains(&input.channel) {
-            &busy_inject::Timing {
-                confirm_window: std::time::Duration::from_millis(750),
-                confirm_poll: std::time::Duration::from_millis(20),
-                ..busy_inject::TIMING
-            }
-        } else {
-            timing
         };
         let report = report(pane, &request, Some(input.channel), timing);
         if !received {

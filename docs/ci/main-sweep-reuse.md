@@ -1,0 +1,67 @@
+# Reusing a full CI sweep
+
+CI PR runs the full Linux lib inventory and the same non-lib and ClaudeBinary
+doctest commands as CI Main when Rust tests are required. PRs targeting main
+and PRs from `land/` use one wave of 12 workers. Other PRs can still run the
+scope wave first. Eligible first attempts disable input-based skips for script
+self-tests and publish the audited plan and worker records under the tested
+tree SHA. GitHub must report a successful audit, an upload receipt, and green
+build, worker, non-lib, lint and script shard jobs before CI can use a proof.
+
+## CI PR
+
+The checkout must be the event's synthetic merge commit with the event base
+and head as its parents. The tested tree and the comparison base tree both
+have to match a successful first attempt from the same repository. A
+comparison base can have a different commit SHA with the same contents.
+For example, a stacked PR can rebase onto a squash merge of its lower PR.
+
+A prior run of the same PR and head branch can also supply PR-only results
+when both head trees match and each head is based on its corresponding base.
+CI PR still checks the current PR cap and pinned gate wiring. It also keeps
+the existing macOS compile and Win32 build-token paths. A source from CI Main
+or another PR supplies the Linux lib and non-lib sweep only. The current PR
+still builds the archive and runs the base comparison, lint, script shards,
+and applicable PR-specific checks. A reuse hit publishes no new sweep proof.
+
+Fork runs, reruns, and changes to protected CI paths take the normal route.
+Incomplete, expired, or inconsistent evidence and API failures also take
+that route.
+
+## CI Main
+
+On a push to main, the verifier checks that GitHub associates the landed
+commit with a unique merged PR from the same repository. It checks the
+landed tree and pre-push main tree against the tested commit and its first
+parent. A completed original sweep can also be found by tree when the merged
+PR reused an earlier result.
+
+CI Main independently audits the first-attempt worker records as data. It
+checks the landed user feature map and publishes one `nextest-reused` bundle
+before skipping the normal sweep. The bundle records the original execution
+identity, binds the inventory baseline to the landed SHA, and keeps the
+original JUnit timings. The baseline is retained for 14 days, and timing
+lookup uses the last seven days. Base comparison keeps its exact-SHA lookup,
+base rebuild and first-parent ancestor fallback. Commit-specific optional
+release census evidence remains tied to the run that produced it.
+
+A cache miss or unsuccessful bundle upload selects the regular CI Main
+sweep. Dispatch and reruns also use the regular sweep. A successful reused
+run gives deployment the normal CI Main result.
+
+## Rollout measurement
+
+For the first stacked rebase and the next five landing PRs, record the PR
+and CI Main run IDs, reuse mode, lookup duration, workflow start and
+completion times, merge time and deployment `DEPLOY_BEGIN` time. Count
+hits over eligible first attempts in each workflow. Use the required judge
+log for a full PR hit, skipped workers with verified proof for a sweep-only
+hit, and successful publication with the build skipped for a main hit.
+
+Target a green result within five minutes for the stacked rebase and a
+matching-tree main hit. Target an average CI PR duration of at most
+46m 46s across the five landing PRs, compared with the 36m 46s pre-rollout
+average. For landings with deployments, compare the median merge to
+`DEPLOY_BEGIN` with the previous five deployments and target a decrease
+of at least 30 minutes. Report CI waiting time, deployment queue time,
+and the number of matched deployments.

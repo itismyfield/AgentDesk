@@ -1,11 +1,32 @@
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
 use super::{AlarmRouter, READER_RETENTION_GRACE, locked};
+use crate::services::tui_o::store::STORE_DIR_NAME;
 use crate::services::tui_o::writer::{
     AlarmSink, RetainedReader, RetainedReaderReason, WriterAlarm, rotation::MAX_READERS,
 };
+
+impl AlarmRouter {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn provider_conflict_for_test(&self, channel: u64, runtime_root: &Path) {
+        self.provider_conflict(channel, runtime_root);
+    }
+
+    pub(crate) fn provider_conflict(&self, channel: u64, runtime_root: &Path) {
+        let reason = format!("tui_o:provider_conflict:{channel}");
+        self.health.activate(&reason);
+        if self.health.latch(&reason) {
+            tracing::warn!(
+                channel,
+                path = %runtime_root.join(STORE_DIR_NAME).join(channel.to_string()).display(),
+                "[tui_o] isolated AGY selection with a preserved pane writer store"
+            );
+        }
+    }
+}
 
 impl AlarmSink for AlarmRouter {
     fn raise(&self, channel: u64, alarm: WriterAlarm) {

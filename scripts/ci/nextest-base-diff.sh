@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare the head nextest plan with the comparison base: CI Main's nextest-baseline artifact for
+# Compare the head nextest plan with the comparison base: CI Main's baseline artifact for
 # that exact SHA, or a base plan built here when the artifact is missing or not comparable. When that
 # build fails with compiler errors, the nearest first-parent ancestor's CI Main baseline stands in.
 # Usage: nextest-base-diff.sh <nextest dir holding plan/plan.json and PR universe.json>
@@ -54,12 +54,19 @@ fetch_main_baseline() {
       echo "CI Main nextest-baseline for $sha from run $run_id ($state)" | tee -a "$summary"
       return 0
     fi
+    if [ "$state" = completed/success ]; then
+      rm -rf "$work/main"
+      if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name nextest-reused --dir "$work/main"; then
+        echo "CI Main nextest-reused baseline for $sha from run $run_id" | tee -a "$summary"
+        return 0
+      fi
+    fi
   done <<<"$runs"
   return 1
 }
 
 phase="main-baseline"
-reason="no CI Main run of $base_sha has uploaded its nextest-baseline artifact"
+reason="no CI Main run of $base_sha has a usable baseline artifact"
 if fetch_main_baseline "$base_sha"; then
   phase="diff"
   status=0

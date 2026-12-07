@@ -117,7 +117,8 @@ pub async fn run(
     if let Some(mut proof) = outcome.not_sent {
         let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
         let turn_held = matches!(&completion, Completion::TurnHeld(_));
-        let readiness_held = matches!(&completion, Completion::ReadinessHeld(_))
+        let readiness_held = proof.cold_pane_held()
+            || matches!(&completion, Completion::ReadinessHeld(_))
             || (pre_key_hold
                 && match &completion {
                     Completion::Refused(_) => true,
@@ -239,8 +240,11 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completio
         Some(Unproven::Retained | Unproven::Lost) => {
             Completion::NotSent(format!("unproven: {hold:?}"))
         }
-        None if hold.reason
-            == crate::services::claude_tui::input::PreparationHold::HERDR_SCREEN_UNPROVEN =>
+        None if matches!(
+            hold.reason,
+            crate::services::claude_tui::input::PreparationHold::HERDR_SCREEN_UNPROVEN
+                | crate::services::claude_tui::input::PreparationHold::COLD_PANE_UNOBSERVED
+        ) =>
         {
             Completion::ReadinessHeld(format!("held: {hold:?}"))
         }
@@ -319,8 +323,8 @@ pub fn created(submit: owner_input::CreatedSubmit, writer: Option<String>) -> Le
 
 /// The first prompt of a Claude tmux execution the launch just created; `ticket` keeps what the
 /// provider's observer reads next.
-#[cfg(test)]
-pub(crate) fn cold_claude(
+#[cfg(any(test, feature = "test-support"))]
+pub fn cold_claude(
     session: String,
     transcript: String,
     offset: u64,
@@ -335,6 +339,47 @@ pub(crate) fn cold_claude(
         }),
         None,
     )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn cold_claude_fixture(
+    fixture: &crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture,
+    name: &str,
+    channel: u64,
+    frame: &str,
+) -> (serde_json::Value, std::path::PathBuf) {
+    use crate::services::claude_tui::input::submission::tests::{frame_renderer, screen};
+    frame_renderer(
+        fixture,
+        name,
+        frame,
+        &screen(""),
+        &screen(frame),
+        &screen(""),
+    );
+    let target = publish_cold_execution(name, channel);
+    let transcript = fixture.root.path().join(format!("{name}.jsonl"));
+    crate::services::claude_tui::readiness::test_support::pre_source(name, &transcript);
+    (target, transcript)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn publish_cold_execution(name: &str, channel: u64) -> serde_json::Value {
+    use serde_json::json;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let root = crate::services::tmux_common::current_tmux_owner_marker();
+    let context = json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),
+        "execution_nonce":nonce,"tmux_session":name,"channel_id":channel,
+        "owner_runtime_root":root,"host":"owner-cold-test","expected_native_session_id":null,
+        "launch_mode":"fresh","provider_root":null});
+    crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
+        serde_json::from_value(context).unwrap(),
+    )
+    .unwrap();
+    let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(marker, &nonce).unwrap();
+    json!({"host":"tmux","owner":name,"root":root,"execution_nonce":nonce})
 }
 
 mod claude;

@@ -122,7 +122,6 @@ pub fn acp_turn(
         system_prompt: None,
         tool_policy: Default::default(),
         model: None,
-        reasoning_effort: None,
         working_directory: dir.into(),
         session: None,
         timeout: Duration::ZERO,

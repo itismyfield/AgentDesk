@@ -252,7 +252,7 @@ class RequiredListGuardWiringTest(unittest.TestCase):
         jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
         job = jobs["scripts_contracts"]
         self.assertIn("scripts_contracts", jobs["required_contexts"]["needs"])
-        self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && !cancelled() }}")
+        self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
         checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
         self.assertEqual(checkout["with"]["fetch-depth"], 0)
         step = next(step for step in job["steps"] if step.get("run") == "./scripts/ci-script-checks.sh")
