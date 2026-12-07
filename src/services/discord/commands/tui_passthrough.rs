@@ -539,8 +539,9 @@ mod host_guard_tests {
                 },
                 owner,
             };
+            let key = channel_key(&shared, &logical);
             sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,claude_session_id,hosted_execution,instance_id) VALUES ($1,'claude','idle','discord_channel',$2,$3,'/work',$4,$5,$6)")
-                .bind(channel_key(&shared, &logical)).bind(&shared.token_hash).bind(thread.to_string()).bind(native).bind(serde_json::to_value(&record).unwrap()).bind(NODE)
+                .bind(&key).bind(&shared.token_hash).bind(thread.to_string()).bind(native).bind(serde_json::to_value(&record).unwrap()).bind(NODE)
                 .execute(&pool).await.unwrap();
             std::fs::write(
                 crate::services::tmux_common::session_temp_path(&logical, "host_kind"),
@@ -558,6 +559,10 @@ mod host_guard_tests {
             let observed_parent = crate::services::discord::resolve_thread_parent(&ctx.http, thread).await;
             assert_eq!(observed_parent, Some((parent, Some("compact-parent".into()))));
             shared.http.cached_serenity_ctx.set(ctx).unwrap();
+
+            // The idle relay uses the turn host's judgment when a Herdr thread has no watcher.
+            crate::services::turn_host::for_turn(Some(&pool), &ProviderKind::Claude, thread.get(), Some(&key)).await;
+            assert!(crate::services::session_host::thread_host::runs_herdr(thread.get()));
 
             let legacy = passthrough_block(&shared, &ProviderKind::Claude, thread.get(), &logical, ClaudeSlashPassthrough::Compact).await;
             assert!(legacy.is_some(), "the old path refuses this Herdr execution");
