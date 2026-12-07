@@ -396,9 +396,11 @@ mod tests {
         }
 
         fn request(relay: &RelayLaunch) -> HerdrCreateRequest {
+            let nonce = relay.plan().nonce();
             HerdrCreateRequest {
                 endpoint: endpoint(),
-                label: workspace_marker(&owner(CHANNEL).logical_key, &relay.plan().nonce()),
+                label: workspace_marker(&owner(CHANNEL).logical_key, &nonce),
+                nonce,
                 cwd: relay.cwd().into(),
                 command: relay.command().into(),
                 restore_off_witness: ServerWitness::for_test(1),
