@@ -86,11 +86,27 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             return ("503 Service Unavailable", error.to_string());
         }
     };
-    let announce_intent = match (pg_pool, announce_actor) {
-        (Some(pool), Some(actor)) => {
-            Some(announce_audit::begin_post(pool, actor, channel_id_raw).await)
+    let announce_intent = if let Some(actor) = announce_actor {
+        let Some(pool) = pg_pool else {
+            return (
+                "503 Service Unavailable",
+                serde_json::json!({"ok": false, "error": "Discord audit database unavailable"})
+                    .to_string(),
+            );
+        };
+        match announce_audit::begin_post(pool, actor, channel_id_raw).await {
+            Ok(intent) => Some(intent),
+            Err(error) => {
+                tracing::error!(channel_id = channel_id_raw, %error, "could not persist pre-post announce audit intent");
+                return (
+                    "503 Service Unavailable",
+                    serde_json::json!({"ok": false, "error": "could not persist announce audit intent"})
+                        .to_string(),
+                );
+            }
         }
-        _ => None,
+    } else {
+        None
     };
     let send_result = match guard
         .run(deliver_manual_notification(client, dedup, notification))

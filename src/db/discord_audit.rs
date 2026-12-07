@@ -2,23 +2,20 @@
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{Acquire, PgPool};
 
-const STAGE_BEGIN_TIMEOUT: Duration = Duration::from_millis(1000);
+const STAGE_TIMEOUT: Duration = Duration::from_secs(1);
 const SPOOL_LOCK_TIMEOUT: Duration = Duration::from_millis(300);
 
 static FALLBACK_SEQ: AtomicU64 = AtomicU64::new(0);
-static ACTIVE_INTENTS: LazyLock<Mutex<HashSet<String>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 pub struct Event<'a> {
     pub key: &'a str,
@@ -36,24 +33,18 @@ pub enum StageOutcome {
 }
 
 pub struct PrePostIntent {
-    intent_id: String,
+    file: fs::File,
     path: PathBuf,
     drained_path: PathBuf,
 }
 
-impl Drop for PrePostIntent {
-    fn drop(&mut self) {
-        release_active_intent(&self.intent_id);
-    }
-}
-
 impl PrePostIntent {
     pub async fn retire(self) -> io::Result<()> {
-        let path = self.path.clone();
-        let drained_path = self.drained_path.clone();
-        tokio::task::spawn_blocking(move || retire_spool_file(&path, &drained_path))
-            .await
-            .map_err(io::Error::other)?
+        tokio::task::spawn_blocking(move || {
+            retire_spool_file(&self.file, &self.path, &self.drained_path)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 }
 
@@ -69,37 +60,13 @@ struct SpooledEvent {
     recorded_at: DateTime<Utc>,
 }
 
-fn register_active_intent(intent_id: &str) {
-    ACTIVE_INTENTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(intent_id.to_owned());
-}
-
-fn release_active_intent(intent_id: &str) {
-    ACTIVE_INTENTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(intent_id);
-}
-
-fn is_intent_active(intent_id: &str) -> bool {
-    ACTIVE_INTENTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(intent_id)
-}
-
-fn is_lock_timeout(error: &sqlx::Error) -> bool {
-    error
-        .as_database_error()
-        .and_then(|db_error| db_error.code())
-        .as_deref()
-        == Some("55P03")
-}
-
 fn should_spill_without_retry(error: &sqlx::Error) -> bool {
-    is_lock_timeout(error) || matches!(error, sqlx::Error::PoolTimedOut)
+    match error {
+        sqlx::Error::PoolTimedOut => true,
+        sqlx::Error::Io(error) => error.kind() == io::ErrorKind::TimedOut,
+        sqlx::Error::Database(error) => matches!(error.code().as_deref(), Some("55P03" | "57014")),
+        _ => false,
+    }
 }
 
 /// Persists a pre-post intent in the local spool while keeping it hidden from
@@ -107,27 +74,18 @@ fn should_spill_without_retry(error: &sqlx::Error) -> bool {
 pub async fn record_intent(pool: &PgPool, event: Event<'_>) -> io::Result<PrePostIntent> {
     let layout = spool_layout(pool)?;
     let record = make_spooled_event(&event);
-    let intent_id = record.spool_id.clone();
     let line = serde_json::to_string(&record).map_err(io::Error::other)?;
-    register_active_intent(&intent_id);
-    let dir = layout.dir.clone();
-    let stem = format!("{:016x}.intent.{intent_id}", layout.hash);
-    let write_result =
+    let dir = layout.dir;
+    let stem = format!("{:016x}.intent.{}", layout.hash, record.spool_id);
+    let (path, file) =
         tokio::task::spawn_blocking(move || write_atomic_spool_file(&dir, &stem, &line))
             .await
-            .map_err(io::Error::other)
-            .and_then(|res| res);
-    match write_result {
-        Ok(path) => Ok(PrePostIntent {
-            intent_id,
-            path,
-            drained_path: layout.drained_path,
-        }),
-        Err(error) => {
-            release_active_intent(&intent_id);
-            Err(error)
-        }
-    }
+            .map_err(io::Error::other)??;
+    Ok(PrePostIntent {
+        file,
+        path,
+        drained_path: layout.drained_path,
+    })
 }
 
 /// Writes directly to `audit_logs`, spilling to the durable local spool on failure.
@@ -234,23 +192,37 @@ async fn stage_owned(pool: &PgPool, entry: &SpooledEvent) -> Result<(), sqlx::Er
 }
 
 async fn stage_row(pool: &PgPool, row: &StageRow<'_>) -> Result<(), sqlx::Error> {
-    let mut tx = tokio::time::timeout(STAGE_BEGIN_TIMEOUT, pool.begin())
-        .await
-        .map_err(|_| sqlx::Error::PoolTimedOut)??;
-    sqlx::query("SET LOCAL lock_timeout = '1s'")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(STAGE_ROW_SQL)
-        .bind(row.key)
-        .bind(row.entity_type)
-        .bind(row.entity_id)
-        .bind(row.action)
-        .bind(row.actor)
-        .bind(row.detail)
-        .bind(row.recorded_at)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await
+    let mut connection = None;
+    let write = async {
+        let mut tx = connection.insert(pool.acquire().await?).begin().await?;
+        sqlx::query("SET LOCAL lock_timeout = '1s'")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SET LOCAL statement_timeout = '1s'")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(STAGE_ROW_SQL)
+            .bind(row.key)
+            .bind(row.entity_type)
+            .bind(row.entity_id)
+            .bind(row.action)
+            .bind(row.actor)
+            .bind(row.detail)
+            .bind(row.recorded_at)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await
+    };
+    match tokio::time::timeout(STAGE_TIMEOUT, write).await {
+        Ok(result) => result,
+        Err(error) => {
+            // A stalled response can leave unread messages on the connection.
+            if let Some(mut connection) = connection {
+                connection.close_on_drop();
+            }
+            Err(sqlx::Error::Io(error.into()))
+        }
+    }
 }
 
 /// Replays locally spooled Discord audit events and orphaned pre-post intents into `audit_logs`.
@@ -259,9 +231,11 @@ pub async fn publish_pending(pool: &PgPool, key: Option<&str>) -> Result<(), sql
 }
 
 fn spool_db_hash(pool: &PgPool) -> u64 {
-    // Key spool files by database name so host alias or IP changes still recover the same spool.
+    // SQLx resolves the URL and PG defaults; PostgreSQL uses the login name if dbname is absent.
     let options = pool.connect_options();
-    let db_name = options.get_database().unwrap_or_default();
+    let db_name = options
+        .get_database()
+        .unwrap_or_else(|| options.get_username());
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in db_name.as_bytes() {
         hash ^= u64::from(byte);
@@ -330,20 +304,25 @@ fn append_primary_spool(layout: &SpoolLayout, line: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn write_atomic_spool_file(dir: &Path, stem: &str, line: &str) -> io::Result<PathBuf> {
+fn write_atomic_spool_file(dir: &Path, stem: &str, line: &str) -> io::Result<(PathBuf, fs::File)> {
     fs::create_dir_all(dir)?;
     let tmp_path = dir.join(format!("{stem}.tmp"));
     let final_path = dir.join(format!("{stem}.jsonl"));
     let mut tmp = OpenOptions::new()
         .create_new(true)
+        .read(true)
         .write(true)
         .open(&tmp_path)?;
+    // Take ownership before the rename makes the file visible to a recovery worker.
+    tmp.try_lock().map_err(io::Error::from)?;
     writeln!(tmp, "{line}")?;
     tmp.sync_all()?;
-    drop(tmp);
     fs::rename(&tmp_path, &final_path)?;
-    crate::domain::file_sync::fsync_parent_dir(&final_path)?;
-    Ok(final_path)
+    if let Err(error) = crate::domain::file_sync::fsync_parent_dir(&final_path) {
+        let _ = fs::remove_file(&final_path);
+        return Err(error);
+    }
+    Ok((final_path, tmp))
 }
 
 fn append_atomic_fallback(dir: &Path, hash: u64, line: &str) -> io::Result<()> {
@@ -377,7 +356,7 @@ async fn spool_append_record(pool: &PgPool, record: &SpooledEvent) -> io::Result
         match append_primary_spool(&layout, &line) {
             Ok(()) => Ok(()),
             Err(primary_error) => {
-                // Fall back to a lock-free atomic file when the primary file or lock is blocked.
+                // An atomic fallback file can be written independently of the primary spool.
                 tracing::warn!(
                     event_key = key,
                     error = %primary_error,
@@ -435,17 +414,13 @@ fn parse_spooled_lines(content: &[u8]) -> Vec<SpooledEvent> {
     entries
 }
 
-fn retire_spool_file(path: &Path, drained_path: &Path) -> io::Result<()> {
+fn retire_spool_file(file: &fs::File, path: &Path, drained_path: &Path) -> io::Result<()> {
     match fs::rename(path, drained_path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     }
-    if let Ok(file) = OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(drained_path)
-    {
+    if file.set_len(0).is_ok() {
         let _ = file.sync_all();
     }
     crate::domain::file_sync::fsync_parent_dir(drained_path)?;
@@ -565,33 +540,20 @@ async fn drain_atomic_files(
     layout: &SpoolLayout,
     prefix: String,
     key: Option<&str>,
-    skip_active_intents: bool,
 ) -> Result<(), sqlx::Error> {
     let dir = layout.dir.clone();
-    let prefix_for_list = prefix.clone();
-    let files =
-        tokio::task::spawn_blocking(move || list_prefixed_jsonl_files(&dir, &prefix_for_list))
-            .await
-            .unwrap_or_default();
+    let files = tokio::task::spawn_blocking(move || list_prefixed_jsonl_files(&dir, &prefix))
+        .await
+        .unwrap_or_default();
     for path in files {
-        if skip_active_intents
-            && let Some(intent_id) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_prefix(&prefix))
-                .and_then(|name| name.strip_suffix(".jsonl"))
-            && is_intent_active(intent_id)
-        {
-            continue;
-        }
         let read_path = path.clone();
-        let entries = match tokio::task::spawn_blocking(move || -> io::Result<Vec<SpooledEvent>> {
-            let content = fs::read(&read_path)?;
-            Ok(parse_spooled_lines(&content))
+        let (file, entries) = match tokio::task::spawn_blocking(move || {
+            read_atomic_spool_file(&read_path)
         })
         .await
         {
-            Ok(Ok(entries)) => entries,
+            Ok(Ok(Some(claimed))) => claimed,
+            Ok(Ok(None)) => continue,
             Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => continue,
             Ok(Err(error)) => {
                 tracing::warn!(path = %path.display(), %error, "could not read atomic Discord audit spool file");
@@ -628,9 +590,10 @@ async fn drain_atomic_files(
         if all_flushed && (key.is_none() || has_entries) {
             let retire_path = path.clone();
             let drained_path = layout.drained_path.clone();
-            let retired =
-                tokio::task::spawn_blocking(move || retire_spool_file(&retire_path, &drained_path))
-                    .await;
+            let retired = tokio::task::spawn_blocking(move || {
+                retire_spool_file(&file, &retire_path, &drained_path)
+            })
+            .await;
             if let Ok(Err(error)) = retired {
                 tracing::warn!(path = %path.display(), %error, "could not retire drained atomic audit file");
             }
@@ -640,6 +603,22 @@ async fn drain_atomic_files(
         }
     }
     Ok(())
+}
+
+fn read_atomic_spool_file(path: &Path) -> io::Result<Option<(fs::File, Vec<SpooledEvent>)>> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(fs::TryLockError::Error(error)) => return Err(error),
+    }
+    // The previous owner may have retired the path between open and lock.
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let mut content = Vec::new();
+    file.read_to_end(&mut content)?;
+    Ok(Some((file, parse_spooled_lines(&content))))
 }
 
 async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Result<(), sqlx::Error> {
@@ -652,16 +631,8 @@ async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Result<(), sqlx::Error
         &layout,
         format!("{:016x}.fallback.", layout.hash),
         key,
-        false,
     )
     .await?;
-    drain_atomic_files(
-        pool,
-        &layout,
-        format!("{:016x}.intent.", layout.hash),
-        key,
-        true,
-    )
-    .await?;
+    drain_atomic_files(pool, &layout, format!("{:016x}.intent.", layout.hash), key).await?;
     Ok(())
 }

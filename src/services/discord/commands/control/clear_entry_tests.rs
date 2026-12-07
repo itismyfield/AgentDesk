@@ -579,6 +579,57 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
 }
 
 #[tokio::test]
+async fn slash_clear_spools_a_stalled_audit_insert_and_discards_queue_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::time::Duration;
+
+    await_within(async {
+        let rig = Rig::start().await;
+        let (channel, _) = rig.channel(34, Fault::Clean).await;
+        sqlx::raw_sql(
+            "CREATE FUNCTION delay_clear_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.action = 'reset' THEN PERFORM pg_sleep(15); END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER delay_clear_audit BEFORE INSERT ON audit_logs
+                 FOR EACH ROW EXECUTE FUNCTION delay_clear_audit();",
+        )
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+
+        let replies = await_within(rig.clear(Entry::Slash, channel), Duration::from_secs(8)).await;
+        assert_eq!(replies.len(), 1);
+        assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+        let mailbox = rig.shared().mailbox(channel);
+        assert!(mailbox.snapshot().await.intervention_queue.is_empty());
+        let restarted = ChannelMailboxRegistry::default().handle(channel);
+        restarted.hydrate_pending_queue_from_disk(rig.persistence()).await;
+        assert!(restarted.snapshot().await.intervention_queue.is_empty());
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE action = 'reset'")
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        sqlx::query("DROP TRIGGER delay_clear_audit ON audit_logs")
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        crate::db::discord_audit::publish_pending(&rig.pool, None).await.unwrap();
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT detail->>'channel_id', detail->>'outcome' FROM audit_logs WHERE action = 'reset'",
+        )
+        .fetch_all(&rig.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, [(channel.get().to_string(), "cleared".into())]);
+        rig.finish().await;
+    }, WAIT_CAP).await;
+}
+
+#[tokio::test]
 async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     use std::sync::atomic::AtomicUsize;
 
@@ -962,13 +1013,16 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         std::time::Duration::from_secs(5),
     )
     .await;
-    let err = blocked.expect_err("spool replay must fail with lock_timeout under table lock");
-    assert_eq!(
-        err.as_database_error()
-            .and_then(|db_error| db_error.code())
-            .as_deref(),
-        Some("55P03"),
-        "expected PostgreSQL lock_not_available (55P03), got: {err}"
+    let err = blocked.expect_err("spool replay must time out under table lock");
+    assert!(
+        matches!(&err, sqlx::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut)
+            || matches!(
+                err.as_database_error()
+                    .and_then(|error| error.code())
+                    .as_deref(),
+                Some("55P03" | "57014")
+            ),
+        "expected a client or PostgreSQL timeout, got: {err}"
     );
     lock_tx.rollback().await.unwrap();
 
@@ -1548,6 +1602,89 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
     alt_pool.close().await;
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn discord_audit_spool_recovers_with_implicit_and_explicit_database_pg() {
+    use crate::db::discord_audit::{self, Event};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use sqlx::{AssertSqlSafe, postgres::PgPoolOptions};
+
+    await_within(
+        async {
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let admin = db.connect_and_migrate().await;
+            let mut url = url::Url::parse(&db.database_url).unwrap();
+            let role = url.path().trim_start_matches('/').to_owned();
+            let password = uuid::Uuid::new_v4().simple().to_string();
+            sqlx::raw_sql(AssertSqlSafe(format!(
+                "CREATE ROLE {role} LOGIN PASSWORD '{password}';
+             GRANT USAGE ON SCHEMA public TO {role};
+             GRANT USAGE ON SEQUENCE audit_logs_id_seq TO {role};
+             GRANT SELECT, INSERT, UPDATE ON audit_logs TO {role};"
+            )))
+            .execute(&admin)
+            .await
+            .unwrap();
+            url.set_username(&role).unwrap();
+            url.set_password(Some(&password)).unwrap();
+            let explicit = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(url.as_str())
+                .await
+                .unwrap();
+            url.set_path("");
+            let implicit_options = {
+                let _database =
+                    crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("PGDATABASE");
+                url.as_str()
+                    .parse::<sqlx::postgres::PgConnectOptions>()
+                    .unwrap()
+            };
+            let implicit = PgPoolOptions::new()
+                .max_connections(1)
+                .connect_with(implicit_options)
+                .await
+                .unwrap();
+            for (writer, reader, key) in [
+                (&implicit, &explicit, "inject:implicit-db"),
+                (&explicit, &implicit, "inject:explicit-db"),
+            ] {
+                let intent = discord_audit::record_intent(writer, Event {
+                key,
+                entity_type: "channel",
+                entity_id: "1001",
+                action: "inject",
+                actor: "api:loopback",
+                detail: serde_json::json!({"channel_id": "1001", "outcome": "post_attempted"}),
+            }).await.unwrap();
+                drop(intent);
+                discord_audit::publish_pending(reader, None).await.unwrap();
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM audit_logs WHERE discord_event_key = $1",
+                )
+                .bind(key)
+                .fetch_one(reader)
+                .await
+                .unwrap();
+                assert_eq!(count, 1, "recovered {key}");
+            }
+
+            implicit.close().await;
+            explicit.close().await;
+            sqlx::raw_sql(AssertSqlSafe(format!(
+                "DROP OWNED BY {role}; DROP ROLE {role}"
+            )))
+            .execute(&admin)
+            .await
+            .unwrap();
+            admin.close().await;
+            db.drop().await;
+        },
+        WAIT_CAP,
+    )
+    .await;
 }
 
 fn v2_snapshot(channel: ChannelId) -> Value {

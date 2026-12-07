@@ -1,3 +1,5 @@
+use std::io;
+
 use adk_engine::api_caller_observability::AuthStrength;
 use serde_json::json;
 use sqlx::PgPool;
@@ -55,7 +57,7 @@ pub struct AnnouncePostIntent<'a> {
     channel_id: String,
     actor: String,
     unauthenticated: bool,
-    intent: Option<PrePostIntent>,
+    intent: PrePostIntent,
 }
 
 /// Persists a pre-post intent before Discord delivery so a crash after posting
@@ -64,7 +66,7 @@ pub async fn begin_post<'a>(
     pool: &'a PgPool,
     actor: AnnounceActor,
     channel_id: u64,
-) -> AnnouncePostIntent<'a> {
+) -> io::Result<AnnouncePostIntent<'a>> {
     let channel_id = channel_id.to_string();
     let (actor, unauthenticated) = actor_label(actor);
     let event_key = format!("inject:{channel_id}:attempt:{}", uuid::Uuid::new_v4());
@@ -83,32 +85,20 @@ pub async fn begin_post<'a>(
         actor: &actor,
         detail,
     };
-    let intent = match discord_audit::record_intent(pool, event).await {
-        Ok(intent) => Some(intent),
-        Err(error) => {
-            tracing::error!(
-                channel_id,
-                %error,
-                "could not persist pre-post announce audit intent"
-            );
-            None
-        }
-    };
-    AnnouncePostIntent {
+    let intent = discord_audit::record_intent(pool, event).await?;
+    Ok(AnnouncePostIntent {
         pool,
         event_key,
         channel_id,
         actor,
         unauthenticated,
         intent,
-    }
+    })
 }
 
 impl AnnouncePostIntent<'_> {
     pub async fn discard(self) {
-        if let Some(intent) = self.intent
-            && let Err(error) = intent.retire().await
-        {
+        if let Err(error) = self.intent.retire().await {
             tracing::warn!(
                 channel_id = self.channel_id,
                 %error,
@@ -165,9 +155,7 @@ impl AnnouncePostIntent<'_> {
                 return;
             }
         }
-        if let Some(intent) = self.intent
-            && let Err(error) = intent.retire().await
-        {
+        if let Err(error) = self.intent.retire().await {
             tracing::warn!(
                 channel_id = self.channel_id,
                 message_id,
