@@ -14,7 +14,7 @@ use crate::services::cluster::session_routing::worker_api_base_url_from_capabili
 mod leader_lease;
 mod registration;
 use leader_lease::LeaderLease;
-use registration::upsert_worker_node;
+use registration::{WorkerNodeRegistration, upsert_worker_node};
 
 pub const CLUSTER_LEADER_ADVISORY_LOCK_ID: i64 = 7_801_100;
 
@@ -190,14 +190,16 @@ pub async fn bootstrap(
 
     if let Err(error) = upsert_worker_node(
         &pool,
-        &instance_id,
-        &hostname,
-        pid,
-        configured_role,
-        effective_role,
-        &labels,
-        &capabilities,
-        true,
+        WorkerNodeRegistration {
+            instance_id: &instance_id,
+            hostname: &hostname,
+            pid,
+            configured_role,
+            effective_role,
+            labels: &labels,
+            capabilities: &capabilities,
+            registering: true,
+        },
     )
     .await
     {
@@ -347,14 +349,16 @@ fn spawn_heartbeat_loop(
             let capabilities = capabilities_with_runtime_state(&base_capabilities);
             if let Err(error) = upsert_worker_node(
                 &pool,
-                &instance_id,
-                &hostname,
-                pid,
-                configured_role,
-                current_effective_role,
-                &labels,
-                &capabilities,
-                false,
+                WorkerNodeRegistration {
+                    instance_id: &instance_id,
+                    hostname: &hostname,
+                    pid,
+                    configured_role,
+                    effective_role: current_effective_role,
+                    labels: &labels,
+                    capabilities: &capabilities,
+                    registering: false,
+                },
             )
             .await
             {
@@ -754,8 +758,9 @@ pub async fn list_worker_nodes(
 mod tests {
     use super::{
         AdvisoryLockLease, BoxFuture, CLUSTER_LEADER_ADVISORY_LOCK_ID, ClusterRole, ClusterRuntime,
-        LeaderLease, PgPool, auto_node_can_attempt_leadership, current_intake_retry_config,
-        select_capability_route, should_wake_wait_queue_after_node_join, upsert_worker_node,
+        LeaderLease, PgPool, WorkerNodeRegistration, auto_node_can_attempt_leadership,
+        current_intake_retry_config, select_capability_route,
+        should_wake_wait_queue_after_node_join, upsert_worker_node,
     };
     use crate::config::{BotConfig, ClusterIntakeRoutingMode, Config};
     use crate::db::auto_queue::test_support::TestPostgresDb;
@@ -880,14 +885,16 @@ mod tests {
         let register = || {
             super::upsert_worker_node(
                 &pool,
-                "boot-row",
-                "host",
-                4242,
-                ClusterRole::Hub,
-                ClusterRole::Hub,
-                &labels,
-                &base,
-                true,
+                WorkerNodeRegistration {
+                    instance_id: "boot-row",
+                    hostname: "host",
+                    pid: 4242,
+                    configured_role: ClusterRole::Hub,
+                    effective_role: ClusterRole::Hub,
+                    labels: &labels,
+                    capabilities: &base,
+                    registering: true,
+                },
             )
         };
         register().await.unwrap();
@@ -1063,14 +1070,16 @@ mod tests {
                 if continuous || matches!(elapsed, 0 | 9 | 17 | 20) {
                     upsert_worker_node(
                         &pool,
-                        preferred_id,
-                        "host",
-                        std::process::id() as i32,
-                        ClusterRole::Hub,
-                        ClusterRole::Runner,
-                        &json!([]),
-                        &capabilities,
-                        false,
+                        WorkerNodeRegistration {
+                            instance_id: preferred_id,
+                            hostname: "host",
+                            pid: std::process::id() as i32,
+                            configured_role: ClusterRole::Hub,
+                            effective_role: ClusterRole::Runner,
+                            labels: &json!([]),
+                            capabilities: &capabilities,
+                            registering: false,
+                        },
                     )
                     .await
                     .unwrap();

@@ -9,17 +9,29 @@ fn process_started_at() -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::from_timestamp_millis(started_at_ms).unwrap_or_else(chrono::Utc::now)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct WorkerNodeRegistration<'a> {
+    pub(super) instance_id: &'a str,
+    pub(super) hostname: &'a str,
+    pub(super) pid: i32,
+    pub(super) configured_role: ClusterRole,
+    pub(super) effective_role: ClusterRole,
+    pub(super) labels: &'a serde_json::Value,
+    pub(super) capabilities: &'a serde_json::Value,
+    pub(super) registering: bool,
+}
+
 pub(super) async fn upsert_worker_node(
     pool: &PgPool,
-    instance_id: &str,
-    hostname: &str,
-    pid: i32,
-    configured_role: ClusterRole,
-    effective_role: ClusterRole,
-    labels: &serde_json::Value,
-    capabilities: &serde_json::Value,
-    registering: bool,
+    WorkerNodeRegistration {
+        instance_id,
+        hostname,
+        pid,
+        configured_role,
+        effective_role,
+        labels,
+        capabilities,
+        registering,
+    }: WorkerNodeRegistration<'_>,
 ) -> Result<(), String> {
     // Retain a coherent previous gateway observation at boot. Its embedded
     // probe expiry still applies, and it is only read by gateway admission.
