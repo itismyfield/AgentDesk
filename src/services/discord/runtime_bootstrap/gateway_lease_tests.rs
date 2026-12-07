@@ -5,6 +5,7 @@
 
 use super::create_gateway_self_fence_restart_request;
 use super::*;
+use crate::services::cluster::readiness::ScopedExecutionProbe;
 use crate::services::provider::ProviderKind;
 use serde_json::json;
 
@@ -316,6 +317,235 @@ fn snapshot_root() -> (
     (root, live, paths)
 }
 
+mod gateway_admission {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    const TOKEN: &str = "discord_7465737467617465";
+
+    fn cluster_config(root: &std::path::Path, preferred: Option<&str>) {
+        let mut config = crate::config::Config::default();
+        config.data.dir = root.join("data");
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some("mini".into());
+        config.cluster.gateway_preferred_instance_id = preferred.map(str::to_owned);
+        crate::config_live_reload::install(config);
+    }
+
+    async fn publish_capable_peer(pool: &sqlx::PgPool, token_hash: &str) {
+        use crate::services::cluster::intake_worker_capabilities::{
+            GatewayCandidate, capabilities_with_runtime_state,
+        };
+        let capabilities = {
+            let _ready = ScopedExecutionProbe::install(&[("claude", true)]);
+            let _candidate = GatewayCandidate::register("claude", token_hash);
+            capabilities_with_runtime_state(&json!({}))
+        };
+        sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('book','online',NOW(),$1) ON CONFLICT (instance_id) DO UPDATE SET capabilities = EXCLUDED.capabilities, last_heartbeat_at = EXCLUDED.last_heartbeat_at")
+            .bind(capabilities).execute(pool).await.unwrap();
+    }
+
+    async fn startup(pool: &sqlx::PgPool) -> (Arc<SharedData>, GatewayLeaseOutcome) {
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let outcome = run_bot_acquire_gateway_lease(
+            &shared,
+            TOKEN,
+            &ProviderKind::Claude,
+            &Arc::new(AtomicUsize::new(0)),
+            &Arc::new(AtomicBool::new(true)),
+            &Arc::new(health::HealthRegistry::new()),
+            0,
+            &mut observability_breaker(),
+        )
+        .await;
+        (shared, outcome)
+    }
+
+    #[tokio::test]
+    async fn unavailable_execution_skips_startup_acquisition_before_advertising_pg() {
+        let (root, _live, _paths) = snapshot_root();
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        publish_capable_peer(&pool, TOKEN).await;
+        let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
+        for preferred in [None, Some("mini"), Some("book")] {
+            cluster_config(root.path(), preferred);
+            let (shared, outcome) = startup(&pool).await;
+            assert!(matches!(outcome, GatewayLeaseOutcome::Standby));
+            assert_eq!(
+                shared.restart.gateway_lease_diagnostics.projection().tries,
+                0
+            );
+            assert!(
+                shared
+                    .restart
+                    .gateway_waiter_cancellation
+                    .lock()
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        cluster_config(root.path(), None);
+        publish_capable_peer(&pool, "discord_6f74686572626f74").await;
+        let GatewayLeaseOutcome::Proceed(Some(acquired)) = startup(&pool).await.1 else {
+            panic!("a capable peer for another token must not block startup");
+        };
+        acquired.lease.unlock().await.unwrap();
+
+        let lease = try_acquire_standby_gateway(
+            &pool,
+            TOKEN,
+            &ProviderKind::Claude,
+            &mut observability_breaker(),
+            &Diagnostics::default(),
+        )
+        .await
+        .unwrap()
+        .expect("a capable peer for another token must not block standby promotion");
+        lease.unlock().await.unwrap();
+        pool.close().await;
+        fixture.drop().await;
+    }
+
+    // Each boot gets its own task lifetime. Shut down its background probe and
+    // heartbeat before switching the simulated process's local capabilities.
+    async fn boot_peer(pool: &sqlx::PgPool) {
+        let mut config = crate::config::Config::default();
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some("book".into());
+        config.cluster.role = crate::config::ClusterRole::Runner;
+        let pool = pool.clone();
+        crate::test_support::wait::await_within(
+            tokio::task::spawn_blocking(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let node = runtime.block_on(crate::services::cluster::node_registry::bootstrap(
+                    &config,
+                    Some(pool),
+                    crate::services::dispatches::cluster_hooks::HOOKS,
+                ));
+                assert_eq!(node.instance_id(), "book");
+                runtime.shutdown_background();
+            }),
+            crate::test_support::wait::WAIT_CAP,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn restarting_capable_peer_keeps_unready_standby_from_taking_gateway_pg() {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        const CHILD: &str = "ADK_TEST_GATEWAY_RESTART_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let test = concat!(
+                "services::discord::runtime_bootstrap::gateway_lease::tests::gateway_admission::",
+                "restarting_capable_peer_keeps_unready_standby_from_taking_gateway_pg",
+            );
+            let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(CHILD, "1")
+                .kill_on_drop(true)
+                .output();
+            let output = await_within(child, WAIT_CAP).await.unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        use crate::services::cluster::intake_worker_capabilities::GatewayCandidate;
+
+        let (root, _live, _paths) = snapshot_root();
+        cluster_config(root.path(), Some("book"));
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        {
+            let _ready = ScopedExecutionProbe::install(&[("claude", true)]);
+            let _gateway = GatewayCandidate::register("claude", TOKEN);
+            boot_peer(&pool).await;
+        }
+        {
+            let _pending = ScopedExecutionProbe::pending();
+            // The replacement process has registered its node, while native
+            // preparation still delays the gateway and the first probe.
+            boot_peer(&pool).await;
+        }
+
+        let _standby = ScopedExecutionProbe::install(&[("claude", false)]);
+        let diagnostics = Diagnostics::default();
+        let acquired = try_acquire_standby_gateway(
+            &pool,
+            TOKEN,
+            &ProviderKind::Claude,
+            &mut observability_breaker(),
+            &diagnostics,
+        )
+        .await
+        .unwrap();
+        let took_lease = acquired.is_some();
+        if let Some(lease) = acquired {
+            lease.unlock().await.unwrap();
+        }
+        pool.close().await;
+        fixture.drop().await;
+        assert!(
+            !took_lease,
+            "unready standby acquired during the peer's restart"
+        );
+        assert_eq!(diagnostics.projection().tries, 0);
+    }
+
+    #[tokio::test]
+    async fn standby_retry_acquires_only_after_execution_becomes_available_pg() {
+        let (root, _live, _paths) = snapshot_root();
+        cluster_config(root.path(), Some("book"));
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let diagnostics = Diagnostics::default();
+        let mut breaker = observability_breaker();
+        publish_capable_peer(&pool, TOKEN).await;
+        {
+            let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
+            assert!(
+                try_acquire_standby_gateway(
+                    &pool,
+                    TOKEN,
+                    &ProviderKind::Claude,
+                    &mut breaker,
+                    &diagnostics,
+                )
+                .await
+                .unwrap()
+                .is_none()
+            );
+            assert_eq!(diagnostics.projection().tries, 0);
+        }
+        let _readiness = ScopedExecutionProbe::install(&[("claude", true)]);
+        let lease = try_acquire_standby_gateway(
+            &pool,
+            TOKEN,
+            &ProviderKind::Claude,
+            &mut breaker,
+            &diagnostics,
+        )
+        .await
+        .unwrap()
+        .expect("recovered credentials allow standby promotion");
+        assert_eq!(diagnostics.projection().tries, 1);
+        lease.unlock().await.unwrap();
+        pool.close().await;
+        fixture.drop().await;
+    }
+}
+
 #[tokio::test]
 async fn gateway_snapshot_preference_and_application_name_ignore_disk_edits() {
     let (root, _live, _paths) = snapshot_root();
@@ -520,6 +750,7 @@ mod preferred_holder {
     }
 
     async fn start_backup(shared: &Arc<SharedData>) -> GatewayLeaseOutcome {
+        let _readiness = ScopedExecutionProbe::install(&[("claude", true)]);
         run_bot_acquire_gateway_lease(
             shared,
             TOKEN,

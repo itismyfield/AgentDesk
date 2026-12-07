@@ -1,7 +1,15 @@
 # Exact PR phase gates and worker wiring. Main and nightly keep their full sweep.
 module PrNextestWiring
-  GCP_PR_RUNNER = %q(${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}).freeze
-  GCP_PR_JOBS = %w[rust_scope rust_tests scripts scripts_guards scripts_census scripts_contracts scripts_contracts2].freeze
+  TRUSTED_PR = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository".freeze
+  SCRIPTS_RUNNER = "${{ fromJSON(#{TRUSTED_PR} && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-latest\"]') }}".freeze
+  WORKER_RUNNER = <<~EXPR.split.join(" ").freeze
+    ${{ fromJSON(#{TRUSTED_PR} &&
+    (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
+    matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-latest"]') }}
+  EXPR
+  SCRIPT_JOBS = %w[scripts scripts_guards scripts_census scripts_contracts scripts_contracts2].freeze
+  WORKER_JOBS = %w[rust_scope rust_tests].freeze
+
   CACHE_MISS = "needs.changes.outputs.sweep_cache == ''"
   NOT_FULL = "needs.changes.outputs.sweep_cache != 'full'"
 
@@ -35,7 +43,7 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "4c19720c96d8b8daa2b38929cc4109d8b5cffb32f12ab5abb4ab43434b9eb7d3",
+    "rust_build" => "3bbaf391345fb487b4867ba4f434b04af67500c349a6784901421975df5ea6b7",
     "rust_tests" => "6cfce0559200dd53bb98743f73210e8ed08e70be0675ae76b56405698af8bb84",
     "test_evidence" => "8409abaea6f681b3ecd03847da3c05ff6644a7a08c39b7d244154df6786c5b06",
   }.freeze
@@ -47,7 +55,7 @@ module PrNextestWiring
 
   def self.matrix(job_id)
     output = job_id == "rust_scope" ? "scope_workers" : "full_workers"
-    {"fail-fast" => false, "matrix" => {"worker" => "${{ fromJSON(needs.rust_build.outputs.#{output}) }}"}}
+    {"fail-fast" => false, "matrix" => {"include" => "${{ fromJSON(needs.rust_build.outputs.#{output}) }}"}}
   end
 
   def self.targets(runner)
@@ -55,7 +63,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "af557bbfb1ac88535b95338cfb48f41b889151134c3fdcfced1798f9ea23eaf1",
+        "job_timeout_minutes" => 100, "job_sha256" => "259fb7d848866d4b8dfb8288e1c75bfa9b7af90c200f5ab0fefb04964d915e98",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -83,7 +91,14 @@ module PrNextestWiring
               '--build-option CARGO_PROFILE_TEST_DEBUG=0 --retry-mode all-once --pr-scope "$GITHUB_OUTPUT" --output "$NEXTEST_DIR/plan" "${timings[@]}"',
               'python3 scripts/ci/nextest_ci.py selector-audit --plan "$NEXTEST_DIR/plan/plan.json"',
             ],
-            "timeout_minutes" => 45, "env" => {"BASH_ENV" => "/dev/null", "GH_TOKEN" => "${{ github.token }}", "PR_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}", "PR_FULL_SWEEP" => "${{ needs.changes.outputs.single_wave }}"},
+            "timeout_minutes" => 45, "env" => {
+              "BASH_ENV" => "/dev/null", "GH_TOKEN" => "${{ github.token }}", "PR_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",
+              "PR_FULL_SWEEP" => "${{ needs.changes.outputs.single_wave }}",
+              "ADK_CI_PR_WORKERS" => "${{ vars.ADK_CI_PR_WORKERS }}",
+              "ADK_CI_WORKER_MODE" => "${{ #{TRUSTED_PR} && (vars.ADK_CI_WORKER_MODE || 'mixed') || 'hosted' }}",
+              "ADK_CI_HOSTED_WORKERS" => "${{ vars.ADK_CI_HOSTED_WORKERS }}",
+              "ADK_CI_WSL_WORKERS" => "${{ vars.ADK_CI_WSL_WORKERS }}",
+            },
           },
         },
       },
@@ -102,8 +117,8 @@ module PrNextestWiring
       },
       "rust_scope" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
-        "needs" => %w[changes rust_build], "if" => SCOPE_GATE, "runs_on" => GCP_PR_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "c0e1bf3356b23222194dc17f57381edf3da9c4ca83041df0a338c94db23e4f56", "require_debug_env" => false,
+        "needs" => %w[changes rust_build], "if" => SCOPE_GATE, "runs_on" => WORKER_RUNNER,
+        "job_timeout_minutes" => 75, "job_sha256" => "b7e483fe13a58f227f49b89b8d531ae4f66f2f2232aa4d7c3e47631220fde7dc", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -117,8 +132,8 @@ module PrNextestWiring
       },
       "rust_tests" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
-        "needs" => %w[changes rust_build rust_scope], "if" => SWEEP_GATE, "runs_on" => GCP_PR_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "a72a8e22818785a41e1f94a20829d4c2d4dd82800646afaee00a391298c05f95", "require_debug_env" => false,
+        "needs" => %w[changes rust_build rust_scope], "if" => SWEEP_GATE, "runs_on" => WORKER_RUNNER,
+        "job_timeout_minutes" => 75, "job_sha256" => "132c580cf0d2694fd2a4639268b87050138e1d9ecc4120fd7d4cbe775d2c39b8", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],

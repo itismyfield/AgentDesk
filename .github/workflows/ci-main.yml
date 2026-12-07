@@ -75,10 +75,12 @@ jobs:
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Rust tests build and plan
     runs-on: >-
-      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-latest"]') }}
+      (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
+      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-latest"]') }}
     timeout-minutes: 100
     permissions:
       actions: read
@@ -532,10 +534,12 @@ jobs:
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main non-lib tests
     runs-on: >-
-      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      '["self-hosted","linux","x64","adk-wsl-lint"]' || '["ubuntu-latest"]') }}
+      (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-lint"]' ||
+      '["self-hosted","linux","x64","adk-wsl-lint","gcp"]') || '["ubuntu-latest"]') }}
     env:
       CARGO_BUILD_JOBS: "2"
     steps:

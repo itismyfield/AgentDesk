@@ -33,6 +33,9 @@ pub use content::{
     load_role_prompt, load_shared_prompt_for_profile, read_canon_prompt,
     render_peer_agent_guidance,
 };
+pub(in crate::services::discord) use content::{
+    load_shared_prompt_with_bindings, read_profile_prompt,
+};
 pub use memory::memory_settings_for_binding;
 pub use read::{
     confirmed_restart_report_candidates, load_discord_bot_launch_configs,

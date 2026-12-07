@@ -1,6 +1,5 @@
 # #8118 S2a 착수 1 — 설계 ↔ 코드 대조, 겹침, 구현 계획
 
-<!-- doc-path-refs: proposed src/services/session_host/thread_launch.rs -->
 
 - 입력은 WebGPT pro 설계 `design-s2-1.out.md`(VERDICT: DESIGN_READY)다. 이 설계의 입력은 준비 묶음 `refs/review/i8118-s2-prep-1`(`b52e052e24`)이었다. 설계 원문은 lane-runs에 있고 저장소에는 없다.
 - 대조 기준:

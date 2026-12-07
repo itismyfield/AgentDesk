@@ -1,10 +1,14 @@
 use anyhow::{Result, anyhow};
 mod agent_start;
+mod automation_inventory;
 mod definition_reads;
+mod definition_writes;
 mod execution_modes;
 mod hook;
 pub use hook::{HookClaim, hook_token_hash};
+mod metrics;
 mod observation_values;
+mod pause_resume;
 mod records;
 mod recovery;
 mod retirement;
@@ -322,7 +326,7 @@ impl RoutineStore {
 
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            claimed.push(Self::insert_running_run(&mut tx, candidate, false).await?);
+            claimed.push(Self::insert_scheduled_run(&mut tx, candidate).await?);
         }
 
         tx.commit().await?;
@@ -662,73 +666,6 @@ impl RoutineStore {
         .map_err(|e| anyhow!("heartbeat running agent routine runs: {e}"))?;
 
         Ok(result.rows_affected())
-    }
-
-    pub async fn metrics(
-        &self,
-        agent_id: Option<&str>,
-        since: Option<DateTime<Utc>>,
-    ) -> Result<RoutineMetrics> {
-        let routine_row = sqlx::query(
-            r#"
-            SELECT
-                COUNT(*)::BIGINT AS routines_total,
-                COUNT(*) FILTER (WHERE status = 'enabled')::BIGINT AS routines_enabled,
-                COUNT(*) FILTER (WHERE status = 'paused')::BIGINT AS routines_paused,
-                COUNT(*) FILTER (WHERE status = 'detached')::BIGINT AS routines_detached
-            FROM routines
-            WHERE ($1::text IS NULL OR agent_id = $1)
-            "#,
-        )
-        .bind(agent_id)
-        .fetch_one(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("load routine metrics: routines: {e}"))?;
-
-        let run_row = sqlx::query(
-            r#"
-            SELECT
-                COUNT(rr.id)::BIGINT AS runs_total,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'running')::BIGINT AS runs_running,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'succeeded')::BIGINT AS runs_succeeded,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'failed')::BIGINT AS runs_failed,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'skipped')::BIGINT AS runs_skipped,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'paused')::BIGINT AS runs_paused,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'interrupted')::BIGINT AS runs_interrupted,
-                COUNT(rr.id) FILTER (
-                    WHERE rr.status IN ('failed', 'interrupted') OR rr.error IS NOT NULL
-                )::BIGINT AS runs_error,
-                AVG(EXTRACT(EPOCH FROM (rr.finished_at - rr.started_at)) * 1000.0)
-                    FILTER (WHERE rr.finished_at IS NOT NULL)::DOUBLE PRECISION AS avg_latency_ms
-            FROM routine_runs rr
-            JOIN routines r ON r.id = rr.routine_id
-            WHERE ($1::text IS NULL OR r.agent_id = $1)
-              AND ($2::timestamptz IS NULL OR rr.created_at >= $2)
-            "#,
-        )
-        .bind(agent_id)
-        .bind(since)
-        .fetch_one(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("load routine metrics: runs: {e}"))?;
-
-        Ok(RoutineMetrics {
-            routines_total: get_i64(&routine_row, "routines_total")?,
-            routines_enabled: get_i64(&routine_row, "routines_enabled")?,
-            routines_paused: get_i64(&routine_row, "routines_paused")?,
-            routines_detached: get_i64(&routine_row, "routines_detached")?,
-            runs_total: get_i64(&run_row, "runs_total")?,
-            runs_running: get_i64(&run_row, "runs_running")?,
-            runs_succeeded: get_i64(&run_row, "runs_succeeded")?,
-            runs_failed: get_i64(&run_row, "runs_failed")?,
-            runs_skipped: get_i64(&run_row, "runs_skipped")?,
-            runs_paused: get_i64(&run_row, "runs_paused")?,
-            runs_interrupted: get_i64(&run_row, "runs_interrupted")?,
-            runs_error: get_i64(&run_row, "runs_error")?,
-            avg_latency_ms: run_row
-                .try_get("avg_latency_ms")
-                .map_err(|e| anyhow!("decode routine metric avg_latency_ms: {e}"))?,
-        })
     }
 
     /// Fetch recent routine and system signals formatted as bounded observation items.
@@ -1495,269 +1432,6 @@ impl RoutineStore {
         kanban_dispatched_obs
     }
 
-    pub async fn fetch_active_routine_automation_inventory(
-        &self,
-        max_items: usize,
-        max_payload_bytes: usize,
-    ) -> Result<Vec<serde_json::Value>> {
-        let limit = (max_items as i64).min(100);
-        let rows = sqlx::query(
-            r#"
-            SELECT script_ref, name, updated_at
-            FROM routines
-            WHERE status <> 'detached'
-            ORDER BY updated_at DESC
-            LIMIT $1
-            "#,
-        )
-        .bind(limit)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("fetch active routine automation inventory: {e}"))?;
-
-        let mut inventory = Vec::with_capacity(rows.len());
-        let mut total_bytes: usize = 0;
-
-        for row in &rows {
-            let script_ref: String = row.try_get("script_ref").unwrap_or_default();
-            let name: String = row.try_get("name").unwrap_or_default();
-            let updated_at: DateTime<Utc> =
-                row.try_get("updated_at").unwrap_or_else(|_| Utc::now());
-
-            let item = serde_json::json!({
-                "pattern_id": format!("{script_ref}:*"),
-                "status": "implemented",
-                "reason": "registered routine",
-                "source_ref": format!("routine:{name}"),
-                "updated_at": updated_at.to_rfc3339(),
-            });
-
-            let bytes = item.to_string().len();
-            if total_bytes + bytes > max_payload_bytes {
-                break;
-            }
-            total_bytes += bytes;
-            inventory.push(item);
-        }
-
-        Ok(inventory)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn attach_routine(&self, new_routine: NewRoutine) -> Result<RoutineRecord> {
-        self.attach_routine_with_execution(new_routine, None, DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT)
-            .await
-    }
-
-    /// `None` keeps the legacy null-mode contract; an explicit definition stores a fresh routine.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn attach_routine_with_execution(
-        &self,
-        new_routine: NewRoutine,
-        execution: Option<&ExecutionDefinition>,
-        headless_failure_notice_limit: i32,
-    ) -> Result<RoutineRecord> {
-        let choice = ProviderChoice::default();
-        self.attach_routine_with_choice(
-            new_routine,
-            execution,
-            headless_failure_notice_limit,
-            &choice,
-            None,
-        )
-        .await
-    }
-
-    pub async fn attach_routine_with_choice(
-        &self,
-        mut new_routine: NewRoutine,
-        execution: Option<&ExecutionDefinition>,
-        headless_failure_notice_limit: i32,
-        choice: &ProviderChoice,
-        hook_token_sha256: Option<&str>,
-    ) -> Result<RoutineRecord> {
-        if execution.is_some() {
-            new_routine.execution_strategy = "fresh".to_string();
-        }
-        validate_execution_strategy(&new_routine.execution_strategy)?;
-        let status = normalize_new_routine_status(new_routine.status.as_deref())?;
-        let schedule = normalize_schedule(new_routine.schedule)?;
-        validate_timeout_secs(new_routine.timeout_secs)?;
-        validate_max_retries(new_routine.max_retries)?;
-        let discord_thread_id = normalize_optional_text(new_routine.discord_thread_id);
-        let fallback_agent_id = normalize_optional_text(new_routine.fallback_agent_id);
-        let max_retries = new_routine.max_retries.unwrap_or(0);
-        let next_due_at = if let Some(value) = new_routine.next_due_at {
-            Some(value)
-        } else if let Some(schedule) = schedule.as_deref() {
-            Some(self.next_due_from_schedule(schedule).await?)
-        } else {
-            None
-        };
-        let mut runner = execution.map(|definition| definition.runner.clone());
-        if let Some(hash) = hook_token_sha256 {
-            let runner = runner.get_or_insert_with(|| {
-                super::execution_mode::quickjs_runner(&new_routine.script_ref)
-            });
-            runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
-        }
-        let id = Uuid::new_v4().to_string();
-        sqlx::query_as(
-            r#"
-            INSERT INTO routines (
-                id, agent_id, script_ref, name, status, execution_strategy,
-                schedule, next_due_at, checkpoint, discord_thread_id, timeout_secs,
-                fallback_agent_id, max_retries, execution_mode, runner,
-                headless_failure_notice_limit, provider, model
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-            RETURNING id, agent_id, script_ref, name, status, execution_strategy,
-                      schedule, next_due_at, last_run_at, last_result, checkpoint,
-                      discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                      in_flight_run_id, pause_reason,
-                      created_at, updated_at
-            "#,
-        )
-        .bind(id)
-        .bind(new_routine.agent_id)
-        .bind(new_routine.script_ref)
-        .bind(new_routine.name)
-        .bind(status)
-        .bind(new_routine.execution_strategy)
-        .bind(schedule)
-        .bind(next_due_at)
-        .bind(
-            new_routine
-                .checkpoint
-                .map(super::action::without_engine_state),
-        )
-        .bind(discord_thread_id)
-        .bind(new_routine.timeout_secs)
-        .bind(fallback_agent_id)
-        .bind(max_retries)
-        .bind(execution.map(|definition| definition.mode.as_str()))
-        .bind(runner)
-        .bind(headless_failure_notice_limit)
-        .bind(&choice.provider)
-        .bind(&choice.model)
-        .fetch_one(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("attach routine: {e}"))
-    }
-
-    pub async fn patch_routine(
-        &self,
-        routine_id: &str,
-        patch: RoutinePatch,
-    ) -> Result<Option<RoutineRecord>> {
-        if let Some(strategy) = patch.execution_strategy.as_deref() {
-            validate_execution_strategy(strategy)?;
-        }
-        validate_timeout_secs(patch.timeout_secs.flatten())?;
-        validate_max_retries(patch.max_retries)?;
-        let schedule_was_set = patch.schedule.is_some();
-        let schedule = match patch.schedule {
-            Some(value) => normalize_schedule(value)?,
-            None => None,
-        };
-        let discord_thread_id_was_set = patch.discord_thread_id.is_some();
-        let discord_thread_id = patch
-            .discord_thread_id
-            .map(|value| normalize_optional_text(value));
-        let timeout_secs_was_set = patch.timeout_secs.is_some();
-        let timeout_secs = patch.timeout_secs.flatten();
-        let fallback_agent_id_was_set = patch.fallback_agent_id.is_some();
-        let fallback_agent_id = patch
-            .fallback_agent_id
-            .map(|value| normalize_optional_text(value));
-        let max_retries_was_set = patch.max_retries.is_some();
-        let execution = patch.execution_definition;
-        let choice = patch.provider_choice;
-        let next_due_was_set = patch.next_due_at.is_some();
-        let mut next_due_at = patch.next_due_at.flatten();
-        let mut update_next_due_at = next_due_was_set;
-        if schedule_was_set && schedule.is_some() && !next_due_was_set {
-            next_due_at = Some(
-                self.next_due_from_schedule(
-                    schedule
-                        .as_deref()
-                        .expect("checked schedule is present after is_some"),
-                )
-                .await?,
-            );
-            update_next_due_at = true;
-        }
-        if schedule_was_set && schedule.is_none() && !next_due_was_set {
-            update_next_due_at = true;
-        }
-        sqlx::query_as(
-            r#"
-            UPDATE routines
-            SET name = COALESCE($2, name),
-                execution_strategy = CASE WHEN $18::text IS NOT NULL THEN 'fresh'
-                                          ELSE COALESCE($3, execution_strategy) END,
-                schedule = CASE WHEN $4 THEN $5 ELSE schedule END,
-                next_due_at = CASE WHEN $6 THEN $7 ELSE next_due_at END,
-                checkpoint = CASE WHEN $8 THEN $9 ELSE checkpoint END,
-                -- A new agent or provider gets its own thread under its own channel.
-                discord_thread_id = CASE WHEN $10 THEN $11
-                                         WHEN $21::text IS DISTINCT FROM agent_id AND $21 IS NOT NULL
-                                           OR ($22 AND $23::text IS DISTINCT FROM provider) THEN NULL
-                                         ELSE discord_thread_id END,
-                agent_id = COALESCE($21, agent_id),
-                provider = CASE WHEN $22 THEN $23 ELSE provider END,
-                model = CASE WHEN $22 THEN $24 ELSE model END,
-                timeout_secs = CASE WHEN $12 THEN $13 ELSE timeout_secs END,
-                fallback_agent_id = CASE WHEN $14 THEN $15 ELSE fallback_agent_id END,
-                max_retries = CASE WHEN $16 THEN $17 ELSE max_retries END,
-                execution_mode = COALESCE($18, execution_mode),
-                runner = CASE WHEN $19::jsonb IS NOT NULL AND runner ? '$adk'
-                              THEN $19 || jsonb_build_object('$adk', runner->'$adk')
-                              ELSE COALESCE($19, runner) END,
-                headless_failure_notice_limit = COALESCE($20, headless_failure_notice_limit),
-                updated_at = NOW()
-            WHERE id = $1
-              AND status <> 'detached'
-            RETURNING id, agent_id, script_ref, name, status, execution_strategy,
-                      schedule, next_due_at, last_run_at, last_result, checkpoint,
-                      discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                      in_flight_run_id, pause_reason,
-                      created_at, updated_at
-            "#,
-        )
-        .bind(routine_id)
-        .bind(patch.name)
-        .bind(patch.execution_strategy)
-        .bind(schedule_was_set)
-        .bind(schedule)
-        .bind(update_next_due_at)
-        .bind(next_due_at)
-        .bind(patch.checkpoint.is_some())
-        .bind(patch.checkpoint.flatten().map(super::action::without_engine_state))
-        .bind(discord_thread_id_was_set)
-        .bind(discord_thread_id.flatten())
-        .bind(timeout_secs_was_set)
-        .bind(timeout_secs)
-        .bind(fallback_agent_id_was_set)
-        .bind(fallback_agent_id.flatten())
-        .bind(max_retries_was_set)
-        .bind(patch.max_retries.unwrap_or(0))
-        .bind(
-            execution
-                .as_ref()
-                .map(|definition| definition.mode.as_str()),
-        )
-        .bind(execution.map(|definition| definition.runner))
-        .bind(patch.headless_failure_notice_limit)
-        .bind(patch.agent_id)
-        .bind(choice.is_some())
-        .bind(choice.as_ref().and_then(|choice| choice.provider.clone()))
-        .bind(choice.and_then(|choice| choice.model))
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("patch routine {routine_id}: {e}"))
-    }
-
     /// Claim one enabled routine immediately, independent of its schedule.
     pub async fn claim_run_now(&self, routine_id: &str) -> Result<Option<ClaimedRoutineRun>> {
         let mut tx = self.pool.begin().await?;
@@ -2041,125 +1715,6 @@ impl RoutineStore {
             },
         )
         .await
-    }
-
-    /// Pause an enabled routine; already-paused rows are treated as an
-    /// idempotent success so migrated launchd cutover scripts can safely call
-    /// pause after attaching rows that default to paused.
-    ///
-    /// `next_due_at` is preserved on purpose (#2395). Clearing it here makes
-    /// the resume PATCH-semantics meaningless for routines that only have an
-    /// explicit one-shot `next_due_at` (no `schedule`): after pause/resume
-    /// `{}`, the seeding path could not recover `next_due_at` because there
-    /// is no `schedule` to derive it from. While `paused`, the row is
-    /// excluded from `claim_due_runs` (status = 'enabled' guard), so the
-    /// retained timestamp does not cause spurious dispatches.
-    pub async fn pause_routine(&self, routine_id: &str) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routines
-            SET status = 'paused',
-                pause_reason = $2,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status IN ('enabled', 'paused')
-            "#,
-        )
-        .bind(routine_id)
-        .bind(PAUSE_REASON_MANUAL)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("pause routine {routine_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
-    /// Resume a paused routine.
-    ///
-    /// `next_due_at` follows PATCH semantics (#2395):
-    /// - `None` → leave the existing `next_due_at` column untouched (callers
-    ///   that POST `{}` no longer accidentally null the next-fire timestamp
-    ///   and strand the routine).
-    /// - `Some(Some(ts))` → set `next_due_at = ts`.
-    /// - `Some(None)` → explicitly clear `next_due_at` (manual-only routines).
-    pub async fn resume_routine(
-        &self,
-        routine_id: &str,
-        next_due_at: Option<Option<DateTime<Utc>>>,
-    ) -> Result<bool> {
-        let result = match next_due_at {
-            None => {
-                let mut tx = self
-                    .pool
-                    .begin()
-                    .await
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                let row = sqlx::query(
-                    r#"
-                    SELECT schedule, next_due_at
-                    FROM routines
-                    WHERE id = $1
-                      AND status = 'paused'
-                    FOR UPDATE
-                    "#,
-                )
-                .bind(routine_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-
-                let Some(row) = row else {
-                    return Ok(false);
-                };
-
-                let schedule: Option<String> = row
-                    .try_get("schedule")
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                let existing_next_due_at: Option<DateTime<Utc>> = row
-                    .try_get("next_due_at")
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                if resume_without_next_due_is_invalid(schedule.as_deref(), existing_next_due_at) {
-                    return Err(ResumeRoutineRequiresNextDueAt.into());
-                }
-
-                let result = sqlx::query(
-                    r#"
-                    UPDATE routines
-                    SET status = 'enabled',
-                        pause_reason = NULL,
-                        updated_at = NOW()
-                    WHERE id = $1
-                      AND status = 'paused'
-                    "#,
-                )
-                .bind(routine_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                tx.commit()
-                    .await
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                result
-            }
-            Some(value) => sqlx::query(
-                r#"
-                UPDATE routines
-                SET status = 'enabled',
-                    pause_reason = NULL,
-                    next_due_at = $2,
-                    updated_at = NOW()
-                WHERE id = $1
-                  AND status = 'paused'
-                "#,
-            )
-            .bind(routine_id)
-            .bind(value)
-            .execute(&*self.pool)
-            .await
-            .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?,
-        };
-
-        Ok(result.rows_affected() == 1)
     }
 
     /// Extend the lease for a running routine run.
@@ -2508,11 +2063,6 @@ fn checkpoint_size_error(
     } else {
         Ok(None)
     }
-}
-
-fn get_i64(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64> {
-    row.try_get(column)
-        .map_err(|e| anyhow!("decode routine metric {column}: {e}"))
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -346,6 +346,31 @@ class GateProcessTests(unittest.TestCase):
         result, output = self.run_gate(self.commit("Rust comment only"))
         self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=false\n", result.stdout)
 
+    def test_runtime_guide_only_skips_rust_but_mixed_changes_keep_checks(self) -> None:
+        guide = "prompts/agentdesk-runtime-guide.md"
+        self.write(guide, "# Guide\n")
+        self.write("src/runtime.rs", f'fn load() {{ std::fs::read_to_string("{guide}").unwrap(); }}\n')
+        base = self.commit("runtime guide reader")
+        self.write(guide, "# Updated guide\n")
+        guide_only = self.commit("update runtime guide")
+        result, output = self.run_gate(guide_only, base, json.dumps(outputs(script_check_files=[guide])))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n")
+
+        self.write("src/lib.rs", "pub fn one() -> u32 { 2 }\n")
+        mixed = self.commit("update Rust code too")
+        result, output = self.run_gate(
+            mixed, base, json.dumps(outputs(script_check_files=[guide, "src/lib.rs"], rust_or_policy=["src/lib.rs"]))
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("comment_only=false", output)
+
+        self.git("rm", "-q", guide)
+        deleted = self.commit("delete runtime guide")
+        result, output = self.run_gate(deleted, mixed, json.dumps(outputs(script_check_files=[guide])))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n")
+
     def test_markdown_path_changes_reach_literal_only_rust_readers(self) -> None:
         self.write("docs/deleted.md", "# deleted\n")
         self.write("docs/renamed.md", "# renamed\n")
