@@ -1023,7 +1023,11 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let plain_id = MessageId::new(mention_id.get() + 1);
     let bot_mention_id = MessageId::new(mention_id.get() + 2);
     let allowed_mention_id = MessageId::new(mention_id.get() + 3);
-    let notify_mention_id = MessageId::new(mention_id.get() + 4);
+    let notify_mention_id = if phase2 {
+        message_id_with_age(1, Duration::from_secs(420))
+    } else {
+        MessageId::new(mention_id.get() + 4)
+    };
     let announce_id = MessageId::new(mention_id.get() + 5);
     let allowed_id = MessageId::new(mention_id.get() + 6);
     write_checkpoint(root.path(), &provider, channel, bot_anchor.get());
@@ -1038,7 +1042,6 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let targets = [
         (ANNOUNCE_BOT_ID, bot_mention_id),
         (INFO_BOT_ID, allowed_mention_id),
-        (NOTIFY_BOT_ID, notify_mention_id),
     ];
     let reply = |(author, id): (u64, MessageId)| {
         let mut bot = serenity::User::default();
@@ -1065,9 +1068,12 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         )
     };
     let unavailable = if phase2 {
-        TestCatchUpApi::new(Vec::new()).with_phase2_messages(vec![notify_reply, anchor()])
+        TestCatchUpApi::new(Vec::new()).with_scripted_fetches(vec![
+            Err("phase 1 fetch unavailable".into()),
+            Ok(vec![notify_reply.clone(), anchor()]),
+        ])
     } else {
-        TestCatchUpApi::new(vec![notify_reply])
+        TestCatchUpApi::new(vec![notify_reply.clone()])
     }
     .with_utility_bot_resolutions(
         UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
@@ -1108,11 +1114,14 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         message.mentions.push(human.clone());
     }
     let mut messages = vec![allowed, announce];
+    if !phase2 {
+        messages.push(notify_reply.clone());
+    }
     messages.extend(targets.into_iter().rev().map(reply));
     messages.extend([plain, mention, aged]);
     let api = if phase2 {
         messages.push(anchor());
-        TestCatchUpApi::new(Vec::new()).with_phase2_messages(messages)
+        TestCatchUpApi::new(vec![notify_reply]).with_phase2_messages(messages)
     } else {
         TestCatchUpApi::new(messages)
     }
@@ -1130,18 +1139,16 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         .iter()
         .flat_map(|item| item.source_message_ids.iter().copied())
         .collect();
-    assert_eq!(
-        queued,
-        [
-            plain_id,
-            bot_mention_id,
-            allowed_mention_id,
-            notify_mention_id,
-            announce_id,
-            allowed_id,
-        ],
-        "phase2={phase2}"
-    );
+    let mut expected = [
+        plain_id,
+        bot_mention_id,
+        allowed_mention_id,
+        notify_mention_id,
+        announce_id,
+        allowed_id,
+    ];
+    expected.sort_unstable();
+    assert_eq!(queued, expected, "phase2={phase2}");
     assert!(api.dead_letters.lock().unwrap().is_empty());
     assert_eq!(
         shared.last_message_ids.get(&channel).map(|id| *id),
