@@ -16,7 +16,9 @@ use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
 
 mod admission;
 pub(super) use admission::try_acquire_standby_gateway;
-use admission::{gateway_execution_available, resolve_self_instance_id_for_preference};
+use admission::{
+    gateway_execution_available, refresh_gateway_waiter, resolve_self_instance_id_for_preference,
+};
 
 #[path = "gateway_lease_expiry.rs"]
 mod expiry;
@@ -252,13 +254,7 @@ pub(super) async fn acquire_as_preferred_gateway(
         .unwrap_or_else(|e| e.into_inner()) = Some(waiter.cancellation());
     // Publish the intent immediately rather than waiting for the next heartbeat,
     // so a peer holding the lease can start yielding right away.
-    if let Err(error) =
-        crate::services::cluster::node_registry::refresh_worker_node_runtime_capabilities(
-            pool,
-            &crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
-        )
-        .await
-    {
+    if let Err(error) = refresh_gateway_waiter(pool).await {
         tracing::warn!("GATEWAY-LEASE: could not publish gateway waiter capability: {error}");
     } else {
         diagnostics.waiter_refreshed();
@@ -278,6 +274,16 @@ pub(super) async fn acquire_as_preferred_gateway(
                 return Ok(GatewayLeaseAttempt::Stopped);
             }
             if !available {
+                drop(waiter);
+                let _ = shared
+                    .restart
+                    .gateway_waiter_cancellation
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take();
+                if let Err(error) = refresh_gateway_waiter(pool).await {
+                    tracing::warn!(%error, "GATEWAY-LEASE: could not withdraw gateway waiter");
+                }
                 return Ok(GatewayLeaseAttempt::Held);
             }
         }

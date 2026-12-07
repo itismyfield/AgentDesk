@@ -384,16 +384,29 @@ pub async fn refresh_worker_node_runtime_capabilities(
             super::session_routing::node_capabilities(&crate::config::Config::default())
         });
     let capabilities = capabilities_with_runtime_state(&base);
+    // A refresh can race registration. Leave the previous boot's gateway evidence
+    // together until its replacement captures it in the registration upsert.
     sqlx::query(
         "UPDATE worker_nodes
-            SET capabilities = $2 || CASE WHEN worker_nodes.capabilities ? 'running_build'
+            SET capabilities = $2
+                || CASE WHEN worker_nodes.capabilities ? 'running_build'
                     THEN jsonb_build_object('running_build', worker_nodes.capabilities->'running_build')
+                    ELSE '{}'::jsonb END
+                || CASE WHEN worker_nodes.capabilities ? 'discord_gateway_restart'
+                    THEN jsonb_build_object('discord_gateway_restart', worker_nodes.capabilities->'discord_gateway_restart')
+                    ELSE '{}'::jsonb END
+                || CASE WHEN worker_nodes.capabilities #>> '{running_build,boot_id}' <> $3
+                    THEN jsonb_build_object(
+                        'execution_readiness', worker_nodes.capabilities->'execution_readiness',
+                        'discord_gateway_candidates', worker_nodes.capabilities->'discord_gateway_candidates'
+                    )
                     ELSE '{}'::jsonb END,
                 updated_at = NOW()
           WHERE instance_id = $1",
     )
     .bind(instance_id)
     .bind(capabilities)
+    .bind(&crate::services::process_boot::initialize().id)
     .execute(pool)
     .await
     .map(|_| ())

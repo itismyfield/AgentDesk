@@ -496,7 +496,10 @@ mod gateway_admission {
         }
         pool.close().await;
         fixture.drop().await;
-        assert!(!took_lease, "unready standby acquired during the peer's restart");
+        assert!(
+            !took_lease,
+            "unready standby acquired during the peer's restart"
+        );
         assert_eq!(diagnostics.projection().tries, 0);
     }
 

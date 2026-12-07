@@ -74,8 +74,12 @@ pub(crate) struct ReadinessReport {
 }
 
 pub(crate) fn evidence(node: &Value, now: i64) -> Result<ExecutionProbe, &'static str> {
-    let probe: ExecutionProbe = node
-        .pointer("/capabilities/execution_readiness")
+    published_probe(&node["capabilities"], now)
+}
+
+fn published_probe(capabilities: &Value, now: i64) -> Result<ExecutionProbe, &'static str> {
+    let probe: ExecutionProbe = capabilities
+        .get("execution_readiness")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .ok_or("execution_evidence_missing")?;
     if probe.schema != 1 || probe.boot_id.is_empty() {
@@ -166,19 +170,44 @@ pub fn gateway_capable_peer<'a>(
     let profile = expected_auth_profile(provider.as_str(), "", "");
     nodes.iter().find_map(|node| {
         let id = node.get("instance_id").and_then(Value::as_str)?;
-        let capable = id != self_instance_id
-            && node.get("status").and_then(Value::as_str) == Some("online")
-            && node["capabilities"]["discord_gateway_candidates"][provider.as_str()]
-                .as_array()
-                .is_some_and(|tokens| {
-                    tokens
-                        .iter()
-                        .any(|token| token.as_str() == Some(token_hash))
-                })
-            && evidence(node, now).is_ok_and(|probe| {
+        if id == self_instance_id || node["status"].as_str() != Some("online") {
+            return None;
+        }
+        let capabilities = &node["capabilities"];
+        let candidates = &capabilities["discord_gateway_candidates"][provider.as_str()];
+        let capable = match (candidates.as_array(), published_probe(capabilities, now)) {
+            (Some(tokens), _)
+                if !tokens
+                    .iter()
+                    .any(|token| token.as_str() == Some(token_hash)) =>
+            {
+                false
+            }
+            (Some(_), Ok(probe)) => {
                 gateway_provider_reasons(probe.providers.get(provider.as_str()), provider, &profile)
                     .is_empty()
-            });
+            }
+            _ => {
+                // Keep the previous token and probe together until this boot
+                // publishes its own evidence. Preserve the original expiry.
+                let previous = &capabilities["discord_gateway_restart"];
+                previous["discord_gateway_candidates"][provider.as_str()]
+                    .as_array()
+                    .is_some_and(|tokens| {
+                        tokens
+                            .iter()
+                            .any(|token| token.as_str() == Some(token_hash))
+                    })
+                    && published_probe(previous, now).is_ok_and(|probe| {
+                        gateway_provider_reasons(
+                            probe.providers.get(provider.as_str()),
+                            provider,
+                            &profile,
+                        )
+                        .is_empty()
+                    })
+            }
+        };
         capable.then_some(id)
     })
 }

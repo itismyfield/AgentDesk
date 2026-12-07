@@ -38,15 +38,18 @@ pub(super) async fn gateway_execution_available(
         return true;
     }
     let self_id = resolve_self_instance_id_for_preference(&config.cluster).await;
-    let nodes = crate::services::cluster::node_registry::list_worker_nodes(
+    let nodes = match crate::services::cluster::node_registry::list_worker_nodes(
         pool,
         config.cluster.lease_ttl_secs.max(1),
     )
     .await
-    .unwrap_or_else(|error| {
-        tracing::warn!("GATEWAY-LEASE: could not read worker_nodes for gateway peers: {error}");
-        Vec::new()
-    });
+    {
+        Ok(nodes) => nodes,
+        Err(error) => {
+            tracing::warn!(%error, "GATEWAY-LEASE: could not read worker_nodes; deferring lease");
+            return false;
+        }
+    };
     let peer = gateway_capable_peer(&nodes, &self_id, provider, token_hash);
     tracing::info!(
         provider = provider.as_str(),
@@ -92,4 +95,14 @@ pub(super) async fn resolve_self_instance_id_for_preference(
     }
     crate::services::cluster::node_registry::wait_for_self_instance_id(Duration::from_secs(10))
         .await
+}
+
+pub(super) async fn refresh_gateway_waiter(pool: &sqlx::PgPool) -> Result<(), String> {
+    use crate::services::cluster::node_registry;
+
+    node_registry::refresh_worker_node_runtime_capabilities(
+        pool,
+        &node_registry::resolve_self_instance_id_without_config(),
+    )
+    .await
 }
