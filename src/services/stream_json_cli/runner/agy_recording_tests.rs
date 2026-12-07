@@ -1,12 +1,17 @@
 use super::*;
+use crate::services::dcserver_singleton::Singleton;
+use crate::services::stream_json_cli::child_ownership;
 use crate::services::stream_json_cli::codec::AgyCodec;
 use crate::services::tui_o::store::agy_spool::{
     AgyReservation, AgySpool, CHECKPOINT, ImessageSource, SEGMENT,
 };
 use crate::services::tui_o::store::fault;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::{Value, json};
 use std::fs;
 use std::num::NonZeroU64;
+use std::path::Path;
+use tokio::process::Child as TestChild;
 use uuid::Uuid;
 
 const ID: &str = "c1c2e570-1f0e-466a-aa13-6aa3dbf604cb";
@@ -265,18 +270,85 @@ fn legacy_headless_uses_delta_done_and_never_creates_a_spool() {
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
+const OWNERSHIP_FIXTURE: &str = "agy-print-ownership-fixture";
+
+fn spawn_ownership_fixture(root: &Path, test: &str) -> TestChild {
+    let module = module_path!();
+    let module = module
+        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .unwrap_or(module);
+    tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{test}"), "--nocapture"])
+        .current_dir(root)
+        .env_clear()
+        .env("AGENTDESK_ROOT_DIR", root)
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn agy_print_retries_after_guardian_preparation_fails() {
+    let cwd = std::env::current_dir().unwrap();
+    if cwd
+        .file_name()
+        .is_some_and(|name| name == OWNERSHIP_FIXTURE)
+    {
+        let owner = Singleton::acquire(Some(&cwd)).unwrap();
+        child_ownership::initialize(Some(&cwd), owner.recovery_root().as_ref());
+        let directory = cwd.join("runtime/agy-print");
+        let saved = directory.with_extension("saved");
+        let run_turn = || {
+            let mut lines = transcript();
+            lines.push(result("final"));
+            let mut prepared = shell(&cwd, &lines);
+            prepared.resolution.requested_binary = "agy".into();
+            prepared.args[2] = "--print".into(); // The shell receives this as $0.
+            let (tx, rx) = std::sync::mpsc::channel();
+            (run_prepared(prepared, tx, Duration::ZERO, None), rx)
+        };
+
+        fs::rename(&directory, &saved).unwrap();
+        let (failed, events) = run_turn();
+        fs::rename(&saved, &directory).unwrap();
+        assert!(failed.is_err());
+        assert!(events.try_recv().is_err(), "the provider must not start");
+
+        let (retried, events) = run_turn();
+        retried.expect("a new turn must launch after the ownership directory is restored");
+        assert!(events.try_iter().any(|message| matches!(
+            message, StreamMessage::Done { result, .. } if result == "draft"
+        )));
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join(OWNERSHIP_FIXTURE);
+    fs::create_dir_all(root.join("runtime")).unwrap();
+    let mut child =
+        spawn_ownership_fixture(&root, "agy_print_retries_after_guardian_preparation_fails");
+    assert!(
+        await_within(child.wait(), WAIT_CAP)
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(root.join("runtime/agy-print").is_dir());
+}
+
 #[tokio::test]
 async fn agy_print_restart_reclaims_the_previous_group_before_running_a_turn() {
     use crate::services::process::{ProcessIdentity, kill_pid_tree_if_identity_matches};
     use crate::services::provider::CancelToken;
-    use crate::test_support::wait::{WAIT_CAP, await_within, join_within, poll_within};
+    use crate::test_support::wait::{join_within, poll_within};
     use std::io::{self, Read};
     use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
     use std::sync::Arc;
-    use tokio::{io::AsyncWriteExt, process::Child as TestChild};
+    use tokio::io::AsyncWriteExt;
 
-    const RUNTIME: &str = "agy-print-restart-fixture";
+    const LOCAL_NODE: &str = "local-node";
+    const PEER_NODE: &str = "peer-node";
     const AGY: &str = r#"#!/bin/sh
 /bin/sleep 120 &
 printf '%s %s\n' "$$" "$!" > "$2.pending"
@@ -306,10 +378,18 @@ wait
     fn run_fixture(root: &Path) {
         let mut mode = [0];
         std::io::stdin().read_exact(&mut mode).unwrap();
-        let owner = (mode != [b'u'])
-            .then(|| crate::services::dcserver_singleton::Singleton::acquire(Some(root)).unwrap());
+        let owner = (mode != [b'u']).then(|| Singleton::acquire(Some(root)).unwrap());
         if let Some(owner) = &owner {
-            super::super::child_ownership::initialize(Some(root), owner.recovery_root().as_ref());
+            let node = if mode == [b'p'] {
+                PEER_NODE
+            } else {
+                LOCAL_NODE
+            };
+            child_ownership::unix::initialize_with_node(
+                Some(root),
+                owner.recovery_root().as_ref(),
+                || Ok(node.into()),
+            );
         }
         let restarting = mode == [b'n'];
         if restarting {
@@ -326,7 +406,11 @@ wait
         prepared.resolution.requested_binary = "agy".into();
         prepared.resolution.resolved_path =
             Some(prepared.executable.to_string_lossy().into_owned());
-        let marker = if restarting { "current" } else { "previous" };
+        let marker = match mode[0] {
+            b'n' => "current",
+            b'p' => "peer",
+            _ => "previous",
+        };
         prepared.args = vec!["--print".into(), marker.into()];
         let token = Arc::new(CancelToken::new());
         let cancel = token.clone();
@@ -366,26 +450,24 @@ wait
     }
 
     async fn spawn_runtime(root: &Path, mode: u8) -> TestChild {
-        let name = concat!(
-            module_path!(),
-            "::agy_print_restart_reclaims_the_previous_group_before_running_a_turn"
+        let mut child = spawn_ownership_fixture(
+            root,
+            "agy_print_restart_reclaims_the_previous_group_before_running_a_turn",
         );
-        let name = name
-            .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
-            .unwrap_or(name);
-        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .current_dir(root)
-            .env_clear()
-            .env("AGENTDESK_ROOT_DIR", root)
-            .stdin(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
         await_within(child.stdin.as_mut().unwrap().write_all(&[mode]), WAIT_CAP)
             .await
             .unwrap();
         child
+    }
+
+    async fn crash(child: &mut TestChild) {
+        child.start_kill().unwrap();
+        assert!(
+            !await_within(child.wait(), WAIT_CAP)
+                .await
+                .unwrap()
+                .success()
+        );
     }
 
     async fn await_turn(
@@ -393,7 +475,7 @@ wait
         root: &Path,
         name: &str,
         cleanup: &mut Cleanup,
-    ) -> [u32; 2] {
+    ) -> [u32; 3] {
         let processes = poll_within(
             async || {
                 assert!(
@@ -409,15 +491,19 @@ wait
         .unwrap();
         let group = unsafe { libc::getpgid(processes[0] as i32) };
         assert!(group > 1);
-        for pid in [group as u32, processes[0], processes[1]] {
+        let group_members = [group as u32, processes[0], processes[1]];
+        for pid in group_members {
             cleanup.0.push((pid, ProcessIdentity::capture(pid)));
         }
-        assert!(processes.into_iter().all(alive));
-        processes
+        assert!(group_members.into_iter().all(alive));
+        group_members
     }
 
     let cwd = std::env::current_dir().unwrap();
-    if cwd.file_name().is_some_and(|name| name == RUNTIME) {
+    if cwd
+        .file_name()
+        .is_some_and(|name| name == OWNERSHIP_FIXTURE)
+    {
         run_fixture(&cwd);
         return;
     }
@@ -426,7 +512,7 @@ wait
     let script = dir.path().join("fixture.sh");
     fs::write(&script, AGY).unwrap();
     let make_root = |name: &str| {
-        let root = dir.path().join(name).join(RUNTIME);
+        let root = dir.path().join(name).join(OWNERSHIP_FIXTURE);
         fs::create_dir_all(root.join("runtime")).unwrap();
         // Keep the write-open executable out of the multithreaded test process.
         assert!(
@@ -441,30 +527,31 @@ wait
         root.canonicalize().unwrap()
     };
     let local = make_root("local");
-    let peer = make_root("peer");
     let unowned = make_root("unowned");
     let mut cleanup = Cleanup(Vec::new());
-    let mut other = spawn_runtime(&peer, b'o').await;
-    let other_pids = await_turn(&mut other, &peer, "previous", &mut cleanup).await;
+    let mut peer = spawn_runtime(&local, b'p').await;
+    let peer_pids = await_turn(&mut peer, &local, "peer", &mut cleanup).await;
+    let peer_owner = fs::read_dir(local.join("runtime/agy-print"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("owner.json");
+    let peer_record = fs::read(&peer_owner).unwrap();
+    let owner: Value = serde_json::from_slice(&peer_record).unwrap();
+    assert_eq!(owner["owner"]["node"], PEER_NODE);
+    assert_eq!(owner["pgid"], peer_pids[0]);
+    // Release the real singleton while leaving the peer's guardian and agy group live.
+    crash(&mut peer).await;
+
     let mut unmarked = spawn_runtime(&unowned, b'u').await;
     let unmarked_pids = await_turn(&mut unmarked, &unowned, "previous", &mut cleanup).await;
-    unmarked.start_kill().unwrap();
-    assert!(
-        !await_within(unmarked.wait(), WAIT_CAP)
-            .await
-            .unwrap()
-            .success()
-    );
+    crash(&mut unmarked).await;
 
     let mut previous = spawn_runtime(&local, b'o').await;
     let previous_pids = await_turn(&mut previous, &local, "previous", &mut cleanup).await;
-    previous.start_kill().unwrap();
-    assert!(
-        !await_within(previous.wait(), WAIT_CAP)
-            .await
-            .unwrap()
-            .success()
-    );
+    crash(&mut previous).await;
     assert!(
         previous_pids.into_iter().all(alive),
         "the crash must leave an orphaned group"
@@ -476,12 +563,13 @@ wait
     drop(next.stdin.take());
     assert!(await_within(next.wait(), WAIT_CAP).await.unwrap().success());
     assert!(current.into_iter().all(|pid| !alive(pid)));
-    assert!(other_pids.into_iter().chain(unmarked_pids).all(alive));
-    drop(other.stdin.take());
-    assert!(
-        await_within(other.wait(), WAIT_CAP)
-            .await
-            .unwrap()
-            .success()
+    assert_eq!(
+        fs::read(peer_owner).expect("restart must retain the other node's record"),
+        peer_record
     );
+    assert!(
+        peer_pids.into_iter().all(alive),
+        "the other node's group must survive"
+    );
+    assert!(unmarked_pids.into_iter().all(alive));
 }

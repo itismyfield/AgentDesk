@@ -66,13 +66,27 @@ struct Runtime {
 static RUNTIME: OnceLock<io::Result<Runtime>> = OnceLock::new();
 
 pub fn initialize(root: Option<&Path>, singleton: Option<&OwnedRuntimeRoot>) {
-    if let Err(error) = RUNTIME.get_or_init(|| Runtime::boot(root, singleton)) {
+    initialize_with_node(root, singleton, || {
+        Ok(command_output("/bin/hostname", &[])?.trim().to_owned())
+    });
+}
+
+pub(in crate::services::stream_json_cli) fn initialize_with_node(
+    root: Option<&Path>,
+    singleton: Option<&OwnedRuntimeRoot>,
+    node: impl FnOnce() -> io::Result<String>,
+) {
+    if let Err(error) = RUNTIME.get_or_init(|| Runtime::boot(root, singleton, node)) {
         tracing::error!(%error, "agy --print ownership unavailable; execution held");
     }
 }
 
 impl Runtime {
-    fn boot(root: Option<&Path>, singleton: Option<&OwnedRuntimeRoot>) -> io::Result<Self> {
+    fn boot(
+        root: Option<&Path>,
+        singleton: Option<&OwnedRuntimeRoot>,
+        node: impl FnOnce() -> io::Result<String>,
+    ) -> io::Result<Self> {
         let (Some(root), Some(singleton)) = (root, singleton) else {
             return Err(io::Error::other("agy --print needs a runtime singleton"));
         };
@@ -92,7 +106,7 @@ impl Runtime {
 
         let generation = Generation {
             root,
-            node: command_output("/bin/hostname", &[])?.trim().to_owned(),
+            node: node()?,
             boot: boot_id()?,
             #[cfg(target_os = "linux")]
             pid_namespace: fs::metadata("/proc/self/ns/pid")?.ino(),

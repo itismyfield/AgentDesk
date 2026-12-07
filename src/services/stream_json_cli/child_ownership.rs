@@ -9,7 +9,7 @@ use crate::services::process::{
 use crate::services::provider::CancelToken;
 
 #[cfg(unix)]
-mod unix;
+pub(super) mod unix;
 #[cfg(unix)]
 pub use unix::initialize;
 
