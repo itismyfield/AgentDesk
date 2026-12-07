@@ -12,7 +12,9 @@ use crate::services::cluster::dispatch_hooks::DispatchQueueHooks;
 use crate::services::cluster::session_routing::worker_api_base_url_from_capabilities;
 
 mod leader_lease;
+mod registration;
 use leader_lease::LeaderLease;
+use registration::upsert_worker_node;
 
 pub const CLUSTER_LEADER_ADVISORY_LOCK_ID: i64 = 7_801_100;
 
@@ -20,13 +22,11 @@ pub use super::capability_routing::{
     CapabilityRouteCandidate, CapabilityRouteDecision, explain_capability_match,
     select_capability_route,
 };
+use super::intake_worker_capabilities::capabilities_with_runtime_state;
 pub use super::intake_worker_capabilities::{
     GatewayWaiterGuard, node_awaits_gateway, node_supports_intake_provider,
     node_supports_intake_request, refresh_worker_node_runtime_capabilities,
     register_intake_worker_provider,
-};
-use super::intake_worker_capabilities::{
-    capabilities_with_runtime_state, registration_capabilities,
 };
 
 #[derive(Clone, Debug)]
@@ -539,72 +539,6 @@ async fn mark_stale_worker_nodes_offline(
     Ok(affected)
 }
 
-/// TIMESTAMPTZ start of this process; the column does not accept epoch milliseconds.
-fn process_started_at() -> chrono::DateTime<chrono::Utc> {
-    let started_at_ms = crate::services::process_boot::initialize().started_at_ms;
-    chrono::DateTime::from_timestamp_millis(started_at_ms).unwrap_or_else(chrono::Utc::now)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn upsert_worker_node(
-    pool: &PgPool,
-    instance_id: &str,
-    hostname: &str,
-    pid: i32,
-    configured_role: ClusterRole,
-    effective_role: ClusterRole,
-    labels: &serde_json::Value,
-    capabilities: &serde_json::Value,
-    registering: bool,
-) -> Result<(), String> {
-    // Retain a coherent previous gateway observation at boot. Its embedded
-    // probe expiry still applies, and it is only read by gateway admission.
-    sqlx::query(
-        r#"
-        INSERT INTO worker_nodes (
-            instance_id, hostname, process_id, role, effective_role, status,
-            labels, capabilities, last_heartbeat_at, started_at, updated_at
-        )
-        VALUES ($1, $2, $3, $4, $5, 'online', $6, $7, NOW(), $8, NOW())
-        ON CONFLICT (instance_id) DO UPDATE SET
-            hostname = EXCLUDED.hostname,
-            process_id = EXCLUDED.process_id,
-            role = EXCLUDED.role,
-            effective_role = EXCLUDED.effective_role,
-            status = 'online',
-            labels = EXCLUDED.labels,
-            capabilities = EXCLUDED.capabilities || CASE
-                WHEN $9
-                    AND worker_nodes.capabilities->'execution_readiness' <> 'null'::jsonb
-                    AND worker_nodes.capabilities->'discord_gateway_candidates' <> '{}'::jsonb
-                THEN jsonb_build_object('discord_gateway_restart', jsonb_build_object(
-                    'execution_readiness', worker_nodes.capabilities->'execution_readiness',
-                    'discord_gateway_candidates', worker_nodes.capabilities->'discord_gateway_candidates'
-                ))
-                WHEN worker_nodes.capabilities ? 'discord_gateway_restart'
-                THEN jsonb_build_object('discord_gateway_restart', worker_nodes.capabilities->'discord_gateway_restart')
-                ELSE '{}'::jsonb
-            END,
-            last_heartbeat_at = NOW(),
-            started_at = EXCLUDED.started_at,
-            updated_at = NOW()
-        "#,
-    )
-    .bind(instance_id)
-    .bind(hostname)
-    .bind(pid)
-    .bind(configured_role.registry_value())
-    .bind(effective_role.registry_value())
-    .bind(labels)
-    .bind(registration_capabilities(capabilities))
-    .bind(process_started_at())
-    .bind(registering)
-    .execute(pool)
-    .await
-    .map(|_| ())
-    .map_err(|error| format!("upsert worker_nodes: {error}"))
-}
-
 async fn upsert_worker_mcp_endpoints(
     pool: &PgPool,
     instance_id: &str,
@@ -1058,8 +992,12 @@ mod tests {
 
     #[tokio::test]
     async fn leader_lease_returns_to_preferred_after_failover_pg() {
-        const BACKUP_SECS: u64 = 1;
-        const PREFERRED_SECS: u64 = 3;
+        for (backup_secs, preferred_secs) in [(1, 3), (3, 1)] {
+            verify_leader_handback(backup_secs, preferred_secs).await;
+        }
+    }
+
+    async fn verify_leader_handback(backup_secs: u64, preferred_secs: u64) {
         let fixture = TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let original = try_leader_lock(&pool).await.unwrap();
@@ -1086,10 +1024,10 @@ mod tests {
             backup_active.clone(),
             wait_for_workers,
         );
-        backup.on_heartbeat(&pool, backup_id, BACKUP_SECS).await;
+        backup.on_heartbeat(&pool, backup_id, backup_secs).await;
         assert!(!backup_active.load(Ordering::Acquire));
         terminate(&pool, original.session().pid).await;
-        backup.on_heartbeat(&pool, backup_id, BACKUP_SECS).await;
+        backup.on_heartbeat(&pool, backup_id, backup_secs).await;
         assert!(backup_active.load(Ordering::Acquire));
 
         let mut preferred = LeaderLease::new(
@@ -1101,7 +1039,7 @@ mod tests {
             no_leader_workers,
         );
         let acquire = async {
-            let mut tick = tokio::time::interval(Duration::from_secs(PREFERRED_SECS));
+            let mut tick = tokio::time::interval(Duration::from_secs(preferred_secs));
             while !preferred_active.load(Ordering::Acquire) {
                 preferred
                     .wait_until_heartbeat(&pool, preferred_id, &mut tick)
@@ -1113,17 +1051,16 @@ mod tests {
                 tokio::task::yield_now().await;
             }
             let mut config = Config::default();
-            config.cluster.heartbeat_interval_secs = PREFERRED_SECS;
+            config.cluster.heartbeat_interval_secs = preferred_secs;
             let capabilities = super::super::session_routing::node_capabilities(&config);
-            let mut tick = tokio::time::interval(Duration::from_secs(BACKUP_SECS));
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // Observe the first expiry at 8s, then skip the second expiry before publication at 17s.
-            for elapsed in 0..=20 {
+            let continuous = preferred_secs < backup_secs;
+            let handback_at = if continuous { backup_secs } else { 20 };
+            // The slower publisher has an observed expiry at 8s and an unobserved expiry before 17s.
+            for elapsed in 0..=handback_at {
                 tick.tick().await;
-                if matches!(elapsed, 5..=7 | 14..=16) {
-                    continue;
-                }
-                if matches!(elapsed, 0 | 9 | 17 | 20) {
+                if continuous || matches!(elapsed, 0 | 9 | 17 | 20) {
                     upsert_worker_node(
                         &pool,
                         preferred_id,
@@ -1138,9 +1075,16 @@ mod tests {
                     .await
                     .unwrap();
                 }
-                backup.on_heartbeat(&pool, backup_id, BACKUP_SECS).await;
-                let active = backup_active.load(Ordering::Acquire);
-                assert_eq!(active, elapsed < 20, "backup leadership at tick {elapsed}");
+                if elapsed % backup_secs == 0 && (continuous || !matches!(elapsed, 5..=7 | 14..=16))
+                {
+                    backup.on_heartbeat(&pool, backup_id, backup_secs).await;
+                    let active = backup_active.load(Ordering::Acquire);
+                    assert_eq!(
+                        active,
+                        elapsed < handback_at,
+                        "backup leadership at tick {elapsed} with preferred={preferred_secs}s and backup={backup_secs}s"
+                    );
+                }
             }
         };
         await_within(futures::future::join(acquire, handback), WAIT_CAP).await;

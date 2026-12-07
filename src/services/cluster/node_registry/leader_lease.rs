@@ -38,11 +38,12 @@ struct Heartbeats {
     has_fresh_sample: bool,
 }
 
-#[derive(Clone, Copy, sqlx::FromRow)]
+#[derive(sqlx::FromRow)]
 struct HeartbeatSample {
     started_at: DateTime<Utc>,
     last_heartbeat_at: DateTime<Utc>,
     valid_for_secs: f64,
+    heartbeat_streak_since: Option<String>,
 }
 
 impl Heartbeats {
@@ -52,15 +53,24 @@ impl Heartbeats {
             return false;
         };
         let mut recovered = false;
-        if let Some(previous) = self.last_sample
+        if let Some(previous) = self.last_sample.as_ref()
             && sample.started_at == previous.started_at
         {
             if sample.last_heartbeat_at <= previous.last_heartbeat_at {
                 self.has_fresh_sample &= sample.last_heartbeat_at == previous.last_heartbeat_at;
                 return false;
             }
-            let gap = sample.last_heartbeat_at - previous.last_heartbeat_at;
-            recovered = self.has_fresh_sample && gap.as_seconds_f64() <= previous.valid_for_secs;
+            recovered = self.has_fresh_sample
+                && match (
+                    &previous.heartbeat_streak_since,
+                    &sample.heartbeat_streak_since,
+                ) {
+                    (Some(old), Some(new)) => old == new,
+                    _ => {
+                        (sample.last_heartbeat_at - previous.last_heartbeat_at).as_seconds_f64()
+                            <= previous.valid_for_secs
+                    }
+                };
         }
         self.last_sample = Some(sample);
         self.has_fresh_sample = true;
@@ -248,7 +258,8 @@ async fn preferred_heartbeat(
 ) -> Result<Option<HeartbeatSample>, sqlx::Error> {
     // A waiting lock for this boot proves that the preferred node can take over.
     sqlx::query_as(
-        r#"SELECT n.started_at, n.last_heartbeat_at, freshness.valid_for_secs
+        r#"SELECT n.started_at, n.last_heartbeat_at, freshness.valid_for_secs,
+                  n.capabilities->>'heartbeat_streak_since' AS heartbeat_streak_since
            FROM worker_nodes n
            CROSS JOIN LATERAL (
                SELECT GREATEST(1, COALESCE(2 * jsonb_path_query_first(n.capabilities,
