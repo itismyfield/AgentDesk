@@ -260,7 +260,8 @@ pub async fn publish_pending(pool: &PgPool, key: Option<&str>) -> Result<(), sql
 
 fn spool_db_hash(pool: &PgPool) -> u64 {
     // Key spool files by database name so host alias or IP changes still recover the same spool.
-    let db_name = pool.connect_options().get_database().unwrap_or_default();
+    let options = pool.connect_options();
+    let db_name = options.get_database().unwrap_or_default();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in db_name.as_bytes() {
         hash ^= u64::from(byte);
