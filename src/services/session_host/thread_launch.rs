@@ -13,8 +13,6 @@ use crate::services::turn_host::{
     expected_owner, is_live_thread_endpoint, returned, thread_location_matches,
 };
 
-const FRESH_FOLLOWS_PARENT: bool = false;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HerdrLaunchKind {
     /// A new execution, including a successor to a Retired execution.
@@ -58,7 +56,7 @@ impl<'a> ThreadLaunchFacts<'a> {
 
     /// Observe the selected host and decide without acquiring a launch permit.
     pub fn judge(&self, provider: &ProviderKind) -> ThreadLaunch {
-        self.judge_with_fresh_policy(provider, FRESH_FOLLOWS_PARENT)
+        self.judge_with_fresh_policy(provider, false)
     }
 
     pub(super) fn judge_with_fresh_policy(
