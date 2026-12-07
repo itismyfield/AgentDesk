@@ -871,18 +871,17 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                             input_ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
                             Ok(true)
                         );
-                        let output = crate::test_support::wait::await_within(
+                        crate::test_support::wait::await_within(
                             f.live(ProviderKind::Claude),
                             Duration::from_secs(8),
                         )
                         .await
                         .unwrap_or_else(|error| {
                             panic!(
-                                "live admission timed out: {error:?}, SQL: {:?}",
+                                "live admission failed: {error:?}, SQL: {:?}",
                                 proxy.executions()
                             )
                         });
-                        output.unwrap();
                     })
                     .await;
 
