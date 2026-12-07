@@ -109,10 +109,9 @@ mod prompt_reuse_tests {
             Some("codex-tmux-wrapper")
         );
         assert_eq!(
-            ProviderKind::Qwen.managed_tmux_wrapper_subcommand(),
-            Some("qwen-tmux-wrapper")
+            ProviderKind::Antigravity.managed_tmux_wrapper_subcommand(),
+            None
         );
-        assert_eq!(ProviderKind::Grok.managed_tmux_wrapper_subcommand(), None);
     }
 
     #[test]
@@ -682,10 +681,6 @@ pub fn tmux_capture_indicates_ready_for_input(capture: &str, provider: &Provider
                 )
                 || tmux_capture_contains_wrapper_ready_marker(capture, provider)
         }
-        ProviderReadinessAdapter::Qwen => {
-            crate::services::tmux_common::tmux_capture_indicates_generic_ready_banner(capture)
-                || tmux_capture_contains_wrapper_ready_marker(capture, provider)
-        }
         ProviderReadinessAdapter::GenericBanner(_) => {
             crate::services::tmux_common::tmux_capture_indicates_generic_ready_banner(capture)
                 || tmux_capture_contains_wrapper_ready_marker(capture, provider)
@@ -731,7 +726,7 @@ Ready for input (type message + Enter)\n\
         ));
         assert!(super::tmux_capture_indicates_ready_for_input(
             capture,
-            &ProviderKind::Qwen
+            &ProviderKind::Antigravity
         ));
     }
 
@@ -755,7 +750,7 @@ output recap\n\
         ));
         assert!(!super::tmux_capture_indicates_ready_for_input(
             capture,
-            &ProviderKind::Qwen
+            &ProviderKind::Antigravity
         ));
     }
 
@@ -777,20 +772,20 @@ some earlier output\n\
         ));
         assert!(!super::tmux_capture_indicates_ready_for_input(
             capture,
-            &ProviderKind::Qwen
+            &ProviderKind::Antigravity
         ));
     }
 
     #[test]
     fn detects_provider_scoped_wrapper_ready_marker() {
-        let qwen_capture =
-            r#"{"type":"ready_for_input","provider":"qwen","ts":"2026-05-18T00:00:00Z"}"#;
+        let agy_capture =
+            r#"{"type":"ready_for_input","provider":"antigravity","ts":"2026-05-18T00:00:00Z"}"#;
         assert!(super::tmux_capture_indicates_ready_for_input(
-            qwen_capture,
-            &ProviderKind::Qwen
+            agy_capture,
+            &ProviderKind::Antigravity
         ));
         assert!(!super::tmux_capture_indicates_ready_for_input(
-            qwen_capture,
+            agy_capture,
             &ProviderKind::Codex
         ));
     }

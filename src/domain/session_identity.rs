@@ -161,7 +161,7 @@ mod tests {
         use super::naming::{parse_provider_and_channel_from_tmux_name, recorded_provider};
         use crate::domain::provider::ProviderKind;
 
-        for id in ["gemini", "opencode"] {
+        for id in ["gemini", "grok", "opencode", "qwen"] {
             let retired = ProviderKind::Unsupported(id.to_string());
             let tmux = format!("AgentDesk-{id}-dev");
             let key = format!("{id}/hash123/mac-mini:{tmux}");
