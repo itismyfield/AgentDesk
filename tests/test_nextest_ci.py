@@ -1111,7 +1111,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
         self.git("update-ref", "refs/remotes/origin/main", self.base_sha)
         self.bin = self.dir / "bin"
         self.bin.mkdir()
-        for name, text in (("gh", self.GH), ("cargo", self.CARGO)):
+        for name, text in (("gh", self.GH), ("cargo", self.CARGO), ("cargo-nextest", self.CARGO)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.write("base-list.json", nextest_list(["m::a"]))
@@ -1506,10 +1506,11 @@ esac
         start = text.index("EXEMPT = {")
         classifier.write_text(text[:start] + "EXEMPT = {}\n_UNUSED_EXEMPT = {" + text[start + len("EXEMPT = {"):])
 
-    def native(self, ran, exit_code=0, phase=None, reset=True, platform="macos"):
+    def native(self, ran, exit_code=0, phase=None, reset=True, platform="macos", runner="github-hosted",
+               runner_temp=None):
         import shutil
         self.write("junit.xml", junit([(n, "", 0.1) for n in ran]))
-        temp = self.dir / "runner"
+        temp = self.dir / "runner" if runner_temp is None else runner_temp
         if reset:
             shutil.rmtree(temp, ignore_errors=True)
             temp.mkdir()
@@ -1517,6 +1518,7 @@ esac
                "GITHUB_WORKSPACE": str(self.repo), "GITHUB_STEP_SUMMARY": str(self.dir / "summary.md"),
                "NATIVE_LIST": str(self.dir / "native-list.json"), "NATIVE_JUNIT": str(self.dir / "junit.xml"),
                "NATIVE_EXIT": str(exit_code), "GITHUB_RUN_ID": "9", "NATIVE_CARGO_LOG": str(temp / "cargo.log"),
+               "RUNNER_ENVIRONMENT": runner,
                "NATIVE_TARGET": "x86_64-pc-windows-msvc" if platform == "windows" else "aarch64-apple-darwin"}
         command = ["bash", "scripts/ci/nextest-native.sh", platform, f"{platform}-lib", "pg-classifier"]
         if phase is not None:
@@ -1528,14 +1530,18 @@ esac
         return done.returncode, done.stdout + done.stderr, tests
 
     def test_pg_classifier_scope_plans_every_non_pg_test_and_passes_only_when_all_ran(self):
-        rc, out, tests = self.native(["m::a", "m::health_b", "m::health_pg_c"])
-        self.assertEqual((rc, tests), (0, ["m::a", "m::health_b", "m::health_pg_c"]), out)
-        self.assertIn("## nextest macos-lib: PASS", (self.dir / "summary.md").read_text())
+        for runner in ("github-hosted", "self-hosted"):
+            with self.subTest(runner=runner):
+                rc, out, tests = self.native(["m::a", "m::health_b", "m::health_pg_c"], runner=runner)
+                self.assertEqual((rc, tests), (0, ["m::a", "m::health_b", "m::health_pg_c"]), out)
+                self.assertIn("## nextest macos-lib: PASS", (self.dir / "summary.md").read_text())
 
     def test_a_planned_test_missing_from_the_run_fails_despite_exit_zero(self):
-        rc, out, tests = self.native(["m::a", "m::health_b"])
-        self.assertEqual(rc, 1, out)
-        self.assertEqual(tests, ["m::a", "m::health_b", "m::health_pg_c"])
+        for runner in ("github-hosted", "self-hosted"):
+            with self.subTest(runner=runner):
+                rc, out, tests = self.native(["m::a", "m::health_b"], runner=runner)
+                self.assertEqual(rc, 1, out)
+                self.assertEqual(tests, ["m::a", "m::health_b", "m::health_pg_c"])
 
     def test_a_source_test_missing_from_the_native_list_fails_before_running(self):
         self.write("native-list.json", nextest_list(["m::a", "m::health_b"]))
@@ -1646,11 +1652,41 @@ esac
         return super().native(ran, **kw)
 
     def test_both_archives_are_planned_verified_run_and_audited(self):
+        for runner in ("github-hosted", "self-hosted"):
+            with self.subTest(runner=runner):
+                self.check_both_archives(runner)
+
+    def test_windows_prepare_plans_both_archives_with_spaces_in_their_paths(self):
+        # Emulate the Windows default newline in the archive CLI subprocess.
+        sitecustomize = self.write("windows-python/sitecustomize.py", r"""
+from pathlib import Path
+import sys
+
+if sys.argv[1:2] == ["archive"]:
+    write_text = Path.write_text
+
+    def windows_write_text(path, text, encoding=None, errors=None, newline=None):
+        if newline is None:
+            newline = "\r\n"
+        return write_text(path, text, encoding=encoding, errors=errors, newline=newline)
+
+    Path.write_text = windows_write_text
+""")
+        runner_temp = self.dir / "Windows runner"
+        with mock.patch.dict(os.environ, PYTHONPATH=str(sitecustomize.parent)):
+            rc, out, _ = self.native([], phase="prepare", platform="windows", runner_temp=runner_temp)
+        self.assertEqual(rc, 0, out)
+        plan = json.loads((runner_temp / "nextest/plan/plan.json").read_text())
+        self.assertEqual([archive["file"] for archive in plan["identity"]["archives"]],
+                         ["lib-tests.tar.zst", f"lib-tests-{self.UPPER}.tar.zst"])
+
+    def check_both_archives(self, runner):
+        self.upper_ran(["moved::up"])
         root_tests = ["m::a", "m::health_b", "m::health_pg_c"]
         upper_archive = f"lib-tests-{self.UPPER}.tar.zst"
-        rc, out, _ = self.native(root_tests, phase="prepare")
+        rc, out, _ = self.native(root_tests, phase="prepare", runner=runner)
         self.assertEqual(rc, 0, out)
-        directory = self.dir / "runner/nextest"
+        directory = (self.dir / "runner/nextest").resolve()
         plan = json.loads((directory / "plan/plan.json").read_text())
         self.assertEqual([a["file"] for a in plan["identity"]["archives"]], ["lib-tests.tar.zst", upper_archive])
         self.assertIn([self.UPPER, "moved::up"], plan["workers"][0]["tests"])
@@ -1663,7 +1699,7 @@ esac
                          [("lib-tests.tar.zst", 0), (upper_archive, 0)])
 
         with self.subTest("pass"):
-            rc, out, _ = self.native(root_tests, phase="run", reset=False)
+            rc, out, _ = self.native(root_tests, phase="run", reset=False, runner=runner)
             self.assertEqual(rc, 0, out)
             verdict = json.loads((directory / "verdict.json").read_text())
             self.assertEqual((verdict["verdict"], verdict["totals"]["executed"]), ("pass", 4))
@@ -1673,7 +1709,7 @@ esac
 
         with self.subTest("an upper test that did not run fails the audit"):
             self.upper_ran([])
-            rc, out, _ = self.native(root_tests, phase="run", reset=False)
+            rc, out, _ = self.native(root_tests, phase="run", reset=False, runner=runner)
             self.assertNotEqual(rc, 0, out)
             verdict = json.loads((directory / "verdict.json").read_text())
             self.assertEqual((verdict["verdict"], verdict["totals"]["planned"], verdict["totals"]["executed"]),
@@ -1683,7 +1719,7 @@ esac
         with self.subTest("a changed upper archive stops the worker before any run"):
             (directory / upper_archive).write_bytes(b"changed between steps")
             (self.dir / "runner/cargo.log").unlink()
-            rc, out, _ = self.native(root_tests, phase="run", reset=False)
+            rc, out, _ = self.native(root_tests, phase="run", reset=False, runner=runner)
             self.assertNotEqual(rc, 0, out)
             self.assertIn(f"archive {upper_archive} digest differs from the plan", out)
             self.assertFalse((self.dir / "runner/cargo.log").exists())
@@ -2440,13 +2476,15 @@ pub async fn open() { TestPostgresDb::create().await; }
             impl Fixture { pub fn new() -> Self { connect_test_pool(); Self } }
             fn connect_test_pool() {}
             pub fn plain() {}
+            pub fn open_fixture() { connect_test_pool(); }
             macro_rules! fixture {
-                ($name:ident) => {
+                ($name:ident, $open:ident) => {
                     pub struct $name;
                     impl $name { pub fn new() -> Self { connect_test_pool(); Self } }
+                    pub fn $open() { connect_test_pool(); }
                 };
             }
-            fixture!(OpaqueFixture);
+            fixture!(OpaqueFixture, open_opaque);
         }
     }
 }
@@ -2482,16 +2520,33 @@ fn opens_opaque_fixture() {
     let _fixture = view::tests::OpaqueFixture::new();
     plan::seal();
 }
+#[test]
+fn takes_opaque_function_value() {
+    use record::snapshot::tests::open_opaque as hidden;
+    let _callback = hidden;
+}
+#[test]
+fn takes_resolved_function_value() {
+    use record::snapshot::tests::open_fixture as open;
+    let _callback = open;
+}
 """)
         listed = {"rust-suites": {"x": {"binary-id": "x", "kind": "lib", "testcases": {
-            "caller::opens_opaque_fixture": {"ignored": False}}}}}
+            "caller::opens_opaque_fixture": {"ignored": False},
+            "caller::takes_opaque_function_value": {"ignored": False},
+            "caller::takes_resolved_function_value": {"ignored": False},
+        }}}}
         (self.root / "list.json").write_text(json.dumps(listed))
         rc, err = self.cli("classify", "--list", self.root / "list.json", "--json-out", self.root / "out.json")
         self.assertEqual(rc, 1, err)
         result = json.loads((self.root / "out.json").read_text())
-        self.assertEqual(len(result["problems"]), 1)
+        self.assertEqual(result["pg"], {"caller::takes_resolved_function_value": "src/caller.rs"})
+        self.assertEqual(len(result["problems"]), 2, result["problems"])
+        problems = "\n".join(result["problems"])
         self.assertIn("unresolved-test-support-item: caller::opens_opaque_fixture: "
-                      "owner::snapshot::tests::OpaqueFixture", result["problems"][0])
+                      "owner::snapshot::tests::OpaqueFixture", problems)
+        self.assertIn("unresolved-test-support-item: caller::takes_opaque_function_value: "
+                      "owner::snapshot::tests::open_opaque", problems)
         self.assertFalse({"non_pg", "non_pg_ids"} & result.keys())
 
     def test_impl_helpers_follow_pg_references_and_preserve_local_item_boundaries(self):

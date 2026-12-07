@@ -109,8 +109,6 @@ pub use store::boot_observation::Probe as SidecarAttemptProbe;
 use store::inflight_provider_dir;
 pub use store::inflight_state_path;
 pub use store::lock_inflight_state_path;
-#[cfg(test)]
-use store::second_handle_try_lock;
 pub use store::try_lock_inflight_state_path;
 
 // #3715 / #3835: the rebind-origin dead-watcher helpers, staleness predicates,

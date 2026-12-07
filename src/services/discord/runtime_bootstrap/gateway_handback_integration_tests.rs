@@ -147,14 +147,7 @@ impl Fixture {
     }
 
     async fn backup(&self) -> Running {
-        let shared = super::super::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
-        let mut breaker = self.breaker();
-        let GatewayLeaseOutcome::Proceed(Some(acquired)) =
-            self.acquire(&shared, &mut breaker).await
-        else {
-            panic!("backup acquires lease")
-        };
-        Running::start(shared, acquired, Some(breaker)).await
+        self.backup_with_breaker(self.breaker()).await
     }
 
     async fn holder(&self) -> Option<i32> {
@@ -316,6 +309,7 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     let mut running = fixture.backup().await;
     fixture.advertise(true).await;
     for repetition in 1..=2 {
+        mock::advance_lease_keepalive().await;
         let (before_unlock, after_unlock) = fixture.unlock_observation().await;
         running.ended().await;
         drop(running);
@@ -341,10 +335,8 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     )
     .await;
     assert!(matches!(standby, GatewayLeaseOutcome::Standby));
-    let before = running.events.messages.load(Ordering::SeqCst);
-    fixture.ticks(2).await;
+    mock::advance_lease_ticks(&fixture, &running, 2).await;
     assert!(!running.backend.is_finished());
-    assert!(running.events.messages.load(Ordering::SeqCst) > before);
     let pid = fixture.holder().await.unwrap();
     sqlx::query("SELECT pg_terminate_backend($1)")
         .bind(pid)
@@ -365,6 +357,7 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
     })
     .await
     .expect("terminated isolated lease becomes available");
+    mock::advance_lease_keepalive().await;
     tokio::time::timeout(Duration::from_secs(25), async {
         while !running.backend.is_finished() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -544,15 +537,7 @@ impl Fixture {
     /// Persists a timed handback hold ending `secs` from now and returns the written bytes.
     fn hold_handbacks_for(&self, secs: u64) -> Vec<u8> {
         let until = chrono::Utc::now().timestamp() as u64 + secs;
-        let path = self
-            ._root
-            .path()
-            .join("gateway_handback_breaker/claude-7465737467617465.json");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let state = json!({"pending": null, "empty": [], "activations": [], "suppress_until": until, "manual": false});
-        let bytes = serde_json::to_vec(&state).unwrap();
-        std::fs::write(path, &bytes).unwrap();
-        bytes
+        self.hold_handbacks_until(until)
     }
 
     async fn peer_takes_lease_within(&self, within: Duration) -> postgres::AdvisoryLockLease {
@@ -1282,25 +1267,30 @@ async fn restart_proof_child() {
 #[tokio::test]
 async fn held_gateway_yields_on_the_first_keepalive_after_the_timed_hold_ends_pg() {
     let fixture = Fixture::new().await;
-    let mut running = fixture.backup().await;
-    let hold_secs = 25;
-    let hold_ends = Instant::now() + Duration::from_secs(hold_secs);
-    fixture.hold_handbacks_for(hold_secs);
-    fixture.advertise(true).await;
-    let pid = fixture.holder().await;
-    fixture.ticks(1).await;
-    assert!(Instant::now() < hold_ends, "the tick ran inside the hold");
-    assert_eq!(fixture.holder().await, pid, "the hold keeps the lease");
-    assert!(!running.backend.is_finished());
-    let (_, released) = fixture.unlock_observation().await;
+    let expires = 25;
+    let (mut running, clock) = fixture.backup_with_clock(expires - 1).await;
+    let cap = Duration::from_secs(10);
+    let pid = await_within(fixture.holder(), cap).await.unwrap();
     assert!(
-        released >= hold_ends && released <= hold_ends + Duration::from_secs(17),
-        "yield lands on the first keepalive tick after the hold"
+        !fixture.handback_breaker_path().try_exists().unwrap(),
+        "the backup must acquire the lease before the hold is written"
     );
-    let home = try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
-        .await
-        .unwrap()
-        .expect("the waiting preferred node takes the handed-back lease");
+    fixture.hold_handbacks_until(expires);
+    await_within(fixture.advertise(true), cap).await;
+    mock::observe_keepalives(&fixture, 1).await;
+    assert_eq!(await_within(fixture.holder(), cap).await, Some(pid));
+    assert!(!running.backend.is_finished());
+    clock.store(expires, Ordering::SeqCst);
+    mock::advance_keepalive_clock().await;
+    await_within(fixture.unlock_observation(), cap).await;
+    let home = await_within(
+        try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude),
+        cap,
+    )
+    .await
+    .unwrap()
+    .expect("the waiting preferred node takes the handed-back lease");
+    assert_ne!(home.session().pid, pid);
     running.ended().await;
     home.unlock().await.unwrap();
     drop(running);

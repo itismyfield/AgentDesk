@@ -12,10 +12,12 @@ pub(crate) mod multinode_regression;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
 mod outbox_retry_policy;
+mod outbox_terminal_release;
 pub(crate) mod outbox_worker;
 mod policy_tick_logging;
 use outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
 use outbox_worker::message_outbox_loop;
+mod rate_limit_fetch;
 mod rate_limit_headers;
 mod rate_limit_profiles;
 mod rate_limit_sync;
@@ -1060,72 +1062,9 @@ mod rate_limit_header_tests {
     }
 }
 
-fn push_claude_oauth_usage_bucket(
-    buckets: &mut Vec<serde_json::Value>,
-    bucket: &serde_json::Value,
-    label: &str,
-    utilization_field: &str,
-) {
-    let Some(utilization) = bucket
-        .get(utilization_field)
-        .and_then(serde_json::Value::as_f64)
-    else {
-        return;
-    };
-    let resets_at = bucket
-        .get("resets_at")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    // Also report used/limit, but keep the precise `utilization` so the dispatch gate
-    // cannot round 99.5% into a false 100% saturation.
-    let limit = 100i64;
-    let used = utilization.floor().clamp(0.0, 100.0) as i64;
-    let reset_ts = chrono::DateTime::parse_from_rfc3339(resets_at)
-        .map(|dt| dt.timestamp())
-        .unwrap_or(0);
-
-    buckets.push(serde_json::json!({
-        "name": label,
-        "limit": limit,
-        "used": used,
-        "remaining": limit - used,
-        "utilization": utilization,
-        "reset": reset_ts,
-    }));
-}
-
-fn parse_claude_oauth_usage_buckets(data: &serde_json::Value) -> Vec<serde_json::Value> {
-    let mut buckets = Vec::new();
-    for (key, label) in [("five_hour", "5h"), ("seven_day", "7d")] {
-        if let Some(bucket) = data.get(key) {
-            push_claude_oauth_usage_bucket(&mut buckets, bucket, label, "utilization");
-        }
-    }
-    if let Some(bucket) = data
-        .get("limits")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|limits| {
-            limits.iter().find(|bucket| {
-                bucket.get("kind").and_then(serde_json::Value::as_str) == Some("weekly_scoped")
-                    && bucket
-                        .pointer("/scope/model/display_name")
-                        .and_then(serde_json::Value::as_str)
-                        == Some("Fable")
-                    && bucket
-                        .get("percent")
-                        .and_then(serde_json::Value::as_f64)
-                        .is_some()
-            })
-        })
-    {
-        push_claude_oauth_usage_bucket(&mut buckets, bucket, "7d Fable", "percent");
-    }
-    buckets
-}
-
 #[cfg(test)]
 mod claude_oauth_usage_tests {
-    use super::parse_claude_oauth_usage_buckets;
+    use super::rate_limit_fetch::parse_claude_oauth_usage_buckets;
 
     #[test]
     fn maps_fable_weekly_scoped_limit_without_synthesizing_missing_sonnet() {
@@ -1145,6 +1084,9 @@ mod claude_oauth_usage_tests {
         assert_eq!(buckets.len(), 3);
         assert_eq!(buckets[2]["name"], "7d Fable");
         assert_eq!(buckets[2]["used"], 55);
+        assert_eq!(buckets[2]["limit"], 100);
+        assert_eq!(buckets[2]["remaining"], 45);
+        assert_eq!(buckets[2]["reset"], 1_785_196_800);
     }
 
     #[test]
@@ -1234,73 +1176,16 @@ enum MessageOutboxLeaseUpdateError {
     },
 }
 
-fn is_terminal_turn_delivery_outbox_source(source: &str) -> bool {
-    matches!(source, "headless_turn" | "turn_bridge_tmux_handoff")
-}
-
-#[cfg(test)]
-fn session_can_be_released_for_terminal_outbox_failure(
-    session_key: Option<&str>,
-    failed_outbox_session_key: Option<&str>,
-    active_turn_delivery_outbox_id: Option<i64>,
-    failed_outbox_id: i64,
-) -> bool {
-    let session_key_matches = match failed_outbox_session_key
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(failed_session_key) => session_key == Some(failed_session_key),
-        None => true,
-    };
-
-    session_key_matches && active_turn_delivery_outbox_id == Some(failed_outbox_id)
-}
-
-async fn release_session_for_terminal_outbox_failure(
-    pg_pool: &PgPool,
-    channel_id_str: &str,
-    outbox_id: i64,
-) -> Result<u64, sqlx::Error> {
-    // Keep these predicates in sync with
-    // `session_can_be_released_for_terminal_outbox_failure`.
-    let result = sqlx::query(
-        "WITH lock_guard AS (
-            SELECT pg_advisory_xact_lock(1752, hashtext($1))
-         ),
-         failed_outbox AS (
-            SELECT id, session_key
-              FROM message_outbox
-             WHERE id = $2
-         )
-         UPDATE sessions
-            SET status = 'idle',
-                active_turn_delivery_outbox_id = NULL
-           FROM failed_outbox, lock_guard
-          WHERE sessions.thread_channel_id = $1
-            AND sessions.status IN ('turn_active', 'working')
-            AND sessions.active_turn_delivery_outbox_id = failed_outbox.id
-            AND (
-                failed_outbox.session_key IS NULL
-                OR failed_outbox.session_key = ''
-                OR sessions.session_key = failed_outbox.session_key
-            )",
-    )
-    .bind(channel_id_str)
-    .bind(outbox_id)
-    .execute(pg_pool)
-    .await?;
-
-    Ok(result.rows_affected())
-}
-
 #[cfg(test)]
 mod message_outbox_retry_tests {
     use super::outbox_delivery_alert::outbox_alert_snippet;
     use super::outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
-    use super::{
-        MessageOutboxLeaseUpdateError, drain_message_outbox_batch_once,
-        is_terminal_turn_delivery_outbox_source, mark_message_outbox_sent_pg,
+    use super::outbox_terminal_release::{
+        is_terminal_turn_delivery_outbox_source,
         session_can_be_released_for_terminal_outbox_failure,
+    };
+    use super::{
+        MessageOutboxLeaseUpdateError, drain_message_outbox_batch_once, mark_message_outbox_sent_pg,
     };
     use sqlx::Row as _;
 
@@ -1941,42 +1826,10 @@ where
                         row.claimed_at,
                     )
                     .await;
-                    // Release only terminal turn-delivery rows, and only while the session
-                    // still points at this row (no newer turn has taken the channel).
-                    if failed_update.is_ok() && is_terminal_turn_delivery_outbox_source(&row.source)
-                    {
-                        if let Some(channel_id_str) = row.target.strip_prefix("channel:") {
-                            let released_sessions =
-                                match release_session_for_terminal_outbox_failure(
-                                    pg_pool,
-                                    channel_id_str,
-                                    row.id,
-                                )
-                                .await
-                                {
-                                    Ok(count) => count,
-                                    Err(error) => {
-                                        tracing::warn!(
-                                            "[outbox] failed to release session for channel {} after msg {} failure: {}",
-                                            channel_id_str,
-                                            row.id,
-                                            error,
-                                        );
-                                        0
-                                    }
-                                };
-                            tracing::warn!(
-                                "[outbox] ❌ permanent delivery failure for channel {} (msg {}, released_sessions={}): {}",
-                                channel_id_str,
-                                row.id,
-                                released_sessions,
-                                error_text,
-                            );
-                        }
-                    }
-                    // After the release, so reporting never delays freeing the channel. The
-                    // destination is never notified: it may be the failing target itself.
                     if failed_update.is_ok() {
+                        outbox_terminal_release::release_session(pg_pool, row, &error_text).await;
+                        // After the release, so reporting never delays freeing the channel. The
+                        // destination is never notified: it may be the failing target itself.
                         outbox_delivery_alert::note_terminal_outbox_delivery_failure(
                             row,
                             &error_text,

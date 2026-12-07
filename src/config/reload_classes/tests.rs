@@ -384,3 +384,24 @@ fn memory_config_types_preserve_yaml_defaults() {
         }
     );
 }
+
+#[test]
+fn kanban_review_values_preserve_yaml_contract() {
+    use crate::config::{KanbanConfig, ReviewConfig};
+
+    let config: Config = serde_yaml::from_str("server: {}\nkanban: {}\nreview: {}\n").unwrap();
+    assert_eq!(config.kanban, KanbanConfig::default());
+    assert_eq!(config.review, ReviewConfig::default());
+    let serialized = serde_yaml::to_value(&config).unwrap();
+    assert!(serialized.get("kanban").is_none());
+    assert!(serialized.get("review").is_none());
+
+    let yaml = "server: {}\nkanban:\n  relay_alert_threshold: 7\nreview:\n  enabled: false\n";
+    let config: Config = serde_yaml::from_str(yaml).unwrap();
+    assert_eq!(config.kanban.relay_alert_threshold, Some(7));
+    assert_eq!(config.review.enabled, Some(false));
+    let serialized = serde_yaml::to_value(&config).unwrap();
+    let input: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+    assert_eq!(serialized["kanban"], input["kanban"]);
+    assert_eq!(serialized["review"], input["review"]);
+}

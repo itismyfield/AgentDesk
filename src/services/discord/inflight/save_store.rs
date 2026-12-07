@@ -121,6 +121,7 @@ impl std::fmt::Display for CreateNewInflightError {
 mod tests {
     use super::*;
     use crate::domain::lifecycle::InflightRestartMode;
+    use crate::services::discord::inflight::store::population_tests::second_handle_try_lock;
     use crate::services::provider::ProviderKind;
 
     struct EnvReset(Option<std::ffi::OsString>);
@@ -257,6 +258,7 @@ mod tests {
 
         let persisted = super::super::load_inflight_state(&ProviderKind::Codex, state.channel_id)
             .expect("persisted restart row");
+        assert_eq!(persisted.request_owner_user_id, state.request_owner_user_id);
         assert_eq!(persisted.full_response, cleaned);
         assert!(!persisted.full_response.contains("API_FRICTION:"));
         assert_ne!(persisted.full_response, raw);

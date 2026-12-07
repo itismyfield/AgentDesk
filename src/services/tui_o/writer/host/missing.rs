@@ -57,73 +57,68 @@ impl Observation {
         }
         absent
     }
-    pub(super) async fn resume<I: HostIo>(
-        &mut self,
-        host: &Hosted<'_, I>,
-        cause: &StopCause,
+    pub(super) fn sessionless_runtime_loss(
+        &self,
+        source: &SourceId,
         known: &[(SourceId, bool)],
         ready: bool,
-    ) -> Option<ChannelStore> {
-        let WriterAlarm::HaltedMissingSource { source, .. } = &cause.alarm else {
-            return None;
-        };
-        if cause.io.is_some() {
-            return None;
-        }
+    ) -> bool {
         // A source the ready actor attached after the store's cursors was lost at runtime too.
         let runtime = known
             .iter()
             .find(|(id, _)| id == source)
             .map_or(ready, |(_, present)| *present);
-        if self.start_absent && runtime {
-            return None;
-        }
-        let wait = async {
-            loop {
-                if std::fs::metadata(&source.path).is_ok() {
-                    break;
-                }
-                let next = Self::read(host).await;
-                let presence_changed = match (&self.producer, &next.producer) {
-                    (Some(old), Some(new)) => {
-                        old.presence != new.presence
-                            || (new.incarnation.is_some() && old.incarnation != new.incarnation)
-                    }
-                    (None, Some(new)) => new.presence == ProducerPresence::Absent,
-                    _ => false,
-                };
-                let binding_changed = next.binding.as_ref().and_then(|b| b.as_ref()).is_some_and(
-                    |(source, nonce)| match &self.binding {
-                        Some(old) => old.as_ref().is_none_or(|(old_source, old_nonce)| {
-                            old_source != source || (!nonce.is_empty() && old_nonce != nonce)
-                        }),
-                        None => !known.iter().any(|(id, _)| id == source),
-                    },
-                );
-                self.record(next);
-                if presence_changed || binding_changed {
-                    break;
-                }
-                tokio::time::sleep(actor::POLL_INTERVAL).await;
+        self.start_absent && runtime
+    }
+
+    pub(super) async fn wait_for_evidence<I: HostIo>(
+        &mut self,
+        host: &Hosted<'_, I>,
+        source: &SourceId,
+        known: &[(SourceId, bool)],
+    ) {
+        // A verified Codex clear can make the producer absent before the new source is proven.
+        let require_successor = host.provider == ShadowProvider::Codex
+            && crate::services::tui_prompt_dedupe::codex_verified_channel_requires_proof(
+                host.channel,
+            );
+        loop {
+            if std::fs::metadata(&source.path).is_ok() {
+                break;
             }
-        };
-        unless_stopped(&host.stopping, wait).await?;
+            let next = Self::read(host).await;
+            let presence_changed = match (&self.producer, &next.producer) {
+                (Some(old), Some(new)) => {
+                    old.presence != new.presence
+                        || (new.incarnation.is_some() && old.incarnation != new.incarnation)
+                }
+                (None, Some(new)) => new.presence == ProducerPresence::Absent,
+                _ => false,
+            };
+            let binding_changed = next.binding.as_ref().and_then(|b| b.as_ref()).is_some_and(
+                |(new_source, nonce)| {
+                    if require_successor && new_source == source {
+                        return false;
+                    }
+                    match &self.binding {
+                        Some(old) => old.as_ref().is_none_or(|(old_source, old_nonce)| {
+                            old_source != new_source || (!nonce.is_empty() && old_nonce != nonce)
+                        }),
+                        None => !known.iter().any(|(id, _)| id == new_source),
+                    }
+                },
+            );
+            self.record(next);
+            if binding_changed || (!require_successor && presence_changed) {
+                break;
+            }
+            tokio::time::sleep(actor::POLL_INTERVAL).await;
+        }
         self.retry = true;
         tracing::debug!(
             channel = host.channel,
             "[tui_o] missing-source evidence changed; recovering"
         );
-        match recover(host.runtime_root, host.channel, cause.unsent.as_ref()) {
-            Ok(Recovered::Store(store)) => Some(store),
-            Ok(Recovered::Fresh(_)) => {
-                hold(&host.alarms, host.channel, "init missing on resume");
-                None
-            }
-            Err(error) => {
-                hold(&host.alarms, host.channel, &error.detail);
-                None
-            }
-        }
     }
 }
 fn binding<I: HostIo>(host: &Hosted<'_, I>) -> Option<Binding> {

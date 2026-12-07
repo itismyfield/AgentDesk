@@ -154,17 +154,10 @@ fn native_prompts(rig: &IntakeRig, wanted: &str) -> usize {
 /// turn, so execute_owned must take its busy observer after A was committed.
 fn busy_after_row_create(rig: &IntakeRig) {
     let quote = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
-    let shim = rig._tmux.root.path().join("tmux");
-    let script = fs::read_to_string(&shim).unwrap();
     let inflight = inflight::inflight_state_path(
         &inflight::inflight_runtime_root().unwrap(),
         &ProviderKind::Claude,
         rig.channel.get(),
-    );
-    let tail = format!(
-        "exec {} -L {} -f /dev/null \"$@\"",
-        quote(&rig._tmux.real),
-        rig._tmux.socket
     );
     let busy = [
         json!({"type":"user","uuid":"before-a-user","sessionId":rig.transcript.file_stem().unwrap().to_str().unwrap(),"message":{"role":"user","content":"native turn before A"}}),
@@ -188,11 +181,7 @@ fn busy_after_row_create(rig: &IntakeRig) {
         events = quote(&rig.renderer.join("events")),
         uuid = quote(&rig.renderer.join("native-uuid")),
     );
-    assert!(
-        script.contains(&tail),
-        "the fixture owns the exact tmux executable"
-    );
-    fs::write(shim, script.replace(&tail, &(enter + &tail))).unwrap();
+    rig._tmux.prepend_shim_commands(&enter);
 }
 
 /// Waits for the actual busy producer; it never manufactures evidence in the row.

@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -518,20 +519,23 @@ p.write_text(json.dumps(data)+'\\n')
 
 
 class LandingRequiredCI(unittest.TestCase):
+    def setUp(self) -> None:
+        self.jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        self.steps = self.jobs["scripts"]["steps"]
+        self.gate = next(step for step in self.steps if step.get("name") == "Check generated documentation at PR head")
+
     def test_head_check_and_diff_upload_are_required_and_unconditional(self) -> None:
-        jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
-        self.assertIn("scripts", jobs["required_contexts"]["needs"])
-        job = jobs["scripts"]
+        self.assertIn("scripts", self.jobs["required_contexts"]["needs"])
+        job = self.jobs["scripts"]
         self.assertNotIn("continue-on-error", job)
-        steps = job["steps"]
-        gate = next(step for step in steps if step.get("name") == "Check generated documentation at PR head")
+        gate = self.gate
         self.assertNotIn("if", gate)
         self.assertNotIn("continue-on-error", gate)
         self.assertIn("set -euo pipefail", gate["run"])
-        self.assertIn('git worktree add --detach "$RUNNER_TEMP/landing-regen-head" "$PR_HEAD_SHA"', gate["run"])
+        self.assertIn('git worktree add --detach "$worktree" "$PR_HEAD_SHA"', gate["run"])
         self.assertEqual(gate["env"]["PR_HEAD_SHA"], "${{ github.event.pull_request.head.sha }}")
         self.assertIn("python3 scripts/landing/regen_after_merge.py --check --pr-head", gate["run"])
-        upload = next(step for step in steps if step.get("name") == "Upload landing regeneration diff")
+        upload = next(step for step in self.steps if step.get("name") == "Upload landing regeneration diff")
         self.assertEqual(upload["if"], "always()")
         self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
         self.assertEqual(upload["with"]["path"], "target/landing-regen/")
@@ -539,6 +543,31 @@ class LandingRequiredCI(unittest.TestCase):
         self.assertIn('if run_check contracts "Landing regeneration contracts"; then\n'
                       '"$PYTHON" -m unittest -v tests.test_landing_regeneration\nfi',
                       (ROOT / "scripts/ci-script-checks.sh").read_text())
+
+    def test_head_check_recovers_expired_runner_temp_and_cleans_up_on_reuse(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="landing reuse ") as raw:
+            root = Path(raw).resolve()
+            repo = root / "repo"
+            runner_temp = root / "temp"
+            repo.mkdir()
+            runner_temp.mkdir()
+            git = partial(subprocess.check_output, cwd=repo, text=True)
+            git(["git", "init", "-q"])
+            git(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "--allow-empty", "-qm", "fixture"])
+            sha = git(["git", "rev-parse", "HEAD"]).strip()
+            worktree = runner_temp / "landing-regen-head"
+            git(["git", "worktree", "add", "--detach", str(worktree), sha], stderr=subprocess.PIPE)
+            shutil.rmtree(worktree)  # Simulate RUNNER_TEMP cleanup after a cancelled job.
+            script = repo / "scripts/landing/regen_after_merge.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("import sys\nfrom pathlib import Path\nassert Path(sys.argv[4], '.git').is_file()\n")
+            env = {**os.environ, "RUNNER_TEMP": str(runner_temp), "PR_HEAD_SHA": sha}
+            for _ in range(2):
+                result = subprocess.run(["bash", "-c", self.gate["run"]], cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(worktree.exists())
+                self.assertNotIn(str(worktree), git(["git", "worktree", "list", "--porcelain"]))
 
 
 if __name__ == "__main__":

@@ -49,14 +49,26 @@ jobs:
       # (`lint`, whose clippy compiles the `relay_state_contract_refs` blocks)
       # even for doc-only contract changes (#4268).
       relay_contract: ${{ steps.filter.outputs.relay_contract }}
+      landing_platform_deferred: ${{ steps.landing_platform.outputs.deferred }}
       # True when a Rust-compile change touches a source surface that needs
       # native Windows verification. Most relay-only PRs leave this false, but
       # the cross-platform inflight lock primitive is an explicit exception.
       # The judge permits unrelated-path skips and rejects unexpected skips.
-      cross_os_rust: ${{ steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && 'false' || steps.filter.outputs.cross_os_rust }}
-      win32_build_token: ${{ steps.filter.outputs.win32_build_token }}
+      cross_os_rust: ${{ (steps.landing_platform.outputs.deferred == 'true' || (steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true')) && 'false' || steps.filter.outputs.cross_os_rust }}
+      win32_build_token: ${{ steps.landing_platform.outputs.deferred == 'true' && 'false' || steps.filter.outputs.win32_build_token }}
       script_check_files: ${{ steps.filter.outputs.script_check_files_files }}
     steps:
+      - name: Defer platform checks for same-repository landing batches
+        id: landing_platform
+        shell: bash
+        env:
+          PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          deferred=false
+          if [[ "$PR_HEAD_REPOSITORY" == "$GITHUB_REPOSITORY" && "$GITHUB_HEAD_REF" == land/batch-* ]]; then
+            deferred=true
+          fi
+          printf 'deferred=%s\n' "$deferred" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -527,7 +539,7 @@ jobs:
   check_macos_tests:
     name: macOS workspace test compile
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.landing_platform_deferred != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -958,7 +970,7 @@ jobs:
     name: Rust tests (worker ${{ matrix.worker }})
     needs: [changes, rust_build]
     if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -966,10 +978,8 @@ jobs:
         worker: ${{ fromJSON(needs.rust_build.outputs.scope_workers) }}
     env:
       RUST_BACKTRACE: 1
-      POSTGRES_TEST_DATABASE_URL_BASE: postgresql://postgres:postgres@127.0.0.1:5432
       POSTGRES_TEST_ADMIN_DB: postgres
       PGHOST: 127.0.0.1
-      PGPORT: "5432"
       PGUSER: postgres
       PGPASSWORD: postgres
       AGENTDESK_REQUIRE_PG: "1"
@@ -1021,7 +1031,7 @@ jobs:
       ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
       (needs.rust_scope.result == 'success' ||
       (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -1029,10 +1039,8 @@ jobs:
         worker: ${{ fromJSON(needs.rust_build.outputs.full_workers) }}
     env:
       RUST_BACKTRACE: 1
-      POSTGRES_TEST_DATABASE_URL_BASE: postgresql://postgres:postgres@127.0.0.1:5432
       POSTGRES_TEST_ADMIN_DB: postgres
       PGHOST: 127.0.0.1
-      PGPORT: "5432"
       PGUSER: postgres
       PGPASSWORD: postgres
       AGENTDESK_REQUIRE_PG: "1"
@@ -1206,7 +1214,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 848002627c31b8d665a0b1488a436ba1c7df2eedbcfd3a67cd3f14f6105a8000
-          pin scripts/check-ci-runner-hardening.sh d53b9d8c46aef8d3fcbecf108f4731950982ce87bb6e0fd242effc83998e87d7
+          pin scripts/check-ci-runner-hardening.sh 37e0989a073bd16488ca918a70aa45aa58ad9385c3560588d02c780f2a30f5f2
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
@@ -1531,7 +1539,7 @@ jobs:
     name: Script checks runner
     needs: changes
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1552,6 +1560,8 @@ jobs:
 
       - name: Setup sccache for lib inventory
         uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: ${{ runner.environment == 'github-hosted' }}
 
       - name: Cache Cargo dependencies for lib inventory
         uses: Swatinem/rust-cache@v2
@@ -1562,6 +1572,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Ensure swap for the lib test build
+        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
 
       - name: Setup Python for script checks
@@ -1588,7 +1599,7 @@ jobs:
           done < <(git ls-files -z)
           exit "$failed"
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
+        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sudo apt-get install -y shellcheck zsh; fi
       # Check aggregate wiring independently so deleting an aggregate gate still fails.
       - name: Begin runner memory step
         continue-on-error: true
@@ -1648,9 +1659,15 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          git worktree add --detach "$RUNNER_TEMP/landing-regen-head" "$PR_HEAD_SHA"
+          worktree="$RUNNER_TEMP/landing-regen-head"
+          if [[ ! -e "$worktree" && ! -L "$worktree" ]] &&
+             git worktree list --porcelain | grep -Fx "worktree $worktree" >/dev/null; then
+            git worktree remove "$worktree"
+          fi
+          git worktree add --detach "$worktree" "$PR_HEAD_SHA"
+          trap 'git worktree remove "$worktree"' EXIT
           python3 scripts/landing/regen_after_merge.py --check --pr-head \
-            --worktree "$RUNNER_TEMP/landing-regen-head" --artifact-dir target/landing-regen
+            --worktree "$worktree" --artifact-dir target/landing-regen
       - name: Upload landing regeneration diff
         if: always()
         uses: actions/upload-artifact@v4
@@ -1711,7 +1728,7 @@ jobs:
     name: Script checks runner (guards)
     needs: changes
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -1727,7 +1744,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check pyyaml
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
+        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sudo apt-get install -y shellcheck zsh; fi
 
       - name: Run script checks
         shell: bash
@@ -1750,7 +1767,7 @@ jobs:
     name: Script checks runner (census)
     needs: changes
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -1766,7 +1783,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check pyyaml
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
+        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sudo apt-get install -y shellcheck zsh; fi
 
       - name: Run script checks
         shell: bash
@@ -1789,7 +1806,7 @@ jobs:
     name: Script checks runner (contracts)
     needs: changes
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -1805,7 +1822,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check pyyaml
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
+        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sudo apt-get install -y shellcheck zsh; fi
 
       - name: Run script checks
         shell: bash
@@ -1845,7 +1862,7 @@ jobs:
     name: Script checks runner (contracts2)
     needs: changes
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -1861,7 +1878,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check pyyaml
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
+        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sudo apt-get install -y shellcheck zsh; fi
 
       - name: Run script checks
         shell: bash

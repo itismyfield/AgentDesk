@@ -340,7 +340,9 @@ Self-test (`bash scripts/main-ci-triage.sh --self-test`) 는 위 분류가 red �
 The CI gates above cannot use live Discord credentials, so live relay continuity
 is an operational release smoke instead of a required CI job. For relay-adjacent
 or restart-adjacent deploys, run the post-deploy TUI relay continuity smoke
-from the release worktree after the build is ready:
+from the release worktree after the build is ready. Export
+`AGENTDESK_E2E_RELAY_POLICY` from the private deployment configuration before
+the live invocation. [Relay continuity runbook](../runbooks/post-deploy-relay-continuity-smoke.md#live-smoke)
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py \

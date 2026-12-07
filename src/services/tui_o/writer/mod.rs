@@ -102,6 +102,11 @@ pub enum PostOutcome {
 /// Discord operations used for guarded sends and bounded history confirmation.
 pub trait DiscordPort: Send + Sync + 'static {
     fn bot_id(&self) -> u64;
+    #[cfg(any(test, feature = "test-support"))]
+    fn settlement_look_delays(&self) -> (std::time::Duration, std::time::Duration) {
+        (confirm::FIRST_LOOK, confirm::LAST_LOOK)
+    }
+
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         None
     }

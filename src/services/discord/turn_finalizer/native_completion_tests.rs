@@ -273,6 +273,145 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
 }
 
 #[tokio::test]
+async fn native_claude_tool_offsets_persist_pg() {
+    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use crate::services::tui_o::writer::input_facts::native::Projection;
+    use sha2::{Digest, Sha256};
+
+    let fixture = CompletionFixture::new().await;
+    let shared = fixture.shared(1);
+    let started_at = "2026-12-05T03:00:00.100Z";
+    let prompt = |id, body, timestamp: Option<&str>| {
+        json!({"type":"user","uuid":id,"sessionId":"native","timestamp":timestamp,
+            "message":{"role":"user","content":body}})
+    };
+    let assistant = |id, block, timestamp: Option<&str>| {
+        json!({"type":"assistant","uuid":id,"sessionId":"native","apiBlockIndex":0,
+            "timestamp":timestamp,"message":{"id":id,"role":"assistant","content":[block]}})
+    };
+    let tool = |id, span_id: Option<&str>, timestamp| {
+        assistant(
+            id,
+            json!({"type":"tool_use","id":span_id,"name":"Bash","input":{"command":"pwd"}}),
+            timestamp,
+        )
+    };
+    let close = json!({"type":"system","subtype":"turn_duration","sessionId":"native"});
+    let cases = [
+        (855601, "herdr", None, Some(started_at)),
+        (855602, "tmux", Some(855600), Some(started_at)),
+        (855603, "herdr", None, None),
+    ];
+    for (channel, host, parent, opener_time) in cases {
+        let f = Fixture::at_target(
+            fixture.root.join(format!("{channel}.json")),
+            channel,
+            true,
+            json!({"host":host,"owner":"fixture-pane","root":"/tmp","execution_nonce":"incarnation-1"}),
+        );
+        let mut row = b2b_row(&f);
+        if let Some(parent) = parent {
+            let thread = ChannelId::new(channel);
+            remember_thread_parent_for_tests(thread, ChannelId::new(parent));
+            row.channel_name = Some(
+                crate::services::discord::session_runtime::synthetic_thread_channel_name(
+                    "fixture", thread,
+                ),
+            );
+            inflight::save_inflight_state(&row).unwrap();
+        }
+        let source = f.ticket.source.as_ref().unwrap();
+        let records = [
+            prompt("before", "earlier prompt", Some("2026-12-05T02:59:00Z")),
+            tool("earlier", Some("toolu_earlier"), Some(started_at)),
+            close.clone(),
+            prompt("own", "한국어 원본 입력", opener_time),
+            tool("first", Some("toolu_first"), Some(started_at)),
+            tool(
+                "second",
+                Some("toolu_second"),
+                Some("2026-12-05T03:00:01.456Z"),
+            ),
+            tool("untimed", Some("toolu_untimed"), None),
+            tool(
+                "reversed",
+                Some("toolu_reversed"),
+                Some("2026-12-05T03:00:00.099999Z"),
+            ),
+            tool("unidentified", None, Some("2026-12-05T03:00:02.100Z")),
+            assistant("answer", json!({"type":"text","text":"own answer"}), None),
+            close.clone(),
+            prompt("after", "later prompt", None),
+            tool("later", Some("toolu_later"), None),
+            close.clone(),
+        ];
+        let transcript: String = records.iter().map(|record| format!("{record}\n")).collect();
+        std::fs::write(&source.transcript, &transcript).unwrap();
+
+        let binding = SourceBinding {
+            channel_id: channel,
+            provider: ShadowProvider::Claude,
+            source: SourceId {
+                session_id: source.session_id.clone(),
+                path: source.transcript.clone(),
+                dev: source.file[0],
+                ino: source.file[1],
+            },
+        };
+        let hash = hex::encode(Sha256::digest(transcript.as_bytes()));
+        let (_, projection) = Projection::reopen(binding, transcript.len() as u64, &hash).unwrap();
+        let registrations = f.history.native_evidence_registrations_for_test().unwrap();
+        let analysis = projection.unwrap().analyze(&registrations).unwrap();
+        let [evidence] = analysis.evidence.as_slice() else {
+            panic!("expected one verified run for {host} in {channel}: {analysis:?}");
+        };
+        let key = TurnKey::new(
+            ChannelId::new(channel),
+            row.user_msg_id,
+            row.born_generation,
+        )
+        .with_episode_nonce(row.turn_nonce.as_deref());
+        let settlement = durable(&f, evidence);
+        record(&shared, &settlement, evidence, key, Some(&row), None).await;
+
+        let events: serde_json::Value =
+            sqlx::query_scalar("SELECT events_json FROM session_transcripts WHERE turn_id = $1")
+                .bind(turn(&row))
+                .fetch_one(&fixture.pool)
+                .await
+                .unwrap();
+        let tools = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "tool_use");
+        let actual: Vec<_> = tools
+            .map(|event| {
+                (
+                    event.get("span_id").cloned(),
+                    event.get("offset_ms").cloned(),
+                )
+            })
+            .collect();
+        let expected = [
+            (Some("toolu_first"), Some(0)),
+            (Some("toolu_second"), Some(1356)),
+            (Some("toolu_untimed"), None),
+            (Some("toolu_reversed"), None),
+            (None, Some(2000)),
+        ]
+        .map(|(id, offset)| {
+            (
+                id.map(|id| json!(id)),
+                opener_time.and(offset).map(|ms| json!(ms)),
+            )
+        });
+        assert_eq!(actual, expected, "{host} in {channel}: {events}");
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::turn_view_reconciler::{

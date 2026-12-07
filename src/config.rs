@@ -42,8 +42,10 @@ pub mod config_path;
 mod database_values;
 pub mod disk_write;
 mod github_settings;
+mod kanban_review;
 mod mcp_values;
 mod peer_filter;
+mod prompt_manifest_retention;
 pub mod reload_classes;
 pub mod retired_providers;
 mod routines_config;
@@ -55,8 +57,10 @@ pub use database_values::DatabaseConfig;
 pub use disk_write::render_config_for_path;
 pub use disk_write::save_to_path;
 pub use github_settings::GitHubConfig;
+pub use kanban_review::{KanbanConfig, ReviewConfig};
 pub use mcp_values::{McpConfig, McpServerAuthConfig, McpServerAuthType, McpServerConfig};
 pub use peer_filter::PeerFilterMode;
+pub use prompt_manifest_retention::{PromptManifestRetentionConfig, PromptManifestVisibilityKind};
 pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
@@ -236,26 +240,21 @@ impl ClusterIntakeRoutingConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ClusterIntakeRoutingMode {
-    Disabled,
-    #[default]
-    Observe,
-    Enforce,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ClusterIntakeRoutingMode {
+        Disabled => "disabled",
+        #[default]
+        Observe => "observe",
+        Enforce => "enforce",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl ClusterIntakeRoutingMode {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Observe => "observe",
-            Self::Enforce => "enforce",
-        }
     }
 }
 
@@ -302,14 +301,17 @@ fn default_cluster_semaphore_capacity() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum ClusterSemaphoreScope {
-    #[serde(alias = "per_node")]
-    PerNode,
-    #[serde(alias = "per_cluster")]
-    PerCluster,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum ClusterSemaphoreScope {
+        #[serde(alias = "per_node")]
+        PerNode => "per-node",
+        #[serde(alias = "per_cluster")]
+        PerCluster => "per-cluster",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl Default for ClusterSemaphoreScope {
     fn default() -> Self {
@@ -318,13 +320,6 @@ impl Default for ClusterSemaphoreScope {
 }
 
 impl ClusterSemaphoreScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::PerNode => "per-node",
-            Self::PerCluster => "per-cluster",
-        }
-    }
-
     pub fn scope_key(self, instance_id: &str) -> String {
         match self {
             Self::PerNode => instance_id.to_string(),
@@ -482,126 +477,6 @@ intake_routing:
         );
         assert!(unknown_scope_key.is_err());
     }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct KanbanConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manager_channel_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deadlock_manager_channel_id: Option<String>,
-    /// #3561 — operator override for the relay-signal alert threshold. When
-    /// set, every per-hour relay invariant signal (terminal-ack timeout,
-    /// uncommitted-inflight-cleared, owner-unknown, offset invariant
-    /// violation) fires once its hourly window count reaches this value,
-    /// overriding the conservative per-signal code defaults. `None` keeps the
-    /// built-in defaults. A crossing is reported as a WARN log line plus an
-    /// observability event; there is no Discord alert target (#5993).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_alert_threshold: Option<u32>,
-}
-
-impl KanbanConfig {
-    pub fn is_empty(&self) -> bool {
-        self.manager_channel_id.is_none()
-            && self.deadlock_manager_channel_id.is_none()
-            && self.relay_alert_threshold.is_none()
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ReviewConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_rounds: Option<u32>,
-}
-
-impl ReviewConfig {
-    pub fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.max_rounds.is_none()
-    }
-}
-
-/// Retention + per-layer size cap for `prompt_manifest_layers` (#1699).
-///
-/// Storage growth bound: rows older than `full_content_days` get their
-/// `full_content` trimmed to NULL by the periodic sweeper, while metadata and
-/// `content_sha256` are preserved. Layers whose original content exceeds the
-/// per-visibility byte cap are stored truncated at write-time with `is_truncated`
-/// set; the hash always reflects the *original* content.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct PromptManifestRetentionConfig {
-    /// When false, neither write-time truncation nor the periodic sweeper apply.
-    /// Defaults to true so deployments are bounded out of the box.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    /// Keep `full_content` for rows newer than this many days. Older rows have
-    /// `full_content` trimmed (set to NULL) by `prompt_manifest_retention` job.
-    #[serde(default = "default_prompt_full_content_days")]
-    pub full_content_days: u32,
-    /// Per-layer maximum stored bytes for `adk_provided` content. Layers larger
-    /// than this are stored truncated + flagged; the hash covers the original.
-    #[serde(default = "default_prompt_max_bytes_adk_provided")]
-    pub per_layer_max_bytes_adk_provided: u64,
-    /// Per-layer maximum stored bytes for `user_derived` redacted previews.
-    /// User-derived layers already store only a redacted preview, so this is the
-    /// upper bound on that preview to prevent pathological growth.
-    #[serde(default = "default_prompt_max_bytes_user_derived")]
-    pub per_layer_max_bytes_user_derived: u64,
-}
-
-impl Default for PromptManifestRetentionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            full_content_days: default_prompt_full_content_days(),
-            per_layer_max_bytes_adk_provided: default_prompt_max_bytes_adk_provided(),
-            per_layer_max_bytes_user_derived: default_prompt_max_bytes_user_derived(),
-        }
-    }
-}
-
-impl PromptManifestRetentionConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// Returns `Some(cap)` when the per-layer max is finite (> 0). A zero or
-    /// missing cap means "no truncation for this visibility".
-    pub fn cap_for(&self, visibility: PromptManifestVisibilityKind) -> Option<usize> {
-        let raw = match visibility {
-            PromptManifestVisibilityKind::AdkProvided => self.per_layer_max_bytes_adk_provided,
-            PromptManifestVisibilityKind::UserDerived => self.per_layer_max_bytes_user_derived,
-        };
-        if raw == 0 {
-            return None;
-        }
-        usize::try_from(raw).ok()
-    }
-}
-
-/// Lightweight enum mirror of `db::prompt_manifests::PromptContentVisibility`
-/// — kept here so `config` does not depend on `db`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptManifestVisibilityKind {
-    AdkProvided,
-    UserDerived,
-}
-
-fn default_prompt_full_content_days() -> u32 {
-    30
-}
-
-fn default_prompt_max_bytes_adk_provided() -> u64 {
-    64 * 1024
-}
-
-fn default_prompt_max_bytes_user_derived() -> u64 {
-    16 * 1024
 }
 
 /// A conservative bound that stays within chrono's duration and UTC datetime
@@ -1457,158 +1332,14 @@ pub fn load_graceful() -> Config {
     config
 }
 
-/// The process-global mutex serialising tests that mutate process environment
-/// variables.
-///
-/// # Poison
-///
-/// A panicking holder poisons this mutex, and a site that propagates the
-/// `PoisonError` dies with it instead of reaching its own assertion. In the
-/// widened #5185 sweep one real failure (`voice_pcm_harness_unattended_e2e`)
-/// reported itself as eleven, burying the primary under ten cascade victims.
-///
-/// The convention below is **not specific to this mutex**, and treating it as
-/// specific to this mutex is what left the amplification in place after the
-/// first attempt: a later sweep turned one real failure
-/// (`session_resume::tests::resume_production_path_clears_stale_binding_and_rebinds_runtime`)
-/// into 68, because that test and 66 `tui_prompt_dedupe` tests serialise on
-/// `tui_prompt_dedupe::TEST_LOCK` -- a *different* process-global `Mutex<()>`
-/// -- and every one of them still spelled the acquisition `.lock().unwrap()`.
-/// Of 73 panics in that run, 67 were `PoisonError`. So the rule is: any
-/// process-global `Mutex<()>` used to serialise tests recovers the guard at
-/// every acquisition site. The unit payload is what makes that unconditionally
-/// safe -- there is no data invariant a panicking holder could have torn --
-/// and it is why the rule stops at `Mutex<()>` and does not extend to the
-/// state mutexes (`Mutex<HashMap<..>>` and friends) that tests also touch.
-///
-/// **The rule is machine-checked, not merely written here.**
-/// `scripts/check_test_mutex_poison_recovery.py` derives the inventory of
-/// process-global `Mutex<()>` singletons from the tree and fails on any
-/// acquisition spelled `.unwrap()`, `.expect(..)`, `?`, or an
-/// `unwrap_or_else` whose handler never reaches `into_inner`.
-/// `scripts/ci-script-checks.sh` runs it. It had to become a script because
-/// this class recurred *after* being fixed once and *after* being documented
-/// here; `grep` over the tree found nothing else asserting it.
-///
-/// The inventory it covers is **26 distinct names across 42 declaration
-/// sites** at the time of writing, and the count is printed on every run
-/// rather than pinned here, because a stale figure in prose is the failure
-/// mode this paragraph is trying to avoid. Names are reused across modules --
-/// `LOCK` is declared in nine files, `ENV_LOCK` and `STORE_WRITE_LOCK` in
-/// four each, `TEST_LOCK` and `STATE_TEST_LOCK` in two each -- so counting
-/// names and counting mutexes give different answers, and only the second is
-/// the number of independent cascades that are possible.
-///
-/// The convention here is that every acquisition site recovers the guard
-/// rather than propagating the `PoisonError`; direct `shared_test_env_lock().lock()`
-/// sites pass an `into_inner` recovery to `unwrap_or_else`, except that
-/// `placeholder_live_events` matches on `Err(poisoned) => poisoned.into_inner()`, and
-/// `turn_orchestrator::SharedEnvLock::lock` is a forwarding shim whose single
-/// caller `lock_test_env()` applies the `unwrap_or_else`. The canonical
-/// `test_env_lock::acquire_shared_test_env_lock` path recovers too.
-/// `into_inner` is deliberate and is **not** interchangeable with
-/// `Mutex::clear_poison`: `into_inner` recovers this one acquisition and leaves
-/// the poison flag set as a durable record that some test panicked while
-/// holding the environment, whereas `clear_poison` destroys that record for
-/// every subsequent observer in the process.
-///
-/// Clearing is also the wrong shape for the race. Any accessor-side clear
-/// happens *before* `lock()`, so it cannot help a thread already blocked in
-/// `lock()` when the holder panics -- that waiter still receives
-/// `Err(PoisonError)`. Recovery has to be at the acquisition site, which is
-/// where `into_inner` puts it.
-///
-/// What this mutex guards is mutual exclusion over process env vars, not an
-/// invariant over data, so a panic mid-critical-section leaves no torn value
-/// for poison to warn about. It can leave an env var unrestored: restoration
-/// is RAII-driven at the `TestEnvVarGuard`/`RuntimeRootGuard` sites but *not*
-/// everywhere. #5185 converted the two hand-rolled sites it found --
-/// `services::tmux_common`'s `dead_marker_path_is_cleaned_with_session_temp_files`
-/// (env vars) and `session_resume`'s
-/// `resume_production_path_clears_stale_binding_and_rebinds_runtime`
-/// (a pane-liveness override) -- to guards that restore on unwind. Nothing
-/// mechanically forbids the next one: the poison gate above checks lock
-/// acquisition, not restoration shape, so "no hand-rolled sites remain" is a
-/// statement about a review, not about a check.
-///
-/// # Lock hierarchy
-///
-/// This mutex (`E`) is the **outer** lock of the pair it is routinely held
-/// with. `db::postgres::POSTGRES_TEST_LIFECYCLE_LOCK` (`P`) is the inner one,
-/// so the canonical order is `E -> P`: acquire the environment before building
-/// a PostgreSQL test database, never the other way round. Reversing it in even
-/// one test is enough to deadlock the suite, because a concurrently in-flight
-/// `E -> P` test closes the cycle and both locks are plain `std::sync::Mutex`
-/// with no timeout and no deadlock detection.
-///
-/// The accessor enforces that: it trips before handing out the mutex if the
-/// caller already holds `P`. The check lives here rather than in
-/// `test_env_lock::acquire_shared_test_env_lock` so it also covers the direct
-/// `shared_test_env_lock().lock()` sites, which the re-entry tripwire below
-/// cannot reach.
-#[cfg(any(test, feature = "test-support"))]
-pub fn shared_test_env_lock() -> &'static std::sync::Mutex<()> {
-    crate::db::postgres::assert_test_lifecycle_lock_not_held_before_env_lock();
-    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| std::sync::Mutex::new(()))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_env_lock {
-    //! Canonical acquisition path for the shared test-environment mutex.
-    //! New test sites must use `acquire_shared_test_env_lock`; directly locking
-    //! `shared_test_env_lock` is forbidden.
-
-    thread_local! {
-        static SHARED_TEST_ENV_LOCK_HELD: std::cell::Cell<bool> =
-            const { std::cell::Cell::new(false) };
-    }
-
-    pub struct SharedTestEnvLockGuard {
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl Drop for SharedTestEnvLockGuard {
-        fn drop(&mut self) {
-            crate::test_support::lock_holder::ENV_LOCK.release();
-            SHARED_TEST_ENV_LOCK_HELD.with(|held| held.set(false));
-        }
-    }
-
-    /// Panics unless this thread took the lock through `acquire_shared_test_env_lock`.
-    pub fn assert_shared_test_env_lock_held() {
-        let held = SHARED_TEST_ENV_LOCK_HELD.with(|held| held.get());
-        assert!(
-            held,
-            "an *_after_shared_test_env_lock helper needs acquire_shared_test_env_lock first"
-        );
-    }
-
-    #[track_caller]
-    pub fn acquire_shared_test_env_lock() -> SharedTestEnvLockGuard {
-        // Resolve the mutex first: the accessor carries the `E`-after-`P`
-        // ordering tripwire, and running it before the re-entry flag is armed
-        // keeps an ordering panic from stranding `SHARED_TEST_ENV_LOCK_HELD`
-        // set on a thread that never got a guard to clear it.
-        let mutex = super::shared_test_env_lock();
-        SHARED_TEST_ENV_LOCK_HELD.with(|held| {
-            if held.get() {
-                panic!("shared_test_env_lock re-entry detected before mutex acquisition");
-            }
-            held.set(true);
-        });
-        let lock = crate::test_support::lock_holder::ENV_LOCK
-            .hold(|| mutex.lock().unwrap_or_else(|poison| poison.into_inner()));
-        SharedTestEnvLockGuard { _lock: lock }
-    }
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_env;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_env::{PinnedRuntimeHost, pin_runtime_host_for_test};
 #[cfg(any(test, feature = "test-support"))]
 pub use test_env::{TestEnvVarGuard, TestRuntimeRootGuard, set_agentdesk_root_for_test};
+#[cfg(any(test, feature = "test-support"))]
+pub use test_env::{shared_test_env_lock, test_env_lock};
 
 #[cfg(test)]
 mod shared_test_env_lock_tests {
