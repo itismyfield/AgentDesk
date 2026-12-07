@@ -113,7 +113,6 @@ async fn assert_recorded_agy_shutdown(
                 system_prompt: None,
                 tool_policy: ConfiguredToolPolicy::for_new_stream_json_provider(),
                 model: None,
-                reasoning_effort: None,
                 working_directory: root,
                 session: None,
                 timeout: Duration::ZERO,
