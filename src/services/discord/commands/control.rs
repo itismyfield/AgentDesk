@@ -664,16 +664,27 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
         &mut report,
     )
     .await;
-    clear_teardown::write_boundary(shared, channel_id, &mut report).await;
+    let resolved_session_key =
+        resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+    let session_key = choose_clear_session_key(explicit_session_key, resolved_session_key);
+    let previous = super::super::previous_provider_session::for_channel(
+        shared,
+        provider,
+        channel_id,
+        super::super::previous_provider_session::Selection {
+            key: session_key.as_deref(),
+            logical: tmux_name.as_deref(),
+            ..Default::default()
+        },
+    )
+    .await;
+    clear_teardown::write_boundary(shared, channel_id, previous, &mut report).await;
     native::clear_session_memory(shared, channel_id).await;
     native::clear_process_reset_pending(shared, channel_id).await;
     if !stop_released_turn(provider, cleared.removed_token, clear_source).await {
         report.stop_unconfirmed = true;
     }
 
-    let resolved_session_key =
-        resolve_session_key_for_clear(http, shared, channel_id, provider).await;
-    let session_key = choose_clear_session_key(explicit_session_key, resolved_session_key);
     match session_key.as_deref() {
         Some(session_key) => {
             clear_teardown::forget_selector(shared, session_key, &mut report).await;

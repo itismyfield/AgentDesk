@@ -229,6 +229,22 @@ impl HostedObservation {
         self.record == HostedRecord::Legacy && self.status.as_deref() == Some("disconnected")
     }
 
+    pub async fn provider_session_ids(
+        &self,
+        pool: &PgPool,
+    ) -> Result<Option<super::ProviderSessionIds>, String> {
+        let (Some(raw), HostedRecord::Known(record)) = (&self.raw, &self.record) else {
+            return Ok(None);
+        };
+        super::provider_session_selector::load_for_hosted_execution_pg(
+            pool,
+            self.session_id,
+            raw,
+            &record.owner,
+        )
+        .await
+    }
+
     /// The selector from this read. The outer `None` means the column was not queried.
     pub fn claude_session_id(&self) -> Option<Option<&str>> {
         self.claude_session_id.as_ref().map(Option::as_deref)
