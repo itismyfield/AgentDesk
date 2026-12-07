@@ -1339,9 +1339,14 @@ mod early_hourglass {
 
         let _next_epoch = crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
         let after = make_shared_data_for_tests();
-        crate::services::discord::router::message_handler::owner_recover(
+        assert!(
+            !crate::services::turn_orchestrator::v2_channels(&after.provider, &after.token_hash)
+                .contains(&ChannelId::new(channel))
+        );
+        crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
+            &http,
             &after,
-            ChannelId::new(channel),
+            &after.provider,
         )
         .await;
 

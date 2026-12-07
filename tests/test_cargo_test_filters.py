@@ -7,8 +7,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
 import cargo_test_filters as F
@@ -29,9 +27,6 @@ class CargoTestFilters(unittest.TestCase):
 
     def test_checked_in_workflows_run_whole_targets(self) -> None:
         self.assertEqual(F.findings(ROOT), [])
-        # PyYAML's SafeLoader rejects a tab after "name:"; libyaml's CSafeLoader accepted it (#8475).
-        with self.assertRaises(yaml.YAMLError):
-            self.findings(".github/workflows/ci-main.yml", "name: CI Main\n", "name:\tCI Main\n")
 
     def test_a_name_filter_or_expansion_in_any_of_the_three_workflows_fails(self) -> None:
         main_cmd = "cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres\n"

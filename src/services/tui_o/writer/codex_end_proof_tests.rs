@@ -292,7 +292,10 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
         named_session: endpoint.herdr_session.clone(),
         pane_id: "pane-test".into(),
     });
+    let streaming = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
+    streaming.finish_spawn();
     herdr::record_clear(CHANNEL, &execution).unwrap();
+    drop(streaming);
     execution.state = HostedState::Retired;
     let _attempt = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
     let claim = herdr::Claim::take(

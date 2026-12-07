@@ -652,7 +652,7 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
     report.absorb(&cleared);
     #[cfg(unix)]
     report
-        .settle_consents(shared, provider, channel_id, &cleared)
+        .settle_discarded(shared, provider, channel_id, &cleared)
         .await;
     #[cfg(unix)]
     clear_teardown::resume_fence::set_channel(

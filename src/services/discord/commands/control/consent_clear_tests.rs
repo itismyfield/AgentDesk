@@ -132,7 +132,7 @@ async fn clear_consent_settles_only_exact_durable_waiting_refs_and_keeps_unknown
         let mut report = ClearReport::default();
         report.absorb(&cleared);
         report
-            .settle_consents(&shared, &provider, channel, &cleared)
+            .settle_discarded(&shared, &provider, channel, &cleared)
             .await;
         let current = store.load(&held.key).unwrap().unwrap();
         assert_eq!(
@@ -142,7 +142,7 @@ async fn clear_consent_settles_only_exact_durable_waiting_refs_and_keeps_unknown
         );
         if case == "confirmed" {
             report
-                .settle_consents(&shared, &provider, channel, &cleared)
+                .settle_discarded(&shared, &provider, channel, &cleared)
                 .await;
             assert_eq!(
                 store.load(&held.key).unwrap().unwrap().settlements.len(),

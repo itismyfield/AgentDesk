@@ -133,9 +133,9 @@ impl ClearReport {
         });
     }
 
-    /// Only exact, durably removed mailbox sources settle consent custody.
+    /// Settle discarded inputs' early reactions and exact consent custody.
     #[cfg(unix)]
-    pub(super) async fn settle_consents(
+    pub(super) async fn settle_discarded(
         &mut self,
         shared: &std::sync::Arc<super::SharedData>,
         provider: &crate::services::provider::ProviderKind,
@@ -144,12 +144,22 @@ impl ClearReport {
     ) {
         use crate::services::discord::router::herdr_consent;
         use crate::services::turn_orchestrator as queue;
-        if herdr_consent::endpoint(channel.get()).is_none() || !self.failed.is_empty() {
-            return;
-        }
         let Some(discarded) = &self.discarded else {
             return;
         };
+        if !discarded.is_empty() {
+            Box::pin(
+                crate::services::discord::queue_io::input_owner::early_pending::clear_discarded(
+                    shared,
+                    channel,
+                    discarded.iter().copied().collect(),
+                ),
+            )
+            .await;
+        }
+        if herdr_consent::endpoint(channel.get()).is_none() || !self.failed.is_empty() {
+            return;
+        }
         let exact: BTreeSet<_> = cleared
             .queue_exit_events
             .iter()

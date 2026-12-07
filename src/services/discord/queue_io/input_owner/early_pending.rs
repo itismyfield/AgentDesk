@@ -95,13 +95,28 @@ pub(crate) async fn clear_left(
     }
 }
 
+/// Early marks may outlive an otherwise empty queue.
+pub fn boot_channels(shared: &SharedData) -> impl Iterator<Item = ChannelId> {
+    shared
+        .turn_view_reconciler
+        .persisted_accept_pending(shared, None)
+        .into_iter()
+        .map(|(channel, _)| channel)
+}
+
+/// Clears reactions for the message IDs a committed channel clear discarded.
+pub async fn clear_discarded(shared: &SharedData, channel: ChannelId, ids: Vec<MessageId>) {
+    clear_left(shared, channel, ids, "channel_clear_accept_pending").await;
+}
+
 /// At boot, clears every persisted early ⏳ of `channel` whose input the owner no longer holds:
 /// dropped by a boot disposition, or gone before a restart cut its settle short.
 pub async fn sweep_boot(shared: &SharedData, channel: ChannelId) {
     let early = shared
         .turn_view_reconciler
-        .persisted_accept_pending(shared, channel);
-    clear_left(shared, channel, early, "boot_accept_pending_sweep").await;
+        .persisted_accept_pending(shared, Some(channel));
+    let ids = early.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+    clear_left(shared, channel, ids, "boot_accept_pending_sweep").await;
 }
 
 async fn clear_if_gone(

@@ -146,7 +146,7 @@ pub fn execute(
     let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
     let _launching = clear_epoch::Launching::enter(&turn.owner)?;
     #[cfg(unix)]
-    let _attempt = crate::services::codex_tui::execution_end::attempt::begin(
+    let attempt = crate::services::codex_tui::execution_end::attempt::begin(
         Some(turn.channel_id),
         Some(&turn.owner.logical_key),
     );
@@ -174,6 +174,8 @@ pub fn execute(
         let (nonce, lineage) = match turn.row {
             Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
                 not_held(&record.execution_nonce)?;
+                #[cfg(unix)]
+                attempt.finish_spawn();
                 return followup(&turn, ports, record, sender);
             }
             Some(HostedRecord::Known(record)) if record.state == HostedState::Pending => {
@@ -187,6 +189,8 @@ pub fn execute(
             }
             _ => (fresh_launch(&turn, &runtime, ports)?, Lineage::Created),
         };
+        #[cfg(unix)]
+        attempt.finish_spawn();
         first_prompt(&turn, &runtime, ports, &nonce, lineage, sender)
     })();
     let failed = result.is_err();

@@ -70,12 +70,12 @@ impl TurnViewReconciler {
         (record.start_attempt_id == Some(early)).then_some(TurnStartAttempt(early))
     }
 
-    /// The messages of `channel` whose persisted view is still an early ⏳, for the boot sweep.
+    /// Persisted early marks owned by this runtime, optionally restricted to one channel.
     pub(in crate::services::discord) fn persisted_accept_pending(
         &self,
         shared: &SharedData,
-        channel: ChannelId,
-    ) -> Vec<MessageId> {
+        channel: Option<ChannelId>,
+    ) -> Vec<(ChannelId, MessageId)> {
         let Some(root) = runtime_store::discord_turn_view_reconciler_root() else {
             return Vec::new();
         };
@@ -83,19 +83,29 @@ impl TurnViewReconciler {
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
         };
-        let prefix = format!("{}-", channel.get());
+        let prefix = channel.map(|id| format!("{}-", id.get()));
         let early = |entry: fs::DirEntry| {
             let name = entry.file_name().into_string().ok()?;
-            if !name.starts_with(&prefix) || !name.ends_with(".json") {
+            if prefix
+                .as_ref()
+                .is_some_and(|prefix| !name.starts_with(prefix))
+                || !name.ends_with(".json")
+            {
                 return None;
             }
             let text = fs::read_to_string(entry.path()).ok()?;
             let record = serde_json::from_str::<PersistedTargetState>(&text).ok()?;
             let attempt = record.accept_attempt_id?;
             let ours = record.provider == shared.provider.as_str()
-                && record.channel_id == channel.get()
+                && record.token_hash.as_deref() == Some(shared.token_hash.as_str())
+                && channel.is_none_or(|channel| record.channel_id == channel.get())
                 && record.start_attempt_id == Some(attempt);
-            (ours && record.message_id != 0).then(|| MessageId::new(record.message_id))
+            (ours && record.channel_id != 0 && record.message_id != 0).then(|| {
+                (
+                    ChannelId::new(record.channel_id),
+                    MessageId::new(record.message_id),
+                )
+            })
         };
         entries.flatten().filter_map(early).collect()
     }
