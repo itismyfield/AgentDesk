@@ -8,12 +8,15 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::codex_tui::busy_inject::{TurnVerdict, read_turn};
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
-use crate::services::discord::queue_io::input_owner::{claude_handoff, notice, target};
+use crate::services::discord::queue_io::input_owner::{
+    claude_handoff, drive::test_clock, notice, target,
+};
 use crate::services::session_host::herdr_socket_rig_tests::NODE;
 use crate::services::tui_prompt_dedupe::{
     TuiRuntimeBinding, clear_tmux_runtime_binding, register_tmux_runtime_binding,
 };
 use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::Value;
 
 #[derive(Clone, Default)]
@@ -104,10 +107,11 @@ async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies
         .await
         .unwrap();
     let (wake, mut woke) = tokio::sync::mpsc::unbounded_channel();
+    let mut clock = test_clock::handoff(channel.get(), claude_handoff::now_ms());
     counted::set_owner_wake_for_tests(
         channel,
         Some(Arc::new(move || {
-            let _ = wake.send(());
+            let _ = wake.send(claude_handoff::retry_now_ms(channel));
         })),
     );
     let _scope = Scope(channel);
@@ -145,7 +149,7 @@ async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies
             "a new suffix never inherits the original's failure budget"
         );
         let duplicate = Failure::claimed(&mailbox, &claim);
-        let before = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let before = claude_handoff::retry_now_ms(channel);
         assert_eq!(
             Failure::claimed(&mailbox, &claim)
                 .commit(
@@ -202,7 +206,44 @@ async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies
             .as_u64()
             .unwrap();
         let delay = 1_000u64 << attempt;
-        assert!(due >= before + delay);
+        assert_eq!(due, before + delay);
+        if attempt == 1 {
+            let mut following = original.clone();
+            following.message_id += 1;
+            following.text = "following input".into();
+            mailbox
+                .v2_admit_ticket(following, "handoff-following".into())
+                .await
+                .unwrap();
+        }
+        await_within(
+            async {
+                loop {
+                    let armed = clock.armed.recv().await.unwrap();
+                    if armed == due {
+                        break;
+                    }
+                    // A timer carried over from the preceding wake re-reads the deadline.
+                    let now = claude_handoff::retry_now_ms(channel);
+                    assert!((now..due).contains(&armed), "armed {armed}, due {due}");
+                    clock.advance_to(armed);
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+        // Re-adopt while the retry is pending to verify the persisted deadline and failure budget.
+        mailbox
+            .v2_adopt(path.clone(), namespace.clone())
+            .await
+            .unwrap();
+        let restored = state(&mailbox).await;
+        assert_eq!(
+            restored["unfinished_handoff"],
+            snapshot["unfinished_handoff"]
+        );
+        assert_eq!(restored["items"][0], snapshot["items"][0]);
+        clock.advance_to(due - 1);
         let front = grant(&mailbox).await;
         assert!(
             claude_handoff::prepare(
@@ -217,31 +258,14 @@ async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies
             .is_err(),
             "an unrelated early wake cannot launch"
         );
-        if attempt == 1 {
-            let mut following = original.clone();
-            following.message_id += 1;
-            following.text = "following input".into();
-            mailbox
-                .v2_admit_ticket(following, "handoff-following".into())
-                .await
-                .unwrap();
-        }
         assert!(
             tokio::time::timeout(Duration::from_millis(100), woke.recv())
                 .await
                 .is_err(),
             "no immediate wake on launch failure"
         );
-        tokio::time::timeout(Duration::from_millis(delay + 2_000), woke.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(chrono::Utc::now().timestamp_millis().max(0) as u64 >= due);
-        // A process restart must preserve the failure budget and deadline.
-        mailbox
-            .v2_adopt(path.clone(), namespace.clone())
-            .await
-            .unwrap();
+        clock.advance_to(due);
+        assert_eq!(await_within(woke.recv(), WAIT_CAP).await, Some(due));
     }
     let snapshot = state(&mailbox).await;
     let retained = snapshot["retained_inputs"][0].clone();

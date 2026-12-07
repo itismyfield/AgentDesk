@@ -7,8 +7,8 @@ use futures::future::BoxFuture;
 use sqlx::PgPool;
 
 use super::{
-    ChannelRuntimeLookup, HostedObservation, Logged, OperatorTerminate, RetiredExclusion,
-    TerminationResult, runtime_of, terminate_scoped,
+    ChannelRuntimeLookup, ExplicitProof, HostedObservation, Logged, OperatorTerminate,
+    RetiredExclusion, TerminationResult, runtime_of, terminate_scoped,
 };
 use crate::db::dispatched_sessions::hosted_execution::http_force::active_dispatch_pg;
 use crate::services::session_host::operation_policy::terminate_enabled;
@@ -46,8 +46,15 @@ where
     };
     let run = tokio::spawn(async move {
         let service = async {
-            let scoped =
-                terminate_scoped(request, shared, &pool, Some(expected), false, false, None);
+            let scoped = terminate_scoped(
+                request,
+                shared,
+                &pool,
+                Some(expected),
+                false,
+                ExplicitProof::Recorded,
+                None,
+            );
             match scoped.await {
                 Ok((exclusion, wake)) => {
                     #[cfg(any(test, feature = "test-support"))]
