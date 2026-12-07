@@ -43,7 +43,10 @@ mod retry {
     #[derive(Clone, Copy, Deserialize, Serialize)]
     enum Delivery {
         Waiting,
+        // The first journal format had no per-input marker on Discord. A plain
+        // Reserved cannot be reconciled without risking a duplicate.
         Reserved,
+        ReservedMarked,
         Posted(u64),
     }
 
@@ -261,7 +264,8 @@ mod retry {
                             deadline = Some(
                                 now + NOTICE_AFTER.saturating_sub(Duration::from_millis(elapsed)),
                             );
-                            noticed = matches!(notice.delivery, Delivery::Posted(_));
+                            noticed =
+                                matches!(notice.delivery, Delivery::Reserved | Delivery::Posted(_));
                         }
                         Err(error) => {
                             tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice journal unavailable")
@@ -306,8 +310,8 @@ mod retry {
         let (notice, _) = update_notice(path, |_| false).await?;
         let marker = format!("hold-{input}");
         let delivery = match notice.delivery {
-            Delivery::Posted(_) => return Ok(true),
-            Delivery::Reserved => {
+            Delivery::Reserved | Delivery::Posted(_) => return Ok(true),
+            Delivery::ReservedMarked => {
                 match tokio::time::timeout(
                     Duration::from_secs(5),
                     find_notice(http, channel, input, &marker),
@@ -323,7 +327,7 @@ mod retry {
                 // A publication with an unconfirmed directory flush returns an error here.
                 // If its rename stuck, the next tick reconciles Reserved against Discord.
                 update_notice(path, |notice| {
-                    notice.delivery = Delivery::Reserved;
+                    notice.delivery = Delivery::ReservedMarked;
                     true
                 })
                 .await?;
