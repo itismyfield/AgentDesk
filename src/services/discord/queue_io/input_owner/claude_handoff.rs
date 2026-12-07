@@ -87,7 +87,7 @@ pub async fn prepare(
         return Ok(false);
     }
     if let Some(journal) = &journal
-        && journal.retry_after_ms > now_ms()
+        && journal.retry_after_ms > retry_now_ms(channel)
     {
         return hold(
             shared,
@@ -327,6 +327,15 @@ pub fn now_ms() -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
+pub fn retry_now_ms(channel: Channel) -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(now) = super::drive::test_clock::handoff_now(channel.get()) {
+        return now;
+    }
+    let _ = channel;
+    now_ms()
+}
+
 /// Retry only after wrapper row and token cleanup; unrelated wakes still check the durable deadline.
 pub async fn retry_start(shared: &Shared, channel: Channel) -> Result<bool, String> {
     let journal = shared
@@ -334,7 +343,7 @@ pub async fn retry_start(shared: &Shared, channel: Channel) -> Result<bool, Stri
         .v2_request(|slot| Ok(slot.as_ref().and_then(|owner| owner.handoff())))
         .await?;
     if let Some(journal) = journal.filter(|j| j.retry_after_ms > 0) {
-        if journal.retry_after_ms <= now_ms() {
+        if journal.retry_after_ms <= retry_now_ms(channel) {
             recover(shared.clone(), channel);
             return Ok(false);
         }
@@ -492,11 +501,13 @@ fn arm(
             },
         };
         // A later hold must not reuse an expired launch deadline as a zero-delay retry.
-        let now = now_ms();
+        let now = retry_now_ms(channel);
         let delay = deadline
             .filter(|at| *at > now)
             .map_or(1_000u64 << failures.min(5), |at| at - now);
-        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        if !wait_retry(channel, now, delay).await {
+            return;
+        }
         // The key is released before the look, so a cap or a vanished journal ends the timer
         // while later inputs and recoveries can arm it again.
         drop(waiting);
@@ -520,7 +531,9 @@ fn arm(
         )
         .await;
         match live {
-            Ok(Some(at)) if at > now_ms() => arm(shared, channel, id, failures, 0, lookup_fault),
+            Ok(Some(at)) if at > retry_now_ms(channel) => {
+                arm(shared, channel, id, failures, 0, lookup_fault)
+            }
             Ok(Some(_)) => {
                 recover(shared.clone(), channel);
                 (shared.router_ports.owner_wake)(&shared, channel);
@@ -544,6 +557,19 @@ fn arm(
         }
     });
 }
+
+async fn wait_retry(channel: Channel, now: u64, delay: u64) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(wait) =
+        super::drive::test_clock::handoff_wait(channel.get(), now.saturating_add(delay))
+    {
+        return wait.await;
+    }
+    let _ = (channel, now);
+    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    true
+}
+
 async fn notice(
     shared: &Shared,
     mailbox: &ChannelMailboxHandle,
@@ -613,7 +639,7 @@ pub fn recover(shared: Shared, channel: Channel) {
             if let Err(error) = mailbox.v2_request(move |slot| slot.as_mut().ok_or("owner missing")?.finish_handoff(&id)).await { tracing::warn!(%error,"handoff completion journal held"); }
             #[cfg(any(test, feature = "test-support"))]
             hook_tests::finished(channel.get());
-        } else if journal.ended || journal.retry_after_ms > now_ms() {
+        } else if journal.ended || journal.retry_after_ms > retry_now_ms(channel) {
             // An unended journal with no deadline pending waits for an input, never for a timer.
             schedule(shared, channel, journal.id, journal.failures);
         }
