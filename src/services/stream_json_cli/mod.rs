@@ -1,5 +1,6 @@
 //! Provider-neutral process, codec, session, and tool-policy substrate for line-delimited JSON CLIs.
 
+pub mod child_ownership;
 pub mod codec;
 pub mod dialects;
 pub mod policy;
