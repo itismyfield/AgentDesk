@@ -173,8 +173,8 @@ _sync_deployed_release_guides() {
     peer="$(_resolve_deploy_peers)" || return 1
     [ -n "$peer" ] && [[ "$peer" != *$'\n'* ]] || return 0
     if ! _refresh_runtime_guide_main; then
-        echo "⚠ Could not refresh origin/main for runtime guide catch-up" >&2
-        return 0
+        echo "✗ Could not refresh origin/main for runtime guide catch-up after binary deployment. Retry the guide sync when origin is reachable." >&2
+        return 1
     fi
     target="$(_runtime_guide_git rev-parse --verify 'refs/remotes/origin/main^{commit}')" || return 1
     _runtime_guide_only_since_running_binary "$target" || return 0

@@ -521,11 +521,11 @@ check_runtime_guide_deploy() (
     local SCRIPT_DIR="${DEPLOY_SH%/*}" ADK_REL="$leader_root"
     local DEPLOY_TARGET_SHA="$mixed_sha" DEPLOY_TEST_MODE=0 DEPLOY_ALL_NODES=1
     local STAGED_SOURCE_ID="$mixed_sha test-target" SCHEMA_PEERS_FIRST_STATE=""
-    local completion
+    local completion DEPLOY_RUN_STARTED="$SECONDS" pinned_guide_sha
     completion="$(awk '
-        /^echo "▸ \[timing\] phase=deploy-total / { exit }
         /^_finish_cluster_stage_with_smoke / { printing = 1 }
         printing { print }
+        printing && /^echo "═══ Deploy Complete ═══"$/ { exit }
     ' "$DEPLOY_SH")"
     [ -n "$completion" ] || fail_test "regular deploy completion boundary missing"
     . "$SCRIPT_DIR/lib/deploy_runtime_guide.sh"
@@ -545,20 +545,33 @@ check_runtime_guide_deploy() (
 
     leader_at "$mixed_sha"
     export GH_STUB_CONCLUSIONS=success
-    for label in catch-up mixed-successor; do
+    pinned_guide_sha="$(git -C "$SEED" cat-file blob "$mixed_sha:$guide" | shasum -a 256 | awk '{print $1}')"
+    for label in catch-up catch-up-fetch-failure mixed-successor; do
         if [ "$label" = mixed-successor ]; then
             printf 'newer code\n' >>"$SEED/code"
             printf 'newer incompatible guide\n' >"$SEED/$guide"
             git -C "$SEED" commit --quiet -am 'code and guide after the pinned release'
             git -C "$SEED" push --quiet "$ORIGIN" main
-            expected_sha="$(git -C "$SEED" cat-file blob "$mixed_sha:$guide" | shasum -a 256 | awk '{print $1}')"
         fi
+        [ "$label" = catch-up ] || expected_sha="$pinned_guide_sha"
         rm -f "$GH_CALLS_FILE" "$GUIDE_RESTART_CALLS"
+        rc=0
         out="$(
             _check_repo_remote_freshness
             activate_release_fixture "$leader_root"
-            eval "$completion"
-        )" || fail_test "$label: regular deploy failed: $out"
+            if [ "$label" = catch-up-fetch-failure ]; then
+                _refresh_runtime_guide_main() { echo "fixture: final fetch failed" >&2; return 1; }
+            fi
+            eval "$completion" 2>&1
+        )" || rc=$?
+        if [ "$label" = catch-up-fetch-failure ]; then
+            [ "$rc" -ne 0 ] && grep -qxF 'fixture: final fetch failed' <<<"$out" \
+                && ! grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
+                || fail_test "$label: expected final fetch failure with no success marker: $out"
+        else
+            [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
+                || fail_test "$label: regular deploy failed: $out"
+        fi
         [[ "$(cat "$GH_CALLS_FILE")" == "run list --workflow ci-main.yml --commit $mixed_sha "* ]] \
             && [ "$(wc -l <"$GH_CALLS_FILE")" -eq 1 ] \
             || fail_test "$label: expected only the pinned binary's CI Main query"
