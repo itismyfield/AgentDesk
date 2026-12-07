@@ -302,6 +302,7 @@ fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launc
                         force_fresh: false,
                         system_prompt: None,
                         model: None,
+                        effort: None,
                         hook_endpoint: Some("http://127.0.0.1:1".into()),
                         cancel: Some(running_cancel),
                     },

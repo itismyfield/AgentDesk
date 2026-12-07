@@ -1091,23 +1091,6 @@ fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
     );
 }
 
-#[test]
-fn ignores_qwen_tool_result_user_messages() {
-    let json = serde_json::json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": [{
-                "type": "tool_result",
-                "content": "done",
-                "is_error": false
-            }]
-        }
-    });
-
-    assert_eq!(extract_qwen_jsonl_user_prompt(&json), None);
-}
-
 // ----------------------------------------------------------------------
 // #3540: stable JSONL entry-id (uuid) dedup — root-cause prevention of the
 // phantom synthetic inflight on watermark reset / jsonl head rotation.

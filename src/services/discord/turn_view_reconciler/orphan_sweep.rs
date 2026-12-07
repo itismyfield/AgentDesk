@@ -913,6 +913,16 @@ mod tests {
             views.push((message.get(), path));
         }
         fs::rename(transcript, root.path().join("expired-transcript.jsonl")).unwrap();
+        let missing_transcript = fs::metadata(transcript).unwrap_err().to_string();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish(),
+        );
 
         let cleared = await_within(
             sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
@@ -938,6 +948,19 @@ mod tests {
             .await,
             0
         );
+        drop(capture);
+        let logs = fs::read_to_string(log.path()).unwrap();
+        let mut deferrals = logs
+            .lines()
+            .filter(|line| line.contains("intake reaction cleanup deferred"));
+        let deferral = deferrals.next().unwrap_or_else(|| panic!("{logs}"));
+        assert!(
+            deferral.contains("native_custody_channel_refused"),
+            "{logs}"
+        );
+        assert!(deferral.contains(INTAKE_RETENTION_SOURCE), "{logs}");
+        assert!(deferral.contains(&missing_transcript), "{logs}");
+        assert!(deferrals.next().is_none(), "{logs}");
     }
 
     /// A not-sent copy of a first input settled in the same generation never

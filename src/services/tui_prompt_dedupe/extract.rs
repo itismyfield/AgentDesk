@@ -282,21 +282,6 @@ fn extract_claude_transcript_entry_id(json: &Value, message: &Value) -> Option<S
         .map(str::to_string)
 }
 
-pub fn extract_qwen_jsonl_user_prompt(json: &Value) -> Option<String> {
-    if json.get("type").and_then(Value::as_str) != Some("user") {
-        return None;
-    }
-    let message = json.get("message")?;
-    if message
-        .get("role")
-        .and_then(Value::as_str)
-        .is_some_and(|role| role != "user")
-    {
-        return None;
-    }
-    reject_synthetic_tui_user_prompt(extract_message_content_text(message)?)
-}
-
 /// Whether the first `[User: ` header, after any prepended or collapsed context, is AgentDesk's own
 /// untagged idle relay header `<name> (ID: <digits>)]`; a recorded running turn's input never is.
 pub(crate) fn is_discord_relayed_user_prompt(prompt: &str) -> bool {

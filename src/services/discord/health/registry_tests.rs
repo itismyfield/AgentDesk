@@ -52,7 +52,7 @@ async fn registered_token_hashes_are_the_providers_own_in_any_role() {
     let hashes = |provider| registry.registered_token_hashes(provider);
     assert_eq!(hashes(&ProviderKind::Claude).await, ["h-a", "h-b"]);
     assert_eq!(hashes(&ProviderKind::Codex).await, ["h-c"]);
-    assert!(hashes(&ProviderKind::Qwen).await.is_empty());
+    assert!(hashes(&ProviderKind::Antigravity).await.is_empty());
 }
 
 fn write_test_bot_token(root: &Path, bot_name: &str, token: &str) {

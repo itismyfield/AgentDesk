@@ -609,6 +609,7 @@ impl Fixture {
                     force_fresh: false,
                     system_prompt: None,
                     model: None,
+                    effort: None,
                     hook_endpoint: Some("http://127.0.0.1:1".into()),
                     cancel: Some(token),
                 };

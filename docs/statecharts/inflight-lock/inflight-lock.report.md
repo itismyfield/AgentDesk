@@ -26,6 +26,7 @@ TLC 1.7.4로 두 호출자의 차단·비차단 조합과 최대 8회 시도를 
 `inflight_lock_reopens_replaced_sidecar` (범주 **①** 이슈 회귀, **②** 전달 불변식)는 각 방식에서 첫 `open` 직후 sidecar를 교체한다.
 Mac mini에서 잠금 코드와 시험을 `rustc --test`로 격리 실행했다. 수정 전에는 기존 획득 동작에 주입 지점만 추가했으며 두 번째 핸들의 결과가 `[Ok(()), Ok(())]`로 실패했다.
 수정 후 두 방식 모두 두 번째 핸들이 `WouldBlock`을 반환해 통과했다.
+현재 `store.rs`의 같은 시험에서 부팅 reaper가 오래된 sidecar를 제거한 뒤 경로가 비어 있는 경우도 두 획득 방식으로 검사한다. 아래 `Unlink`, `Recreate` 행은 현재 소스의 좌표를 사용한다.
 
 ```sh
 cd docs/statecharts/inflight-lock
@@ -41,8 +42,8 @@ TLA2TOOLS="$HOME/.local/share/tla2tools/tla2tools-1.7.4.jar" \
 | --- | --- |
 | `Init` | `store.rs:138–146,165–168,181–184`에서 모드와 경로를 정하고 시도에 진입한다. |
 | `Open` | `store.rs:185–186,228–238`에서 부모 디렉터리를 준비하고 파일을 열거나 생성한다. |
-| `Unlink` | 외부 전이. `store.rs:797`에서 첫 핸들을 연 뒤 경로를 삭제한다. |
-| `Recreate` | 외부 전이. `store.rs:798`에서 같은 경로에 새 파일을 생성한다. |
+| `Unlink` | `store.rs:799,801`에서 첫 핸들을 연 뒤 부팅 reaper 또는 외부 호출이 경로를 삭제한다. |
+| `Recreate` | `store.rs:166,802`에서 잠금 재시도 또는 외부 호출이 같은 경로에 새 파일을 생성한다. |
 | `WaitForLock`, `BlockingLock` | `store.rs:188–190`의 `File::lock`이 경합 시 대기하고 배타 잠금을 획득한다. |
 | `TryLock` | `store.rs:191–195`의 `File::try_lock`이 배타 잠금을 획득하거나 즉시 `Contended`를 반환한다. |
 | `Verify` | `store.rs:198–202,217–225`에서 열린 파일과 경로의 장치·inode를 비교한다. |

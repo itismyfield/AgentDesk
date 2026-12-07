@@ -2,6 +2,9 @@
 //! start over an in-process Herdr socket, a PG row, the hook receiver and the production attach.
 #![cfg(unix)]
 
+#[path = "provider_dispatch_codex_herdr_tests/restart_resume_tests.rs"]
+mod restart_resume_tests;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,7 +29,9 @@ use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE,
 use crate::services::session_host::{EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
-use crate::services::tui_prompt_dedupe::binding_events::SourceId;
+use crate::services::tui_prompt_dedupe::binding_events::{
+    BindingTarget, SourceId, binding_events_since,
+};
 
 const CHANNEL: u64 = O_CHANNEL;
 const TOKEN: &str = "discord_0123456789abcdef";
