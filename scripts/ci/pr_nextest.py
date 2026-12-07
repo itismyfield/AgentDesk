@@ -86,7 +86,7 @@ def write_matrix(plan, path):
         "hosted": "ubuntu-latest",
         "self-hosted": "adk-test",
         "wsl": "adk-wsl-test",
-    }.get(os.environ.get("ADK_CI_WORKER_MODE", "").lower())
+    }.get(os.environ.get("ADK_CI_WORKER_MODE", "").strip().lower())
     with open(path, "a") as output:
         for phase, indices in (("scope", range(count)), ("full", range(count, len(plan["workers"])))):
             size = len(indices)

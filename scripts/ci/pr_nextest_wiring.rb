@@ -16,7 +16,7 @@ module PrNextestWiring
   SWEEP_GATE = "${{ #{TEST_READY} && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}"
   EVIDENCE_GATE = "${{ !github.event.pull_request.draft && !cancelled() }}"
   MAIN_JOB_SHA = {
-    "rust_build" => "207135440d4e264c3fdad641c8db4a1823158e05a91845cad4d4f8d9ae41a19e",
+    "rust_build" => "3bbaf391345fb487b4867ba4f434b04af67500c349a6784901421975df5ea6b7",
     "rust_tests" => "6cfce0559200dd53bb98743f73210e8ed08e70be0675ae76b56405698af8bb84",
     "test_evidence" => "4ef2ba1c6db70e5191ecce2dadcdc09526d8e456bd24ed0a2c857f35c37ca244",
   }.freeze
@@ -36,7 +36,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "a9c771b9bd0208b82dfd00345da6e6e2e6b618e7bd48c1f2d2249885b7776f9b",
+        "job_timeout_minutes" => 100, "job_sha256" => "a93ad3215cea3b3b49d18bb8182694f4cde29b4c8c12cac5a6038b5068e16ef1",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,

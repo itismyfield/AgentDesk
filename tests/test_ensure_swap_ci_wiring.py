@@ -126,7 +126,7 @@ class SwapStepWiring(unittest.TestCase):
 
         def build_routes(label):
             gcp = ["self-hosted", "linux", "x64", label, "gcp"]
-            return {"": gcp, "self-hosted": gcp, "hosted": hosted}
+            return {"": gcp, "self-hosted": gcp, "gcp": gcp, "wsl": gcp[:-1], "hosted": hosted}
 
         cases = (
             ("push", "refs/heads/main", None, None),

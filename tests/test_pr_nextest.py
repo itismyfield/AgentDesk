@@ -125,6 +125,12 @@ class PrNextestTest(Fixture):
                 self.pr_plan(names, workers=12)
                 self.assertEqual([row["runs_on"] for row in self.matrices()["full_workers"]], labels)
 
+    def test_pr_worker_mode_accepts_surrounding_whitespace(self):
+        with mock.patch.dict(os.environ, {"ADK_CI_WORKER_MODE": " HOSTED "}):
+            self.pr_plan()
+        self.assertEqual({row["runs_on"] for rows in self.matrices().values() for row in rows},
+                         {"ubuntu-latest"})
+
     def test_missing_scope_results_fail_the_scope_worker(self):
         plan = self.pr_plan()
         self.worker_artifacts(plan, overrides={0: []})
