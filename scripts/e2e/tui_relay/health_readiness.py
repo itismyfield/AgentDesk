@@ -16,7 +16,7 @@ TARGET_QUEUE = re.compile(r"target_mailbox:([a-z0-9_-]+):pending_queue_depth<=([
 CHANNEL_NUMBER = r"[1-9][0-9]{0,19}"
 RETENTION_REASON = re.compile(rf"tui_o:reader_retention_stalled:({CHANNEL_NUMBER})")
 RELAY_UNKNOWN_REASON = re.compile(
-    rf"relay_verdict_unknown_(?:claude|codex|opencode|qwen|grok|antigravity)_({CHANNEL_NUMBER})")
+    rf"relay_verdict_unknown_(?:claude|codex|antigravity)_({CHANNEL_NUMBER})")
 
 
 def unknown_family(reason):
