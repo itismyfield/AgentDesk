@@ -90,7 +90,8 @@ impl TurnGateway for RecordingDirectGateway {
 #[tokio::test]
 async fn stream_json_long_done_keeps_frozen_parts_only_when_it_starts_with_them() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let cases: [(ProviderKind, fn(&str) -> String, bool); 6] = [
+    type Case = (ProviderKind, fn(&str) -> String, bool);
+    let cases: [Case; 6] = [
         (ProviderKind::Antigravity, |b| b.to_owned(), false),
         (
             ProviderKind::Antigravity,

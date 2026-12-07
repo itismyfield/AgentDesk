@@ -378,6 +378,8 @@ pub(super) fn put_back_voluntary_feedback_reminder(
     }
 }
 
+type PlannedSessionSelection = (Option<String>, &'static str, Option<usize>);
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn emit_planned_session_strategy(
     shared: &Arc<SharedData>,
@@ -386,7 +388,7 @@ pub(super) async fn emit_planned_session_strategy(
     session_key: Option<&str>,
     dispatch_id: Option<&str>,
     (selection, host, provider, tmux): (
-        &(Option<String>, &'static str, Option<usize>),
+        &PlannedSessionSelection,
         &crate::services::turn_host::TurnHost,
         &ProviderKind,
         Option<&str>,

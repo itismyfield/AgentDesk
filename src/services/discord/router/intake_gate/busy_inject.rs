@@ -289,7 +289,7 @@ pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveTex
         return false;
     }
     #[cfg(test)]
-    test_support::note_offer(live.message.id.get()).await;
+    test_support::note_offer(live.message.id.get());
     let Some(attempt) = attempt(&data.shared, &data.provider, live).await else {
         return false;
     };

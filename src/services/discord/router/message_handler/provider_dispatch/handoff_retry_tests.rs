@@ -1,17 +1,5 @@
 use super::*;
 
-#[derive(Clone, Default)]
-pub(super) struct Trace(pub(super) Arc<std::sync::Mutex<Vec<u8>>>);
-impl std::io::Write for Trace {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 mod clock_tests {
     //! A Decision start waiting before any reserve behind a durable external row keeps its delay
     //! clock unless a live turn holds the channel; with the staged policy off the wait times nothing.

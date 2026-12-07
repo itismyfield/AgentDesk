@@ -465,15 +465,6 @@ impl Rig {
         Some(result)
     }
 
-    /// The original kept at the queue front for the next wake with no attempt bound, and no key sent.
-    pub(super) fn waits_not_sent(&self) {
-        let snapshot = self.snapshot();
-        assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-        assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-        assert_eq!(snapshot["items"][0]["text"], PROMPT, "{snapshot}");
-        assert!(self.events().is_empty(), "no key: {:?}", self.events());
-    }
-
     /// Content may have gone: the head stays, Unknown, and nothing is queued or sent again.
     pub(super) fn uncertain(&self) {
         let snapshot = self.snapshot();
@@ -843,50 +834,6 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
 
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
-
-/// One input admitted, granted and claimed on `channel`'s own owner, carried as the turn the drive's
-/// idle start hands over; the receiver hears that input's settlement.
-pub(in crate::services::discord) async fn claimed_owner_turn(
-    channel: u64,
-    text: &str,
-) -> (
-    OwnerTurn,
-    tokio::sync::oneshot::Receiver<Result<(), String>>,
-) {
-    let registry = Box::leak(Box::new(ChannelMailboxRegistry::default()));
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let path = dir.join(format!("claude/claimed-owner/{channel}.json"));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    mailbox.v2_adopt(path, "input-owner".into()).await.unwrap();
-    let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":channel,"channel_id":channel,"source_message_ids":[channel],
-        "queued_generation":1,"text":text}))
-    .unwrap();
-    let admitted = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    use crate::services::discord::queue_io::input_owner::admission::Admission;
-    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
-    let granted = mailbox.v2_request(|slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        let front = owner.front().ok_or("no front")?;
-        owner.grant_front(&front).map(|_| front)
-    });
-    let front = granted.await.unwrap();
-    let claim = claim_turn(&mailbox, front.1.message_id, &front).await;
-    let claim = claim.unwrap().expect("the granted front's claim");
-    let (settled, answer) = tokio::sync::oneshot::channel();
-    let owner = OwnerTurn {
-        mailbox,
-        runtime: None,
-        claim,
-        settled,
-        origin: InputOrigin::Discord,
-        late: Default::default(),
-        recovery: Default::default(),
-        refusal: Default::default(),
-    };
-    (owner, answer)
-}
 
 #[path = "owner_input_rollback_tests.rs"]
 mod rollback;

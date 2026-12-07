@@ -49,26 +49,3 @@ async fn a_refused_input_without_a_placeholder_learns_why_as_a_reply() {
         "a placeholder still carries the refusal: {requests:?}"
     );
 }
-
-mod promote_dispatch_tests {
-
-    /// #4270 — env-lock + temp runtime root held in a struct so no MutexGuard
-    /// binding lives across `.await` (keeps the `await_holding_lock` allow
-    /// ratchet flat; same pattern as `queue_marker.rs::ScopedRuntimeRoot`).
-    struct ScopedRuntimeRoot {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        _temp: tempfile::TempDir,
-        prev: Option<std::ffi::OsString>,
-    }
-
-    impl Drop for ScopedRuntimeRoot {
-        fn drop(&mut self) {
-            unsafe {
-                match self.prev.take() {
-                    Some(value) => std::env::set_var("AGENTDESK_ROOT_DIR", value),
-                    None => std::env::remove_var("AGENTDESK_ROOT_DIR"),
-                }
-            }
-        }
-    }
-}

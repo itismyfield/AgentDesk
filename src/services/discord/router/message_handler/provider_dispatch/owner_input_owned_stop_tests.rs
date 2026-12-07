@@ -15,7 +15,6 @@ struct StopRig {
     intake: IntakeRig,
     session: String,
     sid: String,
-    opener_end: u64,
 }
 
 impl StopRig {
@@ -45,7 +44,6 @@ impl StopRig {
         let opener = json!({"type":"user","uuid":"external-opener","sessionId":sid,
             "message":{"role":"user","content":"external parent"}});
         let opener = format!("{opener}\n");
-        let opener_end = opener.len() as u64;
         fs::create_dir_all(intake.transcript.parent().unwrap()).unwrap();
         if idle {
             fs::write(&intake.transcript, IDLE).unwrap();
@@ -92,7 +90,6 @@ impl StopRig {
             intake,
             session,
             sid,
-            opener_end,
         }
     }
 

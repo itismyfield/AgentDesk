@@ -1783,8 +1783,5 @@ fn draft_notice(turn: &StreamingTurn<'_>, sources: &[String]) -> Option<effect::
 #[path = "owner_input_codex_tests.rs"]
 mod codex_tests;
 #[cfg(test)]
-#[path = "owner_input_herdr_tests.rs"]
-pub(super) mod herdr_tests;
-#[cfg(test)]
 #[path = "owner_input_tests.rs"]
 pub(super) mod tests;

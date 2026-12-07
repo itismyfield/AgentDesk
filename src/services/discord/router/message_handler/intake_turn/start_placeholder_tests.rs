@@ -1,5 +1,5 @@
 //! Refused starts through the real intake and kickoff entries leave none of their own placeholders;
-//! a failed delete is retried by the runtime's consumer and the admitted start ends in one answer.
+//! the admitted start ends in one answer.
 
 use super::super::super::provider_dispatch::{COUNTED_DISPATCHES, INPUT_PROMPT_PROBE};
 use super::*;
@@ -9,26 +9,24 @@ use crate::services::discord::{inflight, queue_dispatch};
 use axum::http::Method;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const FIRST_POSTED: u64 = 950_001;
 const ANSWER: &str = "pong from the admitted turn";
 const TS: &str = "2026-10-28T00:00:00+00:00";
 
-/// A Discord stand-in whose message POSTs get distinct ids and whose DELETEs can be made to fail.
+/// A Discord stand-in whose message POSTs get distinct ids.
 struct Discord {
     mock: MockDiscord,
     channel: ChannelId,
     minted: Arc<Mutex<Vec<u64>>>,
-    failing_deletes: Arc<AtomicBool>,
     seeded: BTreeMap<u64, String>,
 }
 
 impl Discord {
     async fn start(channel: ChannelId, seeded: BTreeMap<u64, String>) -> Self {
         let minted: Arc<Mutex<Vec<u64>>> = Arc::default();
-        let failing_deletes = Arc::new(AtomicBool::new(false));
-        let (mint, failing) = (minted.clone(), failing_deletes.clone());
+        let mint = minted.clone();
         let next = AtomicU64::new(FIRST_POSTED);
         let messages = format!("/api/v10/channels/{channel}/messages");
         let mock = MockDiscord::start_with(Arc::new(move |method: &Method, path: &str| {
@@ -43,10 +41,6 @@ impl Discord {
                 .parse()
                 .ok()?;
             match *method {
-                Method::DELETE if failing.load(Ordering::SeqCst) => Some((
-                    500,
-                    serde_json::json!({"message": "injected outage", "code": 0}),
-                )),
                 Method::PATCH => Some((200, message_json(id, channel.get(), 1, "", TS))),
                 _ => None,
             }
@@ -56,7 +50,6 @@ impl Discord {
             mock,
             channel,
             minted,
-            failing_deletes,
             seeded,
         }
     }

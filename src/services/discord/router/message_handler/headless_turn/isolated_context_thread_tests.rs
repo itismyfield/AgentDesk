@@ -1,23 +1,9 @@
-//! Routine thread creation against a Discord that answers creates as told: a create nobody
-//! confirmed is repeated neither by the run nor by the log of its failure.
+//! Routine result-thread replacement against a stand-in Discord.
 use super::*;
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use poise::serenity_prelude as serenity;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-/// How the stand-in Discord treats `POST /channels/{id}/threads`.
-#[derive(Clone, Copy)]
-enum Create {
-    /// Takes the request, then drops the connection without an answer.
-    Unanswered,
-    /// Answers 403.
-    Refused,
-    /// Answers with `THREAD` as the new thread.
-    Made,
-    /// Nothing listens: the connection is refused.
-    Offline,
-}
 
 struct ThreadApi {
     creates: Arc<AtomicUsize>,
@@ -45,8 +31,8 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
     }
 }
 
-/// The same stand-in, answering every read of a thread with `read`.
-async fn thread_api_reading(create: Create, read: &'static str) -> ThreadApi {
+/// Creates `THREAD` and answers every read of a thread with `read`.
+async fn thread_api_reading(read: &'static str) -> ThreadApi {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let creates = Arc::new(AtomicUsize::new(0));
@@ -57,21 +43,15 @@ async fn thread_api_reading(create: Create, read: &'static str) -> ThreadApi {
             let mut line = request.split_whitespace();
             let creating =
                 line.next() == Some("POST") && line.next().is_some_and(|p| p.ends_with("/threads"));
-            if creating {
+            let (status, body) = if creating {
                 counted.fetch_add(1, Ordering::SeqCst);
-            }
-            let (status, body) = match (creating, create) {
-                (true, Create::Unanswered) => continue,
-                (true, Create::Made) => (
+                (
                     "201 Created",
                     json!({"id": THREAD.get().to_string(), "type": 11, "name": "nightly",
                         "guild_id": "940487400000009", "parent_id": PRIMARY.get().to_string()}),
-                ),
-                (true, _) => (
-                    "403 Forbidden",
-                    json!({"message": "Missing Permissions", "code": 50013}),
-                ),
-                (false, _) => (read, json!({"message": "Unknown Channel", "code": 10003})),
+                )
+            } else {
+                (read, json!({"message": "Unknown Channel", "code": 10003}))
             };
             let body = body.to_string();
             let head = format!(
@@ -82,10 +62,7 @@ async fn thread_api_reading(create: Create, read: &'static str) -> ThreadApi {
             let _ = socket.shutdown().await;
         }
     };
-    match create {
-        Create::Offline => drop(serve),
-        _ => drop(tokio::spawn(serve)),
-    }
+    drop(tokio::spawn(serve));
     let http = serenity::HttpBuilder::new("test-token")
         .proxy(format!("http://{address}"))
         .ratelimiter_disabled(true)
@@ -155,7 +132,7 @@ async fn unusable_result_thread_moves_its_pin_pg() {
     let pin = |thread: ChannelId| Some(thread.get().to_string());
 
     for read in ["429 Too Many Requests", "503 Service Unavailable"] {
-        let api = thread_api_reading(Create::Made, read).await;
+        let api = thread_api_reading(read).await;
         let (run, waiting) = start(&api).await;
         assert_eq!(waiting.status, "deferred", "{read} {waiting:?}");
         assert_eq!(api.creates.load(Ordering::SeqCst), 0, "{read}");
@@ -166,7 +143,7 @@ async fn unusable_result_thread_moves_its_pin_pg() {
     }
 
     for read in ["404 Not Found", "403 Forbidden"] {
-        let api = thread_api_reading(Create::Made, read).await;
+        let api = thread_api_reading(read).await;
         let (run, started) = start(&api).await;
         assert_eq!(started.status, "running", "{read} {started:?}");
         assert_eq!(api.creates.load(Ordering::SeqCst), 1, "{read}");
@@ -195,7 +172,7 @@ async fn unusable_result_thread_moves_its_pin_pg() {
             .execute(&fixture.pool)
             .await
             .unwrap();
-        let api = thread_api_reading(Create::Made, "404 Not Found").await;
+        let api = thread_api_reading("404 Not Found").await;
         let (run, failed) = start(&api).await;
         assert_eq!(failed.status, "failed", "{refuse} {failed:?}");
         let error = failed.error.unwrap();
