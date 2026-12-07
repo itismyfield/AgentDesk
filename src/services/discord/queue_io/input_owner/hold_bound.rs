@@ -403,7 +403,13 @@ async fn gate(shared: &SharedData, channel: u64, hold: &Arc<Hold>) -> Result<Opt
         &shared.token_hash,
         channel,
     ) || super::queue_io::input_owner::ingress::ingress_hold(shared, false).is_some()
-        || crate::services::discord::router::writer_boot_held(&hold.provider, channel).await
+        || crate::services::discord::router::writer_boot_held(
+            None,
+            &hold.provider,
+            channel,
+            poise::serenity_prelude::MessageId::new(hold.front.1.message_id),
+        )
+        .await
     {
         return Err(Retry("gate", None));
     }
