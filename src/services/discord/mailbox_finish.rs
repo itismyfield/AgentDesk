@@ -407,6 +407,7 @@ async fn settle_clear(
             return nothing;
         }
     };
+    super::queue_io::clear_discarded_early(shared, channel_id, &result.discarded_message_ids).await;
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     if result.persistence.failed.contains(&"native_input") {
         return result;

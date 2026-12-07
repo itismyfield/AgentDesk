@@ -1,11 +1,10 @@
 use super::settings::{
-    load_review_tuning_guidance, load_role_prompt, load_shared_prompt_for_profile,
+    load_review_tuning_guidance, load_role_prompt, load_shared_prompt_with_bindings,
     render_peer_agent_guidance, render_secretary_delegation,
 };
 use super::*;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest};
 use crate::domain::memory::ResolvedMemorySettings;
-use crate::utils::discord::discord_token_hash;
 
 pub mod audit;
 mod channel_recent_context;
@@ -13,6 +12,7 @@ mod dispatch_contract;
 mod layer_rendering;
 mod manifest;
 mod memory_guidance;
+mod runtime_guide;
 mod session_anchors;
 pub mod system_prompt_audit;
 
@@ -101,26 +101,21 @@ impl DispatchProfile {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SharedPromptProfile {
-    Full,
-    ReviewLite,
-    Headless,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum SharedPromptProfile {
+        Full => "full",
+        ReviewLite => "review-lite",
+        Headless => "headless",
+    }
+    const fn as_str(self) -> &'static str
+);
 
 impl SharedPromptProfile {
     const fn for_dispatch(profile: DispatchProfile) -> Self {
         match profile {
             DispatchProfile::ReviewLite => Self::ReviewLite,
             DispatchProfile::Full | DispatchProfile::Lite => Self::Full,
-        }
-    }
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Full => "full",
-            Self::ReviewLite => "review-lite",
-            Self::Headless => "headless",
         }
     }
 }
@@ -229,6 +224,10 @@ pub fn build_system_prompt_with_manifest(
         shared: shared_prompt_profile,
         inspection,
     } = profiles;
+    let view_model = runtime_guide::PromptViewModel::new(
+        channel_id,
+        role_binding.map(|binding| binding.role_id.as_str()),
+    );
     let mut prompt_manifest_layers = Vec::new();
     // Issue #2659: track per-build appendages so identical large content
     // (SAK / longterm_catalog / future skill listings) is never pushed
@@ -242,13 +241,8 @@ pub fn build_system_prompt_with_manifest(
          {}\n\
          {}\n\
          Current working directory: {}\n\n\
-         When your work produces a file the user would want (generated code, reports, images, archives, etc.),\n\
-         send it by running this bash command:\n\n\
-         agentdesk discord-sendfile <filepath> --channel {} --key {}\n\n\
-         This delivers the file directly to the user's Discord channel.\n\
-         Do NOT tell the user to use /down — use the command above instead.\n\n\
          When referencing files in your text, include the specific path (e.g. \"mod.rs:2700\"). \
-         The user sees tool cards, not tool output; put needed results in your text.\n\n\
+         The user sees tool cards and automatically attached tool result images. Summarize other tool results in your text.\n\n\
          Discord formatting rules:\n\
          - Use inline `code` for short references. Reserve code blocks for actual code snippets.\n\
          - Keep messages concise and scannable on mobile. Prefer short paragraphs and bullet points.\n\
@@ -264,8 +258,6 @@ pub fn build_system_prompt_with_manifest(
         discord_context,
         render_channel_participants(discord_context, channel_participants),
         current_path,
-        channel_id.get(),
-        discord_token_hash(token),
     );
     if let Some(prefix) =
         crate::services::agent_recovery::fallback_prompt_prefix(&channel_id.get().to_string())
@@ -291,6 +283,13 @@ pub fn build_system_prompt_with_manifest(
         PromptContentVisibility::UserDerived,
         &system_prompt_owned,
     ));
+    runtime_guide::append(
+        &mut system_prompt_owned,
+        &mut prompt_manifest_layers,
+        shared_prompt_profile,
+        &view_model,
+        token,
+    );
     let tool_output_guidance = tool_output_efficiency_guidance();
     system_prompt_owned.push_str("\n\n");
     system_prompt_owned.push_str(tool_output_guidance);
@@ -379,7 +378,11 @@ pub fn build_system_prompt_with_manifest(
 
         if profile != DispatchProfile::Lite {
             let shared_profile = shared_prompt_profile.as_str();
-            if let Some(shared_prompt) = load_shared_prompt_for_profile(shared_profile) {
+            if let Some(shared_prompt) =
+                load_shared_prompt_with_bindings(shared_profile, |section| {
+                    view_model.render(&section)
+                })
+            {
                 let shared_rules = format!("\n\n[Shared Agent Rules]\n{shared_prompt}");
                 if dedupe_tracker.record("shared_agent_rules", &shared_rules) {
                     tracing::info!(
@@ -426,6 +429,7 @@ pub fn build_system_prompt_with_manifest(
                 load_role_prompt(binding)
             } {
                 Some(role_prompt) => {
+                    let role_prompt = view_model.render(&role_prompt);
                     prompt_manifest_layers.push(role_prompt_manifest_layer(
                         binding,
                         true,

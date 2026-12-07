@@ -155,6 +155,154 @@ impl Late {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn late_claude_first_output_after_failed_first_session() {
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_claude_first_output_after_failed_first_session"
+    )) {
+        return;
+    }
+    use std::os::unix::process::CommandExt;
+
+    use crate::services::provider::ProviderKind;
+    use crate::services::provider_teardown::{self, test_support::FakeTmux};
+    use crate::services::session_host::{
+        HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
+    };
+    use crate::services::tmux_common as tc;
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        PreparedIncarnation, SpawnNonceMarker, observe_spawn_nonce_marker,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
+
+    for (before_start, old_output) in [(true, false), (false, false), (false, true)] {
+        let f = Late::new();
+        let runtime = f.harness._runtime.path();
+        let _root = crate::config::set_agentdesk_root_for_test(runtime);
+        p5::set_test_root(Some(runtime));
+        let tmux = ProviderKind::Claude.build_tmux_session_name("first-writer-end");
+        let fake = FakeTmux::install(&tmux);
+        fake.become_missing_after_kill();
+        let bind = |session: &str, path: &Path| {
+            let launch = PreparedIncarnation::prepare_pinned(
+                "claude",
+                &tmux,
+                Some(CHANNEL),
+                Some(session),
+                false,
+                Some(runtime.to_owned()),
+                (None, None),
+            )
+            .unwrap();
+            tc::host_marker::record_tmux_host_marker(&tmux);
+            launch
+                .finish_spawn(tc::spawn_markers::stamp_spawn_markers(&tmux, Some(&launch)))
+                .unwrap();
+            let result = p5::record_source(&p5::Proposal {
+                channel_id: CHANNEL,
+                provider: "claude",
+                tmux_session: &tmux,
+                session_id: Some(session),
+                path: path.to_str().unwrap(),
+                replaced: None,
+                cause: p5::CauseSource::Launch,
+                hook: None,
+            });
+            assert_eq!(result.unwrap(), p5::Committed::Appended);
+        };
+        let end_predecessor = || {
+            let mut command = if before_start {
+                std::process::Command::new("/bin/true")
+            } else {
+                let mut command = std::process::Command::new("/bin/sleep");
+                command.arg("10");
+                command
+            };
+            let mut pane = command.process_group(0).spawn().unwrap();
+            fake.run_pane(pane.id());
+            let reaper = std::thread::spawn(move || pane.wait());
+            let live_reaper = if before_start {
+                assert!(join_within(reaper, WAIT_CAP).unwrap().success());
+                fake.keep_pane_alive();
+                fake.mark_dead_pane();
+                None
+            } else {
+                Some(reaper)
+            };
+            let clearance = provider_teardown::test_support::cleared(&tmux);
+            provider_teardown::teardown_tmux(
+                Some(&clearance),
+                &tmux,
+                "claude_tui_provider",
+                "stale_session_recreate",
+                "end the predecessor before the successor launch",
+            )
+            .unwrap();
+            if let Some(reaper) = live_reaper {
+                assert!(!join_within(reaper, WAIT_CAP).unwrap().success());
+            }
+            assert_eq!(
+                TmuxHost.presence(HostSessionRef::tmux(&tmux)),
+                HostPresence::Missing
+            );
+            tc::cleanup_session_temp_files(&tmux);
+            assert_eq!(observe_spawn_nonce_marker(&tmux), SpawnNonceMarker::Absent);
+        };
+        let successor = runtime.join("successor.jsonl");
+        let bind_successor = || {
+            fake.mark_present();
+            std::fs::write(&successor, b"{\"type\":\"mode\",\"sessionId\":\"s2\"}\n").unwrap();
+            bind("s2", &successor);
+        };
+
+        if old_output {
+            let mut pending: serde_json::Value =
+                serde_json::from_slice(&row("old-body", "undelivered predecessor body")).unwrap();
+            pending["sessionId"] = serde_json::json!("s1");
+            append(&f.path, format!("{pending}\n").as_bytes());
+        }
+        bind("s1", &f.path);
+        if before_start {
+            end_predecessor();
+            bind_successor();
+        }
+        let handle = f.start();
+        if !before_start {
+            polls(1).await;
+            assert_eq!(adoption(CHANNEL), Adoption::Deferred);
+            assert!(!f.harness.store.has_channel_dir(CHANNEL));
+            end_predecessor();
+            bind_successor();
+        }
+        if old_output {
+            polls(4).await;
+            assert_eq!(adoption(CHANNEL), Adoption::Deferred);
+            assert!(!f.harness.store.has_channel_dir(CHANNEL));
+            assert!(f.harness.port.posts().is_empty());
+        } else {
+            f.adopted().await;
+            let init = f.harness.store.read_init(CHANNEL).unwrap().unwrap();
+            assert_eq!(
+                f.harness.store.read_init_origin(CHANNEL).unwrap(),
+                crate::services::tui_o::store::InitOrigin::LateClaudeTakeover
+            );
+            let [source] = init.sources.as_slice() else {
+                panic!("first adoption must read only the successor: {init:?}");
+            };
+            assert_eq!(source.source_id, source_id_for("s2", &successor).unwrap());
+            assert_eq!(source.delivery_start, 0);
+            append(&successor, &row("successor", "successor's first body"));
+            polls(4).await;
+            assert_eq!(f.harness.port.posts(), ["successor's first body"]);
+        }
+        await_within(handle.stop_and_join(), WAIT_CAP)
+            .await
+            .unwrap();
+    }
+}
+
 /// Startup binds of `sources` in order, each `old` naming the one before, as restarts log them.
 fn startup_binds(f: &Late, sources: &[SourceId]) {
     let mut log = Vec::new();

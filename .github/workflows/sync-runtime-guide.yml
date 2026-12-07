@@ -1,0 +1,72 @@
+name: Sync Runtime Guide
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'prompts/agentdesk-runtime-guide.md'
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    outputs:
+      guide_only: ${{ steps.paths.outputs.guide_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$BEFORE" != 0000000000000000000000000000000000000000 ]]; then
+            changed=$(git diff --no-renames --ignore-submodules=none --name-only "$BEFORE" "$GITHUB_SHA" --)
+            if [[ "$changed" == prompts/agentdesk-runtime-guide.md ]]; then
+              echo 'guide_only=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+  sync_runtime_guide:
+    needs: classify
+    if: needs.classify.outputs.guide_only == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-runtime-guide
+      cancel-in-progress: false
+    steps:
+      - name: Update the two release runtime copies
+        shell: bash
+        env:
+          RELEASE_HOST: ${{ vars.RUNTIME_GUIDE_RELEASE_HOST }}
+          RELEASE_SSH_KEY: ${{ secrets.RUNTIME_GUIDE_SSH_KEY }}
+          RELEASE_KNOWN_HOSTS: ${{ vars.RUNTIME_GUIDE_KNOWN_HOSTS }}
+        run: |
+          : "${RELEASE_HOST:?}" "${RELEASE_SSH_KEY:?}" "${RELEASE_KNOWN_HOSTS:?}"
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          umask 077
+          printf '%s\n' "$RELEASE_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$RELEASE_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          ssh -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_dir/known_hosts" \
+            -- "$RELEASE_HOST" bash -s -- "$GITHUB_SHA" <<'REMOTE'
+          set -euo pipefail
+          target=$1
+          root=${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}
+          repo=${AGENTDESK_REPO_DIR:-$root/workspaces/agentdesk}
+          git -C "$repo" fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
+          git -C "$repo" merge-base --is-ancestor "$target" refs/remotes/origin/main
+          stage=$(mktemp -d)
+          trap 'git -C "$repo" worktree remove "$stage/source"; rmdir "$stage"' EXIT
+          git -C "$repo" worktree add --quiet --detach "$stage/source" "$target"
+          unset AGENTDESK_DEPLOY_LOCK_HELD
+          AGENTDESK_REPO_DIR="$stage/source" AGENTDESK_DEPLOY_NO_DETACH=1 \
+            AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=1 AGENTDESK_DEPLOY_TARGET_SHA="$target" \
+            bash "$stage/source/scripts/deploy-release.sh"
+          REMOTE

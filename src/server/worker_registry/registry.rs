@@ -107,7 +107,7 @@ impl SupervisedWorkerRegistry {
         match spec.id {
             ServerWorkerId::GithubSync => {
                 let sync_interval = self.config.github.sync_interval_minutes;
-                if sync_interval <= 0 {
+                if sync_interval == 0 {
                     self.log_skip(spec, "github.sync_interval_minutes <= 0");
                     return Ok(None);
                 }
@@ -173,7 +173,7 @@ impl SupervisedWorkerRegistry {
                             crate::services::discord::health::slot_row_host_refusal,
                         ) {
                             Ok(tick_engine) => {
-                                rt.block_on(super::super::policy_tick_loop(
+                                rt.block_on(super::super::policy_tick::policy_tick_loop(
                                     tick_engine,
                                     Some(tick_pg_pool.clone()),
                                     Some(tick_cluster_runtime.clone()),

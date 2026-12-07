@@ -22,40 +22,27 @@ pub(crate) enum ReleaseSourceObservation {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReleaseSourceUnobservedReason {
-    RuntimeRootUnavailable,
-    ManifestMissing,
-    ManifestUnreadable,
-    ManifestEmpty,
-    ManifestInvalidJson,
-    RepoHeadMissing,
-    RepoHeadInvalid,
-    LatestPostgresMigrationMissing,
-    RepoDirtyMissing,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum ReleaseSourceUnobservedReason {
+        RuntimeRootUnavailable => "runtime_root_unavailable",
+        ManifestMissing => "manifest_missing",
+        ManifestUnreadable => "manifest_unreadable",
+        ManifestEmpty => "manifest_empty",
+        ManifestInvalidJson => "manifest_invalid_json",
+        RepoHeadMissing => "repo_head_missing",
+        RepoHeadInvalid => "repo_head_invalid",
+        LatestPostgresMigrationMissing => "latest_postgres_migration_missing",
+        RepoDirtyMissing => "repo_dirty_missing",
+    }
+    fn as_str(self) -> &'static str
+);
 
 /// The recognized release-source facts: repository head, latest PostgreSQL
 /// migration, and checkout cleanliness. `unobserved` means every one of them
 /// failed; anything short of that is `partial`, so a confirmed fact is never
 /// published under a status that denies it exists.
 const RECOGNIZED_FACT_COUNT: usize = 3;
-
-impl ReleaseSourceUnobservedReason {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::RuntimeRootUnavailable => "runtime_root_unavailable",
-            Self::ManifestMissing => "manifest_missing",
-            Self::ManifestUnreadable => "manifest_unreadable",
-            Self::ManifestEmpty => "manifest_empty",
-            Self::ManifestInvalidJson => "manifest_invalid_json",
-            Self::RepoHeadMissing => "repo_head_missing",
-            Self::RepoHeadInvalid => "repo_head_invalid",
-            Self::LatestPostgresMigrationMissing => "latest_postgres_migration_missing",
-            Self::RepoDirtyMissing => "repo_dirty_missing",
-        }
-    }
-}
 
 #[derive(Debug, Deserialize)]
 struct ReleaseSourceManifest {

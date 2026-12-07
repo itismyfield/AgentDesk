@@ -241,6 +241,16 @@ async fn retention_keeps_receipt_columns_and_the_origin_lookup_reads_the_archive
     record_turn_receipt(&pool, &receipt(turn, &ids, TerminalOutcome::Failed, aged))
         .await
         .unwrap();
+    let delivered = [
+        discord_delivery_origin(7340, 91),
+        discord_delivery_origin(7340, 92),
+    ];
+    record_turn_receipt(
+        &pool,
+        &receipt(turn, &delivered, TerminalOutcome::Completed, aged),
+    )
+    .await
+    .unwrap();
     let before = stored(&pool, "turns", turn).await;
     crate::services::maintenance::jobs::db_retention::db_retention_job(&pool, false)
         .await
@@ -252,6 +262,13 @@ async fn retention_keeps_receipt_columns_and_the_origin_lookup_reads_the_archive
         .unwrap();
     assert_eq!(remaining, 0, "the aged row left the hot table");
     assert_eq!(stored(&pool, "turns_archive", turn).await, before);
+    let mut delivered =
+        delivered_discord_turn_ids(&pool, &[turn, "discord:7340:92", "discord:7340:93"])
+            .await
+            .unwrap();
+    delivered.sort_unstable();
+    assert_eq!(delivered, [turn, "discord:7340:92"]);
+    assert!(turn_completed(&pool, "discord:7340:92").await.unwrap());
     let found = find_origin_receipt(&pool, "G-aged-2", "receipt-agent", &[])
         .await
         .unwrap()
