@@ -121,7 +121,7 @@ def verify_source(repo, run_id, proof, tree, base_tree, work):
         tested_sha = ident["sha"]
         require(valid_sha(tested_sha) and ident["run_id"] == str(run_id)
                 and ident["scope"] == "linux-lib" and plan["retry_mode"] == "all-once"
-                and len(plan["workers"]) == 12, "plan does not identify the complete sweep")
+                and 1 <= len(plan["workers"]) <= 20, "plan does not identify the complete sweep")
         context = json.loads(bundle.read("nextest-results/sweep-context.json"))
         require(not is_pr or (context["script_checks"] == "full" and valid_id(context["pr"])
                               and plan["pr_scope"]["mode"] == "full"),

@@ -237,9 +237,6 @@ class SweepReuse(Fixture):
         import reuse_pr_sweep
 
         self.sweep = reuse_pr_sweep
-        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": "1"}):
-            self.plan_data = self.plan_ok([f"m::t{i}" for i in range(12)], workers=12, mode="all-once", pr_scope=True)
-            self.worker_artifacts(self.plan_data, results="nextest-results")
         self.output = self.dir / "github-output"
         self.repo = {"full_name": self.REPO}
         self.pr = {"number": 10, "base": {"ref": "main", "sha": self.NEW_BASE, "repo": self.repo},
@@ -250,8 +247,7 @@ class SweepReuse(Fixture):
                     "head_branch": self.BRANCH, "run_attempt": 1, "status": "completed", "conclusion": "success"}
         names = ["Rust tests build and plan", "Rust tests base comparison", "Rust tests evidence",
                  "Non-lib tests", "Lint runner", "CI required", "Script checks runner",
-                 *(f"Script checks runner ({shard})" for shard in ("guards", "census", "contracts", "contracts2")),
-                 *(f"Rust tests (worker {i})" for i in range(12))]
+                 *(f"Script checks runner ({shard})" for shard in ("guards", "census", "contracts", "contracts2"))]
         self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
         self.audit_job = self.jobs[2]
         self.audit_job["steps"] = [
@@ -260,14 +256,24 @@ class SweepReuse(Fixture):
         ]
         self.base_tree = self.BASE_TREE
 
-    def bundle(self, pr_number=10, script_checks="full"):
+    def prepare_sweep(self, workers=12):
+        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": "1",
+                                          "ADK_CI_PR_WORKERS": str(workers)}):
+            self.plan_data = self.plan_ok([f"m::t{i}" for i in range(workers)], workers=12,
+                                          mode="all-once", pr_scope=True)
+            self.worker_artifacts(self.plan_data, results="nextest-results")
+        self.jobs.extend({"name": f"Rust tests (worker {i})", "status": "completed", "conclusion": "success"}
+                         for i in range(workers))
+
+    def bundle(self, pr_number=10, script_checks="full", missing_worker=None):
         data = io.BytesIO()
         with ZipFile(data, "w") as zipfile:
             zipfile.write(self.dir / "plan/plan.json", "nextest/plan/plan.json")
             zipfile.writestr("nextest-results/sweep-context.json",
                              json.dumps({"pr": pr_number, "script_checks": script_checks}))
             for path in (self.dir / "nextest-results").glob("worker-*/*"):
-                zipfile.write(path, path.relative_to(self.dir))
+                if path.parent.name != f"worker-{missing_worker}":
+                    zipfile.write(path, path.relative_to(self.dir))
         return data.getvalue()
 
     def invoke(self, mode, *, bundle=None):
@@ -315,6 +321,7 @@ class SweepReuse(Fixture):
         return self.output.read_text()
 
     def test_pr_reuse_requires_first_attempt_full_evidence_from_the_matching_base(self):
+        self.prepare_sweep()
         self.assertEqual(self.invoke("pr"), "mode=full\n", self.out.getvalue())
         self.assertEqual(self.invoke("pr", bundle=self.bundle(pr_number=11)), "mode=sweep\n", self.out.getvalue())
         cases = (
@@ -331,7 +338,18 @@ class SweepReuse(Fixture):
         self.base_tree = "4" * 40
         self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
 
+    def test_pr_reuses_a_complete_twenty_worker_sweep(self):
+        self.prepare_sweep(workers=20)
+        self.assertEqual(len(self.plan_data["workers"]), 20)
+        self.assertEqual(self.invoke("pr"), "mode=full\n", self.out.getvalue())
+
+    def test_pr_rejects_a_twenty_worker_sweep_without_the_last_workers_evidence(self):
+        self.prepare_sweep(workers=20)
+        self.assertEqual(self.invoke("pr", bundle=self.bundle(missing_worker=19)), "", self.out.getvalue())
+        self.assertIn("nextest-results/worker-19/worker.json", self.out.getvalue())
+
     def test_main_publishes_landed_baseline_and_original_timings_for_every_worker(self):
+        self.prepare_sweep()
         self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
         published = self.dir / "nextest-reused"
         plan = self.sweep.nextest.load_plan(published / "plan.json")

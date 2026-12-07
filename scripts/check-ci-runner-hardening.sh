@@ -41,7 +41,7 @@ verify_helper_hash() {
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 6da6fc105132d119971d1f906685d7821b74b8b2350dddc0ea85966990c99c40 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py f7afffd933c4149e84efc55cacab358c180fe264ebb60539f4d8c7e04207923b || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py a241c8ad8afbdf2bca17ff3a7dc893355d9421dc367a04326a57e6251e9f2049 || exit 1
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb 4f782c3dc2e972bc2fff795aa8b5c57943bbf56148dd0859fc29934f91b44b99 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
