@@ -78,9 +78,10 @@ WARM_WORKFLOW = REPO_ROOT / ".github/workflows/ci-windows-cache-warm.yml"
 NIGHTLY_WORKFLOW = REPO_ROOT / ".github/workflows/ci-nightly.yml"
 SCCACHE_ACTION = Path(".github/actions/sccache-or-nothing/action.yml")
 PR_NEXTEST_SETUP = Path(".github/actions/pr-nextest-setup/action.yml")
-PR_GCP_TEST_RUNNER = (
-    "${{ fromJSON((github.event_name == 'pull_request' && "
-    "github.event.pull_request.head.repo.full_name == github.repository) && "
+PR_SCRIPTS_RUNNER = (
+    "${{ fromJSON(github.event_name == 'pull_request' && "
+    "github.event.pull_request.head.repo.full_name == github.repository && "
+    "vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && "
     "'[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-latest\"]') }}"
 )
 PR_SCRIPT_TOOLS_SETUP = (
@@ -282,12 +283,30 @@ def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
 
 
 class FastCheckCiWiringTests(unittest.TestCase):
-    def test_gcp_test_runners_require_a_pr_from_the_same_repository(self) -> None:
-        workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        jobs = yaml.safe_load(workflow)["jobs"]
-        routed = {job_id for job_id, job in jobs.items() if job["runs-on"] == PR_GCP_TEST_RUNNER}
-        self.assertEqual(routed, {"rust_scope", "rust_tests", "scripts", "scripts_guards",
-                                  "scripts_census", "scripts_contracts", "scripts_contracts2"})
+    def test_pr_runner_variables_keep_fork_pull_requests_hosted(self) -> None:
+        pr = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        hosted = ["ubuntu-latest"]
+        context = {
+            "github.event_name": "pull_request",
+            "github.repository": "owner/repo",
+            "github.event.pull_request.head.repo.full_name": "fork/repo",
+        }
+        trusted = {**context, "github.event.pull_request.head.repo.full_name": "owner/repo"}
+        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2"):
+            with self.subTest(job=job_id):
+                expression = pr[job_id]["runs-on"].removeprefix("${{ fromJSON(").removesuffix(") }}")
+                for event, toggle, expected in (
+                    (context, "self-hosted", hosted),
+                    (trusted, "", hosted),
+                    (trusted, "self-hosted", ["self-hosted", "linux", "x64", "adk-test"]),
+                ):
+                    selected = eval_expression(expression, {**event, "vars.ADK_CI_SCRIPTS_RUNNER": toggle})
+                    self.assertEqual(json.loads(selected), expected)
+
+        plan = next(step for step in pr["rust_build"]["steps"] if step.get("id") == "plan")
+        mode = plan["env"]["ADK_CI_WORKER_MODE"]
+        self.assertEqual(eval_expression(mode, {**context, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
+        self.assertEqual(eval_expression(mode, {**trusted, "vars.ADK_CI_WORKER_MODE": ""}), "mixed")
 
     def test_pr_nextest_connection_matches_the_runner_postgres_port(self) -> None:
         action = yaml.safe_load((REPO_ROOT / PR_NEXTEST_SETUP).read_text(encoding="utf-8"))
@@ -455,7 +474,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("rust_tests", "needs.rust_scope.result == 'success' ||", "always() ||", "required needs closure"),
             ("rust_scope", "nextest-pr-worker.sh ${{ matrix.worker }} scope", "nextest-pr-worker.sh ${{ matrix.worker }}", "exact cargo/test command list"),
             ("rust_scope", "fail-fast: false", "fail-fast: true", "matrix"),
-            ("rust_tests", "worker: ${{ fromJSON(needs.rust_build.outputs.full_workers) }}", "worker: [0, 1, 2, 3, 4]", "matrix"),
+            ("rust_tests", "include: ${{ fromJSON(needs.rust_build.outputs.full_workers) }}", "worker: [0, 1, 2, 3, 4]", "matrix"),
             ("rust_tests", "-attempt-${{ github.run_attempt }}", "", "artifact uploads"),
             ("test_evidence", "python3 scripts/ci/nextest_ci.py collect-results", "python3 scripts/ci/nextest_ci.py --help", "exact cargo/test command list"),
             ("test_evidence", "    needs: [changes, rust_build, rust_scope, rust_tests]\n", "    needs: [changes, rust_build, rust_tests]\n", "exact needs"),
@@ -1338,7 +1357,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "runs-on": workflow.replace(
                 "  scripts:\n    name: Script checks runner\n    needs: changes\n"
                 "    if: ${{ !github.event.pull_request.draft && !cancelled() }}\n"
-                f"    runs-on: {PR_GCP_TEST_RUNNER}\n",
+                f"    runs-on: {PR_SCRIPTS_RUNNER}\n",
                 "  scripts:\n    name: Script checks runner\n    needs: changes\n    if: ${{ !github.event.pull_request.draft && !cancelled() }}\n    runs-on: macos-latest\n",
                 1,
             ),

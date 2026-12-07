@@ -14,7 +14,7 @@ python3 scripts/ci/cargo_test_filters.py || error "main, nightly and Windows war
 readonly REQUIRED_CHECKS_JSON='["CI required"]'
 readonly REQUIRED_CHECK_MIRROR_SHA256="57c78a2ea1d5587ff1c74d5d25e2e32d25814198c5ee966e2297845c6230a30d"
 read -r WSL_RUST_BUILD_RUNNER <<'EXPR'
-${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-latest"]') }}
+${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","adk-wsl-rust","gcp"]' || '["ubuntu-latest"]') }}
 EXPR
 readonly WSL_RUST_BUILD_RUNNER
 readonly WSL_NON_LIB_TEST_RUNNER="${WSL_RUST_BUILD_RUNNER/adk-wsl-rust/adk-wsl-lint}"
@@ -41,9 +41,9 @@ verify_helper_hash() {
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 2f2fe3bffcd7555438f665eeab62a9c190e9c465fa452ed9072143d9fffb7748 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb af4838fbf9dec52de677a849ccad69fbe03ab7a469f6738c71e8716589ed71fe || exit 1
-verify_helper_hash .github/actions/pr-nextest-setup/action.yml 3a44b4a17d83d9716ac7e65369a802ecddd653538253b33a3e39244412200761 || exit 1
-verify_helper_hash scripts/ci/nextest-pr-worker.sh d92e4ba333c114d84f2c6ad8b4c333e892d22a7a3e2af2a6bda173c6c6f114eb || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 3f8c4443cb8f9a3f5a7979f9d2305d100106e9d5b1744df32fffac347eaf7447 || exit 1
+verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
+verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py e349ab92e7d29e9a5498b7526d6b5e5df72d9f2e988760ee6f1bd4d0ddc66111 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
@@ -593,7 +593,7 @@ script_check_execution = effective_execution(
   script_check_step_index,
 )
 expected_script_check_execution = {
-  "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
+  "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
   "protected_step_inventory" => {
     "protected_indices" => [11, 12],
     "steps_between_protected" => [],
@@ -681,7 +681,7 @@ script_check_shard_jobs.each do |job_id, shard|
     "name" => "Script checks runner (#{shard})",
     "needs" => "changes",
     "if" => "${{ !github.event.pull_request.draft && !cancelled() }}",
-    "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
+    "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
     "timeout-minutes" => shard_timeout,
     "steps" => [
       {"uses" => "actions/checkout@v4", "with" => {"fetch-depth" => "0"}},
@@ -718,7 +718,7 @@ writer_wiring_execution = effective_execution(
   writer_wiring_step_index,
 )
 expected_writer_wiring_execution = {
-  "runs-on" => PrNextestWiring::GCP_PR_RUNNER,
+  "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
   "protected_step_inventory" => {
     "protected_indices" => [11, 12],
     "steps_between_protected" => [],
@@ -1413,8 +1413,10 @@ if retired_runner_reference?(document) || implicit_retired_reference
   exit 1
 end
 jobs.each do |job_id, job|
-  allowed_runner = if path == pr_path && PrNextestWiring::GCP_PR_JOBS.include?(job_id)
-    PrNextestWiring::GCP_PR_RUNNER
+  allowed_runner = if path == pr_path && PrNextestWiring::SCRIPT_JOBS.include?(job_id)
+    PrNextestWiring::SCRIPTS_RUNNER
+  elsif path == pr_path && PrNextestWiring::WORKER_JOBS.include?(job_id)
+    PrNextestWiring::WORKER_RUNNER
   elsif job_id == "rust_build" && [main_path, pr_path].include?(path)
     wsl_rust_build_runner
   elsif job_id == "test_non_lib" && path == main_path
