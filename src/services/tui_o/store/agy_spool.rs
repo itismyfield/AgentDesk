@@ -153,6 +153,10 @@ impl AgySpool {
         Ok(spool)
     }
 
+    pub(crate) fn is_terminal(&self) -> bool {
+        self.terminal
+    }
+
     pub(crate) fn resume(&self) -> Option<Uuid> {
         self.resume
     }
