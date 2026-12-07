@@ -625,6 +625,14 @@ async fn history_response(
 }
 
 impl HistoryHttp {
+    fn assert_no_unhandled(&self) {
+        let requests = self.state.unhandled.lock().unwrap();
+        assert!(
+            requests.is_empty(),
+            "unexpected history fixture requests: {requests:?}"
+        );
+    }
+
     async fn start(f: &Fixture) -> Self {
         let mut human =
             discord_mock::history_message_json(f.message, &f.request().user_text, false);
@@ -781,7 +789,7 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
                     WAIT_CAP,
                 )
                 .await;
-                assert!(history.state.unhandled.lock().unwrap().is_empty());
+                history.assert_no_unhandled();
                 assert!(f.disk().is_empty());
                 assert_eq!(f.effects.load(Ordering::SeqCst), 1);
             })
@@ -820,8 +828,7 @@ async fn writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg() 
             assert!(history.state.fetched.load(Ordering::SeqCst) > 0);
             assert!(history.state.returned.lock().unwrap().contains(&f.message),
                 "same source ID was returned to catch-up, so zero fetched messages cannot pass");
-            assert!(history.state.unhandled.lock().unwrap().is_empty(),
-                "a mock transport error must not silently suppress recovery");
+            history.assert_no_unhandled();
             assert_one_custody(f);
             release_and_assert_one_effect(f).await;
         }),
