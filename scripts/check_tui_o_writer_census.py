@@ -157,7 +157,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "commands/session.rs": {".say": 5, "send_long_message*": 1},
     "commands/skill.rs": {".say": 7, "send_long_message*": 3},
     "commands/system_prompt.rs": {".say": 3},
-    "commands/tui_passthrough.rs": {".say": 8},
+    "commands/tui_passthrough.rs": {".say": 4},
     "commands/tool_call.rs": {".say": 1},
     "delegation_card.rs": {"send_channel_message*": 1},
     "discord_io.rs": {"dispatch_channel_message": 1},
@@ -219,7 +219,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "tmux_watcher/no_result_exits.rs": {"edit_channel_message*": 2, "send_channel_message*": 2},
     "tmux_watcher/pre_emit_guard.rs": {"edit_channel_message*": 1},
     "tmux_watcher/provider_output_guard.rs": {"edit_channel_message*": 1},
-    "tmux_watcher/streaming_status_tick.rs": {"edit_channel_message*": 3, "send_channel_message*": 3},
+    "tmux_watcher/streaming_status_tick.rs": {"edit_channel_message*": 3, "send_channel_message*": 2},
     "tmux_watcher/streaming_status_tick/existing_panel_update.rs": {"edit_channel_message*": 1},
     "tmux_watcher/task_response_authority.rs": {"send_task_response_chunks_with_card_repair": 1},
     "tmux_watcher/terminal_abort_exits.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
@@ -227,7 +227,6 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "tmux_watcher/terminal_direct_fallback_edit.rs": {"replace_long_message*": 1, "send_long_message*": 1},
     "tmux_watcher/terminal_long_chunks.rs": {"deliver_turn_output*": 1, "send_long_message*": 1},
     "tmux_watcher/terminal_send.rs": {"deliver_turn_output*": 1},
-    "tmux_watcher/two_message_panel.rs": {"send_channel_message*": 1},
     "tui_prompt_relay.rs": {"dispatch_channel_message": 2},
     "tui_prompt_relay/bridge_gateway.rs": {"send_terminal_notice_http_once": 1, "edit_outbound_message": 1, "replace_long_message*": 1, "send_long_message*": 1, "send_outbound_message": 1},
     "tui_prompt_relay/synthetic_start_wiring.rs": {"dispatch_channel_message": 3},
@@ -344,7 +343,6 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "tmux_watcher/terminal_direct_fallback_edit.rs": ("W01a-c", "COV:W01"),
     "tmux_watcher/terminal_long_chunks.rs": ("W01e-f", "COV:W01"),
     "tmux_watcher/terminal_send.rs": ("W01d", "COV:W01"),
-    "tmux_watcher/two_message_panel.rs": ("1-A-panel", "KEEP_NONBODY"),
     "tui_prompt_relay.rs": ("W24", "KEEP_NONBODY"),
     "tui_prompt_relay/bridge_gateway.rs": ("W23", "COV:W10"),
     "tui_prompt_relay/synthetic_start_wiring.rs": ("W24", "KEEP_NONBODY"),
@@ -378,7 +376,9 @@ CENSUS: dict[str, tuple[str, ...]] = {
 # claim: a body is sent here (`claim_then_send`, or a RAW_CLAIM_SITES claim). peek: only read.
 EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     "src/services/discord/queue_io/input_owner/claude_handoff.rs": ("busy_output_ready:peek",),
-    "src/services/discord/tmux_watcher/terminal_relay_plan.rs": ("run_terminal_relay_plan:peek",),
+    "src/services/discord/tmux_watcher/terminal_relay_plan.rs": (
+        "run_terminal_relay_plan_with_evidence_budget:peek",
+    ),
     "src/services/discord/inflight/clear_store/herdr_row_end.rs": ("o_still_owns:peek",),
     "src/services/discord/turn_end_summary.rs": ("post_live:peek",),
     "src/services/discord/footer_view_reconciler/mod.rs": (

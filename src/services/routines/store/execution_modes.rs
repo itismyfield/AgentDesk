@@ -6,8 +6,45 @@ use crate::services::routines::execution_mode::ProviderChoice;
 use crate::services::routines::execution_mode::{ClaimDefinitionRow, StoredExecutionDefinition};
 
 impl RoutineStore {
+    pub(super) async fn insert_scheduled_run(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        candidate: RoutineClaimCandidate,
+    ) -> Result<ClaimedRoutineRun> {
+        let run = self.insert_running_run(tx, candidate, false).await?;
+        sqlx::query(
+            "UPDATE routine_runs SET run_spec = jsonb_set(run_spec, '{scheduled_start}', 'true')
+             WHERE id = $1",
+        )
+        .bind(&run.run_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| anyhow!("pin scheduled start for routine run {}: {e}", run.run_id))?;
+        Ok(run)
+    }
+
+    /// Checks the scheduler's claim against the turn assigned at launch.
+    pub async fn owns_scheduled_turn(
+        pool: &PgPool,
+        routine_id: &str,
+        run_id: &str,
+        turn_id: &str,
+    ) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM routine_runs
+             WHERE id = $1 AND routine_id = $2 AND turn_id = $3
+               AND run_spec -> 'scheduled_start' = 'true'::jsonb)",
+        )
+        .bind(run_id)
+        .bind(routine_id)
+        .bind(turn_id)
+        .fetch_one(pool)
+        .await
+    }
+
     /// Pins the definition the claiming transaction already locked onto the new run.
     pub(super) async fn pin_run_spec(
+        &self,
         tx: &mut Transaction<'_, Postgres>,
         run_id: &str,
         routine_id: &str,
@@ -16,14 +53,19 @@ impl RoutineStore {
         let row: ClaimDefinitionRow = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
                     headless_failure_notice_limit, agent_id, fallback_agent_id, max_retries,
-                    discord_thread_id, timeout_secs, provider, model
+                    discord_thread_id, timeout_secs, provider, model, execution_node
              FROM routines WHERE id = $1",
         )
         .bind(routine_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| anyhow!("claim routine {routine_id}: read definition: {e}"))?;
+        // Webhooks claim the delivery before loading the script registry.
+        let placement = self
+            .observe_placement(tx, row.definition.execution_node.as_deref(), !from_hook)
+            .await?;
         let mut spec = row.run_spec();
+        spec["placement"] = serde_json::to_value(placement)?;
         if from_hook {
             spec["source"] = json!("hook");
         }
@@ -42,7 +84,7 @@ impl RoutineStore {
     ) -> Result<HashMap<String, StoredExecutionDefinition>> {
         let rows: Vec<StoredExecutionDefinition> = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
-                    headless_failure_notice_limit
+                    headless_failure_notice_limit, execution_node
              FROM routines WHERE id = ANY($1)",
         )
         .bind(routine_ids)

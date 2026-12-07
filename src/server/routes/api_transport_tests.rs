@@ -1150,15 +1150,6 @@ mod telemetry_latency_range {
         load_latency_range_observed,
     };
 
-    /// Linear-interpolation percentile (PG `percentile_cont`) computed app-side.
-    fn reference_percentile(sorted: &[f64], fraction: f64) -> i64 {
-        let position = fraction * (sorted.len() - 1) as f64;
-        let lower = position.floor() as usize;
-        let upper = position.ceil() as usize;
-        let value = sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower as f64);
-        value.round() as i64
-    }
-
     async fn insert_turn(
         pool: &PgPool,
         turn_id: &str,
@@ -1245,7 +1236,118 @@ mod telemetry_latency_range {
             .sum()
     }
 
-    /// Covers `[now - window, now]`, including the partial first bucket and excluding future rows.
+    #[tokio::test]
+    async fn turn_latency_range_uses_completed_duration_buckets_pg() {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use chrono::DurationRound;
+
+        await_within(
+            async {
+                let root = crate::config::TestRuntimeRootGuard::new();
+                let db =
+                    DispatchPostgresTestDb::create("agentdesk_turn_latency", "turn latency range")
+                        .await;
+                let pool = db.connect_and_migrate().await;
+                let app = super::app(root.path(), pool.clone(), None, "0.0.0.0");
+                let hour = Duration::hours(1);
+                let tick = Duration::microseconds(1);
+                let anchor = Utc::now().duration_trunc(hour).unwrap();
+                let week_start = anchor - hour * 168;
+                let day_start = anchor - hour * 24;
+                let shared_hour = anchor - hour * 3;
+                for (id, agent, finished, ms) in [
+                    ("before-week", "alpha", week_start - tick, Some(8000)),
+                    ("week-start", "alpha", week_start, Some(700)),
+                    ("before-day", "beta", day_start - tick, Some(600)),
+                    ("day-start", "alpha", day_start, Some(500)),
+                    ("alpha-first", "alpha", shared_hour, Some(100)),
+                    ("alpha-last", "alpha", shared_hour + hour - tick, Some(250)),
+                    ("beta", "beta", shared_hour + hour - tick, Some(400)),
+                    ("missing", "alpha", shared_hour + hour, None),
+                    ("negative", "beta", shared_hour + hour, Some(-1)),
+                    ("before-end", "beta", anchor - tick, Some(0)),
+                    ("at-end", "alpha", anchor, Some(9000)),
+                    ("next-hour", "alpha", anchor + hour, Some(10000)),
+                ] {
+                    insert_turn(&pool, id, agent, "123", finished, ms).await;
+                }
+
+                for (window, hours, agent) in [
+                    ("7d", 168, None),
+                    ("24h", 24, None),
+                    ("24h", 24, Some("alpha")),
+                ] {
+                    let mut path =
+                        format!("/api/telemetry/latency-range?scope=turn&window={window}");
+                    if let Some(agent) = agent {
+                        path.push_str(&format!("&agent_id={agent}"));
+                    }
+                    let (status, _, bytes) = super::get(&app, &path, "identity", None).await;
+                    assert_eq!(status, super::StatusCode::OK, "{path}");
+                    let body: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(
+                        body["bucket_ms"], 3_600_000,
+                        "{path} should use hourly buckets"
+                    );
+                    assert_eq!(body["scope"], "turn");
+                    assert_eq!(body["timezone"], "Asia/Seoul");
+                    assert_eq!(body["target_ms"], 60_000);
+                    assert_eq!(body["agent_id"], serde_json::json!(agent));
+                    assert_eq!(body["window"], window);
+                    let as_of: DateTime<Utc> =
+                        serde_json::from_value(body["as_of"].clone()).unwrap();
+                    let end = as_of.duration_trunc(hour).unwrap();
+                    // The requests may cross into the next hour after the rows are seeded.
+                    assert!(end == anchor || end == anchor + hour);
+                    let start = end - hour * hours;
+                    assert_eq!(body["window_start"], serde_json::json!(start));
+                    assert_eq!(body["window_end"], serde_json::json!(end));
+                    let buckets = body["buckets"].as_array().unwrap();
+                    assert_eq!(buckets.len(), hours as usize);
+                    for (index, bucket) in buckets.iter().enumerate() {
+                        let at = start + hour * index as i32;
+                        let single = |ms: i64| (1, Some(ms as f64), Some(ms as f64), Some(ms));
+                        let (count, p50, p95, max) = match at {
+                            at if at == week_start => single(700),
+                            at if at == day_start - hour && agent.is_none() => single(600),
+                            at if at == day_start => single(500),
+                            at if at == shared_hour && agent.is_none() => {
+                                (3, Some(250.0), Some(385.0), Some(400))
+                            }
+                            at if at == shared_hour => (2, Some(175.0), Some(242.5), Some(250)),
+                            at if at == anchor - hour && agent.is_none() => single(0),
+                            at if at == anchor => single(9000),
+                            _ => (0, None, None, None),
+                        };
+                        let expected = serde_json::json!({
+                            "bucket_start": at, "count": count,
+                            "p50_ms": p50, "p95_ms": p95, "max_ms": max,
+                        });
+                        assert_eq!(*bucket, expected, "{path} bucket {index}");
+                    }
+                }
+
+                let protected =
+                    super::app(root.path(), pool.clone(), Some("fixture-token"), "0.0.0.0");
+                for (router, scope, expected) in [
+                    (&app, "unsupported", super::StatusCode::BAD_REQUEST),
+                    (&protected, "turn", super::StatusCode::UNAUTHORIZED),
+                ] {
+                    let path = format!("/api/telemetry/latency-range?scope={scope}&window=24h");
+                    let (status, _, _) = super::get(router, &path, "identity", None).await;
+                    assert_eq!(status, expected);
+                }
+
+                drop(protected);
+                drop(app);
+                pool.close().await;
+                db.drop().await;
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
     /// Relay samples stay with the emitting turn's agent when another agent reuses the channel.
     #[tokio::test]
     async fn latency_range_contract_buckets_percentiles_and_filters_pg() {
@@ -1260,108 +1362,6 @@ mod telemetry_latency_range {
         };
         let pool = db.connect_and_migrate().await;
         let now: DateTime<Utc> = "2026-12-03T10:30:00Z".parse().unwrap();
-        let current_hour: DateTime<Utc> = "2026-12-03T10:00:00Z".parse().unwrap();
-
-        // a1: 101 turns in the current hour with irregular durations.
-        let mut durations: Vec<f64> = (0..101_i64)
-            .map(|i| ((i * 37) % 101 * 13 + 7) as f64)
-            .collect();
-        for (index, ms) in durations.iter().enumerate() {
-            let at = current_hour + Duration::seconds(index as i64);
-            insert_turn(
-                &pool,
-                &format!("a1-{index}"),
-                "a1",
-                "111",
-                at,
-                Some(*ms as i64),
-            )
-            .await;
-        }
-        durations.sort_by(f64::total_cmp);
-        let turns = [
-            ("a2-recent", "a2", now - Duration::minutes(135), Some(5_000)),
-            (
-                "a2-23h45",
-                "a2",
-                now - Duration::minutes(23 * 60 + 45),
-                Some(777),
-            ),
-            ("a2-25h", "a2", now - Duration::hours(25), Some(9_000)),
-            (
-                "a2-6d23h",
-                "a2",
-                now - Duration::hours(6 * 24 + 23),
-                Some(888),
-            ),
-            (
-                "a2-7d10m",
-                "a2",
-                now - Duration::days(7) - Duration::minutes(10),
-                Some(999),
-            ),
-            ("a2-future", "a2", now + Duration::minutes(10), Some(111)),
-            ("a3-low", "a3", now - Duration::hours(5), Some(100)),
-            ("a3-high", "a3", now - Duration::hours(5), Some(200)),
-            ("a1-null", "a1", now - Duration::hours(3), None),
-        ];
-        for (turn_id, agent_id, at, ms) in turns {
-            insert_turn(&pool, turn_id, agent_id, "222", at, ms).await;
-        }
-
-        // 24h: [now-24h, now] → 25 hourly buckets, the first and last partial.
-        let day = load(&pool, LatencyWindow::Day, LatencyScope::Turn, None, now).await;
-        assert_eq!(day["target_ms"], 60_000);
-        assert_eq!(day["bucket_ms"], 3_600_000);
-        assert_eq!(day["source"], "turns.duration_ms");
-        assert_eq!(day.get("unattributed_count"), Some(&Value::Null));
-        assert_eq!(day["window_start"], "2026-12-02T10:30:00Z");
-        assert_eq!(day["window_end"], "2026-12-03T10:30:00Z");
-        let buckets = day["buckets"].as_array().unwrap();
-        assert_eq!(buckets.len(), 25);
-        assert_eq!(buckets[0]["bucket_start"], "2026-12-02T10:00:00Z");
-        assert_eq!(buckets[24]["bucket_start"], "2026-12-03T10:00:00Z");
-        // 23h45m ago (10:45 yesterday) is inside the window.
-        assert_eq!(buckets[0]["count"], 1);
-        assert_eq!(buckets[0]["max_ms"], 777);
-        // The future row (10:40 today) is outside the window.
-        let latest = &buckets[24];
-        assert_eq!(latest["count"], 101);
-        assert_eq!(latest["p50_ms"], reference_percentile(&durations, 0.5));
-        assert_eq!(latest["p95_ms"], reference_percentile(&durations, 0.95));
-        assert_eq!(latest["max_ms"], *durations.last().unwrap() as i64);
-        assert_eq!(buckets[22]["bucket_start"], "2026-12-03T08:00:00Z");
-        assert_eq!(buckets[22]["count"], 1);
-        // NULL durations skipped; 25h/6d23h/7d10m-old rows outside 24h.
-        assert_eq!(total_count(&day), 101 + 1 + 1 + 2);
-        assert_eq!(buckets[1]["count"], 0);
-        assert!(buckets[1]["p50_ms"].is_null() && buckets[1]["max_ms"].is_null());
-
-        // Interpolated percentiles: [100, 200] → p50 150, p95 195.
-        let a3 = load(
-            &pool,
-            LatencyWindow::Day,
-            LatencyScope::Turn,
-            Some("a3"),
-            now,
-        )
-        .await;
-        assert_eq!(a3["agent_id"], "a3");
-        assert_eq!(total_count(&a3), 2);
-        assert_eq!(a3["buckets"][19]["p50_ms"], 150);
-        assert_eq!(a3["buckets"][19]["p95_ms"], 195);
-
-        // 7d: [now-7d, now] → 29 six-hour buckets aligned to 00/06/12/18 KST.
-        let week = load(&pool, LatencyWindow::Week, LatencyScope::Turn, None, now).await;
-        let week_buckets = week["buckets"].as_array().unwrap();
-        assert_eq!(week["bucket_ms"], 21_600_000);
-        assert_eq!(week_buckets.len(), 29);
-        assert_eq!(week_buckets[0]["bucket_start"], "2026-11-26T09:00:00Z");
-        assert_eq!(week_buckets[28]["bucket_start"], "2026-12-03T09:00:00Z");
-        // 6d23h ago is in; 7d10m ago shares the first bucket but precedes the window.
-        assert_eq!(week_buckets[0]["count"], 1);
-        assert_eq!(week_buckets[0]["max_ms"], 888);
-        assert_eq!(total_count(&week), 101 + 1 + 1 + 1 + 1 + 2);
 
         // discord_relay: channel 111 is reused by a1 then a2; attribution follows turn_id.
         for (turn_id, agent_id) in [

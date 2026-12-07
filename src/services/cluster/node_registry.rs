@@ -187,7 +187,6 @@ pub async fn bootstrap(
             .collect(),
     );
     let base_capabilities = super::session_routing::node_capabilities(&config);
-    super::readiness::spawn_probe(config.clone());
     super::machine_resources::spawn(
         config.cluster.heartbeat_interval_secs,
         config.cluster.api_base_url.as_deref(),
@@ -210,11 +209,13 @@ pub async fn bootstrap(
         effective_role,
         &labels,
         &capabilities,
+        true,
     )
     .await
     {
         tracing::warn!("[cluster] worker node registration failed: {error}");
     }
+    super::readiness::spawn_probe(config.clone());
     if let Err(error) = upsert_worker_mcp_endpoints(&pool, &instance_id, &capabilities).await {
         tracing::warn!("[cluster] worker MCP endpoint registration failed: {error}");
     }
@@ -397,6 +398,7 @@ fn spawn_heartbeat_loop(
                 current_effective_role,
                 &labels,
                 &capabilities,
+                false,
             )
             .await
             {
@@ -606,7 +608,10 @@ async fn upsert_worker_node(
     effective_role: ClusterRole,
     labels: &serde_json::Value,
     capabilities: &serde_json::Value,
+    registering: bool,
 ) -> Result<(), String> {
+    // Retain a coherent previous gateway observation at boot. Its embedded
+    // probe expiry still applies, and it is only read by gateway admission.
     sqlx::query(
         r#"
         INSERT INTO worker_nodes (
@@ -621,7 +626,18 @@ async fn upsert_worker_node(
             effective_role = EXCLUDED.effective_role,
             status = 'online',
             labels = EXCLUDED.labels,
-            capabilities = EXCLUDED.capabilities,
+            capabilities = EXCLUDED.capabilities || CASE
+                WHEN $9
+                    AND worker_nodes.capabilities->'execution_readiness' <> 'null'::jsonb
+                    AND worker_nodes.capabilities->'discord_gateway_candidates' <> '{}'::jsonb
+                THEN jsonb_build_object('discord_gateway_restart', jsonb_build_object(
+                    'execution_readiness', worker_nodes.capabilities->'execution_readiness',
+                    'discord_gateway_candidates', worker_nodes.capabilities->'discord_gateway_candidates'
+                ))
+                WHEN worker_nodes.capabilities ? 'discord_gateway_restart'
+                THEN jsonb_build_object('discord_gateway_restart', worker_nodes.capabilities->'discord_gateway_restart')
+                ELSE '{}'::jsonb
+            END,
             last_heartbeat_at = NOW(),
             started_at = EXCLUDED.started_at,
             updated_at = NOW()
@@ -635,6 +651,7 @@ async fn upsert_worker_node(
     .bind(labels)
     .bind(registration_capabilities(capabilities))
     .bind(process_started_at())
+    .bind(registering)
     .execute(pool)
     .await
     .map(|_| ())
@@ -731,39 +748,7 @@ async fn upsert_worker_mcp_endpoints(
     Ok(())
 }
 
-/// Process-global cache of the resolved self `instance_id`. Set once
-/// during `bootstrap()` from `ClusterRuntime.instance_id()` so callers
-/// (e.g. the intake-routing leader hook in `services::cluster::intake_router_hook`)
-/// see the SAME id the cluster bootstrap registered with `worker_nodes`,
-/// even when the id was supplied via `ClusterConfig.instance_id` rather
-/// than env or hostname.
-pub static SELF_INSTANCE_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// Resolve the self instance_id, preferring the value the cluster
-/// bootstrap registered (config-driven if present), falling back to
-/// the env-var/hostname pair only when the OnceLock has not yet been
-/// initialised (e.g. unit tests, early startup before bootstrap).
-///
-/// Phase 4 codex blocker fix #1: a config-driven id must be reachable
-/// from the intake hook so `pick_intake_target` can correctly
-/// classify the leader as self. Otherwise the hook can route a
-/// message to leader's own `instance_id` and the gate then skips
-/// local execution, leaving the row unconsumed.
-pub fn resolve_self_instance_id_without_config() -> String {
-    if let Some(value) = SELF_INSTANCE_ID.get() {
-        return value.clone();
-    }
-    if let Ok(value) = std::env::var("AGENTDESK_INSTANCE_ID")
-        && !value.trim().is_empty()
-    {
-        return value.trim().to_string();
-    }
-    format!(
-        "{}-{}",
-        crate::services::platform::hostname_short(),
-        std::process::id()
-    )
-}
+pub use crate::services::platform::{SELF_INSTANCE_ID, resolve_self_instance_id_without_config};
 
 /// Wait until `cluster::bootstrap` has populated `SELF_INSTANCE_ID`, then
 /// return its value. Used by callers (Phase 5.1 intake_worker spawn) that
@@ -786,7 +771,7 @@ pub async fn wait_for_self_instance_id(max_wait: std::time::Duration) -> String 
     resolve_self_instance_id_without_config()
 }
 
-fn resolve_instance_id(config: &ClusterConfig) -> String {
+pub fn resolve_instance_id(config: &ClusterConfig) -> String {
     if let Some(value) = config
         .instance_id
         .as_deref()
@@ -1086,6 +1071,7 @@ mod tests {
                 ClusterRole::Hub,
                 &labels,
                 &base,
+                true,
             )
         };
         register().await.unwrap();

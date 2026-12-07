@@ -620,6 +620,148 @@ fn launch_evidence_waits_for_unreported_foreground_to_be_listed() {
     );
 }
 
+#[tokio::test]
+async fn a_recorded_relay_is_evidence_for_its_pane_and_is_never_a_lone_shell() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::OnceLock;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::test_support::owner;
+    use crate::services::agy_acp::lifecycle_tests::fake_launch;
+    use crate::services::agy_acp::plan::RecordedStdio;
+    use crate::services::agy_acp::relay::launch::RelayLaunch;
+    use crate::services::session_host::herdr::pane_probe::{HostOs, PaneOccupant, occupant};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, PreparedIncarnation,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let entry = dir.path().join("relay-entry");
+    std::fs::write(
+        &entry,
+        "#!/bin/sh\nprintf '%s\\n' \"$$\"\nread -r release\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let observed = Arc::new(OnceLock::<(u32, u32)>::new());
+    let processes = Arc::clone(&observed);
+    let server = serve(Box::new(move |request, _| {
+        if request["method"] == "pane.process_info" {
+            let &(shell, foreground) = processes.get().unwrap();
+            process_info(json!(shell), Some(&[foreground]))
+        } else {
+            json!({"type": "ok"})
+        }
+    }));
+    let endpoint = launch_endpoint(&server);
+    let mut host = launch_host(&server);
+    host.os = Box::new(HostOs);
+    host.provider_window = Duration::ZERO;
+    let witness = host.restore_resume(&endpoint).admitted_witness().unwrap();
+    let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {
+        provider: "antigravity".into(),
+        logical_key: "AgentDesk-antigravity-evidence".into(),
+        ..owner("42401")
+    };
+    let plan = RecordedStdio {
+        endpoint: endpoint.clone(),
+        owner,
+        identity: SessionIdentityKind::DiscordChannel,
+        execution_nonce: uuid::Uuid::new_v4(),
+        witness: witness.clone(),
+    };
+    let nonce = plan.nonce();
+    let provider = plan.owner.provider.clone();
+    let logical = plan.owner.logical_key.clone();
+    let launch = fake_launch(dir.path(), "unused");
+    let relay = RelayLaunch::prepare(
+        &dir.path().join("relays"),
+        plan,
+        &launch,
+        "cfg".into(),
+        &entry,
+    )
+    .unwrap();
+    let (before_wrapper, _) = relay.command().split_once("/bin/sh -c ").unwrap();
+    assert!(!before_wrapper.contains("AGENTDESK_BINDING_CONTEXT="));
+    assert!(!before_wrapper.contains("AGENTDESK_AGY_ACP_RELAY_SPEC="));
+    let launched_at = SystemTime::now();
+    let mut pane = tokio::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            &format!("{}; status=$?; exit \"$status\"", relay.command()),
+        ])
+        .env("HERDR_PANE_ID", "w1:p1")
+        .env("AGENTDESK_BINDING_CONTEXT", "/stale-context.json")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let root = pane.id().unwrap();
+    let mut output = BufReader::new(pane.stdout.take().unwrap());
+    let mut pid = String::new();
+    await_within(output.read_line(&mut pid), WAIT_CAP)
+        .await
+        .unwrap();
+    let child = pid.trim().parse().unwrap();
+    observed.set((root, child)).unwrap();
+    assert_ne!(
+        root, child,
+        "the relay must leave the pane's root shell alive"
+    );
+
+    let incarnation = PreparedIncarnation::create(BindingContext {
+        schema: 1,
+        provider: provider.clone(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: nonce.clone(),
+        tmux_session: logical,
+        channel_id: Some(42401),
+        owner_runtime_root: relay.plan().owner.runtime_root.clone(),
+        host: None,
+        expected_native_session_id: None,
+        launch_mode: "fresh".into(),
+        provider_root: None,
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap();
+    let location = HostedLocation {
+        host: "herdr".into(),
+        execution_node: endpoint.execution_node,
+        endpoint_config_key: endpoint.config_key,
+        socket_addr: endpoint.socket_addr,
+        named_session: endpoint.herdr_session,
+        pane_id: "w1:p1".into(),
+    };
+    let probe = EvidenceProbe {
+        location,
+        provider,
+        execution_nonce: nonce.clone(),
+        launched_at,
+        witness: witness.clone(),
+    };
+    let evidence = host.launch_evidence(&probe).unwrap();
+    assert_eq!(
+        (
+            evidence.binding_nonce,
+            evidence.root.pid,
+            evidence.provider_process.pid
+        ),
+        (nonce, root, child)
+    );
+    let reading = host.read_processes(&host.endpoints[0].1, "w1:p1");
+    assert!(matches!(occupant(reading, &HostOs, &witness),
+        PaneOccupant::Provider { context, .. } if Path::new(&context) == incarnation.path));
+    drop(pane.stdin.take());
+    await_within(pane.wait(), WAIT_CAP).await.unwrap();
+}
+
 #[path = "launch_policy_tests.rs"]
 mod policy;
 

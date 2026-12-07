@@ -421,6 +421,46 @@ async fn refuse(
     Err(HELD.into())
 }
 pub fn schedule(shared: Shared, channel: Channel, id: String, failures: u32) {
+    arm(shared, channel, id, failures, 0, || None);
+}
+
+/// The timer's consecutive mailbox failure budget, separate from the journal's retry budget.
+const LOOKUP_CAP: u32 = 5;
+/// One mailbox turn of a handoff timer; a test fault stands in for an unreachable mailbox.
+async fn look<T>(
+    fault: Option<String>,
+    turn: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    match fault {
+        Some(error) => Err(error),
+        None => turn.await,
+    }
+}
+/// Counts one failed look after `lookups` consecutive ones; the cap-th stops the timer with one
+/// WARN and no further look.
+fn failed(channel: Channel, error: &str, lookups: u32) -> Option<u32> {
+    let lookups = lookups.saturating_add(1);
+    if lookups < LOOKUP_CAP {
+        return Some(lookups);
+    }
+    tracing::warn!(
+        channel_id = channel.get(),
+        %error,
+        lookup_failures = lookups,
+        "handoff retry timer stopped: mailbox lookup failures reached cap"
+    );
+    None
+}
+/// `lookups` counts every mailbox look of this key in a row that failed; any answered look resets
+/// it. The key is held while the timer sleeps and released before its wake look.
+fn arm(
+    shared: Shared,
+    channel: Channel,
+    id: String,
+    failures: u32,
+    lookups: u32,
+    mut lookup_fault: impl FnMut() -> Option<String> + Send + 'static,
+) {
     let key = (channel.get(), id.clone());
     if !WAITING
         .lock()
@@ -432,30 +472,38 @@ pub fn schedule(shared: Shared, channel: Channel, id: String, failures: u32) {
     let waiting = Waiting(key.clone());
     tokio::spawn(async move {
         let checked = id.clone();
-        let deadline = shared
-            .mailbox(channel)
-            .v2_request(move |slot| {
+        let deadline = look(
+            lookup_fault(),
+            shared.mailbox(channel).v2_request(move |slot| {
                 Ok(slot
                     .as_ref()
                     .and_then(|owner| owner.handoff())
                     .filter(|j| j.id == checked)
                     .map(|j| j.retry_after_ms))
-            })
-            .await
-            .ok()
-            .flatten()
-            .filter(|at| *at > 0);
+            }),
+        )
+        .await;
+        // No journal of this id is no deadline, not an absence: a front key has none.
+        let (deadline, lookups) = match deadline {
+            Ok(at) => (at.filter(|at| *at > 0), 0),
+            Err(error) => match failed(channel, &error, lookups) {
+                Some(lookups) => (None, lookups),
+                None => return,
+            },
+        };
         // A later hold must not reuse an expired launch deadline as a zero-delay retry.
         let now = now_ms();
         let delay = deadline
             .filter(|at| *at > now)
             .map_or(1_000u64 << failures.min(5), |at| at - now);
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        // The key is released before the look, so a cap or a vanished journal ends the timer
+        // while later inputs and recoveries can arm it again.
         drop(waiting);
         let checked = id.clone();
-        let live = shared
-            .mailbox(channel)
-            .v2_request(move |slot| {
+        let live = look(
+            lookup_fault(),
+            shared.mailbox(channel).v2_request(move |slot| {
                 Ok(slot.as_ref().and_then(|owner| {
                     owner
                         .handoff()
@@ -468,16 +516,31 @@ pub fn schedule(shared: Shared, channel: Channel, id: String, failures: u32) {
                                 .map(|_| 0)
                         })
                 }))
-            })
-            .await;
+            }),
+        )
+        .await;
         match live {
-            Ok(Some(at)) if at > now_ms() => schedule(shared, channel, id, failures),
+            Ok(Some(at)) if at > now_ms() => arm(shared, channel, id, failures, 0, lookup_fault),
             Ok(Some(_)) => {
                 recover(shared.clone(), channel);
                 (shared.router_ports.owner_wake)(&shared, channel);
             }
-            Err(_) => schedule(shared, channel, id, failures.saturating_add(1)),
-            Ok(None) => (),
+            Err(error) => {
+                if let Some(lookups) = failed(channel, &error, lookups) {
+                    arm(
+                        shared,
+                        channel,
+                        id,
+                        failures.saturating_add(1),
+                        lookups,
+                        lookup_fault,
+                    );
+                }
+            }
+            Ok(None) => tracing::debug!(
+                channel_id = channel.get(),
+                "handoff retry timer cleared: journal and front gone"
+            ),
         }
     });
 }

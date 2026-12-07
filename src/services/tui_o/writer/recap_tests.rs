@@ -59,6 +59,55 @@ async fn thinking_posts(text: &str) -> (Vec<String>, Vec<String>) {
 }
 
 #[tokio::test]
+async fn claude_thinking_repairs_only_the_overflowing_label_boundary() {
+    let label = "-# 💭 생각\n";
+    let long_fence = format!(
+        "```{}{}{}\nend\n```",
+        "a".repeat(1987),
+        "b".repeat(1483),
+        "c".repeat(1483)
+    );
+    for (body, labelled_v8_units, v8_pieces) in [
+        (format!("```{}\nbbbbbbbb\n```", "a".repeat(1984)), 2000, 2),
+        (format!("```{}\nbbbbbbbb\n```", "a".repeat(1985)), 2001, 2),
+        (long_fence, 2003, 4),
+    ] {
+        let (previous, mut posts) = thinking_posts(&body).await;
+        assert_eq!(previous.len(), v8_pieces);
+        assert_eq!(
+            previous[0].encode_utf16().count() + label.encode_utf16().count(),
+            labelled_v8_units
+        );
+        assert_eq!(posts[0].encode_utf16().count(), 2000);
+        assert!(
+            posts[1..]
+                .iter()
+                .all(|post| { !post.starts_with(label) && post.encode_utf16().count() <= 2000 })
+        );
+        posts[0] = posts[0].strip_prefix(label).unwrap().to_owned();
+        match labelled_v8_units {
+            2000 => assert_eq!(posts, previous),
+            2001 => {
+                assert_eq!(posts.len(), 2);
+                assert!(posts[1].ends_with("a\nbbbbbbbb\n```"));
+            }
+            _ => {
+                let opener = "a".repeat(500);
+                assert_eq!(
+                    posts,
+                    [
+                        format!("```{}\n```", "a".repeat(1984)),
+                        format!("```{opener}\naaa{}\n```", "b".repeat(1480)),
+                        format!("```{opener}\nbbb{}\n```", "c".repeat(1480)),
+                        format!("```{opener}\nccc\nend\n```"),
+                    ]
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn claude_thinking_keeps_label_at_fence_repair_boundary() {
     let body = format!("```{}\n{}\n```", "a".repeat(1987), "b".repeat(8));
     assert_eq!(body.encode_utf16().count(), 2003);

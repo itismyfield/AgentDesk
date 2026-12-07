@@ -8,6 +8,14 @@ from pathlib import Path
 import nextest_required
 
 
+def configured_count(name, default, minimum, maximum):
+    try:
+        count = int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return min(max(count, minimum), maximum)
+
+
 def phase_layout(ci, args, weights):
     """Use separate LPT queues so the first wave uses the same concurrency as the sweep."""
     from nextest_scope import select_scope
@@ -19,6 +27,8 @@ def phase_layout(ci, args, weights):
     reason = None
     if branch.startswith("land/batch-"):
         reason = "landing-batch"
+    elif os.environ.get("PR_FULL_SWEEP") == "1":
+        reason = "required-full-sweep"
     else:
         try:
             _, base = nextest_required.comparison_base(
@@ -74,9 +84,22 @@ def base_diff_inventory(ci, args, plan, planned):
 
 def write_matrix(plan, path):
     count = plan["pr_scope"]["scope_workers"]
+    fixed_runner = {
+        "hosted": "ubuntu-latest",
+        "self-hosted": "adk-test",
+        "wsl": "adk-wsl-test",
+    }.get(os.environ.get("ADK_CI_WORKER_MODE", "").strip().lower())
     with open(path, "a") as output:
-        output.write(f"scope_workers={json.dumps(list(range(count)), separators=(',', ':'))}\n")
-        output.write(f"full_workers={json.dumps(list(range(count, len(plan['workers']))), separators=(',', ':'))}\n")
+        for phase, indices in (("scope", range(count)), ("full", range(count, len(plan["workers"])))):
+            size = len(indices)
+            if fixed_runner:
+                runners = [fixed_runner] * size
+            else:
+                hosted = configured_count("ADK_CI_HOSTED_WORKERS", (size + 1) // 2, 0, size)
+                wsl = configured_count("ADK_CI_WSL_WORKERS", 0, 0, size - hosted)
+                runners = ["ubuntu-latest"] * hosted + ["adk-test"] * (size - hosted - wsl) + ["adk-wsl-test"] * wsl
+            rows = [{"worker": index, "runs_on": runner} for index, runner in zip(indices, runners, strict=True)]
+            output.write(f"{phase}_workers={json.dumps(rows, separators=(',', ':'))}\n")
 
 
 def cmd_scope_worker(ci, args):

@@ -22,7 +22,7 @@ def valid(document):
     steps = job["steps"]
     lint = [s for s in steps if s.get("name") == "just lint"]
     upload = [s for s in steps if s.get("name") == "Upload Clippy observation"]
-    return lint == [{"name": "just lint", "shell": "bash", "run": RUN}] and upload == [{"name": "Upload Clippy observation", "uses": "actions/upload-artifact@v4", "with": {"name": "clippy-observation-${{ github.sha }}", "path": "target/clippy-observation/", "if-no-files-found": "error"}}] and not any(k in job for k in ("if", "continue-on-error"))
+    return lint == [{"name": "just lint", "shell": "bash", "run": RUN}] and upload == [{"name": "Upload Clippy observation", "uses": "actions/upload-artifact@v4", "with": {"name": "clippy-observation-${{ github.sha }}", "path": "target/clippy-observation/", "if-no-files-found": "error"}}] and "continue-on-error" not in job and job.get("if") == "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
 
 
 class QualityWiringTest(unittest.TestCase):

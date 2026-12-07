@@ -148,7 +148,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertEqual(self.cli(GITHUB_EVENT_NAME=event), {})
 
     def test_unavailable_changes_results_run_every_bundle(self) -> None:
-        for result in ("", "failure", "skipped", "cancelled", "unknown", "Success"):
+        for result in ("", "failure", "skipped", "cancelled", "unknown", "Success", "full-sweep"):
             with self.subTest(result=result):
                 self.assertEqual(self.cli(SCRIPT_CHECK_CHANGES_RESULT=result), {})
 
@@ -191,10 +191,10 @@ class ScriptCheckInputSelection(unittest.TestCase):
         for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2"):
             job = jobs[job_id]
             self.assertEqual(job["needs"], "changes")
-            self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && !cancelled() }}")
+            self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
             run = next(step for step in job["steps"] if step.get("name") == "Run script checks")
             self.assertNotIn("if", run)
-            self.assertEqual(run["env"]["SCRIPT_CHECK_CHANGES_RESULT"], "${{ needs.changes.result }}")
+            self.assertEqual(run["env"]["SCRIPT_CHECK_CHANGES_RESULT"], "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}")
             self.assertEqual(run["env"]["SCRIPT_CHECK_CHANGED_FILES"],
                              "${{ needs.changes.outputs.script_check_files }}")
             self.assertNotIn("SCRIPT_CHECK_SELF_TESTS_ONLY", run["env"])
@@ -206,8 +206,12 @@ class ScriptCheckInputSelection(unittest.TestCase):
                        if step.get("run") == "./scripts/ci-script-checks.sh"]
             self.assertTrue(runners)
             for job, step in runners:
-                self.assertNotIn("if", job)
-                self.assertNotIn("needs", job)
+                if name == "ci-main.yml":
+                    self.assertEqual(job["needs"], "reuse_pr_sweep")
+                    self.assertEqual(job["if"], "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}")
+                else:
+                    self.assertNotIn("if", job)
+                    self.assertNotIn("needs", job)
                 self.assertNotIn("if", step)
                 env = step["env"]
                 self.assertEqual(env["GFP_EVENT_NAME"], "${{ github.event_name }}")
@@ -245,7 +249,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertNotIn("SCRIPT_CHECK_SHARD", run["env"])
         self.assertEqual(run["env"]["SCRIPT_CHECK_SELF_TESTS_ONLY"], "1")
         self.assertEqual(nightly["env"]["RUSTC_WRAPPER"], "sccache")
-        for action in ("dtolnay/rust-toolchain@master", "./.github/actions/sccache-or-nothing"):
+        sccache_action = "./.github/actions/sccache-or-nothing"
+        for action in ("dtolnay/rust-toolchain@master", sccache_action):
             with self.subTest(action=action):
                 setup = [step for step in job["steps"] if step.get("uses") == action]
                 self.assertEqual(len(setup), 1, f"nightly credential bundle needs {action}")
@@ -253,7 +258,14 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertNotIn("continue-on-error", setup[0])
                 self.assertLess(job["steps"].index(setup[0]), job["steps"].index(run))
                 reference = next(step for step in pr_job["steps"] if step.get("uses") == action)
-                self.assertEqual(setup[0].get("with"), reference.get("with"))
+                if action == sccache_action:
+                    action_config = yaml.safe_load((ROOT / sccache_action / "action.yml").read_text())
+                    default = action_config["inputs"]["enabled"]["default"]
+                    self.assertEqual(job["runs-on"], "ubuntu-latest")
+                    self.assertEqual(setup[0].get("with", {}).get("enabled", default), "true")
+                    self.assertEqual(reference["with"]["enabled"], "${{ runner.environment == 'github-hosted' }}")
+                else:
+                    self.assertEqual(setup[0].get("with"), reference.get("with"))
         for profile in ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"):
             self.assertEqual(run["env"].get(profile), "0")
 

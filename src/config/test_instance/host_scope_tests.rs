@@ -139,6 +139,10 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
         .channels
         .insert("41".into(), host.endpoint_key.clone());
     assert!(validate_hosts(&config, id, &host).is_ok());
+    config.session_hosts.herdr.default_endpoint = Some("release".into());
+    assert!(validate_hosts(&config, id, &host).is_err());
+    config.session_hosts.herdr.default_endpoint = Some(host.endpoint_key.clone());
+    assert!(validate_hosts(&config, id, &host).is_ok());
     for variant in [
         super::super::session_hosts::EndpointConfig {
             mode: super::super::session_hosts::EndpointMode::UserDefault,
@@ -181,6 +185,7 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
     assert!(validate_hosts(&config, id, &host).is_err());
     config.session_hosts.herdr.endpoints.clear();
     config.session_hosts.herdr.channels.clear();
+    config.session_hosts.herdr.default_endpoint = None;
     config.cluster.instance_id = Some(format!("test-{id}"));
     assert!(validate_hosts(&config, id, &host).is_err());
 }

@@ -7119,6 +7119,12 @@
         "required": false,
         "type": "string"
       },
+      "execution_node": {
+        "description": "Optional cluster label or instance ID. An omitted, null, or blank value leaves the routine unassigned. Claims record the selector and the node that runs it.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
+      },
       "execution_strategy": {
         "description": "fresh or persistent",
         "location": "body",
@@ -7260,6 +7266,12 @@
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "execution_node": {
+        "description": "Cluster label or instance ID. Omission preserves the setting, and null or a blank value clears it. This change applies to future claims.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "execution_strategy": {
         "description": "fresh or persistent",
@@ -9754,7 +9766,7 @@
   },
   {
     "category": "ops",
-    "description": "Bucketed p50/p95/max latency over exactly [now - window, now] for turns (turns.duration_ms) or Discord relays. discord_relay aggregates turn-bridge relay spans only (turn_start_to_first_relay_ms; watcher-owned relays record no span) and reports unattributed_count, the legacy rows without turn_id that no single agent could own (counted only in unfiltered buckets). 24h = hourly buckets, 7d = six-hour KST-aligned buckets, edge buckets partial; 60s cache + ETag",
+    "description": "Bucketed p50/p95/max latency with a 60s cache and ETag. turn uses nonnegative stored turns.duration_ms values from the last 24 or 168 complete Asia/Seoul hours. The interval starts at window_start inclusive and ends at window_end exclusive, the start of the current hour. Empty buckets have count 0 and null latency values. as_of is the time the range was evaluated. discord_relay uses [now - window, now] with hourly buckets for 24h and six-hour KST-aligned buckets for 7d, including partial edge buckets. It covers turn-bridge relay spans and reports unattributed_count for legacy rows without turn_id that no single agent could own, counted only in unfiltered buckets.",
     "example": {
       "request": {
         "query": {
@@ -9764,23 +9776,25 @@
       },
       "response": {
         "agent_id": null,
+        "as_of": "2026-12-03T10:30:00Z",
         "bucket_ms": 3600000,
         "buckets": [
           {
-            "bucket_start": "2026-12-03T10:00:00Z",
+            "bucket_start": "2026-12-03T09:00:00Z",
             "count": 12,
             "max_ms": 95000,
-            "p50_ms": 41000,
-            "p95_ms": 88000
+            "p50_ms": 41000.0,
+            "p95_ms": 88000.0
           }
         ],
         "scope": "turn",
         "source": "turns.duration_ms",
         "target_ms": 60000,
+        "timezone": "Asia/Seoul",
         "unattributed_count": null,
         "window": "24h",
-        "window_end": "2026-12-03T10:30:00Z",
-        "window_start": "2026-12-02T10:30:00Z"
+        "window_end": "2026-12-03T10:00:00Z",
+        "window_start": "2026-12-02T10:00:00Z"
       },
       "scenario": "happy",
       "status": 200
@@ -9788,7 +9802,7 @@
     "method": "GET",
     "params": {
       "agent_id": {
-        "description": "Optional agent filter (relay samples are attributed through the emitting turn's turn_id)",
+        "description": "Optional filter on the stored turn agent ID. Relay samples are attributed through the emitting turn's turn_id when present.",
         "location": "query",
         "required": false,
         "type": "string"

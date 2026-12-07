@@ -370,6 +370,11 @@ pub(super) fn execute_observed(
         inherited_verified,
     )
     .map_err(|error| error.to_string())?;
+    if let Some(channel) = report_channel_id
+        && let Some(refusal) = super::fresh_start::tmux_writer_refusal(channel)
+    {
+        return Err(format!("O fresh launch: {refusal}"));
+    }
     let submitted =
         tui_session_launch::first_input::create(tui_session_launch::first_input::Create {
             turn_nonce: cancel_token.as_deref().and_then(CancelToken::turn_nonce),

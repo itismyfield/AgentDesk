@@ -42,6 +42,23 @@ fn herdr_key_name(key: &str) -> Option<&'static str> {
     })
 }
 
+/// Herdr writes the typed Enter key as a carriage return.
+pub(super) fn typed_key_name(key: super::HostKey) -> &'static str {
+    use super::HostKey;
+    match key {
+        HostKey::Enter => "enter",
+        HostKey::Escape => "esc",
+        HostKey::CtrlU => "ctrl+u",
+        HostKey::CtrlE => "ctrl+e",
+        HostKey::CtrlS => "ctrl+s",
+        HostKey::Left => "left",
+        HostKey::Right => "right",
+        HostKey::Up => "up",
+        HostKey::Down => "down",
+        HostKey::Backspace => "backspace",
+    }
+}
+
 fn pane_id(session: HostSessionRef<'_>) -> Result<&str, HostError> {
     if session.kind != HostKind::Herdr || session.name.trim().is_empty() {
         return Err(HostError::Unsupported(session.kind, "herdr_pane_target"));

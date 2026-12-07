@@ -108,19 +108,7 @@ const CANCEL_KEYS: &[&str] = &["esc", "ctrl+c"];
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 
-/// Herdr's name for an executor key; Herdr writes `enter` as a carriage return.
-fn herdr_key(key: HostKey) -> &'static str {
-    match key {
-        HostKey::Enter => "enter",
-        HostKey::Escape => "esc",
-        HostKey::CtrlU => "ctrl+u",
-        HostKey::CtrlE => "ctrl+e",
-        HostKey::CtrlS => "ctrl+s",
-        HostKey::Left => "left",
-        HostKey::Right => "right",
-        HostKey::Backspace => "backspace",
-    }
-}
+use super::herdr_host::typed_key_name as herdr_key;
 
 #[derive(Default)]
 struct ExecutionFence {

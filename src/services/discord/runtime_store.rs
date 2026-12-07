@@ -221,33 +221,36 @@ pub fn generation_path() -> Option<PathBuf> {
 
 // <epoch-provenance-surface>
 
-/// How this process's generation was selected; variants describe observed calls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GenerationAllocationRoute {
-    /// `read_generation_counter` returned `Parsed` or `Absent`, `atomic_write`
-    /// returned `Ok`, `next != current`, and `fsync_parent_dir` returned `Ok`
-    /// after flushing the parent directory.
-    AdvancedWithSyncedRename,
-    /// As `AdvancedWithSyncedRename`, but `fsync_parent_dir` returned `Ok`
-    /// without flushing (`PARENT_DIR_FSYNC_FLUSHES` is false).
-    AdvancedWithUnflushedRename,
-    /// `atomic_write` returned `Ok`, but `fsync_parent_dir` returned `Err`.
-    ParentSyncFailed,
-    /// `atomic_write` and `fsync_parent_dir` returned `Ok`, but
-    /// `read_generation_counter` returned `Failed`.
-    CounterReadFailed,
-    /// `atomic_write` returned `Ok`, but `next == current`; parent sync skipped.
-    Saturated,
-    /// `atomic_write` returned `Err`.
-    WriteFailed,
-    /// `lock_generation_path` returned `Err`; an unsynchronized
-    /// `read_generation_counter` followed and no write was attempted.
-    LockFailed,
-    /// No generation path was available; no filesystem call was attempted.
-    PathUnavailable,
-    /// No transaction is bound, or a test pin supplied no provenance.
-    Unwitnessed,
-}
+enum_labels!(
+    /// How this process's generation was selected; variants describe observed calls.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum GenerationAllocationRoute {
+        /// `read_generation_counter` returned `Parsed` or `Absent`, `atomic_write`
+        /// returned `Ok`, `next != current`, and `fsync_parent_dir` returned `Ok`
+        /// after flushing the parent directory.
+        AdvancedWithSyncedRename => "advanced_with_synced_rename",
+        /// As `AdvancedWithSyncedRename`, but `fsync_parent_dir` returned `Ok`
+        /// without flushing (`PARENT_DIR_FSYNC_FLUSHES` is false).
+        AdvancedWithUnflushedRename => "advanced_with_unflushed_rename",
+        /// `atomic_write` returned `Ok`, but `fsync_parent_dir` returned `Err`.
+        ParentSyncFailed => "parent_sync_failed",
+        /// `atomic_write` and `fsync_parent_dir` returned `Ok`, but
+        /// `read_generation_counter` returned `Failed`.
+        CounterReadFailed => "counter_read_failed",
+        /// `atomic_write` returned `Ok`, but `next == current`; parent sync skipped.
+        Saturated => "saturated",
+        /// `atomic_write` returned `Err`.
+        WriteFailed => "write_failed",
+        /// `lock_generation_path` returned `Err`; an unsynchronized
+        /// `read_generation_counter` followed and no write was attempted.
+        LockFailed => "lock_failed",
+        /// No generation path was available; no filesystem call was attempted.
+        PathUnavailable => "path_unavailable",
+        /// No transaction is bound, or a test pin supplied no provenance.
+        Unwitnessed => "unwitnessed",
+    }
+    fn as_str(self) -> &'static str
+);
 
 /// Generation and allocation route are published as one value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,20 +314,6 @@ impl CounterRead {
 impl GenerationAllocationRoute {
     fn advanced(self) -> bool {
         matches!(self, Self::AdvancedWithSyncedRename)
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::AdvancedWithSyncedRename => "advanced_with_synced_rename",
-            Self::AdvancedWithUnflushedRename => "advanced_with_unflushed_rename",
-            Self::ParentSyncFailed => "parent_sync_failed",
-            Self::CounterReadFailed => "counter_read_failed",
-            Self::Saturated => "saturated",
-            Self::WriteFailed => "write_failed",
-            Self::LockFailed => "lock_failed",
-            Self::PathUnavailable => "path_unavailable",
-            Self::Unwitnessed => "unwitnessed",
-        }
     }
 }
 
@@ -479,12 +468,7 @@ fn lock_generation_path(path: &Path) -> Result<GenerationFileLock, String> {
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(lock_path)
-        .map_err(|error| error.to_string())?;
+    let file = record_lock::open_lock_sidecar(&lock_path)?;
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
