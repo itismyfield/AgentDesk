@@ -456,8 +456,19 @@ exec "$d/fixture-tmux" "$@"
                 Box::pin(async {})
             }));
             let snapshot = || mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
-            drive::wake(drive.clone());
-            await_within(passes.recv(), cap).await.unwrap();
+            if boot {
+                // The pre-restart handoff saves the hold. Only the restarted drive owns a timer.
+                let front = mailbox.v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let front = owner.front().unwrap();
+                    assert!(owner.grant_front(&front)?);
+                    Ok(front)
+                }).await.unwrap();
+                assert!((drive.handoff)(front).await.is_err());
+            } else {
+                drive::wake(drive.clone());
+                await_within(passes.recv(), cap).await.unwrap();
+            }
             if waiting {
                 let held = snapshot().await.unwrap();
                 let due = held["readiness_holds"][0]["due_at_ms"].as_u64()
