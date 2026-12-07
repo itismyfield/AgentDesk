@@ -125,16 +125,19 @@ async fn http_start_rechecks_after_active_turn_ends_without_a_wake() {
         .await;
     assert!(finished.removed_token.is_some());
     assert_eq!(mailbox.has_active_turn().await, Ok(false));
-    let delivered = async {
-        assert_eq!(submissions.recv().await.as_deref(), Some(PROMPT));
-        assert_eq!(passes.recv().await, Some(()));
-        let after = state().await.unwrap();
-        assert_eq!(after["items"], json!([]), "{after}");
-        assert!(after["head_injection"].is_null(), "{after}");
-        assert_eq!(after["retained_inputs"], json!([]), "{after}");
-        assert_eq!(submissions.recv().await, None, "exactly one submission");
-    };
-    await_within(delivered, Duration::from_secs(10)).await;
+    await_within(
+        async {
+            assert_eq!(submissions.recv().await.as_deref(), Some(PROMPT));
+            assert_eq!(passes.recv().await, Some(()));
+            let after = state().await.unwrap();
+            assert_eq!(after["items"], json!([]), "{after}");
+            assert!(after["head_injection"].is_null(), "{after}");
+            assert_eq!(after["retained_inputs"], json!([]), "{after}");
+            assert_eq!(submissions.recv().await, None, "exactly one submission");
+        },
+        Duration::from_secs(10),
+    )
+    .await;
 }
 
 async fn busy_rig(channel: u64, pool: sqlx::PgPool) -> IntakeRig {
