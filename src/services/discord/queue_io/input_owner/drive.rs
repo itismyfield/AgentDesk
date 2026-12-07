@@ -105,9 +105,10 @@ struct Lane {
     armed: Mutex<Option<Deadline>>,
 }
 
+type Lanes = HashMap<u64, Vec<Weak<Lane>>>;
+static LANES: OnceLock<Mutex<Lanes>> = OnceLock::new();
+
 fn lane(drive: &Drive) -> Arc<Lane> {
-    type Lanes = HashMap<u64, Vec<Weak<Lane>>>;
-    static LANES: OnceLock<Mutex<Lanes>> = OnceLock::new();
     let mut lanes = LANES
         .get_or_init(Default::default)
         .lock()
@@ -136,7 +137,15 @@ fn lane(drive: &Drive) -> Arc<Lane> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn running_for_test(channel: u64) -> bool {
-    lane(channel).running.load(Ordering::SeqCst)
+    LANES.get().is_some_and(|lanes| {
+        let lanes = lanes.lock().unwrap_or_else(|error| error.into_inner());
+        lanes.get(&channel).is_some_and(|actors| {
+            actors
+                .iter()
+                .filter_map(Weak::upgrade)
+                .any(|lane| lane.running.load(Ordering::SeqCst))
+        })
+    })
 }
 
 /// Starts the channel's drive unless one runs; a running drive looks at the front once more.
