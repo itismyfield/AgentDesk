@@ -5,8 +5,8 @@ use sqlx::PgPool;
 
 use crate::config::session_hosts::{self, ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
-    HostedState, load_hosted_execution_pg,
+    HostedExecution, HostedLocation, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner,
+    HostedRecord, HostedState, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::codex::fresh_start::writer_refusal;
@@ -364,12 +364,20 @@ pub(crate) fn is_live_thread_endpoint(
     };
     record.state == HostedState::Bound
         && expected_owner(provider, channel, key).as_ref() == Some(&record.owner)
-        && record.location.as_ref().is_some_and(|location| {
-            location.endpoint_config_key == endpoint.key
-                && location.execution_node == endpoint.execution_node
-                && location.socket_addr == endpoint.socket_path.to_string_lossy()
-                && location.named_session == endpoint.herdr_session
-        })
+        && record
+            .location
+            .as_ref()
+            .is_some_and(|location| thread_location_matches(location, endpoint))
+}
+
+pub(crate) fn thread_location_matches(
+    location: &HostedLocation,
+    endpoint: &ChannelEndpoint,
+) -> bool {
+    location.endpoint_config_key == endpoint.key
+        && location.execution_node == endpoint.execution_node
+        && location.socket_addr == endpoint.socket_path.to_string_lossy()
+        && location.named_session == endpoint.herdr_session
 }
 
 /// Before resetting, reconciling or clearing a turn, refuse a configured Herdr session.
@@ -598,7 +606,7 @@ fn bootstrap_eligible(
 }
 
 /// The owner a turn under `session_key` would write, as the Codex Herdr turn builds it.
-fn expected_owner(
+pub(crate) fn expected_owner(
     provider: &ProviderKind,
     channel: u64,
     session_key: Option<&str>,
