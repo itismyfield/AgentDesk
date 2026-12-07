@@ -20,7 +20,7 @@ mod reply_context;
 pub(super) mod stale_turn;
 
 pub(in crate::services::discord) use gate::{
-    should_process_turn_message, should_skip_human_slash_message,
+    mentions_other_humans, should_process_turn_message, should_skip_human_slash_message,
 };
 
 use gate::{
@@ -393,19 +393,8 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Ignore messages that mention other (human) users — not directed at
-            // this bot.  Bot mentions are excluded because Discord auto-adds the
-            // replied-to author to the mentions array for InlineReply messages;
-            // filtering on those would silently drop legitimate replies to
-            // announce/notify/codex bot messages.
-            if !new_message.mentions.is_empty() {
-                let mentions_other_humans = new_message
-                    .mentions
-                    .iter()
-                    .any(|u| u.id != current_bot_id && !u.bot);
-                if mentions_other_humans {
-                    return Ok(());
-                }
+            if mentions_other_humans(new_message, Some(current_bot_id.get())) {
+                return Ok(());
             }
 
             let user_id = new_message.author.id;

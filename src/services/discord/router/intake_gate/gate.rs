@@ -76,6 +76,17 @@ pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity
     content.contains(&format!("<@{raw_id}>")) || content.contains(&format!("<@!{raw_id}>"))
 }
 
+/// Discord also lists the authors of replies here; bot reply targets remain eligible.
+pub(in crate::services::discord) fn mentions_other_humans(
+    message: &serenity::Message,
+    current_bot_user_id: Option<u64>,
+) -> bool {
+    message
+        .mentions
+        .iter()
+        .any(|user| !user.bot && Some(user.id.get()) != current_bot_user_id)
+}
+
 pub(super) fn should_skip_self_authored_turn_message(
     author_id: serenity::UserId,
     current_bot_id: serenity::UserId,

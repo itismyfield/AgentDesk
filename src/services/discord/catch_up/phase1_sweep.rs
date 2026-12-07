@@ -527,11 +527,13 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let noticed = super::classification::noticed_messages(messages, current_bot_user_id);
 
     for msg in messages {
-        if router::should_skip_human_slash_message(
-            msg.author.bot,
-            &msg.content,
-            shared.known_slash_commands.get(),
-        ) {
+        if router::mentions_other_humans(msg, current_bot_user_id)
+            || router::should_skip_human_slash_message(
+                msg.author.bot,
+                &msg.content,
+                shared.known_slash_commands.get(),
+            )
+        {
             frontier.record_skipped(msg.id.get(), CatchUpClassification::NotAllowed, None);
             stats.record(CatchUpClassification::NotAllowed);
             continue;

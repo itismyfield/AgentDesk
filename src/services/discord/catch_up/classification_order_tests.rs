@@ -1028,6 +1028,78 @@ async fn phase2_unauthorized_human_is_not_enqueued() {
     );
 }
 
+async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
+    let root = scoped_runtime_root();
+    let shared = super::super::make_shared_data_for_tests();
+    shared.settings.write().await.owner_user_id = Some(HUMAN_ID);
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(8_776_001 + u64::from(phase2));
+    let bot_anchor = message_id_with_age(1, Duration::from_secs(720));
+    let aged_id = message_id_with_age(1, Duration::from_secs(660));
+    let mention_id = message_id_with_age(1, Duration::from_secs(30));
+    let plain_id = MessageId::new(mention_id.get() + 1);
+    let bot_mention_id = MessageId::new(mention_id.get() + 2);
+    write_checkpoint(root.path(), &provider, channel, bot_anchor.get());
+
+    let mut human = serenity::User::default();
+    human.id = serenity::UserId::new(UNAUTHORIZED_HUMAN_ID);
+    let mut bot = serenity::User::default();
+    bot.id = serenity::UserId::new(CURRENT_BOT_ID);
+    bot.bot = true;
+    let mut aged = discord_message(channel, aged_id, HUMAN_ID, false, "<@9003> old chat");
+    aged.mentions.push(human.clone());
+    let mut mention = discord_message(channel, mention_id, HUMAN_ID, false, "<@9003> human chat");
+    mention.mentions.push(human);
+    let plain = discord_message(channel, plain_id, HUMAN_ID, false, "run the normal request");
+    let mut bot_mention = discord_message(
+        channel,
+        bot_mention_id,
+        HUMAN_ID,
+        false,
+        "<@9001> run the bot request",
+    );
+    bot_mention.mentions.push(bot);
+    let mut messages = vec![bot_mention, plain, mention, aged];
+    let api = if phase2 {
+        messages.push(discord_message(
+            channel,
+            bot_anchor,
+            CURRENT_BOT_ID,
+            true,
+            "previous bot response",
+        ));
+        TestCatchUpApi::new(Vec::new()).with_phase2_messages(messages)
+    } else {
+        TestCatchUpApi::new(messages)
+    };
+
+    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+
+    let mailbox = super::super::mailbox_snapshot(&shared, channel).await;
+    let queued: Vec<_> = mailbox
+        .intervention_queue
+        .iter()
+        .map(|item| item.message_id)
+        .collect();
+    assert_eq!(queued, [plain_id, bot_mention_id], "phase2={phase2}");
+    assert!(api.dead_letters.lock().unwrap().is_empty());
+    assert_eq!(
+        shared.last_message_ids.get(&channel).map(|id| *id),
+        Some(bot_mention_id.get())
+    );
+    assert!(!shared.catch_up_retry_pending.contains_key(&channel));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_human_mentions_phase1() {
+    assert_catch_up_human_mentions_are_skipped(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_human_mentions_phase2() {
+    assert_catch_up_human_mentions_are_skipped(true).await;
+}
+
 // Without an owner, catch-up refuses allow-all and allow-listed humans like live
 // intake; each refusal is paired with an owner-only control on fresh state.
 // ---------------------------------------------------------------------------
