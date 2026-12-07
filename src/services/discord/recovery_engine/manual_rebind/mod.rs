@@ -18,6 +18,7 @@
 use super::manual_rebind_output_path::saved_output_path_for_rebind_resolution;
 use super::manual_rebind_override::upsert_rebind_session_id_override;
 use super::*;
+use crate::services::provider::session_probe::SessionLiveness;
 
 pub mod adoption;
 mod codex_tui_replay;
@@ -163,6 +164,8 @@ impl PendingRebindInflightRollback {
 /// claim policy (an existing live owner is reused, `watcher_spawned=false`,
 /// and still picks up the new inflight — not an error).
 mod live_bridge_guard;
+#[cfg(any(test, feature = "test-support"))]
+pub use live_bridge_guard::rebind_inflight_for_channel_with_liveness;
 pub use live_bridge_guard::{
     rebind_inflight_for_channel, rebind_inflight_for_channel_with_minimum_start_offset,
 };
@@ -177,6 +180,7 @@ async fn rebind_inflight_for_channel_inner(
     overrides: ManualRebindOverrides,
     minimum_initial_offset: Option<u64>,
     expected_episode: Option<&super::inflight::InflightEpisodePin>,
+    observe_liveness: impl FnOnce(&str) -> SessionLiveness + Send + 'static,
 ) -> Result<RebindOutcome, RebindError> {
     let discord_channel_id =
         watcher_claim::admit_channel(shared, provider, channel_id, &tmux_session_override).await?;
@@ -270,10 +274,10 @@ async fn rebind_inflight_for_channel_inner(
     // Only a pane tmux confirms alive may be rebound; a failed probe or another host is refused.
     // The retry sleeps up to 2s around tmux calls; keep it off the runtime workers.
     let probe_name = tmux_session_name.clone();
-    let observed = tokio::task::spawn_blocking(move || observe_liveness_with_retry(&probe_name))
+    let observed = tokio::task::spawn_blocking(move || observe_liveness(&probe_name))
         .await
-        .unwrap_or(crate::services::provider::session_probe::SessionLiveness::ProbeFailed);
-    if observed != crate::services::provider::session_probe::SessionLiveness::Alive {
+        .unwrap_or(SessionLiveness::ProbeFailed);
+    if observed != SessionLiveness::Alive {
         return Err(RebindError::TmuxNotAlive {
             tmux_session: tmux_session_name,
         });
