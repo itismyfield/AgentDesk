@@ -13,7 +13,7 @@ from tests.test_high_risk_recovery_path_filter import load_filters, pattern_to_r
 
 
 WORKFLOW = ".github/workflows/ci-pr.yml"
-WORKERS = ("base_compare", "rust_scope", "rust_tests", "pg15_owner_proof")
+WORKERS = ("base_compare", "rust_scope", "rust_tests", "test_non_lib", "pg15_owner_proof")
 EXECUTION_FILES = (
     "scripts/ci/nextest_ci.py",
     "scripts/ci/nextest-pr-worker.sh",

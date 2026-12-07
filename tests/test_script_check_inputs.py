@@ -148,7 +148,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertEqual(self.cli(GITHUB_EVENT_NAME=event), {})
 
     def test_unavailable_changes_results_run_every_bundle(self) -> None:
-        for result in ("", "failure", "skipped", "cancelled", "unknown", "Success"):
+        for result in ("", "failure", "skipped", "cancelled", "unknown", "Success", "full-sweep"):
             with self.subTest(result=result):
                 self.assertEqual(self.cli(SCRIPT_CHECK_CHANGES_RESULT=result), {})
 
@@ -191,10 +191,10 @@ class ScriptCheckInputSelection(unittest.TestCase):
         for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2"):
             job = jobs[job_id]
             self.assertEqual(job["needs"], "changes")
-            self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && !cancelled() }}")
+            self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
             run = next(step for step in job["steps"] if step.get("name") == "Run script checks")
             self.assertNotIn("if", run)
-            self.assertEqual(run["env"]["SCRIPT_CHECK_CHANGES_RESULT"], "${{ needs.changes.result }}")
+            self.assertEqual(run["env"]["SCRIPT_CHECK_CHANGES_RESULT"], "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}")
             self.assertEqual(run["env"]["SCRIPT_CHECK_CHANGED_FILES"],
                              "${{ needs.changes.outputs.script_check_files }}")
             self.assertNotIn("SCRIPT_CHECK_SELF_TESTS_ONLY", run["env"])
@@ -206,8 +206,12 @@ class ScriptCheckInputSelection(unittest.TestCase):
                        if step.get("run") == "./scripts/ci-script-checks.sh"]
             self.assertTrue(runners)
             for job, step in runners:
-                self.assertNotIn("if", job)
-                self.assertNotIn("needs", job)
+                if name == "ci-main.yml":
+                    self.assertEqual(job["needs"], "reuse_pr_sweep")
+                    self.assertEqual(job["if"], "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}")
+                else:
+                    self.assertNotIn("if", job)
+                    self.assertNotIn("needs", job)
                 self.assertNotIn("if", step)
                 env = step["env"]
                 self.assertEqual(env["GFP_EVENT_NAME"], "${{ github.event_name }}")
