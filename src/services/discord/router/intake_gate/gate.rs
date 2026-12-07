@@ -76,16 +76,20 @@ pub(in crate::services::discord) fn turn_message_rejection(
     known_slash_commands: Option<&std::collections::HashSet<String>>,
 ) -> Option<TurnMessageRejection> {
     use super::serenity::model::channel::MessageType::{InlineReply, Regular};
+    // Recovery advances its checkpoint for rejected mentions and commands.
+    if mentions_other_humans(message, current_bot_id) {
+        return Some(TurnMessageRejection::HumanMention);
+    }
+    if should_skip_human_slash_message(message.author.bot, &message.content, known_slash_commands) {
+        return Some(TurnMessageRejection::RegisteredSlash);
+    }
     if !matches!(message.kind, Regular | InlineReply) {
         return Some(TurnMessageRejection::SystemKind);
     }
     if Some(message.author.id.get()) == current_bot_id {
         return Some(TurnMessageRejection::SelfAuthored);
     }
-    if should_skip_human_slash_message(message.author.bot, &message.content, known_slash_commands) {
-        return Some(TurnMessageRejection::RegisteredSlash);
-    }
-    mentions_other_humans(message, current_bot_id).then_some(TurnMessageRejection::HumanMention)
+    None
 }
 
 pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity::UserId) -> bool {
