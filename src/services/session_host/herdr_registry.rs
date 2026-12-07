@@ -366,6 +366,13 @@ impl HerdrRegistry {
         })
     }
 
+    /// Read the stored pane through the registered endpoint that owns its location.
+    pub(super) fn execution_presence(&self, stored: &HostedExecution) -> Option<HostPresence> {
+        let location = stored.location.as_ref()?;
+        let host = self.host_for_execution(stored)?;
+        Some(host.presence(HostSessionRef::herdr_pane(&location.pane_id)))
+    }
+
     #[cfg(unix)]
     pub fn launch_host(&self) -> Option<&SocketHerdrLaunchHost> {
         self.launch.as_ref()
