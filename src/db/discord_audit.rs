@@ -47,7 +47,7 @@ fn is_lock_timeout(error: &sqlx::Error) -> bool {
 
 /// A clear can refine its initial partial outcome and resolved session target. Its actor stays fixed.
 pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, String> {
-    let first_error = match stage_once(pool, &event, None, true).await {
+    let first_error = match stage_once(pool, &event, None).await {
         Ok(()) => return Ok(StageOutcome::Staged),
         Err(error) => error,
     };
@@ -57,7 +57,7 @@ pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, Stri
         // The first statement may have committed before the connection failed.
         // Reuse the same event key so the retry cannot replace its actor or target.
         tracing::warn!(event_key = event.key, error = %first_error, "retrying Discord audit staging");
-        match stage_once(pool, &event, None, true).await {
+        match stage_once(pool, &event, None).await {
             Ok(()) => return Ok(StageOutcome::Staged),
             Err(retry_error) => retry_error,
         }
@@ -67,23 +67,10 @@ pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, Stri
         error = %final_error,
         "spilling Discord audit event to durable local spool"
     );
-    match spool_append(pool, &event).await {
-        Ok(()) => Ok(StageOutcome::Spooled),
-        Err(io_error) if is_lock_timeout(&final_error) => {
-            tracing::warn!(
-                event_key = event.key,
-                error = %io_error,
-                "local audit spool unavailable after lock timeout; retrying DB without timeout"
-            );
-            stage_once(pool, &event, None, false)
-                .await
-                .map(|()| StageOutcome::Staged)
-                .map_err(|unbounded_error| {
-                    format!("pg={final_error}; spool={io_error}; fallback_pg={unbounded_error}")
-                })
-        }
-        Err(io_error) => Err(format!("pg={final_error}; spool={io_error}")),
-    }
+    spool_append(pool, &event)
+        .await
+        .map(|()| StageOutcome::Spooled)
+        .map_err(|io_error| format!("pg={final_error}; spool={io_error}"))
 }
 
 struct StageRow<'a> {
@@ -122,7 +109,6 @@ async fn stage_once(
     pool: &PgPool,
     event: &Event<'_>,
     recorded_at: Option<DateTime<Utc>>,
-    bounded_lock: bool,
 ) -> Result<(), sqlx::Error> {
     stage_row(
         pool,
@@ -135,7 +121,6 @@ async fn stage_once(
             detail: &event.detail,
             recorded_at,
         },
-        bounded_lock,
     )
     .await
 }
@@ -152,34 +137,26 @@ async fn stage_owned(pool: &PgPool, entry: &SpooledEvent) -> Result<(), sqlx::Er
             detail: &entry.detail,
             recorded_at: Some(entry.recorded_at),
         },
-        true,
     )
     .await
 }
 
-async fn stage_row(
-    pool: &PgPool,
-    row: &StageRow<'_>,
-    bounded_lock: bool,
-) -> Result<(), sqlx::Error> {
-    let query = sqlx::query(STAGE_ROW_SQL)
+async fn stage_row(pool: &PgPool, row: &StageRow<'_>) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout = '1s'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(STAGE_ROW_SQL)
         .bind(row.key)
         .bind(row.entity_type)
         .bind(row.entity_id)
         .bind(row.action)
         .bind(row.actor)
         .bind(row.detail)
-        .bind(row.recorded_at);
-    if bounded_lock {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SET LOCAL lock_timeout = '1s'")
-            .execute(&mut *tx)
-            .await?;
-        query.execute(&mut *tx).await?;
-        tx.commit().await
-    } else {
-        query.execute(pool).await.map(|_| ())
-    }
+        .bind(row.recorded_at)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
 }
 
 /// One bounded batch. Removing pending rows and publishing them is one transaction.

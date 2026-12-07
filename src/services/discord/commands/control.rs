@@ -667,14 +667,10 @@ async fn clear_channel_session_state_with_audit(
     {
         return Ok(report);
     }
-    let audited_session_key = if let Some(audit) = audit.as_deref_mut() {
-        let resolved = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
-        let key = choose_clear_session_key(explicit_session_key, resolved);
-        audit.checkpoint(key.as_deref()).await;
-        key
-    } else {
-        None
-    };
+    if let Some(audit) = audit.as_deref_mut() {
+        // Stage only in-memory target info before queue discard so a sessions lock cannot block clear.
+        audit.checkpoint(explicit_session_key).await;
+    }
     // The clear commits here, in memory: no write below can restore what it discarded.
     let cleared = clear_channel_discarding_catch_up_backlog(shared, provider, channel_id).await;
     if cleared.removed_token.is_some() {
@@ -702,17 +698,11 @@ async fn clear_channel_session_state_with_audit(
         report.stop_unconfirmed = true;
     }
 
-    let session_key = match audited_session_key {
-        Some(key) => Some(key),
-        None => {
-            let resolved = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
-            let key = choose_clear_session_key(explicit_session_key, resolved);
-            if let (Some(audit), Some(session_key)) = (audit.as_deref_mut(), key.as_deref()) {
-                audit.record_session_key(session_key);
-            }
-            key
-        }
-    };
+    let resolved = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+    let session_key = choose_clear_session_key(explicit_session_key, resolved);
+    if let (Some(audit), Some(session_key)) = (audit.as_deref_mut(), session_key.as_deref()) {
+        audit.record_session_key(session_key);
+    }
     match session_key.as_deref() {
         Some(session_key) => {
             clear_teardown::forget_selector(shared, session_key, &mut report).await;

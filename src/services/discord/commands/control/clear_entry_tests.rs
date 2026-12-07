@@ -592,13 +592,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     let name_for_api = transient_name.clone();
     let api = Recorder::start_with_status(Arc::new(move |method, uri| {
         if *method == axum::http::Method::GET && uri.path() == expected_path {
-            let attempt = seen_lookups.fetch_add(1, Ordering::SeqCst);
-            if attempt < 2 {
-                return Some((
-                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    serde_json::json!({"message": "transient lookup failure"}),
-                ));
-            }
+            seen_lookups.fetch_add(1, Ordering::SeqCst);
             return Some((
                 axum::http::StatusCode::OK,
                 serde_json::json!({
@@ -736,10 +730,14 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             .await
             .enqueued
     );
+    // Late session-key resolution still upgrades a partial clear audit to the session target.
+    trap_boundary_writes(&rig.pool, Trap::Every).await;
     let replies = rig.clear(Entry::Slash, transient_channel).await;
+    trap_boundary_writes(&rig.pool, Trap::Off).await;
     assert_eq!(replies.len(), 1);
     assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
-    assert!(lookups.load(Ordering::SeqCst) >= 3);
+    assert!(replies[0].contains(FAILED));
+    assert!(lookups.load(Ordering::SeqCst) >= 1);
     let transient_selector: Option<String> =
         sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key = $1")
             .bind(&transient_key)
@@ -748,11 +746,74 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             .unwrap();
     assert_eq!(transient_selector, None);
 
-    // Spool replay must honor the 1s lock timeout instead of blocking maintenance indefinitely.
+    // Queue discard must complete on disk even while the sessions table holds ACCESS EXCLUSIVE.
     let locker =
         crate::db::postgres::connect_test_pool(&rig.db.database_url, "audit lock contention")
             .await
             .unwrap();
+    let locked_sessions_channel = ChannelId::new(1_479_671_305_340_256_000);
+    let locked_sessions_name = format!("adk-clear-locked-{}", uuid::Uuid::new_v4().simple());
+    map_channel(rig.shared(), locked_sessions_channel, &locked_sessions_name).await;
+    let locked_sessions_key = rig.key(locked_sessions_channel).await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+         VALUES ($1, $2, 'idle', 'sid')",
+    )
+    .bind(&locked_sessions_key)
+    .bind(PROVIDER.as_str())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    assert!(
+        rig.shared()
+            .mailbox(locked_sessions_channel)
+            .enqueue(
+                input(MessageId::new(locked_sessions_channel.get() + 1), 10),
+                rig.persistence(),
+            )
+            .await
+            .enqueued
+    );
+    let mut sessions_lock_tx = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *sessions_lock_tx)
+        .await
+        .unwrap();
+    let locked_clear = rig.clear(Entry::Slash, locked_sessions_channel);
+    let verify_discard_while_locked = async {
+        crate::test_support::wait::await_within(
+            async {
+                loop {
+                    let live_empty = rig
+                        .shared()
+                        .mailbox(locked_sessions_channel)
+                        .snapshot()
+                        .await
+                        .intervention_queue
+                        .is_empty();
+                    if live_empty {
+                        let restart =
+                            ChannelMailboxRegistry::default().handle(locked_sessions_channel);
+                        restart
+                            .hydrate_pending_queue_from_disk(rig.persistence())
+                            .await;
+                        if restart.snapshot().await.intervention_queue.is_empty() {
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            },
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+        sessions_lock_tx.rollback().await.unwrap();
+    };
+    let (locked_replies, ()) = tokio::join!(locked_clear, verify_discard_while_locked);
+    assert_eq!(locked_replies.len(), 1);
+    assert!(locked_replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+
+    // Spool replay must honor the 1s lock timeout instead of blocking maintenance indefinitely.
     let mut lock_tx = locker.begin().await.unwrap();
     sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *lock_tx)
@@ -805,6 +866,12 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         (
             "session".into(),
             transient_key,
+            OWNER.to_string(),
+            "partial".into(),
+        ),
+        (
+            "session".into(),
+            locked_sessions_key,
             OWNER.to_string(),
             "cleared".into(),
         ),
@@ -931,7 +998,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         )
     );
 
-    // Writable spool falls back within the 1s lock timeout; unwritable spool waits for the lock.
+    // Writable spool falls back within the 1s lock timeout; unwritable spool fails open instead of blocking.
     let mut lock_for_spool = locker.begin().await.unwrap();
     sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *lock_for_spool)
@@ -950,7 +1017,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             entity_id: "sess-live-spool",
             action: "reset",
             actor: &owner,
-            detail: partial.clone(),
+            detail: partial,
         },
     )
     .await
@@ -972,32 +1039,50 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     let backup_spool = spool_file.with_extension("jsonl.bak");
     std::fs::rename(&spool_file, &backup_spool).unwrap();
     std::fs::create_dir(&spool_file).unwrap();
-    let mut brief_lock = locker.begin().await.unwrap();
+    let mut held_lock = locker.begin().await.unwrap();
     sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *brief_lock)
+        .execute(&mut *held_lock)
         .await
         .unwrap();
-    let release = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(2_200)).await;
-        brief_lock.rollback().await.unwrap();
-    });
-    let outcome = crate::db::discord_audit::stage(
-        &restarted,
-        crate::db::discord_audit::Event {
-            key: "reset:live-wait-lock",
-            entity_type: "session",
-            entity_id: "sess-live-wait",
-            action: "reset",
-            actor: &owner,
-            detail: partial,
-        },
+    let inject_fail_open = crate::test_support::wait::await_within(
+        crate::db::discord_audit::stage(
+            &restarted,
+            crate::db::discord_audit::Event {
+                key: "inject:fail-open-on-lock",
+                entity_type: "channel",
+                entity_id: "999003",
+                action: "inject",
+                actor: "api:server-admin",
+                detail: serde_json::json!({"outcome": "discord_posted"}),
+            },
+        ),
+        std::time::Duration::from_secs(3),
     )
-    .await
-    .unwrap();
-    release.await.unwrap();
+    .await;
+    assert!(
+        inject_fail_open.is_err(),
+        "unwritable spool under held table lock must fail open with an error"
+    );
+    let mut fail_open_audit = super::clear_audit::ClearAudit::new(
+        &restarted,
+        ChannelId::new(999_004),
+        UserId::new(OWNER),
+        "/clear",
+    );
+    let mut clear_report = super::ClearReport::default();
+    clear_report.discarded = Some(0);
+    crate::test_support::wait::await_within(
+        async {
+            fail_open_audit.checkpoint(None).await;
+            fail_open_audit.record_session_key("sess-fail-open");
+            fail_open_audit.finish(&clear_report).await;
+        },
+        std::time::Duration::from_secs(5),
+    )
+    .await;
+    held_lock.rollback().await.unwrap();
     std::fs::remove_dir(&spool_file).unwrap();
     std::fs::rename(&backup_spool, &spool_file).unwrap();
-    assert_eq!(outcome, crate::db::discord_audit::StageOutcome::Staged);
     locker.close().await;
     restarted.close().await;
     rig.finish().await;

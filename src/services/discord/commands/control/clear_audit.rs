@@ -58,6 +58,7 @@ pub(super) struct ClearAudit<'a> {
     actor: String,
     command: &'static str,
     session_key: Option<String>,
+    target_upgraded: bool,
     #[cfg(unix)]
     hosted_session_id: Option<i64>,
 }
@@ -76,6 +77,7 @@ impl<'a> ClearAudit<'a> {
             actor: actor.get().to_string(),
             command,
             session_key: None,
+            target_upgraded: false,
             #[cfg(unix)]
             hosted_session_id: None,
         }
@@ -85,13 +87,17 @@ impl<'a> ClearAudit<'a> {
     /// a partial outcome until the clear confirms its result.
     pub(super) async fn checkpoint(&mut self, session_key: Option<&str>) {
         self.session_key = session_key.map(str::to_owned);
+        self.target_upgraded = false;
         if let Err(error) = self.stage("partial").await {
             tracing::error!(audit_key = self.key, %error, "could not stage clear audit checkpoint");
         }
     }
 
     pub(super) fn record_session_key(&mut self, session_key: &str) {
-        self.session_key = Some(session_key.to_owned());
+        if self.session_key.as_deref() != Some(session_key) {
+            self.session_key = Some(session_key.to_owned());
+            self.target_upgraded = true;
+        }
     }
 
     #[cfg(unix)]
@@ -177,7 +183,7 @@ impl<'a> ClearAudit<'a> {
     }
 
     pub(super) async fn finish(mut self, report: &ClearReport) {
-        let target_upgraded = self.refresh_hosted_session_key().await;
+        let target_upgraded = self.refresh_hosted_session_key().await || self.target_upgraded;
         let outcome = if !cleanup_unconfirmed(report) {
             Some("cleared")
         } else if target_upgraded {
