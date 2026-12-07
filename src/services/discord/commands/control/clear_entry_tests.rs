@@ -931,7 +931,47 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         )
     );
 
-    // Live stage waits for a brief table lock instead of failing early at the spool's 1s timeout.
+    // Writable spool falls back within the 1s lock timeout; unwritable spool waits for the lock.
+    let mut lock_for_spool = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock_for_spool)
+        .await
+        .unwrap();
+    let release_spool = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(2_200)).await;
+        lock_for_spool.rollback().await.unwrap();
+    });
+    let spooled_started = std::time::Instant::now();
+    let spooled_outcome = crate::db::discord_audit::stage(
+        &restarted,
+        crate::db::discord_audit::Event {
+            key: "reset:live-spool-on-lock",
+            entity_type: "session",
+            entity_id: "sess-live-spool",
+            action: "reset",
+            actor: &owner,
+            detail: partial.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        spooled_outcome,
+        crate::db::discord_audit::StageOutcome::Spooled
+    );
+    assert!(
+        spooled_started.elapsed() < std::time::Duration::from_millis(1_900),
+        "live stage with writable spool must spill within lock timeout, took {:?}",
+        spooled_started.elapsed()
+    );
+    release_spool.await.unwrap();
+    crate::db::discord_audit::publish_pending(&restarted, Some("reset:live-spool-on-lock"))
+        .await
+        .unwrap();
+
+    let backup_spool = spool_file.with_extension("jsonl.bak");
+    std::fs::rename(&spool_file, &backup_spool).unwrap();
+    std::fs::create_dir(&spool_file).unwrap();
     let mut brief_lock = locker.begin().await.unwrap();
     sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *brief_lock)
@@ -955,6 +995,8 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .await
     .unwrap();
     release.await.unwrap();
+    std::fs::remove_dir(&spool_file).unwrap();
+    std::fs::rename(&backup_spool, &spool_file).unwrap();
     assert_eq!(outcome, crate::db::discord_audit::StageOutcome::Staged);
     locker.close().await;
     restarted.close().await;

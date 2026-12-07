@@ -73,7 +73,9 @@ pub(super) async fn clear(
         }
     };
     if let Some(audit) = audit {
-        audit.checkpoint_hosted(row.session_id()).await;
+        audit
+            .checkpoint_hosted(row.session_id(), row.session_key())
+            .await;
     }
     if let Some(candidate) = candidate.as_ref() {
         root_replaced::remember_candidate(candidate);

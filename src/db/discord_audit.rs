@@ -37,25 +37,53 @@ struct SpooledEvent {
     recorded_at: DateTime<Utc>,
 }
 
+fn is_lock_timeout(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|db_error| db_error.code())
+        .as_deref()
+        == Some("55P03")
+}
+
 /// A clear can refine its initial partial outcome and resolved session target. Its actor stays fixed.
 pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, String> {
-    if let Err(error) = stage_once(pool, &event, None).await {
+    let first_error = match stage_once(pool, &event, None, true).await {
+        Ok(()) => return Ok(StageOutcome::Staged),
+        Err(error) => error,
+    };
+    let final_error = if is_lock_timeout(&first_error) {
+        first_error
+    } else {
         // The first statement may have committed before the connection failed.
         // Reuse the same event key so the retry cannot replace its actor or target.
-        tracing::warn!(event_key = event.key, %error, "retrying Discord audit staging");
-        if let Err(retry_error) = stage_once(pool, &event, None).await {
+        tracing::warn!(event_key = event.key, error = %first_error, "retrying Discord audit staging");
+        match stage_once(pool, &event, None, true).await {
+            Ok(()) => return Ok(StageOutcome::Staged),
+            Err(retry_error) => retry_error,
+        }
+    };
+    tracing::warn!(
+        event_key = event.key,
+        error = %final_error,
+        "spilling Discord audit event to durable local spool"
+    );
+    match spool_append(pool, &event).await {
+        Ok(()) => Ok(StageOutcome::Spooled),
+        Err(io_error) if is_lock_timeout(&final_error) => {
             tracing::warn!(
                 event_key = event.key,
-                error = %retry_error,
-                "spilling Discord audit event to durable local spool"
+                error = %io_error,
+                "local audit spool unavailable after lock timeout; retrying DB without timeout"
             );
-            spool_append(pool, &event)
+            stage_once(pool, &event, None, false)
                 .await
-                .map_err(|io_error| format!("pg={retry_error}; spool={io_error}"))?;
-            return Ok(StageOutcome::Spooled);
+                .map(|()| StageOutcome::Staged)
+                .map_err(|unbounded_error| {
+                    format!("pg={final_error}; spool={io_error}; fallback_pg={unbounded_error}")
+                })
         }
+        Err(io_error) => Err(format!("pg={final_error}; spool={io_error}")),
     }
-    Ok(StageOutcome::Staged)
 }
 
 struct StageRow<'a> {
@@ -94,6 +122,7 @@ async fn stage_once(
     pool: &PgPool,
     event: &Event<'_>,
     recorded_at: Option<DateTime<Utc>>,
+    bounded_lock: bool,
 ) -> Result<(), sqlx::Error> {
     stage_row(
         pool,
@@ -106,7 +135,7 @@ async fn stage_once(
             detail: &event.detail,
             recorded_at,
         },
-        false,
+        bounded_lock,
     )
     .await
 }
@@ -300,17 +329,13 @@ async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Result<Vec<String>, sq
                 flushed_ids.insert(entry.spool_id);
             }
             Err(error) => {
-                let is_lock_timeout = error
-                    .as_database_error()
-                    .and_then(|db_error| db_error.code())
-                    .as_deref()
-                    == Some("55P03");
+                let timed_out = is_lock_timeout(&error);
                 tracing::warn!(
                     event_key = entry.key,
                     %error,
                     "deferred Discord audit spool entry still blocked"
                 );
-                if is_lock_timeout {
+                if timed_out {
                     lock_timeout = Some(error);
                     break;
                 }

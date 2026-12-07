@@ -35,16 +35,7 @@ impl ClearCommand {
             )
             .await;
         };
-        let mut audit = ClearAudit {
-            pool,
-            key: format!("reset:{}", uuid::Uuid::new_v4()),
-            channel: channel.get().to_string(),
-            actor: actor.get().to_string(),
-            command,
-            session_key: None,
-            #[cfg(unix)]
-            hosted_session_id: None,
-        };
+        let mut audit = ClearAudit::new(pool, channel, actor, command);
         let report = super::clear_channel_session_state_with_audit(
             http,
             &data.shared,
@@ -71,7 +62,25 @@ pub(super) struct ClearAudit<'a> {
     hosted_session_id: Option<i64>,
 }
 
-impl ClearAudit<'_> {
+impl<'a> ClearAudit<'a> {
+    pub(super) fn new(
+        pool: &'a PgPool,
+        channel: ChannelId,
+        actor: UserId,
+        command: &'static str,
+    ) -> Self {
+        Self {
+            pool,
+            key: format!("reset:{}", uuid::Uuid::new_v4()),
+            channel: channel.get().to_string(),
+            actor: actor.get().to_string(),
+            command,
+            session_key: None,
+            #[cfg(unix)]
+            hosted_session_id: None,
+        }
+    }
+
     /// Cleanup can be interrupted after this commit. Preserve the request and target with
     /// a partial outcome until the clear confirms its result.
     pub(super) async fn checkpoint(&mut self, session_key: Option<&str>) {
@@ -86,10 +95,13 @@ impl ClearAudit<'_> {
     }
 
     #[cfg(unix)]
-    pub(super) async fn checkpoint_hosted(&mut self, session_id: i64) {
+    pub(super) async fn checkpoint_hosted(&mut self, session_id: i64, session_key: Option<&str>) {
         self.hosted_session_id = Some(session_id);
-        let key = self.lookup_hosted_session_key(session_id).await;
-        self.checkpoint(key.as_deref()).await;
+        let resolved = match session_key {
+            Some(key) => Some(key.to_owned()),
+            None => self.lookup_hosted_session_key(session_id).await,
+        };
+        self.checkpoint(resolved.as_deref()).await;
     }
 
     #[cfg(unix)]
@@ -164,7 +176,7 @@ impl ClearAudit<'_> {
         false
     }
 
-    async fn finish(mut self, report: &ClearReport) {
+    pub(super) async fn finish(mut self, report: &ClearReport) {
         let target_upgraded = self.refresh_hosted_session_key().await;
         let outcome = if !cleanup_unconfirmed(report) {
             Some("cleared")
