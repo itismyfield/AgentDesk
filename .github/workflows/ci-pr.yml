@@ -748,10 +748,12 @@ jobs:
       full_workers: ${{ steps.plan.outputs.full_workers }}
     if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}
     runs-on: >-
-      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-latest"]') }}
+      (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
+      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-latest"]') }}
     # Timeout, permissions and checkout depth stay equal to CI Main's rust_build, which hardening compares.
     timeout-minutes: 100
     permissions:
@@ -830,6 +832,10 @@ jobs:
           BASH_ENV: /dev/null
           GH_TOKEN: ${{ github.token }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ADK_CI_PR_WORKERS: ${{ vars.ADK_CI_PR_WORKERS }}
+          ADK_CI_WORKER_MODE: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.ADK_CI_WORKER_MODE || 'mixed') || 'hosted' }}
+          ADK_CI_HOSTED_WORKERS: ${{ vars.ADK_CI_HOSTED_WORKERS }}
+          ADK_CI_WSL_WORKERS: ${{ vars.ADK_CI_WSL_WORKERS }}
         run: |
           set -euo pipefail
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
@@ -971,12 +977,15 @@ jobs:
     name: Rust tests (worker ${{ matrix.worker }})
     needs: [changes, rust_build]
     if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: >-
+      ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
+      matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-latest"]') }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        worker: ${{ fromJSON(needs.rust_build.outputs.scope_workers) }}
+        include: ${{ fromJSON(needs.rust_build.outputs.scope_workers) }}
     env:
       RUST_BACKTRACE: 1
       POSTGRES_TEST_ADMIN_DB: postgres
@@ -1032,12 +1041,15 @@ jobs:
       ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
       (needs.rust_scope.result == 'success' ||
       (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: >-
+      ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
+      matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-latest"]') }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        worker: ${{ fromJSON(needs.rust_build.outputs.full_workers) }}
+        include: ${{ fromJSON(needs.rust_build.outputs.full_workers) }}
     env:
       RUST_BACKTRACE: 1
       POSTGRES_TEST_ADMIN_DB: postgres
@@ -1215,7 +1227,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 848002627c31b8d665a0b1488a436ba1c7df2eedbcfd3a67cd3f14f6105a8000
-          pin scripts/check-ci-runner-hardening.sh 22081596360fd423c8e92ea9f89c5e9adb2f48fc764c4b84e4f861178bb95380
+          pin scripts/check-ci-runner-hardening.sh 888722de3c7869f52260bfeaeeaad59e8ceb0af09566dfd127ec502693637b38
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Judge required checks
@@ -1540,7 +1552,7 @@ jobs:
     name: Script checks runner
     needs: changes
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1729,7 +1741,7 @@ jobs:
     name: Script checks runner (guards)
     needs: changes
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -1768,7 +1780,7 @@ jobs:
     name: Script checks runner (census)
     needs: changes
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -1807,7 +1819,7 @@ jobs:
     name: Script checks runner (contracts)
     needs: changes
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -1863,7 +1875,7 @@ jobs:
     name: Script checks runner (contracts2)
     needs: changes
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
