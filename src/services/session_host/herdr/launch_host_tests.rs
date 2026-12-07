@@ -666,7 +666,6 @@ async fn a_recorded_relay_is_evidence_for_its_pane_and_is_never_a_lone_shell() {
     let (before_wrapper, _) = relay.command().split_once("/bin/sh -c ").unwrap();
     assert!(!before_wrapper.contains("AGENTDESK_BINDING_CONTEXT="));
     assert!(!before_wrapper.contains("AGENTDESK_AGY_ACP_RELAY_SPEC="));
-    let launched_at = SystemTime::now();
     let mut pane = tokio::process::Command::new("/bin/sh")
         .args([
             "-c",
@@ -691,6 +690,8 @@ async fn a_recorded_relay_is_evidence_for_its_pane_and_is_never_a_lone_shell() {
         root, child,
         "the relay must leave the pane's root shell alive"
     );
+    // Use the same kernel clock conversion for the two freshly spawned processes.
+    let launched_at = HostOs.start(root).unwrap().wall_clock;
 
     let incarnation = PreparedIncarnation::create(BindingContext {
         schema: 1,
