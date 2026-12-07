@@ -42,6 +42,7 @@ struct Heartbeats {
 struct HeartbeatSample {
     started_at: DateTime<Utc>,
     last_heartbeat_at: DateTime<Utc>,
+    valid_for_secs: f64,
 }
 
 impl Heartbeats {
@@ -58,7 +59,8 @@ impl Heartbeats {
                 self.has_fresh_sample &= sample.last_heartbeat_at == previous.last_heartbeat_at;
                 return false;
             }
-            recovered = self.has_fresh_sample;
+            let gap = sample.last_heartbeat_at - previous.last_heartbeat_at;
+            recovered = self.has_fresh_sample && gap.as_seconds_f64() <= previous.valid_for_secs;
         }
         self.last_sample = Some(sample);
         self.has_fresh_sample = true;
@@ -246,12 +248,15 @@ async fn preferred_heartbeat(
 ) -> Result<Option<HeartbeatSample>, sqlx::Error> {
     // A waiting lock for this boot proves that the preferred node can take over.
     sqlx::query_as(
-        r#"SELECT n.started_at, n.last_heartbeat_at
+        r#"SELECT n.started_at, n.last_heartbeat_at, freshness.valid_for_secs
            FROM worker_nodes n
+           CROSS JOIN LATERAL (
+               SELECT GREATEST(1, COALESCE(2 * jsonb_path_query_first(n.capabilities,
+                   '$.cluster_heartbeat_interval_secs ? (@.type() == "number")')::DOUBLE PRECISION,
+                   $3::BIGINT)) AS valid_for_secs
+           ) freshness
           WHERE n.instance_id = $1 AND n.status = 'online'
-            AND EXTRACT(EPOCH FROM (NOW() - n.last_heartbeat_at)) <= GREATEST($3::BIGINT,
-                2 * jsonb_path_query_first(n.capabilities,
-                    '$.cluster_heartbeat_interval_secs ? (@.type() == "number")')::DOUBLE PRECISION)
+            AND EXTRACT(EPOCH FROM (NOW() - n.last_heartbeat_at)) <= freshness.valid_for_secs
             AND EXISTS (
                  SELECT 1 FROM pg_locks l
                    JOIN pg_stat_activity a ON a.pid = l.pid
