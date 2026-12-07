@@ -533,6 +533,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             shared.known_slash_commands.get(),
             evidence.allowed_bot_ids,
             evidence.announce_resolution,
+            evidence.notify_resolution,
         );
         if let Some(reason) = rejection {
             use router::TurnMessageRejection::{

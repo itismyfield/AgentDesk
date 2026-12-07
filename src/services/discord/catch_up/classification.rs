@@ -1,5 +1,5 @@
 use super::health::UtilityBotUserIdResolution;
-use super::router::{TurnMessageRejection, is_known_turn_bot, turn_message_rejection};
+use super::router::{TurnBotIds, TurnMessageRejection, turn_message_rejection};
 
 pub(super) fn catch_up_turn_rejection(
     message: &poise::serenity_prelude::Message,
@@ -7,12 +7,17 @@ pub(super) fn catch_up_turn_rejection(
     commands: Option<&std::collections::HashSet<String>>,
     allowed_bot_ids: &[u64],
     announce: UtilityBotUserIdResolution,
+    notify: UtilityBotUserIdResolution,
 ) -> (Option<TurnMessageRejection>, bool) {
     let rejection = turn_message_rejection(
         message,
         current_bot_id,
         commands,
-        is_known_turn_bot(allowed_bot_ids, announce.user_id(), message.author.id.get()),
+        TurnBotIds {
+            allowed: allowed_bot_ids,
+            announce: announce.user_id(),
+            notify: notify.user_id(),
+        },
     );
     // An unresolved announce bot may carry a false Discord bot flag.
     if matches!(announce, UtilityBotUserIdResolution::Unavailable)
@@ -206,7 +211,12 @@ fn disposition_for_utility_ids(
     notify_bot_id: Option<u64>,
     author_is_authorized: bool,
 ) -> CatchUpDisposition {
-    let is_allowed_automation = is_known_turn_bot(allowed_bot_ids, announce_bot_id, msg.author_id);
+    let is_allowed_automation = TurnBotIds {
+        allowed: allowed_bot_ids,
+        announce: announce_bot_id,
+        notify: notify_bot_id,
+    }
+    .is_known_sender(msg.author_id);
     if msg.deferred_human_rejection && !is_allowed_automation {
         return CatchUpDisposition {
             outcome: CatchUpClassification::NotAllowed,

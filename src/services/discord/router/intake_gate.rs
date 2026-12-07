@@ -20,7 +20,7 @@ mod reply_context;
 pub(super) mod stale_turn;
 
 pub(in crate::services::discord) use gate::{
-    TurnMessageRejection, is_known_turn_bot, turn_message_rejection,
+    TurnBotIds, TurnMessageRejection, turn_message_rejection,
 };
 
 use gate::{
@@ -336,16 +336,17 @@ pub(in crate::services::discord) async fn handle_event(
             };
             let announce_bot_id = announce_resolution.user_id();
             let settings_snapshot = { data.shared.settings.read().await.clone() };
-            let is_allowed_bot_sender = is_known_turn_bot(
-                &settings_snapshot.allowed_bot_ids,
-                announce_bot_id,
-                new_message.author.id.get(),
-            );
+            let bot_ids = TurnBotIds {
+                allowed: &settings_snapshot.allowed_bot_ids,
+                announce: announce_bot_id,
+                notify: notify_resolution.user_id(),
+            };
+            let is_allowed_bot_sender = bot_ids.is_known_sender(new_message.author.id.get());
             if let Some(reason) = turn_message_rejection(
                 new_message,
                 Some(current_bot_id.get()),
                 data.shared.known_slash_commands.get(),
-                is_allowed_bot_sender,
+                bot_ids,
             ) {
                 tracing::info!(
                     ?reason,

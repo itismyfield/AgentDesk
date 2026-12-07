@@ -1022,28 +1022,38 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let mention_id = message_id_with_age(1, Duration::from_secs(30));
     let plain_id = MessageId::new(mention_id.get() + 1);
     let bot_mention_id = MessageId::new(mention_id.get() + 2);
-    let announce_id = MessageId::new(mention_id.get() + 3);
-    let allowed_id = MessageId::new(mention_id.get() + 4);
+    let allowed_mention_id = MessageId::new(mention_id.get() + 3);
+    let notify_mention_id = MessageId::new(mention_id.get() + 4);
+    let announce_id = MessageId::new(mention_id.get() + 5);
+    let allowed_id = MessageId::new(mention_id.get() + 6);
     write_checkpoint(root.path(), &provider, channel, bot_anchor.get());
 
     let mut human = serenity::User::default();
     human.id = serenity::UserId::new(UNAUTHORIZED_HUMAN_ID);
-    let mut bot = serenity::User::default();
-    bot.id = serenity::UserId::new(ANNOUNCE_BOT_ID);
-    bot.bot = true;
     let mut aged = discord_message(channel, aged_id, HUMAN_ID, false, "<@9003> old chat");
     aged.mentions.push(human.clone());
     let mut mention = discord_message(channel, mention_id, HUMAN_ID, false, "<@9003> human chat");
     mention.mentions.push(human.clone());
     let plain = discord_message(channel, plain_id, HUMAN_ID, false, "run the normal request");
-    let mut bot_mention = discord_message(
-        channel,
-        bot_mention_id,
-        HUMAN_ID,
-        false,
-        &format!("<@{ANNOUNCE_BOT_ID}> run the bot request"),
-    );
-    bot_mention.mentions.push(bot);
+    let targets = [
+        (ANNOUNCE_BOT_ID, bot_mention_id),
+        (INFO_BOT_ID, allowed_mention_id),
+        (NOTIFY_BOT_ID, notify_mention_id),
+    ];
+    let reply = |(author, id): (u64, MessageId)| {
+        let mut bot = serenity::User::default();
+        bot.id = serenity::UserId::new(author);
+        let mut message = discord_message(
+            channel,
+            id,
+            HUMAN_ID,
+            false,
+            &format!("<@{author}> run this"),
+        );
+        message.kind = serenity::model::channel::MessageType::InlineReply;
+        message.mentions.push(bot);
+        message
+    };
     let mut announce = discord_message(
         channel,
         announce_id,
@@ -1062,7 +1072,9 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         message.kind = serenity::model::channel::MessageType::InlineReply;
         message.mentions.push(human.clone());
     }
-    let mut messages = vec![allowed, announce, bot_mention, plain, mention, aged];
+    let mut messages = vec![allowed, announce];
+    messages.extend(targets.into_iter().rev().map(reply));
+    messages.extend([plain, mention, aged]);
     let api = if phase2 {
         messages.push(discord_message(
             channel,
@@ -1075,7 +1087,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     } else {
         TestCatchUpApi::new(messages)
     }
-    .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), None);
+    .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
 
     run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
 
@@ -1087,7 +1099,14 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         .collect();
     assert_eq!(
         queued,
-        [plain_id, bot_mention_id, announce_id, allowed_id],
+        [
+            plain_id,
+            bot_mention_id,
+            allowed_mention_id,
+            notify_mention_id,
+            announce_id,
+            allowed_id,
+        ],
         "phase2={phase2}"
     );
     assert!(api.dead_letters.lock().unwrap().is_empty());

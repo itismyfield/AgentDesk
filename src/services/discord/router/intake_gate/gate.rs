@@ -69,12 +69,29 @@ pub(in crate::services::discord) enum TurnMessageRejection {
     HumanMention,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(in crate::services::discord) struct TurnBotIds<'a> {
+    pub allowed: &'a [u64],
+    pub announce: Option<u64>,
+    pub notify: Option<u64>,
+}
+
+impl TurnBotIds<'_> {
+    pub(in crate::services::discord) fn is_known_sender(self, id: u64) -> bool {
+        self.allowed.contains(&id) || self.announce == Some(id)
+    }
+
+    fn is_known_target(self, id: u64) -> bool {
+        self.is_known_sender(id) || self.notify == Some(id)
+    }
+}
+
 /// Applies the same raw Discord message policy before live delivery or recovery.
 pub(in crate::services::discord) fn turn_message_rejection(
     message: &serenity::Message,
     current_bot_id: Option<u64>,
     known_slash_commands: Option<&std::collections::HashSet<String>>,
-    known_bot_sender: bool,
+    bot_ids: TurnBotIds<'_>,
 ) -> Option<TurnMessageRejection> {
     use super::serenity::model::channel::MessageType::{InlineReply, Regular};
     if !matches!(message.kind, Regular | InlineReply) {
@@ -83,13 +100,14 @@ pub(in crate::services::discord) fn turn_message_rejection(
     if Some(message.author.id.get()) == current_bot_id {
         return Some(TurnMessageRejection::SelfAuthored);
     }
-    if message.author.bot || known_bot_sender {
+    if message.author.bot || bot_ids.is_known_sender(message.author.id.get()) {
         return None;
     }
     if should_skip_human_slash_message(&message.content, known_slash_commands) {
         return Some(TurnMessageRejection::RegisteredSlash);
     }
-    mentions_other_humans(message, current_bot_id).then_some(TurnMessageRejection::HumanMention)
+    mentions_other_humans(message, current_bot_id, bot_ids)
+        .then_some(TurnMessageRejection::HumanMention)
 }
 
 pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity::UserId) -> bool {
@@ -98,11 +116,15 @@ pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity
 }
 
 /// Discord also lists the authors of replies here; bot reply targets remain eligible.
-fn mentions_other_humans(message: &serenity::Message, current_bot_user_id: Option<u64>) -> bool {
-    message
-        .mentions
-        .iter()
-        .any(|user| !user.bot && Some(user.id.get()) != current_bot_user_id)
+fn mentions_other_humans(
+    message: &serenity::Message,
+    current_bot_user_id: Option<u64>,
+    bot_ids: TurnBotIds<'_>,
+) -> bool {
+    message.mentions.iter().any(|user| {
+        let id = user.id.get();
+        !user.bot && Some(id) != current_bot_user_id && !bot_ids.is_known_target(id)
+    })
 }
 
 pub(super) fn should_skip_for_missing_required_mention(
@@ -128,14 +150,6 @@ pub(super) fn strip_leading_bot_mention(text: &str) -> String {
 
 pub(super) fn should_start_attachment_only_turn(text: &str, saved_attachment_count: usize) -> bool {
     saved_attachment_count > 0 && strip_leading_bot_mention(text).trim().is_empty()
-}
-
-pub(in crate::services::discord) fn is_known_turn_bot(
-    allowed_bot_ids: &[u64],
-    announce_bot_id: Option<u64>,
-    author_id: u64,
-) -> bool {
-    allowed_bot_ids.contains(&author_id) || announce_bot_id.is_some_and(|id| id == author_id)
 }
 
 /// Admission decision at the live-intake queue boundary, evaluated before any
@@ -240,32 +254,67 @@ mod tests {
             message.content = text.into();
             message.author.bot = false;
             assert_eq!(
-                turn_message_rejection(&message, None, Some(&commands), false).is_some(),
+                turn_message_rejection(&message, None, Some(&commands), TurnBotIds::default())
+                    .is_some(),
                 expected,
                 "{text}"
             );
-            assert!(turn_message_rejection(&message, None, None, false).is_none());
+            assert!(turn_message_rejection(&message, None, None, TurnBotIds::default()).is_none());
             message.author.bot = true;
-            assert!(turn_message_rejection(&message, None, Some(&commands), false).is_none());
+            assert!(
+                turn_message_rejection(&message, None, Some(&commands), TurnBotIds::default())
+                    .is_none()
+            );
         }
         let mut person = serenity::User::default();
         person.id = serenity::UserId::new(43);
         message.mentions.push(person);
         message.kind = serenity::model::channel::MessageType::InlineReply;
-        assert!(turn_message_rejection(&message, None, None, false).is_none());
+        assert!(turn_message_rejection(&message, None, None, TurnBotIds::default()).is_none());
         assert!(matches!(
-            turn_message_rejection(&message, Some(42), None, false),
+            turn_message_rejection(&message, Some(42), None, TurnBotIds::default()),
             Some(TurnMessageRejection::SelfAuthored)
         ));
         message.author.bot = false;
-        assert!(turn_message_rejection(&message, None, None, true).is_none());
+        for bot_ids in [
+            TurnBotIds {
+                announce: Some(42),
+                ..Default::default()
+            },
+            TurnBotIds {
+                allowed: &[43],
+                ..Default::default()
+            },
+            TurnBotIds {
+                announce: Some(43),
+                ..Default::default()
+            },
+            TurnBotIds {
+                notify: Some(43),
+                ..Default::default()
+            },
+        ] {
+            assert!(turn_message_rejection(&message, None, None, bot_ids).is_none());
+        }
         assert!(matches!(
-            turn_message_rejection(&message, None, None, false),
+            turn_message_rejection(
+                &message,
+                None,
+                None,
+                TurnBotIds {
+                    notify: Some(42),
+                    ..Default::default()
+                }
+            ),
+            Some(TurnMessageRejection::HumanMention)
+        ));
+        assert!(matches!(
+            turn_message_rejection(&message, None, None, TurnBotIds::default()),
             Some(TurnMessageRejection::HumanMention)
         ));
         message.kind = serenity::model::channel::MessageType::ThreadCreated;
         assert!(matches!(
-            turn_message_rejection(&message, None, None, false),
+            turn_message_rejection(&message, None, None, TurnBotIds::default()),
             Some(TurnMessageRejection::SystemKind)
         ));
     }

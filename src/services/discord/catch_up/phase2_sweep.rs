@@ -355,6 +355,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             shared.known_slash_commands.get(),
             evidence.allowed_bot_ids_phase2,
             evidence.announce_resolution_phase2,
+            evidence.notify_resolution_phase2,
         );
         if let Some(reason) = rejection {
             use router::TurnMessageRejection::{HumanMention, RegisteredSlash};
