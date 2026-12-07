@@ -5,17 +5,20 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::OWNER_ADOPTS_FOR_TEST as ADOPTS;
 use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
 use crate::services::provider::ProviderKind;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode},
+    response::IntoResponse,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
+use tokio::sync::{Notify, Semaphore};
 use tower::ServiceExt;
 
 pub(super) const ENVELOPE: &str =
@@ -36,11 +39,54 @@ struct Fixture {
     rest: crate::services::discord::RestGuardForTest,
     backend: Arc<AtomicUsize>,
     enqueue: Arc<AtomicUsize>,
+    discord_posts: Arc<AtomicUsize>,
+    fail_posts: Arc<AtomicBool>,
+    failed_post_started: Arc<Notify>,
+    release_failed_post: Arc<Semaphore>,
 }
 
 impl Fixture {
     async fn new(channel: u64, legacy: bool) -> Self {
+        Self::with_server_token(channel, legacy, None).await
+    }
+
+    async fn announce(channel: u64, token: &str) -> (crate::config::TestRuntimeRootGuard, Self) {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        crate::services::discord::agentdesk_config::write_bindings_for_test(
+            root.path(),
+            json!([{
+                "id":"imessage-notice-agent", "name":"Notice", "provider":"claude",
+                "channels":{"claude":{"id":channel.to_string()}}
+            },{
+                "id":"imessage-sender", "name":"Sender", "provider":"claude",
+                "channels":{"claude":{"id":(channel + 100).to_string()}}
+            }]),
+        );
+        let fixture = Self::with_server_token(channel, false, Some(token)).await;
+        (root, fixture)
+    }
+
+    async fn post_announce(&self, token: &str, message: &str) -> axum::response::Response {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/agents/imessage-notice-agent/message")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .extension(axum::extract::ConnectInfo(
+                "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
+            ))
+            .body(Body::from(
+                json!({"from_agent_id":"imessage-sender", "message":message}).to_string(),
+            ))
+            .unwrap();
+        await_within(self.app.clone().oneshot(request), WAIT_CAP)
+            .await
+            .unwrap()
+    }
+
+    async fn with_server_token(channel: u64, legacy: bool, token: Option<&str>) -> Self {
         let mut config = crate::config::Config::default();
+        config.server.auth_token = token.map(str::to_owned);
         config.providers.entry("claude".into()).or_default().runtime =
             Some(if legacy { "pipe" } else { "tui" }.into());
         crate::services::provider_hosting::install_provider_hosting_config(&config);
@@ -75,27 +121,46 @@ impl Fixture {
         .await;
         let registry = Arc::new(HealthRegistry::new());
         let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+        let discord_posts = Arc::new(AtomicUsize::new(0));
+        let fail_posts = Arc::new(AtomicBool::new(false));
+        let failed_post_started = Arc::new(Notify::new());
+        let release_failed_post = Arc::new(Semaphore::new(0));
+        let posts = discord_posts.clone();
+        let fail = fail_posts.clone();
+        let started = failed_post_started.clone();
+        let release = release_failed_post.clone();
         let api = Router::new().route("/gateway", axum::routing::get(
             |ws: axum::extract::ws::WebSocketUpgrade| async {
                 ws.on_upgrade(|mut socket| async move { while socket.recv().await.is_some() {} })
-            })).fallback(axum::routing::any(move |method: axum::http::Method, uri: axum::http::Uri| async move {
+            })).fallback(axum::routing::any(move |method: axum::http::Method, uri: axum::http::Uri| {
+                let posts = posts.clone();
+                let fail = fail.clone();
+                let started = started.clone();
+                let release = release.clone();
+                async move {
                 let user = |id: &str| json!({"id":id,"username":"notice-user","discriminator":"0","avatar":null});
                 if uri.path().contains("/guilds/") && uri.path().contains("/members/") {
                     let id = uri.path().rsplit('/').next().unwrap();
-                    return axum::Json(json!({"user":user(id),"nick":"notice-user","roles":[],"deaf":false,"mute":false,"flags":0}));
+                    return axum::Json(json!({"user":user(id),"nick":"notice-user","roles":[],"deaf":false,"mute":false,"flags":0})).into_response();
                 }
                 if method == axum::http::Method::POST && uri.path().ends_with("/users/@me/channels") {
-                    return axum::Json(json!({"id":(channel+1000).to_string(),"type":1,"recipients":[user("200")]}));
+                    return axum::Json(json!({"id":(channel+1000).to_string(),"type":1,"recipients":[user("200")]})).into_response();
                 }
                 if method == axum::http::Method::POST && uri.path().ends_with("/messages") {
-                    return axum::Json(json!({"id":"900001","channel_id":channel.to_string(),"author":user("100"),"content":"",
+                    let id = 900_001 + posts.fetch_add(1, Ordering::SeqCst);
+                    if fail.load(Ordering::SeqCst) {
+                        started.notify_one();
+                        let _ = await_within(release.acquire(), WAIT_CAP).await;
+                        return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"message":"mock discord failure"}))).into_response();
+                    }
+                    return axum::Json(json!({"id":id.to_string(),"channel_id":channel.to_string(),"author":user("100"),"content":"",
                         "timestamp":"2026-11-06T00:00:00Z","edited_timestamp":null,"tts":false,"mention_everyone":false,
-                        "mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0}));
+                        "mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0})).into_response();
                 }
                 let id = uri.path().rsplit('/').next().unwrap_or("1");
                 axum::Json(json!({"id":id,"type":0,"name":"notice-channel","guild_id":"1","position":0,
-                    "permission_overwrites":[],"nsfw":false,"parent_id":null}))
-            }));
+                    "permission_overwrites":[],"nsfw":false,"parent_id":null})).into_response()
+            }}));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let http = Arc::new(
@@ -106,6 +171,12 @@ impl Fixture {
         );
         let server =
             tokio::spawn(async move { axum::serve(listener, api).await.unwrap() }).abort_handle();
+        registry
+            .set_utility_bot_http_for_tests(
+                crate::domain::bot_role::UtilityBotRole::Announce,
+                http.clone(),
+            )
+            .await;
         let rest = crate::services::discord::rest_for_test(http.clone());
         let context = crate::services::discord::gateway_context_for_test(
             http,
@@ -126,6 +197,7 @@ impl Fixture {
         };
         let app = super::domains::runtime::router(state.clone())
             .merge(super::domains::agents::router(state.clone()))
+            .merge(super::domains::ops::router(state.clone()))
             .with_state(state);
         Self {
             db,
@@ -138,6 +210,10 @@ impl Fixture {
             rest,
             backend: Arc::new(AtomicUsize::new(0)),
             enqueue: Arc::new(AtomicUsize::new(0)),
+            discord_posts,
+            fail_posts,
+            failed_post_started,
+            release_failed_post,
         }
     }
 
@@ -221,6 +297,282 @@ impl Fixture {
 
 fn input(text: &str, origin: Option<&str>) -> Value {
     json!({"text":text,"author_discord_user_id":"200","source":"imessage","origin_id":origin})
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn announce_audit_records_verified_actor_once_pg() {
+    use crate::api_caller_observability::AuthStrength;
+    use crate::domain::outbound::key::ManualOutboundDeliveryId;
+    use crate::services::discord::announce_audit::AnnounceActor;
+    use crate::services::discord::outbound::send_gate::{
+        ManualOutboundOptions, send_message_with_backends_and_delivery_options,
+    };
+
+    const CHANNEL: u64 = 7_811_346;
+    const TOKEN: &str = "announce-audit-fixture-bearer";
+    const MESSAGE: &str = "announce body with fixture-secret-value";
+    let (_root, f) = Fixture::announce(CHANNEL, TOKEN).await;
+    sqlx::raw_sql(
+        "CREATE SEQUENCE inject_stage_attempt;
+         CREATE FUNCTION reject_first_inject_stage() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.action = 'inject' AND nextval('inject_stage_attempt') <= 2 THEN
+                 RAISE EXCEPTION 'inject pending insert failed';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER reject_first_inject_stage BEFORE INSERT ON audit_logs
+             FOR EACH ROW EXECUTE FUNCTION reject_first_inject_stage();",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    for (index, (path, body)) in [
+        (
+            "/agents/imessage-notice-agent/message",
+            json!({"from_agent_id":"imessage-sender", "message":MESSAGE}),
+        ),
+        (
+            "/discord/send-to-agent",
+            json!({"role_id":"imessage-notice-agent", "message":MESSAGE}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 1 {
+            sqlx::query("ALTER TABLE audit_logs ADD CONSTRAINT reject_inject CHECK (action <> 'inject') NOT VALID")
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("x-agent-id", "claimed-header-actor")
+            .extension(axum::extract::ConnectInfo(
+                "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
+            ))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let response: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{path} {response}");
+        assert_eq!(f.discord_posts.load(Ordering::SeqCst), index + 1);
+        if index == 1 {
+            sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_inject")
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
+        for _ in 0..2 {
+            crate::db::discord_audit::publish_pending(&f.pool, None)
+                .await
+                .unwrap();
+        }
+        let rows: Vec<(String, String, Option<String>, Value)> = sqlx::query_as(
+            "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id",
+        )
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows.len(),
+            index + 1,
+            "one audit row per new announce post after storage recovers"
+        );
+        assert_eq!(f.discord_posts.load(Ordering::SeqCst), index + 1);
+        let detail = json!({
+            "channel_id": CHANNEL.to_string(),
+            "message_id": response["message_id"],
+            "outcome": "discord_posted",
+        });
+        assert_eq!(
+            rows[index],
+            (
+                "channel".into(),
+                CHANNEL.to_string(),
+                Some("api:server-admin".into()),
+                detail
+            )
+        );
+        let recorded = rows[index].3.to_string();
+        assert!(!recorded.contains(MESSAGE));
+        assert!(!recorded.contains("fixture-secret-value"));
+        assert!(!recorded.contains(TOKEN));
+    }
+
+    // Supply the existing internal delivery ID to exercise the real duplicate response.
+    let target = format!("channel:{CHANNEL}");
+    let delivery_id = ManualOutboundDeliveryId {
+        correlation_id: "announce-audit-fixture",
+        semantic_event_id: "duplicate",
+    };
+    let send = |actor| {
+        send_message_with_backends_and_delivery_options(
+            f.registry.as_ref(),
+            Some(&f.pool),
+            &target,
+            MESSAGE,
+            "imessage-sender",
+            "announce",
+            None,
+            Some(delivery_id),
+            ManualOutboundOptions {
+                announce_audit_actor: Some(actor),
+                ..Default::default()
+            },
+        )
+    };
+    let (status, posted) = send(AnnounceActor::direct_cli()).await;
+    assert_eq!(status, "200 OK", "{posted}");
+    let posted: Value = serde_json::from_str(&posted).unwrap();
+    let (status, duplicate) = send(AnnounceActor::from(AuthStrength::ServerAdmin)).await;
+    assert_eq!(status, "200 OK", "{duplicate}");
+    let duplicate: Value = serde_json::from_str(&duplicate).unwrap();
+    assert_eq!(duplicate["delivery"], "duplicate");
+    assert_eq!(duplicate["message_id"], posted["message_id"]);
+    assert_eq!(f.discord_posts.load(Ordering::SeqCst), 3);
+
+    let rows: Vec<(String, Value)> =
+        sqlx::query_as("SELECT actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 3, "the duplicate did not add an audit row");
+    let uid = unsafe { libc::geteuid() };
+    assert_eq!(rows[2].0, format!("cli:uid:{uid}"));
+    assert_eq!(
+        rows[2].1,
+        json!({"channel_id": CHANNEL.to_string(), "message_id": posted["message_id"], "outcome": "discord_posted"})
+    );
+    f.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn announce_audit_unwritable_spool_prevents_discord_post_pg() {
+    const TOKEN: &str = "announce-intent-fixture-bearer";
+    let (root, f) = Fixture::announce(7_811_348, TOKEN).await;
+    std::fs::write(root.path().join("runtime/discord_audit_spool"), []).unwrap();
+
+    let response = f
+        .post_announce(TOKEN, "announce requires audit custody")
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = await_within(to_bytes(response.into_body(), 1 << 20), WAIT_CAP)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["error"], "could not persist announce audit intent");
+    assert_eq!(f.discord_posts.load(Ordering::SeqCst), 0);
+    f.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_pg() {
+    use crate::api_caller_observability::AuthStrength;
+    use crate::services::discord::announce_audit::{self, AnnounceActor};
+
+    const CHANNEL: u64 = 7_811_347;
+    const TOKEN: &str = "announce-intent-fixture-bearer";
+    let (root, f) = Fixture::announce(CHANNEL, TOKEN).await;
+    let spool_dir = root.path().join("runtime").join("discord_audit_spool");
+    let intent_files = || -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(&spool_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.contains(".intent.") && name.ends_with(".jsonl"))
+            })
+            .map(|entry| entry.path())
+            .collect()
+    };
+    let open_intent = || {
+        let files = intent_files();
+        assert_eq!(files.len(), 1);
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&files[0])
+            .unwrap()
+    };
+    let audit_count = || {
+        await_within(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM audit_logs WHERE action = 'inject'")
+                .fetch_one(&f.pool),
+            WAIT_CAP,
+        )
+    };
+    let recover = || {
+        await_within(
+            crate::db::discord_audit::publish_pending(&f.pool, None),
+            WAIT_CAP,
+        )
+    };
+
+    f.fail_posts.store(true, Ordering::SeqCst);
+    let (response, ()) = tokio::join!(f.post_announce(TOKEN, "failed announce"), async {
+        await_within(f.failed_post_started.notified(), WAIT_CAP).await;
+        let probe = open_intent();
+        assert!(matches!(
+            probe.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        recover().await.unwrap();
+        assert_eq!(audit_count().await.unwrap(), 0);
+        f.release_failed_post.close();
+    });
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(intent_files().is_empty());
+    recover().await.unwrap();
+    assert_eq!(audit_count().await.unwrap(), 0);
+
+    let intent = await_within(
+        announce_audit::begin_post(
+            &f.pool,
+            AnnounceActor::from(AuthStrength::ServerAdmin),
+            CHANNEL,
+        ),
+        WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    drop(intent);
+    // A separately opened handle simulates a sender with only OS-level ownership.
+    let other_sender = open_intent();
+    other_sender.try_lock().unwrap();
+    recover().await.unwrap();
+    assert_eq!(audit_count().await.unwrap(), 0);
+    drop(other_sender);
+    for _ in 0..2 {
+        recover().await.unwrap();
+    }
+    assert!(intent_files().is_empty());
+    let recovered: Vec<(String, String, Option<String>, Value)> = await_within(
+        sqlx::query_as("SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject' ORDER BY id")
+            .fetch_all(&f.pool),
+        WAIT_CAP,
+    ).await.unwrap();
+    assert_eq!(
+        recovered,
+        [(
+            "channel".into(),
+            CHANNEL.to_string(),
+            Some("api:server-admin".into()),
+            json!({"channel_id": CHANNEL.to_string(), "outcome": "post_attempted"}),
+        )],
+    );
+    f.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
