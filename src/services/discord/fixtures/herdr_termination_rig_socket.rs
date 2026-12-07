@@ -34,7 +34,7 @@ pub struct Server {
     pub version: Arc<Mutex<String>>,
     pub(super) close_reply: Scripted,
     pub(super) process_info: Scripted,
-    pub(super) workspace_label: Arc<Mutex<Option<String>>>,
+    pub(super) placed_workspace: Arc<Mutex<Option<PlacedWorkspace>>>,
     pub(super) gone: Arc<AtomicBool>,
     /// How many next `pane.process_info` requests get no reply until the caller hangs up.
     #[cfg(any(test, feature = "test-support"))]
@@ -53,6 +53,11 @@ fn socket_path() -> PathBuf {
 /// A whole reply that takes the default one's place for its request.
 type Scripted = Arc<Mutex<Option<Value>>>;
 
+pub(super) struct PlacedWorkspace {
+    pub(super) label: String,
+    pub(super) token: Option<String>,
+}
+
 /// Answers by method, one request per connection, like Herdr.
 pub(super) fn serve() -> Server {
     let path = socket_path();
@@ -65,12 +70,12 @@ pub(super) fn serve() -> Server {
     let (close_reply, process_info) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
     let vanish_on_close = Arc::new(AtomicBool::new(false));
     let gone = Arc::new(AtomicBool::new(false));
-    let workspace_label = Arc::new(Mutex::new(None));
+    let placed_workspace = Arc::new(Mutex::new(None));
     let withheld = Arc::new(AtomicUsize::new(0));
     let (state, stopped, withhold) = (conns.clone(), stop.clone(), withheld.clone());
     let (hello_version, closed) = (version.clone(), (close_reply.clone(), process_info.clone()));
     let vanish = vanish_on_close.clone();
-    let (pane_gone, label) = (gone.clone(), workspace_label.clone());
+    let (pane_gone, workspace) = (gone.clone(), placed_workspace.clone());
     let thread = thread::spawn(move || {
         let mut handlers = Vec::new();
         let mut index = 0;
@@ -83,9 +88,17 @@ pub(super) fn serve() -> Server {
             let state = state.clone();
             let (version, close_reply) = (hello_version.clone(), closed.clone());
             let pane = (vanish.clone(), pane_gone.clone(), withhold.clone());
-            let label = label.clone();
+            let workspace = workspace.clone();
             handlers.push(thread::spawn(move || {
-                answer(stream, index, &state, &version, &close_reply, &pane, &label)
+                answer(
+                    stream,
+                    index,
+                    &state,
+                    &version,
+                    &close_reply,
+                    &pane,
+                    &workspace,
+                )
             }));
             index += 1;
         }
@@ -101,7 +114,7 @@ pub(super) fn serve() -> Server {
         version,
         close_reply,
         process_info,
-        workspace_label,
+        placed_workspace,
         gone,
         #[cfg(any(test, feature = "test-support"))]
         withheld,
@@ -116,23 +129,39 @@ fn reply(
     version: &str,
     scripted: Option<Value>,
     gone: bool,
-    label: Option<&str>,
+    workspace: Option<&PlacedWorkspace>,
 ) -> Value {
     if let Some(mut reply) = scripted {
         reply["id"] = request["id"].clone();
         return reply;
     }
-    let panes = match gone {
-        true => json!([]),
-        false => json!([{"pane_id": PANE, "terminal_id": "t1", "workspace_id": "w1",
-            "tab_id": "w1:1", "focused": false, "agent_status": "idle", "revision": 7}]),
-    };
-    let workspaces = match (gone, label) {
-        (false, Some(label)) => json!([{
-            "workspace_id": "w1", "label": label, "pane_count": 1, "tab_count": 1
-        }]),
-        _ => json!([]),
-    };
+    let mut panes = Vec::new();
+    let mut workspaces = Vec::new();
+    if !gone {
+        panes.push(
+            json!({"pane_id": PANE, "terminal_id": "t1", "workspace_id": "w1",
+            "tab_id": "w1:1", "focused": false, "agent_status": "idle", "revision": 7}),
+        );
+    }
+    if let Some(workspace) = workspace {
+        if !gone {
+            workspaces.push(json!({
+                "workspace_id": "w1", "label": workspace.label, "pane_count": 1, "tab_count": 1,
+                "tokens": {"adk_launch": workspace.token}
+            }));
+        }
+        if workspace.token.is_some() {
+            // A last-pane close removes w1 only. The other launch keeps the same display name.
+            workspaces.push(json!({
+                "workspace_id": "other", "label": workspace.label, "pane_count": 1, "tab_count": 1,
+                "tokens": {"adk_launch": "11111111111111111111111111111111"}
+            }));
+            panes.push(
+                json!({"pane_id": "other-1", "terminal_id": "t-other", "workspace_id": "other",
+                "tab_id": "other:1", "focused": false, "agent_status": "idle", "revision": 7}),
+            );
+        }
+    }
     let result = match request["method"].as_str().unwrap_or("") {
         "ping" => json!({"type": "pong", "version": version, "protocol": 22}),
         "pane.process_info" => json!({"type": "pane_process_info", "process_info": {
@@ -171,7 +200,7 @@ fn answer(
     version: &Mutex<String>,
     (close_reply, process_info): &(Scripted, Scripted),
     (vanish_on_close, gone, withheld): &(Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicUsize>),
-    label: &Mutex<Option<String>>,
+    workspace: &Mutex<Option<PlacedWorkspace>>,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
@@ -201,7 +230,7 @@ fn answer(
             &version.lock().unwrap(),
             close_reply.or(info),
             gone.load(Ordering::SeqCst),
-            label.lock().unwrap().as_deref(),
+            workspace.lock().unwrap().as_ref(),
         );
         if close && vanish_on_close.load(Ordering::SeqCst) {
             gone.store(true, Ordering::SeqCst);
