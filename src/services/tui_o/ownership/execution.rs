@@ -3,7 +3,7 @@ use super::OwnershipGate;
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
 use crate::services::tui_o::channel_policy::Candidate;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{Connection, PgConnection, PgPool};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,9 +141,22 @@ pub async fn read_observation(
     local: &str,
     legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
+    let mut conn = pool.acquire().await.map_err(ReadError::temporary)?;
+    read_observation_on(&mut conn, pool, provider, channel, local, legacy_present).await
+}
+
+/// An observation can use a reserved connection; fenced effects borrow from `runtime_pool`.
+pub async fn read_observation_on(
+    conn: &mut PgConnection,
+    runtime_pool: &PgPool,
+    provider: &str,
+    channel: u64,
+    local: &str,
+    legacy_present: impl FnOnce() -> Result<bool, String>,
+) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
     let identity = OwnerIdentity::new(provider, &channel.to_string());
     // Read all authority rows from one snapshot without waiting for effect custody.
-    let mut tx = pool
+    let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await
         .map_err(ReadError::temporary)?;
@@ -187,7 +200,7 @@ pub async fn read_observation(
     };
     tx.rollback().await.map_err(ReadError::temporary)?;
     Ok(Some(Arc::new(OwnerPermit {
-        pool: pool.clone(),
+        pool: runtime_pool.clone(),
         identity,
         executor,
         generation,
