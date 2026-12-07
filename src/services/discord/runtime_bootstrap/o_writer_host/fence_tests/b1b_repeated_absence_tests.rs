@@ -354,12 +354,18 @@ async fn owned_codex_without_fresh_host_refuses_instead_of_waiting_for_writer() 
     )) {
         return;
     }
-    let _selected = test_override::force_channels(&[(CANARY_CHANNEL, CodexTui)]);
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channels = serde_json::to_string(&[(CANARY_CHANNEL, CodexTui)]).unwrap();
+    let _channels = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        test_override::CHANNELS_ENV,
+        channels.as_ref(),
+    );
     let gate = ownership::gate("codex");
     gate.acquired();
     let route = cutover::intake_route::classify_input_placement("codex", CANARY_CHANNEL).await;
     gate.lost();
     assert!(
-        matches!(route, Ok(cutover::intake_route::IntakeRoute::Hold(detail)) if detail.contains("host_missing"))
+        matches!(&route, Ok(cutover::intake_route::IntakeRoute::Hold(detail)) if detail.contains("host_missing")),
+        "actual route: {route:?}"
     );
 }

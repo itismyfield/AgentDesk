@@ -865,14 +865,24 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 let proxy = f.proxy.as_ref().unwrap();
                 proxy.reset_executions();
                 let channel = serenity::ChannelId::new(f.channel);
-                let event = gateway_message(f);
                 input_ingress::ADOPTS
                     .scope(true, async {
                         assert_eq!(
                             input_ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
                             Ok(true)
                         );
-                        deliver_gateway(f, &event).await;
+                        let output = crate::test_support::wait::await_within(
+                            f.live(ProviderKind::Claude),
+                            Duration::from_secs(8),
+                        )
+                        .await
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "live admission timed out: {error:?}, SQL: {:?}",
+                                proxy.executions()
+                            )
+                        });
+                        output.unwrap();
                     })
                     .await;
 
@@ -882,10 +892,7 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                         .queue_depth(),
                     1
                 );
-                assert_eq!(
-                    f.shared.last_message_ids.get(&channel).map(|id| *id),
-                    Some(f.message)
-                );
+                assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
                 let attempts = || {
                     proxy
                         .executions()
@@ -924,9 +931,18 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
 
                 let notice =
                     "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
+                let posts = |text: &str| {
+                    f.discord
+                        .posts
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|body| body["content"].as_str() == Some(text))
+                        .count()
+                };
                 poll_within(
                     async || {
-                        (f.gateway_posts.post_count(f.channel, notice) == 1)
+                        (posts(notice) == 1)
                             .then_some(())
                             .ok_or_else(|| "waiting for the custody notice".into())
                     },
@@ -936,12 +952,11 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 .await
                 .unwrap();
                 assert_eq!(f.effects.load(Ordering::SeqCst), 0);
-                assert!(
-                    f.gateway_posts
-                        .written_texts()
-                        .iter()
-                        .all(|text| !text.starts_with("⛔"))
-                );
+                assert!(f.discord.posts.lock().unwrap().iter().all(|body| {
+                    body["content"]
+                        .as_str()
+                        .is_none_or(|text| !text.starts_with("⛔"))
+                }));
 
                 lock.rollback().await.unwrap();
                 poll_within(
@@ -959,9 +974,8 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 )
                 .await
                 .unwrap();
-                deliver_gateway(f, &event).await;
                 assert_eq!(f.effects.load(Ordering::SeqCst), 1);
-                assert_eq!(f.gateway_posts.post_count(f.channel, notice), 1);
+                assert_eq!(posts(notice), 1);
             })
         },
     )
