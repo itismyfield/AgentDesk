@@ -163,6 +163,15 @@ impl DiscordMockState {
         self.write_refusals.lock().expect("write refusals").0 = refuse;
     }
 
+    pub(in crate::services::discord) fn post_count(&self, channel: u64, text: &str) -> usize {
+        self.channel_posts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, content)| *id == channel && content == text)
+            .count()
+    }
+
     pub(in crate::services::discord) fn refused_texts(&self) -> Vec<String> {
         self.write_refusals
             .lock()
