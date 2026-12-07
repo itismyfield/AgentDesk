@@ -44,8 +44,7 @@ mod evidence_ack {
         })
         .await;
 
-        // Finish real HTTP and PG readback before stopping the clock. While the paused
-        // decision flushes its DLQ writes, keep Tokio from auto-advancing their timers.
+        // Prevent auto-advance during the ACK clock jump and bound the remaining wait.
         let (release, released) = std::sync::mpsc::channel::<()>();
         let wall_limit = tokio::task::spawn_blocking(move || {
             let _ = released.recv_timeout(WAIT_CAP);
@@ -53,13 +52,14 @@ mod evidence_ack {
         pause();
         let expires = deadline + Duration::from_millis(2);
         advance(expires.saturating_duration_since(Instant::now())).await;
+        // Count actual settlement and DLQ write time against the decision cap.
+        resume();
         tokio::select! {
             () = &mut decision => {}
             _ = wall_limit => panic!("terminal decision did not finish at the shared deadline"),
         }
         drop(release);
         let elapsed = began.elapsed();
-        resume();
         assert!(
             (decision_cap - Duration::from_millis(100)..decision_cap).contains(&elapsed),
             "the complete terminal decision stays within {decision_cap:?}: {elapsed:?}"
