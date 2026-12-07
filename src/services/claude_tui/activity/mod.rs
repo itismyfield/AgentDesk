@@ -9,6 +9,8 @@ mod source;
 mod tools;
 mod transcript;
 
+use crate::services::cluster::stream_relay::SourceFileIdentity;
+use crate::services::tmux_common::TmuxSourceAuthority;
 use chrono::{DateTime, Utc};
 pub use hooks::note_hook;
 use source::{Source, Stamp};
@@ -176,6 +178,23 @@ impl Snapshot {
 
     /// Watch holders must not wait on authority or a collector that is waiting on authority.
     pub fn try_current(&self) -> bool {
+        self.try_current_with(|_| true)
+    }
+
+    /// Revalidate the watcher read and active observation under the same source authority.
+    pub fn try_current_for_watcher(
+        &self,
+        matches_read: impl FnOnce(&TmuxSourceAuthority<'_>) -> bool,
+    ) -> bool {
+        self.try_current_with(|authority| {
+            matches_read(authority) && self.expires.is_some_and(|until| Utc::now() < until)
+        })
+    }
+
+    fn try_current_with(
+        &self,
+        matches_read: impl FnOnce(&TmuxSourceAuthority<'_>) -> bool,
+    ) -> bool {
         let Some(source) = &self.source else {
             return false;
         };
@@ -195,8 +214,39 @@ impl Snapshot {
                 .entries
                 .get(source)
                 .is_some_and(|entry| entry.revision == self.revision && entry.turn == self.turn)
+                && matches_read(authority)
         })
         .unwrap_or(false)
+    }
+
+    /// The current active turn must intersect the bytes the watcher actually opened.
+    pub fn watcher_turn_floor(
+        &self,
+        channel: u64,
+        path: &std::path::Path,
+        file: SourceFileIdentity,
+        range: &std::ops::Range<u64>,
+    ) -> Option<u64> {
+        let source = self.source.as_ref()?;
+        let turn = self.turn.as_ref()?;
+        #[cfg(unix)]
+        let opened = match file {
+            SourceFileIdentity::Unix { dev, ino } => Some((dev, ino)),
+            SourceFileIdentity::Unavailable => None,
+        };
+        #[cfg(not(unix))]
+        let opened = match file {
+            SourceFileIdentity::Unavailable => None,
+        };
+        (matches!(self.foreground, Foreground::Generating | Foreground::Tool)
+            && opened == Some(source.file)
+            && source.channel == channel
+            && source.path == path
+            && turn.at >= source.visit
+            && range.start < range.end
+            && turn.floor < range.end
+            && range.end <= self.stamp.as_ref()?.len)
+            .then_some(turn.floor)
     }
 }
 pub fn observe(session: &str) -> Snapshot {

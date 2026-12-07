@@ -53,26 +53,17 @@ pub struct CanonicalSessionIdentity<'a> {
     pub channel_id: &'a str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SessionIdentityConflictKind {
-    AmbiguousCanonical,
-    AmbiguousLegacy,
-    EvidenceDivergence,
-    LocatorNamespace,
-    OwnershipMismatch,
-}
-
-impl SessionIdentityConflictKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::AmbiguousCanonical => "ambiguous_canonical",
-            Self::AmbiguousLegacy => "ambiguous_legacy",
-            Self::EvidenceDivergence => "evidence_divergence",
-            Self::LocatorNamespace => "locator_namespace",
-            Self::OwnershipMismatch => "ownership_mismatch",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SessionIdentityConflictKind {
+        AmbiguousCanonical => "ambiguous_canonical",
+        AmbiguousLegacy => "ambiguous_legacy",
+        EvidenceDivergence => "evidence_divergence",
+        LocatorNamespace => "locator_namespace",
+        OwnershipMismatch => "ownership_mismatch",
     }
-}
+    pub const fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct SessionIdentityConflict {
