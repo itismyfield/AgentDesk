@@ -34,6 +34,38 @@ fn with_launch(check: impl FnOnce(&mut ClaudeTuiLaunchConfig)) {
 
 #[cfg(unix)]
 #[test]
+fn claude_tui_resume_exports_account_dialog_opt_out() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    with_launch(|config| {
+        let provider = config.working_dir.join("account-dialog-provider");
+        fs::write(
+            &provider,
+            "#!/bin/bash\nprintf '%s\\n' \"${CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG:-}\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+        config.claude_bin = ClaudeBinary::from_tmux_wrapper_argv(provider.to_str().unwrap());
+
+        let files = prepare_claude_tui_launch(config).unwrap();
+        let output = Command::new("/bin/bash")
+            .arg(&files.launch_script_path)
+            .env_remove("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG")
+            .output()
+            .unwrap();
+        files.cleanup_best_effort();
+
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(
+            output.stdout, b"1\n",
+            "Claude TUI child account dialog opt-out"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn effort_resume_suppresses_native_continuation_before_owner_c() {
     use std::io::{BufRead, Write};
     use std::os::unix::fs::PermissionsExt;
