@@ -109,7 +109,7 @@ mod tests {
     use std::path::PathBuf;
 
     impl IntakeOutboxStatus {
-        const fn is_open(self) -> bool {
+        pub(crate) const fn is_open(self) -> bool {
             match self {
                 Self::Pending
                 | Self::Claimed
