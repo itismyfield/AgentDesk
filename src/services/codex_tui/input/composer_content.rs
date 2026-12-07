@@ -3,8 +3,8 @@
 
 use super::{
     COMPOSER_EDGE_BOTTOM_WINDOW, COMPOSER_FOOTER_ADJACENCY_LINES, FOOTER_HINT_BOTTOM_WINDOW,
-    PROMPT_READY_SCAN_LINES, line_is_codex_compact_status_line, line_is_codex_composer_edge,
-    line_is_codex_fast_context_status, line_is_codex_footer_hint,
+    composer_status::{compact_body_is_fully_dim, compact_composer_prompt},
+    line_is_codex_composer_edge, line_is_codex_footer_hint,
 };
 
 /// The body lines of the bottom-most boxed composer, bottom first; `None` unless its edges sit
@@ -40,45 +40,44 @@ pub enum ComposerContent {
     Unread,
 }
 
-/// The Herdr turn's composer reading: `Empty` only for a bare unindented `›` right above the
-/// status row, the one `›` row on a screen of at most the scan window with no box corner on it.
+/// Reads the compact composer anchored by the current footer at the bottom of a Herdr capture.
 pub fn active_composer_content_in_pane(pane: &str) -> ComposerContent {
-    // Codex indents a draft's later rows, so that `›` row starts the composer only if Herdr
-    // `pane.read` (capture -80, RecentUnwrapped, strip_ansi) keeps leading spaces and row breaks.
-    let lines: Vec<&str> = pane.lines().map(str::trim_end).collect();
+    let plain = super::strip_ansi_escape_sequences(pane);
+    if super::pane_has_codex_active_turn_in_pane(&plain)
+        || super::pane_has_codex_interactive_modal_in_pane(&plain)
+    {
+        return ComposerContent::Unread;
+    }
+    let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
     let shown: Vec<usize> = (0..lines.len())
         .rev()
         .filter(|&i| !lines[i].trim_matches(blank).is_empty())
+        .take(3)
         .collect();
     let rows: Vec<&str> = shown.iter().map(|&i| lines[i]).collect();
-    let (&[status, prompt, ..], &[_, prompt_at, ..]) = (rows.as_slice(), shown.as_slice()) else {
+    let Some(prompt) = compact_composer_prompt(&rows) else {
         return ComposerContent::Unread;
     };
-    let whole = rows.len() <= PROMPT_READY_SCAN_LINES;
-    let boxed = rows
-        .iter()
-        .any(|row| row.trim_start_matches(blank).starts_with(['╭', '╰']));
-    let prompts = rows
-        .iter()
-        .filter(|row| row.trim_start_matches(blank).starts_with('›'))
-        .count();
+    let prompt_at = shown[prompt];
     let blank_above = prompt_at
         .checked_sub(1)
         .is_none_or(|above| lines[above].trim_matches(blank).is_empty());
-    let Some(input) = prompt.strip_prefix('›') else {
+    let Some(input) = rows[prompt].strip_prefix('›') else {
         return ComposerContent::Unread;
     };
-    if !whole || boxed || prompts != 1 || !blank_above || !line_is_status(status) {
+    if !blank_above {
         return ComposerContent::Unread;
     }
-    match input.trim_matches(blank) {
-        "" => ComposerContent::Empty,
-        _ => ComposerContent::Draft,
+    if input.trim_matches(blank).is_empty()
+        || pane
+            .lines()
+            .nth(prompt_at)
+            .is_some_and(compact_body_is_fully_dim)
+    {
+        ComposerContent::Empty
+    } else {
+        ComposerContent::Draft
     }
-}
-
-fn line_is_status(line: &str) -> bool {
-    line_is_codex_compact_status_line(line) || line_is_codex_fast_context_status(line)
 }
 
 fn blank(ch: char) -> bool {

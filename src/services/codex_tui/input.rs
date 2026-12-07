@@ -1550,14 +1550,12 @@ fn line_is_codex_active_turn_marker(line: &str) -> bool {
 }
 
 fn recent_has_codex_compact_prompt(recent: &[&str]) -> bool {
-    recent_has_codex_compact_composer(recent)
-        && recent
-            .get(1)
-            .is_some_and(|line| line_is_legacy_codex_prompt(line))
+    composer_status::compact_composer_prompt(recent)
+        .is_some_and(|prompt| line_is_legacy_codex_prompt(recent[prompt]))
 }
 
 fn recent_has_codex_compact_composer(recent: &[&str]) -> bool {
-    composer_status::recent_has_compact_composer(recent)
+    composer_status::compact_composer_prompt(recent).is_some()
 }
 
 fn pane_has_codex_prompt_draft(pane: &str) -> bool {
