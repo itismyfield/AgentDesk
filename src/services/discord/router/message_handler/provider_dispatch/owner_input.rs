@@ -325,20 +325,23 @@ pub(in crate::services::discord) fn owner_drive(
             };
             #[cfg(test)]
             owned_busy::note_drive_result(channel, &result);
-            if synthetic
+            let refusal = result.as_ref().err().map(String::as_str);
+            let waits = refusal == Some(START_WAITS);
+            let prefer_person = synthetic
                 && origin != InputOrigin::EffortContinue
-                && matches!(
-                    result.as_ref().err().map(String::as_str),
-                    Some(START_WAITS | BOOTSTRAP_WAITS)
-                )
-            {
+                && matches!(refusal, Some(START_WAITS | BOOTSTRAP_WAITS));
+            if waits || prefer_person {
                 let held = original.clone();
                 mailbox
                     .v2_request(move |slot| {
-                        slot.as_mut()
-                            .ok_or("V2 not adopted")?
-                            .prefer_person(&held)
-                            .map(drop)
+                        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                        if waits {
+                            owner.hold_unclaimed_front(&held)?;
+                        }
+                        if prefer_person {
+                            owner.prefer_person(&held)?;
+                        }
+                        Ok(())
                     })
                     .await?;
             }
