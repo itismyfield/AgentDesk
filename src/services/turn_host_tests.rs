@@ -454,7 +454,7 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
 async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_missing_or_legacy_row_pg()
  {
     use crate::services::agy_acp::plan::ExecutionPlan;
-    use crate::services::session_host::thread_host::{Execution, current_execution_cached};
+    use crate::services::session_host::thread_host::current_execution_cached;
 
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -486,6 +486,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
             seed(&pool, None).await;
         }
         for (channel, provider) in [(other, &agy), (CHANNEL, &ProviderKind::Claude)] {
+            let prior = current_execution_cached(channel);
             let host =
                 for_planned_turn(Some(&pool), &plan, provider, channel, Some(SESSION_KEY)).await;
             assert!(
@@ -495,7 +496,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
                 ),
                 "{host:?}"
             );
-            assert_eq!(current_execution_cached(channel), Execution::Unknown);
+            assert_eq!(current_execution_cached(channel), prior);
         }
         let host = for_planned_turn(Some(&pool), &plan, &agy, CHANNEL, Some(SESSION_KEY)).await;
         assert!(matches!(host, TurnHost::Herdr(herdr) if herdr.row.is_some() == legacy));
