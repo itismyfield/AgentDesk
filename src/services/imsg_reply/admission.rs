@@ -75,15 +75,17 @@ async fn replay(
         return failure(StatusCode::CONFLICT, "origin_conflict");
     }
     match row.admission.as_str() {
-        "admitting"
+        "admitting" => {
             if let Some(pending) = row
                 .admission_result
                 .as_ref()
-                .filter(|result| result.get("pending_audit").is_some()) =>
-        {
-            finish_audited(pool, identity.origin_id, pending).await
+                .filter(|result| result.get("pending_audit").is_some())
+            {
+                finish_audited(pool, identity.origin_id, pending).await
+            } else {
+                failure(StatusCode::ACCEPTED, "admission_pending")
+            }
         }
-        "admitting" => failure(StatusCode::ACCEPTED, "admission_pending"),
         "unknown" => failure(StatusCode::ACCEPTED, "admission_unknown"),
         "admitted" | "refused" => stored_response(row.admission_result.as_ref()),
         _ => failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
