@@ -28,6 +28,16 @@ pub(super) fn run_bot_spawn_sigterm_handler(
             )
             .await;
 
+            // Drain before releasing the slot: a peer may consume the last slot.
+            let exit_status =
+                match crate::services::stream_json_cli::child_ownership::shutdown().await {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        tracing::error!(%error, "SIGTERM agy shutdown did not settle");
+                        1
+                    }
+                };
+
             // Wait for all providers to finish saving before exiting.
             // CAS guard: skip if this provider already decremented via deferred restart path.
             if shared_for_signal
@@ -47,7 +57,7 @@ pub(super) fn run_bot_spawn_sigterm_handler(
                     .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
                     == 1
                 {
-                    std::process::exit(0);
+                    std::process::exit(exit_status);
                 }
             }
         }
