@@ -357,6 +357,7 @@ impl RoutineAgentExecutor {
         tracing::info!(
             routine_id = %claimed.routine_id,
             run_id = %claimed.run_id,
+            attempt_kind = start.attempt_kind,
             reason = kind.reason(),
             next_retry_at = %next_retry_at,
             "routine agent start deferred"

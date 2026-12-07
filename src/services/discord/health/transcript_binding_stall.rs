@@ -115,40 +115,32 @@ pub(in crate::services::discord) struct TranscriptBindingStallView {
     pub o: Option<OTurn>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum TranscriptBindingStall {
-    /// Nothing to report, INCLUDING the genuinely ambiguous "quiet channel with a
-    /// quiet transcript" — reporting that would be crying wolf on every idle pane.
-    None,
-    /// Confirmed #5188 shape: the pane is alive, the bound transcript has stopped
-    /// growing, and a session rotation is on record — delivery is reading a file
-    /// Claude has abandoned.
-    FrozenAfterSessionRotation,
-    /// The pane is alive with a turn in flight, but the transcript that turn is
-    /// waiting on has not grown for minutes. Bytes are owed and nothing is
-    /// arriving, whatever the cause.
-    FrozenWithLiveTurn,
-    /// O owns the body and still owes pieces, but its ledger has not moved for minutes.
-    ODeliveryStalled,
-    /// O delivered the turn and moved no further, the native turn shows no open unit and its
-    /// transcript stopped, yet the mailbox still holds the turn open.
-    ODrainedTurnOpen,
-    /// O owns the body but no running actor reports a position for a turn open for minutes.
-    OUnwitnessed,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(in crate::services::discord) enum TranscriptBindingStall {
+        /// Nothing to report, INCLUDING the genuinely ambiguous "quiet channel with a
+        /// quiet transcript" — reporting that would be crying wolf on every idle pane.
+        None => "none",
+        /// Confirmed #5188 shape: the pane is alive, the bound transcript has stopped
+        /// growing, and a session rotation is on record — delivery is reading a file
+        /// Claude has abandoned.
+        FrozenAfterSessionRotation => "frozen_after_session_rotation",
+        /// The pane is alive with a turn in flight, but the transcript that turn is
+        /// waiting on has not grown for minutes. Bytes are owed and nothing is
+        /// arriving, whatever the cause.
+        FrozenWithLiveTurn => "frozen_with_live_turn",
+        /// O owns the body and still owes pieces, but its ledger has not moved for minutes.
+        ODeliveryStalled => "o_delivery_stalled",
+        /// O delivered the turn and moved no further, the native turn shows no open unit and its
+        /// transcript stopped, yet the mailbox still holds the turn open.
+        ODrainedTurnOpen => "o_drained_turn_open",
+        /// O owns the body but no running actor reports a position for a turn open for minutes.
+        OUnwitnessed => "o_unwitnessed",
+    }
+    pub(in crate::services::discord) const fn as_str(self) -> &'static str
+);
 
 impl TranscriptBindingStall {
-    pub(in crate::services::discord) const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::FrozenAfterSessionRotation => "frozen_after_session_rotation",
-            Self::FrozenWithLiveTurn => "frozen_with_live_turn",
-            Self::ODeliveryStalled => "o_delivery_stalled",
-            Self::ODrainedTurnOpen => "o_drained_turn_open",
-            Self::OUnwitnessed => "o_unwitnessed",
-        }
-    }
-
     /// What the alert means, for the one WARN that opens it.
     const fn describe(self) -> &'static str {
         match self {

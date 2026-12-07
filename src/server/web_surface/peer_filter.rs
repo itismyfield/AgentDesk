@@ -62,25 +62,18 @@ impl PeerFilter {
     }
 }
 
-/// Where a socket peer sits relative to the trust boundary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PeerClass {
-    Loopback,
-    /// 100.64.0.0/10 or fd7a:115c:a1e0::/48.
-    Tailscale,
-    /// Everything else, private LAN ranges included.
-    Outside,
-}
-
-impl PeerClass {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Loopback => "loopback",
-            Self::Tailscale => "tailscale",
-            Self::Outside => "outside",
-        }
+enum_labels!(
+    /// Where a socket peer sits relative to the trust boundary.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum PeerClass {
+        Loopback => "loopback",
+        /// 100.64.0.0/10 or fd7a:115c:a1e0::/48.
+        Tailscale => "tailscale",
+        /// Everything else, private LAN ranges included.
+        Outside => "outside",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 /// IPv4-mapped IPv6 is judged as IPv4.
 fn classify_peer(ip: IpAddr) -> PeerClass {

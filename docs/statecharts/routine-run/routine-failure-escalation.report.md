@@ -32,7 +32,7 @@ r2b 모델 SHA256 `511bbb35abf2af5f943d79189cd56403a052d84e8dccc8d4ab836e1452049
 |---|---|
 | `routines/discord_log/failure_alert.rs:19-40` | RecordRun/count. immutable Program prefix에서 running/interrupted 제외 후 leading failed count를 별도 reference FailedBefore로 계산하여 CounterMatchesHistory 검사 |
 | `failure_alert.rs:31-35`, `message_outbox.rs:230-258,287-296` | RelogRun/UnseenIncident. 동일 latest terminal run의 logger 재진입은 counter를 늘리지 않고 같은 logical incident key를 재사용. 오래된 run callback의 SQL/CAS 거절은 H RED |
-| `failure_alert.rs:45-68`, `src/config.rs:1496-1499,2216-2217` | 현재는 global threshold 기본3에서 정확히 한 번 알림. r2b의 per-routine N와 first-failed snapshot은 신규 설계이며 cfg의 상수N으로 축약 |
+| `failure_alert.rs:45-68`, `src/config/routines_config.rs`의 `RoutinesConfig::max_consecutive_failures` | 현재는 global threshold 기본3에서 정확히 한 번 알림. r2b의 per-routine N와 first-failed snapshot은 신규 설계이며 cfg의 상수N으로 축약 |
 | `routines/store.rs:3228-3267` | 실제 저장 terminal 기준. checkpoint 오류가 겉으로 succeeded인 outcome을 failed로 바꿀 수도 있으므로 in-memory status를 정본으로 삼지 않음 |
 | `message_outbox.rs:230-258,287-296` | requests/requestCounts/immutable streak key: 기존 persistent outbox enqueue transaction이 같은 event key를 재사용함. 모델의 sequence는 새 durable incident ledger가 아님 |
 | `src/domain/bot_role.rs:9-14` | notices와 NotifyIntakeStarts mutant. Notify는 턴 입력 아님; Announce만 명령 역할 |
@@ -148,7 +148,7 @@ H1 의 `PostOutbox` 한 걸음을 같은 outbox row 의 전송 단계로 나눴�
 
 | 진입점 | 좌표 | 사건 row 에 대한 동작 |
 |---|---|---|
-| outbox drain | `src/server/mod.rs:2162` `is_incident` 분기 → `server/outbox_actionable_delivery/routine_incident.rs:50` `deliver` | circuit fence 뒤 posting CAS, post, ACK/unknown/NotSent 정산. 일반 settle(`mark_message_outbox_sent_pg`·retry) 을 타지 않는다 |
+| outbox drain | `src/server/mod.rs:2015` `is_incident` 분기 → `server/outbox_actionable_delivery/routine_incident.rs:50` `deliver` | circuit fence 뒤 posting CAS, post, ACK/unknown/NotSent 정산. 일반 settle(`mark_message_outbox_sent_pg`·retry) 을 타지 않는다 |
 | Discord nonce | `outbound/manual_delivery/routine_incident_nonce.rs`, `headless_nonce.rs:15`, `resolved.rs:161`, `manual_delivery.rs:613` `with_create_nonce` | trusted outbox + `routine-runtime` + incident correlation 일 때만 row id 로 고정 nonce. headless_turn 제한은 그대로 |
 | staging activation·activate_or_confirm·cancel | `src/services/message_outbox.rs:707,723,740` | 0192 트리거가 transport_state 가 있는 row 의 status 변경·삭제를 건너뛴다(rows_affected 0) |
 | circuit activation·revoke | `src/services/message_outbox_circuit_authority.rs:416,533,573` | circuit 좌표가 NULL 이라 대상이 아니고, 트리거가 한 번 더 막는다 |

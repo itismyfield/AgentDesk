@@ -1,6 +1,8 @@
 //! How a restarted turn's row settles once its end is seen: silently when O relayed the turn, with
 //! a notice only when nothing named its end, and with new idle starts held until the clear.
 use super::*;
+use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
+use crate::test_support::wait::WAIT_CAP;
 
 /// Says neither that the turn finished nor that it was cut off.
 const NEUTRAL: &str = "이전 요청의 완료 여부는 확인하지 못했습니다";
@@ -238,9 +240,15 @@ fn an_unrecorded_input_holds_its_row_and_the_next_input_until_its_turn_lands_pg(
                     "turn_presence_idle",
                 )
             };
+            let completion = KickoffCompletion::install(run.channel);
             kick(&run);
+            assert!(
+                completion.started_requests() > 0,
+                "the kickoff was received"
+            );
             run.pass().await;
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            completion.processed(0, WAIT_CAP).await;
+            drop(completion);
             let row = run.durable().expect("the row stays while the turn shows");
             assert_eq!(row.user_msg_id, first, "no other turn starts over it");
             assert!(herdr::held(), "the input hold stays");

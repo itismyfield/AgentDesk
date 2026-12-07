@@ -9,21 +9,38 @@ use tokio::time::{Duration, MissedTickBehavior};
 use super::super::SharedData;
 use super::super::inflight::InflightSignal;
 use super::super::turn_completion_events::TurnCompletionEvent;
+use crate::services::provider::ProviderKind;
+
+#[path = "typing_indicator/ownership.rs"]
+mod ownership;
+pub use ownership::start_launched_turn;
+pub(in crate::services::discord) use ownership::start_restored_turn;
 
 const TYPING_REFRESH_INTERVAL: Duration = Duration::from_secs(8);
 const TYPING_MAX_LIFETIME: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[async_trait]
 trait TypingTransport: Send + Sync {
+    fn supervisor_owns_typing(&self, _channel: ChannelId) -> bool {
+        false
+    }
+
     async fn broadcast_typing(&self, channel_id: ChannelId) -> Result<(), String>;
 }
 
 struct SerenityTypingTransport {
     http: Arc<serenity::Http>,
+    supervised_provider: Option<ProviderKind>,
 }
 
 #[async_trait]
 impl TypingTransport for SerenityTypingTransport {
+    fn supervisor_owns_typing(&self, channel: ChannelId) -> bool {
+        self.supervised_provider
+            .as_ref()
+            .is_some_and(|provider| super::supervisor::observes(provider, channel.get()))
+    }
+
     async fn broadcast_typing(&self, channel_id: ChannelId) -> Result<(), String> {
         channel_id
             .broadcast_typing(&self.http)
@@ -32,17 +49,25 @@ impl TypingTransport for SerenityTypingTransport {
     }
 }
 
-pub fn spawn_native_typing_indicator(
+fn spawn_native_typing_indicator(
     shared: &Arc<SharedData>,
     http: Arc<serenity::Http>,
     channel_id: ChannelId,
     turn_id: u64,
+    supervised_provider: Option<ProviderKind>,
 ) {
+    let transport = SerenityTypingTransport {
+        http,
+        supervised_provider,
+    };
+    if transport.supervisor_owns_typing(channel_id) {
+        return;
+    }
     let finalize_rx =
         super::super::turn_completion_events::subscribe_turn_completion_events(shared);
     let producer_rx = shared.inflight_signals.subscribe();
     spawn_typing_indicator_task(
-        SerenityTypingTransport { http },
+        transport,
         channel_id,
         turn_id,
         TYPING_MAX_LIFETIME,
@@ -109,6 +134,10 @@ async fn run_native_typing_indicator<T: TypingTransport>(
                     | broadcast::error::RecvError::Closed) => break,
             },
             _ = refresh.tick() => {
+                // The provider can adopt a running turn after the native task starts.
+                if transport.supervisor_owns_typing(channel_id) {
+                    break;
+                }
                 if let Err(error) = transport.broadcast_typing(channel_id).await {
                     tracing::warn!(
                         target: "agentdesk::services::discord::router::message_handler::typing_indicator",

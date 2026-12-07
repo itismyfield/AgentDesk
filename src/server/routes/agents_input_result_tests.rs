@@ -373,12 +373,9 @@ async fn persist_transcript(pool: &sqlx::PgPool, turn_id: &str, provider: &str, 
         PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind as Kind,
     };
     let event = |kind, content: &str, status: Option<&str>| SessionTranscriptEvent {
-        kind,
-        tool_name: None,
-        summary: None,
         content: content.to_string(),
         status: status.map(str::to_string),
-        is_error: false,
+        ..SessionTranscriptEvent::new(kind)
     };
     let mut events = vec![
         event(Kind::Assistant, "progress note", None),
