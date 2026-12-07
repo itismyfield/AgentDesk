@@ -403,7 +403,7 @@ async fn observe_front(
                     .queued_generation
                     .is_none_or(|queued| queued == front.1.queued_generation)
         }) {
-            return Ok((false, false));
+            return Ok((false, false, false));
         }
         if crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel) {
             match read {
