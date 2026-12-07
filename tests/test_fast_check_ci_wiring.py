@@ -2606,7 +2606,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (None, None, "  cancel-in-progress: false\n", "  cancel-in-progress: true\n", "main must retain its per-ref concurrency"),
             (test_non_lib, None, None, "", "job test_non_lib is missing"),
             ("lint", None, f"    name: {main_lint}\n", "    name: Renamed lint\n", f'job lint must be named "{main_lint}"'),
-            (test_non_lib, None, "  test_non_lib:\n", "  test_non_lib:\n    needs: lint\n", "job test_non_lib must not set needs"),
+            (test_non_lib, None, "    needs: reuse_pr_sweep\n", "    needs: lint\n", "job test_non_lib must run when no PR sweep was reused"),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        continue-on-error: false\n", 'job lint step "just fmt-check" must not set continue-on-error'),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        if: false\n", 'job lint step "just fmt-check" must retain if'),
             ("lint", "Policy JS unit tests", None, "", 'job lint must have exactly one "Policy JS unit tests" step'),
@@ -2626,7 +2626,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         cases = (
             (test_non_lib, "Non-lib tests and doctests", "        shell: bash\n", "        shell: sh\n", "job test_non_lib must retain the exact non-lib tests and doctests step"),
             (test_non_lib, None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "job test_non_lib must cap concurrent Cargo builds at two"),
-            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in the main self-hosted job"),
+            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in the dedicated job"),
             ("rust_tests", None, None, "", "job rust_tests must exist in both workflows"),
             ("rust_tests", None, "    needs: rust_build\n", "    needs: [rust_build]\n", "main rust_tests must keep needs"),
             ("rust_build", None, "--retry-mode all-once", "--retry-mode policy", "main rust_build must retain the full sweep job"),
