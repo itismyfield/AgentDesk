@@ -355,6 +355,7 @@ impl RestoredInput {
                 None => wake = snapshot.cancel_token.is_none(),
             }
         }
+        super::super::terminal_handler::native_policy::publish_hold_bound_notice(shared, &outcome)?;
         let first = history.try_ack_native_cleanup(
             &self.record.namespace,
             &self.record.settlement.ticket,

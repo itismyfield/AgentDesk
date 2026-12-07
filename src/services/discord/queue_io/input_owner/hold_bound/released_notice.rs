@@ -20,12 +20,7 @@ struct Receipt {
 }
 
 fn directory(shared: &SharedData, provider: &ProviderKind) -> Option<PathBuf> {
-    Some(
-        runtime_store::runtime_root()?
-            .join(STORE)
-            .join(provider.as_str())
-            .join(&shared.token_hash),
-    )
+    retained_notice::hold_bound_notice_dir(provider.as_str(), &shared.token_hash)
 }
 
 async fn deliver(pool: &sqlx::PgPool, provider: &str, path: &Path, receipt: &Receipt) {

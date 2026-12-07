@@ -71,7 +71,7 @@ pub struct OperatorRelease {
     pub request: ReleaseRequest,
     pub mailbox: Option<ChannelMailboxHandle>,
     pub observed_before: Instant,
-    pub hold_bound_receipt: Option<std::path::PathBuf>,
+    pub hold_bound_receipt: Option<(std::path::PathBuf, uuid::Uuid)>,
     pub clear_outcome: Arc<OnceLock<inflight::GuardedClearOutcome>>,
 }
 
@@ -268,6 +268,11 @@ pub async fn release_for_hold_bound(
     expected: LeaseIdentity,
     receipt: std::path::PathBuf,
 ) -> Result<bool, String> {
+    let notice_id = receipt
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.parse().ok())
+        .ok_or("invalid hold-bound notice identity")?;
     let request = ReleaseRequest {
         expected,
         reason: "input_hold_bound".into(),
@@ -278,7 +283,7 @@ pub async fn release_for_hold_bound(
         channel,
         request,
         Some(mailbox),
-        Some(receipt),
+        Some((receipt, notice_id)),
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -291,7 +296,7 @@ async fn release_on_actor(
     channel: ChannelId,
     request: ReleaseRequest,
     mailbox: Option<&ChannelMailboxHandle>,
-    hold_bound_receipt: Option<std::path::PathBuf>,
+    hold_bound_receipt: Option<(std::path::PathBuf, uuid::Uuid)>,
 ) -> Result<serde_json::Value, LeaseError> {
     if request.reason.trim().is_empty() {
         return Err("operator reason is required".into());
@@ -520,22 +525,31 @@ impl OperatorRelease {
     ) -> Option<crate::services::turn_orchestrator::ReleaseCommit> {
         #[cfg(unix)]
         {
-            let receipt = self.hold_bound_receipt.clone()?;
+            let (receipt, notice_id) = self.hold_bound_receipt.clone()?;
             let provider = provider.clone();
             let nonce = self.request.expected.turn_nonce.clone();
             let outcome = self.clear_outcome.clone();
             let expected = row.map(inflight::InflightTurnIdentity::from_state);
-            Some(Box::new(move || {
-                let cleared = inflight::clear_store::identity::commit_hold_bound_release(
-                    &provider,
-                    key.channel_id.get(),
-                    (key.user_msg_id, &nonce),
-                    expected.as_ref(),
-                    &receipt,
-                )?;
-                let _ = outcome.set(cleared);
-                Ok(())
-            }))
+            Some(crate::services::turn_orchestrator::ReleaseCommit {
+                notice_id,
+                apply: Box::new(move || {
+                    #[cfg(any(test, feature = "test-support"))]
+                    if HOLD_BOUND_COMMIT_INTERRUPT.with(|slot| slot.take())
+                        == Some(key.channel_id.get())
+                    {
+                        return Err("hold-bound commit interrupted after control admission".into());
+                    }
+                    let cleared = inflight::clear_store::identity::commit_hold_bound_release(
+                        &provider,
+                        key.channel_id.get(),
+                        (key.user_msg_id, &nonce),
+                        expected.as_ref(),
+                        &receipt,
+                    )?;
+                    let _ = outcome.set(cleared);
+                    Ok(())
+                }),
+            })
         }
         #[cfg(not(unix))]
         {
@@ -551,6 +565,7 @@ pub type ClaimPause = Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static OPERATOR_CLAIM_PAUSE: std::cell::RefCell<Option<ClaimPause>> = const { std::cell::RefCell::new(None) };
+    pub static HOLD_BOUND_COMMIT_INTERRUPT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(any(test, feature = "test-support"))]

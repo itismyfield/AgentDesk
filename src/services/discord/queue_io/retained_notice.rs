@@ -145,6 +145,42 @@ pub async fn input_hold(
 }
 
 #[cfg(unix)]
+pub fn hold_bound_notice_dir(provider: &str, token_hash: &str) -> Option<std::path::PathBuf> {
+    Some(
+        crate::services::discord::runtime_store::runtime_root()?
+            .join("discord_hold_bound_notices")
+            .join(provider)
+            .join(token_hash),
+    )
+}
+
+#[cfg(unix)]
+pub fn confirm_native_hold_bound(token_hash: &str, id: uuid::Uuid) -> Result<(), String> {
+    use crate::services::discord::runtime_store::{self, durable_publish::sync_moved};
+
+    let dir =
+        hold_bound_notice_dir("claude", token_hash).ok_or("hold bound notice root unavailable")?;
+    let pending = dir.join(format!("{id}.pending"));
+    if pending
+        .with_extension("released")
+        .try_exists()
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(());
+    }
+    let receipt = pending.with_extension("json");
+    let root = runtime_store::runtime_root().ok_or("hold bound notice root unavailable")?;
+    match std::fs::rename(&pending, &receipt) {
+        Ok(()) => {
+            sync_moved(&root, &pending, &receipt);
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(unix)]
 pub fn hold_bound_excerpt(text: &str) -> String {
     let excerpt: String = text
         .trim()

@@ -17,6 +17,8 @@ pub struct Intent {
     pub ticket: Ticket,
     pub disposition: Disposition,
     pub row: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_bound_notice: Option<uuid::Uuid>,
 }
 
 impl Intent {
@@ -61,6 +63,8 @@ impl Intent {
                 self.disposition,
                 Disposition::Cancelled | Disposition::OperatorReleased
             )
+            && (self.hold_bound_notice.is_none()
+                || self.disposition == Disposition::OperatorReleased)
             && outcome.disposition == self.disposition
             && outcome.range.is_none()
             && outcome.extra.get("control_proof") == serde_json::to_value(self).ok().as_ref()
@@ -224,6 +228,20 @@ impl Registry {
         disposition: Disposition,
         row: Option<Value>,
     ) -> Result<(), String> {
+        self.try_native_control_with_notice(namespace, ticket, disposition, row, None)
+    }
+
+    pub fn try_native_control_with_notice(
+        &self,
+        namespace: &str,
+        ticket: &Ticket,
+        disposition: Disposition,
+        row: Option<Value>,
+        hold_bound_notice: Option<uuid::Uuid>,
+    ) -> Result<(), String> {
+        if hold_bound_notice.is_some() && disposition != Disposition::OperatorReleased {
+            return Err("hold-bound notice requires operator release".into());
+        }
         if !matches!(
             disposition,
             Disposition::Cancelled | Disposition::OperatorReleased
@@ -258,6 +276,7 @@ impl Registry {
                     ticket: expected,
                     disposition,
                     row,
+                    hold_bound_notice,
                 };
                 merge_source(&intent.ticket.key, None, intent.ticket.source.as_ref())?;
                 let control_intent = if let Some(saved) = current.extra.get("control_intent") {
@@ -269,8 +288,22 @@ impl Registry {
                     {
                         return Err("native control intent changed".into());
                     }
+                    if hold_bound_notice.is_some()
+                        && (saved.hold_bound_notice != hold_bound_notice
+                            || !current.outcome.as_ref().is_some_and(|outcome| {
+                                saved.validates(namespace, &intent.ticket, outcome)
+                            }))
+                    {
+                        return Err("native hold-bound control proof changed".into());
+                    }
                     None
                 } else {
+                    if hold_bound_notice.is_some() && current.outcome.is_some() {
+                        return Err(
+                            "native outcome already committed without this hold-bound notice"
+                                .into(),
+                        );
+                    }
                     if intent.row.as_ref().is_some_and(|row| !intent.owns_row(row)) {
                         return Err("native control row belongs to another execution".into());
                     }

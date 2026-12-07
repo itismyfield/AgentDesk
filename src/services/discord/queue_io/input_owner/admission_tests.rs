@@ -194,6 +194,221 @@ mod restart_notice_tests {
         .unwrap()
     }
 
+    mod native_control {
+        use super::*;
+        use crate::services::discord::turn_finalizer::{
+            native_prepare::BootInputs,
+            operator_release::{self, HOLD_BOUND_COMMIT_INTERRUPT, ReleaseRequest},
+            terminal_handler::NativePrepared,
+        };
+        use crate::services::discord::{hold_bound, inflight};
+        use crate::services::provider::CancelToken;
+        use crate::services::tui_input::human_frame::history::v2::{
+            native::{Disposition, control::Intent},
+            native_support::Fixture,
+        };
+        use serde_json::json;
+        use std::{path::Path, sync::Arc};
+
+        async fn open(channel: u64, pool: &sqlx::PgPool, generation: u64, admit: bool) -> Rig {
+            let mut shared =
+                super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            Arc::get_mut(&mut shared)
+                .unwrap()
+                .restart
+                .current_generation = generation;
+            Rig::open_on(channel, ProviderKind::Claude, shared, admit).await
+        }
+
+        async fn install(rig: &Rig, root: &Path, namespace: &str, message: u64) -> Fixture {
+            let fixture = Fixture::at_namespace(
+                root.join("injected_frames.json"),
+                rig.channel.get(),
+                message,
+                true,
+                json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+                namespace,
+            );
+            let episode = fixture.ticket.owning_episode.as_ref().unwrap();
+            let actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+                episode.turn_nonce.clone(),
+            )));
+            let key = rig.lease_with_token(Some(message), actor.clone()).await;
+            let source = fixture.ticket.source.as_ref().unwrap();
+            let mut row = rig.row().unwrap();
+            row.born_generation = episode.generation;
+            row.session_id = Some(source.session_id.clone());
+            row.output_path = Some(source.transcript.display().to_string());
+            row.hosted_execution_nonce = Some("incarnation-1".into());
+            inflight::save_inflight_state(&row).unwrap();
+            let prepared = NativePrepared::capture(
+                &fixture.history,
+                namespace,
+                fixture.ticket.clone(),
+                key,
+                Some(actor),
+                &rig.shared,
+            )
+            .await
+            .unwrap();
+            prepared
+                .install_control(&fixture.history, &rig.shared)
+                .await
+                .unwrap();
+            prepared.any_key(&fixture.history).unwrap();
+            fixture
+        }
+
+        fn intent(fixture: &Fixture, namespace: &str) -> Intent {
+            let saved = fixture
+                .history
+                .native_settlement(namespace, &fixture.ticket)
+                .unwrap();
+            let outcome = saved.outcome.unwrap();
+            assert_eq!(outcome.disposition, Disposition::OperatorReleased);
+            let intent: Intent =
+                serde_json::from_value(outcome.extra["control_proof"].clone()).unwrap();
+            assert!(intent.validates(namespace, &fixture.ticket, &outcome));
+            intent
+        }
+
+        #[test]
+        fn hold_bound_native_control_recovers_notice_after_release_commit_interruption_pg() {
+            let _runtime_root = TestRuntimeRootGuard::with_isolated_config();
+            let root = crate::services::discord::runtime_store::runtime_root().unwrap();
+            let channel = 84_347;
+            let ordinary_channel = 84_348;
+            let _capture = Capture::new(channel, WitnessSample::at("herdr", CLAUDE_IDLE));
+            let logs = Logs::default();
+            let _dispatch = tracing::dispatcher::set_default(&logs.dispatch());
+            let runtime = || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+            };
+            let first = runtime();
+            let db = first.block_on(async {
+                let db = TestPostgresDb::create().await;
+                let pool = db.connect_and_migrate().await;
+                let rig = open(channel, &pool, 1, true).await;
+                let namespace = format!("claude/{}", rig.shared.token_hash);
+                let fixture = install(&rig, &root, &namespace, OLD_MESSAGE).await;
+                let ordinary = open(ordinary_channel, &pool, 1, false).await;
+                let ordinary_fixture = install(&ordinary, &root, &namespace, OLD_MESSAGE + 2).await;
+                let expected = operator_release::identity(
+                    &ordinary.shared,
+                    &ordinary.provider,
+                    ordinary.channel,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let result = operator_release::release_on(
+                    &ordinary.shared,
+                    &ordinary.provider,
+                    ordinary.channel,
+                    ReleaseRequest {
+                        expected,
+                        reason: "ordinary operator release".into(),
+                    },
+                )
+                .await
+                .unwrap();
+                assert_eq!(result["released"], true);
+                assert!(
+                    intent(&ordinary_fixture, &namespace)
+                        .hold_bound_notice
+                        .is_none()
+                );
+
+                tokio::time::pause();
+                rig.hold().await;
+                HOLD_BOUND_COMMIT_INTERRUPT.with(|slot| slot.set(Some(channel)));
+                step(BOUND).await;
+                three_looks().await;
+                until(
+                    || {
+                        logs.read()
+                            .contains("hold-bound commit interrupted after control admission")
+                    },
+                    "the durable admission did not reach the interrupted commit",
+                )
+                .await;
+                let id = intent(&fixture, &namespace).hold_bound_notice.unwrap();
+                let dir =
+                    crate::services::discord::queue_io::retained_notice::hold_bound_notice_dir(
+                        "claude",
+                        &rig.shared.token_hash,
+                    )
+                    .unwrap();
+                assert!(dir.join(format!("{id}.pending")).is_file());
+                assert!(!dir.join(format!("{id}.released")).exists());
+                assert!(rig.row().is_some());
+                assert!(rig.mailbox.has_active_turn().await.unwrap());
+                assert_eq!(rig.delivered(), 0);
+                tokio::time::resume();
+                assert!(notice_rows(&pool, rig.channel).await.is_empty());
+                pool.close().await;
+                db
+            });
+            drop(first);
+
+            runtime().block_on(async {
+                let pool = db.connect_and_migrate().await;
+                let rig = open(channel, &pool, 2, false).await;
+                let mut events =
+                    turn_completion_events::subscribe_turn_completion_events(&rig.shared);
+                BootInputs::prepare(&root, 2)
+                    .unwrap()
+                    .restore(&rig.shared)
+                    .await
+                    .unwrap();
+                assert!(rig.row().is_none());
+                assert!(!rig.mailbox.has_active_turn().await.unwrap());
+                let wakes: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+                    .filter(|event| event.channel_id == rig.channel)
+                    .map(|event| (event.phase, event.turn_id))
+                    .collect();
+                assert_eq!(
+                    wakes,
+                    [(
+                        super::super::TurnCompletionPhase::QueueEligible,
+                        Some(OLD_MESSAGE)
+                    )]
+                );
+                super::super::drive::wake(rig.drive.clone());
+                rig.assert_delivered().await;
+
+                hold_bound::spawn_notice_recovery(&rig.shared, &rig.provider);
+                until_async(
+                    || async { !notice_rows(&pool, rig.channel).await.is_empty() },
+                    "native control boot lost the hold-bound release notice",
+                )
+                .await;
+                let rows = notice_rows(&pool, rig.channel).await;
+                assert_eq!(rows.len(), 1, "{rows:?}");
+                assert_eq!(rows[0].1, "hold_bound.released");
+                assert!(rows[0].2.contains(INPUT) && rows[0].3);
+                BootInputs::prepare(&root, 2)
+                    .unwrap()
+                    .restore(&rig.shared)
+                    .await
+                    .unwrap();
+                assert!(events.try_recv().is_err());
+                assert_eq!(rig.delivered(), 1);
+                assert_eq!(notice_rows(&pool, rig.channel).await, rows);
+                assert!(
+                    notice_rows(&pool, ChannelId::new(ordinary_channel))
+                        .await
+                        .is_empty()
+                );
+                pool.close().await;
+                db.drop().await;
+            });
+        }
+    }
+
     #[test]
     fn hold_bound_target_incident_herdr_retries_released_notice_after_restart_pg() {
         let _root = TestRuntimeRootGuard::with_isolated_config();
@@ -627,6 +842,15 @@ impl Rig {
         admit: bool,
     ) -> Self {
         let shared = make_shared_data_for_tests_with_storage(pool);
+        Self::open_on(number, provider, shared, admit).await
+    }
+
+    async fn open_on(
+        number: u64,
+        provider: ProviderKind,
+        shared: Arc<SharedData>,
+        admit: bool,
+    ) -> Self {
         let channel = ChannelId::new(number);
         let mailbox = shared.mailbox(channel);
         let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
@@ -666,7 +890,11 @@ impl Rig {
     }
 
     async fn lease(&self, message: Option<u64>) -> TurnKey {
-        let token = Arc::new(CancelToken::new());
+        self.lease_with_token(message, Arc::new(CancelToken::new()))
+            .await
+    }
+
+    async fn lease_with_token(&self, message: Option<u64>, token: Arc<CancelToken>) -> TurnKey {
         if let Some(message) = message {
             self.mailbox
                 .restore_active_turn(token.clone(), UserId::new(7), MessageId::new(message))

@@ -34,7 +34,10 @@ pub(super) fn turn_nonce_guard_matches(
     }
 }
 
-pub type ReleaseCommit = Box<dyn FnOnce() -> Result<(), String> + Send>;
+pub struct ReleaseCommit {
+    pub notice_id: uuid::Uuid,
+    pub apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
+}
 
 impl ChannelMailboxHandle {
     /// One policy close on this actor incarnation only; a lost send and a lost reply stay
@@ -301,8 +304,13 @@ pub(super) fn finish_turn_if_matches(
         return;
     }
     // Commit only after the actor owns the exact match. No other message can run before token removal.
-    let allowed = super::policy_close::admit_control(state, channel_id, preserve_queue)
-        .and_then(|()| commit.map_or(Ok(()), |commit| commit()));
+    let allowed = super::policy_close::admit_control_with_notice(
+        state,
+        channel_id,
+        preserve_queue,
+        commit.as_ref().map(|commit| commit.notice_id),
+    )
+    .and_then(|()| commit.map_or(Ok(()), |commit| (commit.apply)()));
     if let Err(error) = allowed {
         reply(
             FinishTurnResult {
