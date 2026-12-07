@@ -12,6 +12,8 @@ use super::classification::{CatchUpClassification, is_restart_gap_notice};
 use super::frontier_evidence::FrontierEvidence;
 use super::settled_frontier::{RetainedBarrier, clamp_retry_cursor, safe_durable_candidate};
 
+pub(super) const MAX_AGE_SECS: i64 = 600;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase2PreGate {
     Skip,
@@ -49,7 +51,7 @@ pub(super) fn phase2_pre_gate(
     let age_secs = age_reference
         .signed_duration_since(*message.id.created_at())
         .num_seconds();
-    if age_secs > 600 {
+    if age_secs > MAX_AGE_SECS {
         Phase2PreGate::TooOld { age_secs }
     } else {
         Phase2PreGate::Proceed { age_secs }
@@ -66,7 +68,7 @@ pub(super) fn log_catch_up_phase2_age_out(
         channel_id = channel_id.get(),
         message_id = message_id.get(),
         age_secs,
-        max_age_secs = 600,
+        max_age_secs = MAX_AGE_SECS,
         reason = "catch_up_age_out",
         "catch-up phase2 message aged out"
     );

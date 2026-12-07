@@ -1717,6 +1717,7 @@ session-activity/ActivityRestart.cfg	SessionActivity	-	-
 session-activity/ActivityStopWitness.cfg	SessionActivity	NeverEscape	-
 session-activity/ActivitySubmitted.cfg	SessionActivity	-	-
 session-activity/ActivityToolPair.cfg	SessionActivity	-	-
+session-activity/WatcherReacquire.cfg	WatcherReacquire	-	-
 session-lifecycle/ClaudeColdLaunchBindingAfter.cfg	ClaudeColdLaunchBinding	-	-
 session-lifecycle/ClaudeColdLaunchBindingBefore.cfg	ClaudeColdLaunchBinding	FirstTurnQueueEligible	-
 session-lifecycle/ClaudeColdLaunchBindingNoBind.cfg	ClaudeColdLaunchBinding	FirstTurnBound,FirstTurnQueueEligible	LaunchSettles
@@ -2278,6 +2279,7 @@ thread-host/ThreadHostS1bS2ExecNaive.cfg	ThreadHostS1b	LiveTmuxStaysTmux,NoInput
 thread-host/ThreadHostS1bS2MainAll.cfg	ThreadHostS1b	NewThreadFollowsParent	-
 thread-host/ThreadHostS1bS2MainFresh.cfg	ThreadHostS1b	NewThreadFollowsParent	-
 thread-host/ThreadHostS1bS2NaiveAll.cfg	ThreadHostS1b	NoInputRefused	EventuallyReleased,FirstInputResolves,SlotRotates
+thread-host/ThreadHostS1bS2Relation.cfg	ThreadHostS1b	-	-
 thread-host/ThreadHostS1bS2Replay.cfg	ThreadHostS1b	-	FirstInputSettles
 thread-host/ThreadHostS1bS2SeedAll.cfg	ThreadHostS1b	-	-
 thread-host/ThreadHostS1bS2W2All.cfg	ThreadHostS1b	-	-
