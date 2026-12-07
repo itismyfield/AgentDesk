@@ -965,6 +965,14 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                         .is_none_or(|text| !text.starts_with("⛔"))
                 }));
 
+                poll_within(
+                    async || {
+                        (!crate::services::discord::queue_io::input_owner::drive::running_for_test(f.channel))
+                            .then_some(()).ok_or_else(|| "old owner drive still running".into())
+                    },
+                    Duration::from_secs(3),
+                    "finish the old owner's handoff before replacing its mailbox",
+                ).await.unwrap();
                 let message = serenity::MessageId::new(f.message);
                 let stopped = router::abort_transient_watch_for_test(&f.shared, channel, message)
                     .expect("the first process still monitors the held input");
