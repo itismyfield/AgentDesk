@@ -81,10 +81,6 @@ providers:
     tui_hosting: true
   codex:
     tui_hosting: true
-  qwen:
-    tui_hosting: false
-  opencode:
-    tui_hosting: false
 
 data:
   dir: {yaml_string(data_dir)}

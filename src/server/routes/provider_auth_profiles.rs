@@ -451,8 +451,7 @@ fn account_payload(
                 "unsupported": entry.get("unsupported").and_then(Value::as_bool).unwrap_or(false),
                 "reason": entry.get("reason").cloned().unwrap_or(Value::Null),
             })
-        })
-        .or_else(|| unsupported_usage(provider));
+        });
     json!({
         "id": profile_id,
         "home": home,
@@ -460,22 +459,6 @@ fn account_payload(
         "bound_channels": bound_channels,
         "usage": usage,
     })
-}
-
-/// Keep a missing telemetry source distinguishable from an empty rate-limit
-/// response.  This is per account too: a profile must not look healthy merely
-/// because its provider has no supported usage endpoint.
-fn unsupported_usage(provider: &ProviderKind) -> Option<Value> {
-    let reason = match provider {
-        ProviderKind::Qwen => "No Qwen rate-limit telemetry source is implemented yet.",
-        _ => return None,
-    };
-    Some(json!({
-        "buckets": [],
-        "stale": false,
-        "unsupported": true,
-        "reason": reason,
-    }))
 }
 
 fn spawn_login_tmux(
@@ -609,23 +592,6 @@ mod tests {
         let encoded = account.to_string();
         assert!(!encoded.contains("token"));
         assert!(!encoded.contains("sk-"));
-    }
-
-    #[test]
-    fn unsupported_provider_account_is_not_reported_as_empty_usage() {
-        let account = account_payload(
-            "qwen-alt",
-            "~/.adk/profiles/qwen/qwen-alt",
-            &ProviderKind::Qwen,
-            &[],
-            &HashMap::new(),
-        );
-        assert_eq!(account["usage"]["unsupported"], true);
-        assert!(
-            account["usage"]["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.contains("Qwen"))
-        );
     }
 
     #[test]

@@ -71,6 +71,10 @@ pub(in crate::services::discord) use self::provider_dispatch::producer_error_tes
 pub(in crate::services::discord) use self::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,
 };
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use self::provider_dispatch::{
+    RootRecoveryDriveEvent, install_root_recovery_drive_probe,
+};
 #[cfg(unix)]
 pub(in crate::services::discord) use self::provider_dispatch::{
     owner_admit_start, owner_recover, owner_wake,

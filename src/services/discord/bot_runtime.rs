@@ -73,27 +73,23 @@ pub fn inflight_state_allows_idle_tmux_repair_for_channel(
 /// thread's row; a row that cannot be read or parsed counts as fresh.
 pub fn has_fresh_inflight_for_channel(channel_id: u64) -> bool {
     let now_unix_secs = chrono::Local::now().timestamp();
-    [
-        ProviderKind::Claude,
-        ProviderKind::Codex,
-        ProviderKind::Qwen,
-    ]
-    .iter()
-    .any(
-        |provider| match inflight::load_channel_inflight_for_probe(provider, channel_id) {
-            Err(_) => true,
-            Ok(None) => false,
-            Ok(Some(state)) => {
-                !state.rebind_origin
-                    && state.channel_id == channel_id
-                    && !inflight::inflight_state_is_stale(
-                        &state,
-                        now_unix_secs,
-                        inflight::INFLIGHT_STALENESS_THRESHOLD_SECS,
-                    )
-            }
-        },
-    )
+    [ProviderKind::Claude, ProviderKind::Codex]
+        .iter()
+        .any(
+            |provider| match inflight::load_channel_inflight_for_probe(provider, channel_id) {
+                Err(_) => true,
+                Ok(None) => false,
+                Ok(Some(state)) => {
+                    !state.rebind_origin
+                        && state.channel_id == channel_id
+                        && !inflight::inflight_state_is_stale(
+                            &state,
+                            now_unix_secs,
+                            inflight::INFLIGHT_STALENESS_THRESHOLD_SECS,
+                        )
+                }
+            },
+        )
 }
 
 /// Consume a legacy deferred-restart signal.

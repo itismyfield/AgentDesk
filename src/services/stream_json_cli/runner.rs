@@ -525,7 +525,7 @@ mod child_exit_tests {
 
     fn run_cases(cases: &[&str]) {
         for &mode in cases {
-            let fixture = ProviderFixture::new("grok", mode);
+            let fixture = ProviderFixture::new("antigravity", mode);
             let normal = matches!(mode, "normal" | "quiet" | "delayed_normal");
             let (tx, rx) = std::sync::mpsc::channel();
             let prepared = PreparedCommand {
@@ -536,7 +536,7 @@ mod child_exit_tests {
                 current_dir: fixture.path().into(),
                 env: vec![],
                 unset_env: vec![],
-                codec: Box::new(super::super::codec::MessagesJsonCodec::new()),
+                codec: Box::new(super::super::codec::AgyCodec::new()),
             };
             let completed = run_prepared(prepared, tx, Duration::ZERO, None);
             assert!(
@@ -566,7 +566,7 @@ mod child_exit_tests {
 
     #[test]
     fn actual_quiet_provider_observes_exact_token_manual_cancel() {
-        let fixture = ProviderFixture::new("grok", "cancel");
+        let fixture = ProviderFixture::new("antigravity", "cancel");
         let token = std::sync::Arc::new(crate::services::provider::CancelToken::new());
         let (tx, _rx) = std::sync::mpsc::channel();
         let prepared = PreparedCommand {
@@ -577,7 +577,7 @@ mod child_exit_tests {
             current_dir: fixture.path().into(),
             env: vec![],
             unset_env: vec![],
-            codec: Box::new(super::super::codec::MessagesJsonCodec::new()),
+            codec: Box::new(super::super::codec::AgyCodec::new()),
         };
         fixture.run_with_cancel_after_accept(token.clone(), || {
             run_prepared(prepared, tx, Duration::ZERO, Some(token.clone())).unwrap();

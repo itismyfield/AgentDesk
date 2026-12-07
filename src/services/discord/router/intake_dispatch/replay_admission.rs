@@ -266,6 +266,7 @@ pub(crate) async fn admit_start(
 pub(crate) enum ReplayDefer {
     IdentityUnknown,
     LookupFailed,
+    Transient(super::TransientIntake),
     UnknownDisposition,
     MixedSources,
     ProducerDormant,
@@ -328,7 +329,7 @@ pub(crate) async fn preflight_source(
     #[cfg(test)]
     crate::services::discord::replay_policy::activation::record_read(&input.channel);
     let key = Some(input.request_key.as_str());
-    let Ok(receipts) = receipt::receipts_for_request(
+    let receipts = match receipt::receipts_for_request(
         ctx.pool,
         &input.provider,
         &input.channel,
@@ -336,8 +337,15 @@ pub(crate) async fn preflight_source(
         key,
     )
     .await
-    else {
-        return ReplayPreflight::Defer(ReplayDefer::LookupFailed);
+    {
+        Ok(receipts) => receipts,
+        Err(error) => {
+            return ReplayPreflight::Defer(if crate::db::retryable_pg_read(&error) {
+                ReplayDefer::Transient(super::TransientIntake::Postgres("replay receipt lookup"))
+            } else {
+                ReplayDefer::LookupFailed
+            });
+        }
     };
     if receipts
         .iter()

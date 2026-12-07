@@ -23,8 +23,8 @@ pub struct OnboardingConfig {
     pub default_categories: std::collections::BTreeMap<String, String>,
     /// Channel-name suffix → CLI provider id. Suffixes match the trailing
     /// portion of a channel name (exact match, leading `-` optional in keys).
-    /// Entries overlay the provider registry defaults. Set a value to null
-    /// to remove that suffix; an empty map preserves the registry defaults.
+    /// Entries overlay the registry defaults and reserved retired suffixes.
+    /// Set a value to null to remove that suffix from routing.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub provider_suffix_map: std::collections::BTreeMap<String, Option<String>>,
     /// Reserved compatibility field; currently has no runtime effect.
@@ -60,9 +60,14 @@ impl OnboardingConfig {
     }
 
     /// Merge additions, replacements and explicit removals over defaults.
-    /// Invalid provider values leave existing defaults intact and emit warnings.
+    /// Retired values remain unavailable routes. Unknown values are ignored.
     pub fn merged_provider_suffix_map(&self) -> BTreeMap<String, String> {
         let mut entries = Self::provider_suffix_default_map();
+        // Reserve legacy names so they cannot silently route to the default.
+        entries.extend(
+            [("-qw", "qwen"), ("-gx", "grok"), ("-oc", "opencode")]
+                .map(|(suffix, provider)| (suffix.to_string(), provider.to_string())),
+        );
         for (raw_suffix, value) in &self.provider_suffix_map {
             let suffix = normalize_suffix_key(raw_suffix);
             if suffix.is_empty() {
@@ -73,7 +78,9 @@ impl OnboardingConfig {
                     entries.remove(&suffix);
                 }
                 Some(raw) => {
-                    if let Some(provider) = crate::services::provider::ProviderKind::from_str(raw) {
+                    if let Some(provider) =
+                        crate::services::provider::ProviderKind::from_str_or_retired(raw)
+                    {
                         entries.insert(suffix, provider.as_str().to_string());
                     }
                 }
@@ -96,7 +103,7 @@ impl OnboardingConfig {
         use crate::services::provider::{ProviderKind, provider_registry};
         self.default_provider
             .as_deref()
-            .and_then(ProviderKind::from_str)
+            .and_then(ProviderKind::from_str_or_retired)
             .or_else(|| {
                 provider_registry()
                     .iter()

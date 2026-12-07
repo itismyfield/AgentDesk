@@ -381,7 +381,8 @@ mod gateway_waiter_tests {
 
     impl Drop for LeaseDropProbe {
         fn drop(&mut self) {
-            let seen = crate::services::tui_o::ownership::gate("qwen").current();
+            let seen =
+                crate::services::tui_o::ownership::gate(ProviderKind::Codex.as_str()).current();
             *self.0.lock().unwrap() = Some(seen);
         }
     }
@@ -390,7 +391,7 @@ mod gateway_waiter_tests {
 
     #[tokio::test]
     async fn backend_exit_closes_o_admission_before_the_lease_task_drops_the_lease() {
-        let gate = crate::services::tui_o::ownership::gate(ProviderKind::Qwen.as_str());
+        let gate = crate::services::tui_o::ownership::gate(ProviderKind::Codex.as_str());
         gate.acquired();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
         let probe = LeaseDropProbe(std::sync::Arc::clone(&seen));
@@ -399,7 +400,7 @@ mod gateway_waiter_tests {
             std::future::pending::<()>().await;
         });
         let backend = tokio::spawn(async { Ok::<(), &str>(()) });
-        finish_gateway_backend(backend, &ProviderKind::Qwen, None, Some(lease), async {
+        finish_gateway_backend(backend, &ProviderKind::Codex, None, Some(lease), async {
             assert_eq!(
                 gate.admit(|epoch| epoch),
                 None,

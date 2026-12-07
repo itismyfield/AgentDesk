@@ -550,7 +550,12 @@ pub async fn resume_host_refusal(
     let caller = "session_resume";
     let key = Some(session_key);
     let gate = keyed_teardown(Some(pool), provider, channel, key, tmux_name, None, caller);
-    match gate.await {
+    resume_refusal_for_verdict(gate.await)
+}
+
+/// Explain the keyed guard's decision to read-only and resume callers.
+pub fn resume_refusal_for_verdict(verdict: KeyedTeardown) -> Option<String> {
+    match verdict {
         KeyedTeardown::Cleared(_) => None,
         KeyedTeardown::RowMissing => Some("the session has no sessions row".to_string()),
         KeyedTeardown::Kept => Some("the session is not a legacy tmux session".to_string()),

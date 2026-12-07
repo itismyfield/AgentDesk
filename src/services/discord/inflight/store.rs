@@ -783,30 +783,41 @@ pub(super) mod population_tests {
     #[cfg(unix)]
     #[test]
     fn inflight_lock_reopens_replaced_sidecar() {
-        let results = [InflightLockMode::Blocking, InflightLockMode::NonBlocking].map(|mode| {
-            let root = tempfile::tempdir().unwrap();
-            let path = root.path().join("42.json");
-            let mut replace = true;
-            let _guard = acquire_inflight_lock(&path, mode, |lock_path| {
-                if std::mem::take(&mut replace) {
-                    fs::remove_file(lock_path).unwrap();
-                    fs::File::create(lock_path).unwrap();
-                }
-            })
-            .map_err(TryLockRefusal::detail)
-            .unwrap();
-            second_handle_try_lock(&path)
-        });
-        assert!(
-            matches!(
-                results,
-                [
-                    Err(fs::TryLockError::WouldBlock),
-                    Err(fs::TryLockError::WouldBlock)
-                ]
-            ),
-            "blocking and non-blocking second-handle results: {results:?}"
-        );
+        use super::super::removal::nondestructive_loader_tests::reap_orphan_sidecars;
+        use crate::services::discord::test_fixtures::age_file;
+
+        for boot_reap in [false, true] {
+            let results = [InflightLockMode::Blocking, InflightLockMode::NonBlocking].map(|mode| {
+                let root = tempfile::tempdir().unwrap();
+                let provider = ProviderKind::Claude;
+                let path = inflight_state_path(root.path(), &provider, 42);
+                let mut first_open = true;
+                let _guard = acquire_inflight_lock(&path, mode, |lock_path| {
+                    if std::mem::take(&mut first_open) {
+                        if boot_reap {
+                            age_file(lock_path, 8 * 24 * 60 * 60);
+                            assert_eq!(reap_orphan_sidecars(root.path(), &provider), 1);
+                        } else {
+                            fs::remove_file(lock_path).unwrap();
+                            fs::File::create(lock_path).unwrap();
+                        }
+                    }
+                })
+                .map_err(TryLockRefusal::detail)
+                .unwrap();
+                second_handle_try_lock(&path)
+            });
+            assert!(
+                matches!(
+                    results,
+                    [
+                        Err(fs::TryLockError::WouldBlock),
+                        Err(fs::TryLockError::WouldBlock)
+                    ]
+                ),
+                "boot_reap={boot_reap}: blocking and non-blocking second-handle results: {results:?}"
+            );
+        }
     }
 
     #[test]

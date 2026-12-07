@@ -29,6 +29,14 @@ impl ReadinessHold {
         self.started_at_ms.saturating_add(HOLD_DEADLINE_MS)
     }
 
+    fn first_key_due(&self, original: &PendingQueueItem) -> Option<u64> {
+        if uncapped(original) {
+            self.cold_pane.as_ref().map(|_| self.cap_at())
+        } else {
+            Some(self.due_at_ms)
+        }
+    }
+
     /// Matches only the surviving prefix of the first held unit, excluding its front.
     pub(super) fn matching_followers<'a>(
         &'a self,
@@ -78,7 +86,9 @@ impl Owner {
         self.hold_front(front)?;
         let member = refused::refused_member(&front.1);
         let held = self.snapshot.hold_for_member(&member);
-        if let Some(hold) = held.filter(|hold| hold.identity_held_at_ms.is_some()) {
+        if let Some(hold) =
+            held.filter(|hold| hold.identity_held_at_ms.is_some() || hold.cold_pane.is_some())
+        {
             return Ok(hold.clone());
         }
         let mut next = self.snapshot.clone();
@@ -120,7 +130,7 @@ impl Owner {
             return Err("not the owner's unattempted front".into());
         }
         let mut next = self.snapshot.clone();
-        match uncapped(&front.1) {
+        match uncapped(&front.1) || hold.cold_pane.is_some() {
             true => (next.readiness_holds.iter_mut())
                 .filter(|saved| **saved == *hold)
                 .for_each(|saved| saved.identity_held_at_ms = None),
@@ -243,6 +253,14 @@ impl Owner {
     pub fn front_awaits_boot_read(&self) -> bool {
         self.front_hold()
             .is_some_and(|hold| self.awaits_boot_read(hold))
+    }
+
+    /// A different execution leaves the same original waiting on its existing cap.
+    #[cfg(unix)]
+    pub fn hold_cold_execution_mismatch(&mut self, front: &Front) -> Result<(), String> {
+        self.hold_front(front)?;
+        self.finish_boot_read(&front.1);
+        Ok(())
     }
 
     pub(super) fn finish_boot_read(&mut self, original: &PendingQueueItem) {
@@ -395,7 +413,8 @@ impl Owner {
         };
         self.snapshot
             .readiness_hold(&head.original)
-            .is_some_and(|hold| !uncapped(&head.original) && now >= hold.due_at_ms)
+            .and_then(|hold| hold.first_key_due(&head.original))
+            .is_some_and(|due| now >= due)
     }
 
     /// The readiness due of `key`'s original while `key` is the attempted head.
@@ -418,15 +437,18 @@ impl Owner {
         if self.first_key_approved.as_ref() == Some(key) {
             return Ok(());
         }
-        let readiness_due = self.attempt_readiness_hold(key).map(|hold| hold.due_at_ms);
-        let head = self.snapshot.head_injection.as_ref();
-        let capped = || !head.is_some_and(|head| uncapped(&head.original));
-        if readiness_due.is_some_and(|due| capped() && now() >= due) {
+        let hold = self.attempt_readiness_hold(key);
+        let has_hold = hold.is_some();
+        let readiness_due = hold.and_then(|hold| {
+            let head = self.snapshot.head_injection.as_ref()?;
+            hold.first_key_due(&head.original)
+        });
+        if readiness_due.is_some_and(|due| now() >= due) {
             self.due_refused = Some(key.clone());
             return Err("readiness_deadline".into());
         }
         self.approve_routine_first_key(key, now)?;
-        if readiness_due.is_some() {
+        if has_hold {
             self.first_key_approved = Some(key.clone());
         }
         Ok(())
@@ -478,6 +500,13 @@ impl SnapshotV2 {
 
     /// Drops the hold timing the original `member` names; an identity re-read keeps its own.
     pub(super) fn end_episode(&mut self, member: &RefusedMember) -> bool {
+        // A cold retry carries execution authority until the queued original leaves this hold.
+        if self
+            .hold_for_member(member)
+            .is_some_and(|hold| hold.cold_pane.is_some())
+        {
+            return false;
+        }
         let before = self.readiness_holds.len();
         self.readiness_holds.retain(|hold| {
             hold.identity_held_at_ms.is_some()
@@ -525,6 +554,7 @@ impl SnapshotV2 {
             started_at_ms: now,
             due_at_ms: now.saturating_add(window),
             identity_held_at_ms: None,
+            cold_pane: None,
         };
         self.readiness_holds.push(hold.clone());
         hold
