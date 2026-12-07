@@ -1686,6 +1686,7 @@ routine-run/RoutineRunHeadlessStartedRetry.cfg	RoutineRun	NoDuplicateTurn,Succes
 routine-run/RoutineRunHeadlessWideRowClose.cfg	RoutineRun	PrimaryRowKept	-
 routine-run/RoutineRunNoDeadlineCancel.cfg	RoutineRun	NoLateDispatch,TerminalLeavesNothingQueued	-
 routine-run/RoutineRunNoRecoveryCancel.cfg	RoutineRun	NoLateDispatch,TerminalLeavesNothingQueued	-
+routine-run/RoutineRunPlacement.cfg	RoutineRun	-	-
 routine-run/RoutineRunResendUnknown.cfg	RoutineRun	NoDuplicateTurn,NoLateDispatch,SuccessfulAgentExactlyOne	-
 routine-run/RoutineRunScript.cfg	RoutineRun	-	-
 routine-run/RoutineRunScriptAgent.cfg	RoutineRun	ScriptHasNoAgentTurn	-
