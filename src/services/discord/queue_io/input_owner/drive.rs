@@ -96,6 +96,7 @@ struct Lane {
 struct Request {
     drive: Arc<Drive>,
     wake: bool,
+    arm: bool,
     changed: bool,
 }
 
@@ -150,14 +151,17 @@ fn request(drive: Arc<Drive>, wake: bool) {
                 return;
             }
             active.drive = drive;
+            active.arm = false;
         }
         active.wake |= wake;
+        active.arm |= !wake;
         active.changed = true;
         lane.changed.notify_one();
     } else {
         *slot = Some(Request {
             drive,
             wake,
+            arm: !wake,
             changed: true,
         });
         tokio::spawn(run(lane.clone()));
@@ -234,6 +238,7 @@ async fn run_actor(lane: &Lane, drive: Arc<Drive>) {
     let mut pass: Option<RunningPass> = None;
     let mut next_pass = None;
     let mut deadline_retry: Option<(u64, Instant)> = None;
+    let mut armed_during_pass = false;
 
     loop {
         let request = {
@@ -243,16 +248,20 @@ async fn run_actor(lane: &Lane, drive: Arc<Drive>) {
                 && !drive.mailbox.recovery_done().is_retired())
             .then(|| {
                 request.changed = false;
-                std::mem::take(&mut request.wake)
+                (
+                    std::mem::take(&mut request.wake),
+                    std::mem::take(&mut request.arm),
+                )
             })
         };
-        let Some(wake) = request else {
+        let Some((wake, arm)) = request else {
             super::held_watch::discard_except(&drive, None);
             if let Some(work) = pass {
                 work.await;
             }
             return;
         };
+        armed_during_pass |= arm;
         if wake {
             recheck.step = 0;
             recheck.at = None;
@@ -314,7 +323,11 @@ async fn run_actor(lane: &Lane, drive: Arc<Drive>) {
             };
             recheck.warn_at(drive.channel, state.source, reason)
         });
-        let due_ms = state.as_ref().and_then(|state| state.due);
+        // An in-flight handoff owns its new head until it asks the drive to time it.
+        let due_ms = state
+            .as_ref()
+            .filter(|_| pass.is_none() || armed_during_pass)
+            .and_then(|state| state.due);
         let due = due_ms.map(|ms| {
             let at =
                 Instant::now() + Duration::from_millis(ms.saturating_sub(wall_ms(drive.channel)));
@@ -334,6 +347,7 @@ async fn run_actor(lane: &Lane, drive: Arc<Drive>) {
             } => {
                 held = result;
                 pass = None;
+                armed_during_pass = false;
                 lane.passing.store(false, Ordering::Relaxed);
             }
             _ = async {
