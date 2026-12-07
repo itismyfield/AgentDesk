@@ -170,8 +170,8 @@ mod claude_transcript_tests {
 }
 mod restart_notice_tests {
     use super::{
-        BOUND, CLAUDE_DRAFT, CLAUDE_IDLE, CLAUDE_MODAL, Capture, Logs, OLD_MESSAGE, RETRY, Rig,
-        WitnessSample, step, three_looks, until_async,
+        BOUND, CLAUDE_DRAFT, CLAUDE_IDLE, CLAUDE_MODAL, Capture, FRONT_MESSAGE, INPUT, Logs,
+        OLD_MESSAGE, RETRY, Rig, WitnessSample, step, three_looks, until, until_async,
     };
     use crate::config::TestRuntimeRootGuard;
     use crate::db::auto_queue::test_support::TestPostgresDb;
@@ -192,6 +192,98 @@ mod restart_notice_tests {
         .fetch_all(pool)
         .await
         .unwrap()
+    }
+
+    #[test]
+    fn hold_bound_target_incident_herdr_retries_released_notice_after_restart_pg() {
+        let _root = TestRuntimeRootGuard::with_isolated_config();
+        let channel = 84_345;
+        let capture = Capture::new(channel, WitnessSample::at("herdr", CLAUDE_IDLE));
+        let logs = Logs::default();
+        let _dispatch = tracing::dispatcher::set_default(&logs.dispatch());
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+
+        let db = runtime().block_on(async {
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            sqlx::query(
+                "ALTER TABLE message_outbox ADD CONSTRAINT reject_hold_bound_release
+                 CHECK (reason_code IS DISTINCT FROM 'hold_bound.released')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let rig = Rig::open(channel, ProviderKind::Claude, Some(pool.clone()), true).await;
+            rig.lease(Some(OLD_MESSAGE)).await;
+            let mut events = turn_completion_events::subscribe_turn_completion_events(&rig.shared);
+
+            tokio::time::pause();
+            rig.hold().await;
+            step(BOUND).await;
+            three_looks().await;
+            rig.accept(&mut events).await;
+            tokio::time::resume();
+
+            until(
+                || logs.read().contains("reject_hold_bound_release"),
+                "the outbox did not reject the first release notice",
+            )
+            .await;
+            assert!(notice_rows(&pool, rig.channel).await.is_empty());
+            assert!(events.try_recv().is_err());
+            pool.close().await;
+            db
+        });
+
+        runtime().block_on(async {
+            let pool = db.connect_and_migrate().await;
+            let rig = Rig::open(channel, ProviderKind::Claude, Some(pool.clone()), false).await;
+            let successor_message = FRONT_MESSAGE + 1;
+            let successor = rig.lease(Some(successor_message)).await;
+            let before = serde_json::to_value(rig.row()).unwrap();
+            let mut events = turn_completion_events::subscribe_turn_completion_events(&rig.shared);
+            sqlx::query("ALTER TABLE message_outbox DROP CONSTRAINT reject_hold_bound_release")
+                .execute(&pool)
+                .await
+                .unwrap();
+
+            crate::services::discord::hold_bound::spawn_notice_recovery(&rig.shared, &rig.provider);
+            until_async(
+                || async { !notice_rows(&pool, rig.channel).await.is_empty() },
+                "the restarted runtime did not register the release notice",
+            )
+            .await;
+
+            let rows = notice_rows(&pool, rig.channel).await;
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0].1, "hold_bound.released");
+            assert!(rows[0].2.contains(INPUT), "{rows:?}");
+            assert!(rows[0].3, "{rows:?}");
+            let snapshot = rig.mailbox.snapshot().await;
+            assert_eq!(
+                snapshot.active_user_message_id.map(|id| id.get()),
+                Some(successor_message)
+            );
+            assert!(successor.matches_episode_nonce(snapshot.active_turn_nonce.as_deref()));
+            assert_eq!(serde_json::to_value(rig.row()).unwrap(), before);
+            assert_eq!(snapshot.queue_depth(), 0);
+            assert_eq!(rig.delivered(), 0);
+            assert!(events.try_recv().is_err());
+            assert_eq!(capture.reads(), 3);
+            let trace = logs.read();
+            assert_eq!(
+                trace.matches("operator_turn_lease_released").count(),
+                1,
+                "{trace}"
+            );
+            pool.close().await;
+            db.drop().await;
+        });
     }
 
     #[test]

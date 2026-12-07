@@ -13,8 +13,11 @@ use crate::services::discord::{queue_io::retained_notice, turn_lease};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
+#[path = "hold_bound/released_notice.rs"]
+mod released_notice;
 #[path = "hold_bound/witness.rs"]
 mod witness;
+pub(super) use released_notice::spawn_recovery as spawn_notice_recovery;
 
 const BOUND: Duration = Duration::from_secs(180);
 const LOOK: Duration = Duration::from_secs(2);
@@ -201,7 +204,6 @@ pub(super) async fn check(drive: &Drive) {
                 settlement = "operator_released",
                 "input_hold_bound_released"
             );
-            notice(&shared, channel, &hold, None).await;
         }
         Err(Retry(reason, waiting)) => {
             let (declined, post) = {
@@ -222,7 +224,7 @@ pub(super) async fn check(drive: &Drive) {
                 declined_event(channel, &hold, reason);
             }
             if let Some(reason) = post
-                && notice(&shared, channel, &hold, Some(reason)).await
+                && waiting_notice(&shared, channel, &hold, reason).await
             {
                 let mut all = clocks();
                 if let Some(clock) = all
@@ -266,25 +268,25 @@ fn declined_event(channel: u64, hold: &Hold, reason: &'static str) {
     );
 }
 
-async fn notice(shared: &SharedData, channel: u64, hold: &Hold, waiting: Option<&str>) -> bool {
+async fn waiting_notice(shared: &SharedData, channel: u64, hold: &Hold, reason: &str) -> bool {
     let Some(pool) = &shared.pg_pool else {
         return false;
     };
     let input = &hold.front.1;
-    let waiting = waiting.map(|reason| match reason {
+    let waiting = match reason {
         "draft" => "화면 초안",
         "modal" => "모달",
         "running" => "작업 중",
         "unbound_message_identity" => "앞 턴의 메시지 식별자 없음",
         _ => "관측 실패",
-    });
+    };
     match retained_notice::hold_bound(
         pool,
         hold.provider.as_str(),
         channel,
         input.message_id,
-        &input.text,
-        waiting,
+        &retained_notice::hold_bound_excerpt(&input.text),
+        Some(waiting),
     )
     .await
     {
@@ -337,6 +339,31 @@ async fn release(
     }
 
     check_readiness_hold(gate(shared, channel, hold).await?, &expected)?;
+    release_and_record(shared, hold, expected, host).await
+}
+
+async fn release_and_record(
+    shared: &Arc<SharedData>,
+    hold: &Hold,
+    expected: turn_lease::LeaseIdentity,
+    host: &'static str,
+) -> Result<(turn_lease::LeaseIdentity, &'static str), Decline> {
+    let channel = expected.channel_id;
+    let id = ChannelId::new(channel);
+    let input = &hold.front.1;
+    let storage_unavailable = |error| {
+        tracing::warn!(channel_id = channel, message_id = input.message_id, %error, "hold bound notice preparation failed");
+        Retry("notice_storage", None)
+    };
+    let notice = released_notice::Pending::new(
+        shared,
+        &hold.provider,
+        channel,
+        input.message_id,
+        &input.text,
+    )
+    .map_err(storage_unavailable)?;
+    let prepared = notice.prepare().map_err(storage_unavailable)?;
     match turn_lease::release_for_hold_bound(
         shared,
         &hold.provider,
@@ -346,7 +373,11 @@ async fn release(
     )
     .await
     {
-        Ok(true) => Ok((expected, host)),
+        Ok(true) => {
+            let publication = prepared();
+            notice.confirm(shared, &hold.provider, publication);
+            Ok((expected, host))
+        }
         Ok(false) => Err(Reset("lease_changed")),
         Err(error) => {
             tracing::info!(channel_id = channel, %error, "hold bound release declined");

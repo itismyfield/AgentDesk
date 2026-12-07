@@ -145,14 +145,7 @@ pub async fn input_hold(
 }
 
 #[cfg(unix)]
-pub async fn hold_bound(
-    pool: &sqlx::PgPool,
-    provider: &str,
-    channel: u64,
-    message_id: u64,
-    text: &str,
-    waiting_reason: Option<&str>,
-) -> Result<i64, String> {
+pub fn hold_bound_excerpt(text: &str) -> String {
     let excerpt: String = text
         .trim()
         .chars()
@@ -160,11 +153,22 @@ pub async fn hold_bound(
         .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
         .collect();
     let excerpt = excerpt.trim().replace("<@", "<\u{200b}@");
-    let excerpt = if excerpt.is_empty() {
-        "본문 없음"
+    if excerpt.is_empty() {
+        "본문 없음".into()
     } else {
-        &excerpt
-    };
+        excerpt
+    }
+}
+
+#[cfg(unix)]
+pub async fn hold_bound(
+    pool: &sqlx::PgPool,
+    provider: &str,
+    channel: u64,
+    message_id: u64,
+    excerpt: &str,
+    waiting_reason: Option<&str>,
+) -> Result<i64, String> {
     let (kind, reason_code, body) = match waiting_reason {
         Some(reason) => (
             "waiting",
