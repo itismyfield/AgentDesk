@@ -286,7 +286,7 @@ fn provider_switch_isolates_only_conflicting_writer_store() {
         assert!(claude.agy_target(channel).is_none());
         activate(&claude, channel);
         let child = channel + 100;
-        assert!(claude.resolve_child(child, thread(child, channel), true));
+        assert!(claude.resolve_child(child, channel, Some(thread(child, channel)), true));
         activate(&claude, child);
         let pane_files = [dir.join(INIT_FILE), dir.join(LEDGER_FILE)];
         let pane_bytes = read_bytes(&pane_files);
