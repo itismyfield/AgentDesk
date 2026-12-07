@@ -19,19 +19,19 @@ pub(crate) fn warnings(config: &OnboardingConfig) -> Vec<String> {
             ));
         }
         if let Some(provider) = provider {
-            if ProviderKind::from_str(provider).is_none() {
+            if ProviderKind::from_str_or_retired(provider).is_none() {
                 warnings.push(format!(
                     "provider_suffix_map[{suffix:?}] has unknown provider {provider:?}; ignored"
                 ));
             }
         }
     }
-    if let Some(provider) = &config.default_provider {
-        if ProviderKind::from_str(provider).is_none() {
-            warnings.push(format!(
-                "default_provider has unknown provider {provider:?}; using registry default"
-            ));
-        }
+    if let Some(provider) = config.default_provider.as_deref().filter(|provider| {
+        !provider.trim().is_empty() && ProviderKind::from_str_or_retired(provider).is_none()
+    }) {
+        warnings.push(format!(
+            "default_provider has unknown provider {provider:?}; using registry default"
+        ));
     }
     let merged = config.merged_provider_suffix_map();
     let suffixes: Vec<_> = merged.keys().collect();
@@ -233,7 +233,7 @@ mod tests {
         // snapshot so this regression cannot contaminate parallel unit tests.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agentdesk.yaml");
-        std::fs::write(&path, "server: {}\nonboarding:\n  provider_suffix_map: {'-gem': antigravity, '-cc': codex, '-qw': null}\n  default_provider: codex\n").unwrap();
+        std::fs::write(&path, "server: {}\nonboarding:\n  provider_suffix_map: {'-gem': antigravity, '-cc': codex, '-old-cc': qwen, '-qw': null}\n  default_provider: codex\n").unwrap();
         crate::config_live_reload::install(crate::config::load_from_path(&path).unwrap());
         assert_eq!(
             ProviderKind::from_channel_suffix("dev-gem"),
@@ -252,6 +252,18 @@ mod tests {
             ProviderKind::resolve_channel_provider(Some("dev"), None),
             Some(ProviderKind::Codex)
         );
+        for (name, retired) in [
+            ("dev-old-cc", "qwen"),
+            ("dev-qw", "qwen"),
+            ("dev-gx", "grok"),
+            ("dev-oc", "opencode"),
+        ] {
+            assert_eq!(
+                ProviderKind::resolve_channel_provider(Some(name), None),
+                Some(ProviderKind::Unsupported(retired.into()))
+            );
+            assert!(!ProviderKind::Codex.is_channel_supported(Some(name), false, None));
+        }
         assert!(ProviderKind::Antigravity.is_channel_supported(Some("dev-gem"), false, None));
         assert!(!ProviderKind::Claude.is_channel_supported(Some("dev-cc"), false, None));
         assert_eq!(
