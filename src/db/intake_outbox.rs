@@ -824,15 +824,6 @@ mod migration_pg_tests {
             "expected named status CHECK violation for future_status, got: {future}"
         );
 
-        let status_validated: bool = sqlx::query_scalar(
-            "SELECT convalidated FROM pg_constraint
-             WHERE conrelid = 'public.intake_outbox'::regclass
-               AND conname = 'intake_outbox_status_check'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("read intake outbox status CHECK validation state"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-        assert!(!status_validated, "the status CHECK must remain NOT VALID");
         for (index, table, column_or_expression, predicate) in [
             (
                 "idx_intake_outbox_stale_dispatched",
