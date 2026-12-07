@@ -350,10 +350,18 @@ impl Owner {
             next.unfinished_handoff = None;
         }
         let original = next.items.first().ok_or("empty queue")?.clone();
-        if let Some(hold) = next.readiness_hold(&original)
-            && hold.matching_followers(payload.followers.iter()).count() != payload.followers.len()
-        {
-            return Err("retry includes members outside its readiness hold".into());
+        if let Some(hold) = next.readiness_hold(&original) {
+            if let Some(cold) = &hold.cold_pane
+                && (cold.attempt.provider != attempt.provider
+                    || cold.attempt.target != attempt.target
+                    || cold.attempt.source != attempt.source)
+            {
+                return Err("cold pane execution changed".into());
+            }
+            if hold.matching_followers(payload.followers.iter()).count() != payload.followers.len()
+            {
+                return Err("retry includes members outside its readiness hold".into());
+            }
         }
         self.time_first_attempt(&mut next, &original, &payload.followers);
         let identity = sources::identity(&original);

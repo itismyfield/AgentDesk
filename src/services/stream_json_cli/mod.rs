@@ -21,11 +21,6 @@ pub fn execute_streaming(
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
     match dialect {
-        StreamJsonDialectId::Grok => {
-            dialects::execute(dialects::StreamJsonDialect::Grok, request, sender)
-        }
-        StreamJsonDialectId::Agy => {
-            dialects::execute(dialects::StreamJsonDialect::Antigravity, request, sender)
-        }
+        StreamJsonDialectId::Agy => dialects::agy::execute(request, sender),
     }
 }

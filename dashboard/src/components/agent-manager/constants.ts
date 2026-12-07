@@ -11,8 +11,6 @@ export const LEGACY_ONLY_PROVIDERS: CliProvider[] = [
 export const CLI_PROVIDERS: CliProvider[] = [
   "claude",
   "codex",
-  "opencode",
-  "qwen",
 ];
 
 export const STATUS_DOT: Record<string, string> = {

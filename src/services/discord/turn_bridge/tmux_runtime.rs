@@ -499,7 +499,7 @@ fn register_legacy_pid(
 /// tmux session. The session then dies, and the subsequent
 /// `tmux send-keys -t =name C-c` fails with "can't find pane". For Claude
 /// streaming this is masked because the session teardown also stops claude;
-/// but for handoff/restart turns where `child_pid` is `None` (Codex/Qwen TUI,
+/// but for handoff/restart turns where `child_pid` is `None` (Codex TUI,
 /// resumed runs) the SIGKILL is a no-op and only the C-c can stop the CLI.
 /// In that case the wrong order leaves the provider running and the user
 /// sees stop "fail".

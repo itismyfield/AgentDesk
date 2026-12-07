@@ -308,6 +308,42 @@ agents:
         }
     }
 
+    #[test]
+    fn retired_yaml_channel_binding_blocks_claude_suffix_fallback() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+
+        isolated(|| {
+            let fixture = Fixture::new();
+            let settings = DiscordBotSettings {
+                provider: ProviderKind::Claude,
+                ..Default::default()
+            };
+            let route = |name| {
+                validate_bot_channel_routing_with_provider_channel(
+                    &settings,
+                    &ProviderKind::Claude,
+                    ChannelId::new(TEXT_CHANNEL_ID),
+                    Some(name),
+                    Some(name),
+                    false,
+                )
+            };
+            for key in ["codex", "qwen"] {
+                fixture.install(
+                    &format!(
+                        "agents:\n  - id: retired-agent\n    name: Retired\n    provider: claude\n    channels:\n      {key}: {{provider: qwen, name: dev-cc}}\n"
+                    ),
+                    "agents: []",
+                );
+                assert_eq!(
+                    route("dev-cc"),
+                    Err(BotChannelRoutingGuardFailure::ProviderMismatch)
+                );
+                assert_eq!(route("unbound-cc"), Ok(()));
+            }
+        });
+    }
+
     // #3869: the restart recovery engine (`recovery_engine::restore_inflight_turns`)
     // used to `continue` on EVERY routing-validation failure, silently stranding
     // an in-flight row whose channel was re-routed while dcserver was down until

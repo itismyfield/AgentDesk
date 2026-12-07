@@ -264,6 +264,7 @@ impl HerdrOwner {
             working_dir: "/tmp",
             system_prompt: None,
             model: None,
+            effort: None,
             hook_endpoint: None,
             cancel: None,
             session_id: None,

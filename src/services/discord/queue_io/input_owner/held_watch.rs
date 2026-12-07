@@ -392,10 +392,10 @@ async fn observe_front(
     let channel = drive.channel;
     let observed = drive.mailbox.v2_request(move |slot| {
         let Some(owner) = slot.as_mut() else {
-            return Ok((false, false));
+            return Ok((false, false, false));
         };
         let Some(front) = owner.front().filter(|front| front.1.message_id == message) else {
-            return Ok((false, false));
+            return Ok((false, false, false));
         };
         if !watches().get(&channel).is_some_and(|watch| {
             watch.generation == generation
@@ -413,16 +413,23 @@ async fn observe_front(
                         && (owner.front_hold().is_none() || owner.front_awaits_boot_read()) =>
                 {
                     owner.keep_episode(&front, wall_ms(channel))?;
-                    return Ok((true, true));
+                    return Ok((true, true, false));
                 }
                 _ => {}
             }
         }
-        Ok((true, false))
+        let cold_ready = read == Some(Screen::Ready)
+            && owner
+                .front_hold()
+                .is_some_and(|hold| hold.cold_pane.is_some());
+        Ok((true, false, cold_ready))
     });
-    let (leads, arm) = observed.await?;
+    let (leads, arm, cold_ready) = observed.await?;
     if arm {
         arm_deadline(Arc::clone(drive));
+    }
+    if cold_ready && drive.mailbox.has_active_turn().await != Ok(false) {
+        return Err("cold launch still unwinding".into());
     }
     Ok(leads)
 }
