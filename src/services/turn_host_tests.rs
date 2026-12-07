@@ -409,7 +409,10 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
     };
     let relay = |endpoint| RecordedStdio {
         endpoint,
-        owner: owner(&CHANNEL.to_string()),
+        owner: HostedOwner {
+            provider: ProviderKind::Antigravity.as_str().into(),
+            ..owner(&CHANNEL.to_string())
+        },
         identity:
             crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
         execution_nonce: uuid::Uuid::new_v4(),
@@ -444,4 +447,55 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         HerdrRefusal::HostedRowUnreadable { .. }
     ));
     assert_eq!(recorded_execution(&TurnHost::Refused(held), true), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_missing_or_legacy_row_pg()
+ {
+    use crate::services::agy_acp::plan::ExecutionPlan;
+    use crate::services::session_host::thread_host::{Execution, current_execution_cached};
+
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let other = CHANNEL + 1;
+    let _hosts = force_hosts(
+        Some("mac-mini"),
+        &[(CHANNEL, "mac-mini"), (other, "mac-mini")],
+    );
+    let _open = force_admission(Admission::new(true, None));
+    let agy = ProviderKind::Antigravity;
+    let relay = RecordedStdio {
+        endpoint: launch_endpoint(session_hosts::herdr_endpoint(CHANNEL).unwrap()),
+        owner: HostedOwner {
+            provider: agy.as_str().into(),
+            ..owner(&CHANNEL.to_string())
+        },
+        identity:
+            crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
+        execution_nonce: uuid::Uuid::new_v4(),
+        witness: crate::services::session_host::ServerWitness::for_test(1),
+    };
+    let plan = ExecutionPlan::select(true, true, Some(relay));
+    for legacy in [false, true] {
+        if legacy {
+            seed(&pool, None).await;
+        }
+        for (channel, provider) in [(other, &agy), (CHANNEL, &ProviderKind::Claude)] {
+            let host =
+                for_planned_turn(Some(&pool), &plan, provider, channel, Some(SESSION_KEY)).await;
+            assert!(
+                matches!(
+                    host,
+                    TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { .. })
+                ),
+                "{host:?}"
+            );
+            assert_eq!(current_execution_cached(channel), Execution::Unknown);
+        }
+        let host = for_planned_turn(Some(&pool), &plan, &agy, CHANNEL, Some(SESSION_KEY)).await;
+        assert!(matches!(host, TurnHost::Herdr(herdr) if herdr.row.is_some() == legacy));
+    }
+    pool.close().await;
+    db.drop().await;
 }
