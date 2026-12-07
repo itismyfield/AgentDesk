@@ -17,9 +17,10 @@ mod retry {
     use serde::{Deserialize, Serialize};
     use tokio::task::AbortHandle;
 
+    use crate::services::discord::outbound::raw_output::RequestError;
     use crate::services::discord::runtime_store::{self, AtomicWriteContext, record_lock};
     use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
-    use poise::serenity_prelude::{ChannelId, Http, MessageId};
+    use poise::serenity_prelude::{self as serenity, ChannelId, Http, MessageId};
     use tokio::time::{Instant, sleep_until};
 
     use super::TransientIntake;
@@ -27,6 +28,8 @@ mod retry {
     use crate::services::discord::{SharedData, mailbox_snapshot, task_supervisor};
 
     const NOTICE_AFTER: Duration = Duration::from_secs(30);
+    const NOTICE_TEXT: &str =
+        "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
     const RECHECK: Duration = Duration::from_secs(2);
     type Source = (String, String, ChannelId, MessageId);
     static WATCHING: LazyLock<DashMap<Source, AbortHandle>> = LazyLock::new(DashMap::new);
@@ -37,7 +40,7 @@ mod retry {
         delivery: Delivery,
     }
 
-    #[derive(Deserialize, Serialize)]
+    #[derive(Clone, Copy, Deserialize, Serialize)]
     enum Delivery {
         Waiting,
         Reserved,
@@ -258,7 +261,7 @@ mod retry {
                             deadline = Some(
                                 now + NOTICE_AFTER.saturating_sub(Duration::from_millis(elapsed)),
                             );
-                            noticed = !matches!(notice.delivery, Delivery::Waiting);
+                            noticed = matches!(notice.delivery, Delivery::Posted(_));
                         }
                         Err(error) => {
                             tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice journal unavailable")
@@ -269,25 +272,10 @@ mod retry {
                     && deadline.is_some_and(|deadline| now >= deadline)
                     && still_pending(&shared, channel, input).await
                 {
-                    // Discord's nonce expires. Reserve durably before POST, and never repeat a
-                    // reserved send whose outcome was lost with the process or connection.
-                    match update_notice(path, |notice| {
-                        if !matches!(notice.delivery, Delivery::Waiting) {
-                            return false;
-                        }
-                        notice.delivery = Delivery::Reserved;
-                        true
-                    })
-                    .await
-                    {
-                        Ok((_, reserved)) => {
-                            noticed = true;
-                            if reserved {
-                                post_notice(path, &http, &provider, channel, input).await;
-                            }
-                        }
+                    match deliver_notice(path, &http, &provider, channel, input).await {
+                        Ok(posted) => noticed = posted,
                         Err(error) => {
-                            tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice reservation failed")
+                            tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice remains unsettled")
                         }
                     }
                 }
@@ -302,44 +290,130 @@ mod retry {
         }
     }
 
-    async fn post_notice(
+    async fn deliver_notice(
         path: &Path,
         http: &Http,
         provider: &ProviderKind,
         channel: ChannelId,
         input: MessageId,
-    ) {
-        let notice = poise::serenity_prelude::CreateMessage::new()
-            .content("잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.")
-            .nonce(poise::serenity_prelude::model::channel::Nonce::String(
-                format!("hold-{input}"),
-            ))
-            .enforce_nonce(true);
-        match crate::services::discord::http::dispatch_channel_message(http, channel, notice).await
-        {
-            Ok(message) => {
-                let posted = message.id.get();
-                if let Err(error) = update_notice(path, move |notice| {
-                    notice.delivery = Delivery::Posted(posted);
+    ) -> Result<bool, String> {
+        // Hold a separate lock through the history read and POST. Another process must not
+        // infer absence while this process is still sending the same reservation.
+        let send_path = path.with_file_name(format!("{input}.send.json"));
+        let _send = tokio::task::spawn_blocking(move || record_lock::lock_record_path(&send_path))
+            .await
+            .map_err(|error| error.to_string())??;
+        let (notice, _) = update_notice(path, |_| false).await?;
+        let marker = format!("hold-{input}");
+        let delivery = match notice.delivery {
+            Delivery::Posted(_) => return Ok(true),
+            Delivery::Reserved => {
+                match tokio::time::timeout(
+                    Duration::from_secs(5),
+                    find_notice(http, channel, input, &marker),
+                )
+                .await
+                .map_err(|error| error.to_string())??
+                {
+                    Some(id) => Delivery::Posted(id.get()),
+                    None => Delivery::Waiting,
+                }
+            }
+            Delivery::Waiting => {
+                // A publication with an unconfirmed directory flush returns an error here.
+                // If its rename stuck, the next tick reconciles Reserved against Discord.
+                update_notice(path, |notice| {
+                    notice.delivery = Delivery::Reserved;
                     true
                 })
+                .await?;
+                let message = serenity::CreateMessage::new()
+                    .content(NOTICE_TEXT)
+                    .embed(
+                        serenity::CreateEmbed::new()
+                            .footer(serenity::CreateEmbedFooter::new(&marker)),
+                    )
+                    .nonce(serenity::model::channel::Nonce::String(marker))
+                    .enforce_nonce(true);
+                match crate::services::discord::http::dispatch_channel_message(
+                    http, channel, message,
+                )
                 .await
                 {
-                    tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice receipt unavailable");
+                    Ok(message) => Delivery::Posted(message.id.get()),
+                    Err(error) if certainly_unsent(&error) => {
+                        tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice rejected; will retry");
+                        Delivery::Waiting
+                    }
+                    Err(error) => return Err(error.to_string()),
                 }
-                tracing::info!(
-                    provider = provider.as_str(),
-                    channel_id = channel.get(),
-                    input_id = input.get(),
-                    notice_id = posted,
-                    reason_class = "transient",
-                    notice_kind = "custody",
-                    "intake_notice_posted"
-                );
             }
-            Err(error) => {
-                tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice send outcome unavailable")
+        };
+        update_notice(path, move |notice| {
+            notice.delivery = delivery;
+            true
+        })
+        .await?;
+        if let Delivery::Posted(posted) = delivery {
+            tracing::info!(
+                provider = provider.as_str(),
+                channel_id = channel.get(),
+                input_id = input.get(),
+                notice_id = posted,
+                reason_class = "transient",
+                notice_kind = "custody",
+                "intake_notice_posted"
+            );
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn certainly_unsent(error: &serenity::Error) -> bool {
+        error.rejected()
+            || matches!(error, serenity::Error::Model(_))
+            || matches!(error, serenity::Error::Http(serenity::http::HttpError::Request(error))
+                if error.is_connect() || error.is_builder())
+    }
+
+    async fn find_notice(
+        http: &Http,
+        channel: ChannelId,
+        input: MessageId,
+        marker: &str,
+    ) -> Result<Option<MessageId>, String> {
+        let bot_id = http
+            .get_current_user()
+            .await
+            .map_err(|error| error.to_string())?
+            .id;
+        let mut cursor = input;
+        loop {
+            let messages = channel
+                .messages(http, serenity::GetMessages::new().after(cursor).limit(100))
+                .await
+                .map_err(|error| error.to_string())?;
+            if let Some(posted) = messages.iter().find(|message| {
+                message.author.id == bot_id
+                    && message.content == NOTICE_TEXT
+                    && message.embeds.iter().any(|embed| {
+                        embed
+                            .footer
+                            .as_ref()
+                            .is_some_and(|footer| footer.text == marker)
+                    })
+            }) {
+                return Ok(Some(posted.id));
             }
+            if messages.len() < 100 {
+                return Ok(None);
+            }
+            cursor = messages
+                .iter()
+                .map(|message| message.id)
+                .max()
+                .filter(|next| *next > cursor)
+                .ok_or("custody notice history cursor did not advance")?;
         }
     }
 }

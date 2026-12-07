@@ -848,6 +848,10 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 use crate::test_support::wait::poll_within;
 
                 prepare_gateway(f).await;
+                // A definite rejection, followed by an unknown outcome with empty history.
+                f.discord.custody_rejections.lock().unwrap().extend([403, 503]);
+                let ack = Arc::new(tokio::sync::Semaphore::new(0));
+                *f.discord.custody_ack.lock().unwrap() = Some(ack.clone());
                 f.release.add_permits(1);
                 poll_within(
                     async || {
@@ -960,11 +964,13 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                             .then_some(())
                             .ok_or_else(|| "waiting for the custody notice".into())
                     },
-                    Duration::from_secs(35),
+                    Duration::from_secs(40),
                     "one notice despite a ready writer and a healthy SQL ping",
                 )
                 .await
                 .unwrap();
+                assert!(f.discord.custody_rejections.lock().unwrap().is_empty());
+                assert!(f.discord.history_reads.load(Ordering::SeqCst) > 0);
                 assert_eq!(f.effects.load(Ordering::SeqCst), 0);
                 assert!(f.discord.posts.lock().unwrap().iter().all(|body| {
                     body["content"]
@@ -996,6 +1002,8 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 .await
                 .unwrap();
 
+                // The first POST reached Discord, but the reply never reached the old watch.
+                ack.add_permits(1);
                 f.shared.mailboxes.remove_fixture_for_test(channel);
 
                 // Open the same durable V2 queue with a fresh mailbox and Discord transport.
@@ -1009,6 +1017,11 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 ).await;
                 let fresh_posts = discord_mock::DiscordMockState::new();
                 fresh_posts.allow_channel(f.channel);
+                let mut visible = discord_mock::history_message_json(f.message + 1, notice, true);
+                visible["channel_id"] = json!(channel.to_string());
+                visible["embeds"] = f.discord.posts.lock().unwrap().iter()
+                    .find(|body| body["content"].as_str() == Some(notice)).unwrap()["embeds"].clone();
+                fresh_posts.seed_history_message(visible);
                 let (proxy, gateway, server) = discord_mock::start(fresh_posts.clone()).await;
                 let ctx = discord_mock::serenity_context(proxy, gateway).await;
                 assert!(restored.http.cached_serenity_ctx.set(ctx).is_ok());
@@ -1093,6 +1106,7 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 .unwrap();
                 assert_eq!(f.effects.load(Ordering::SeqCst), 1);
                 assert_eq!(posts(notice) + fresh_posts.post_count(f.channel, notice), 1);
+                assert!(fresh_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
                 server.abort();
             })
         },

@@ -144,6 +144,10 @@ impl DiscordMockState {
             .collect()
     }
 
+    pub(in crate::services::discord) fn seed_history_message(&self, message: Value) {
+        self.history.lock().expect("mock history").push(message);
+    }
+
     pub(in crate::services::discord) fn refuse_message_writes(&self, refuse: bool) {
         self.write_refusals.lock().expect("write refusals").0 = refuse;
     }
@@ -540,7 +544,10 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
 
     // `catch_up` reads this before it can reach its dedup branch; an unseeded
     // channel answers "nothing to catch up" rather than an error.
-    if method == Method::GET && path == format!("/api/v10/channels/{CHANNEL_ID}/messages") {
+    if method == Method::GET
+        && let Some(channel_id) = message_channel
+        && (channel_id == CHANNEL_ID || channel_allowed)
+    {
         if let Ok(Query(query)) = Query::<HistoryQuery>::try_from_uri(request.uri()) {
             state
                 .history_queries
