@@ -71,8 +71,15 @@ static RUNTIME: OnceLock<io::Result<Runtime>> = OnceLock::new();
 #[derive(Default)]
 struct Turns {
     closed: bool,
+    restart_fences: usize,
     active: HashMap<Uuid, Arc<CancelToken>>,
     unsettled: bool,
+}
+
+impl Turns {
+    fn is_closed(&self) -> bool {
+        self.closed || self.restart_fences != 0
+    }
 }
 
 pub(super) struct Admission {
@@ -84,7 +91,7 @@ pub(super) struct Admission {
 impl Drop for Admission {
     fn drop(&mut self) {
         let mut turns = self.runtime.turns.lock().unwrap();
-        turns.unsettled |= turns.closed && self.unsettled;
+        turns.unsettled |= turns.is_closed() && self.unsettled;
         turns.active.remove(&self.id);
         if turns.active.is_empty() {
             self.runtime.drained.notify_waiters();
@@ -97,7 +104,7 @@ pub(super) fn admit(cancel: &mut Option<Arc<CancelToken>>) -> io::Result<Option<
         return Ok(None);
     };
     let mut turns = runtime.turns.lock().unwrap();
-    if turns.closed {
+    if turns.is_closed() {
         return Err(shutting_down());
     }
     let token = cancel.get_or_insert_with(|| Arc::new(CancelToken::new()));
@@ -114,17 +121,42 @@ pub(super) async fn shutdown() -> io::Result<()> {
     let Some(Ok(runtime)) = RUNTIME.get() else {
         return Ok(());
     };
-    let active = {
-        let mut turns = runtime.turns.lock().unwrap();
-        if turns.closed {
-            Vec::new()
-        } else {
-            turns.closed = true;
-            turns.active.values().cloned().collect::<Vec<_>>()
+    runtime.turns.lock().unwrap().closed = true;
+    cancel_and_drain(runtime, "sigterm").await
+}
+
+/// Keeps AGY fenced until the restart attempt exits or rolls back.
+pub struct RestartDrain(Option<&'static Runtime>);
+
+impl Drop for RestartDrain {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0 {
+            runtime.turns.lock().unwrap().restart_fences -= 1;
         }
+    }
+}
+
+pub async fn drain_for_restart() -> io::Result<RestartDrain> {
+    let Some(Ok(runtime)) = RUNTIME.get() else {
+        return Ok(RestartDrain(None));
     };
+    runtime.turns.lock().unwrap().restart_fences += 1;
+    let drain = RestartDrain(Some(runtime));
+    cancel_and_drain(runtime, "deferred-restart").await?;
+    Ok(drain)
+}
+
+async fn cancel_and_drain(runtime: &Runtime, source: &str) -> io::Result<()> {
+    let active: Vec<_> = runtime
+        .turns
+        .lock()
+        .unwrap()
+        .active
+        .values()
+        .cloned()
+        .collect();
     for token in active {
-        token.publish_cancel_if_source_absent("sigterm");
+        token.publish_cancel_if_source_absent(source);
     }
 
     loop {
@@ -527,7 +559,7 @@ pub(super) fn spawn(
             .as_ref()
             .map_err(|error| io::Error::other(error.to_string()))?;
         let turns = runtime.turns.lock().unwrap();
-        if turns.closed {
+        if turns.is_closed() {
             return Err(shutting_down());
         }
         if runtime.held.load(Ordering::Acquire) {

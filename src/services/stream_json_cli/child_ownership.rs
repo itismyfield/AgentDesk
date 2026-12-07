@@ -11,7 +11,7 @@ use crate::services::provider::CancelToken;
 #[cfg(unix)]
 pub(super) mod unix;
 #[cfg(unix)]
-pub use unix::initialize;
+pub use unix::{drain_for_restart, initialize};
 
 /// Fence agy launches and wait for admitted runners to stop and settle their recordings.
 #[cfg(unix)]
