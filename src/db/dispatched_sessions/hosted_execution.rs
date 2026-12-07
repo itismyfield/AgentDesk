@@ -202,6 +202,7 @@ impl HostedRecord {
 #[derive(Debug, Clone)]
 pub struct HostedObservation {
     session_id: i64,
+    session_key: Option<String>,
     raw: Option<Value>,
     pub record: HostedRecord,
     /// The row's `status` from the same read; equality sees only [`Self::legacy_disconnected`].
@@ -222,6 +223,10 @@ impl PartialEq for HostedObservation {
 impl HostedObservation {
     pub fn session_id(&self) -> i64 {
         self.session_id
+    }
+
+    pub fn session_key(&self) -> Option<&str> {
+        self.session_key.as_deref()
     }
 
     /// A pre-hosting row whose session was last reported disconnected.
@@ -256,6 +261,7 @@ impl HostedObservation {
         let record = HostedRecord::decode(raw.as_ref());
         Self {
             session_id,
+            session_key: None,
             raw,
             record,
             status: None,
@@ -308,7 +314,7 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
         }
     };
     let row = sqlx::query(
-        "SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status,
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status,
                 claude_session_id
          FROM sessions WHERE id = $1",
     )
@@ -348,6 +354,7 @@ impl HostedLookup {
         }
         Ok(Self::Found(HostedObservation {
             session_id: row.try_get("id")?,
+            session_key: row.try_get("session_key")?,
             raw,
             record,
             status: row.try_get("status")?,
@@ -446,6 +453,7 @@ fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
     };
     Ok(HostedObservation {
         session_id: row.try_get("id")?,
+        session_key: None,
         raw,
         record,
         status: None,
