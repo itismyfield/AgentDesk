@@ -408,6 +408,98 @@ mod gateway_admission {
         fixture.drop().await;
     }
 
+    // Each boot gets its own task lifetime. Shut down its background probe and
+    // heartbeat before switching the simulated process's local capabilities.
+    async fn boot_peer(pool: &sqlx::PgPool) {
+        let mut config = crate::config::Config::default();
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some("book".into());
+        config.cluster.role = crate::config::ClusterRole::Runner;
+        let pool = pool.clone();
+        crate::test_support::wait::await_within(
+            tokio::task::spawn_blocking(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let node = runtime.block_on(crate::services::cluster::node_registry::bootstrap(
+                    &config,
+                    Some(pool),
+                    crate::services::dispatches::cluster_hooks::HOOKS,
+                ));
+                assert_eq!(node.instance_id(), "book");
+                runtime.shutdown_background();
+            }),
+            crate::test_support::wait::WAIT_CAP,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn restarting_capable_peer_keeps_unready_standby_from_taking_gateway_pg() {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        const CHILD: &str = "ADK_TEST_GATEWAY_RESTART_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let test = concat!(
+                "services::discord::runtime_bootstrap::gateway_lease::tests::gateway_admission::",
+                "restarting_capable_peer_keeps_unready_standby_from_taking_gateway_pg",
+            );
+            let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(CHILD, "1")
+                .kill_on_drop(true)
+                .output();
+            let output = await_within(child, WAIT_CAP).await.unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        use crate::services::cluster::intake_worker_capabilities::GatewayCandidate;
+
+        let (root, _live, _paths) = snapshot_root();
+        cluster_config(root.path(), Some("book"));
+        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        {
+            let _ready = ScopedExecutionProbe::install(&[("claude", true)]);
+            let _gateway = GatewayCandidate::register("claude", TOKEN);
+            boot_peer(&pool).await;
+        }
+        {
+            let _pending = ScopedExecutionProbe::pending();
+            // The replacement process has registered its node, while native
+            // preparation still delays the gateway and the first probe.
+            boot_peer(&pool).await;
+        }
+
+        let _standby = ScopedExecutionProbe::install(&[("claude", false)]);
+        let diagnostics = Diagnostics::default();
+        let acquired = try_acquire_standby_gateway(
+            &pool,
+            TOKEN,
+            &ProviderKind::Claude,
+            &mut observability_breaker(),
+            &diagnostics,
+        )
+        .await
+        .unwrap();
+        let took_lease = acquired.is_some();
+        if let Some(lease) = acquired {
+            lease.unlock().await.unwrap();
+        }
+        pool.close().await;
+        fixture.drop().await;
+        assert!(!took_lease, "unready standby acquired during the peer's restart");
+        assert_eq!(diagnostics.projection().tries, 0);
+    }
+
     #[tokio::test]
     async fn standby_retry_acquires_only_after_execution_becomes_available_pg() {
         let (root, _live, _paths) = snapshot_root();

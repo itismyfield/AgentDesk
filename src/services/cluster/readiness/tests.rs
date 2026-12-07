@@ -3,6 +3,10 @@ use super::*;
 pub struct ScopedExecutionProbe(Option<ExecutionProbe>);
 
 impl ScopedExecutionProbe {
+    pub fn pending() -> Self {
+        Self(SNAPSHOT.write().unwrap().take())
+    }
+
     pub fn install(providers: &[(&str, bool)]) -> Self {
         let now = chrono::Utc::now().timestamp_millis();
         let probe = ExecutionProbe {
