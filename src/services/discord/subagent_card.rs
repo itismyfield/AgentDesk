@@ -25,10 +25,10 @@ pub(super) const RUNNING_TITLE: &str = "**백그라운드 서브에이전트 · 
 pub(super) const CONNECT: &str = "adk:bg:connect";
 
 type ThreadBinding = Arc<Mutex<Option<ChannelId>>>;
+type SharedTail = Arc<Mutex<Tail>>;
 static CARDS: LazyLock<DashMap<MessageId, (ChannelId, ThreadBinding)>> =
     LazyLock::new(DashMap::new);
-static TAILS: LazyLock<DashMap<(ChannelId, PathBuf), Arc<Mutex<Tail>>>> =
-    LazyLock::new(DashMap::new);
+static TAILS: LazyLock<DashMap<(ChannelId, PathBuf), SharedTail>> = LazyLock::new(DashMap::new);
 static SINCE: OnceLock<DateTime<Utc>> = OnceLock::new();
 
 /// A Discord thread opened from a message has the starter message's ID.
