@@ -120,6 +120,13 @@ def write_tool(directory: Path, name: str, body: str) -> None:
 
 
 class SwapStepWiring(unittest.TestCase):
+    def test_ci_main_ignores_runtime_guide_only_pushes(self) -> None:
+        path = REPO_ROOT / ".github/workflows/ci-main.yml"
+        workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        ignored_paths = workflow["on"]["push"].get("paths-ignore", [])
+        self.assertIsInstance(ignored_paths, list)
+        self.assertIn("prompts/agentdesk-runtime-guide.md", ignored_paths)
+
     def test_rust_jobs_route_only_trusted_events_to_self_hosted_runners(self):
         hosted = ["ubuntu-latest"]
         repo = "owner/project"
@@ -147,7 +154,11 @@ class SwapStepWiring(unittest.TestCase):
                 if is_main
                 else {"pull_request": {"types": ["opened", "synchronize", "reopened", "ready_for_review"]}}
             )
-            self.assertEqual(document[True], expected_events, workflow)
+            events = document[True]
+            if is_main:
+                push = {key: value for key, value in events["push"].items() if key != "paths-ignore"}
+                events = {**events, "push": push}
+            self.assertEqual(events, expected_events, workflow)
             runners = {"rust_build": build_routes("adk-wsl-rust")}
             if is_main:
                 self.assertEqual(jobs["rust_tests"]["runs-on"], "ubuntu-latest")
