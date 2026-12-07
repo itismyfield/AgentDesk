@@ -350,12 +350,15 @@ class GateProcessTests(unittest.TestCase):
         guide = "prompts/agentdesk-runtime-guide.md"
         self.write(guide, "# Guide\n")
         self.write("src/runtime.rs", f'fn load() {{ std::fs::read_to_string("{guide}").unwrap(); }}\n')
+        self.write("tests/fixtures/decision.json", "{}\n")
+        self.write("src/decision.rs", "fn capture() -> impl Copy + use<> { 0 }\n"
+                   'fn fixture() -> &\'static str { include_str!("../tests/fixtures/decision.json") }\n')
         base = self.commit("runtime guide reader")
         self.write(guide, "# Updated guide\n")
         guide_only = self.commit("update runtime guide")
         result, output = self.run_gate(guide_only, base, json.dumps(outputs(script_check_files=[guide])))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n")
+        self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
 
         self.write("src/lib.rs", "pub fn one() -> u32 { 2 }\n")
         mixed = self.commit("update Rust code too")
