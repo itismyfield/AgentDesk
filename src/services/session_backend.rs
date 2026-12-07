@@ -64,7 +64,7 @@ pub struct SessionConfig {
     pub output_path: String,
     /// Prompt file path
     pub prompt_path: String,
-    /// Wrapper subcommand (e.g., tmux-wrapper, codex-tmux-wrapper, qwen-tmux-wrapper)
+    /// Wrapper subcommand (e.g., tmux-wrapper, codex-tmux-wrapper)
     pub wrapper_subcommand: String,
     /// Provider-specific wrapper args (e.g., --codex-bin, -- claude ...)
     pub wrapper_args: Vec<String>,
@@ -1098,7 +1098,7 @@ mod stream_tail_guard_tests {
             let recreation = failure
                 .clone()
                 .recover_followup(|_| {
-                    panic!("source rotation must bypass the Codex/Qwen fallback closure")
+                    panic!("source rotation must bypass the Codex fallback closure")
                 })
                 .unwrap();
             assert!(matches!(

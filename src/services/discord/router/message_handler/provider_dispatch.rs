@@ -13,7 +13,7 @@ use crate::services::discord::router::intake_dispatch::replay_admission::ReplayS
 use crate::services::provider::{CancelToken, LegacyDispatchKind, ProviderKind};
 use crate::services::provider_teardown::TeardownClearance;
 use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, ReturnPlan, TurnHost};
-use crate::services::{claude, claude_tui, codex, qwen};
+use crate::services::{claude, claude_tui, codex};
 
 #[cfg(unix)]
 mod owner_input;
@@ -498,21 +498,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 force_fresh_provider_session: turn.force_fresh,
             },
             turn.codex_observation,
-        ),
-        LegacyDispatchKind::Qwen => qwen::execute_command_streaming(
-            turn.prompt,
-            turn.session_id,
-            turn.working_dir,
-            sender,
-            turn.system_prompt,
-            Some(turn.allowed_tools),
-            Some(turn.cancel),
-            turn.tmux_session_name,
-            Some(turn.channel_id),
-            Some(turn.provider.clone()),
-            turn.model,
-            None,
-            turn.force_fresh,
         ),
         LegacyDispatchKind::StreamJsonCli(dialect) => {
             stream_json_turn::execute(dialect, &turn, sender)

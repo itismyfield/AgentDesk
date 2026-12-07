@@ -109,7 +109,7 @@ mod tests {
             return;
         }
         let mut config = crate::config::Config::default();
-        for default in ["claude", "qwen", "grok"] {
+        for default in ["claude", "codex", "antigravity"] {
             config.onboarding.default_provider = Some(default.into());
             crate::config_live_reload::install(config.clone());
             assert_eq!(
@@ -128,13 +128,7 @@ mod tests {
     #[test]
     fn onboarding_routing_empty_config_preserves_registry_behavior() {
         let config = parse("{}");
-        let historical = [
-            ("-cc", "claude"),
-            ("-cdx", "codex"),
-            ("-qw", "qwen"),
-            ("-gx", "grok"),
-            ("-ag", "antigravity"),
-        ];
+        let historical = [("-cc", "claude"), ("-cdx", "codex"), ("-ag", "antigravity")];
         assert_eq!(config.merged_provider_suffix_map().len(), historical.len());
         for (suffix, provider) in historical {
             assert_eq!(
@@ -143,7 +137,8 @@ mod tests {
             );
         }
         for channel in [
-            "dev-gm", "dev-gem", "dev-cop", "dev-api", "dev-CC", "dev-cc ", "dev", "",
+            "dev-qw", "dev-gx", "dev-oc", "dev-gm", "dev-gem", "dev-cop", "dev-api", "dev-CC",
+            "dev-cc ", "dev", "",
         ] {
             assert_eq!(
                 config.provider_from_channel_suffix(channel),
@@ -161,11 +156,11 @@ mod tests {
     #[test]
     fn onboarding_routing_add_override_delete_and_longest_match() {
         let config = parse(
-            "provider_suffix_map: {'-gem': grok, '-cc': codex, '-qw': null, ' LONG-CC ': qwen}\ndefault_provider: grok",
+            "provider_suffix_map: {'-gem': antigravity, '-cc': codex, '-qw': null, ' LONG-CC ': codex}\ndefault_provider: antigravity",
         );
         assert_eq!(
             config.provider_from_channel_suffix("dev-gem"),
-            Some("grok".into())
+            Some("antigravity".into())
         );
         assert_eq!(
             config.provider_from_channel_suffix("dev-cc"),
@@ -174,12 +169,12 @@ mod tests {
         assert_eq!(config.provider_from_channel_suffix("dev-qw"), None);
         assert_eq!(
             config.provider_from_channel_suffix("dev-long-cc"),
-            Some("qwen".into())
+            Some("codex".into())
         );
         assert_eq!(config.provider_from_channel_suffix("dev-oc"), None);
         assert_eq!(
             config.effective_default_provider(),
-            Some(ProviderKind::Grok)
+            Some(ProviderKind::Antigravity)
         );
         let roundtrip: OnboardingConfig =
             serde_yaml::from_str(&serde_yaml::to_string(&config).unwrap()).unwrap();
@@ -238,11 +233,11 @@ mod tests {
         // snapshot so this regression cannot contaminate parallel unit tests.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agentdesk.yaml");
-        std::fs::write(&path, "server: {}\nonboarding:\n  provider_suffix_map: {'-gem': grok, '-cc': codex, '-qw': null}\n  default_provider: qwen\n").unwrap();
+        std::fs::write(&path, "server: {}\nonboarding:\n  provider_suffix_map: {'-gem': antigravity, '-cc': codex, '-qw': null}\n  default_provider: codex\n").unwrap();
         crate::config_live_reload::install(crate::config::load_from_path(&path).unwrap());
         assert_eq!(
             ProviderKind::from_channel_suffix("dev-gem"),
-            Some(ProviderKind::Grok)
+            Some(ProviderKind::Antigravity)
         );
         assert_eq!(
             ProviderKind::from_channel_suffix("dev-cc"),
@@ -251,13 +246,13 @@ mod tests {
         assert_eq!(ProviderKind::from_channel_suffix("dev-qw"), None);
         assert_eq!(
             ProviderKind::default_channel_provider(),
-            Some(ProviderKind::Qwen)
+            Some(ProviderKind::Codex)
         );
         assert_eq!(
             ProviderKind::resolve_channel_provider(Some("dev"), None),
-            Some(ProviderKind::Qwen)
+            Some(ProviderKind::Codex)
         );
-        assert!(ProviderKind::Grok.is_channel_supported(Some("dev-gem"), false, None));
+        assert!(ProviderKind::Antigravity.is_channel_supported(Some("dev-gem"), false, None));
         assert!(!ProviderKind::Claude.is_channel_supported(Some("dev-cc"), false, None));
         assert_eq!(
             ProviderKind::resolve_channel_provider(Some("dev-gem"), Some(&ProviderKind::Claude)),

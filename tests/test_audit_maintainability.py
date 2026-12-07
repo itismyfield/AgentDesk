@@ -638,7 +638,7 @@ class ServiceServerBackflowCheck(unittest.TestCase):
         }
         clean = (
             "use crate::config::server_surface;\n"
-            "use crate::services::{opencode::{server}};\n"
+            "use crate::services::{adapter::{server}};\n"
             "fn f(server: u8) -> u8 { let s = \"crate::server::x\"; server }\n"
         )
         with _FakeSrcTree({**dirty, "src/kanban/clean.rs": clean}):
@@ -775,7 +775,7 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
             for imports in (
                 "use crate::{config::runtime_root as server, error::AppResult};\n",
                 "use crate::config::runtime_root as server;\nuse crate::error::AppResult;\n",
-                "use crate::services::{opencode::{server}};\n",
+                "use crate::services::{adapter::{server}};\n",
             ):
                 with self.subTest(visibility=visibility, imports=imports):
                     raw, _hits, rc, _stderr = self._fixture_check({

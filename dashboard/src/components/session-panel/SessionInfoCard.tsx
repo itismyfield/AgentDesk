@@ -22,7 +22,7 @@ import { fetchSessionOutput, normalizeTimestamp, sessionStateText, type SessionO
 export function inferSessionContextLimit(model: string | null | undefined): number {
   const normalized = (model ?? "").toLowerCase();
   if (/\[1m\]|-1m\b|\b1m\b|1000k|gemini/.test(normalized)) return 1_000_000;
-  if (/256k|qwen/.test(normalized)) return 256_000;
+  if (/256k/.test(normalized)) return 256_000;
   if (/128k|gpt-4o\b/.test(normalized)) return 128_000;
   return 200_000;
 }

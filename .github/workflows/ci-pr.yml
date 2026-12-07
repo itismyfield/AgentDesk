@@ -111,19 +111,14 @@ jobs:
               - 'src/engine/**'
               - 'src/services/codex_tmux_wrapper.rs'
               - 'src/services/gemini.rs'
-              - 'src/services/qwen.rs'
-              - 'src/services/qwen_tmux_wrapper.rs'
               # Provider launch trees and session-host boundaries used by recovery.
               - 'src/services/claude.rs'
               - 'src/services/claude/**'
               - 'src/services/codex.rs'
               - 'src/services/codex/**'
-              - 'src/services/qwen/**'
               - 'src/services/session_host.rs'
               - 'src/services/session_host/**'
-              - 'src/services/opencode.rs'
               - 'src/services/provider.rs'
-              - 'src/services/provider_runtime.rs'
               - 'src/services/provider/**'
               - 'src/services/process.rs'
               - 'src/services/process/**'
@@ -326,9 +321,6 @@ jobs:
               - 'src/services/queue/**'
               - 'src/services/session_forwarding/cancel_lookup.rs'
               - 'src/services/session_forwarding/probe/tests.rs'
-              # qwen/ (like claude/ above) carries cfg(unix) shims, and
-              # session_host/'s TmuxHost has a not(unix) stub Windows compiles.
-              - 'src/services/qwen/**'
               # The recovery root issuer is a cfg(unix) file outside src/cli.
               - 'src/services/replay_evidence/root_issuer.rs'
               - 'src/services/session_host/**'
@@ -482,7 +474,6 @@ jobs:
               - 'src/services/memory/**'
               - 'src/services/observability/**'
               - 'src/services/onboarding/**'
-              - 'src/services/opencode/server_launch.rs'
               - 'src/services/platform/**'
               - 'src/services/process/**'
               - 'src/services/provider/**'
