@@ -73,7 +73,14 @@ async fn recover(channel_seed: u64, reply: Option<&str>, uploads: Vec<&str>) {
             ..Default::default()
         },
     );
-    let intake = input_ingress::intake(&fx.shared, &fx.provider, &request, uploads, false, false);
+    let intake = input_ingress::intake(
+        &fx.shared,
+        &fx.provider,
+        &request,
+        uploads,
+        input_ingress::IntakeSource::Live,
+        false,
+    );
     assert!(
         matches!(intake.await, Some(Intake::Pending(_))),
         "the live arrival is Pending"
@@ -174,7 +181,7 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
         &fx.provider,
         &request,
         vec!["original local upload".into()],
-        false,
+        input_ingress::IntakeSource::Live,
         false,
     )
     .await;
@@ -592,7 +599,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             };
             assert_restored(&before);
             let live = live_request(channel, id(boot * 10, 500), None);
-            assert_eq!(input_ingress::intake(&fx.shared, &fx.provider, &live, vec![], false, false).await,
+            assert_eq!(input_ingress::intake(&fx.shared, &fx.provider, &live, vec![], input_ingress::IntakeSource::Live, false).await,
                 Some(Intake::Accepted));
             let q = id(boot * 10 + 1, 150);
             let checkpoint = id(boot * 10, 300);
@@ -757,8 +764,15 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
         let actual = std::fs::read(&path).unwrap();
         assert_ne!(actual, expected);
         let request = live_request(channel, id(3, 150), None);
-        let refused =
-            input_ingress::intake(&fx.shared, &fx.provider, &request, vec![], false, false).await;
+        let refused = input_ingress::intake(
+            &fx.shared,
+            &fx.provider,
+            &request,
+            vec![],
+            input_ingress::IntakeSource::Live,
+            false,
+        )
+        .await;
         assert!(
             matches!(refused, Some(Intake::Rejected(ref error))
             if error.contains("snapshot changed outside owner")),

@@ -80,6 +80,11 @@ pub enum SubmitPayload<'a> {
         codex: bool,
     },
     #[cfg(unix)]
+    PinnedControl {
+        input: PinnedInput<'a>,
+        pin: &'a crate::services::tui_input::submission_tmux::guarded::PaneIdentity,
+    },
+    #[cfg(unix)]
     WrapperFrame(WrapperFrame<'a>),
 }
 
