@@ -522,7 +522,7 @@ exec "$d/fixture-tmux" "$@"
                         "author_id":7, "channel_id":channel, "message_id":message + 1,
                         "source_message_ids":[message + 1], "queued_generation":1, "text":next_frame,
                     })).unwrap();
-                    mailbox.v2_admit_ticket(next, name.into()).await.unwrap();
+                    mailbox.v2_admit_ticket(next, format!("{name}-next")).await.unwrap();
                     drive::wake(drive);
                     await_within(passes.recv(), cap).await.unwrap();
                     let after = snapshot().await.unwrap();
