@@ -613,6 +613,21 @@ class HerdrTextClear(unittest.TestCase):
         self.assertEqual(result["status"], "pass", result)
         self.assertEqual(self.client.send.call_args.args[1], "Reply with [E2E:AFTER]")
 
+    def test_partial_clear_fails_only_when_the_warning_replies_to_this_command(self):
+        warning = ("대기 메시지 수를 확인하지 못했어요.\n"
+                   "이전 Herdr 실행을 정리했어요.\n⚠️ 일부 정리를 완료하지 못했어요.")
+        for reference in ("100", "101"):
+            with self.subTest(reference=reference):
+                self.client.reset_mock()
+                result = self.run_clear([bot(102, warning, message_reference={"message_id": reference})])
+                self.assertEqual(result["status"], "fail", result)
+                if reference == "101":
+                    self.assertIn(f"text !clear refused by the server: {warning}", result["reason"])
+                    self.assertEqual(self.client.fetch_messages.call_count, 1)
+                else:
+                    self.assertIn(f"acknowledgement missing: {CLEARED}", result["reason"])
+                self.assertEqual(self.client.send.call_count, 1)
+
     def test_silence_or_unrelated_refusal_text_keeps_the_timeout(self):
         stale = [bot(150, "READY"), bot(140, REFUSED)]
         for label, rows, before in (("silence", [], ()),

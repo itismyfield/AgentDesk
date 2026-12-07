@@ -24,6 +24,7 @@ CHANNEL_ID = re.compile(r"\d{17,}")
 # Text !clear refusals as worded in commands/control/native.rs and control.rs, which share this prefix.
 # A wording change only loses the fail-fast: the acknowledgement wait then times out as before.
 CLEAR_REFUSAL_PREFIXES = ("세션을 초기화하지 못했어요:",)
+PARTIAL_CLEAR_PREFIX = "대기 메시지 수를 확인하지 못했어요.\n"
 HERDR_BIN = "/opt/homebrew/bin/herdr"
 # tmux key names a scenario may use, as Herdr names them (session_host/herdr_gate.rs herdr_key).
 HERDR_KEYS = {"C-m": "enter", "Enter": "enter", "Escape": "esc", "Esc": "esc", "Space": "space", "C-c": "ctrl+c", "C-u": "ctrl+u",
@@ -298,7 +299,15 @@ def clear_reply(row, prefixes, *, after, channel):
 
 def clear_refusal(rows, *, after, channel):
     """The bot reply refusing the pending text !clear; refusal and completion share one boundary."""
-    return next((r["content"] for r in rows if clear_reply(r, CLEAR_REFUSAL_PREFIXES, after=after, channel=channel)), None)
+    for row in rows:
+        if clear_reply(row, CLEAR_REFUSAL_PREFIXES, after=after, channel=channel):
+            return row["content"]
+        reference = row.get("message_reference") or {}
+        if str(reference.get("message_id")) == str(after) and clear_reply(
+            row, PARTIAL_CLEAR_PREFIX, after=after, channel=channel
+        ):
+            return row["content"]
+    return None
 
 
 def expected_cancel_refusal(error):

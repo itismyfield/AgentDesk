@@ -1353,7 +1353,8 @@ enum ChannelMailboxMsg {
     Clear {
         persistence: QueuePersistenceContext,
         active: clear_channel::ActivePolicy,
-        reply: closed_verdict::VerdictReply<ClearChannelResult>,
+        retry_actor: Option<Arc<CancelToken>>,
+        reply: closed_verdict::VerdictReply<clear_channel::ClearAttempt>,
     },
     /// #2706: drain the intervention queue without touching the active
     /// `cancel_token`. Used by `cancel_turn(force=true)` so the in-memory
@@ -2404,9 +2405,17 @@ fn input_mailbox_step(
         ChannelMailboxMsg::Clear {
             persistence,
             active,
+            retry_actor,
             reply,
         } => {
-            clear_channel::dispatch(&mut state, channel_id, persistence, active, reply);
+            clear_channel::dispatch(
+                &mut state,
+                channel_id,
+                persistence,
+                active,
+                retry_actor,
+                reply,
+            );
         }
         ChannelMailboxMsg::PurgeQueue {
             persistence,
