@@ -443,7 +443,6 @@ fn all_skill_providers() -> Vec<String> {
         "antigravity".to_string(),
         "claude".to_string(),
         "codex".to_string(),
-        "qwen".to_string(),
     ]
 }
 
@@ -690,7 +689,6 @@ fn provider_target_dir(provider: &str, base: &Path) -> PathBuf {
         "antigravity" => base.join(".agents").join("skills"),
         "claude" => base.join(".claude").join("commands"),
         "codex" => base.join(".codex").join("skills"),
-        "qwen" => base.join(".qwen").join("skills"),
         _ => base.join(".codex").join("skills"),
     }
 }

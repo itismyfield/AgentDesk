@@ -146,10 +146,8 @@ grandfathered_baseline_paths = [
   "src/services/dispatches/outbox_route.rs",
   "src/services/observability/pg_io.rs",
   "src/services/onboarding/mod.rs",
-  "src/services/opencode.rs",
   "src/services/platform/binary_resolver.rs",
   "src/services/provider.rs",
-  "src/services/qwen.rs",
   "src/services/routines/agent_executor.rs",
   "src/services/routines/discord_log.rs",
   "src/services/routines/migrated.rs",
@@ -493,13 +491,6 @@ deadline = "2027-01-31"
 decompose_issue = "#4710"
 
 [[entry]]
-file = "src/services/opencode.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
 file = "src/services/platform/binary_resolver.rs"
 decision = "shrink"
 owner = "server-runtime"
@@ -508,13 +499,6 @@ decompose_issue = "#4710"
 
 [[entry]]
 file = "src/services/provider.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/services/qwen.rs"
 decision = "shrink"
 owner = "server-runtime"
 deadline = "2027-01-31"

@@ -181,6 +181,14 @@ fn scoped<R>(owner: Option<Arc<dyn Owner>>, run: impl FnOnce() -> R) -> (R, Scop
 pub(crate) fn preparation_held(hold: &PreparationHold) {
     let owner = OWNER.with(|slot| {
         slot.borrow_mut().as_mut().and_then(|scope| {
+            if hold.may_requeue()
+                && scope
+                    .preparation
+                    .as_ref()
+                    .is_some_and(|old| old.reason == PreparationHold::COLD_PANE_UNOBSERVED)
+            {
+                return None;
+            }
             if scope
                 .preparation
                 .as_ref()

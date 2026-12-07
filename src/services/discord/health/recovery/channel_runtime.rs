@@ -292,7 +292,7 @@ pub async fn resolve_tmux_session_for_cancel(
 ///
 /// Body shape:
 /// ```json
-/// { "provider": "claude" | "codex" | "gemini" | "opencode" | "qwen",
+/// { "provider": "claude" | "codex" | "antigravity",
 ///   "channel_id": "1234567890",
 ///   "tmux_session": "AgentDesk-codex-foo",  // optional — derived otherwise
 ///   "output_path": "/path/to/live.jsonl",   // optional operator override

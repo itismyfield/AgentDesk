@@ -32,7 +32,7 @@ pub const fn provider_catalog() -> &'static [ProviderDescriptor] {
 }
 
 /// Removed provider ids that old configs may still name; they never resolve to a provider.
-const RETIRED_PROVIDER_IDS: &[&str] = &["gemini", "opencode"];
+const RETIRED_PROVIDER_IDS: &[&str] = &["gemini", "grok", "opencode", "qwen"];
 
 pub fn retired_provider_ids() -> &'static [&'static str] {
     RETIRED_PROVIDER_IDS
@@ -50,8 +50,6 @@ pub fn retired_provider_id(raw: &str) -> Option<&'static str> {
 const FROZEN_FIRST_COUNTERPART: &[(&str, &str)] = &[
     ("claude", "codex"),
     ("codex", "claude"),
-    ("qwen", "codex"),
-    ("grok", "codex"),
     ("antigravity", "codex"),
 ];
 
@@ -85,8 +83,6 @@ impl ProviderDescriptor {
         Some(match self.id {
             "claude" => ProviderKind::Claude,
             "codex" => ProviderKind::Codex,
-            "qwen" => ProviderKind::Qwen,
-            "grok" => ProviderKind::Grok,
             "antigravity" => ProviderKind::Antigravity,
             _ => return None,
         })
