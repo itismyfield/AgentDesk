@@ -41,7 +41,11 @@ pub(super) fn apply_config_defaults(
             .trim()
             .to_string();
     }
-    if body.provider.is_none() {
+    if body
+        .provider
+        .as_deref()
+        .is_none_or(|value| value.trim().is_empty())
+    {
         body.provider = config
             .onboarding
             .effective_default_provider()
@@ -301,6 +305,37 @@ mod tests {
 
     fn config() -> crate::config::Config {
         serde_yaml::from_str("server: {}\ndiscord: {guild_id: '111'}\nonboarding:\n  guild_id: '222'\n  default_provider: codex\n  default_categories: {dev: '333'}\n").unwrap()
+    }
+
+    #[tokio::test]
+    async fn onboarding_complete_rejects_retired_config_default_before_persistence() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let policies = tempfile::tempdir().unwrap();
+        let mut config = config();
+        config.onboarding.default_provider = Some("qwen".into());
+        config.policies.dir = policies.path().into();
+        config.policies.hot_reload = false;
+        let state = AppState::<()> {
+            pg_pool: None,
+            engine: crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap(),
+            config: std::sync::Arc::new(config),
+            broadcast_tx: crate::eventbus::new_broadcast(),
+            batch_buffer: Default::default(),
+            health_registry: None,
+            cluster_instance_id: None,
+        };
+        let body = request();
+        assert_eq!(body.provider, None);
+        let (status, Json(response)) = super::super::complete(&state, body).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(response["provider"], "qwen");
+        assert_eq!(
+            response["error"],
+            "provider \"qwen\" is retired; select a supported provider"
+        );
+        assert_eq!(response["partial_apply"], false);
+        assert!(!crate::runtime_layout::config_dir(root.path()).exists());
     }
 
     #[test]
