@@ -478,15 +478,8 @@ pub(crate) async fn launch_with_preparation(
     host: Arc<dyn HerdrLaunchHost>,
     preparation: Option<ResumePreparation>,
 ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    launch_as(
-        pool,
-        launch,
-        (CHANNEL_OWNER, None),
-        prepare,
-        host,
-        preparation,
-    )
-    .await
+    let authority = (CHANNEL_OWNER, None);
+    launch_as(pool, launch, authority, prepare, host, preparation).await
 }
 
 /// Like [`launch_herdr_session`] for the destination's canonical row of kind `identity`.
@@ -494,11 +487,11 @@ pub(crate) async fn launch_with_preparation(
 pub async fn launch_herdr_session_as(
     pool: &PgPool,
     launch: HerdrLaunch,
-    (identity, relay): (SessionIdentityKind, RecordedRelay),
+    authority: (SessionIdentityKind, RecordedRelay),
     prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
     host: Arc<dyn HerdrLaunchHost>,
 ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    launch_as(pool, launch, (identity, relay), prepare, host, None).await
+    launch_as(pool, launch, authority, prepare, host, None).await
 }
 
 async fn launch_as(
@@ -619,9 +612,12 @@ async fn launch_as(
     .map_err(HerdrLaunchError::Prepare)?;
     #[cfg(not(unix))]
     let resume_start = None;
+    let channel_id = planned
+        .and_then(|plan| plan.owner.channel_id.parse().ok())
+        .or(launch.channel_id);
     let incarnation = herdr_incarnation(
         &owner,
-        launch.channel_id,
+        channel_id,
         expected_native,
         launch.resume,
         launch.provider_root,

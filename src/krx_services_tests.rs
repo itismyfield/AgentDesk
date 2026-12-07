@@ -94,6 +94,7 @@ fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
         tempfile::tempdir_in("/tmp").unwrap(),
         tempfile::tempdir().unwrap(),
     );
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {
         provider: "antigravity".into(),
         discord_token_hash: "discord_0123456789abcdef".into(),

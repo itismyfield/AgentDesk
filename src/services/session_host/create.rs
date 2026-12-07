@@ -563,6 +563,7 @@ mod tests {
 
         #[test]
         fn a_relay_create_naming_another_server_owner_or_host_never_reaches_the_host() {
+            let _root = crate::config::TestRuntimeRootGuard::new();
             let tmp = tempfile::tempdir_in("/tmp").unwrap();
             let relay = prepared(tmp.path());
             let reply = HerdrCreateOutcome::Created {

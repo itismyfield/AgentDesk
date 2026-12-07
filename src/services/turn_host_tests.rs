@@ -464,7 +464,10 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         &[(CHANNEL, "mac-mini"), (other, "mac-mini")],
     );
     let root = tempfile::tempdir().unwrap();
-    let _open = force_admission(Admission::new(true, Some(root.path().join("admission-off"))));
+    let _open = force_admission(Admission::new(
+        true,
+        Some(root.path().join("admission-off")),
+    ));
     let agy = ProviderKind::Antigravity;
     let relay = RecordedStdio {
         endpoint: launch_endpoint(session_hosts::herdr_endpoint(CHANNEL).unwrap()),

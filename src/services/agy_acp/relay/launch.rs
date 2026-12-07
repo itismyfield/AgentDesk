@@ -6,9 +6,10 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 
 use super::journal::{check_socket, invalid, open_private};
 use super::{Controller, Header, Relay};
@@ -16,6 +17,7 @@ use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint, workspace_marker};
 use crate::services::session_host::ServerWitness;
+use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
 
 /// The spec handoff the pane command gives this binary; `run_from_args` serves it before parsing
 /// arguments, so the relay needs no CLI surface and no server initialization.
@@ -72,9 +74,11 @@ impl RelayLaunch {
             .channel_id
             .parse()
             .map_err(|_| invalid("relay destination is not a channel id"))?;
+        let nonce = plan.nonce();
+        let context = context_path(&plan.owner.provider, &nonce)?;
         let header = Header::new(destination, plan.execution_nonce, config_id);
         fs::create_dir_all(root)?;
-        let base = root.join(plan.nonce());
+        let base = root.join(nonce);
         fs::DirBuilder::new().mode(0o700).create(&base)?;
         let spec_path = base.join(SPEC);
         let spec = Spec {
@@ -99,9 +103,13 @@ impl RelayLaunch {
         file.write_all(&serde_json::to_vec(&spec)?)?;
         file.sync_all()?;
         let quote = |path: &Path| crate::services::process::shell_escape(&path.to_string_lossy());
+        // The child shell execs the relay; Herdr's pane shell remains its parent.
+        let child = format!("unset {}; exec \"$@\"", HERDR_PANE_ENV.join(" "));
         let command = format!(
-            "{RELAY_ENV}={} exec {}",
+            "{CONTEXT_ENV}={} {RELAY_ENV}={} /bin/sh -c {} relay {}",
+            quote(&context),
             quote(&spec_path),
+            crate::services::process::shell_escape(&child),
             quote(relay_entry)
         );
         Ok(Self {
@@ -159,9 +167,12 @@ impl RelayLaunch {
             if Instant::now() >= deadline {
                 return Err(error);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            let retry = Instant::now() + Duration::from_millis(20);
+            tokio::time::sleep_until(retry.min(deadline)).await;
         }
-        Controller::attach(&self.dir, &self.header).await
+        tokio::time::timeout_at(deadline, Controller::attach(&self.dir, &self.header))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "relay attach timed out"))?
     }
 }
 

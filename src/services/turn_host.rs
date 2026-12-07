@@ -326,7 +326,9 @@ async fn resolve(
     let configured_endpoint = |channel_id| session_hosts::herdr_endpoint(channel_id);
     if let Some(endpoint) = configured_endpoint(channel_id) {
         let host = match recorded {
-            Some(plan) => recorded_turn(pool, plan, session_key, endpoint).await,
+            Some(plan) => {
+                recorded_turn(pool, plan, provider, channel_id, session_key, endpoint).await
+            }
             None => {
                 let execution = (endpoint, execution);
                 configured_turn(pool, provider, channel_id, session_key, execution, None).await
@@ -595,6 +597,8 @@ async fn configured_plan(
 async fn recorded_turn(
     pool: Option<&PgPool>,
     plan: &RecordedStdio,
+    provider: &ProviderKind,
+    channel_id: u64,
     session_key: Option<&str>,
     endpoint: ChannelEndpoint,
 ) -> TurnHost {
@@ -607,6 +611,11 @@ async fn recorded_turn(
         let endpoint = launch_endpoint(endpoint);
         if endpoint != plan.endpoint {
             return held("endpoint");
+        }
+        if plan.owner.channel_id != channel_id.to_string()
+            || plan.owner.provider != provider.as_str()
+        {
+            return held("owner");
         }
         let read = read_row(pool, session_key).await;
         if herdr_trace(&read) == Some(None) {
