@@ -981,11 +981,17 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 .await
                 .unwrap();
 
+                f.shared.mailboxes.remove_fixture_for_test(channel);
+
                 // Open the same durable V2 queue with a fresh mailbox and Discord transport.
                 // The transport has no record of the first POST's nonce.
                 let (_registry, restored) =
                     runtime(pool, ProviderKind::Claude, f.channel, "gateway").await;
                 assert_eq!(restored.token_hash, f.shared.token_hash);
+                *restored.settings.write().await = f.shared.settings.read().await.clone();
+                crate::services::discord::host_defer_gate::tests::map_channel(
+                    &restored, channel, "boot-gateway",
+                ).await;
                 let fresh_posts = discord_mock::DiscordMockState::new();
                 fresh_posts.allow_channel(f.channel);
                 let (proxy, gateway, server) = discord_mock::start(fresh_posts.clone()).await;
@@ -1050,15 +1056,20 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 assert_eq!(f.effects.load(Ordering::SeqCst), 0);
 
                 lock.rollback().await.unwrap();
+                let mut results = Vec::new();
                 poll_within(
                     async || {
-                        (f.effects.load(Ordering::SeqCst) == 1
-                            && crate::services::discord::mailbox_snapshot(&restored, channel)
-                                .await
-                                .queue_depth()
-                                == 0)
-                            .then_some(())
-                            .ok_or_else(|| "waiting for the original to drain".into())
+                        let effects = f.effects.load(Ordering::SeqCst);
+                        let depth = crate::services::discord::mailbox_snapshot(&restored, channel)
+                            .await
+                            .queue_depth();
+                        (effects == 1 && depth == 0).then_some(()).ok_or_else(|| {
+                            results.extend(handoffs.try_iter().filter_map(|event| match event {
+                                RootRecoveryDriveEvent::Handoff(_, result) => Some(result),
+                                RootRecoveryDriveEvent::Launch { .. } => None,
+                            }));
+                            format!("waiting for the original to drain: effects={effects}, depth={depth}, handoffs={results:?}")
+                        })
                     },
                     Duration::from_secs(7),
                     "drain the original after unlocking its lookup",
