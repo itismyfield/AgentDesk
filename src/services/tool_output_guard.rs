@@ -39,22 +39,15 @@ pub struct OversizeReport {
     pub oversize: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RelayOutputDisposition {
-    Preserve,
-    OmitBulk,
-    SummarizeError,
-}
-
-impl RelayOutputDisposition {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Preserve => "preserve",
-            Self::OmitBulk => "omit_bulk",
-            Self::SummarizeError => "summarize_error",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RelayOutputDisposition {
+        Preserve => "preserve",
+        OmitBulk => "omit_bulk",
+        SummarizeError => "summarize_error",
     }
-}
+    const fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelayOutputProjection<'a> {

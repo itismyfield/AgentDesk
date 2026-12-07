@@ -134,6 +134,8 @@ pub async fn apply_queue_exit_feedback(
         return;
     }
 
+    super::queue_io::clear_exited_early(shared, channel_id, &queue_exit_events).await;
+
     // #1332: drop stale `📬 메시지 대기 중` placeholder mappings + controller
     // entries up front (Queued rows are exempt from the standard eviction
     // sweep) so a later dispatch never wires a new turn to a cancelled/expired

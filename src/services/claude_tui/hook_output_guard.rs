@@ -13,38 +13,23 @@ pub(crate) const CLAUDE_HOOK_BLOCK_REASON: &str =
     "내부 제어 데이터가 섞인 응답입니다. 원문을 출력하지 말고 안전한 최종 답변을 다시 작성하세요.";
 const MAX_TRANSCRIPT_TAIL_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HookOutputGuardError {
-    MissingProjectsRoot,
-    MissingTranscriptPath,
-    InvalidProjectsRoot,
-    InvalidTranscriptPath,
-    OutsideProjectsRoot,
-    NotRegularFile,
-    ReadFailed,
-    OversizedTailRecord,
-    InvalidUtf8,
-    MalformedJsonl,
-    MissingAssistantText,
-}
-
-impl HookOutputGuardError {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::MissingProjectsRoot => "missing_projects_root",
-            Self::MissingTranscriptPath => "missing_transcript_path",
-            Self::InvalidProjectsRoot => "invalid_projects_root",
-            Self::InvalidTranscriptPath => "invalid_transcript_path",
-            Self::OutsideProjectsRoot => "outside_projects_root",
-            Self::NotRegularFile => "not_regular_file",
-            Self::ReadFailed => "read_failed",
-            Self::OversizedTailRecord => "oversized_tail_record",
-            Self::InvalidUtf8 => "invalid_utf8",
-            Self::MalformedJsonl => "malformed_jsonl",
-            Self::MissingAssistantText => "missing_assistant_text",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum HookOutputGuardError {
+        MissingProjectsRoot => "missing_projects_root",
+        MissingTranscriptPath => "missing_transcript_path",
+        InvalidProjectsRoot => "invalid_projects_root",
+        InvalidTranscriptPath => "invalid_transcript_path",
+        OutsideProjectsRoot => "outside_projects_root",
+        NotRegularFile => "not_regular_file",
+        ReadFailed => "read_failed",
+        OversizedTailRecord => "oversized_tail_record",
+        InvalidUtf8 => "invalid_utf8",
+        MalformedJsonl => "malformed_jsonl",
+        MissingAssistantText => "missing_assistant_text",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HookOutputInspection {

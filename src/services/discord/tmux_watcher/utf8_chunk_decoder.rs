@@ -125,6 +125,7 @@ pub(super) fn authority_for_decoded_text(
 ) -> super::loop_poll_prologue::WatcherSourceAuthority {
     super::loop_poll_prologue::WatcherSourceAuthority {
         source_stamp: (!mixed).then_some(authority.source_stamp).flatten(),
+        claude_read: authority.claude_read.filter(|_| !mixed),
         ..authority
     }
 }
@@ -137,6 +138,7 @@ pub(super) fn source_authority_for_read(
 ) -> super::loop_poll_prologue::WatcherSourceAuthority {
     super::loop_poll_prologue::WatcherSourceAuthority {
         source_file: file,
+        claude_read: base.claude_read.filter(|_| base.source_file == file),
         source_stamp: witness.and_then(|witness| {
             crate::services::discord::delivery_lease_cell::source_epoch_observer::source_stamp(
                 session, witness, file,
@@ -358,7 +360,7 @@ mod source_epoch_read_tests {
     #[test]
     #[rustfmt::skip]
     fn same_fd_identity_mode_resample_and_mixed_utf8_policy() {
-        let session = format!("watcher-source-{}", uuid::Uuid::new_v4().simple()); let base = super::super::loop_poll_prologue::WatcherSourceAuthority { source_file: SourceFileIdentity::Unavailable, generation_mtime_ns: 77, reset_incarnation: 9, source_stamp: None };
+        let session = format!("watcher-source-{}", uuid::Uuid::new_v4().simple()); let base = super::super::loop_poll_prologue::WatcherSourceAuthority { source_file: SourceFileIdentity::Unavailable, generation_mtime_ns: 77, reset_incarnation: 9, source_stamp: None, claude_read: None };
         let witness = SourceWitness { generation: Some(GenerationSourceIdentity::Unix { mtime_ns: 88, dev: 1, ino: 2 }), spawn_nonce_hash: Some([3; 32]) };
         let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("source.jsonl"); let replacement = dir.path().join("replacement.jsonl");
         std::fs::write(&path, b"old-bytes").unwrap(); let old_file = std::fs::File::open(&path).unwrap();

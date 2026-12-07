@@ -32,22 +32,15 @@ const CONTROL_ANCHORS: &[&str] = &[
     "</invoke>",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProviderOutputKind {
-    ClaudeSystemNotification,
-    ClaudeToolWrapper,
-    PartialControlMarker,
-}
-
-impl ProviderOutputKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ClaudeSystemNotification => "claude_system_notification",
-            Self::ClaudeToolWrapper => "claude_tool_wrapper",
-            Self::PartialControlMarker => "partial_control_marker",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ProviderOutputKind {
+        ClaudeSystemNotification => "claude_system_notification",
+        ClaudeToolWrapper => "claude_tool_wrapper",
+        PartialControlMarker => "partial_control_marker",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderOutputVerdict {
