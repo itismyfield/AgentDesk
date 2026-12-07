@@ -1,6 +1,7 @@
 //! Recheck owner-only bindings after the ordinary health reads finish.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +9,6 @@ use poise::serenity_prelude::ChannelId;
 use tokio::time::{Instant, timeout_at};
 
 use super::super::ProviderEntry;
-use super::super::reachability::ledger::ledger_path;
 use super::super::session_enrichment::{
     ExecutorWitness, TmuxObservationBudget, witness_tmux_session_within,
 };
@@ -35,6 +35,7 @@ pub(super) struct PendingIdleRelayVote {
     provider_kind: ProviderKind,
     channel: ChannelId,
     owners: Vec<AuthoritativeSessionBinding>,
+    ledger_path: PathBuf,
     tmux: TmuxObservationBudget,
 }
 
@@ -53,6 +54,7 @@ impl PendingIdleRelayVote {
         provider_kind: ProviderKind,
         channel: ChannelId,
         owners: Vec<AuthoritativeSessionBinding>,
+        ledger_path: PathBuf,
         tmux: &TmuxObservationBudget,
     ) -> Self {
         Self {
@@ -61,6 +63,7 @@ impl PendingIdleRelayVote {
             provider_kind,
             channel,
             owners,
+            ledger_path,
             tmux: tmux.with_remaining(Duration::ZERO),
         }
     }
@@ -86,8 +89,7 @@ impl PendingIdleRelayVote {
         let mailbox = self.shared.mailbox_peek(self.channel)?;
         let observed = mailbox.try_snapshot().await.ok()?;
         let row = load_inflight_state_read_only_result(&self.provider_kind, self.channel.get());
-        let ledger = ledger_path(&self.provider_kind, self.channel.get())?;
-        let ledger_absent = std::fs::symlink_metadata(ledger)
+        let ledger_absent = std::fs::symlink_metadata(&self.ledger_path)
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         (mailbox_idle(&observed)
             && matches!(row, Ok(None))
@@ -97,28 +99,6 @@ impl PendingIdleRelayVote {
                 .mailbox_peek(self.channel)
                 .is_some_and(|current| current.same_actor(&mailbox)))
         .then_some(epoch)
-    }
-
-    fn withdraw(&self, snapshot: &mut DiscordHealthSnapshot) -> bool {
-        let vote = format!("relay_verdict_unknown_{}_{}", self.provider, self.channel);
-        let Some(index) = snapshot
-            .degraded_reasons
-            .iter()
-            .position(|reason| *reason == vote)
-        else {
-            return false;
-        };
-        snapshot
-            .idle_unobserved_relays
-            .push(snapshot.degraded_reasons.remove(index));
-        if let Some(entry) = snapshot
-            .mailboxes
-            .iter_mut()
-            .find(|entry| entry.provider == self.provider && entry.channel_id == self.channel.get())
-        {
-            entry.reachability.health_polarity_abstained = true;
-        }
-        true
     }
 }
 
@@ -132,7 +112,8 @@ impl DiscordHealthSnapshot {
             }
             if let Ok(Some(epoch)) = timeout_at(deadline, pending.idle_at(deadline)).await {
                 changed |= with_owner_publication(epoch, |_| {
-                    Instant::now() < deadline && pending.withdraw(self)
+                    Instant::now() < deadline
+                        && self.withdraw_idle_relay_vote(&pending.provider, pending.channel)
                 })
                 .unwrap_or(false);
             }

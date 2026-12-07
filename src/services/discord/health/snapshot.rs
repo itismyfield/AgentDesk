@@ -247,6 +247,28 @@ impl DiscordHealthSnapshot {
     pub fn status(&self) -> HealthStatus {
         self.status
     }
+
+    #[cfg(unix)]
+    fn withdraw_idle_relay_vote(&mut self, provider: &str, channel: ChannelId) -> bool {
+        let vote = format!("relay_verdict_unknown_{provider}_{channel}");
+        let Some(index) = self
+            .degraded_reasons
+            .iter()
+            .position(|reason| *reason == vote)
+        else {
+            return false;
+        };
+        self.idle_unobserved_relays
+            .push(self.degraded_reasons.remove(index));
+        if let Some(entry) = self
+            .mailboxes
+            .iter_mut()
+            .find(|entry| entry.provider == provider && entry.channel_id == channel.get())
+        {
+            entry.reachability.health_polarity_abstained = true;
+        }
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

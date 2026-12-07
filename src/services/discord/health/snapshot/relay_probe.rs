@@ -131,7 +131,9 @@ impl ChannelRelayVerdict {
                     idle: true,
                 };
             }
-            if !owners.is_empty() {
+            if !owners.is_empty()
+                && let Some(path) = ledger_path(provider_kind, channel.get())
+            {
                 sinks
                     .pending_idle_relay_votes
                     .push(PendingIdleRelayVote::new(
@@ -139,6 +141,7 @@ impl ChannelRelayVerdict {
                         provider_kind.clone(),
                         channel,
                         owners,
+                        path,
                         tmux,
                     ));
             }
