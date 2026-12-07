@@ -670,6 +670,7 @@ impl Owner {
     #[cfg(unix)]
     pub fn hold_unclaimed_front(&mut self, front: &Front, grant: u64) -> Result<(), String> {
         if self.grant_number_of(front) == Some(grant) {
+            self.keep_pre_reserve_episode(front)?;
             self.hold_front(front)?;
         }
         Ok(())

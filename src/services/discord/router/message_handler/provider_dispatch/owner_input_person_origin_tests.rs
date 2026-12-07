@@ -245,6 +245,81 @@ async fn imessage_rechecks_when_session_transition_unlocks_without_a_wake_pg() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn imessage_transition_hold_keeps_its_first_deadline_and_retains_unsent_pg() {
+    if !creator_child(concat!(
+        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::person_origin::",
+        "imessage_transition_hold_keeps_its_first_deadline_and_retains_unsent_pg"
+    )) {
+        return;
+    }
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    use crate::services::discord::queue_io::input_owner::drive;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use tokio::time::Instant;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let rig = busy_rig(7_896_419, pool.clone()).await;
+    let _policy = force_pre_key_hold_for_test(rig.channel.get());
+    let lock = rig.shared.session_transition_locks.lock(rig.channel);
+    let transition = await_within(lock.lock_owned(), WAIT_CAP).await;
+    start_input(&rig, "imessage", "transition-lock-cap").await;
+    let (mut drive, mut settled) = rig.drive();
+    Arc::get_mut(&mut drive).unwrap().notice = None;
+    let wall = chrono::Utc::now().timestamp_millis() as u64;
+    let pinned = Instant::now();
+    drive::test_clock::pin(rig.channel.get(), wall);
+    drive::wake(drive);
+    assert_eq!(
+        await_within(settled.recv(), WAIT_CAP).await,
+        Some(Err("NotSent(\"session_transition_busy\")".into()))
+    );
+    let held = await_within(rig.state(), WAIT_CAP).await;
+    let holds = held["readiness_holds"]
+        .as_array()
+        .expect("first hold was saved");
+    assert_eq!(holds.len(), 1, "{held}");
+    let start = holds[0]["started_at_ms"].as_u64().expect("hold start");
+    assert!(
+        (wall..=wall + pinned.elapsed().as_millis() as u64).contains(&start),
+        "{held}"
+    );
+    let original = held["items"][0]["message_id"].clone();
+    assert!(original.is_u64());
+    assert!(events(&rig.renderer).is_empty());
+
+    tokio::time::pause();
+    let due = pinned + Duration::from_millis(start - wall + 600_000);
+    tokio::time::advance(due.saturating_duration_since(Instant::now())).await;
+    assert_eq!(await_within(settled.recv(), WAIT_CAP).await, None);
+    let capped = await_within(rig.state(), WAIT_CAP).await;
+    assert_eq!(capped["items"], json!([]), "{capped}");
+    assert!(capped["head_injection"].is_null(), "{capped}");
+    let retained = capped["retained_inputs"].as_array().unwrap();
+    assert_eq!(retained.len(), 1, "{capped}");
+    assert_eq!(retained[0]["input"]["original"]["message_id"], original);
+    assert_eq!(retained[0]["disposition"], "known_not_sent");
+    assert_eq!(
+        retained[0]["notice"],
+        json!({"kind":"retained_retry_required","enqueued":false})
+    );
+    assert!(events(&rig.renderer).is_empty());
+
+    drop(transition);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert!(events(&rig.renderer).is_empty());
+    assert_eq!(
+        await_within(rig.state(), WAIT_CAP).await["retained_inputs"],
+        capped["retained_inputs"]
+    );
+    tokio::time::resume();
+    drop(rig);
+    pool.close().await;
+    db.drop().await;
+}
+
 async fn start_input(rig: &IntakeRig, source: &str, origin: &str) {
     // A Decision original takes its event's stable id, as `start::original` gives it.
     let metadata = json!({"human_input": {"origin_id": origin}});
