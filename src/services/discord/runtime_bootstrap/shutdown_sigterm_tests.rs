@@ -4,6 +4,25 @@ use crate::domain::lifecycle::InflightRestartMode;
 #[cfg(unix)]
 #[tokio::test]
 async fn real_sigterm_persists_state_and_settles_active_agy_before_exit() {
+    assert_recorded_agy_shutdown(
+        "real_sigterm_persists_state_and_settles_active_agy_before_exit",
+        None,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deferred_restart_settles_active_agy_before_publishing_receipt() {
+    assert_recorded_agy_shutdown(
+        "deferred_restart_settles_active_agy_before_publishing_receipt",
+        Some("agy-deferred-restart"),
+    )
+    .await;
+}
+
+#[cfg(unix)]
+async fn assert_recorded_agy_shutdown(test_name: &str, restart_nonce: Option<&str>) {
     use crate::services::dcserver_singleton::Singleton;
     use crate::services::process::{ProcessIdentity, kill_pid_tree_if_identity_matches};
     use crate::services::provider_auth_profile::ProviderAuthOverlay;
@@ -70,7 +89,14 @@ async fn real_sigterm_persists_state_and_settles_active_agy_before_exit() {
             checkpoint.as_os_str().as_encoded_bytes(),
         )
         .unwrap();
-        let _handler = run_bot_spawn_sigterm_handler(&shared, ProviderKind::Claude);
+        if restart_nonce.is_some() {
+            super::super::spawns::run_bot_spawn_deferred_restart_poller(
+                &shared,
+                &ProviderKind::Claude,
+            );
+        } else {
+            let _handler = run_bot_spawn_sigterm_handler(&shared, ProviderKind::Claude);
+        }
         let _turn = tokio::task::spawn_blocking(move || {
             let mut spool = AgySpool::reserve(
                 &root,
@@ -135,13 +161,10 @@ wait
         std::path::Path::new("/bin"),
     ])
     .unwrap();
-    let selector = concat!(
-        module_path!(),
-        "::real_sigterm_persists_state_and_settles_active_agy_before_exit"
-    );
+    let selector = format!("{}::{test_name}", module_path!());
     let selector = selector
         .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
-        .unwrap_or(selector);
+        .unwrap_or(&selector);
     let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
         .current_dir(&root)
         .env_clear()
@@ -181,10 +204,48 @@ wait
             .collect(),
     );
     assert!(members.len() >= 3, "guardian, agy, and tool must be live");
-    assert_eq!(
-        unsafe { libc::kill(child.id().unwrap() as i32, libc::SIGTERM) },
-        0
-    );
+    let assert_settled = || {
+        assert!(
+            live_members(group).is_empty(),
+            "agy group survived shutdown"
+        );
+        let spool = root.join(format!("o_store/{CHANNEL}/agy/v1/{}", CHANNEL + 1));
+        let checkpoint: serde_json::Value =
+            serde_json::from_slice(&fs::read(spool.join("committed.json")).unwrap()).unwrap();
+        let segment = fs::read(spool.join(checkpoint["segment"].as_str().unwrap())).unwrap();
+        let committed = &segment[..checkpoint["committed_bytes"].as_u64().unwrap() as usize];
+        let terminal = serde_json::Deserializer::from_slice(committed)
+            .into_iter::<serde_json::Value>()
+            .last()
+            .unwrap()
+            .unwrap();
+        assert_eq!(terminal["kind"], "failed");
+        assert_eq!(terminal["data"]["reason"], "cancelled");
+    };
+    if let Some(nonce) = restart_nonce {
+        let request = root.join(format!("restart_pending.{nonce}"));
+        fs::write(&request, format!("nonce={nonce}\n")).unwrap();
+        fs::hard_link(request, root.join("restart_pending")).unwrap();
+
+        let receipt_path = root.join(format!("restart_persisted.{nonce}"));
+        let receipt = poll_within(
+            async || fs::read_to_string(&receipt_path).map_err(|error| error.to_string()),
+            WAIT_CAP,
+            "deferred restart receipt",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            receipt.lines().next(),
+            Some(format!("nonce={nonce}").as_str())
+        );
+        assert_settled();
+    } else {
+        assert_eq!(
+            unsafe { libc::kill(child.id().unwrap() as i32, libc::SIGTERM) },
+            0
+        );
+    }
     let output = await_within(child.wait_with_output(), WAIT_CAP)
         .await
         .unwrap();
@@ -194,20 +255,9 @@ wait
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(live_members(group).is_empty(), "agy group survived SIGTERM");
-
-    let spool = root.join(format!("o_store/{CHANNEL}/agy/v1/{}", CHANNEL + 1));
-    let checkpoint: serde_json::Value =
-        serde_json::from_slice(&fs::read(spool.join("committed.json")).unwrap()).unwrap();
-    let segment = fs::read(spool.join(checkpoint["segment"].as_str().unwrap())).unwrap();
-    let committed = &segment[..checkpoint["committed_bytes"].as_u64().unwrap() as usize];
-    let terminal = serde_json::Deserializer::from_slice(committed)
-        .into_iter::<serde_json::Value>()
-        .last()
-        .unwrap()
-        .unwrap();
-    assert_eq!(terminal["kind"], "failed");
-    assert_eq!(terminal["data"]["reason"], "cancelled");
+    if restart_nonce.is_none() {
+        assert_settled();
+    }
 
     let checkpoint =
         std::path::PathBuf::from(fs::read_to_string(root.join("checkpoint-path")).unwrap());
