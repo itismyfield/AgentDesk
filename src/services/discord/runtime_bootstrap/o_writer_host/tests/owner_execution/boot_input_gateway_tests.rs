@@ -965,11 +965,95 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                         .is_none_or(|text| !text.starts_with("⛔"))
                 }));
 
+                let message = serenity::MessageId::new(f.message);
+                let stopped = router::abort_transient_watch_for_test(&f.shared, channel, message)
+                    .expect("the first process still monitors the held input");
+                poll_within(
+                    async || {
+                        stopped
+                            .is_finished()
+                            .then_some(())
+                            .ok_or_else(|| "watch still live".into())
+                    },
+                    Duration::from_secs(3),
+                    "discard the first process's custody watch",
+                )
+                .await
+                .unwrap();
+
+                // Open the same durable V2 queue with a fresh mailbox and Discord transport.
+                // The transport has no record of the first POST's nonce.
+                let (_registry, restored) =
+                    runtime(pool, ProviderKind::Claude, f.channel, "gateway").await;
+                assert_eq!(restored.token_hash, f.shared.token_hash);
+                let fresh_posts = discord_mock::DiscordMockState::new();
+                fresh_posts.allow_channel(f.channel);
+                let (proxy, gateway, server) = discord_mock::start(fresh_posts.clone()).await;
+                let ctx = discord_mock::serenity_context(proxy, gateway).await;
+                assert!(restored.http.cached_serenity_ctx.set(ctx).is_ok());
+
+                let persisted = crate::services::discord::queue_dispatch::persistence_context(
+                    &restored,
+                    &ProviderKind::Claude,
+                    channel,
+                );
+                assert_eq!(
+                    restored
+                        .mailbox(channel)
+                        .v2_adopt_kept_file(&persisted, channel)
+                        .await,
+                    Ok(true),
+                );
+                assert_eq!(
+                    crate::services::discord::mailbox_snapshot(&restored, channel)
+                        .await
+                        .queue_depth(),
+                    1
+                );
+                let before_restore = attempts();
+                crate::services::discord::queue_io::schedule_writer_ready_queue_kick(
+                    restored.clone(),
+                    ProviderKind::Claude,
+                    channel,
+                );
+                poll_within(
+                    || {
+                        let retried = attempts() > before_restore;
+                        async move {
+                            retried
+                                .then_some(())
+                                .ok_or_else(|| "restored admission did not retry".into())
+                        }
+                    },
+                    Duration::from_secs(8),
+                    "restore the held input while PostgreSQL is still locked",
+                )
+                .await
+                .unwrap();
+                let restarted = tokio::time::Instant::now();
+                let resumed = attempts();
+                poll_within(
+                    || {
+                        let retried = attempts() >= resumed + 2;
+                        async move {
+                            (retried && restarted.elapsed() >= Duration::from_secs(32))
+                                .then_some(())
+                                .ok_or_else(|| "waiting past the restarted notice deadline".into())
+                        }
+                    },
+                    Duration::from_secs(37),
+                    "keep retrying past a fresh notice deadline",
+                )
+                .await
+                .unwrap();
+                assert_eq!(posts(notice) + fresh_posts.post_count(f.channel, notice), 1);
+                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+
                 lock.rollback().await.unwrap();
                 poll_within(
                     async || {
                         (f.effects.load(Ordering::SeqCst) == 1
-                            && crate::services::discord::mailbox_snapshot(&f.shared, channel)
+                            && crate::services::discord::mailbox_snapshot(&restored, channel)
                                 .await
                                 .queue_depth()
                                 == 0)
@@ -982,7 +1066,8 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 .await
                 .unwrap();
                 assert_eq!(f.effects.load(Ordering::SeqCst), 1);
-                assert_eq!(posts(notice), 1);
+                assert_eq!(posts(notice) + fresh_posts.post_count(f.channel, notice), 1);
+                server.abort();
             })
         },
     )

@@ -9,10 +9,16 @@ use crate::services::tui_o::ownership::GatewayOwnership;
 use crate::services::tui_o::{cutover, ownership, writer::host};
 
 mod retry {
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, LazyLock};
     use std::time::Duration;
 
-    use dashmap::DashSet;
+    use dashmap::{DashMap, mapref::entry::Entry};
+    use serde::{Deserialize, Serialize};
+    use tokio::task::AbortHandle;
+
+    use crate::services::discord::runtime_store::{self, AtomicWriteContext, record_lock};
+    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
     use poise::serenity_prelude::{ChannelId, Http, MessageId};
     use tokio::time::{Instant, sleep_until};
 
@@ -23,7 +29,86 @@ mod retry {
     const NOTICE_AFTER: Duration = Duration::from_secs(30);
     const RECHECK: Duration = Duration::from_secs(2);
     type Source = (String, String, ChannelId, MessageId);
-    static WATCHING: LazyLock<DashSet<Source>> = LazyLock::new(DashSet::new);
+    static WATCHING: LazyLock<DashMap<Source, AbortHandle>> = LazyLock::new(DashMap::new);
+
+    #[derive(Deserialize, Serialize)]
+    struct Notice {
+        first_held_ms: i64,
+        delivery: Delivery,
+    }
+
+    #[derive(Deserialize, Serialize)]
+    enum Delivery {
+        Waiting,
+        Reserved,
+        Posted(u64),
+    }
+
+    fn journal_path(
+        shared: &SharedData,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        input: MessageId,
+    ) -> Option<PathBuf> {
+        let queue = pending_queue_file_path(provider, &shared.token_hash, channel)?;
+        Some(
+            queue
+                .with_extension("custody-notices")
+                .join(format!("{input}.json")),
+        )
+    }
+
+    async fn update_notice(
+        path: &Path,
+        update: impl FnOnce(&mut Notice) -> bool + Send + 'static,
+    ) -> Result<(Notice, bool), String> {
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let _lock = record_lock::lock_record_path(&path)?;
+            let existing = match std::fs::read_to_string(&path) {
+                Ok(json) => Some(serde_json::from_str(&json).map_err(|error| error.to_string())?),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.to_string()),
+            };
+            let new = existing.is_none();
+            let mut notice = existing.unwrap_or_else(|| Notice {
+                first_held_ms: chrono::Utc::now().timestamp_millis(),
+                delivery: Delivery::Waiting,
+            });
+            let changed = update(&mut notice);
+            if new || changed {
+                let json = serde_json::to_string(&notice).map_err(|error| error.to_string())?;
+                let status = runtime_store::durable_publish::critical_publish_status(
+                    &path,
+                    &json,
+                    AtomicWriteContext::new("discord_pending_queue"),
+                )?;
+                if status != runtime_store::durable_publish::FlushStatus::Flushed {
+                    return Err(format!("custody notice durability unconfirmed: {status:?}"));
+                }
+            }
+            Ok((notice, changed))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    #[cfg(test)]
+    pub(in crate::services::discord) fn abort_for_test(
+        shared: &SharedData,
+        channel: ChannelId,
+        input: MessageId,
+    ) -> Option<AbortHandle> {
+        let key = (
+            shared.token_hash.clone(),
+            shared.provider.as_str().to_owned(),
+            channel,
+            input,
+        );
+        let task = WATCHING.get(&key)?.clone();
+        task.abort();
+        Some(task)
+    }
 
     struct Watch(Source);
 
@@ -47,11 +132,10 @@ mod retry {
             channel,
             input,
         );
-        if !WATCHING.insert(key.clone()) {
+        let Entry::Vacant(entry) = WATCHING.entry(key.clone()) else {
             return;
-        }
+        };
         let watch = Watch(key);
-        let deadline = Instant::now() + NOTICE_AFTER;
         tracing::info!(
             provider = provider.as_str(),
             channel_id = channel.get(),
@@ -60,10 +144,11 @@ mod retry {
             ?reason,
             "intake_hold"
         );
-        task_supervisor::spawn_observed("transient_intake_retry", async move {
+        let task = task_supervisor::spawn_observed("transient_intake_retry", async move {
             let _watch = watch;
-            retry(shared, provider, channel, input, http, deadline).await;
+            retry(shared, provider, channel, input, http).await;
         });
+        entry.insert(task.abort_handle());
     }
 
     async fn still_pending(shared: &SharedData, channel: ChannelId, input: MessageId) -> bool {
@@ -119,9 +204,12 @@ mod retry {
         channel: ChannelId,
         input: MessageId,
         http: Arc<Http>,
-        deadline: Instant,
     ) {
         let mut was_ready = false;
+        let journal = crate::services::tui_input::input_key::is_discord_key(input.get())
+            .then(|| journal_path(&shared, &provider, channel, input))
+            .flatten();
+        let mut deadline = None;
         let mut noticed = false;
         let mut failed = false;
         while still_pending(&shared, channel, input).await {
@@ -158,44 +246,100 @@ mod retry {
             let now = Instant::now();
             if !failed
                 && !noticed
-                && now >= deadline
-                && crate::services::tui_input::input_key::is_discord_key(input.get())
-                && still_pending(&shared, channel, input).await
+                && let Some(path) = &journal
             {
-                let notice = poise::serenity_prelude::CreateMessage::new()
-                    .content("잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.")
-                    .nonce(poise::serenity_prelude::model::channel::Nonce::String(format!("hold-{input}")))
-                    .enforce_nonce(true);
-                match crate::services::discord::http::dispatch_channel_message(
-                    &http, channel, notice,
-                )
-                .await
-                {
-                    Ok(message) => {
-                        noticed = true;
-                        tracing::info!(
-                            provider = provider.as_str(),
-                            channel_id = channel.get(),
-                            input_id = input.get(),
-                            notice_id = message.id.get(),
-                            reason_class = "transient",
-                            notice_kind = "custody",
-                            "intake_notice_posted"
-                        );
+                if deadline.is_none() {
+                    match update_notice(path, |_| false).await {
+                        Ok((notice, _)) => {
+                            let elapsed = chrono::Utc::now()
+                                .timestamp_millis()
+                                .saturating_sub(notice.first_held_ms)
+                                .max(0) as u64;
+                            deadline = Some(
+                                now + NOTICE_AFTER.saturating_sub(Duration::from_millis(elapsed)),
+                            );
+                            noticed = !matches!(notice.delivery, Delivery::Waiting);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice journal unavailable")
+                        }
                     }
-                    Err(error) => {
-                        tracing::warn!(provider = provider.as_str(), channel_id = channel.get(), input_id = input.get(),
-                    %error, "intake_hold notice send failed")
+                }
+                if !noticed
+                    && deadline.is_some_and(|deadline| now >= deadline)
+                    && still_pending(&shared, channel, input).await
+                {
+                    // Discord's nonce expires. Reserve durably before POST, and never repeat a
+                    // reserved send whose outcome was lost with the process or connection.
+                    match update_notice(path, |notice| {
+                        if !matches!(notice.delivery, Delivery::Waiting) {
+                            return false;
+                        }
+                        notice.delivery = Delivery::Reserved;
+                        true
+                    })
+                    .await
+                    {
+                        Ok((_, reserved)) => {
+                            noticed = true;
+                            if reserved {
+                                post_notice(path, &http, &provider, channel, input).await;
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice reservation failed")
+                        }
                     }
                 }
             }
             let next = now + RECHECK;
-            sleep_until(if !failed && now < deadline {
-                next.min(deadline)
-            } else {
-                next
-            })
+            sleep_until(
+                deadline
+                    .filter(|deadline| !failed && !noticed && now < *deadline)
+                    .map_or(next, |deadline| next.min(deadline)),
+            )
             .await;
+        }
+    }
+
+    async fn post_notice(
+        path: &Path,
+        http: &Http,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        input: MessageId,
+    ) {
+        let notice = poise::serenity_prelude::CreateMessage::new()
+            .content("잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.")
+            .nonce(poise::serenity_prelude::model::channel::Nonce::String(
+                format!("hold-{input}"),
+            ))
+            .enforce_nonce(true);
+        match crate::services::discord::http::dispatch_channel_message(http, channel, notice).await
+        {
+            Ok(message) => {
+                let posted = message.id.get();
+                if let Err(error) = update_notice(path, move |notice| {
+                    notice.delivery = Delivery::Posted(posted);
+                    true
+                })
+                .await
+                {
+                    tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice receipt unavailable");
+                }
+                tracing::info!(
+                    provider = provider.as_str(),
+                    channel_id = channel.get(),
+                    input_id = input.get(),
+                    notice_id = posted,
+                    reason_class = "transient",
+                    notice_kind = "custody",
+                    "intake_notice_posted"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice send outcome unavailable")
+            }
         }
     }
 }
@@ -384,3 +528,6 @@ async fn refuse(
     super::notify_blocked_intake(deps, submission, &reason).await;
     Err(detail.into())
 }
+
+#[cfg(test)]
+pub(in crate::services::discord) use retry::abort_for_test as abort_transient_watch_for_test;

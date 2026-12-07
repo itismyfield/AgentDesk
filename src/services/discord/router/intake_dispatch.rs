@@ -32,6 +32,8 @@ pub(crate) use writer_hold::admit_text_intake;
 mod attachment;
 mod boot_custody;
 #[cfg(test)]
+pub(in crate::services::discord) use boot_custody::abort_transient_watch_for_test;
+#[cfg(test)]
 mod home_order_tests;
 #[cfg(test)]
 mod initial_fresh_tests;
