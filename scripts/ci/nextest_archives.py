@@ -94,7 +94,9 @@ def cmd_archive(ci, args):
     if code:
         return code
     (out / "universe.json").write_text(json.dumps(merged) + "\n")
-    (out / "archive-args").write_text("".join(f"{arg}\n" for arg in archive_args))
+    (out / "archive-args").write_text(
+        "".join(f"{arg}\n" for arg in archive_args), encoding="utf-8", newline="\n"
+    )
     return 0
 
 

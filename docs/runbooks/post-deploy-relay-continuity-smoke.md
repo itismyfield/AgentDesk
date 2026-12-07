@@ -10,7 +10,7 @@ automatic deployment smoke. See the [scenario execution contract](../../tests/e2
 for manual prerequisites and the conditional automatic post-deploy subset
 (`E-1`, `E-35`, `E-50`, `E-51`). Live YAML files alone do not establish CI coverage.
 
-For a coordinator-approved degraded cause, set `AGENTDESK_DEPLOY_ALLOW_DEGRADED='tui_o:schema_blocked:1479671301387059200'` for that deploy: this nonempty ERE (no commas or line breaks) must match each waived reason in full; it applies to local and peer deploy verdicts, logs the additional waived reasons or `none`, and leaves server, DB, dashboard, unhealthy, and rollback checks unchanged. The obsolete `--skip-health` and `--skip-review` flags are rejected.
+For a coordinator-approved degraded cause, set `AGENTDESK_DEPLOY_ALLOW_DEGRADED="tui_o:schema_blocked:${APPROVED_CHANNEL_ID}"` for that deploy with the approved numeric channel ID in `APPROVED_CHANNEL_ID`. The nonempty ERE (no commas or line breaks) must match each waived reason in full. It applies to local and peer deploy verdicts, logs the additional waived reasons or `none`, and leaves server, DB, dashboard, unhealthy, and rollback checks unchanged. The obsolete `--skip-health` and `--skip-review` flags are rejected.
 
 ## Offline Checks
 
@@ -59,7 +59,15 @@ The wrapper rejects live success unless both `E-9` and `E-19` report
 
 ## Live Smoke
 
-Run this only against the dedicated TUI E2E worker channels:
+Before the first live run with the operator policy, export
+`AGENTDESK_E2E_RELAY_POLICY` from the private deployment configuration.
+Populate `allowed_degraded_reasons` with the 18 entries from the previous E-9
+baseline and compare the exact strings in the private configuration against
+that baseline. Set `e22_channel_id` to the approved Claude TUI worker channel
+for the wider relay suite.
+[Relay policy format](../../tests/e2e/tui_relay/scenarios/README.md#manual-execution)
+
+Run this only against the dedicated TUI E2E worker channels.
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py \
@@ -85,6 +93,13 @@ The smoke passes only when all of these are true:
 - The target mailbox drains to idle with no cancel token, queue, inflight row,
   stale thread proof, relay-dead state, desync, or orphaned callback target.
 - The wrapped driver exits cleanly and reports zero failed scenarios.
+
+During the first post-deploy validation, save the continuity reports and run
+E-53, E-54, E-63 and Claude TUI E-22 in the dedicated live E2E environment with
+the same policy. Record a PASS for each of E-9, E-19, E-53, E-54 and E-63. On
+the configured channel, E-22 must pass with no duplicate or report the supported
+`KNOWN_GAP` in the scenario evidence. Include the outcomes and report paths in
+the release evidence.
 
 The existing E2E driver refuses destructive restart steps when unrelated live
 turns are active outside the tested E2E cell. Do not pass

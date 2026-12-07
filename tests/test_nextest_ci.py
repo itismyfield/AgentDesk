@@ -1506,10 +1506,11 @@ esac
         start = text.index("EXEMPT = {")
         classifier.write_text(text[:start] + "EXEMPT = {}\n_UNUSED_EXEMPT = {" + text[start + len("EXEMPT = {"):])
 
-    def native(self, ran, exit_code=0, phase=None, reset=True, platform="macos", runner="github-hosted"):
+    def native(self, ran, exit_code=0, phase=None, reset=True, platform="macos", runner="github-hosted",
+               runner_temp=None):
         import shutil
         self.write("junit.xml", junit([(n, "", 0.1) for n in ran]))
-        temp = self.dir / "runner"
+        temp = self.dir / "runner" if runner_temp is None else runner_temp
         if reset:
             shutil.rmtree(temp, ignore_errors=True)
             temp.mkdir()
@@ -1654,6 +1655,30 @@ esac
         for runner in ("github-hosted", "self-hosted"):
             with self.subTest(runner=runner):
                 self.check_both_archives(runner)
+
+    def test_windows_prepare_plans_both_archives_with_spaces_in_their_paths(self):
+        # Emulate the Windows default newline in the archive CLI subprocess.
+        sitecustomize = self.write("windows-python/sitecustomize.py", r"""
+from pathlib import Path
+import sys
+
+if sys.argv[1:2] == ["archive"]:
+    write_text = Path.write_text
+
+    def windows_write_text(path, text, encoding=None, errors=None, newline=None):
+        if newline is None:
+            newline = "\r\n"
+        return write_text(path, text, encoding=encoding, errors=errors, newline=newline)
+
+    Path.write_text = windows_write_text
+""")
+        runner_temp = self.dir / "Windows runner"
+        with mock.patch.dict(os.environ, PYTHONPATH=str(sitecustomize.parent)):
+            rc, out, _ = self.native([], phase="prepare", platform="windows", runner_temp=runner_temp)
+        self.assertEqual(rc, 0, out)
+        plan = json.loads((runner_temp / "nextest/plan/plan.json").read_text())
+        self.assertEqual([archive["file"] for archive in plan["identity"]["archives"]],
+                         ["lib-tests.tar.zst", f"lib-tests-{self.UPPER}.tar.zst"])
 
     def check_both_archives(self, runner):
         self.upper_ran(["moved::up"])
@@ -2451,13 +2476,15 @@ pub async fn open() { TestPostgresDb::create().await; }
             impl Fixture { pub fn new() -> Self { connect_test_pool(); Self } }
             fn connect_test_pool() {}
             pub fn plain() {}
+            pub fn open_fixture() { connect_test_pool(); }
             macro_rules! fixture {
-                ($name:ident) => {
+                ($name:ident, $open:ident) => {
                     pub struct $name;
                     impl $name { pub fn new() -> Self { connect_test_pool(); Self } }
+                    pub fn $open() { connect_test_pool(); }
                 };
             }
-            fixture!(OpaqueFixture);
+            fixture!(OpaqueFixture, open_opaque);
         }
     }
 }
@@ -2493,16 +2520,33 @@ fn opens_opaque_fixture() {
     let _fixture = view::tests::OpaqueFixture::new();
     plan::seal();
 }
+#[test]
+fn takes_opaque_function_value() {
+    use record::snapshot::tests::open_opaque as hidden;
+    let _callback = hidden;
+}
+#[test]
+fn takes_resolved_function_value() {
+    use record::snapshot::tests::open_fixture as open;
+    let _callback = open;
+}
 """)
         listed = {"rust-suites": {"x": {"binary-id": "x", "kind": "lib", "testcases": {
-            "caller::opens_opaque_fixture": {"ignored": False}}}}}
+            "caller::opens_opaque_fixture": {"ignored": False},
+            "caller::takes_opaque_function_value": {"ignored": False},
+            "caller::takes_resolved_function_value": {"ignored": False},
+        }}}}
         (self.root / "list.json").write_text(json.dumps(listed))
         rc, err = self.cli("classify", "--list", self.root / "list.json", "--json-out", self.root / "out.json")
         self.assertEqual(rc, 1, err)
         result = json.loads((self.root / "out.json").read_text())
-        self.assertEqual(len(result["problems"]), 1)
+        self.assertEqual(result["pg"], {"caller::takes_resolved_function_value": "src/caller.rs"})
+        self.assertEqual(len(result["problems"]), 2, result["problems"])
+        problems = "\n".join(result["problems"])
         self.assertIn("unresolved-test-support-item: caller::opens_opaque_fixture: "
-                      "owner::snapshot::tests::OpaqueFixture", result["problems"][0])
+                      "owner::snapshot::tests::OpaqueFixture", problems)
+        self.assertIn("unresolved-test-support-item: caller::takes_opaque_function_value: "
+                      "owner::snapshot::tests::open_opaque", problems)
         self.assertFalse({"non_pg", "non_pg_ids"} & result.keys())
 
     def test_impl_helpers_follow_pg_references_and_preserve_local_item_boundaries(self):

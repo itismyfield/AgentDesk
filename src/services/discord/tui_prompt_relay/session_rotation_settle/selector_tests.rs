@@ -3,6 +3,7 @@ use crate::services::discord::admin_host_guard::tests::api_child;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::tui_prompt_dedupe::{self as dedupe, ClaudeSessionRotation};
+use crate::test_support::wait::{WAIT_CAP, await_within};
 
 const OLD: &str = "af3ece1a-0000-4000-8000-000000008261";
 const NEW: &str = "fd530b40-0000-4000-8000-000000008261";
@@ -72,6 +73,7 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_none());
     assert_eq!(f.turn_start_session().await, Some(Some(NEW.to_string())));
     assert_eq!(f.stored().await, (new.clone(), new));
+    f.close().await;
 }
 
 // The turn pinned to the frozen transcript is settled with the cache already moved, and a stored
@@ -131,12 +133,13 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
     // A restart rebuilds the cache from the stored selector at the next turn start.
     f.set(None, false, Some(NEW)).await;
     assert_eq!(f.restore().await, (new, "selector_loaded"));
+    f.close().await;
 }
 
 struct Fixture {
     _root: crate::config::TestRuntimeRootGuard,
-    _db: crate::db::auto_queue::test_support::TestPostgresDb,
-    _api: tokio::task::AbortHandle,
+    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    api: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
     pool: sqlx::PgPool,
     shared: Arc<SharedData>,
@@ -200,8 +203,8 @@ impl Fixture {
         .unwrap();
         Self {
             _root: root,
-            _db: db,
-            _api: api,
+            db,
+            api,
             _dir: dir,
             pool,
             shared,
@@ -211,6 +214,26 @@ impl Fixture {
             frozen,
             rotated,
         }
+    }
+
+    async fn close(self) {
+        let Self {
+            db,
+            api,
+            pool,
+            shared,
+            ..
+        } = self;
+        drop(shared);
+        api.abort();
+        let stopped = await_within(api, WAIT_CAP)
+            .await
+            .expect_err("the selector HTTP server must run until shutdown");
+        assert!(stopped.is_cancelled(), "selector HTTP server: {stopped}");
+        crate::db::postgres::close_test_pool(pool, "rotation selector")
+            .await
+            .expect("close the selector pool before dropping its database");
+        db.drop().await;
     }
 
     /// The channel's cache and clear mark, and the stored selector.
@@ -304,7 +327,7 @@ impl Fixture {
 }
 
 /// Serves the real runtime API on `pool`, so the selector hook writes and reads real rows.
-async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::AbortHandle {
+async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::JoinHandle<()> {
     let config = crate::config::Config::default();
     let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast = crate::eventbus::new_broadcast();
@@ -323,5 +346,5 @@ async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::AbortHandle {
     crate::services::discord::internal_api::init(port, Some(pool.clone()));
     let serving = axum::Router::new().nest("/api", app);
     let serving = serving.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, serving).await.unwrap() }).abort_handle()
+    tokio::spawn(async move { axum::serve(listener, serving).await.unwrap() })
 }

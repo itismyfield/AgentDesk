@@ -142,32 +142,29 @@ pub(crate) fn kind_name(kind: UnitKind) -> &'static str {
 #[path = "o_piece_delivery/input_notice_tests.rs"]
 mod input_notice_tests;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdmittedBy {
-    /// An on original whose result went uncertain.
-    Uncertain,
-    /// An operator approved re-sending a rejected piece.
-    Operator,
-}
-
-impl AdmittedBy {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Uncertain => "uncertain",
-            Self::Operator => "operator",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AdmittedBy {
+        /// An on original whose result went uncertain.
+        Uncertain => "uncertain",
+        /// An operator approved re-sending a rejected piece.
+        Operator => "operator",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
-/// Why a piece ended without a confirmed message; payload and history stay.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Failure {
-    NotFound,
-    UnknownAtCap,
-    Rejected,
-    Cap,
-    CapUnknown,
-}
+enum_labels!(
+    /// Why a piece ended without a confirmed message; payload and history stay.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Failure {
+        NotFound => "not_found",
+        UnknownAtCap => "unknown_at_cap",
+        Rejected => "rejected",
+        Cap => "cap",
+        CapUnknown => "cap_unknown",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl Failure {
     const ALL: [Self; 5] = [
@@ -177,16 +174,6 @@ impl Failure {
         Self::Cap,
         Self::CapUnknown,
     ];
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::NotFound => "not_found",
-            Self::UnknownAtCap => "unknown_at_cap",
-            Self::Rejected => "rejected",
-            Self::Cap => "cap",
-            Self::CapUnknown => "cap_unknown",
-        }
-    }
 
     pub(super) fn parse(raw: &str) -> Result<Self, LedgerError> {
         let found = Self::ALL
@@ -412,28 +399,19 @@ pub async fn admitted_keys(pool: &PgPool, channel_id: u64) -> Result<Vec<PieceKe
     rows.iter().map(PieceKey::read).collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReceiptMethod {
-    /// The POST response of a send of this piece.
-    PostResponse,
-    /// A durable local `Posted`, whatever Discord did to the content.
-    LocalPosted,
-    Marker,
-    Nonce,
-    ExactMatch,
-}
-
-impl ReceiptMethod {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::PostResponse => "post_response",
-            Self::LocalPosted => "local_posted",
-            Self::Marker => "marker",
-            Self::Nonce => "nonce",
-            Self::ExactMatch => "exact_match",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ReceiptMethod {
+        /// The POST response of a send of this piece.
+        PostResponse => "post_response",
+        /// A durable local `Posted`, whatever Discord did to the content.
+        LocalPosted => "local_posted",
+        Marker => "marker",
+        Nonce => "nonce",
+        ExactMatch => "exact_match",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 /// A validated message of one piece, by the expected sender.
 #[derive(Clone, Debug, PartialEq, Eq)]

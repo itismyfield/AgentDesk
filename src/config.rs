@@ -43,8 +43,10 @@ pub mod config_path;
 mod database_values;
 pub mod disk_write;
 mod github_settings;
+mod kanban_review;
 mod mcp_values;
 mod peer_filter;
+mod prompt_manifest_retention;
 pub mod reload_classes;
 pub mod retired_providers;
 mod routines_config;
@@ -56,8 +58,10 @@ pub use database_values::DatabaseConfig;
 pub use disk_write::render_config_for_path;
 pub use disk_write::save_to_path;
 pub use github_settings::GitHubConfig;
+pub use kanban_review::{KanbanConfig, ReviewConfig};
 pub use mcp_values::{McpConfig, McpServerAuthConfig, McpServerAuthType, McpServerConfig};
 pub use peer_filter::PeerFilterMode;
+pub use prompt_manifest_retention::{PromptManifestRetentionConfig, PromptManifestVisibilityKind};
 pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
@@ -210,26 +214,21 @@ impl ClusterIntakeRoutingConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ClusterIntakeRoutingMode {
-    Disabled,
-    #[default]
-    Observe,
-    Enforce,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ClusterIntakeRoutingMode {
+        Disabled => "disabled",
+        #[default]
+        Observe => "observe",
+        Enforce => "enforce",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl ClusterIntakeRoutingMode {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Observe => "observe",
-            Self::Enforce => "enforce",
-        }
     }
 }
 
@@ -276,14 +275,17 @@ fn default_cluster_semaphore_capacity() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum ClusterSemaphoreScope {
-    #[serde(alias = "per_node")]
-    PerNode,
-    #[serde(alias = "per_cluster")]
-    PerCluster,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum ClusterSemaphoreScope {
+        #[serde(alias = "per_node")]
+        PerNode => "per-node",
+        #[serde(alias = "per_cluster")]
+        PerCluster => "per-cluster",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl Default for ClusterSemaphoreScope {
     fn default() -> Self {
@@ -292,13 +294,6 @@ impl Default for ClusterSemaphoreScope {
 }
 
 impl ClusterSemaphoreScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::PerNode => "per-node",
-            Self::PerCluster => "per-cluster",
-        }
-    }
-
     pub fn scope_key(self, instance_id: &str) -> String {
         match self {
             Self::PerNode => instance_id.to_string(),
@@ -456,126 +451,6 @@ intake_routing:
         );
         assert!(unknown_scope_key.is_err());
     }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct KanbanConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manager_channel_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deadlock_manager_channel_id: Option<String>,
-    /// #3561 — operator override for the relay-signal alert threshold. When
-    /// set, every per-hour relay invariant signal (terminal-ack timeout,
-    /// uncommitted-inflight-cleared, owner-unknown, offset invariant
-    /// violation) fires once its hourly window count reaches this value,
-    /// overriding the conservative per-signal code defaults. `None` keeps the
-    /// built-in defaults. A crossing is reported as a WARN log line plus an
-    /// observability event; there is no Discord alert target (#5993).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_alert_threshold: Option<u32>,
-}
-
-impl KanbanConfig {
-    pub fn is_empty(&self) -> bool {
-        self.manager_channel_id.is_none()
-            && self.deadlock_manager_channel_id.is_none()
-            && self.relay_alert_threshold.is_none()
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ReviewConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_rounds: Option<u32>,
-}
-
-impl ReviewConfig {
-    pub fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.max_rounds.is_none()
-    }
-}
-
-/// Retention + per-layer size cap for `prompt_manifest_layers` (#1699).
-///
-/// Storage growth bound: rows older than `full_content_days` get their
-/// `full_content` trimmed to NULL by the periodic sweeper, while metadata and
-/// `content_sha256` are preserved. Layers whose original content exceeds the
-/// per-visibility byte cap are stored truncated at write-time with `is_truncated`
-/// set; the hash always reflects the *original* content.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct PromptManifestRetentionConfig {
-    /// When false, neither write-time truncation nor the periodic sweeper apply.
-    /// Defaults to true so deployments are bounded out of the box.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    /// Keep `full_content` for rows newer than this many days. Older rows have
-    /// `full_content` trimmed (set to NULL) by `prompt_manifest_retention` job.
-    #[serde(default = "default_prompt_full_content_days")]
-    pub full_content_days: u32,
-    /// Per-layer maximum stored bytes for `adk_provided` content. Layers larger
-    /// than this are stored truncated + flagged; the hash covers the original.
-    #[serde(default = "default_prompt_max_bytes_adk_provided")]
-    pub per_layer_max_bytes_adk_provided: u64,
-    /// Per-layer maximum stored bytes for `user_derived` redacted previews.
-    /// User-derived layers already store only a redacted preview, so this is the
-    /// upper bound on that preview to prevent pathological growth.
-    #[serde(default = "default_prompt_max_bytes_user_derived")]
-    pub per_layer_max_bytes_user_derived: u64,
-}
-
-impl Default for PromptManifestRetentionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            full_content_days: default_prompt_full_content_days(),
-            per_layer_max_bytes_adk_provided: default_prompt_max_bytes_adk_provided(),
-            per_layer_max_bytes_user_derived: default_prompt_max_bytes_user_derived(),
-        }
-    }
-}
-
-impl PromptManifestRetentionConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// Returns `Some(cap)` when the per-layer max is finite (> 0). A zero or
-    /// missing cap means "no truncation for this visibility".
-    pub fn cap_for(&self, visibility: PromptManifestVisibilityKind) -> Option<usize> {
-        let raw = match visibility {
-            PromptManifestVisibilityKind::AdkProvided => self.per_layer_max_bytes_adk_provided,
-            PromptManifestVisibilityKind::UserDerived => self.per_layer_max_bytes_user_derived,
-        };
-        if raw == 0 {
-            return None;
-        }
-        usize::try_from(raw).ok()
-    }
-}
-
-/// Lightweight enum mirror of `db::prompt_manifests::PromptContentVisibility`
-/// — kept here so `config` does not depend on `db`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptManifestVisibilityKind {
-    AdkProvided,
-    UserDerived,
-}
-
-fn default_prompt_full_content_days() -> u32 {
-    30
-}
-
-fn default_prompt_max_bytes_adk_provided() -> u64 {
-    64 * 1024
-}
-
-fn default_prompt_max_bytes_user_derived() -> u64 {
-    16 * 1024
 }
 
 /// A conservative bound that stays within chrono's duration and UTC datetime
