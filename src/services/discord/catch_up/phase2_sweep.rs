@@ -349,21 +349,22 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             progress.stats.skipped += 1;
             continue;
         }
-        if router::mentions_other_humans(msg, current_bot_user_id)
-            || router::should_skip_human_slash_message(
-                msg.author.bot,
-                &msg.content,
-                shared.known_slash_commands.get(),
-            )
-        {
-            progress.frontier.recovered(mid);
-            progress.phase2_checkpoint = advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
+        if let Some(reason) = router::turn_message_rejection(
+            msg,
+            current_bot_user_id,
+            shared.known_slash_commands.get(),
+        ) {
+            use router::TurnMessageRejection::{HumanMention, RegisteredSlash};
+            if matches!(reason, HumanMention | RegisteredSlash) {
+                progress.frontier.recovered(mid);
+                progress.phase2_checkpoint =
+                    advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
+            }
             progress.stats.skipped += 1;
             continue;
         }
         let age_secs = match phase2_pre_gate(
             msg,
-            current_bot_user_id,
             &*evidence.existing_ids,
             progress.phase2_checkpoint,
             tenure_gate::credited_reference(shared, phase2_age_reference, *msg.id.created_at()),
@@ -399,13 +400,11 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             message_id: mid,
             author_id: msg.author.id.get(),
             author_is_bot: msg.author.bot,
-            is_processable_kind: true,
             age_secs,
             trimmed_text: o_threads::classification_text(&intervention_text, msg),
         };
         match classify_catch_up_message_with_utility_resolution(
             &utility_view,
-            current_bot_user_id,
             &*evidence.existing_ids,
             evidence.settled_ids,
             phase2::MAX_AGE_SECS,

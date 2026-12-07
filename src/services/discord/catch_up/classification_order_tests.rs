@@ -41,23 +41,13 @@ fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> Catch
         message_id: 1_504_813_049_431_724_053,
         author_id,
         author_is_bot,
-        is_processable_kind: true,
         age_secs,
         trimmed_text: text.trim().to_string(),
     }
 }
 
 fn classify(view: &CatchUpMessageView) -> CatchUpClassification {
-    classify_catch_up_message(
-        view,
-        Some(CURRENT_BOT_ID),
-        &HashSet::new(),
-        &HashSet::new(),
-        300,
-        &[],
-        None,
-        None,
-    )
+    classify_catch_up_message(view, &HashSet::new(), &HashSet::new(), 300, &[], None, None)
 }
 
 fn classify_with_resolutions(
@@ -79,7 +69,6 @@ fn classify_with_resolutions_for_author(
 ) -> CatchUpClassificationDecision {
     classify_catch_up_message_with_utility_resolution(
         view,
-        Some(CURRENT_BOT_ID),
         &HashSet::new(),
         &HashSet::new(),
         300,
@@ -132,7 +121,6 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
         );
         let outcome = classify_catch_up_message(
             &message,
-            Some(CURRENT_BOT_ID),
             &HashSet::new(),
             &HashSet::new(),
             300,
@@ -179,7 +167,6 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
         assert_eq!(
             classify_catch_up_message(
                 &stale,
-                Some(CURRENT_BOT_ID),
                 &HashSet::new(),
                 &HashSet::new(),
                 300,
@@ -193,7 +180,6 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
         assert_eq!(
             classify_catch_up_message(
                 &fresh,
-                Some(CURRENT_BOT_ID),
                 &HashSet::new(),
                 &HashSet::new(),
                 300,
@@ -216,7 +202,6 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
     assert_eq!(
         classify_catch_up_message(
             &human,
-            Some(CURRENT_BOT_ID),
             &HashSet::new(),
             &HashSet::new(),
             300,
@@ -240,7 +225,6 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
     assert_eq!(
         classify_catch_up_message(
             &bot,
-            Some(CURRENT_BOT_ID),
             &HashSet::new(),
             &HashSet::new(),
             300,
@@ -255,7 +239,7 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
 
 #[test]
 fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
-    use CatchUpClassification::{NotAllowed, SelfAuthored, SystemKind};
+    use CatchUpClassification::NotAllowed;
 
     for (text, age_secs) in [
         "-# ✅ Background command \"short task\" completed (exit code 0)",
@@ -266,8 +250,6 @@ fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
     .flat_map(|text| [60, 3_600].map(|age_secs| (text, age_secs)))
     {
         for (author_id, author_is_bot, expected) in [
-            (CURRENT_BOT_ID, true, SelfAuthored),
-            (CURRENT_BOT_ID, false, SelfAuthored),
             (INFO_BOT_ID, true, NotAllowed),
             (INFO_BOT_ID, false, NotAllowed),
             (NOTIFY_BOT_ID, true, NotAllowed),
@@ -275,7 +257,6 @@ fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
             let message = view(author_id, author_is_bot, age_secs, text);
             let outcome = classify_catch_up_message(
                 &message,
-                Some(CURRENT_BOT_ID),
                 &HashSet::new(),
                 &HashSet::new(),
                 300,
@@ -285,9 +266,6 @@ fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
             );
             assert_eq!(outcome, expected, "age={age_secs}, author={author_id}");
         }
-        let mut system = view(INFO_BOT_ID, true, age_secs, "thread-created system event");
-        system.is_processable_kind = false;
-        assert_eq!(classify(&system), SystemKind);
     }
 }
 
@@ -843,16 +821,7 @@ fn aged_message_on_the_ledger_is_settled_not_too_old() {
     let mut settled = HashSet::new();
     settled.insert(message.message_id);
     assert_eq!(
-        classify_catch_up_message(
-            &message,
-            Some(CURRENT_BOT_ID),
-            &HashSet::new(),
-            &settled,
-            300,
-            &[],
-            None,
-            None,
-        ),
+        classify_catch_up_message(&message, &HashSet::new(), &settled, 300, &[], None, None),
         CatchUpClassification::Settled,
         "an aged message on the completed-turn ledger must be Settled, not TooOld"
     );
@@ -906,16 +875,7 @@ fn delivery_frontier_without_ledger_append_is_not_settled() {
         "a delivery frontier must never leak into the settled set (#4600 P1)"
     );
     assert_eq!(
-        classify_catch_up_message(
-            &message,
-            Some(CURRENT_BOT_ID),
-            &HashSet::new(),
-            &settled,
-            300,
-            &[],
-            None,
-            None,
-        ),
+        classify_catch_up_message(&message, &HashSet::new(), &settled, 300, &[], None, None),
         CatchUpClassification::TooOld,
         "ledger absence must fall through to TooOld/DLQ (no silent loss)"
     );

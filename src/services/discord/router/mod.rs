@@ -41,10 +41,7 @@ pub(crate) use intake_dispatch::{
 pub(in crate::services::discord) use intake_gate::busy_inject::test_support as busy_inject_support;
 #[cfg(test)]
 pub(in crate::services::discord) use intake_gate::stale_turn::thread_guard_test_api;
-pub(super) use intake_gate::{
-    handle_event, mentions_other_humans, should_process_turn_message,
-    should_skip_human_slash_message,
-};
+pub(super) use intake_gate::{TurnMessageRejection, handle_event, turn_message_rejection};
 #[cfg(test)]
 pub(super) use message_handler::set_hosted_tui_promote_busy_for_tests;
 pub(super) use message_handler::{

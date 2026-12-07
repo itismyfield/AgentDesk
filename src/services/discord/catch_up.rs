@@ -817,13 +817,11 @@ mod catch_up_recovery_tests {
     fn restart_gap_notice_from_allowed_bot_is_never_recollected() {
         // Historical notices from allowed bots remain terminal at every age.
         let notice_bot_id = 1481522187197218816;
-        let current_bot_id = 9001;
         let notice_text = "⚠️ 재시작 공백으로 1건이 5분 초과로 미처리되었습니다. 필요하면 다시 보내주세요:\n• `42`: 예전 요청".to_string();
         let mut view = CatchUpMessageView {
             message_id: 1504813049431724099,
             author_id: notice_bot_id,
             author_is_bot: true,
-            is_processable_kind: true,
             age_secs: 3600, // far beyond max_age — would be TooOld without the guard
             trimmed_text: notice_text,
         };
@@ -832,7 +830,6 @@ mod catch_up_recovery_tests {
         assert_eq!(
             classify_catch_up_message(
                 &view,
-                Some(current_bot_id),
                 &existing,
                 &HashSet::new(),
                 300,
@@ -847,7 +844,6 @@ mod catch_up_recovery_tests {
         assert_eq!(
             classify_catch_up_message(
                 &view,
-                Some(current_bot_id),
                 &existing,
                 &HashSet::new(),
                 300,
@@ -876,21 +872,11 @@ mod catch_up_recovery_tests {
             message_id: 1504813049431724100,
             author_id: 990000000000000102,
             author_is_bot: false,
-            is_processable_kind: true,
             age_secs: 60,
             trimmed_text: "어제 '⚠️ 재시작 공백으로' 카드 왜 떴어?".to_string(),
         };
         assert_eq!(
-            classify_catch_up_message(
-                &human,
-                Some(current_bot_id),
-                &existing,
-                &HashSet::new(),
-                300,
-                &[],
-                None,
-                None,
-            ),
+            classify_catch_up_message(&human, &existing, &HashSet::new(), 300, &[], None, None),
             CatchUpClassification::Recover
         );
     }
@@ -900,12 +886,10 @@ mod catch_up_recovery_tests {
         // #3576: a catch-up scan must recover announce-authored trigger
         // traffic even without the DISPATCH:/monitor marker.
         let announce_id = 7777;
-        let current_bot_id = 9001;
         let view = CatchUpMessageView {
             message_id: 1504813049431724054,
             author_id: announce_id,
             author_is_bot: true,
-            is_processable_kind: true,
             age_secs: 60,
             trimmed_text: "PM triage: claude, please pick up #42".to_string(),
         };
@@ -914,23 +898,13 @@ mod catch_up_recovery_tests {
         // Without the announce_bot_id hint the bot message is NotAllowed
         // (no marker), proving the parameter is load-bearing.
         assert_eq!(
-            classify_catch_up_message(
-                &view,
-                Some(current_bot_id),
-                &existing,
-                &HashSet::new(),
-                300,
-                &[],
-                None,
-                None,
-            ),
+            classify_catch_up_message(&view, &existing, &HashSet::new(), 300, &[], None, None),
             CatchUpClassification::NotAllowed
         );
         // With the announce_bot_id hint it recovers.
         assert_eq!(
             classify_catch_up_message(
                 &view,
-                Some(current_bot_id),
                 &existing,
                 &HashSet::new(),
                 300,
