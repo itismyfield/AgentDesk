@@ -17,6 +17,7 @@ use super::{
 };
 use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publish};
 use crate::services::provider::CancelToken;
+#[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::Registry;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,7 +178,10 @@ pub(super) fn clear_channel_state(
     if active == ActivePolicy::Release
         && let Err(error) = super::policy_close::admit_control(state, channel_id, false)
     {
+        #[cfg(unix)]
         let busy = Registry::is_native_control_busy(&error);
+        #[cfg(not(unix))]
+        let busy = false;
         tracing::debug!(channel_id = channel_id.get(), %error, busy, "clear native input control was refused");
         return native_refused(busy);
     }
