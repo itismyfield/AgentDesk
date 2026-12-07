@@ -74,7 +74,7 @@ p0_pr: "https://github.com/itismyfield/AgentDesk/pull/1497"
 
 - 검증된 사실: 주입 API와 신규 저장소는 아직 없고, provider/run search/memory/transcript 경로는 현재 코드 기준으로 제약이 확인됐다.
   - `POST /api/routines/observations`와 `routine_observations`는 현재 코드에 없다.
-  - 현재 provider 진입점은 `src/services/routines/store.rs:633`의 `fetch_recent_run_observations`다.
+  - 현재 provider 진입점은 `src/services/routines/store/observations.rs`의 `fetch_recent_run_observations`다.
   - `ctx.observations` cap은 `src/services/routines/loader.rs:43`의 100개와 `src/services/routines/runtime.rs:78` 호출 경로에서 적용된다.
   - `GET /api/routines/runs/search`는 `q`가 필수라 `status=failed&limit=100`만으로는 log-harvester 요구를 만족하지 못한다: `src/server/routes/routines.rs:160`.
   - `/api/memory/recall`은 현재 memento recall bridge가 TBD이고 local memory fallback을 반환한다: `src/server/routes/memory_api.rs:113`.
@@ -138,7 +138,7 @@ p0_pr: "https://github.com/itismyfield/AgentDesk/pull/1497"
 ## 구현 및 영향 범위
 
 - 수정 대상 파일 / 모듈: routine provider/store, routine routes/docs/tests, migration/schema, P1/P2 monitoring JS 루틴이 대상이다.
-  - `src/services/routines/store.rs`
+  - `src/services/routines/store/observations.rs`
   - `src/services/routines/runtime.rs`
   - `src/services/routines/loader.rs`
   - `src/server/routes/routines.rs`

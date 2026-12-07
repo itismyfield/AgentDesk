@@ -71,13 +71,13 @@ Prejudge 결과는 스킬 스크립트의 종료 코드와 답을 추상화했�
 
 | 변수 | 코드/계약 출처 |
 |---|---|
-| mode/action/status | #8117 mode 선택, `runtime.rs:20-29,675-829`, `store.rs,3057-3132`의 action/terminal 값 |
+| mode/action/status | #8117 mode 선택, `runtime.rs:20-29,675-829`, `store/recovery.rs:33`의 action/terminal 값 |
 | input/queued | `agent_executor/owner_input.rs:21-25,222-277,384-385`의 input_pending/accepted/started와 same ticket; `src/services/turn_orchestrator/queued_head/v2/control.rs:230-264`의 queued 취소/commit |
 | MayHaveSent/keyPending | `queued_head/v2/attempt.rs:103-115`의 arm commit 뒤 first-key 가능성, `src/services/discord/queue_io/input_owner/effect.rs:105-152`의 positive NotSent vs WriteUncertain. keyPending은 실제 native 수용 관측을 나눈 모델용 boolean이며 durable authority 아님 |
 | acceptedTurns/lateAcceptedTurns | `launch.rs:214-271` start 확인과 별개인 실제 routine prompt 수용 관측. `agent_executor.rs:361-515,653-815`가 현행 새 turn retry를 할 수 있음. 0/1/2는 최소 반례 경계 |
-| expired/retryCount | `agent_executor.rs:481-515,995-1007`, `reliability.rs:6-25`의 current_attempt_started_at+timeout; `store.rs:2383-2429`의 retry_count. 실제 60/600초·timeout 값은 boolean 기한으로 축약 |
+| expired/retryCount | `agent_executor.rs:481-515,995-1007`, `reliability.rs:6-25`의 current_attempt_started_at+timeout; `store/run_retry.rs:56`의 retry_count. 실제 60/600초·timeout 값은 boolean 기한으로 축약 |
 | recovering | `src/server/mod.rs,2425-2430`의 boot/periodic expired lease recovery. 제안은 owner 취소 commit ACK 동안 기존 status=running 유지 |
-| recorded/notified | `store.rs:2224-2381,2493`, `agent_executor.rs:406-422`의 exact terminal 저장; `discord_log/failure_alert.rs:47-104`, `discord_log.rs:286-324` 및 설계의 사건×방식 대시보드/알림 표 |
+| recorded/notified | `store/terminal_outcomes.rs`, `store/recovery.rs:33`, `agent_executor.rs:406-422`의 exact terminal 저장; `discord_log/failure_alert.rs:47-104`, `discord_log.rs:286-324` 및 설계의 사건×방식 대시보드/알림 표 |
 | sharedDestroyed | `agent_executor.rs:825-828`의 owner_input shared TUI teardown no-op. mutant는 이 no-op 제거를 모델링 |
 | outcomeKind | `agent_executor/owner_input.rs:95-137`의 Consumed(현재 succeeded+agent 표기, 실제턴0)와 설계의 command_consumed 분리. agent 성공 불변식이 action 문자열만 보지 않음 |
 | reason | JS 오류/이전 실패/deferral 종료 등 전수표의 실패 사유 및 사용자 승인 prejudge_no_work. 모델은 종류를 보관하고 원문 오류·exit code·stdout를 대체하지 않음 |
@@ -88,7 +88,7 @@ Prejudge 결과는 스킬 스크립트의 종료 코드와 답을 추상화했�
 
 | 진입점/값 | 모델 action / 추상화 경계 |
 |---|---|
-| 예정 claim·run-now | Init. `store.rs:685-717,2197-2221,3168-3224`의 기존 in_flight CAS를 전제로 중복 claim 세부 경합은 밖 |
+| 예정 claim·run-now | Init. `store/scheduled_claim.rs:12`, `routines/store.rs:450`, `routines/store.rs:549`의 기존 in_flight CAS를 전제로 중복 claim 세부 경합은 밖 |
 | JS complete/skip/pause | CompleteScript / SkipOrPause, `runtime.rs:675-785` |
 | JS 오류 | FailBeforeSubmit(js_error), `runtime.rs:274-312` |
 | migration_invalid | FailBeforeSubmit(migration_invalid), `runtime.rs:47-84`; routine pause_reason의 별도 상태는 밖, run failed+표시는 포함 |
@@ -102,7 +102,7 @@ Prejudge 결과는 스킬 스크립트의 종료 코드와 답을 추상화했�
 | positive NotSent | ObserveNotSent→RearmKnownUnsent, 기존 `effect.rs:122-139` proof. absence/시간만으로 NotSent를 만들지 않음 |
 | native 수용/완료 | NativeAccept/ObserveAccepted/CompleteAgent, `reliability.rs:74-155`, `agent_executor.rs:406-443`. response 분류/Discord transport는 밖 |
 | provider 오류·timeout | ProviderFailure / Expire→CancelUnsentAtDeadline 또는 CloseUncertainAtDeadline, `agent_executor.rs:361-515` |
-| boot/periodic recovery | BeginRecovery→RecoverWithdraw→RecoverUnsent(정확한 ACK 뒤 interrupted) 또는 RecoverUncertain; `store.rs`와 기존 actor cancel seam |
+| boot/periodic recovery | BeginRecovery→RecoverWithdraw→RecoverUnsent(정확한 ACK 뒤 interrupted) 또는 RecoverUncertain; `store/stale_run_recovery.rs`와 `store/recovery.rs`의 기존 actor cancel seam |
 | 취소 actor ACK→PG 저장 사이 재시작 | Restart stutter가 cancelled/queue0을 보존. 기존 `queued_head/v2/control.rs:242-264`의 commit ACK가 먼저 |
 | 세션 teardown/reset/kill | SharedSessionPreserved+TeardownChannel mutant. 정확한 owned process/tmux 정리·legacy persistent API는 이 모델 밖, 새 shared 파괴 권한0 |
 | logger·relay·thread 재사용·UI·알림 TTL | 표시 boolean 외 범위 밖. 기존 owner/lease/outbox 권위·source/currentness 계약을 모델 GREEN으로 대체하지 않음 |
@@ -146,8 +146,8 @@ r2 원시 증거: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8117/s
 
 ## 반례의 최단 경로와 코드 대조
 
-- BeforeRetry: 등록→수용→native1→시작 확인→실패→새 턴 retry→native2, 7step. agent 성공1은 완료까지9step. main `agent_executor.rs:376-398,664-685,581-597`, `store.rs:2395-2415`가 기존 재실행 정책을 가진다.
-- BeforeHeld: 등록→기한, 2step 뒤 영원히 보류. `owner_input.rs:316-347`과 `agent_executor.rs:346-347,446-448`이 observer/may_retry를 기다리며 timeout 전 continue, `store.rs:1114-1126`이 lease를 연장한다. 새 모델도 이 반례를 fairness로 없애지 않았다.
+- BeforeRetry: 등록→수용→native1→시작 확인→실패→새 턴 retry→native2, 7step. agent 성공1은 완료까지9step. main `agent_executor.rs:376-398,664-685,581-597`, `store/run_retry.rs:56`가 기존 재실행 정책을 가진다.
+- BeforeHeld: 등록→기한, 2step 뒤 영원히 보류. `owner_input.rs:316-347`과 `agent_executor.rs:346-347,446-448`이 observer/may_retry를 기다리며 timeout 전 continue, `store/run_heartbeats.rs:6`이 lease를 연장한다. 새 모델도 이 반례를 fairness로 없애지 않았다.
 - CancelAfterKey: 등록→수용→기한→**기한 뒤 owner Submit**→잘못된 cancelled 종결→늦은 NativeAccept, 6step NoLateDispatch. `attempt.rs:103-115`의 MayHaveSent 뒤 `effect.rs:151-152`는 unproven NotSent를 WriteUncertain으로 둔다. mutant는 이 구분을 없앤 것이다. recovery 중 Submit도 같은 source에서 탐색한다.
 - NoDeadlineCancel/NoRecoveryCancel: 원본 등록→기한/복구→취소 없는 terminal은3step TerminalLeavesNothingQueued, 이어 늦게 실행되면4step NoLateDispatch. 기존 `queued_head/v2/control.rs:242-264`의 exact cancellation commit ACK가 빠진 형태다. boot 복원 `discord/runtime_bootstrap/queued_recovery.rs:48-51`·`discord/queue_io/input_owner/recovery.rs:15-25`와 run 종결 권위 사이의 대조이며 운영 interleaving 재현은 아니다.
 - ResendUnknown: 불확실 원본 재전송 뒤 native2가5step NoDuplicateTurn, 성공1은7step. 재전송된 waiting row만 취소해도 원래 key가 남아7step NoLateDispatch를 추가로 깬다. positive NotSent 없이 재전송하지 않아야 한다.
