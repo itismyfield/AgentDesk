@@ -1044,7 +1044,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let mut human = serenity::User::default();
     human.id = serenity::UserId::new(UNAUTHORIZED_HUMAN_ID);
     let mut bot = serenity::User::default();
-    bot.id = serenity::UserId::new(CURRENT_BOT_ID);
+    bot.id = serenity::UserId::new(ANNOUNCE_BOT_ID);
     bot.bot = true;
     let mut aged = discord_message(channel, aged_id, HUMAN_ID, false, "<@9003> old chat");
     aged.mentions.push(human.clone());
@@ -1056,7 +1056,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         bot_mention_id,
         HUMAN_ID,
         false,
-        "<@9001> run the bot request",
+        &format!("<@{ANNOUNCE_BOT_ID}> run the bot request"),
     );
     bot_mention.mentions.push(bot);
     let mut messages = vec![bot_mention, plain, mention, aged];
@@ -1079,7 +1079,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let queued: Vec<_> = mailbox
         .intervention_queue
         .iter()
-        .map(|item| item.message_id)
+        .flat_map(|item| item.source_message_ids.iter().copied())
         .collect();
     assert_eq!(queued, [plain_id, bot_mention_id], "phase2={phase2}");
     assert!(api.dead_letters.lock().unwrap().is_empty());
