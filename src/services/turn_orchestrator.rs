@@ -405,56 +405,43 @@ pub struct CancelActiveTurnResult {
     pub already_stopping: bool,
 }
 
-/// #2728: identifies which guard in `enqueue_intervention` produced an
-/// `enqueued = false` outcome. Callers surface this through the producer-exit
-/// diagnostic JSON so the next adk-cc-style incident is one log line away from
-/// path A / B / C classification instead of code-only inference.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EnqueueRefusalReason {
-    /// The incoming source message is already the mailbox's active user turn.
-    /// Re-enqueuing it would let the deferred drain dispatch the same user input
-    /// again after the active turn finishes.
-    AlreadyActiveTurn,
-    /// #6035 — the active turn's merged head absorbed every source; not dispatch evidence.
-    AbsorbedByActiveTurn,
-    /// A claim since the classifying snapshot may speak for a source.
-    ClaimedSinceObservation,
-    /// The incoming `message_id` is already present in some queued entry's
-    /// `source_message_ids` — duplicate insert from a re-entry or rehydrated
-    /// queue.
-    SourceIdAlreadyQueued,
-    /// A front-restored source is already reserved for dispatch or active.
-    /// Re-inserting it would execute the same message again after that turn.
-    SourceIdPendingOrActive,
-    /// An explicit clear discarded at least one of this input's original sources.
-    SupersededByClear,
-    /// The queue's last entry matches the incoming intervention on
-    /// `(author_id, text, reply_context, has_reply_boundary)` within
-    /// `INTERVENTION_DEDUP_WINDOW` — rapid-resend dedup.
-    LastItemDedup,
-    /// The `ChannelMailboxHandle` could not reach the mailbox actor (mpsc
-    /// closed or oneshot dropped). Surfaced only at the handle layer.
-    ActorUnreachable,
-    /// #3297 r3 — the resolved actor is purge-tombstoned (`closed`). The
-    /// registry's `enqueue_with_closed_retry` re-resolves a fresh actor.
-    MailboxClosed,
-}
-
-impl EnqueueRefusalReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EnqueueRefusalReason::AlreadyActiveTurn => "already_active_turn",
-            EnqueueRefusalReason::AbsorbedByActiveTurn => "absorbed_by_active_turn",
-            EnqueueRefusalReason::ClaimedSinceObservation => "claimed_since_observation",
-            EnqueueRefusalReason::SourceIdAlreadyQueued => "source_id_already_queued",
-            EnqueueRefusalReason::SourceIdPendingOrActive => "source_id_pending_or_active",
-            EnqueueRefusalReason::SupersededByClear => "superseded_by_clear",
-            EnqueueRefusalReason::LastItemDedup => "last_item_dedup",
-            EnqueueRefusalReason::ActorUnreachable => "actor_unreachable",
-            EnqueueRefusalReason::MailboxClosed => "mailbox_closed",
-        }
+enum_labels!(
+    /// #2728: identifies which guard in `enqueue_intervention` produced an
+    /// `enqueued = false` outcome. Callers surface this through the producer-exit
+    /// diagnostic JSON so the next adk-cc-style incident is one log line away from
+    /// path A / B / C classification instead of code-only inference.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum EnqueueRefusalReason {
+        /// The incoming source message is already the mailbox's active user turn.
+        /// Re-enqueuing it would let the deferred drain dispatch the same user input
+        /// again after the active turn finishes.
+        AlreadyActiveTurn => "already_active_turn",
+        /// #6035 — the active turn's merged head absorbed every source; not dispatch evidence.
+        AbsorbedByActiveTurn => "absorbed_by_active_turn",
+        /// A claim since the classifying snapshot may speak for a source.
+        ClaimedSinceObservation => "claimed_since_observation",
+        /// The incoming `message_id` is already present in some queued entry's
+        /// `source_message_ids` — duplicate insert from a re-entry or rehydrated
+        /// queue.
+        SourceIdAlreadyQueued => "source_id_already_queued",
+        /// A front-restored source is already reserved for dispatch or active.
+        /// Re-inserting it would execute the same message again after that turn.
+        SourceIdPendingOrActive => "source_id_pending_or_active",
+        /// An explicit clear discarded at least one of this input's original sources.
+        SupersededByClear => "superseded_by_clear",
+        /// The queue's last entry matches the incoming intervention on
+        /// `(author_id, text, reply_context, has_reply_boundary)` within
+        /// `INTERVENTION_DEDUP_WINDOW` — rapid-resend dedup.
+        LastItemDedup => "last_item_dedup",
+        /// The `ChannelMailboxHandle` could not reach the mailbox actor (mpsc
+        /// closed or oneshot dropped). Surfaced only at the handle layer.
+        ActorUnreachable => "actor_unreachable",
+        /// #3297 r3 — the resolved actor is purge-tombstoned (`closed`). The
+        /// registry's `enqueue_with_closed_retry` re-resolves a fresh actor.
+        MailboxClosed => "mailbox_closed",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 pub struct EnqueueInterventionResult {
     pub enqueued: bool,

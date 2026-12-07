@@ -153,7 +153,10 @@ pub(super) fn launched_source(
         super::super::tui_session_launch::prepare_claude_herdr_launch(
             prepared,
             working_dir,
-            &session_id,
+            (
+                &session_id,
+                resumed.as_ref().map(|source| source.path.as_path()),
+            ),
             turn.system_prompt,
             (turn.model, turn.effort),
             hook_endpoint,

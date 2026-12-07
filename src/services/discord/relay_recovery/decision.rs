@@ -1,31 +1,29 @@
 use super::*;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum RelayRecoveryActionKind {
-    ObserveOnly,
-    ClearStaleThreadProof,
-    ClearOrphanPendingToken,
-    ReattachWatcher,
-    DrainPendingQueue,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub(in crate::services::discord) enum RelayRecoveryActionKind {
+        ObserveOnly => "observe_only",
+        ClearStaleThreadProof => "clear_stale_thread_proof",
+        ClearOrphanPendingToken => "clear_orphan_pending_token",
+        ReattachWatcher => "reattach_watcher",
+        DrainPendingQueue => "drain_pending_queue",
+    }
+    pub(super) fn as_str(self) -> &'static str
+);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) enum RelayRecoveryApplySource {
-    Manual,
-    ProbeAutoHeal,
-    StallWatchdog,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(in crate::services::discord) enum RelayRecoveryApplySource {
+        Manual => "manual",
+        ProbeAutoHeal => "probe_auto_heal",
+        StallWatchdog => "stall_watchdog",
+    }
+    pub(super) fn as_str(self) -> &'static str
+);
 
 impl RelayRecoveryApplySource {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Manual => "manual",
-            Self::ProbeAutoHeal => "probe_auto_heal",
-            Self::StallWatchdog => "stall_watchdog",
-        }
-    }
-
     pub(super) fn finalizer_reason(self) -> &'static str {
         match self {
             Self::StallWatchdog => "1446_stall_watchdog",
@@ -39,16 +37,6 @@ impl RelayRecoveryApplySource {
 }
 
 impl RelayRecoveryActionKind {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::ObserveOnly => "observe_only",
-            Self::ClearStaleThreadProof => "clear_stale_thread_proof",
-            Self::ClearOrphanPendingToken => "clear_orphan_pending_token",
-            Self::ReattachWatcher => "reattach_watcher",
-            Self::DrainPendingQueue => "drain_pending_queue",
-        }
-    }
-
     /// Whether applying this action mutates runtime state a live turn depends
     /// on — 4987 §7.1's destructive set as this planner's actions map onto it.
     ///

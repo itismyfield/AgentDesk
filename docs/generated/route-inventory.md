@@ -96,8 +96,8 @@
 | `PATCH` | `/api/departments/{id}` | `departments::update_department` | `src/server/routes/departments.rs:99` | `src/server/routes/domains/admin.rs:113` |
 | `GET` | `/api/discord/bindings` | `discord::list_bindings` | `src/server/routes/discord.rs:21` | `src/server/routes/domains/integrations.rs:92` |
 | `POST` | `/api/discord/bot-tokens/reload` | `health_api::reload_discord_bot_tokens_handler` | `src/server/routes/health_api.rs:974` | `src/server/routes/domains/ops.rs:37` |
-| `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:494` | `src/server/routes/domains/integrations.rs:97` |
-| `GET` | `/api/discord/channels/{id}/messages` | `discord::channel_messages` | `src/server/routes/discord.rs:198` | `src/server/routes/domains/integrations.rs:93` |
+| `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:495` | `src/server/routes/domains/integrations.rs:97` |
+| `GET` | `/api/discord/channels/{id}/messages` | `discord::channel_messages` | `src/server/routes/discord.rs:199` | `src/server/routes/domains/integrations.rs:93` |
 | `POST` | `/api/discord/send` | `health_api::send_handler` | `src/server/routes/health_api.rs:926` | `src/server/routes/domains/ops.rs:36` |
 | `POST` | `/api/discord/send-dm` | `health_api::senddm_handler` | `src/server/routes/health_api.rs:1112` | `src/server/routes/domains/ops.rs:46` |
 | `POST` | `/api/discord/send-to-agent` | `health_api::send_to_agent_handler` | `src/server/routes/health_api.rs:1071` | `src/server/routes/domains/ops.rs:42` |
@@ -192,9 +192,9 @@
 | `POST` | `/api/kanban-reviews/{id}/trigger-rework` | `reviews::trigger_rework` | `src/server/routes/reviews.rs:628` | `src/server/routes/domains/reviews.rs:17` |
 | `GET` | `/api/machine-status` | `analytics::machine_status` | `src/server/routes/analytics.rs:409` | `src/server/routes/domains/analytics.rs:25` |
 | `GET` | `/api/maintenance/jobs` | `maintenance::list_jobs` | `src/server/routes/maintenance.rs:7` | `src/server/routes/domains/ops.rs:158` |
-| `POST` | `/api/memory/forget` | `memory_api::memory_forget` | `src/server/routes/memory_api.rs:206` | `src/server/routes/domains/agents.rs:50` |
-| `POST` | `/api/memory/recall` | `memory_api::memory_recall` | `src/server/routes/memory_api.rs:100` | `src/server/routes/domains/agents.rs:48` |
-| `POST` | `/api/memory/remember` | `memory_api::memory_remember` | `src/server/routes/memory_api.rs:123` | `src/server/routes/domains/agents.rs:49` |
+| `POST` | `/api/memory/forget` | `memory_api::memory_forget` | `src/server/routes/memory_api.rs:200` | `src/server/routes/domains/agents.rs:50` |
+| `POST` | `/api/memory/recall` | `memory_api::memory_recall` | `src/server/routes/memory_api.rs:94` | `src/server/routes/domains/agents.rs:48` |
+| `POST` | `/api/memory/remember` | `memory_api::memory_remember` | `src/server/routes/memory_api.rs:117` | `src/server/routes/domains/agents.rs:49` |
 | `GET` | `/api/message-outbox/failed` | `message_outbox::list_failed` | `src/server/routes/message_outbox.rs:201` | `src/server/routes/domains/ops.rs:27` |
 | `POST` | `/api/message-outbox/failed/redrive` | `message_outbox::redrive_failed` | `src/server/routes/message_outbox.rs:236` | `src/server/routes/domains/ops.rs:32` |
 | `POST` | `/api/message-outbox/monitor-alerts` | `message_outbox::enqueue_monitor_alert` | `src/server/routes/message_outbox.rs:144` | `src/server/routes/domains/ops.rs:28` |

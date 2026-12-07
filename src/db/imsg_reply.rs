@@ -47,43 +47,27 @@ pub struct Action {
     pub receipt: Option<Value>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Purpose {
-    Progress,
-    Final,
-    Fallback,
-    Expiry,
-    Mirror,
-}
-
-impl Purpose {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Progress => "progress",
-            Self::Final => "final",
-            Self::Fallback => "fallback",
-            Self::Expiry => "expiry",
-            Self::Mirror => "mirror",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Purpose {
+        Progress => "progress",
+        Final => "final",
+        Fallback => "fallback",
+        Expiry => "expiry",
+        Mirror => "mirror",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AckOutcome {
-    Sent,
-    Unknown,
-    NotSent,
-}
-
-impl AckOutcome {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Sent => "sent",
-            Self::Unknown => "unknown",
-            Self::NotSent => "not_sent",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AckOutcome {
+        Sent => "sent",
+        Unknown => "unknown",
+        NotSent => "not_sent",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 pub struct ClaimAction<'a> {
     pub id: Uuid,

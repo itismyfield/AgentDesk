@@ -15,6 +15,8 @@ use std::sync::Mutex;
 pub(in crate::services::discord::turn_finalizer) mod native_abstain;
 #[path = "native_completion.rs"]
 pub mod native_completion;
+#[path = "native_resubmit.rs"]
+pub(super) mod native_resubmit;
 #[path = "native_terminal.rs"]
 pub mod native_terminal;
 #[path = "native_binding.rs"]
@@ -56,6 +58,8 @@ struct Port {
     shared: Arc<SharedData>,
     bindings: Arc<dyn BindingEvents>,
     pending: Mutex<HashMap<String, Job>>,
+    retried: native_resubmit::Seen,
+    offered: native_resubmit::Seen,
 }
 
 pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> NativePort {
@@ -65,6 +69,8 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
             shared,
             bindings,
             pending: Mutex::new(HashMap::new()),
+            retried: Default::default(),
+            offered: Default::default(),
         }),
     }
 }
@@ -180,22 +186,7 @@ fn check_origin(
 impl Port {
     async fn histories(&self) -> Result<Vec<Registry>, String> {
         let (live, boot) = self.custody().await?;
-        let mut histories = Vec::new();
-        for input in live {
-            if !histories
-                .iter()
-                .any(|history: &Registry| history.same_control_registry(&input.history))
-            {
-                histories.push(input.history);
-            }
-        }
-        if !boot.is_empty() {
-            let history = Registry::runtime()?;
-            if !histories.iter().any(|h| h.same_control_registry(&history)) {
-                histories.push(history);
-            }
-        }
-        Ok(histories)
+        native_resubmit::registries_of(&live, !boot.is_empty())
     }
 
     async fn changed_snapshot(
@@ -378,7 +369,13 @@ impl Port {
                                     &proof.outcome,
                                     (&proof.fingerprint, &proof.devices),
                                 )
-                                .inspect_err(|e| refused = Some(e.clone()))
+                                .inspect_err(|error| {
+                                    if !Registry::is_native_publication_unconfirmed(error)
+                                        && !Registry::is_native_control_busy(error)
+                                    {
+                                        refused = Some(error.clone());
+                                    }
+                                })
                         })
                         .inspect_err(|_| {
                             if let Some(error) = refused.take() {
@@ -540,6 +537,39 @@ impl Port {
         index: usize,
         origin: NoticeOrigin,
     ) -> Result<bool, String> {
+        let evidence = observed.evidence.get(index).ok_or("native offer missing")?;
+        let id = input_id(&evidence.namespace, &evidence.ticket)?;
+        let custody = self.custody().await?;
+        let offer = (observed.clone(), current.clone(), index, origin.clone());
+        let stamp = self.stamp(&custody, Some(offer)).await.ok();
+        if stamp
+            .as_ref()
+            .is_some_and(|stamp| self.offered.holds(&id, stamp))
+        {
+            return Ok(false);
+        }
+        let failures = native_resubmit::db_failures(self.channel);
+        let result = self
+            .offer_held(observed, current, index, origin, &id, custody)
+            .await;
+        if let Some(stamp) = stamp {
+            self.offered
+                .record((id, self.channel), stamp, &result, failures);
+        } else {
+            self.offered.forget(&id);
+        }
+        result
+    }
+
+    async fn offer_held(
+        &self,
+        observed: Observation,
+        current: Observation,
+        index: usize,
+        origin: NoticeOrigin,
+        id: &str,
+        (live, boot): Custody,
+    ) -> Result<bool, String> {
         self.origin(&origin)?;
         if observed.binding.channel_id != self.channel
             || observed.binding.source != origin.record.source
@@ -549,8 +579,6 @@ impl Port {
             return Err("native owner stamp superseded".into());
         }
         let evidence = observed.evidence.get(index).ok_or("native offer missing")?;
-        let id = input_id(&evidence.namespace, &evidence.ticket)?;
-        let (live, boot) = self.custody().await?;
         let job = if let Some(prepared) = live.into_iter().find(|p| {
             p.ticket.channel_id == evidence.ticket.channel_id
                 && p.namespace == evidence.namespace
@@ -646,7 +674,7 @@ impl Port {
                 .pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .get(&id)
+                .get(id)
                 && kept.same_record(&proof)
             {
                 proof.refused = kept.refused.clone();
@@ -656,8 +684,9 @@ impl Port {
         self.pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(id.clone(), job.clone());
-        self.submit(&id, job).await
+            .insert(id.to_owned(), job.clone());
+        self.retried.forget(id);
+        self.submit(id, job).await
     }
 }
 fn check_target(target: &serde_json::Value, origin: &NoticeOrigin) -> Result<(), String> {
@@ -738,42 +767,7 @@ impl EvidencePort for Port {
         Box::pin(self.terminal_proof(observed, ticket, tail, origin))
     }
     fn retry(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        Box::pin(async move {
-            self.retry_source_bindings().await;
-            let mut jobs: HashMap<_, _> = self
-                .pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            if let Ok((live, boot)) = self.custody().await {
-                for input in live {
-                    if let Ok(Some(job)) = self.saved_live(&input)
-                        && let Ok(id) = input_id(&input.namespace, &input.ticket)
-                    {
-                        jobs.insert(id, job);
-                    }
-                }
-                if let Ok(history) = Registry::runtime() {
-                    for input in boot {
-                        if let Ok(input) = input.refreshed(&history) {
-                            let (ns, t) = input.identity();
-                            if let Ok(saved) = history.native_settlement(ns, t)
-                                && saved.outcome.is_some()
-                                && !saved.cleanup_complete
-                                && let Ok(id) = input_id(ns, t)
-                            {
-                                jobs.insert(id, Job::Boot(Box::new(input), history.clone(), None));
-                            }
-                        }
-                    }
-                }
-            }
-            for (id, job) in jobs {
-                if let Err(error) = self.submit(&id, job).await {
-                    tracing::debug!(%error,"native acknowledgement remains pending");
-                }
-            }
-        })
+        Box::pin(self.retry_held())
     }
 }
 

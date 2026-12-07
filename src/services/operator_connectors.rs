@@ -5,29 +5,21 @@ pub const OBSIDIAN_AGENT_PROMPTS_CONNECTOR: &str = "obsidian_agent_prompts";
 pub const OBSIDIAN_SKILL_ROOT_CONNECTOR: &str = "obsidian_skill_root";
 pub const KAKAO_SCHEDULED_DELIVERY_CONNECTOR: &str = "kakao_scheduled_delivery";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OptionalConnectorState {
-    Ready,
-    Skipped,
-    MissingConfig,
-    MissingPath,
-    MissingProvider,
-    InvalidConfig,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum OptionalConnectorState {
+        Ready => "ready",
+        Skipped => "skipped",
+        MissingConfig => "missing_config",
+        MissingPath => "missing_path",
+        MissingProvider => "missing_provider",
+        InvalidConfig => "invalid_config",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl OptionalConnectorState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ready => "ready",
-            Self::Skipped => "skipped",
-            Self::MissingConfig => "missing_config",
-            Self::MissingPath => "missing_path",
-            Self::MissingProvider => "missing_provider",
-            Self::InvalidConfig => "invalid_config",
-        }
-    }
-
     pub fn needs_operator_setup(self) -> bool {
         matches!(
             self,

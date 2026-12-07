@@ -115,7 +115,7 @@ def consumers(root: Path, compiled: dict[str, bool], gated: set[str], scope: str
         if not compiled[rel] or not rel.startswith(f"{scope}/"):
             continue
         text = (root / rel).read_text(encoding="utf-8", errors="replace")
-        if PLATFORM_CFG.search(text) or any(m.group(1) in gated for m in PATH_HEAD.finditer(text)):
+        if PLATFORM_CFG.search(text) or any(head.group(1) in gated for head in PATH_HEAD.finditer(text)):
             found.append(rel)
     return found
 

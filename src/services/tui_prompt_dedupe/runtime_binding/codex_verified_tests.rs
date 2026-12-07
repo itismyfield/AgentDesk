@@ -5,7 +5,7 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::observation_ingress::{
     IngressOutcome, observe_binding_hook,
 };
-use crate::services::codex_tui::canary::CANARY_CHANNEL;
+use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::tui_prompt_dedupe::codex_verified::{self, DeliveryPermission};
 use crate::services::tui_prompt_dedupe::*;
@@ -25,10 +25,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CANARY_TMUX: &str = "AgentDesk-codex-adk-codex-tui-e2e";
-
 const ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";
-const CHILD: &str = "019e660d-4859-7522-9cee-8ba7c4e7c744";
 const PROMPT: &str = "첫 argv\n한글 e\u{301}";
 
 fn digest(s: &str) -> String {
@@ -50,15 +47,6 @@ impl Fixture {
     }
     fn with_policy(mode: &str, expected: Option<&str>, policy: Option<&str>) -> Self {
         Self::with_identity(mode, expected, policy, None, 584_504)
-    }
-    fn canary() -> Self {
-        Self::with_identity(
-            "fresh",
-            None,
-            Some("verified"),
-            Some(CANARY_TMUX),
-            CANARY_CHANNEL,
-        )
     }
     fn with_identity(
         mode: &str,
@@ -346,9 +334,16 @@ fn append_tail_response(path: &Path, text: &str) {
 
 #[test]
 fn actual_fresh_selector_uses_canary_proof_and_other_channels_keep_newest_mtime() {
+    const COMPETING_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c744";
     for canary in [true, false] {
         let h = if canary {
-            Fixture::canary()
+            Fixture::with_identity(
+                "fresh",
+                None,
+                Some("verified"),
+                Some(CANARY_TMUX),
+                CANARY_CHANNEL,
+            )
         } else {
             Fixture::new("fresh", None)
         };
@@ -358,9 +353,9 @@ fn actual_fresh_selector_uses_canary_proof_and_other_channels_keep_newest_mtime(
         h.send("session-start", ID, Value::Null, None);
         h.assert_proof();
         append_tail_response(&h.path(ID), "owned-source");
-        h.header(CHILD, false);
-        append_tail_response(&h.path(CHILD), "newer-unowned-source");
-        for (id, seconds) in [(ID, 10), (CHILD, 20)] {
+        h.header(COMPETING_ID, false);
+        append_tail_response(&h.path(COMPETING_ID), "newer-unowned-source");
+        for (id, seconds) in [(ID, 10), (COMPETING_ID, 20)] {
             fs::File::options()
                 .write(true)
                 .open(h.path(id))
@@ -376,7 +371,7 @@ fn actual_fresh_selector_uses_canary_proof_and_other_channels_keep_newest_mtime(
             )
         });
         let result = result.expect("the selected owned source must complete before the deadline");
-        let expected = if canary { ID } else { CHILD };
+        let expected = if canary { ID } else { COMPETING_ID };
         assert_eq!(
             result.rollout_path.canonicalize().unwrap(),
             h.path(expected).canonicalize().unwrap()

@@ -1030,6 +1030,11 @@
       "path": "migrations/postgres/0213_task_dispatches_replay_projection_validate.sql",
       "sha256": "3ee6dc8f147149ae66d7a45d500489fa442fc603d1714bc9fb248f8a415b69a6",
       "version": 213
+    },
+    {
+      "path": "migrations/postgres/0216_intake_outbox_admission_kind_validate.sql",
+      "sha256": "8e7721fe5d5daa771caa84e6cc5950af8717ae78754cfe21976400f8d93c2f1c",
+      "version": 216
     }
   ],
   "version": 1
