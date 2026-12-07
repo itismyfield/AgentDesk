@@ -496,6 +496,25 @@ fn started_lines(turn: &str, text: &str) -> Vec<Value> {
     ]
 }
 
+/// The pane's provider answers turn `turn` with `text` once `sends` pane writes arrived.
+fn reply(fx: &Fixture, path: &Path, sends: usize, turn: &str, text: &str) {
+    if wait_for(&fx.finished, "the follow-up", || {
+        fx.rig.sends().len() == sends
+    }) {
+        append(path, &turn_lines(turn, text));
+    }
+}
+
+fn texts(messages: &[StreamMessage]) -> Vec<&str> {
+    fn text(m: &StreamMessage) -> Option<&str> {
+        match m {
+            StreamMessage::Text { content } => Some(content.trim()),
+            _ => None,
+        }
+    }
+    messages.iter().filter_map(text).collect()
+}
+
 fn screen(text: &str) -> Value {
     json!({"type": "pane_read", "read": {
         "pane_id": PANE, "workspace_id": "w1", "tab_id": "w1:1", "source": "recent_unwrapped",
@@ -546,3 +565,51 @@ mod retired_start;
 
 #[path = "provider_dispatch_codex_herdr_followup_tests.rs"]
 mod followup;
+
+/// Codex at work, as a stop delivery reads its pane.
+const WORKING: &str = "• Working (1s • esc to interrupt)";
+
+/// A runtime whose user stops this fixture's channel: its token hash, the pane's Herdr marker.
+fn stop_runtime(fx: &Fixture) -> Arc<crate::services::discord::SharedData> {
+    let pool = Some(fx.pool.clone());
+    let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
+    Arc::get_mut(&mut shared).unwrap().token_hash = TOKEN.into();
+    let marker = crate::services::tmux_common::session_temp_path(fx.logical(), "host_kind");
+    std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(&marker, "herdr").unwrap();
+    shared
+}
+
+fn mailbox_turn(
+    fx: &Fixture,
+    shared: &Arc<crate::services::discord::SharedData>,
+    token: Arc<CancelToken>,
+) {
+    let channel = poise::serenity_prelude::ChannelId::new(CHANNEL);
+    let (user, message) = (
+        poise::serenity_prelude::UserId::new(7),
+        poise::serenity_prelude::MessageId::new(CHANNEL + 1),
+    );
+    let start =
+        crate::services::discord::mailbox_try_start_turn(shared, channel, token, user, message);
+    assert!(fx.rt.block_on(start));
+}
+
+fn escapes(fx: &Fixture) -> usize {
+    let escape = json!({"pane_id": PANE, "keys": ["esc"]});
+    fx.rig
+        .sends()
+        .iter()
+        .filter(|send| **send == escape)
+        .count()
+}
+
+/// Waits up to five seconds for `n` Escapes, then a moment more for any extra one.
+fn settle_escapes(fx: &Fixture, n: usize) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while escapes(fx) < n.max(1) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    escapes(fx)
+}
