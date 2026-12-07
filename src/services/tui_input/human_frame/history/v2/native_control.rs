@@ -92,16 +92,7 @@ impl Registry {
         namespace: &str,
         ticket: &Ticket,
     ) -> Result<Settlement, String> {
-        self.try_with_transaction_cache(|cache, _| {
-            let snapshot = cache.state().ok_or("history cache unavailable")?;
-            let (registration, _) = snapshot
-                .locate(namespace, &ticket.key)
-                .ok_or("native registration missing")?;
-            let current = registration
-                .native_settlement
-                .as_ref()
-                .ok_or("native ticket missing")?;
-            current.validate(registration)?;
+        self.try_inspect_native_settlement(namespace, &ticket.key, |current| {
             if current.ticket != *ticket {
                 return Err("native settlement ticket mismatch".into());
             }
@@ -110,6 +101,43 @@ impl Registry {
             Ok(current.clone())
         })
     }
+
+    pub fn try_native_control_settlement(
+        &self,
+        namespace: &str,
+        key: &Value,
+        check: impl FnOnce(&Ticket) -> Result<(), String>,
+    ) -> Result<Option<(Settlement, Intent)>, String> {
+        self.try_inspect_native_settlement(namespace, key, |current| {
+            check(&current.ticket)?;
+            let Some(value) = current.extra.get("control_intent") else {
+                return Ok(None);
+            };
+            let intent = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            Ok(Some((current.clone(), intent)))
+        })
+    }
+
+    fn try_inspect_native_settlement<T>(
+        &self,
+        namespace: &str,
+        key: &Value,
+        inspect: impl FnOnce(&Settlement) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.try_with_transaction_cache(|cache, _| {
+            let snapshot = cache.state().ok_or("history cache unavailable")?;
+            let (registration, _) = snapshot
+                .locate(namespace, key)
+                .ok_or("native registration missing")?;
+            let current = registration
+                .native_settlement
+                .as_ref()
+                .ok_or("native ticket missing")?;
+            current.validate(registration)?;
+            inspect(current)
+        })
+    }
+
     pub fn try_ack_native_cleanup(
         &self,
         namespace: &str,
