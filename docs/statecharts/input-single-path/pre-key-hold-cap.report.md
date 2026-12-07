@@ -9,3 +9,9 @@
 - `Restart`는 grant를 잃어도 보류 시작 시각을 유지한다. `boot_tick`은 부팅 시점에 이미 상한에 닿은 보류를 표시하고, 그 보류의 상한 보관은 첫 판독 판단(`FirstRead`)까지 보류한다. `ActiveTurn`은 대기 에피소드를 끝내고, 계속 대기해야 한다는 판독은 저장한 시작 시각으로 상한을 다시 적용한다. pane 판독 전에 끝난 handoff나 다른 기한에서 발생한 tick에도 같은 보류 조건을 적용한다.
 
 TLC 1.7.4에서 5개 cfg 모두 `expected.tsv`와 일치했다. After는 GREEN이다. BootSplit은 `RetainAfterRead`·`RetainNotInTurn`·`RetainOnlyAtCap`, Before(`Cap=FALSE`)는 `HeldFrontLeaves`, TurnRuns(`TurnStops=FALSE`)는 `ClockCountsOnlyAbnormal`·`RetainOnlyAtCap`, NoRevoke(`Revoke=FALSE`)는 `NoSendAfterRetain`이 RED다.
+
+## Claude 콜드 첫 입력 (#8652)
+
+Claude의 tmux 첫 입력은 키를 보내기 전에 pane 식별을 관측할 수 없으면 원본과 첫 기한을 유지한다. `readiness_holds[].cold_pane`은 실행과 응답 소스, 이미 관측한 경우의 물리 pane epoch를 보존한다. watch가 같은 실행의 pane을 확인한 뒤 원본이 다시 예약된다. V2의 `place`와 `bind_target`이 재예약 시 실행·응답 소스와 물리 pane을 각각 대조한다.
+
+`Deliver`는 키를 시도한 뒤 결과가 불명인 `write-uncertain` 상태도 모델링한다. `UncertainWasKeyed`와 `OneDelivery`는 이 경로의 키 시도가 한 번이고 후속 grant가 같은 원본을 다시 보낼 수 없음을 확인한다. `cold_claude_first_input_waits_for_the_same_execution`은 tmux 판독 장애, 이전 pane의 회복, 기한 만료, 실행 교체, Enter 응답 유실을 큐 소유자 경계에서 재현한다.

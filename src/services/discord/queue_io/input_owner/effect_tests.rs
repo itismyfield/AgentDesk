@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::claude_tui::input::submission::tests::{frame_renderer, screen};
 use crate::services::discord::queue_io::input_owner::pump;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
@@ -13,21 +12,7 @@ fn cold_claude_first_prompt_is_one_owner_attempt() {
     let f = Fixture::after_shared_test_env_lock();
     let (name, channel) = ("owner-cold-claude", 7_272_521u64);
     let frame = "first + attachments\nsecond source";
-    frame_renderer(&f, name, frame, &screen(""), &screen(frame), &screen(""));
-    let nonce = "00112233445566778899aabbccdd7521";
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
-    let context = json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),
-        "execution_nonce":nonce,"tmux_session":name,"channel_id":channel,
-        "owner_runtime_root":root,"host":"owner-cold-test","expected_native_session_id":null,
-        "launch_mode":"fresh","provider_root":null});
-    let _prepared =
-        crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
-            serde_json::from_value(context).unwrap(),
-        )
-        .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
-    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-    std::fs::write(marker, nonce).unwrap();
+    let (target, transcript) = cold_claude_fixture(&f, name, channel, frame);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -41,8 +26,6 @@ fn cold_claude_first_prompt_is_one_owner_attempt() {
         serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,
             "source_message_ids":[id],"queued_generation":1,"text":frame}))
         .unwrap();
-    let transcript = f.root.path().join("not-created.jsonl");
-    crate::services::claude_tui::readiness::test_support::pre_source(name, &transcript);
     let ticket = Arc::new(std::sync::Mutex::new(None));
     let completion = runtime.block_on(async {
         let dir = crate::services::discord::runtime_store::discord_pending_queue_root()
@@ -65,8 +48,8 @@ fn cold_claude_first_prompt_is_one_owner_attempt() {
         let prepared = PreparedPayload {
             frame: frame.into(),
             sources: vec!["s1".into(), "s2".into()],
-            attempt: json!({"nonce":nonce,"provider":"claude",
-                "target":{"host":"tmux","owner":name,"root":root,"execution_nonce":nonce},
+            attempt: json!({"nonce":target["execution_nonce"],"provider":"claude",
+                "target":target,
                 "source":{"kind":"pre_source","expected_session_id":null,
                     "expected_transcript":null,"binding_watermark":null}}),
         };
