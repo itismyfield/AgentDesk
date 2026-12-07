@@ -787,6 +787,8 @@ pub(crate) async fn finish_admitted_local(
     permit: LocalAdmissionPermit,
     submission: IntakeSubmission,
 ) -> Result<super::IntakeExecution, super::super::Error> {
+    use super::super::queue_io::input_ingress::{self, IntakeSource};
+
     if !permit.permits_submission(&submission) {
         tracing::error!(
             admitted_channel_id = permit.channel_id.get(),
@@ -809,13 +811,17 @@ pub(crate) async fn finish_admitted_local(
         return Ok(super::IntakeExecution::Deferred);
     }
     let preserve_on_cancel = submission.preserve_on_cancel;
+    let source = match submission.origin {
+        IntakeOrigin::QueuedDrain(_) => IntakeSource::QueuedDrain,
+        _ => IntakeSource::Live,
+    };
     if submission.owner.is_none()
-        && let Some(intake) = super::super::queue_io::input_ingress::intake(
+        && let Some(intake) = input_ingress::intake(
             deps.shared,
             &submission.provider,
             &submission.request,
             submission.preloaded_uploads.clone(),
-            matches!(submission.origin, IntakeOrigin::QueuedDrain(_)),
+            source,
             !submission.attachments.is_empty(),
         )
         .await
