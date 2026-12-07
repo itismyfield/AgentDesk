@@ -1058,8 +1058,8 @@ mod tests {
 
     #[tokio::test]
     async fn leader_lease_returns_to_preferred_after_failover_pg() {
-        const BACKUP_SECS: u64 = 1;
-        const PREFERRED_SECS: u64 = 3;
+        const BACKUP_SECS: u64 = 3;
+        const PREFERRED_SECS: u64 = 1;
         let fixture = TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let original = try_leader_lock(&pool).await.unwrap();
@@ -1115,32 +1115,32 @@ mod tests {
             let mut config = Config::default();
             config.cluster.heartbeat_interval_secs = PREFERRED_SECS;
             let capabilities = super::super::session_routing::node_capabilities(&config);
-            let mut tick = tokio::time::interval(Duration::from_secs(BACKUP_SECS));
+            let mut tick = tokio::time::interval(Duration::from_secs(PREFERRED_SECS));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // Observe the first expiry at 8s, then skip the second expiry before publication at 17s.
-            for elapsed in 0..=20 {
+            for elapsed in 0..=BACKUP_SECS {
                 tick.tick().await;
-                if matches!(elapsed, 5..=7 | 14..=16) {
-                    continue;
+                upsert_worker_node(
+                    &pool,
+                    preferred_id,
+                    "host",
+                    std::process::id() as i32,
+                    ClusterRole::Hub,
+                    ClusterRole::Runner,
+                    &json!([]),
+                    &capabilities,
+                    false,
+                )
+                .await
+                .unwrap();
+                if elapsed % BACKUP_SECS == 0 {
+                    backup.on_heartbeat(&pool, backup_id, BACKUP_SECS).await;
+                    let active = backup_active.load(Ordering::Acquire);
+                    assert_eq!(
+                        active,
+                        elapsed < BACKUP_SECS,
+                        "backup leadership at tick {elapsed}"
+                    );
                 }
-                if matches!(elapsed, 0 | 9 | 17 | 20) {
-                    upsert_worker_node(
-                        &pool,
-                        preferred_id,
-                        "host",
-                        std::process::id() as i32,
-                        ClusterRole::Hub,
-                        ClusterRole::Runner,
-                        &json!([]),
-                        &capabilities,
-                        false,
-                    )
-                    .await
-                    .unwrap();
-                }
-                backup.on_heartbeat(&pool, backup_id, BACKUP_SECS).await;
-                let active = backup_active.load(Ordering::Acquire);
-                assert_eq!(active, elapsed < 20, "backup leadership at tick {elapsed}");
             }
         };
         await_within(futures::future::join(acquire, handback), WAIT_CAP).await;
