@@ -175,6 +175,18 @@ async fn observe_host(settled: usize) -> (Duration, usize) {
             "missing stage {stage}: {events:?}"
         );
     }
+    let resume = events
+        .iter()
+        .find(|event| event.channel == CHANNEL && event.stage == "resume" && event.status == "ok")
+        .unwrap();
+    let ledger_bytes = resume.details.ledger_bytes.as_ref().unwrap();
+    assert!(ledger_bytes.pieces > settled && ledger_bytes.latest > settled);
+    assert!(
+        resume
+            .details
+            .sealed_bytes
+            .is_some_and(|bytes| bytes > settled)
+    );
     let mut replay_events = events
         .iter()
         .filter(|event| event.channel == CHANNEL && event.stage == "resume_replay");
