@@ -493,6 +493,55 @@ pub fn enqueue(provider: &ProviderKind, token_hash: &str, channel_id: u64, panel
     enqueue_in_root(&root, provider, token_hash, channel_id, panel_msg_id);
 }
 
+pub const SUBAGENT_RUNNING_TITLE: &str = "**백그라운드 서브에이전트 · 진행 중**";
+
+async fn reclaim_subagent_card(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<crate::services::discord::SharedData>,
+    channel: serenity::ChannelId,
+    id: serenity::MessageId,
+) -> bool {
+    let boot = crate::services::process_boot::initialize()
+        .started_at_ms
+        .div_euclid(1000);
+    if id.created_at().unix_timestamp() >= boot {
+        return false;
+    }
+    let msg = match channel.message(http, id).await {
+        Ok(msg) => msg,
+        Err(error) => return super::http::is_unknown_message(&error),
+    };
+    if !http
+        .get_current_user()
+        .await
+        .is_ok_and(|bot| bot.id == msg.author.id)
+    {
+        return false;
+    }
+    if msg.content.lines().next() != Some(SUBAGENT_RUNNING_TITLE) {
+        return true;
+    }
+    if msg
+        .edited_timestamp
+        .unwrap_or(msg.timestamp)
+        .unix_timestamp()
+        >= boot
+    {
+        return false;
+    }
+    matches!(
+        super::gateway::edit_outbound_message_classified(
+            http.clone(),
+            shared.clone(),
+            channel,
+            id,
+            &msg.content.replacen("진행 중", "알 수 없음", 1),
+        )
+        .await,
+        Ok(()) | Err(super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(_))
+    )
+}
+
 /// Track a live status card for restart finalization through the orphan store.
 pub fn record_subagent_card(token_hash: &str, channel: u64, message: u64) {
     if let Some(root) = runtime_store::discord_status_panel_orphans_root() {
@@ -855,10 +904,14 @@ async fn drain_with(
     };
     let mut cleared = 0usize;
     for (channel_id, entry) in pending {
+        let panel_msg_id = entry.id;
         if entry.kind == StatusPanelOrphanKind::SubagentCard {
+            if reclaim_subagent_card(http, shared, channel_id.into(), panel_msg_id.into()).await {
+                forget_subagent_card(token_hash, channel_id, panel_msg_id);
+                cleared += 1;
+            }
             continue;
         }
-        let panel_msg_id = entry.id;
         // #3003 (codex P2 r26): re-validate against the live store immediately
         // before deleting. Between `load_pending` and here, the completion path may
         // have removed this record (the panel was completed and is now valid);

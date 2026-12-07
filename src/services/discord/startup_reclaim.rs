@@ -261,7 +261,7 @@ async fn reclaim_frozen_panels(
         let subagent = (*provider == ProviderKind::Claude)
             .then(|| {
                 msg.content.split_once('\n').unwrap_or((&msg.content, "")).0
-                    == super::subagent_card::RUNNING_TITLE
+                    == super::status_panel_orphan_store::SUBAGENT_RUNNING_TITLE
             })
             .unwrap_or(false);
         #[cfg(not(unix))]

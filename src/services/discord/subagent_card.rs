@@ -21,7 +21,6 @@ use super::task_notification_delivery::background_child_completion::read_complet
 use crate::services::agent_protocol::{StatusEvent, SubagentSummary};
 use crate::services::claude_tui::activity::ChildCompletion;
 
-pub(super) const RUNNING_TITLE: &str = "**백그라운드 서브에이전트 · 진행 중**";
 pub(super) const CONNECT: &str = "adk:bg:connect";
 
 type ThreadBinding = Arc<Mutex<Option<ChannelId>>>;
@@ -75,11 +74,13 @@ enum Event {
         description: Option<String>,
         source: Option<(String, DateTime<Utc>)>,
         resumed: bool,
+        at: DateTime<Utc>,
     },
     End {
         tool: Option<String>,
         agent: Option<String>,
         notice: Option<String>,
+        at: DateTime<Utc>,
         success: bool,
         summary: Option<SubagentSummary>,
     },
@@ -91,9 +92,7 @@ fn read_events(
     since: DateTime<Utc>,
 ) -> std::io::Result<(Vec<Event>, u64, u64)> {
     let len = std::fs::metadata(path)?.len();
-    let start = offset
-        .filter(|offset| *offset <= len)
-        .unwrap_or(len.saturating_sub(65_536));
+    let start = offset.filter(|offset| *offset <= len).unwrap_or_default();
     let mut events = Vec::new();
     let next = read_complete_lines(path, start, start.saturating_add(262_144), |_, line| {
         if let Ok(row) = serde_json::from_str::<Value>(line)
@@ -125,6 +124,7 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
                     agent,
                     source: source(),
                     resumed: false,
+                    at,
                     description: desc.or_else(|| {
                         row["toolUseResult"]["description"]
                             .as_str()
@@ -142,6 +142,7 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
                     tool: Some(tool),
                     agent,
                     notice: None,
+                    at,
                     success,
                     summary,
                 }),
@@ -164,6 +165,7 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
                 description: None,
                 source: source(),
                 resumed: true,
+                at,
             });
         }
     }
@@ -195,7 +197,8 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
         events.push(Event::End {
             tool: note.tool_use_id,
             agent: note.task_id,
-            notice: row["uuid"].as_str().map(str::to_owned),
+            notice: Some(text.to_owned()),
+            at,
             success: !notification_is_error(&status),
             summary: Some(SubagentSummary {
                 tool_count: note.tool_uses.and_then(|n| n.parse().ok()),
@@ -216,7 +219,6 @@ pub(super) struct Tail {
     invocations: HashMap<String, String>,
     agents: HashMap<String, Agent>,
     notices: HashSet<String>,
-    child_completed: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -224,6 +226,8 @@ struct Agent {
     description: String,
     thread: ThreadBinding,
     running: Option<Running>,
+    launch: String,
+    rollout_notices: Vec<bool>,
 }
 
 struct Running {
@@ -231,6 +235,7 @@ struct Running {
     channel: ChannelId,
     message: MessageId,
     source: Option<(String, DateTime<Utc>)>,
+    started: DateTime<Utc>,
     child: ChildCompletion,
     token_hash: Option<String>,
 }
@@ -263,9 +268,7 @@ impl Tail {
         }
         self.offset = Some(next);
         for (id, agent) in &mut self.agents {
-            if let Some(tool) = agent.refresh(http, path, id).await? {
-                self.child_completed.insert(tool);
-            }
+            agent.refresh(http, path, id).await?;
         }
         Ok(())
     }
@@ -284,18 +287,15 @@ impl Tail {
                 description,
                 source,
                 resumed,
+                at,
             } => {
                 if self.invocations.contains_key(&tool) {
                     return Ok(());
                 }
                 let child = self.agents.entry(agent.clone()).or_default();
-                if let Some(old) = child.refresh(http, path, &agent).await? {
-                    self.child_completed.insert(old);
-                }
-                if resumed && let Some(run) = &child.running {
-                    let old = run.tool.clone();
+                child.refresh(http, path, &agent).await?;
+                if resumed {
                     child.finish(http, "알 수 없음", None).await?;
-                    self.child_completed.insert(old);
                 }
                 if child.running.is_none() {
                     if let Some(description) = description {
@@ -309,11 +309,16 @@ impl Tail {
                             message.get(),
                         );
                     }
+                    if !resumed || child.launch.is_empty() {
+                        child.launch.clone_from(&tool);
+                        child.rollout_notices.clear();
+                    }
                     child.running = Some(Running {
                         tool: tool.clone(),
                         channel,
                         message,
                         source,
+                        started: at,
                         child: ChildCompletion::default(),
                         token_hash: self.token_hash.clone(),
                     });
@@ -324,26 +329,45 @@ impl Tail {
                 tool,
                 agent,
                 notice,
+                at,
                 success,
                 summary,
             } => {
-                let child = match tool.as_ref() {
-                    Some(tool) if !self.child_completed.contains(tool) => {
-                        self.invocations.get(tool)
-                    }
-                    Some(_) => return Ok(()),
-                    None => agent.as_ref(),
-                };
-                let Some(child) = child
+                let id = tool
+                    .as_ref()
+                    .map_or(agent.as_ref(), |tool| self.invocations.get(tool));
+                let Some(child) = id
                     .filter(|child| agent.as_ref().is_none_or(|id| id == *child))
                     .and_then(|id| self.agents.get_mut(id))
                 else {
                     return Ok(());
                 };
-                if notice.as_ref().is_some_and(|id| self.notices.contains(id))
-                    || (notice.is_none()
-                        && tool.as_ref() != child.running.as_ref().map(|run| &run.tool))
+                if notice
+                    .as_ref()
+                    .is_some_and(|text| self.notices.contains(text))
                 {
+                    return Ok(());
+                }
+                let exact = child
+                    .running
+                    .as_ref()
+                    .is_some_and(|run| tool.as_ref() == Some(&run.tool));
+                let legacy =
+                    notice.is_some() && tool.as_ref().is_none_or(|tool| *tool == child.launch);
+                // A rollout can beat its parent notice. Reconcile that notice once
+                // before treating a reused launch ID as evidence for the resumed run.
+                if legacy
+                    && !exact
+                    && let Some(index) = child
+                        .rollout_notices
+                        .iter()
+                        .position(|status| *status == success)
+                {
+                    child.rollout_notices.remove(index);
+                    self.notices.extend(notice);
+                    return Ok(());
+                }
+                if !(exact || legacy) || child.running.as_ref().is_none_or(|run| at < run.started) {
                     return Ok(());
                 }
                 child
@@ -366,12 +390,12 @@ impl Agent {
         http: &serenity::Http,
         path: &Path,
         id: &str,
-    ) -> serenity::Result<Option<String>> {
+    ) -> serenity::Result<()> {
         let Some(run) = &mut self.running else {
-            return Ok(None);
+            return Ok(());
         };
         let Some((native, at)) = run.source.clone() else {
-            return Ok(None);
+            return Ok(());
         };
         let (path, id) = (path.to_owned(), id.to_owned());
         let mut child = std::mem::take(&mut run.child);
@@ -383,11 +407,11 @@ impl Agent {
         .map_err(std::io::Error::other)?;
         run.child = child;
         let Some(success) = status else {
-            return Ok(None);
+            return Ok(());
         };
-        let tool = run.tool.clone();
         self.finish(http, terminal_status(success), None).await?;
-        Ok(Some(tool))
+        self.rollout_notices.push(success);
+        Ok(())
     }
 
     async fn finish(
@@ -398,13 +422,19 @@ impl Agent {
     ) -> serenity::Result<()> {
         if let Some(run) = &self.running {
             let done = summary.as_ref().and_then(render_subagent_done_summary);
-            super::http::edit_channel_message(
+            let edit = super::http::edit_channel_message(
                 http,
                 run.channel,
                 run.message,
                 &self.content(status, done.as_deref()),
             )
-            .await?;
+            .await;
+            if let Err(error) = edit {
+                if !super::http::is_unknown_message(&error) {
+                    return Err(error);
+                }
+                CARDS.remove(&run.message);
+            }
             if let Some(hash) = &run.token_hash {
                 super::status_panel_orphan_store::forget_subagent_card(
                     hash,
