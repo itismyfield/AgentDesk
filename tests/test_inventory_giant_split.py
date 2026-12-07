@@ -385,10 +385,9 @@ class ProdTestSplitTest(unittest.TestCase):
         server = REPO_ROOT / "src" / "server"
         parent = server / "mod.rs"
         sync = server / "rate_limit_sync.rs"
+        openai_usage = sync.with_suffix("") / "openai_usage.rs"
         shared = server / "rate_limit_headers.rs"
-        _, definitions = GEN.build_function_index(
-            [path for path in (parent, sync, shared) if path.is_file()]
-        )
+        _, definitions = GEN.build_function_index([parent, sync, openai_usage, shared])
         header_readers = ("parse_header_i64", "parse_header_reset")
         for parser in (
             *header_readers, "parse_rate_limit_reset_value", "parse_rate_limit_duration_seconds"
@@ -396,11 +395,12 @@ class ProdTestSplitTest(unittest.TestCase):
             self.assertEqual([path for path, _ in definitions.get(parser, [])], [shared], parser)
 
         self.assertRegex(GEN.read_text(parent), r"(?m)^mod\s+rate_limit_headers\s*;")
-        openai, _ = GEN.find_function_body(GEN.read_text(parent), "fetch_openai_rate_limits")
+        openai_source = GEN.read_text(openai_usage)
+        openai, _ = GEN.find_function_body(openai_source, "fetch_openai_rate_limits_from")
         anthropic_source = GEN.read_text(sync)
         anthropic, _ = GEN.find_function_body(anthropic_source, "anthropic_rate_limit_response")
         for scope, qualifier, body in (
-            (openai, "self", openai),
+            (openai_source, r"crate\s*::\s*server", openai),
             (anthropic_source, "super", anthropic),
         ):
             self.assertRegex(

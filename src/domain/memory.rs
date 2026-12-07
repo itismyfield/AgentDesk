@@ -11,21 +11,15 @@ pub struct MemoryConfigOverride {
 pub const DEFAULT_MEMORY_RECALL_TIMEOUT_MS: u64 = 500;
 pub const DEFAULT_MEMORY_CAPTURE_TIMEOUT_MS: u64 = 5_000;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MemoryBackendKind {
-    #[default]
-    File,
-    Memento,
-}
-
-impl MemoryBackendKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::File => "file",
-            Self::Memento => "memento",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum MemoryBackendKind {
+        #[default]
+        File => "file",
+        Memento => "memento",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedMemorySettings {

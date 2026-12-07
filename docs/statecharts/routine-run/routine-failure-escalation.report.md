@@ -32,8 +32,8 @@ r2b 모델 SHA256 `511bbb35abf2af5f943d79189cd56403a052d84e8dccc8d4ab836e1452049
 |---|---|
 | `routines/discord_log/failure_alert.rs:19-40` | RecordRun/count. immutable Program prefix에서 running/interrupted 제외 후 leading failed count를 별도 reference FailedBefore로 계산하여 CounterMatchesHistory 검사 |
 | `failure_alert.rs:31-35`, `message_outbox.rs:230-258,287-296` | RelogRun/UnseenIncident. 동일 latest terminal run의 logger 재진입은 counter를 늘리지 않고 같은 logical incident key를 재사용. 오래된 run callback의 SQL/CAS 거절은 H RED |
-| `failure_alert.rs:45-68`, `src/config.rs,2216-2217` | 현재는 global threshold 기본3에서 정확히 한 번 알림. r2b의 per-routine N와 first-failed snapshot은 신규 설계이며 cfg의 상수N으로 축약 |
-| `routines/store.rs:3228-3267` | 실제 저장 terminal 기준. checkpoint 오류가 겉으로 succeeded인 outcome을 failed로 바꿀 수도 있으므로 in-memory status를 정본으로 삼지 않음 |
+| `failure_alert.rs:45-68`, `src/config/routines_config.rs`의 `RoutinesConfig::max_consecutive_failures` | 현재는 global threshold 기본3에서 정확히 한 번 알림. r2b의 per-routine N와 first-failed snapshot은 신규 설계이며 cfg의 상수N으로 축약 |
+| `routines/store.rs` | 실제 저장 terminal 기준. checkpoint 오류가 겉으로 succeeded인 outcome을 failed로 바꿀 수도 있으므로 in-memory status를 정본으로 삼지 않음 |
 | `message_outbox.rs:230-258,287-296` | requests/requestCounts/immutable streak key: 기존 persistent outbox enqueue transaction이 같은 event key를 재사용함. 모델의 sequence는 새 durable incident ledger가 아님 |
 | `src/domain/bot_role.rs:9-14` | notices와 NotifyIntakeStarts mutant. Notify는 턴 입력 아님; Announce만 명령 역할 |
 | `src/cli/direct.rs:363-374`, `discord/agent_handoff.rs:340-370` | 기존 send-to-agent의 실제 Announce 게시 선례. 새 direct turn-start를 호출하지 않음 |

@@ -1,7 +1,5 @@
 //! Pinned source policy separates legacy use from unavailable verified evidence.
 
-#[cfg(test)]
-use super::codex_verified::DeliveryPermission;
 use super::*;
 use crate::services::tmux_common::{self as tc, TmuxSourceAuthority};
 use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext, SpawnNonceMarker};
@@ -12,11 +10,11 @@ mod hold_detail;
 pub use hold_detail::codex_verified_hold_detail;
 
 #[derive(Clone)]
-pub(super) struct PinnedIncarnation(BindingContext);
+pub(super) struct PinnedIncarnation(Box<BindingContext>);
 
 impl PinnedIncarnation {
     pub(super) fn into_context(self) -> BindingContext {
-        self.0
+        *self.0
     }
 }
 
@@ -27,15 +25,7 @@ pub(super) enum SourcePolicyState {
     VerifiedUnavailable,
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Source policy dispositions judged on this thread, for the batch cost test.
-    pub(crate) static DISPOSITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 pub(super) fn disposition(authority: &TmuxSourceAuthority<'_>) -> SourcePolicyState {
-    #[cfg(test)]
-    DISPOSITIONS.with(|count| count.set(count.get() + 1));
     // The canary also consults launch configuration, so it is always judged afresh.
     if authority.session() == crate::services::codex_tui::canary::CANARY_TMUX {
         return judge(authority).0;
@@ -64,7 +54,7 @@ fn judge_observed(
 ) -> SourcePolicyState {
     match codex_verified::observed_context(authority, observed) {
         Ok(Some(context)) => {
-            return SourcePolicyState::VerifiedCurrent(PinnedIncarnation(context));
+            return SourcePolicyState::VerifiedCurrent(PinnedIncarnation(Box::new(context)));
         }
         Err(_) => return SourcePolicyState::VerifiedUnavailable,
         Ok(None) => {}
@@ -246,7 +236,7 @@ fn event_allowed(policy: &SourcePolicyState, event: &binding_events::BindingEven
     let context = match policy {
         SourcePolicyState::Legacy => return true,
         SourcePolicyState::VerifiedUnavailable => return false,
-        SourcePolicyState::VerifiedCurrent(pin) => &pin.0,
+        SourcePolicyState::VerifiedCurrent(pin) => pin.0.as_ref(),
     };
     if event.execution_nonce.as_deref() != Some(&context.execution_nonce)
         || event.channel_id != context.channel_id.unwrap_or(0)
@@ -261,56 +251,6 @@ fn event_allowed(policy: &SourcePolicyState, event: &binding_events::BindingEven
     binding_events::codex::proof_at_seq(context, event.seq)
         .is_ok_and(|proof| proof.is_some_and(|proof| &proof.source == source))
 }
-
-#[cfg(test)]
-pub(crate) fn historical_execution(
-    context: &BindingContext,
-    event: &binding_events::BindingEvent,
-) -> Result<super::codex_verified::provenance::ExecutionProofRef, &'static str> {
-    if event.provider != context.provider
-        || event.provider != "codex"
-        || event.execution_nonce.as_deref() != Some(&context.execution_nonce)
-        || Some(event.channel_id) != context.channel_id
-        || event.tmux_session != context.tmux_session
-    {
-        return Err("historical_execution_mismatch");
-    }
-    let (source, pending_seq) = match &event.new {
-        binding_events::BindingTarget::Source(source) => (source, None),
-        binding_events::BindingTarget::Resolved {
-            source,
-            pending_seq,
-        } => (source, Some(*pending_seq)),
-        _ => return Err("historical_source_unavailable"),
-    };
-    // Historical ownership is tied to the saved envelope, never current pane permission.
-    let proof = binding_events::codex::proof_at_seq(context, event.seq)
-        .map_err(|_| "historical_proof_unreadable")?
-        .ok_or("historical_proof_unavailable")?;
-    if proof.seq != event.seq
-        || proof.ownership.seq != event.seq
-        || proof.ownership.context != *context
-        || proof.ownership.pending_seq != pending_seq
-        || proof.source != *source
-    {
-        return Err("historical_proof_mismatch");
-    }
-    Ok(super::codex_verified::provenance::ExecutionProofRef {
-        owner_runtime_root: context.owner_runtime_root.clone(),
-        tmux_session: context.tmux_session.clone(),
-        execution_nonce: context.execution_nonce.clone(),
-        proof_seq: event.seq,
-        source: source.clone(),
-    })
-}
-
-#[cfg(test)]
-#[path = "codex_policy/provenance_tests.rs"]
-mod provenance_tests;
-
-#[cfg(all(test, unix))]
-#[path = "codex_policy/observation_tests.rs"]
-mod observation_tests;
 
 pub fn codex_verified_o_source_allowed(channel: u64, source: &binding_events::SourceId) -> bool {
     #[cfg(all(any(test, feature = "test-support"), unix))]

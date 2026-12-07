@@ -287,37 +287,25 @@ async fn rebind_inflight_for_channel_inner(
         tokio::time::timeout(channel_lookup_timeout, discord_channel_id.to_channel(http)).await,
         Ok(Ok(serenity::model::channel::Channel::Private(_)))
     );
-    let (allowlist_channel_id, provider_channel_name) = match tokio::time::timeout(
-        channel_lookup_timeout,
-        super::resolve_thread_parent(http, discord_channel_id),
-    )
-    .await
-    {
-        Ok(Some((pid, pname))) => {
-            // The best-effort parent only picks the checked read that records an O thread.
-            let recorded = crate::services::tui_o::cutover::record_thread_child_by_id(
-                discord_channel_id.get(),
-                pid.get(),
-            );
-            if let Err(detail) = recorded.await {
+    let (allowlist_channel_id, provider_channel_name) =
+        match session_runtime::resolve_rebind_thread_parent(
+            http,
+            discord_channel_id,
+            channel_lookup_timeout,
+        )
+        .await
+        {
+            Ok(Some((pid, pname))) => (pid, pname.or(channel_name.clone())),
+            Ok(None) => (discord_channel_id, channel_name.clone()),
+            Err(_) => {
                 tracing::warn!(
                     channel_id,
-                    detail,
-                    "[tui_o] rebound thread parent not recorded"
+                    provider = provider.as_str(),
+                    "rebind channel metadata lookup timed out; falling back to direct channel validation",
                 );
+                (discord_channel_id, channel_name.clone())
             }
-            (pid, pname.or(channel_name.clone()))
-        }
-        Ok(None) => (discord_channel_id, channel_name.clone()),
-        Err(_) => {
-            tracing::warn!(
-                channel_id,
-                provider = provider.as_str(),
-                "rebind channel metadata lookup timed out; falling back to direct channel validation",
-            );
-            (discord_channel_id, channel_name.clone())
-        }
-    };
+        };
     if validate_bot_channel_routing_with_provider_channel(
         &settings_snapshot,
         provider,
