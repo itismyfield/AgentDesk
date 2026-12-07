@@ -1,18 +1,18 @@
 //! What the UNAUTHENTICATED `/api/health` body is allowed to carry.
 //!
 //! `super::public_health_json` is an explicit allowlist; the disclosure decisions it
-//! delegates (provider-id redaction, the expired-ledger vector) live here.
+//! delegates (provider-id redaction and relay abstentions) live here.
 
-/// Re-project the expired reachability ledgers for the public body.
+/// Carry the names of abstaining relays onto the public body.
 ///
 /// Stands in for the channels kept out of `degraded_reasons`, so they do not vanish from
 /// the credential-free body. Always an array, so a counting reader never has to tell a
 /// missing key from an empty one. Strings only, and never fed into `degraded_reasons`,
-/// `degraded` or `status`. The `relay_verdict_expired_{provider}_{channel_id}` shape is
-/// already public for non-expired verdicts, so nothing new is disclosed.
-pub(super) fn expired_relay_ledgers(json: &serde_json::Value) -> serde_json::Value {
+/// `degraded` or `status`. The `relay_verdict_{verdict}_{provider}_{channel_id}` shape is
+/// already public for voting verdicts.
+pub(super) fn withdrawn_relays(json: &serde_json::Value, field: &str) -> serde_json::Value {
     let entries: Vec<serde_json::Value> = json
-        .get("expired_relay_ledgers")
+        .get(field)
         .and_then(serde_json::Value::as_array)
         .map(|entries| {
             entries
@@ -222,7 +222,8 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
             .cloned()
             .unwrap_or_else(|| serde_json::json!([])),
     );
-    let expired_relay_ledgers = expired_relay_ledgers(&json);
+    let expired_relay_ledgers = withdrawn_relays(&json, "expired_relay_ledgers");
+    let idle_unobserved_relays = withdrawn_relays(&json, "idle_unobserved_relays");
     let tui_output_gateway_channels = tui_output_gateway_channels(&json);
     let role_expected = role_expected_projection(&json);
     let mut public = serde_json::json!({
@@ -240,6 +241,7 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
         "degraded": degraded,
         "degraded_reasons": degraded_reasons,
         "expired_relay_ledgers": expired_relay_ledgers,
+        "idle_unobserved_relays": idle_unobserved_relays,
     });
     if let Some(startup_status) = startup_status {
         public["startup_status"] = startup_status;
