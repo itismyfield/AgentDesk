@@ -191,7 +191,6 @@ async fn durable_test_pool(
 async fn durable_enqueue_with(
     pool: &sqlx::PgPool,
     content: &str,
-    target: &str,
     owner: Option<u64>,
     session_key: Option<&str>,
     provider: &ProviderKind,
@@ -201,7 +200,7 @@ async fn durable_enqueue_with(
     durable_outbox::enqueue_headless_outbox_with_rollout(
         pool,
         OutboxMessage {
-            target,
+            target: "channel:5191",
             content,
             bot: "claude",
             source: "headless_turn",
@@ -227,7 +226,6 @@ async fn durable_enqueue(
     durable_enqueue_with(
         pool,
         content,
-        "channel:5191",
         Some(owner),
         session_key,
         &ProviderKind::Claude,
