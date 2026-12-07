@@ -238,10 +238,11 @@ async fn check_start_target(
 }
 
 /// The supervised presence of the agent's turn channel; null outside turn mode.
-pub(super) async fn turn_presence(pool: &sqlx::PgPool, id: &str) -> serde_json::Value {
-    let target = resolve_agent_turn_target(pool, None, id, None, None)
-        .await
-        .ok();
+pub(super) fn turn_presence(
+    bindings: &crate::db::agents::AgentChannelBindings,
+    id: &str,
+) -> serde_json::Value {
+    let target = resolve_direct_bound_target(bindings, id, None, None).ok();
     let status = crate::services::discord::health::turn_presence_status;
     target
         .and_then(|target| status(target.channel_id))
