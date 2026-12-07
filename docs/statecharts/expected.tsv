@@ -323,6 +323,7 @@ execution-authority/ExecutionChildViewAlias.cfg	ExecutionChildView	ChildOwnPermi
 execution-authority/ExecutionChildViewBefore.cfg	ExecutionChildView	-	ChildRecordRead
 execution-authority/ExecutionChildViewFixed.cfg	ExecutionChildView	-	-
 execution-authority/ExecutionChildViewRest.cfg	ExecutionChildView	ChildRecordedNoRest	-
+gateway-lease/AgyPrintOwnership.cfg	AgyPrintOwnership	-	-
 gateway-lease/GatewayBootShutdownMultiAfter.cfg	GatewayBootShutdown	-	-
 gateway-lease/GatewayBootShutdownMultiBefore.cfg	GatewayBootShutdown	NoStartAfterTerm	BarrierEnds
 gateway-lease/GatewayBootShutdownMultiLeaseFail.cfg	GatewayBootShutdown	-	BarrierEnds
@@ -2379,6 +2380,7 @@ tui-o-writer/WriterAdoptionGateOnly.cfg	WriterAdoption	HeldBodyNotSkipped,RowCle
 tui-o-writer/WriterAdoptionHeadlessMut.cfg	WriterAdoption	HeadlessKept	-
 tui-o-writer/WriterAdoptionMain.cfg	WriterAdoption	NoLegacyBodyOnTui,UnadoptedNotOwned,RowClearedHasEvidence,NoEarlyDispatch	AdoptionSettles
 tui-o-writer/WriterAdoptionOwnedMut.cfg	WriterAdoption	UnadoptedNotOwned,RowClearedHasEvidence	-
+tui-o-writer/WriterAdoptionProviderSwitch.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionStage1.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionUnadoptedOwned.cfg	WriterAdoption	UnadoptedNotOwned,RowClearedHasEvidence	-
 tui-o-writer/WriterAdoptionWatcherNoGuard.cfg	WriterAdoption	NoEarlyDispatch	-

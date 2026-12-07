@@ -9,6 +9,26 @@ use std::time::Duration;
 
 use crate::services::provider::CancelToken;
 
+#[cfg(unix)]
+pub(crate) fn wait_for_group_exit(
+    timeout: Duration,
+    interval: Duration,
+    mut is_live: impl FnMut() -> io::Result<bool>,
+) -> io::Result<()> {
+    let deadline = std::time::Instant::now() + timeout;
+    while is_live()? {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "process group is still live",
+            ));
+        }
+        std::thread::sleep(interval.min(remaining));
+    }
+    Ok(())
+}
+
 type Pending = Arc<PendingQueue>;
 const POLL: Duration = Duration::from_millis(20);
 
