@@ -790,7 +790,7 @@ esac
 }
 
 /// Opt-in smoke against Claude on the caller's isolated tmux server.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 fn workspace_trust_live_smoke(workspace: &Path) {
     use super::super::input::submission::tests::wait;
     use std::process::Command;
