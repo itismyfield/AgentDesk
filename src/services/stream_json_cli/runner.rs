@@ -16,7 +16,10 @@ use crate::services::provider::{cancel_requested, register_child_pid, spawn_canc
 
 use crate::services::tui_o::store::agy_spool::{AgySpool, Failure};
 
-use super::{child_ownership::OwnedGroup, codec::StreamJsonCodec};
+use super::{
+    child_ownership::{OwnedGroup, Turn},
+    codec::StreamJsonCodec,
+};
 use agy_recording::Recording;
 
 mod agy_recording;
@@ -38,12 +41,19 @@ pub struct PreparedCommand {
     pub codec: Box<dyn StreamJsonCodec>,
 }
 
+impl PreparedCommand {
+    fn is_agy_print(&self) -> bool {
+        self.resolution.requested_binary == "agy" && self.args.iter().any(|arg| arg == "--print")
+    }
+}
+
 pub fn run_prepared(
     prepared: PreparedCommand,
     sender: Sender<StreamMessage>,
     no_output_timeout: Duration,
-    cancel: Option<std::sync::Arc<crate::services::provider::CancelToken>>,
+    mut cancel: Option<std::sync::Arc<crate::services::provider::CancelToken>>,
 ) -> Result<(), String> {
+    let _turn = Turn::admit(prepared.is_agy_print(), &mut cancel).map_err(start_error)?;
     run_prepared_with_clock(
         prepared,
         sender,
@@ -58,9 +68,13 @@ pub(crate) fn run_prepared_recorded(
     mut prepared: PreparedCommand,
     sender: Sender<StreamMessage>,
     timeout: Duration,
-    cancel: Option<std::sync::Arc<crate::services::provider::CancelToken>>,
+    mut cancel: Option<std::sync::Arc<crate::services::provider::CancelToken>>,
     spool: &mut AgySpool,
 ) -> Result<(), String> {
+    let mut turn = Turn::admit(prepared.is_agy_print(), &mut cancel)
+        .inspect_err(|_| drop(Recording::new(spool)))
+        .map_err(start_error)?;
+    turn.recording_settled(false);
     prepared.codec.start_capture(spool.resume());
     let mut recording = Recording::new(spool);
     let result = if cancel_requested(cancel.as_deref()) {
@@ -78,6 +92,8 @@ pub(crate) fn run_prepared_recorded(
     if cancel_requested(cancel.as_deref()) {
         recording.failure = Failure::Cancelled;
     }
+    drop(recording);
+    turn.recording_settled(spool.is_terminal());
     result
 }
 
@@ -115,10 +131,9 @@ fn run_prepared_with_clock(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let agy_print = prepared.resolution.requested_binary == "agy"
-        && prepared.args.iter().any(|arg| arg == "--print");
-    let (mut child, mut group) = OwnedGroup::spawn(&mut command, agy_print, cancel.as_deref())
-        .map_err(|error| format!("Failed to start StreamJson CLI: {error}"))?;
+    let (mut child, mut group) =
+        OwnedGroup::spawn(&mut command, prepared.is_agy_print(), cancel.as_deref())
+            .map_err(start_error)?;
 
     if let Some(recording) = &mut recording {
         recording.failure = Failure::Child;
@@ -291,6 +306,10 @@ fn run_prepared_with_clock(
         let _ = sender.send(message);
     }
     Ok(())
+}
+
+fn start_error(error: io::Error) -> String {
+    format!("Failed to start StreamJson CLI: {error}")
 }
 
 fn stop_error(error: io::Error) -> String {

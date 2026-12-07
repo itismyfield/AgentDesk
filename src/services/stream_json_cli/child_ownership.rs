@@ -1,6 +1,6 @@
 //! Daemon ownership of agy print process groups.
 
-use std::{io, process::Command};
+use std::{io, process::Command, sync::Arc};
 
 use crate::services::process::{
     configure_child_process_group,
@@ -12,6 +12,38 @@ use crate::services::provider::CancelToken;
 pub(super) mod unix;
 #[cfg(unix)]
 pub use unix::initialize;
+
+/// Fence agy launches and wait for admitted runners to stop and settle their recordings.
+#[cfg(unix)]
+pub(crate) use unix::shutdown;
+
+#[derive(Default)]
+pub(super) struct Turn {
+    #[cfg(unix)]
+    admission: Option<unix::Admission>,
+}
+
+impl Turn {
+    pub(super) fn admit(
+        _agy_print: bool,
+        _cancel: &mut Option<Arc<CancelToken>>,
+    ) -> io::Result<Self> {
+        #[cfg(unix)]
+        if _agy_print {
+            return Ok(Self {
+                admission: unix::admit(_cancel)?,
+            });
+        }
+        Ok(Self::default())
+    }
+
+    pub(super) fn recording_settled(&mut self, _terminal: bool) {
+        #[cfg(unix)]
+        if let Some(admission) = &mut self.admission {
+            admission.unsettled = !_terminal;
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct OwnedGroup {

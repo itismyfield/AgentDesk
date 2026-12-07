@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -7,8 +8,8 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt,
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -60,10 +61,92 @@ struct Runtime {
     generation: Generation,
     directory: PathBuf,
     held: AtomicBool,
+    turns: Mutex<Turns>,
+    drained: tokio::sync::Notify,
     _singleton: OwnedRuntimeRoot,
 }
 
 static RUNTIME: OnceLock<io::Result<Runtime>> = OnceLock::new();
+
+#[derive(Default)]
+struct Turns {
+    closed: bool,
+    active: HashMap<Uuid, Arc<CancelToken>>,
+    unsettled: bool,
+}
+
+pub(super) struct Admission {
+    runtime: &'static Runtime,
+    id: Uuid,
+    pub(super) unsettled: bool,
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        let mut turns = self.runtime.turns.lock().unwrap();
+        turns.unsettled |= turns.closed && self.unsettled;
+        turns.active.remove(&self.id);
+        if turns.active.is_empty() {
+            self.runtime.drained.notify_waiters();
+        }
+    }
+}
+
+pub(super) fn admit(cancel: &mut Option<Arc<CancelToken>>) -> io::Result<Option<Admission>> {
+    let Some(Ok(runtime)) = RUNTIME.get() else {
+        return Ok(None);
+    };
+    let mut turns = runtime.turns.lock().unwrap();
+    if turns.closed {
+        return Err(shutting_down());
+    }
+    let token = cancel.get_or_insert_with(|| Arc::new(CancelToken::new()));
+    let id = Uuid::new_v4();
+    turns.active.insert(id, token.clone());
+    Ok(Some(Admission {
+        runtime,
+        id,
+        unsettled: false,
+    }))
+}
+
+pub(crate) async fn shutdown() -> io::Result<()> {
+    let Some(Ok(runtime)) = RUNTIME.get() else {
+        return Ok(());
+    };
+    let active = {
+        let mut turns = runtime.turns.lock().unwrap();
+        if turns.closed {
+            Vec::new()
+        } else {
+            turns.closed = true;
+            turns.active.values().cloned().collect::<Vec<_>>()
+        }
+    };
+    for token in active {
+        token.publish_cancel_if_source_absent("sigterm");
+    }
+
+    loop {
+        let drained = runtime.drained.notified();
+        {
+            let turns = runtime.turns.lock().unwrap();
+            if turns.active.is_empty() {
+                if runtime.held.load(Ordering::Acquire) || turns.unsettled {
+                    return Err(io::Error::other(
+                        "agy --print shutdown settlement unconfirmed",
+                    ));
+                }
+                return Ok(());
+            }
+        }
+        drained.await;
+    }
+}
+
+fn shutting_down() -> io::Error {
+    io::Error::other("agy --print is shutting down")
+}
 
 pub fn initialize(root: Option<&Path>, singleton: Option<&OwnedRuntimeRoot>) {
     initialize_with_node(root, singleton, || {
@@ -117,6 +200,8 @@ impl Runtime {
             generation,
             directory,
             held: AtomicBool::new(held),
+            turns: Mutex::default(),
+            drained: tokio::sync::Notify::new(),
             _singleton: singleton.clone(),
         })
     }
@@ -441,6 +526,10 @@ pub(super) fn spawn(
         let runtime = runtime
             .as_ref()
             .map_err(|error| io::Error::other(error.to_string()))?;
+        let turns = runtime.turns.lock().unwrap();
+        if turns.closed {
+            return Err(shutting_down());
+        }
         if runtime.held.load(Ordering::Acquire) {
             return Err(io::Error::other("agy --print ownership is held"));
         }
@@ -451,6 +540,7 @@ pub(super) fn spawn(
         let child = command
             .process_group(guardian.record.pgid)
             .spawn_reaping()?;
+        drop(turns);
         Ok((child, guardian))
     })())
 }
