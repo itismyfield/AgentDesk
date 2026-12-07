@@ -1,9 +1,13 @@
 use anyhow::{Result, anyhow};
 mod agent_start;
+mod automation_inventory;
 mod definition_reads;
 mod execution_modes;
 mod hook;
 pub use hook::{HookClaim, hook_token_hash};
+mod metrics;
+mod observation_values;
+mod pause_resume;
 mod records;
 mod recovery;
 mod retirement;
@@ -17,10 +21,13 @@ mod run_history;
 use chrono::{DateTime, Utc};
 #[cfg(any(test, feature = "test-support"))]
 pub use failure_escalation::incident_content;
+use observation_values::{
+    bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
+};
 pub use records::{RoutineMetrics, RoutineRecord, RoutineRunRecord, RoutineRunSearchRecord};
 pub use retirement::DeleteRoutineResult;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -106,128 +113,6 @@ fn resume_without_next_due_is_invalid(
     schedule.is_none() && next_due_at.is_none()
 }
 
-fn truncate_chars(value: &str, max_chars: usize) -> String {
-    let mut chars = value.chars();
-    let truncated: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{truncated}...")
-    } else {
-        truncated
-    }
-}
-
-fn bounded_observation_push(
-    observations: &mut Vec<Value>,
-    total_bytes: &mut usize,
-    max_items: usize,
-    max_payload_bytes: usize,
-    obs: Value,
-) -> bool {
-    if observations.len() >= max_items {
-        return false;
-    }
-    let bytes = obs.to_string().len();
-    if *total_bytes + bytes > max_payload_bytes {
-        return false;
-    }
-    *total_bytes += bytes;
-    observations.push(obs);
-    true
-}
-
-fn json_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-}
-
-fn json_count(value: &Value) -> u64 {
-    value
-        .get("count")
-        .or_else(|| value.get("occurrences"))
-        .and_then(Value::as_u64)
-        .unwrap_or(1)
-        .clamp(1, 50)
-}
-
-fn insert_bounded_json_string(target: &mut Map<String, Value>, payload: &Value, key: &str) {
-    if let Some(value) = json_str(payload, key) {
-        target.insert(key.to_owned(), Value::String(truncate_chars(value, 512)));
-    }
-}
-
-fn insert_json_number(target: &mut Map<String, Value>, payload: &Value, key: &str) {
-    if let Some(value) = payload.get(key).filter(|value| value.is_number()) {
-        target.insert(key.to_owned(), value.clone());
-    }
-}
-
-fn insert_bounded_string_array(target: &mut Map<String, Value>, payload: &Value, key: &str) {
-    let Some(items) = payload.get(key).and_then(Value::as_array) else {
-        return;
-    };
-    let values = items
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(|item| Value::String(truncate_chars(item, 80)))
-        .take(3)
-        .collect::<Vec<_>>();
-    if !values.is_empty() {
-        target.insert(key.to_owned(), Value::Array(values));
-    }
-}
-
-fn bounded_observation_value(payload: &Value) -> Value {
-    let mut value = Map::new();
-    for key in [
-        "topic",
-        "category",
-        "source",
-        "signature",
-        "timestamp",
-        "last_seen_at",
-        "approved_at",
-        "dispatched_at",
-        "suggested_automation",
-        "outcome_summary",
-    ] {
-        insert_bounded_json_string(&mut value, payload, key);
-    }
-    for key in [
-        "count",
-        "occurrences",
-        "weight",
-        "score",
-        "evidence_count",
-        "evidence_age_ms",
-    ] {
-        insert_json_number(&mut value, payload, key);
-    }
-    insert_bounded_string_array(&mut value, payload, "latest_examples");
-    insert_bounded_string_array(&mut value, payload, "examples");
-    Value::Object(value)
-}
-
-fn default_observation_category(source_kind: &str) -> &'static str {
-    match source_kind {
-        "memento_digest" => "memento-hygiene",
-        "release_freshness" => "release-freshness",
-        _ => "routine-candidate",
-    }
-}
-
-fn default_observation_source(source_kind: &str) -> &'static str {
-    match source_kind {
-        "memento_digest" => "memento_digest",
-        "release_freshness" => "precomputed_digest",
-        _ => "precomputed_digest",
-    }
-}
-
 fn include_automation_candidate_card_observations(current_script_ref: Option<&str>) -> bool {
     matches!(
         current_script_ref.map(str::trim),
@@ -237,110 +122,6 @@ fn include_automation_candidate_card_observations(current_script_ref: Option<&st
                 | "monitoring/automation-executor-v2.js"
         )
     )
-}
-
-/// Build one observation item from a `kv_meta` precomputed digest row.
-///
-/// # kv_meta digest ingestion surface contract
-///
-/// **Key format**: `routine_observation:{source_kind}:{topic}`
-///   - `source_kind` maps to a human-readable `source` label (e.g. `memento_digest`,
-///     `release_freshness`). Unknown kinds fall back to `precomputed_digest`.
-///   - `topic` becomes the observation `signature` base when no explicit `signature` field
-///     is present in the payload.
-///
-/// **TTL / expiry**: rows with `expires_at IS NOT NULL AND expires_at <= NOW()` are
-/// excluded by the SQL query in `fetch_recent_run_observations`. Callers must set
-/// `expires_at` in `kv_meta` to control observation lifetime. There is no default TTL —
-/// omitting `expires_at` keeps the row permanently eligible.
-///
-/// **Dedup policy**: `evidence_ref` is set to `kv_meta:{key}`. Because `key` is unique
-/// in `kv_meta`, two rows with the same logical key cannot produce duplicate observations.
-/// The recommender's cross-tick `seen_evidence` map will further prevent re-scoring the
-/// same key within the 25-hour dedup window.
-///
-/// **Payload fields** (all optional, sensible defaults apply):
-/// - `topic` — display name / signature base
-/// - `count` — occurrence count; drives `occurrences` and `weight` (≥5 → weight=2)
-/// - `category` — overrides the source_kind default category
-/// - `source` — overrides the source_kind default source label
-/// - `signature` — explicit signature; defaults to `{category}:{topic}`
-/// - `timestamp` — ISO8601; defaults to now
-/// - `weight` — 1 or 2; auto-set from count if absent
-/// - `latest_examples` / `examples` — string array, up to 3 items kept, each ≤80 chars
-///
-/// The returned observation also carries the original `key` and a bounded,
-/// allowlisted `value` projection so JS routines can match
-/// candidate_review/candidate_approved markers without reverse-parsing
-/// `evidence_ref` or receiving raw kv_meta payloads.
-///
-/// **Role**: this is an internal precomputed digest surface. It is NOT a JS injection
-/// endpoint. Callers must write to `kv_meta` directly (Rust service / maintenance job).
-fn precomputed_observation_from_kv(
-    key: &str,
-    raw_value: Option<&str>,
-    now: DateTime<Utc>,
-) -> Option<Value> {
-    let payload: Value = serde_json::from_str(raw_value?.trim()).ok()?;
-    let suffix = key.strip_prefix("routine_observation:").unwrap_or(key);
-    let (source_kind, key_topic) = suffix
-        .split_once(':')
-        .map(|(kind, topic)| (kind, topic))
-        .unwrap_or((suffix, suffix));
-    let topic = json_str(&payload, "topic").unwrap_or(key_topic);
-    let count = json_count(&payload);
-    let category =
-        json_str(&payload, "category").unwrap_or_else(|| default_observation_category(source_kind));
-    let source =
-        json_str(&payload, "source").unwrap_or_else(|| default_observation_source(source_kind));
-    let signature = json_str(&payload, "signature")
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| format!("{category}:{topic}"));
-    let timestamp = json_str(&payload, "timestamp")
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| now.to_rfc3339());
-    let weight = payload
-        .get("weight")
-        .and_then(Value::as_u64)
-        .unwrap_or_else(|| if count >= 5 { 2 } else { 1 })
-        .clamp(1, 2);
-    let latest_examples = payload
-        .get("latest_examples")
-        .or_else(|| payload.get("examples"))
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|example| truncate_chars(example.trim(), 80))
-                .filter(|example| !example.is_empty())
-                .take(3)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let example_suffix = if latest_examples.is_empty() {
-        String::new()
-    } else {
-        format!("; latest examples: {}", latest_examples.join(" | "))
-    };
-    let summary = truncate_chars(
-        &format!("{topic}: {count} digest signal(s){example_suffix}"),
-        240,
-    );
-    let value = bounded_observation_value(&payload);
-
-    Some(serde_json::json!({
-        "key": key,
-        "value": value,
-        "timestamp": timestamp,
-        "source": source,
-        "category": category,
-        "signature": signature,
-        "summary": summary,
-        "weight": weight,
-        "occurrences": count,
-        "evidence_ref": format!("kv_meta:{key}"),
-    }))
 }
 
 /// Durable PG-backed store for routines and routine_runs.
@@ -545,7 +326,7 @@ impl RoutineStore {
 
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            claimed.push(Self::insert_running_run(&mut tx, candidate, false).await?);
+            claimed.push(Self::insert_scheduled_run(&mut tx, candidate).await?);
         }
 
         tx.commit().await?;
@@ -817,73 +598,6 @@ impl RoutineStore {
         .await
         .map_err(|e| anyhow!("check other running run for routine {routine_id}: {e}"))?;
         Ok(exists.unwrap_or(false))
-    }
-
-    pub async fn metrics(
-        &self,
-        agent_id: Option<&str>,
-        since: Option<DateTime<Utc>>,
-    ) -> Result<RoutineMetrics> {
-        let routine_row = sqlx::query(
-            r#"
-            SELECT
-                COUNT(*)::BIGINT AS routines_total,
-                COUNT(*) FILTER (WHERE status = 'enabled')::BIGINT AS routines_enabled,
-                COUNT(*) FILTER (WHERE status = 'paused')::BIGINT AS routines_paused,
-                COUNT(*) FILTER (WHERE status = 'detached')::BIGINT AS routines_detached
-            FROM routines
-            WHERE ($1::text IS NULL OR agent_id = $1)
-            "#,
-        )
-        .bind(agent_id)
-        .fetch_one(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("load routine metrics: routines: {e}"))?;
-
-        let run_row = sqlx::query(
-            r#"
-            SELECT
-                COUNT(rr.id)::BIGINT AS runs_total,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'running')::BIGINT AS runs_running,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'succeeded')::BIGINT AS runs_succeeded,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'failed')::BIGINT AS runs_failed,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'skipped')::BIGINT AS runs_skipped,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'paused')::BIGINT AS runs_paused,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'interrupted')::BIGINT AS runs_interrupted,
-                COUNT(rr.id) FILTER (
-                    WHERE rr.status IN ('failed', 'interrupted') OR rr.error IS NOT NULL
-                )::BIGINT AS runs_error,
-                AVG(EXTRACT(EPOCH FROM (rr.finished_at - rr.started_at)) * 1000.0)
-                    FILTER (WHERE rr.finished_at IS NOT NULL)::DOUBLE PRECISION AS avg_latency_ms
-            FROM routine_runs rr
-            JOIN routines r ON r.id = rr.routine_id
-            WHERE ($1::text IS NULL OR r.agent_id = $1)
-              AND ($2::timestamptz IS NULL OR rr.created_at >= $2)
-            "#,
-        )
-        .bind(agent_id)
-        .bind(since)
-        .fetch_one(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("load routine metrics: runs: {e}"))?;
-
-        Ok(RoutineMetrics {
-            routines_total: get_i64(&routine_row, "routines_total")?,
-            routines_enabled: get_i64(&routine_row, "routines_enabled")?,
-            routines_paused: get_i64(&routine_row, "routines_paused")?,
-            routines_detached: get_i64(&routine_row, "routines_detached")?,
-            runs_total: get_i64(&run_row, "runs_total")?,
-            runs_running: get_i64(&run_row, "runs_running")?,
-            runs_succeeded: get_i64(&run_row, "runs_succeeded")?,
-            runs_failed: get_i64(&run_row, "runs_failed")?,
-            runs_skipped: get_i64(&run_row, "runs_skipped")?,
-            runs_paused: get_i64(&run_row, "runs_paused")?,
-            runs_interrupted: get_i64(&run_row, "runs_interrupted")?,
-            runs_error: get_i64(&run_row, "runs_error")?,
-            avg_latency_ms: run_row
-                .try_get("avg_latency_ms")
-                .map_err(|e| anyhow!("decode routine metric avg_latency_ms: {e}"))?,
-        })
     }
 
     /// Fetch recent routine and system signals formatted as bounded observation items.
@@ -1650,54 +1364,6 @@ impl RoutineStore {
         kanban_dispatched_obs
     }
 
-    pub async fn fetch_active_routine_automation_inventory(
-        &self,
-        max_items: usize,
-        max_payload_bytes: usize,
-    ) -> Result<Vec<serde_json::Value>> {
-        let limit = (max_items as i64).min(100);
-        let rows = sqlx::query(
-            r#"
-            SELECT script_ref, name, updated_at
-            FROM routines
-            WHERE status <> 'detached'
-            ORDER BY updated_at DESC
-            LIMIT $1
-            "#,
-        )
-        .bind(limit)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("fetch active routine automation inventory: {e}"))?;
-
-        let mut inventory = Vec::with_capacity(rows.len());
-        let mut total_bytes: usize = 0;
-
-        for row in &rows {
-            let script_ref: String = row.try_get("script_ref").unwrap_or_default();
-            let name: String = row.try_get("name").unwrap_or_default();
-            let updated_at: DateTime<Utc> =
-                row.try_get("updated_at").unwrap_or_else(|_| Utc::now());
-
-            let item = serde_json::json!({
-                "pattern_id": format!("{script_ref}:*"),
-                "status": "implemented",
-                "reason": "registered routine",
-                "source_ref": format!("routine:{name}"),
-                "updated_at": updated_at.to_rfc3339(),
-            });
-
-            let bytes = item.to_string().len();
-            if total_bytes + bytes > max_payload_bytes {
-                break;
-            }
-            total_bytes += bytes;
-            inventory.push(item);
-        }
-
-        Ok(inventory)
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub async fn attach_routine(&self, new_routine: NewRoutine) -> Result<RoutineRecord> {
         self.attach_routine_with_execution(new_routine, None, DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT)
@@ -2149,125 +1815,6 @@ impl RoutineStore {
         .await
     }
 
-    /// Pause an enabled routine; already-paused rows are treated as an
-    /// idempotent success so migrated launchd cutover scripts can safely call
-    /// pause after attaching rows that default to paused.
-    ///
-    /// `next_due_at` is preserved on purpose (#2395). Clearing it here makes
-    /// the resume PATCH-semantics meaningless for routines that only have an
-    /// explicit one-shot `next_due_at` (no `schedule`): after pause/resume
-    /// `{}`, the seeding path could not recover `next_due_at` because there
-    /// is no `schedule` to derive it from. While `paused`, the row is
-    /// excluded from `claim_due_runs` (status = 'enabled' guard), so the
-    /// retained timestamp does not cause spurious dispatches.
-    pub async fn pause_routine(&self, routine_id: &str) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routines
-            SET status = 'paused',
-                pause_reason = $2,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status IN ('enabled', 'paused')
-            "#,
-        )
-        .bind(routine_id)
-        .bind(PAUSE_REASON_MANUAL)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("pause routine {routine_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
-    /// Resume a paused routine.
-    ///
-    /// `next_due_at` follows PATCH semantics (#2395):
-    /// - `None` → leave the existing `next_due_at` column untouched (callers
-    ///   that POST `{}` no longer accidentally null the next-fire timestamp
-    ///   and strand the routine).
-    /// - `Some(Some(ts))` → set `next_due_at = ts`.
-    /// - `Some(None)` → explicitly clear `next_due_at` (manual-only routines).
-    pub async fn resume_routine(
-        &self,
-        routine_id: &str,
-        next_due_at: Option<Option<DateTime<Utc>>>,
-    ) -> Result<bool> {
-        let result = match next_due_at {
-            None => {
-                let mut tx = self
-                    .pool
-                    .begin()
-                    .await
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                let row = sqlx::query(
-                    r#"
-                    SELECT schedule, next_due_at
-                    FROM routines
-                    WHERE id = $1
-                      AND status = 'paused'
-                    FOR UPDATE
-                    "#,
-                )
-                .bind(routine_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-
-                let Some(row) = row else {
-                    return Ok(false);
-                };
-
-                let schedule: Option<String> = row
-                    .try_get("schedule")
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                let existing_next_due_at: Option<DateTime<Utc>> = row
-                    .try_get("next_due_at")
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                if resume_without_next_due_is_invalid(schedule.as_deref(), existing_next_due_at) {
-                    return Err(ResumeRoutineRequiresNextDueAt.into());
-                }
-
-                let result = sqlx::query(
-                    r#"
-                    UPDATE routines
-                    SET status = 'enabled',
-                        pause_reason = NULL,
-                        updated_at = NOW()
-                    WHERE id = $1
-                      AND status = 'paused'
-                    "#,
-                )
-                .bind(routine_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                tx.commit()
-                    .await
-                    .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?;
-                result
-            }
-            Some(value) => sqlx::query(
-                r#"
-                UPDATE routines
-                SET status = 'enabled',
-                    pause_reason = NULL,
-                    next_due_at = $2,
-                    updated_at = NOW()
-                WHERE id = $1
-                  AND status = 'paused'
-                "#,
-            )
-            .bind(routine_id)
-            .bind(value)
-            .execute(&*self.pool)
-            .await
-            .map_err(|e| anyhow!("resume routine {routine_id}: {e}"))?,
-        };
-
-        Ok(result.rows_affected() == 1)
-    }
-
     /// Extend the lease for a running routine run.
     ///
     /// Executors must call this periodically while JS execution is active.
@@ -2614,11 +2161,6 @@ fn checkpoint_size_error(
     } else {
         Ok(None)
     }
-}
-
-fn get_i64(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64> {
-    row.try_get(column)
-        .map_err(|e| anyhow!("decode routine metric {column}: {e}"))
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -36,21 +36,15 @@ impl CounterKey {
     }
 }
 
-/// Closed reason categories for permanently unrecoverable relay emissions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RelayPermanentLossReason {
-    DriftStateTtlExpired,
-    DeadPane,
-}
-
-impl RelayPermanentLossReason {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::DriftStateTtlExpired => "drift_state_ttl_expired",
-            Self::DeadPane => "dead_pane",
-        }
+enum_labels!(
+    /// Closed reason categories for permanently unrecoverable relay emissions.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RelayPermanentLossReason {
+        DriftStateTtlExpired => "drift_state_ttl_expired",
+        DeadPane => "dead_pane",
     }
-}
+    pub const fn as_str(self) -> &'static str
+);
 
 /// Atomic counters per `(channel_id, provider)`. All fields use `AtomicU64`.
 #[derive(Debug, Default)]
