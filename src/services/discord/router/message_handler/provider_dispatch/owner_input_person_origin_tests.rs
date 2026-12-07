@@ -11,12 +11,15 @@ async fn http_start_rechecks_after_active_turn_ends_without_a_wake() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let queue = tempfile::tempdir().unwrap();
     let channel = ChannelId::new(7_896_414);
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(channel);
+    let queue = discord::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join("claude/http-start");
+    fs::create_dir_all(&queue).unwrap();
     mailbox
-        .v2_adopt(queue.path().join("queue.json"), "http".into())
+        .v2_adopt(queue.join(format!("{channel}.json")), "http".into())
         .await
         .unwrap();
     assert!(
