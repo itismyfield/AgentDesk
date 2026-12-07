@@ -1,6 +1,8 @@
 //! Unplaced Pending resolution through the production launch, the socket host and the gate's
 //! residue removal, against a server that keeps workspaces, panes and their processes.
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc;
 
 use sqlx::PgPool;
@@ -11,22 +13,26 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
-use crate::config::session_hosts::EndpointMode;
-use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
+use crate::config::{TestEnvVarGuard, session_hosts::EndpointMode};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedOwner, HostedRecord, HostedState,
+    ExpectedExecution, HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
 };
+use crate::domain::provider_auth_profile::ProviderAuthOverlay;
+use crate::services::claude::herdr_turn::{self, AttachRequest, HerdrTurn, HerdrTurnPorts};
+use crate::services::claude_tui::hook_server::HookEvent;
 use crate::services::discord::herdr_terminate::route_tests::{current_thread, in_child, switch};
 use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue};
 use crate::services::herdr_launch::unplaced::{Resolution, Unplaced, resolve_unplaced};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
 };
 use crate::services::herdr_launch::{
     HerdrLaunch, HerdrLaunchCommand, HerdrLaunchOutcome, launch_herdr_session, workspace_marker,
 };
+use crate::services::provider::ProviderKind;
+use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::herdr_for_test::contract::{HerdrTransport, ServerWitness};
 use crate::services::session_host::herdr_for_test::launch_host::tests::*;
 use crate::services::session_host::herdr_for_test::model::HerdrEndpoint;
@@ -41,7 +47,8 @@ use crate::services::session_host::herdr_registry_for_test::{
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within, recv_within};
 use poise::serenity_prelude::ChannelId;
-use tokio::sync::oneshot;
+use tokio::runtime::Handle;
+use tokio::sync::{broadcast, oneshot};
 
 const CHANNEL: u64 = 4_207_563;
 const KEY: &str = "AgentDesk-claude-unplaced";
@@ -80,7 +87,7 @@ struct Herdr {
     shells: HashMap<String, u32>,
     procs: HashMap<u32, Proc>,
     next: u32,
-    lose_create_reply: bool,
+    lose_reply: Option<&'static str>,
     /// Labels arrive as a launch from before the marker sent them.
     bare_labels: bool,
     /// Removal requests are answered but change nothing.
@@ -259,6 +266,19 @@ impl Herdr {
                 let text = params["text"].as_str().unwrap_or("");
                 if let Some(context) = text.strip_prefix("provider ") {
                     self.run(&pane, Path::new(context));
+                } else if let Some(script) = text
+                    .strip_prefix("bash '")
+                    .and_then(|s| s.strip_suffix('\''))
+                {
+                    let script = std::fs::read_to_string(script.replace("'\\''", "'")).unwrap();
+                    let context = script
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("export AGENTDESK_BINDING_CONTEXT='")
+                                .and_then(|value| value.strip_suffix('\''))
+                        })
+                        .unwrap();
+                    self.run(&pane, Path::new(&context.replace("'\\''", "'")));
                 }
                 json!({"type": "ok"})
             }
@@ -357,7 +377,10 @@ impl Rig {
             let (reply, on_input) = {
                 let mut herdr = state.lock().unwrap();
                 let reply = herdr.reply(request);
-                if request["method"] == "workspace.create" && herdr.lose_create_reply {
+                if let Some(method) = herdr.lose_reply
+                    && request["method"] == method
+                {
+                    herdr.lose_reply = None;
                     return Value::Null;
                 }
                 let on_input = (request["method"] == "pane.send_input")
@@ -465,9 +488,8 @@ impl Rig {
 
     /// A launch whose create reply is lost after the server made its pane.
     async fn lost_create(&self, host: &Arc<dyn HerdrLaunchHost>) -> String {
-        self.state().lose_create_reply = true;
+        self.state().lose_reply = Some("workspace.create");
         let outcome = self.launch(host).await;
-        self.state().lose_create_reply = false;
         let Ok(HerdrLaunchOutcome::Indeterminate {
             execution_nonce, ..
         }) = outcome
@@ -596,6 +618,158 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
         assert_eq!((herdr.creates, herdr.inputs), (2, 1));
     }
     rig.end().await;
+}
+
+struct TurnPorts<'a> {
+    rig: &'a Rig,
+    host: Arc<dyn HerdrLaunchHost>,
+    home: &'a Path,
+    before_launch: RefCell<HostedRecord>,
+}
+
+impl HerdrTurnPorts for TurnPorts<'_> {
+    fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
+        Some(self.host.clone())
+    }
+
+    fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
+        // The old row is still visible here, before the next launch installs its Pending.
+        let lookup = Handle::current().block_on(herdr_turn::load(&self.rig.pool, &self.rig.owner));
+        let HostedLookup::Found(row) = lookup else {
+            panic!("{lookup:?}");
+        };
+        self.before_launch.replace(row.record);
+        broadcast::channel(1).1
+    }
+
+    fn attach(&self, _: &AttachRequest<'_>) -> Result<bool, String> {
+        panic!("no SessionStart hook was delivered");
+    }
+
+    fn confirm_bound(
+        &self,
+        _: &HostedOwner,
+        _: &HostedExecution,
+        _: &HerdrTarget,
+    ) -> Result<(), String> {
+        panic!("the scenario starts with a fresh channel");
+    }
+
+    fn auth_overlay(&self, _: &str) -> Result<ProviderAuthOverlay, String> {
+        Ok(ProviderAuthOverlay {
+            home: Some(self.home.to_owned()),
+            ..ProviderAuthOverlay::default_for(ProviderKind::Claude)
+        })
+    }
+
+    fn unplaced_lease(&self, _: &HostedOwner) -> Result<UnplacedLease, String> {
+        let shared = make_shared_data_for_tests();
+        UnplacedLease::try_acquire(shared.as_ref(), ChannelId::new(CHANNEL))
+            .map_err(|_| "transition busy".into())
+    }
+
+    fn owner_port(&self) -> OwnerPort {
+        crate::services::discord::HERDR_OWNER_PORT
+    }
+}
+
+#[test]
+fn unplaced_workspace_setup_reply_loss_recovers_on_the_next_turn_pg() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _runtime = rt.enter();
+    let old_quiet = crate::services::herdr_launch::unplaced::QUIET.replace(Some(Duration::ZERO));
+    let mut failures = Vec::new();
+    for method in ["workspace.report_metadata", "workspace.rename"] {
+        let rig = rt.block_on(Rig::new());
+        let (_dir, cwd) = workdir();
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join("claude");
+        std::fs::write(&claude, "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let binary =
+            TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
+        let ports = TurnPorts {
+            rig: &rig,
+            host: rig.host(),
+            home: home.path(),
+            before_launch: RefCell::new(HostedRecord::Legacy),
+        };
+        let turn = |row: Option<&HostedRecord>| {
+            herdr_turn::execute(
+                HerdrTurn {
+                    pool: &rig.pool,
+                    owner: rig.owner.clone(),
+                    channel_id: CHANNEL,
+                    endpoint: launch_endpoint(&rig.server),
+                    row,
+                    prompt: "hello",
+                    working_dir: cwd.to_str().unwrap(),
+                    session_id: None,
+                    force_fresh: false,
+                    system_prompt: None,
+                    model: None,
+                    hook_endpoint: Some("http://127.0.0.1:1".into()),
+                    cancel: None,
+                },
+                &ports,
+                mpsc::channel().0,
+            )
+            .unwrap_err()
+        };
+        let pending = {
+            rig.state().lose_reply = Some(method);
+            let error = turn(None);
+            assert!(error.contains("Indeterminate"), "{method}: {error}");
+            rt.block_on(rig.record())
+        };
+        assert_eq!(pending.state, HostedState::Pending, "{method}");
+        let (pane, shell) = {
+            let herdr = rig.state();
+            assert_eq!(
+                (herdr.lose_reply, herdr.creates, herdr.inputs),
+                (None, 1, 0),
+                "{method}"
+            );
+            let pane = herdr.workspaces[0].panes[0].clone();
+            let shell = herdr.shells[&pane];
+            assert_eq!(herdr.foreground(&pane), [shell]);
+            (pane, shell)
+        };
+        let row = HostedRecord::Known(pending.clone());
+        let outcome = turn(Some(&row));
+        if !outcome.contains("hook events closed") {
+            failures.push((method, outcome));
+        } else {
+            assert!(
+                matches!(&*ports.before_launch.borrow(), HostedRecord::Known(retired)
+                if retired.state == HostedState::Retired && retired.execution_nonce == pending.execution_nonce),
+                "{method}"
+            );
+            let fresh = rt.block_on(rig.record());
+            assert_ne!(fresh.execution_nonce, pending.execution_nonce, "{method}");
+            assert!(fresh.expected.is_some(), "{method}: {fresh:?}");
+            let herdr = rig.state();
+            assert_eq!(herdr.removed, [pane], "{method}");
+            assert!(!herdr.procs[&shell].alive, "{method}");
+            assert_eq!((herdr.creates, herdr.inputs), (2, 1), "{method}");
+            assert_eq!(
+                herdr.procs.values().filter(|proc| proc.parent != 1).count(),
+                1,
+                "{method}"
+            );
+        }
+        drop(binary);
+        rt.block_on(rig.end());
+    }
+    crate::services::herdr_launch::unplaced::QUIET.set(old_quiet);
+    assert!(
+        failures.is_empty(),
+        "the next turn did not recover: {failures:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
