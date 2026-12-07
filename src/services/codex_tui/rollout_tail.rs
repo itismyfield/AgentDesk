@@ -1,8 +1,7 @@
 mod discovery;
 mod handoff;
 mod options;
-#[cfg(test)]
-pub(crate) use discovery::find_rollout_by_session_id_under;
+pub use discovery::find_rollout_by_session_id_under;
 pub use discovery::{default_codex_home, observe_rollout_turn_state, rollout_file_matches_cwd};
 pub use discovery::{default_codex_sessions_dir, find_rollout_by_session_id};
 use discovery::{latest_rollout_for_cwd_and_session_since, rollout_file_len, same_path};
@@ -657,22 +656,15 @@ fn outcome(state: &RolloutParseState, source_start: u64, path: &Path) -> Rollout
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RolloutFinalizePath {
-    Hook,
-    Envelope,
-    Heuristic,
-}
-
-impl RolloutFinalizePath {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Hook => "hook",
-            Self::Envelope => "envelope",
-            Self::Heuristic => "heuristic",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RolloutFinalizePath {
+        Hook => "hook",
+        Envelope => "envelope",
+        Heuristic => "heuristic",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 fn observe_codex_completion_hooks(
     hook_events: &mut tokio::sync::broadcast::Receiver<

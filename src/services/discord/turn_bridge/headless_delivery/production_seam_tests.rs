@@ -775,3 +775,191 @@ async fn output_origin_delayed_producer_consumer_restore_and_old_format_pg() {
         .is_err()
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn scheduled_routine_final_respects_secretary_quiet_hours_pg() {
+    use crate::domain::bot_role::UtilityBotRole;
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, ProcessBackend};
+    use crate::services::discord::outbound::notification_policy as policy;
+    use crate::services::discord::routine_presentation::RoutinePresentation;
+    use crate::services::discord::shared_state::test_rest;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use adk_engine::services::routines::store::{NewRoutine, RoutineStore};
+    use chrono::{Duration, FixedOffset, TimeZone, Utc};
+    use serde_json::json;
+
+    let (_db, pool) = durable_test_pool("adk_scheduled_routine_final")
+        .await
+        .unwrap();
+    let pool = Arc::new(pool);
+    let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+        pool.clone(),
+        "Asia/Seoul",
+        256 * 1024,
+    );
+    let pg =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some((*pool).clone()));
+    let direct = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    let secretary = 72280700;
+    let thread = 72280702;
+    let mut config = crate::config::Config::default();
+    config.discord.secretary_channels = vec![secretary.to_string()];
+    let discord = Discord::for_channels(&[secretary, thread]).await;
+    let registry = discord.registry().await;
+    let _rest = test_rest::install(
+        registry
+            .utility_bot_http_clone(UtilityBotRole::Notify)
+            .await
+            .unwrap(),
+    );
+    let kst = FixedOffset::east_opt(9 * 3600).unwrap();
+    let scheduled = Some((true, true));
+    let manual = Some((false, true));
+    let unrelated = Some((true, false));
+    let routine = Some("routine");
+    let quiet = (secretary, 23, 0, ProcessBackend);
+    let before_six = (secretary, 5, 59, ClaudeTui);
+    let at_six = (secretary, 6, 0, ProcessBackend);
+    let routine_thread = (thread, 23, 0, ClaudeTui);
+    let cases = [
+        ("scheduled at 23:00", routine, scheduled, quiet, true),
+        (
+            "scheduled tmux at 05:59",
+            routine,
+            scheduled,
+            before_six,
+            true,
+        ),
+        ("scheduled at 06:00", routine, scheduled, at_six, false),
+        (
+            "scheduled in a thread",
+            routine,
+            scheduled,
+            routine_thread,
+            false,
+        ),
+        ("manual run-now", routine, manual, quiet, false),
+        ("human answer", Some("discord"), None, quiet, false),
+        ("wake-watch", Some("system"), None, quiet, false),
+        (
+            "routine metadata for another turn",
+            routine,
+            unrelated,
+            quiet,
+            false,
+        ),
+        ("legacy answer", None, None, quiet, false),
+    ];
+
+    for (index, (body, source, claim, (channel, hour, minute, runtime), silent)) in
+        cases.into_iter().enumerate()
+    {
+        let mut state = test_inflight_state();
+        state.channel_id = channel;
+        state.user_msg_id += index as u64;
+        state.runtime_kind = Some(runtime);
+        state.runtime_kind_unknown_on_disk = false;
+        state.delivery_bot = Some(UtilityBotRole::Notify.alias().into());
+        state.turn_nonce = Some(format!("quiet-hours-{index}"));
+        let turn_id = format!("discord:{channel}:{}", state.user_msg_id);
+        let metadata = if let Some((due, owns_turn)) = claim {
+            let routine = store
+                .attach_routine(NewRoutine {
+                    agent_id: None,
+                    fallback_agent_id: None,
+                    max_retries: None,
+                    script_ref: "fixture.js".into(),
+                    name: body.into(),
+                    status: None,
+                    execution_strategy: "fresh".into(),
+                    schedule: None,
+                    next_due_at: due.then(|| Utc::now() - Duration::minutes(1)),
+                    checkpoint: None,
+                    discord_thread_id: (channel == thread).then(|| thread.to_string()),
+                    timeout_secs: None,
+                })
+                .await
+                .unwrap();
+            let run = if due {
+                store.claim_due_runs(1).await.unwrap().pop().unwrap()
+            } else {
+                store.claim_run_now(&routine.id).await.unwrap().unwrap()
+            };
+            let owner_id = state.user_msg_id + u64::from(!owns_turn) * 100;
+            let owned_turn = format!("discord:{channel}:{owner_id}");
+            let result = json!({"channel_id": channel.to_string(), "provider": "claude"});
+            assert!(
+                store
+                    .mark_agent_turn_started(
+                        &run.run_id,
+                        &owned_turn,
+                        Some(result),
+                        "fixture",
+                        "primary",
+                    )
+                    .await
+                    .unwrap()
+            );
+            Some(json!({
+                "routine_id": routine.id,
+                "routine_run_id": run.run_id,
+                "turn_id": turn_id,
+                "parent_channel_id": secretary.to_string(),
+            }))
+        } else {
+            None
+        };
+        state.routine_presentation =
+            RoutinePresentation::at_start(&ProviderKind::Claude, source, false);
+        state
+            .routine_presentation
+            .pin_scheduled_start(Some(&pool), metadata.as_ref(), &turn_id)
+            .await;
+        let state: InflightTurnState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        let id = enqueued_id(enqueue_headless_turn_row_for_test(&pg, &state, None, body).await);
+        let at = kst
+            .with_ymd_and_hms(2026, 12, 5, hour, minute, 0)
+            .unwrap()
+            .to_utc();
+        let worker = drain_message_outbox_once(&pool, &registry, "quiet-hours-worker");
+        assert_eq!(
+            await_within(policy::pinned(&config, at, worker), WAIT_CAP).await,
+            1
+        );
+        let status: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(status, "sent", "{body}");
+
+        let send = enqueue_headless_delivery(assemble_headless_delivery_arguments(
+            &state,
+            HeadlessDeliveryInputs {
+                shared: &direct,
+                channel_id: ChannelId::new(channel),
+                owning_user_msg_id: Some(MessageId::new(state.user_msg_id)),
+                session_key: None,
+                provider: &ProviderKind::Claude,
+                content: body,
+                cancel_token: None,
+            },
+        ));
+        let delivered = await_within(policy::pinned(&config, at, send), WAIT_CAP).await;
+        assert!(
+            matches!(delivered, HeadlessDeliveryOutcome::Delivered),
+            "{body}: {delivered:?}"
+        );
+        let posts = discord.posts();
+        assert_eq!(posts.len(), 2 * (index + 1), "{body}");
+        for ((_, request), route) in posts[2 * index..].iter().zip(["outbox", "direct"]) {
+            assert_eq!(request["content"], body, "{route}");
+            let flags = request["flags"].as_u64().unwrap_or(0);
+            let suppression = poise::serenity_prelude::MessageFlags::SUPPRESS_NOTIFICATIONS.bits();
+            assert_eq!(flags & suppression != 0, silent, "{body} via {route}");
+        }
+    }
+}

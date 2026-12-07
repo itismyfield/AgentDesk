@@ -755,11 +755,11 @@ fn site(config: &Config, selects: bool) -> Result<(Site, Option<String>)> {
 }
 
 pub fn install(config: &Config) -> Result<()> {
-    crate::services::session_host::surface_policy::install_policy_channel(
-        super::cutover::policy_channel,
-    );
     crate::services::session_host::surface_policy::install_relation(super::cutover::relation);
+    #[cfg(unix)]
+    super::cutover::install_first_claude_writer_end_policy();
     let candidate = BootChannels::validate(config)?;
+    super::writer::host::install_fresh_start_checks();
     let installed = match BOOT.get() {
         Some(installed) => installed,
         None => {

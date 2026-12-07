@@ -3,7 +3,7 @@
 ## Summary
 
 - `policy_tick_loop` is already isolated from the main server runtime on this branch. `src/server/worker_registry/registry.rs` (`start_worker`, `"policy-tick"` thread) starts a dedicated OS thread and builds a `current_thread` Tokio runtime only for policy ticks.
-- The `#735` code change still matters because `src/server/mod.rs` (`policy_tick_loop`, `fire_tick_hook_by_name_with_timeout`, `POLICY_TICK_HOOK_TIMEOUT`) now runs each tick hook through `spawn_blocking`, adds a 5s timeout, and skips overlap while a timed-out hook is still finishing.
+- The loop in `src/server/policy_tick.rs` (`policy_tick_loop`) uses the hook runner in `src/server/mod.rs` (`fire_tick_hook_by_name_with_timeout`, `POLICY_TICK_HOOK_TIMEOUT`). The runner uses `spawn_blocking`, applies a 5s timeout, and skips overlapping hook executions while a timed-out hook is still finishing.
 - Local baseline profiling on `2026-04-17` with the real repository policy files and an empty test DB measured:
   - `OnTick1min`: `5ms`
   - `OnTick5min`: `7ms`

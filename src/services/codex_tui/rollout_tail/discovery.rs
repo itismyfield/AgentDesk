@@ -51,10 +51,7 @@ pub fn find_rollout_by_session_id(session_id: &str) -> Option<PathBuf> {
     find_rollout_by_session_id_under(&sessions_dir, session_id)
 }
 
-pub(crate) fn find_rollout_by_session_id_under(
-    sessions_dir: &Path,
-    session_id: &str,
-) -> Option<PathBuf> {
+pub fn find_rollout_by_session_id_under(sessions_dir: &Path, session_id: &str) -> Option<PathBuf> {
     if !test_sessions_directory_admitted(sessions_dir) {
         return None;
     }

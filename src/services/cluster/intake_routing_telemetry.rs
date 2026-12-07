@@ -8,116 +8,65 @@ use super::intake_routing_config::OwnerAuthorityChannelOptIn;
 
 static RECENT_DECISION_COUNT: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IntakeRoutingReasonCode {
-    HookDisabled,
-    DisabledButPreferenceSet,
-    NoAgentForChannel,
-    AgentHasNoPreference,
-    NoEligibleWorker,
-    LeaderIsOnlyEligible,
-    AgentDefaultIsLeader,
-    DependencyFallback,
-    NodeOverrideIsLeader,
-    NodeOverrideRoutingDisabled,
-    LiveOwnerLocal,
-    LiveOwnerForeign,
-    NoOwnerTargetSelected,
-    DuplicateMessage,
-    OpenRouteDeferred,
-    OwnerLookupFailed,
-    StaleSessionOwners,
-    ConflictingLiveSessionOwners,
-    OwnerProtocolIncompatible,
-    OverrideUnavailable,
-    NonPortableAttachmentForeignOwner,
-    NonPortableAttachmentRoutedTarget,
-    AttachmentUnavailable,
-    RoutingDependencyFailed,
-    RemoteOWriter,
-}
-
-impl IntakeRoutingReasonCode {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::HookDisabled => "hook_disabled",
-            Self::DisabledButPreferenceSet => "disabled_but_preference_set",
-            Self::NoAgentForChannel => "no_agent_for_channel",
-            Self::AgentHasNoPreference => "agent_has_no_preference",
-            Self::NoEligibleWorker => "no_eligible_worker",
-            Self::LeaderIsOnlyEligible => "leader_is_only_eligible",
-            Self::AgentDefaultIsLeader => "agent_default_is_leader",
-            Self::DependencyFallback => "dependency_fallback",
-            Self::NodeOverrideIsLeader => "node_override_is_leader",
-            Self::NodeOverrideRoutingDisabled => "node_override_routing_disabled",
-            Self::LiveOwnerLocal => "live_owner_local",
-            Self::LiveOwnerForeign => "live_owner_foreign",
-            Self::NoOwnerTargetSelected => "no_owner_target_selected",
-            Self::DuplicateMessage => "duplicate_message",
-            Self::OpenRouteDeferred => "open_route_deferred",
-            Self::OwnerLookupFailed => "owner_lookup_failed",
-            Self::StaleSessionOwners => "stale_session_owners",
-            Self::ConflictingLiveSessionOwners => "conflicting_live_session_owners",
-            Self::OwnerProtocolIncompatible => "owner_protocol_incompatible",
-            Self::OverrideUnavailable => "override_unavailable",
-            Self::NonPortableAttachmentForeignOwner => "nonportable_attachment_foreign_owner",
-            Self::NonPortableAttachmentRoutedTarget => "nonportable_attachment_routed_target",
-            Self::AttachmentUnavailable => "attachment_unavailable",
-            Self::RoutingDependencyFailed => "routing_dependency_failed",
-            Self::RemoteOWriter => "remote_o_writer",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum IntakeRoutingReasonCode {
+        HookDisabled => "hook_disabled",
+        DisabledButPreferenceSet => "disabled_but_preference_set",
+        NoAgentForChannel => "no_agent_for_channel",
+        AgentHasNoPreference => "agent_has_no_preference",
+        NoEligibleWorker => "no_eligible_worker",
+        LeaderIsOnlyEligible => "leader_is_only_eligible",
+        AgentDefaultIsLeader => "agent_default_is_leader",
+        DependencyFallback => "dependency_fallback",
+        NodeOverrideIsLeader => "node_override_is_leader",
+        NodeOverrideRoutingDisabled => "node_override_routing_disabled",
+        LiveOwnerLocal => "live_owner_local",
+        LiveOwnerForeign => "live_owner_foreign",
+        NoOwnerTargetSelected => "no_owner_target_selected",
+        DuplicateMessage => "duplicate_message",
+        OpenRouteDeferred => "open_route_deferred",
+        OwnerLookupFailed => "owner_lookup_failed",
+        StaleSessionOwners => "stale_session_owners",
+        ConflictingLiveSessionOwners => "conflicting_live_session_owners",
+        OwnerProtocolIncompatible => "owner_protocol_incompatible",
+        OverrideUnavailable => "override_unavailable",
+        NonPortableAttachmentForeignOwner => "nonportable_attachment_foreign_owner",
+        NonPortableAttachmentRoutedTarget => "nonportable_attachment_routed_target",
+        AttachmentUnavailable => "attachment_unavailable",
+        RoutingDependencyFailed => "routing_dependency_failed",
+        RemoteOWriter => "remote_o_writer",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OwnerResolutionCode {
-    NotEvaluated,
-    NoOwner,
-    LiveLocal,
-    LiveForeign,
-    Failed,
-    Stale,
-    Conflicting,
-    Incompatible,
-}
-
-impl OwnerResolutionCode {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::NotEvaluated => "not_evaluated",
-            Self::NoOwner => "no_owner",
-            Self::LiveLocal => "live_local",
-            Self::LiveForeign => "live_foreign",
-            Self::Failed => "failed",
-            Self::Stale => "stale",
-            Self::Conflicting => "conflicting",
-            Self::Incompatible => "incompatible",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum OwnerResolutionCode {
+        NotEvaluated => "not_evaluated",
+        NoOwner => "no_owner",
+        LiveLocal => "live_local",
+        LiveForeign => "live_foreign",
+        Failed => "failed",
+        Stale => "stale",
+        Conflicting => "conflicting",
+        Incompatible => "incompatible",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PreferredLabelMatchCode {
-    NotEvaluated,
-    NoPreference,
-    MatchedWorker,
-    LeaderOnly,
-    NoEligibleWorker,
-    LookupFailed,
-}
-
-impl PreferredLabelMatchCode {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::NotEvaluated => "not_evaluated",
-            Self::NoPreference => "no_preference",
-            Self::MatchedWorker => "matched_worker",
-            Self::LeaderOnly => "leader_only",
-            Self::NoEligibleWorker => "no_eligible_worker",
-            Self::LookupFailed => "lookup_failed",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum PreferredLabelMatchCode {
+        NotEvaluated => "not_evaluated",
+        NoPreference => "no_preference",
+        MatchedWorker => "matched_worker",
+        LeaderOnly => "leader_only",
+        NoEligibleWorker => "no_eligible_worker",
+        LookupFailed => "lookup_failed",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct IntakeRoutingTelemetry<'a> {

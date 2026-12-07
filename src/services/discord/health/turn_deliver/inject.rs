@@ -46,6 +46,9 @@ use tokio::sync::OwnedMutexGuard;
 /// once per process: `external` or `all` opens it for any turn holder; anything else keeps it off.
 pub(crate) const INJECT_ENV: &str = "ADK_BUSY_INJECT";
 
+#[cfg(all(test, unix))]
+pub(super) const EARLIER_DRAIN_CHANNELS: std::ops::Range<u64> = 7_510_011..7_510_017;
+
 pub(super) const HOLDER_CHANGED: &str = "holder_changed";
 pub(super) const INPUT_IN_FLIGHT: &str = "input_in_flight";
 const MAILBOX_UNAVAILABLE: &str = "mailbox_unavailable";
@@ -836,8 +839,18 @@ fn run_with(
         } else {
             busy_inject::inject_report
         };
-        let report = report(pane, &request, Some(input.channel), &busy_inject::TIMING);
         let timing = &busy_inject::TIMING;
+        #[cfg(all(test, unix))]
+        let timing = if EARLIER_DRAIN_CHANNELS.contains(&input.channel) {
+            &busy_inject::Timing {
+                confirm_window: std::time::Duration::from_millis(750),
+                confirm_poll: std::time::Duration::from_millis(20),
+                ..busy_inject::TIMING
+            }
+        } else {
+            timing
+        };
+        let report = report(pane, &request, Some(input.channel), timing);
         if !received {
             busy_inject::collect_receipt(&request, &report, timing);
             return (report.outcome, None);

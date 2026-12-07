@@ -22,7 +22,7 @@ ENTRIES = {}
 # "*" pins a whole file.
 PROTECTED = {
     'src/cli/dcserver.rs': {'handle_dcserver': 'd88a701b14aa10cedff0244503cb506a2d75ac1f4ed1d43769c48ca72d8c44fc'},
-    'src/services/discord/runtime_bootstrap.rs': {'run_bot': 'e9973759ed51fef99ff1d5a5077a9c506ba2f808868e504e0bd2a8deb441a1a7',
+    'src/services/discord/runtime_bootstrap.rs': {'run_bot': 'dad345ecc095d454a29b56e7afab23525c5ab5a9783e7969b8a5cbfcc5062cd5',
         'start_standby_runtime': 'fe2e996b7e5fa48866d44cf039ba3d975dd5fbd15fceac68309f5db2b1cd3b6d'},
     'src/services/discord/inflight/removal/boot_reaper.rs': {
         'run_once': '6364c6e13da83bbf08092a6460de03dda10281c0af81b5f1293ab51b3ace9858',
@@ -32,7 +32,7 @@ PROTECTED = {
         'reap_inflight_rows_after_preparation': 'bdc7ef941ae4f3b7da82e5bc40089fcab821d5f521e72729425c6bee078af36f'},
     'src/services/discord/tui_direct_pending_start/turn_retirement.rs': {'confirm_at_boot': '53c1e84d73a6cfd3aa95d1c1c62b525d4e86528fb759bb5cf577b190df8bb1b3'},
     'src/services/discord/runtime_bootstrap/o_writer_host.rs': {'adopted': '0fe2f48e1465b84da5a3b7155df25e012efc1510762c78a4c61ae55ea48f2a23'},
-    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_with_options': '9b1941c68fbccbae025757bad83741e2ad52e756571039fdd1cdea7028bdda86'}}
+    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_with_options': '677c88412ba2c0cb46eeb4fcb758ef9476ede5bdb65d159daadeccc654ce7c63'}}
 SYMBOL = re.compile(r"\b(?:Boot(?:Cohort|Slot|Publication|WorkOnce|Roster|Bot|Selection|Result|RetirementHealth)|boot_retirement|boot_status|install_process|wait_released|publish_with)\b")
 # The deleted RETIRED gate (#6325 23C): any production return of its owner or readers fails.
 RETIRED_GATE = re.compile(r"\b(?:legacy_supervision|legacy_retired|retired_in|RetiredForTest)\b")

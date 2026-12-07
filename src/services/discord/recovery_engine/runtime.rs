@@ -902,7 +902,7 @@ mod released_episode_mint_fence_tests {
             ProviderKind::Claude,
             channel_id,
             Some("adk-cc".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_100,
             9_100_088_143_992_270_773,
             9_100_088_143_992_270_774,
             "restored session prompt".to_string(),
