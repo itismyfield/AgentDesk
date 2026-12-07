@@ -41,13 +41,7 @@ pub enum ComposerContent {
 }
 
 /// Reads the compact composer anchored by the current footer at the bottom of a Herdr capture.
-pub fn active_composer_content_in_pane(pane: &str) -> ComposerContent {
-    let plain = super::strip_ansi_escape_sequences(pane);
-    if super::pane_has_codex_active_turn_in_pane(&plain)
-        || super::pane_has_codex_interactive_modal_in_pane(&plain)
-    {
-        return ComposerContent::Unread;
-    }
+pub(super) fn compact_content(pane: &str, plain: &str) -> ComposerContent {
     let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
     let shown: Vec<usize> = (0..lines.len())
         .rev()
