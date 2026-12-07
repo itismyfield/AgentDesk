@@ -2248,7 +2248,7 @@ need not match ordinary LoC churn.
 - `src/services/settings.rs` (giant review surface) — settings domain service extracted from
   the route layer in #1519. Keep follow-up changes bugfix-only unless the file
   is split further.
-- `src/services/routines/{store.rs (2844), migrated.rs (1286),
+- `src/services/routines/{store.rs (1419), migrated.rs (1286),
   discord_log.rs (1344), agent_executor.rs (1044)}` — durable routine storage,
   migrated launchd validation, Discord notification plumbing, and agent
   execution are the canonical scheduled JS routine surfaces. Split focused

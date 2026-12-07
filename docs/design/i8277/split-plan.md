@@ -132,6 +132,9 @@ main에 이미 들어갔는지 역적용(`git apply --check -R`)으로 갈랐다
 
 **조각 S8a(시험·관측), S8b(lifecycle·runs)**. PR #8291(#8219)이 착지한 뒤에 시작한다.
 
+S8b에서 종료 결과를 구성하는 메서드 8개를 `store/terminal_outcomes.rs`로 분리했다.
+6개 모듈을 통합한 뒤 `src/services/routines/store.rs`는 제품 코드 743줄이다.
+
 ### 10. `src/config.rs` — 3,006 (inline 시험 약 900) · adapter(DTO는 vocabulary) · #7353 S4와 조정
 
 - inline 시험 모듈 7개 → 같은 이름의 child 시험 파일. 시험 env lock(2767–2970) →
