@@ -90,12 +90,9 @@ mod session_relay_sink;
 #[cfg(unix)]
 pub(crate) use session_relay_sink::journal::append_exact_metadata;
 #[cfg(all(test, unix))]
-pub(crate) use session_relay_sink::journal::install_exact_append;
+pub(crate) use session_relay_sink::journal::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
 #[cfg(all(test, unix))]
-pub(crate) use session_relay_sink::journal::{
-    exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt,
-    exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged,
-};
+pub(crate) use session_relay_sink::journal::install_exact_append;
 mod sidecar_interaction;
 // #2011 Phase 5.3: standalone JSONL → Discord relay loop on cluster-standby nodes (leader uses tmux_watcher's relay path).
 #[cfg(all(test, unix))]
@@ -225,10 +222,6 @@ mod tui_prompt_relay;
 use adk_discord::services::discord::turn_bridge;
 use adk_discord::services::discord::turn_finalizer;
 pub(crate) use adk_runtime::services::discord::replay_policy;
-#[cfg(all(test, unix))]
-pub(crate) use tmux::commit_codex_watcher_restore_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use tmux::commit_codex_watcher_restore_to_empty_registry_for_tests;
 #[cfg(all(test, unix))]
 pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
 #[cfg(unix)]
@@ -495,8 +488,6 @@ use mailbox_ops::mailbox_restart_drain_all;
 use mailbox_ops::mailbox_snapshot;
 use mailbox_ops::mailbox_try_start_turn;
 use mailbox_ops::mailbox_try_start_turn_kinded;
-#[cfg(test)]
-use mailbox_ops::maybe_schedule_catch_up_retry_after_queue_drain;
 pub(crate) use mailbox_ops::record_turn_stop_tombstone;
 
 use adk_discord::services::discord::mailbox_stop;
@@ -523,12 +514,5 @@ use queue_dispatch::kickoff::kickoff_idle_queue_channel;
 use queue_dispatch::kickoff::kickoff_idle_queues;
 
 use discord_io::{check_auth, check_owner, rate_limit_wait, try_handle_pending_dm_reply};
-
-#[cfg(test)]
-pub(crate) use recovery_engine::{codex_rebind_spawn_for_tests, codex_restart_output_for_tests};
-#[cfg(all(test, unix))]
-pub(crate) use tmux::tmux_output_stream::{
-    codex_native_read_for_tests, codex_source_witness_present_for_tests,
-};
 
 pub(super) use adk_discord::services::discord::routine_presentation;
