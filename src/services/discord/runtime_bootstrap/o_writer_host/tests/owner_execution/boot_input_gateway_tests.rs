@@ -686,7 +686,6 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
                     .with_max_level(tracing::Level::INFO)
                     .with_ansi(false)
                     .finish();
-                let _trace = tracing::subscriber::set_default(subscriber);
                 prepare_gateway(f).await;
                 let provider = ProviderKind::Claude;
                 let channel = serenity::ChannelId::new(f.channel);
@@ -897,11 +896,15 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                     1
                 );
                 assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
+                // An uncached home query times out during Parse, before the proxy sees
+                // Execute. The preceding turn receipt lookup marks each owner admission.
                 let attempts = || {
                     proxy
                         .executions()
                         .iter()
-                        .filter(|sql| sql.starts_with("SELECT mode, home_instance_id"))
+                        .filter(|sql| {
+                            sql.starts_with("SELECT EXISTS(SELECT 1 FROM turns WHERE turn_id")
+                        })
                         .count()
                 };
                 poll_within(
