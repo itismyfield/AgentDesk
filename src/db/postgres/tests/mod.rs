@@ -439,6 +439,7 @@ fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Config {
         name: "PG Agent".to_string(),
         name_ko: Some("피지 에이전트".to_string()),
         provider: "codex".to_string(),
+        claude: Default::default(),
         channels: crate::config::AgentChannels::new()
             .with("codex", crate::config::AgentChannel::from("pg-agent-cdx")),
         peer_keywords: Vec::new(),
@@ -1445,6 +1446,7 @@ async fn postgres_startup_reseed_migrates_legacy_openclaw_agent_ids() {
         name: "Maker".to_string(),
         name_ko: Some("뚝딱이".to_string()),
         provider: "codex".to_string(),
+        claude: Default::default(),
         channels: crate::config::AgentChannels::new()
             .with("codex", crate::config::AgentChannel::from("maker-cdx")),
         peer_keywords: Vec::new(),
@@ -1558,6 +1560,7 @@ async fn postgres_startup_reseed_preserves_configured_legacy_openclaw_agent_id()
             name: "Maker".to_string(),
             name_ko: None,
             provider: "codex".to_string(),
+            claude: Default::default(),
             channels: crate::config::AgentChannels::new()
                 .with("codex", crate::config::AgentChannel::from("maker-cdx")),
             peer_keywords: Vec::new(),
@@ -1573,6 +1576,7 @@ async fn postgres_startup_reseed_preserves_configured_legacy_openclaw_agent_id()
             name: "Legacy Maker".to_string(),
             name_ko: None,
             provider: "codex".to_string(),
+            claude: Default::default(),
             channels: crate::config::AgentChannels::new()
                 .with("codex", crate::config::AgentChannel::from("legacy-cdx")),
             peer_keywords: Vec::new(),

@@ -4,6 +4,8 @@ use super::*;
 const CACHE_BUSY: &str = "native control cache busy";
 const HISTORY_BUSY: &str = "native control history busy";
 const PUBLICATION_BUSY: &str = "native control publication busy";
+const CONTROL_CANDIDATE_UNCONFIRMED: &str = "native control candidate durability unconfirmed";
+const CONTROL_UNCONFIRMED: &str = "native control durability unconfirmed";
 use crate::services::discord::runtime_store::{
     AtomicWriteContext,
     durable_publish::{self, FlushStatus},
@@ -66,6 +68,22 @@ impl Intent {
 }
 
 impl Registry {
+    /// A nonblocking control operation can be tried again when the contended lock is free.
+    pub fn is_native_control_busy(error: &str) -> bool {
+        matches!(error, CACHE_BUSY | HISTORY_BUSY | PUBLICATION_BUSY)
+    }
+
+    /// A candidate can become durable at the same read revision.
+    pub fn is_native_publication_unconfirmed(error: &str) -> bool {
+        matches!(
+            error,
+            CANDIDATE_UNCONFIRMED
+                | PUBLICATION_UNCONFIRMED
+                | CONTROL_CANDIDATE_UNCONFIRMED
+                | CONTROL_UNCONFIRMED
+        )
+    }
+
     pub fn same_control_registry(&self, other: &Self) -> bool {
         self.path == other.path
     }
@@ -189,7 +207,7 @@ impl Registry {
         loop {
             match self.try_native_not_sent(namespace, ticket) {
                 Err(error)
-                    if [CACHE_BUSY, HISTORY_BUSY, PUBLICATION_BUSY].contains(&error.as_str())
+                    if Self::is_native_control_busy(&error)
                         && tokio::time::Instant::now() < deadline =>
                 {
                     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -326,7 +344,7 @@ impl Registry {
                     if status.is_ok() {
                         *pending = old.map(|raw| (raw, candidate));
                     }
-                    Err("history publication unconfirmed; preserve registration".into())
+                    Err(PUBLICATION_UNCONFIRMED.into())
                 }
             }
         })
@@ -348,18 +366,14 @@ impl Registry {
             .map_err(|e| e.to_string())?;
         lock.try_lock().map_err(|_| HISTORY_BUSY)?;
         let mut pending = try_mutex(&self.pending, PUBLICATION_BUSY)?;
-        self.refresh_transaction_cache(
-            &mut cached,
-            &mut pending,
-            "native control candidate durability unconfirmed",
-        )?;
+        self.refresh_transaction_cache(&mut cached, &mut pending, CONTROL_CANDIDATE_UNCONFIRMED)?;
         apply(&mut cached, &mut pending)
     }
 
     fn confirm_native_durability(&self) -> Result<(), String> {
         let context = AtomicWriteContext::new("injected_frames_v2");
         if durable_publish::retry_published_status(&self.path, context) != FlushStatus::Flushed {
-            return Err("native control durability unconfirmed".into());
+            return Err(CONTROL_UNCONFIRMED.into());
         }
         Ok(())
     }

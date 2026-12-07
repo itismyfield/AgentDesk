@@ -83,3 +83,8 @@ pub(super) fn lock_sidecar(
         lock_path.display()
     )))
 }
+
+/// Opens or creates a lock sidecar, preserving any existing contents.
+pub fn open_lock_sidecar(path: &Path) -> Result<fs::File, String> {
+    open_sidecar(path, true).map_err(|error| error.to_string())
+}

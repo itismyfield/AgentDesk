@@ -101,26 +101,21 @@ impl DispatchProfile {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SharedPromptProfile {
-    Full,
-    ReviewLite,
-    Headless,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum SharedPromptProfile {
+        Full => "full",
+        ReviewLite => "review-lite",
+        Headless => "headless",
+    }
+    const fn as_str(self) -> &'static str
+);
 
 impl SharedPromptProfile {
     const fn for_dispatch(profile: DispatchProfile) -> Self {
         match profile {
             DispatchProfile::ReviewLite => Self::ReviewLite,
             DispatchProfile::Full | DispatchProfile::Lite => Self::Full,
-        }
-    }
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Full => "full",
-            Self::ReviewLite => "review-lite",
-            Self::Headless => "headless",
         }
     }
 }

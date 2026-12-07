@@ -33,23 +33,18 @@ impl HeadlessTurnStartOutcome {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HeadlessTurnStartStatus {
-    // Owner admission stays dormant until its production ingress is wired.
-    Accepted,
-    Started,
-    Consumed,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum HeadlessTurnStartStatus {
+        // Owner admission stays dormant until its production ingress is wired.
+        Accepted => "accepted",
+        Started => "started",
+        Consumed => "consumed",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl HeadlessTurnStartStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Accepted => "accepted",
-            Self::Started => "started",
-            Self::Consumed => "consumed",
-        }
-    }
-
     pub fn is_accepted(self) -> bool {
         match self {
             Self::Accepted => true,

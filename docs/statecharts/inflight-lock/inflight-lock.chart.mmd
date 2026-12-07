@@ -1,0 +1,35 @@
+stateDiagram-v2
+    state "Unix inflight 잠금" as InflightLock {
+        state "sidecar 열기" as Opening
+        state "파일을 연 상태" as Opened
+        state "잠금 해제 대기" as Waiting
+        state "파일을 잠근 상태" as Locked
+        state "장치와 inode 일치 확인" as Verified
+        state "이전 핸들 닫음" as Rejected
+        state "guard 반환" as Held
+        state "경합 반환" as Contended
+        state "I/O 오류 반환" as IoError
+        state "시도 상한 오류 반환" as Exhausted
+        [*] --> Opening
+        Opening --> Opened: 파일을 열거나 생성
+        Opened --> Waiting: 차단 호출에서 경합
+        Opened --> Contended: 비차단 호출에서 WouldBlock
+        Opened --> Locked: 배타 잠금 성공
+        Waiting --> Locked: 기존 보유자가 잠금 해제
+        Locked --> Verified: 파일과 경로의 장치와 inode 일치
+        Locked --> Rejected: 경로가 교체되거나 사라짐
+        Rejected --> Opening: 시도가 남음
+        Rejected --> Exhausted: 여덟 번째 불일치
+        Verified --> Held: 같은 핸들을 guard에 담음
+        Held --> [*]: guard 해제
+        Opening --> IoError: 열기 또는 부모 경로 준비 오류
+        Opened --> IoError: 잠금 I/O 오류
+        Waiting --> IoError: 대기 중 잠금 I/O 오류
+        Locked --> IoError: 메타데이터 조회 I/O 오류
+        --
+        state "sidecar 경로에 파일 있음" as Present
+        state "sidecar 경로에 파일 없음" as Missing
+        [*] --> Present
+        Present --> Missing: 외부에서 삭제
+        Missing --> Present: 외부 재생성 또는 호출자가 생성
+    }
