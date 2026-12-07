@@ -435,6 +435,16 @@ type Claim = (
     String,
 );
 
+/// A fresh routine claimed for the real launcher: headless, or null-mode with its saved thread.
+async fn routine_claim(
+    fixture: &Fixture,
+    headless: bool,
+    thread: Option<ChannelId>,
+    retries: i32,
+) -> Claim {
+    routine_claim_with(fixture, headless, thread, (retries, None)).await
+}
+
 /// The same claim with its failure policy: `(max retries, fallback agent)`.
 async fn routine_claim_with(
     fixture: &Fixture,
@@ -511,6 +521,17 @@ async fn attach_routine(
         .await
         .unwrap();
     (store, attached)
+}
+
+/// `(status, retry_count, result status)` of a run.
+async fn run_state(fixture: &Fixture, run: &str) -> (String, i32, Option<String>) {
+    sqlx::query_as(
+        "SELECT status, retry_count, result_json ->> 'status' FROM routine_runs WHERE id = $1",
+    )
+    .bind(run)
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap()
 }
 
 /// The channel's session rows, whole.
