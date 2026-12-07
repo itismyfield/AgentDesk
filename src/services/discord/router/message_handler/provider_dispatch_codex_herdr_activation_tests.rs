@@ -1,7 +1,5 @@
 use super::super::*;
-use crate::services::provider::cancel_token_claude_interrupt::{
-    HERDR_CANCEL_OVERRIDE, herdr_cancel_enabled,
-};
+use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
 use crate::services::provider::herdr_before_start::{ExitDecision, seal_exit};
 
 /// The live config with the Escape switch on, restored when dropped.
