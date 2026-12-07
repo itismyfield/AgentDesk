@@ -777,7 +777,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         "expected PostgreSQL lock_not_available (55P03), got: {err}"
     );
     lock_tx.rollback().await.unwrap();
-    locker.close().await;
 
     crate::db::discord_audit::publish_pending(&restarted, None)
         .await
@@ -789,8 +788,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .fetch_all(&restarted)
     .await
     .unwrap();
-    restarted.close().await;
-    rig.finish().await;
 
     let mut expected = vec![
         (
@@ -814,6 +811,154 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     ];
     expected.sort_by(|a, b| a.1.cmp(&b.1));
     assert_eq!(rows, expected);
+
+    // Stale channel/partial spool entries must not overwrite session/partial in pending or audit_logs.
+    let owner = OWNER.to_string();
+    let partial = serde_json::json!({"command": "/clear", "outcome": "partial"});
+    let cleared = serde_json::json!({"command": "/clear", "outcome": "cleared"});
+    crate::db::discord_audit::stage(
+        &restarted,
+        crate::db::discord_audit::Event {
+            key: "reset:partial-published",
+            entity_type: "session",
+            entity_id: "sess-partial-published",
+            action: "reset",
+            actor: &owner,
+            detail: partial.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    crate::db::discord_audit::publish_pending(&restarted, Some("reset:partial-published"))
+        .await
+        .unwrap();
+    crate::db::discord_audit::stage(
+        &restarted,
+        crate::db::discord_audit::Event {
+            key: "reset:partial-pending",
+            entity_type: "session",
+            entity_id: "sess-partial-pending",
+            action: "reset",
+            actor: &owner,
+            detail: partial.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&spool_file)
+            .unwrap();
+        for (spool_id, key, channel_id) in [
+            ("stale-published", "reset:partial-published", "999001"),
+            ("stale-pending", "reset:partial-pending", "999002"),
+        ] {
+            let line = serde_json::json!({
+                "spool_id": spool_id,
+                "key": key,
+                "entity_type": "channel",
+                "entity_id": channel_id,
+                "action": "reset",
+                "actor": owner,
+                "detail": partial,
+                "recorded_at": chrono::Utc::now(),
+            });
+            writeln!(f, "\n{line}").unwrap();
+        }
+        f.sync_all().unwrap();
+    }
+    crate::db::discord_audit::publish_pending(&restarted, None)
+        .await
+        .unwrap();
+    let kept: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT discord_event_key, entity_type, entity_id, detail->>'outcome'
+         FROM audit_logs
+         WHERE discord_event_key IN ('reset:partial-published', 'reset:partial-pending')
+         ORDER BY discord_event_key",
+    )
+    .fetch_all(&restarted)
+    .await
+    .unwrap();
+    assert_eq!(
+        kept,
+        [
+            (
+                "reset:partial-pending".into(),
+                "session".into(),
+                "sess-partial-pending".into(),
+                "partial".into(),
+            ),
+            (
+                "reset:partial-published".into(),
+                "session".into(),
+                "sess-partial-published".into(),
+                "partial".into(),
+            ),
+        ],
+    );
+    // Promoting partial to cleared with a channel fallback still keeps the richer session target.
+    crate::db::discord_audit::stage(
+        &restarted,
+        crate::db::discord_audit::Event {
+            key: "reset:partial-published",
+            entity_type: "channel",
+            entity_id: "999001",
+            action: "reset",
+            actor: &owner,
+            detail: cleared,
+        },
+    )
+    .await
+    .unwrap();
+    crate::db::discord_audit::publish_pending(&restarted, Some("reset:partial-published"))
+        .await
+        .unwrap();
+    let promoted: (String, String, String) = sqlx::query_as(
+        "SELECT entity_type, entity_id, detail->>'outcome'
+         FROM audit_logs WHERE discord_event_key = 'reset:partial-published'",
+    )
+    .fetch_one(&restarted)
+    .await
+    .unwrap();
+    assert_eq!(
+        promoted,
+        (
+            "session".into(),
+            "sess-partial-published".into(),
+            "cleared".into(),
+        )
+    );
+
+    // Live stage waits for a brief table lock instead of failing early at the spool's 1s timeout.
+    let mut brief_lock = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *brief_lock)
+        .await
+        .unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(2_200)).await;
+        brief_lock.rollback().await.unwrap();
+    });
+    let outcome = crate::db::discord_audit::stage(
+        &restarted,
+        crate::db::discord_audit::Event {
+            key: "reset:live-wait-lock",
+            entity_type: "session",
+            entity_id: "sess-live-wait",
+            action: "reset",
+            actor: &owner,
+            detail: partial,
+        },
+    )
+    .await
+    .unwrap();
+    release.await.unwrap();
+    assert_eq!(outcome, crate::db::discord_audit::StageOutcome::Staged);
+    locker.close().await;
+    restarted.close().await;
+    rig.finish().await;
 }
 
 fn v2_snapshot(channel: ChannelId) -> Value {
