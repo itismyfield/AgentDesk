@@ -519,8 +519,11 @@ check_runtime_guide_deploy() (
     # Stub binary activation and SSH transport while executing the release
     # guide publisher, cluster completion, and the peer guide CLI.
     local SCRIPT_DIR="${DEPLOY_SH%/*}" ADK_REL="$leader_root"
+    # shellcheck disable=SC2034  # Read by the sourced deployment helpers.
     local DEPLOY_TARGET_SHA="$mixed_sha" DEPLOY_TEST_MODE=0 DEPLOY_ALL_NODES=1
+    # shellcheck disable=SC2034  # Read by the sourced deployment helpers.
     local STAGED_SOURCE_ID="$mixed_sha test-target" SCHEMA_PEERS_FIRST_STATE=""
+    # shellcheck disable=SC2034  # Read by the production completion block loaded through eval.
     local completion DEPLOY_RUN_STARTED="$SECONDS" pinned_guide_sha
     completion="$(awk '
         /^_finish_cluster_stage_with_smoke / { printing = 1 }

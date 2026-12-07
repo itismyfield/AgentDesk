@@ -755,6 +755,7 @@ _verify_deploy_target_ci_green() {
         echo "✗ Refusing release deploy: AGENTDESK_DEPLOY_TARGET_SHA (${DEPLOY_TARGET_SHA}) has no successful CI Main run (got: ${conclusions:-none})"
         exit 1
     fi
+    # shellcheck disable=SC2034  # Read by deploy_runtime_guide.sh.
     DEPLOY_CI_GREEN_SHA="$DEPLOY_TARGET_SHA"
     echo "▸ Deploy target CI Main: success"
 }
