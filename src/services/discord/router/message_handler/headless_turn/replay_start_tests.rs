@@ -2,6 +2,7 @@
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
+use crate::services::discord::replay_policy::activation::test_activation;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{health, mailbox_snapshot};
 use std::os::unix::fs::PermissionsExt;
@@ -394,6 +395,48 @@ impl Host {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+}
+
+#[test]
+fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
+    let name = concat!(
+        module_path!(),
+        "::p4_exact_begin_ack_loss_never_clears_or_starts_again_pg"
+    );
+    if !child(name) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        use crate::services::discord::router::intake_dispatch::replay_admission as admission;
+        let channel = ChannelId::new(7_330_412);
+        let host = Host::new(&[channel]).await;
+        host.stale_cli(None);
+        let release = host._workspace.path().join("stale-go");
+        let cli = host._workspace.path().join("claude");
+        let script = std::fs::read_to_string(&cli).unwrap().replace("if [ $(wc -l", &format!("while [ ! -f '{}' ]; do sleep 0.01; done\nif [ $(wc -l", release.display()));
+        std::fs::write(cli, script).unwrap();
+        let _active = test_activation::activate(channel.get());
+        let reservation = health::reserve_headless_agent_turn(channel);
+        host.start(channel, "api", Some(Host::direct_metadata(&reservation)), reservation).await.unwrap();
+        host.native_started(1).await;
+        host.shared.core.lock().await.sessions.get_mut(&channel).unwrap()
+            .memento_context_loaded = true;
+        admission::test_activation::lose_next_ack(channel.get());
+        std::fs::write(release, "1").unwrap();
+        let deadline = tokio::time::Instant::now()+Duration::from_secs(15);
+        loop {
+            let acknowledged_unknown: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE replay_retry_of_nonce IS NOT NULL AND replay_disposition IN ('started_unclassified','withheld'))")
+                .fetch_one(&host.pool).await.unwrap();
+            if acknowledged_unknown { break; }
+            assert!(tokio::time::Instant::now()<deadline, "exact begin never reached the lost-ACK boundary");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        host.disposition("withheld").await;
+        host.settled(channel).await;
+        assert_eq!(host.starts(), 1, "a committed-but-unacknowledged begin cannot execute");
+        assert!(host.shared.core.lock().await.sessions[&channel].memento_context_loaded, "local context reset runs only after ACK");
+        host.close().await;
+    });
 }
 
 #[test]

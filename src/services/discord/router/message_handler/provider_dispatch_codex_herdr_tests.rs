@@ -543,3 +543,6 @@ fn an_unclear_first_write_keeps_the_hold_and_the_next_prompt_writes_nothing_pg()
 
 #[path = "provider_dispatch_codex_herdr_retired_tests.rs"]
 mod retired_start;
+
+#[path = "provider_dispatch_codex_herdr_followup_tests.rs"]
+mod followup;

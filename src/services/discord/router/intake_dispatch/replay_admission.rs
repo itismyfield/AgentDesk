@@ -481,6 +481,11 @@ pub(crate) async fn prepare_effect_start(
 pub(crate) mod test_activation {
     static ACK_LOST: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+    /// The channel's next committed begin loses its acknowledgement.
+    pub(crate) fn lose_next_ack(channel: u64) {
+        ACK_LOST.lock().unwrap().push(channel.to_string());
+    }
+
     pub(super) fn lose_ack<T>(
         channel: &str,
         ack: Result<T, super::WriteError>,
