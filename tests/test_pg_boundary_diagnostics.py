@@ -562,8 +562,10 @@ class PostgresServiceIsolation(unittest.TestCase):
                     for action in ("start", "stop"):
                         subprocess.run(["bash", str(service), action], check=True, capture_output=True, env=configured)
                     expected_container = container or "agentdesk-postgres"
-                    self.assertEqual(read_lines(log).count(f"rm -fv {expected_container}"), 2)
-                    self.assertTrue(any(f"--publish 127.0.0.1:{port or '5432'}:5432" in line for line in read_lines(log)))
+                    commands = read_lines(log)
+                    self.assertEqual(commands.count(f"rm -fv {expected_container}"), 2)
+                    self.assertTrue(any(f"--publish 127.0.0.1:{port or '5432'}:5432" in line for line in commands))
+                    self.assertIn(f"exec {expected_container} pg_isready -h 127.0.0.1 -U postgres -d postgres", commands)
 
 
 if __name__ == "__main__":
