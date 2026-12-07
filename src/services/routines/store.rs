@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow};
 mod agent_start;
 mod automation_inventory;
 mod definition_reads;
-mod definitions;
+mod definition_writes;
 mod execution_modes;
 mod hook;
 pub use hook::{HookClaim, hook_token_hash};
