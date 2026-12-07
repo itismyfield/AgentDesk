@@ -55,6 +55,28 @@ class RoutineStoreSplitTest(unittest.TestCase):
         ]
         self.assertEqual(definitions, [Path("src/services/routines/store/agent_start.rs")])
 
+    def test_run_discord_log_sql_lives_in_store_submodule(self) -> None:
+        store = REPO_ROOT / "src/services/routines/store.rs"
+        methods = {
+            "record_discord_log_result",
+            "get_run_discord_log_failure",
+            "record_run_discord_log_section",
+            "record_run_discord_message_id",
+        }
+        definitions = re.compile(r"\bfn\s+(\w+)\s*\(")
+        parent_code, _ = GEN.RustSource.read(store).active_views
+        remaining = methods.intersection(definitions.findall(parent_code))
+        self.assertFalse(remaining, f"Discord log SQL still in store.rs: {sorted(remaining)}")
+        self.assertEqual(len(re.findall(r"(?m)^mod\s+run_discord_log\s*;", parent_code)), 1)
+
+        child = store.with_suffix("") / "run_discord_log.rs"
+        child_code, _ = GEN.RustSource.read(child).active_views
+        extracted = []
+        for impl_block in re.finditer(r"\bimpl\s+RoutineStore\s*\{", child_code):
+            body, _ = GEN.scan_balanced(child_code, impl_block.end() - 1, "{", "}")
+            extracted.extend(name for name in definitions.findall(body) if name in methods)
+        self.assertCountEqual(extracted, methods)
+
 
 class InventoryTrackingContractTest(unittest.TestCase):
     SNAPSHOTS = (

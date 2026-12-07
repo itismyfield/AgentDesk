@@ -993,7 +993,7 @@ def discover_pg_inventory(
             target
             for mention in _BARE_REFERENCE.finditer(body)
             if not any(start <= mention.start() < end for start, end in occupied)
-            for target in resolve(module, mention.group("name"), local_aliases, local_wildcards)
+            for target in resolve(module, mention.group("name"), local_aliases, local_wildcards, scoped_import=scoped_imports.get(mention.group("name"), False))
         )
         return targets
 

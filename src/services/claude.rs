@@ -2356,7 +2356,7 @@ fn execute_streaming_local_tmux(
     let args = if profile_matches {
         args
     } else {
-        fresh_args = process_session_launch::without_resume_arg(args);
+        fresh_args = crate::services::claude_command::without_resume_arg(args);
         &fresh_args
     };
     let output_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
@@ -3582,7 +3582,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ acknowledged, nothing to run
 ✻ Brewed for 1s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on"

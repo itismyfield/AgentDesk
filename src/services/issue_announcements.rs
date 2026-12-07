@@ -59,20 +59,14 @@ pub struct IssueAnnouncementCreated {
     pub message_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum IssueCompletionKind {
-    Closed,
-    Merged,
-}
-
-impl IssueCompletionKind {
-    fn as_str(&self) -> &'static str {
-        match self {
-            Self::Closed => "closed",
-            Self::Merged => "merged",
-        }
+enum_labels!(
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum IssueCompletionKind {
+        Closed => "closed",
+        Merged => "merged",
     }
-}
+    fn as_str(&self) -> &'static str
+);
 
 #[derive(Clone, Debug)]
 pub struct IssueCompletionEvent {

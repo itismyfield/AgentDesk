@@ -51,23 +51,18 @@ WHERE e.event_type = 'turn_finished'
   AND e.created_at <  to_timestamp($2::bigint / 1000.0)
 "#;
 
-/// The 3 SLO metrics tracked in this slice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-pub enum SloMetric {
-    TurnSuccessRate,
-    DuplicateRelayCount,
-    AvgTurnLatencyMs,
-}
+enum_labels!(
+    /// The 3 SLO metrics tracked in this slice.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+    pub enum SloMetric {
+        TurnSuccessRate => "turn_success_rate",
+        DuplicateRelayCount => "duplicate_relay_count",
+        AvgTurnLatencyMs => "avg_turn_latency_ms",
+    }
+    pub fn as_str(&self) -> &'static str
+);
 
 impl SloMetric {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            SloMetric::TurnSuccessRate => "turn_success_rate",
-            SloMetric::DuplicateRelayCount => "duplicate_relay_count",
-            SloMetric::AvgTurnLatencyMs => "avg_turn_latency_ms",
-        }
-    }
-
     /// Whether a threshold breach should enqueue a Discord alert.
     ///
     /// `TurnSuccessRate` and `AvgTurnLatencyMs` were demoted to record-only

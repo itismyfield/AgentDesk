@@ -84,8 +84,3 @@ pub(in crate::services::discord::tmux::tmux_watcher) struct StreamingSuppressSta
     pub(in crate::services::discord::tmux::tmux_watcher) active_stream_inflight_reacquire_logged:
         &'a mut bool,
 }
-
-pub(in crate::services::discord::tmux::tmux_watcher) struct PanelGenerationState<'a> {
-    pub(in crate::services::discord::tmux::tmux_watcher) this_turn_status_panel_generation:
-        &'a mut u64,
-}
