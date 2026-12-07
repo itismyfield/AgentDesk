@@ -1,6 +1,8 @@
 //! Unplaced Pending resolution through the production launch, the socket host and the gate's
 //! residue removal, against a server that keeps workspaces, panes and their processes.
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::mpsc;
 
 use sqlx::PgPool;
@@ -11,22 +13,26 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
-use crate::config::session_hosts::EndpointMode;
-use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
+use crate::config::{TestEnvVarGuard, session_hosts::EndpointMode};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedOwner, HostedRecord, HostedState,
+    ExpectedExecution, HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
 };
+use crate::domain::provider_auth_profile::ProviderAuthOverlay;
+use crate::services::claude::herdr_turn::{self, AttachRequest, HerdrTurn, HerdrTurnPorts};
+use crate::services::claude_tui::hook_server::HookEvent;
 use crate::services::discord::herdr_terminate::route_tests::{current_thread, in_child, switch};
 use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue};
 use crate::services::herdr_launch::unplaced::{Resolution, Unplaced, resolve_unplaced};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
 };
 use crate::services::herdr_launch::{
     HerdrLaunch, HerdrLaunchCommand, HerdrLaunchOutcome, launch_herdr_session, workspace_marker,
 };
+use crate::services::provider::ProviderKind;
+use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::herdr_for_test::contract::{HerdrTransport, ServerWitness};
 use crate::services::session_host::herdr_for_test::launch_host::tests::*;
 use crate::services::session_host::herdr_for_test::model::HerdrEndpoint;
@@ -39,7 +45,10 @@ use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
+use crate::test_support::wait::{WAIT_CAP, await_within, poll_within, recv_within};
 use poise::serenity_prelude::ChannelId;
+use tokio::runtime::Handle;
+use tokio::sync::{broadcast, oneshot};
 
 const CHANNEL: u64 = 4_207_563;
 const KEY: &str = "AgentDesk-claude-unplaced";
@@ -61,6 +70,14 @@ struct Workspace {
     id: String,
     label: String,
     panes: Vec<String>,
+    tokens: Value,
+}
+
+impl Workspace {
+    fn info(&self) -> Value {
+        json!({"workspace_id": self.id, "label": self.label, "pane_count": self.panes.len(),
+            "tab_count": 1, "tokens": self.tokens})
+    }
 }
 
 /// What the server holds; a pane write other than input removes its pane.
@@ -70,7 +87,7 @@ struct Herdr {
     shells: HashMap<String, u32>,
     procs: HashMap<u32, Proc>,
     next: u32,
-    lose_create_reply: bool,
+    lose_reply: Option<&'static str>,
     /// Labels arrive as a launch from before the marker sent them.
     bare_labels: bool,
     /// Removal requests are answered but change nothing.
@@ -78,8 +95,8 @@ struct Herdr {
     creates: usize,
     inputs: usize,
     removed: Vec<String>,
-    /// Signalled when an input arrives; its reply then waits a moment.
-    on_input: Option<mpsc::Sender<()>>,
+    /// Lets a test drop the launch awaiter before the server acknowledges input.
+    on_input: Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>,
 }
 
 type Shared = Arc<Mutex<Herdr>>;
@@ -122,7 +139,12 @@ impl Herdr {
         let shell = self.spawn(1, vec!["HOME=/x".into()]);
         self.shells.insert(pane.clone(), shell);
         let (label, panes) = (label.to_owned(), vec![pane.clone()]);
-        self.workspaces.push(Workspace { id, label, panes });
+        self.workspaces.push(Workspace {
+            id,
+            label,
+            panes,
+            tokens: Value::Null,
+        });
         pane
     }
 
@@ -198,9 +220,7 @@ impl Herdr {
                         })
                     })
                     .collect();
-                let workspaces: Vec<Value> = self.workspaces.iter().map(|w| json!({
-                    "workspace_id": w.id, "label": w.label, "pane_count": w.panes.len(), "tab_count": 1
-                })).collect();
+                let workspaces: Vec<_> = self.workspaces.iter().map(Workspace::info).collect();
                 json!({"type": "session_snapshot", "snapshot": {"version": "0.9.3", "protocol": 22,
                     "panes": panes, "workspaces": workspaces}})
             }
@@ -225,11 +245,40 @@ impl Herdr {
                 json!({"type": "workspace_created", "root_pane": {"pane_id": created,
                     "workspace_id": created.split(':').next(), "tab_id": "t1", "revision": 0, "cwd": cwd}})
             }
+            "workspace.report_metadata" | "workspace.rename" => {
+                let workspace = self
+                    .workspaces
+                    .iter_mut()
+                    .find(|workspace| params["workspace_id"] == workspace.id)
+                    .unwrap();
+                if method == "workspace.rename" {
+                    workspace.label = params["label"].as_str().unwrap().to_owned();
+                    json!({"type": "workspace_info", "workspace": workspace.info()})
+                } else {
+                    if !self.bare_labels {
+                        workspace.tokens = params["tokens"].clone();
+                    }
+                    json!({"type": "ok"})
+                }
+            }
             "pane.send_input" => {
                 self.inputs += 1;
                 let text = params["text"].as_str().unwrap_or("");
                 if let Some(context) = text.strip_prefix("provider ") {
                     self.run(&pane, Path::new(context));
+                } else if let Some(script) = text
+                    .strip_prefix("bash '")
+                    .and_then(|s| s.strip_suffix('\''))
+                {
+                    let script = std::fs::read_to_string(script.replace("'\\''", "'")).unwrap();
+                    let context = script
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("export AGENTDESK_BINDING_CONTEXT='")
+                                .and_then(|value| value.strip_suffix('\''))
+                        })
+                        .unwrap();
+                    self.run(&pane, Path::new(&context.replace("'\\''", "'")));
                 }
                 json!({"type": "ok"})
             }
@@ -325,19 +374,23 @@ impl Rig {
         let herdr = Shared::default();
         let state = herdr.clone();
         let server = serve(Box::new(move |request, _| {
-            let lost =
-                request["method"] == "workspace.create" && state.lock().unwrap().lose_create_reply;
-            let input = request["method"] == "pane.send_input";
-            let reply = state.lock().unwrap().reply(request);
-            let signal = input
-                .then(|| state.lock().unwrap().on_input.take())
-                .flatten();
-            if let (true, Some(signal)) = (input, signal) {
-                let _ = signal.send(());
-                std::thread::sleep(Duration::from_millis(300));
-            }
-            if lost {
-                std::thread::sleep(Duration::from_millis(800));
+            let (reply, on_input) = {
+                let mut herdr = state.lock().unwrap();
+                let reply = herdr.reply(request);
+                if let Some(method) = herdr.lose_reply
+                    && request["method"] == method
+                {
+                    herdr.lose_reply = None;
+                    return Value::Null;
+                }
+                let on_input = (request["method"] == "pane.send_input")
+                    .then(|| herdr.on_input.take())
+                    .flatten();
+                (reply, on_input)
+            };
+            if let Some((signal, release)) = on_input {
+                signal.send(()).unwrap();
+                recv_within(&release, WAIT_CAP);
             }
             reply
         }));
@@ -369,10 +422,25 @@ impl Rig {
         &self,
         host: &Arc<dyn HerdrLaunchHost>,
     ) -> Result<HerdrLaunchOutcome, crate::services::herdr_launch::HerdrLaunchError> {
+        Self::start(
+            &self.pool,
+            self.owner.clone(),
+            launch_endpoint(&self.server),
+            host.clone(),
+        )
+        .await
+    }
+
+    async fn start(
+        pool: &PgPool,
+        owner: HostedOwner,
+        endpoint: HerdrLaunchEndpoint,
+        host: Arc<dyn HerdrLaunchHost>,
+    ) -> Result<HerdrLaunchOutcome, crate::services::herdr_launch::HerdrLaunchError> {
         let (_dir, cwd) = workdir();
         let launch = HerdrLaunch {
-            endpoint: Some(launch_endpoint(&self.server)),
-            owner: self.owner.clone(),
+            endpoint: Some(endpoint),
+            owner,
             channel_id: Some(CHANNEL),
             expected_native_session_id: None,
             resume: false,
@@ -386,7 +454,7 @@ impl Rig {
                 command: format!("provider {}", prepared.path.display()),
             })
         };
-        launch_herdr_session(&self.pool, launch, prepare, host.clone()).await
+        launch_herdr_session(pool, launch, prepare, host).await
     }
 
     async fn resolve(&self, host: &Arc<dyn HerdrLaunchHost>, nonce: &str) -> Resolution {
@@ -420,18 +488,55 @@ impl Rig {
 
     /// A launch whose create reply is lost after the server made its pane.
     async fn lost_create(&self, host: &Arc<dyn HerdrLaunchHost>) -> String {
-        self.state().lose_create_reply = true;
+        self.state().lose_reply = Some("workspace.create");
         let outcome = self.launch(host).await;
-        self.state().lose_create_reply = false;
         let Ok(HerdrLaunchOutcome::Indeterminate {
             execution_nonce, ..
         }) = outcome
         else {
             panic!("{outcome:?}");
         };
-        // The server's late reply has gone out before anything reads it again.
-        tokio::time::sleep(Duration::from_millis(400)).await;
         execution_nonce
+    }
+
+    async fn unrecorded_provider(&self) -> HostedExecution {
+        let (started, input) = oneshot::channel();
+        let (release, resume) = mpsc::channel();
+        self.state().on_input = Some((started, resume));
+        let (pool, owner, endpoint, host) = (
+            self.pool.clone(),
+            self.owner.clone(),
+            launch_endpoint(&self.server),
+            self.host(),
+        );
+        let launch = tokio::spawn(async move { Self::start(&pool, owner, endpoint, host).await });
+        await_within(input, WAIT_CAP).await.unwrap();
+        launch.abort();
+        assert!(
+            await_within(launch, WAIT_CAP)
+                .await
+                .unwrap_err()
+                .is_cancelled()
+        );
+        release.send(()).unwrap();
+        let pending = self.record().await;
+        assert_eq!(pending.state, HostedState::Pending);
+        assert!(pending.location.is_none());
+        pending
+    }
+
+    async fn resolve_after_launch(&self, nonce: &str) -> Resolution {
+        let host = self.host();
+        poll_within(
+            async || match self.resolve(&host, nonce).await {
+                Resolution::Held(why) if why == "launch in flight" => Err(why),
+                resolution => Ok(resolution),
+            },
+            WAIT_CAP,
+            "launch worker to finish",
+        )
+        .await
+        .unwrap()
     }
 
     async fn end(self) {
@@ -475,6 +580,7 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
         );
         herdr.workspaces[0].panes[0].clone()
     };
+    let personal = rig.state().workspace(KEY);
     let pending = rig.record().await;
 
     // A removal the server does not carry out is not confirmed: the row stays and nothing launches.
@@ -489,7 +595,7 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
 
     assert_eq!(rig.resolve(&host, &n).await, Resolution::Retired);
     assert_eq!(rig.state().removed, vec![residue]);
-    assert!(rig.state().workspaces.is_empty());
+    assert_eq!(rig.state().workspaces[0].panes, [personal.clone()]);
     assert_eq!(
         (rig.record().await.state, rig.record().await.execution_nonce),
         (HostedState::Retired, n.clone())
@@ -506,68 +612,174 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
     };
     {
         let herdr = rig.state();
-        assert_eq!(
-            herdr.labels(),
-            vec![workspace_marker(KEY, &m)],
-            "one pane for the channel"
-        );
+        assert_eq!(herdr.labels(), [KEY, KEY]);
+        assert_eq!(herdr.workspaces[0].panes, [personal]);
+        assert_eq!(herdr.workspaces[1].tokens, json!({"adk_launch": m}));
         assert_eq!((herdr.creates, herdr.inputs), (2, 1));
     }
     rig.end().await;
+}
+
+struct TurnPorts<'a> {
+    rig: &'a Rig,
+    host: Arc<dyn HerdrLaunchHost>,
+    home: &'a Path,
+    before_launch: RefCell<HostedRecord>,
+}
+
+impl HerdrTurnPorts for TurnPorts<'_> {
+    fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
+        Some(self.host.clone())
+    }
+
+    fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
+        // The old row is still visible here, before the next launch installs its Pending.
+        let lookup = Handle::current().block_on(herdr_turn::load(&self.rig.pool, &self.rig.owner));
+        let HostedLookup::Found(row) = lookup else {
+            panic!("{lookup:?}");
+        };
+        self.before_launch.replace(row.record);
+        broadcast::channel(1).1
+    }
+
+    fn attach(&self, _: &AttachRequest<'_>) -> Result<bool, String> {
+        panic!("no SessionStart hook was delivered");
+    }
+
+    fn confirm_bound(
+        &self,
+        _: &HostedOwner,
+        _: &HostedExecution,
+        _: &HerdrTarget,
+    ) -> Result<(), String> {
+        panic!("the scenario starts with a fresh channel");
+    }
+
+    fn auth_overlay(&self, _: &str) -> Result<ProviderAuthOverlay, String> {
+        Ok(ProviderAuthOverlay {
+            home: Some(self.home.to_owned()),
+            ..ProviderAuthOverlay::default_for(ProviderKind::Claude)
+        })
+    }
+
+    fn unplaced_lease(&self, _: &HostedOwner) -> Result<UnplacedLease, String> {
+        let shared = make_shared_data_for_tests();
+        UnplacedLease::try_acquire(shared.as_ref(), ChannelId::new(CHANNEL))
+            .map_err(|_| "transition busy".into())
+    }
+
+    fn owner_port(&self) -> OwnerPort {
+        crate::services::discord::HERDR_OWNER_PORT
+    }
+}
+
+#[test]
+fn unplaced_workspace_setup_reply_loss_recovers_on_the_next_turn_pg() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _runtime = rt.enter();
+    let old_quiet = crate::services::herdr_launch::unplaced::QUIET.replace(Some(Duration::ZERO));
+    let mut failures = Vec::new();
+    for method in ["workspace.report_metadata", "workspace.rename"] {
+        let rig = rt.block_on(Rig::new());
+        let (_dir, cwd) = workdir();
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join("claude");
+        std::fs::write(&claude, "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let binary =
+            TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
+        let ports = TurnPorts {
+            rig: &rig,
+            host: rig.host(),
+            home: home.path(),
+            before_launch: RefCell::new(HostedRecord::Legacy),
+        };
+        let turn = |row: Option<&HostedRecord>| {
+            herdr_turn::execute(
+                HerdrTurn {
+                    pool: &rig.pool,
+                    owner: rig.owner.clone(),
+                    channel_id: CHANNEL,
+                    endpoint: launch_endpoint(&rig.server),
+                    row,
+                    prompt: "hello",
+                    working_dir: cwd.to_str().unwrap(),
+                    session_id: None,
+                    force_fresh: false,
+                    system_prompt: None,
+                    model: None,
+                    hook_endpoint: Some("http://127.0.0.1:1".into()),
+                    cancel: None,
+                },
+                &ports,
+                mpsc::channel().0,
+            )
+            .unwrap_err()
+        };
+        let pending = {
+            rig.state().lose_reply = Some(method);
+            let error = turn(None);
+            assert!(error.contains("Indeterminate"), "{method}: {error}");
+            rt.block_on(rig.record())
+        };
+        assert_eq!(pending.state, HostedState::Pending, "{method}");
+        let (pane, shell) = {
+            let herdr = rig.state();
+            assert_eq!(
+                (herdr.lose_reply, herdr.creates, herdr.inputs),
+                (None, 1, 0),
+                "{method}"
+            );
+            let pane = herdr.workspaces[0].panes[0].clone();
+            let shell = herdr.shells[&pane];
+            assert_eq!(herdr.foreground(&pane), [shell]);
+            (pane, shell)
+        };
+        let row = HostedRecord::Known(pending.clone());
+        let outcome = turn(Some(&row));
+        if !outcome.contains("hook events closed") {
+            failures.push((method, outcome));
+        } else {
+            assert!(
+                matches!(&*ports.before_launch.borrow(), HostedRecord::Known(retired)
+                if retired.state == HostedState::Retired && retired.execution_nonce == pending.execution_nonce),
+                "{method}"
+            );
+            let fresh = rt.block_on(rig.record());
+            assert_ne!(fresh.execution_nonce, pending.execution_nonce, "{method}");
+            assert!(fresh.expected.is_some(), "{method}: {fresh:?}");
+            let herdr = rig.state();
+            assert_eq!(herdr.removed, [pane], "{method}");
+            assert!(!herdr.procs[&shell].alive, "{method}");
+            assert_eq!((herdr.creates, herdr.inputs), (2, 1), "{method}");
+            assert_eq!(
+                herdr.procs.values().filter(|proc| proc.parent != 1).count(),
+                1,
+                "{method}"
+            );
+        }
+        drop(binary);
+        rt.block_on(rig.end());
+    }
+    crate::services::herdr_launch::unplaced::QUIET.set(old_quiet);
+    assert!(
+        failures.is_empty(),
+        "the next turn did not recover: {failures:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pre_marker_launch_whose_provider_started_is_adopted_after_a_restart_pg() {
     let rig = Rig::new().await;
     rig.state().bare_labels = true;
-    let (started, input) = mpsc::channel();
-    rig.state().on_input = Some(started);
-    let first = rig.host();
-    let launch = {
-        let (pool, owner, endpoint) = (
-            rig.pool.clone(),
-            rig.owner.clone(),
-            launch_endpoint(&rig.server),
-        );
-        let host = first.clone();
-        tokio::spawn(async move {
-            let (_dir, cwd) = workdir();
-            let launch = HerdrLaunch {
-                endpoint: Some(endpoint),
-                owner,
-                channel_id: Some(CHANNEL),
-                expected_native_session_id: None,
-                resume: false,
-                provider_root: None,
-                resume_start: None,
-                takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
-            };
-            let prepare = |prepared: &PreparedIncarnation| {
-                Ok(HerdrLaunchCommand {
-                    cwd: cwd.clone(),
-                    command: format!("provider {}", prepared.path.display()),
-                })
-            };
-            launch_herdr_session(&pool, launch, prepare, host).await
-        })
-    };
-    // The process ends after the provider started and before its pane is recorded.
-    tokio::task::spawn_blocking(move || input.recv().unwrap())
-        .await
-        .unwrap();
-    launch.abort();
-    assert!(launch.await.is_err());
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    let pending = rig.record().await;
+    let pending = rig.unrecorded_provider().await;
+    assert_eq!(rig.state().labels(), [KEY]);
     assert_eq!(
-        (pending.state, &pending.location),
-        (HostedState::Pending, &None)
-    );
-    assert_eq!(rig.state().labels(), vec![KEY.to_string()]);
-
-    let restarted = rig.host();
-    assert_eq!(
-        rig.resolve(&restarted, &pending.execution_nonce).await,
+        rig.resolve_after_launch(&pending.execution_nonce).await,
         Resolution::Adopted
     );
     let adopted = rig.record().await;
@@ -586,6 +798,33 @@ async fn a_pre_marker_launch_whose_provider_started_is_adopted_after_a_restart_p
             "no retire, removal or fresh launch"
         );
     }
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unrecorded_launch_adopts_its_provider_beside_a_same_named_workspace_pg() {
+    let rig = Rig::new().await;
+    let personal = rig.state().workspace(KEY);
+    let pending = rig.unrecorded_provider().await;
+    let pane = {
+        let herdr = rig.state();
+        assert_eq!(herdr.labels(), [KEY, KEY]);
+        assert_eq!(
+            herdr.workspaces[1].tokens,
+            json!({"adk_launch": pending.execution_nonce})
+        );
+        herdr.workspaces[1].panes[0].clone()
+    };
+    assert_eq!(
+        rig.resolve_after_launch(&pending.execution_nonce).await,
+        Resolution::Adopted
+    );
+    let adopted = rig.record().await;
+    assert_eq!(adopted.execution_nonce, pending.execution_nonce);
+    assert_eq!(adopted.location.unwrap().pane_id, pane);
+    assert!(adopted.expected.is_some());
+    assert_eq!(rig.state().workspaces[0].panes, [personal]);
+    assert!(rig.state().removed.is_empty());
     rig.end().await;
 }
 
@@ -656,15 +895,13 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
             (orphan, elsewhere, earlier, person, user, split)
         };
         let pending = rig.record().await;
-        for (why, removed) in [("residue_touched", split), ("legacy_unattributed", user)] {
-            let held = rig.resolve(&host, &n).await;
-            assert!(
-                matches!(held, Resolution::Held(ref reason) if reason.contains(why)),
-                "{why}: {held:?}"
-            );
-            unchanged(&rig, &pending, why).await;
-            rig.state().drop_pane(&removed);
-        }
+        let held = rig.resolve(&host, &n).await;
+        assert!(
+            matches!(held, Resolution::Held(ref reason) if reason.contains("residue_touched")),
+            "{held:?}"
+        );
+        unchanged(&rig, &pending, "residue_touched").await;
+        rig.state().drop_pane(&split);
         // A context this runtime cannot read is not someone else's: the row stays held.
         let m_bytes = std::fs::read(&m_context).unwrap();
         std::fs::write(&m_context, b"{").unwrap();
@@ -726,7 +963,7 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
                 "M closed once, nothing launched"
             );
             let left: Vec<&String> = herdr.workspaces.iter().flat_map(|w| &w.panes).collect();
-            for kept in [&earlier, &person, &own, &elsewhere] {
+            for kept in [&earlier, &person, &own, &elsewhere, &user] {
                 assert!(left.contains(&kept), "{kept}: {left:?}");
             }
         }
@@ -861,7 +1098,7 @@ async fn a_resolver_that_holds_the_lease_excludes_the_next_until_it_retires_pg()
         (current.state, current.execution_nonce.as_str()),
         (HostedState::Pending, m.as_str())
     );
-    assert_eq!(rig.state().labels(), vec![workspace_marker(KEY, &m)]);
+    assert_eq!(rig.state().labels(), [KEY]);
     assert_eq!(
         rig.state().removed.len(),
         1,
