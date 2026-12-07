@@ -516,6 +516,7 @@ exec "$d/fixture-tmux" "$@"
                     assert_eq!(count_notices(&retained), 1, "{retained}");
                     assert_eq!(keys("received"), 0, "{name}");
 
+                    crate::services::claude_tui::readiness::test_support::pre_source(name, &transcript);
                     fs::write(pane.join("expected"), next_frame).unwrap();
                     fs::write(pane.join("own"), crate::services::claude_tui::input::submission::tests::screen(next_frame)).unwrap();
                     let next = serde_json::from_value(json!({
