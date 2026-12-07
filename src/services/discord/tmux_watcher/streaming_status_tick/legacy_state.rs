@@ -22,3 +22,29 @@ pub(super) fn inflight_missing_for_streaming(ctx: &StreamingStatusTickContext<'_
     crate::services::discord::inflight::load_inflight_state(&watcher_provider, channel_id.get())
         .is_none()
 }
+
+pub(super) fn reacquire_streaming(
+    ctx: &StreamingStatusTickContext<'_>,
+    turn: &StreamingStatusTickTurn<'_>,
+    panel: Option<serenity::MessageId>,
+    placeholder: Option<serenity::MessageId>,
+    logged: &mut bool,
+) -> bool {
+    let reacquired = reacquire_from_claude_transcript(
+        ctx.shared,
+        ctx.channel_id,
+        ctx.tmux_session_name,
+        ctx.output_path,
+        ctx.source_authority,
+        turn.data_start_offset..turn.current_offset,
+        (panel, placeholder, turn.restored_injected_prompt_message_id),
+    );
+    if reacquired && !*logged {
+        tracing::warn!(
+            channel_id = %ctx.channel_id, tmux_session_name = %ctx.tmux_session_name,
+            "watcher re-acquired inflight from a current Claude transcript during streaming"
+        );
+        *logged = true;
+    }
+    reacquired
+}

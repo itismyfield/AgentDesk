@@ -711,16 +711,17 @@ mod herdr_env_tests {
             "HERDR_WORKSPACE_ID",
             "HERDR_CONFIG_PATH",
         ];
-        let run = |tag: &str, command: &str| {
+        let run = |tag: &str, command: &str, inherited_mode: bool| {
             let mut child = std::process::Command::new("bash");
             child
                 .args(["-c", command])
                 .current_dir(root.path())
                 .envs(PANE_ENV.map(|key| (key, format!("pane-{key}"))))
-                .env_remove(CODE_MODE)
                 .env("CHILD_TAG", tag);
-            if tag.ends_with("-inherited") {
+            if inherited_mode {
                 child.env(CODE_MODE, "1");
+            } else {
+                child.env_remove(CODE_MODE);
             }
             let status = child.status().unwrap();
             assert!(status.success(), "{tag}: {status}");
@@ -746,7 +747,7 @@ mod herdr_env_tests {
         )
         .unwrap();
         assert_eq!(herdr.cwd, root.path());
-        let (env, args) = run("herdr", &herdr.command);
+        let (env, args) = run("herdr", &herdr.command, false);
         assert!(!env.contains_key(CODE_MODE));
         let leaked: Vec<_> = env.keys().filter(|key| key.starts_with("HERDR_")).collect();
         assert!(
@@ -781,7 +782,7 @@ mod herdr_env_tests {
             "an exec line inside an argument is left alone: {args:?}"
         );
 
-        let run_tmux = |tag: &str, native: (&str, Option<&Path>), channel| {
+        let run_tmux = |tag: &str, native: (&str, Option<&Path>), channel, inherited_mode| {
             let name = format!("AgentDesk-claude-{tag}");
             prepare_and_create_claude_tui_session(
                 &name,
@@ -803,9 +804,9 @@ mod herdr_env_tests {
                 &name,
                 crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
             );
-            run(tag, &format!("bash {script}"))
+            run(tag, &format!("bash {script}"), inherited_mode)
         };
-        let (env, _) = run_tmux("tmux", (id, None), None);
+        let (env, _) = run_tmux("tmux", (id, None), None, false);
         assert!(!env.contains_key(CODE_MODE));
         let kept: Vec<_> = PANE_ENV.iter().filter_map(|key| env.get(*key)).collect();
         assert_eq!(
@@ -837,23 +838,50 @@ agents:
 "#,
         )
         .unwrap();
-        let code_mode = "{\"type\":\"repl-mode\",\"sessionId\":\"SESSION\",\"replMode\":true}\n";
-        let ordinary =
-            "{\"type\":\"assistant\",\"sessionId\":\"SESSION\",\"entrypoint\":\"cli\"}\n";
-        let unknown = "{\"type\":\"user\",\"sessionId\":\"SESSION\",\"entrypoint\":\"cli\"}\n";
-        let long_ordinary = ordinary.repeat(32_768);
-        let long_code_mode = format!("{code_mode}{long_ordinary}");
+        let code_mode = r#"{"type":"repl-mode","sessionId":"SESSION","replMode":true}
+"#;
+        let plain_mode = r#"{"type":"repl-mode","sessionId":"SESSION","replMode":false}
+"#;
+        let ordinary = r#"{"type":"assistant","sessionId":"SESSION","entrypoint":"cli"}
+"#;
+        let unknown = r#"{"type":"user","sessionId":"SESSION","entrypoint":"cli"}
+"#;
         let interrupted = format!(
-            "{code_mode}{{\"type\":\"repl-mode\",\"sessionId\":\"other\",\"replMode\":false}}\n{{}}\ninvalid\n{{\"type\":"
+            "{plain_mode}{code_mode}{}{}",
+            r#"{"type":"repl-mode","sessionId":"other","replMode":false}
+{"type":"repl-mode","sessionId":"SESSION"}
+invalid
+"#,
+            plain_mode.trim_end(),
         );
         let mut mode_mismatches = Vec::new();
-        for (case, agent_id, channel, record, enabled) in [
-            ("resume-on", None, 75232, Some(code_mode), true),
+        for (case, agent_id, channel, record, long, inherited, enabled) in [
+            // A thread can carry the parent agent role without its own YAML channel binding.
             (
-                "resume-on-long",
+                "thread-fresh-on",
+                Some("launch-on"),
+                75233,
+                None,
+                false,
+                false,
+                true,
+            ),
+            (
+                "fresh-off",
+                Some("launch-off"),
+                75231,
+                None,
+                false,
+                true,
+                false,
+            ),
+            (
+                "resume-on",
                 None,
                 75232,
-                Some(long_code_mode.as_str()),
+                Some(code_mode),
+                false,
+                false,
                 true,
             ),
             (
@@ -861,32 +889,69 @@ agents:
                 None,
                 75232,
                 Some(interrupted.as_str()),
+                false,
+                false,
                 true,
             ),
-            ("resume-off", None, 75231, Some(ordinary), false),
             (
-                "resume-off-long",
+                "resume-off",
                 None,
                 75231,
-                Some(long_ordinary.as_str()),
+                Some(plain_mode),
+                false,
+                true,
                 false,
             ),
-            ("resume-off-inherited", None, 75231, Some(ordinary), false),
-            ("resume-unknown", None, 75231, Some(unknown), true),
-            // A thread can carry the parent agent role without its own YAML channel binding.
-            ("thread-fresh-on", Some("launch-on"), 75233, None, true),
             (
-                "fresh-off-inherited",
-                Some("launch-off"),
-                75231,
+                "resume-long-on",
                 None,
+                75232,
+                Some(code_mode),
+                true,
                 false,
+                true,
+            ),
+            (
+                "resume-long-off",
+                None,
+                75231,
+                Some(plain_mode),
+                true,
+                false,
+                false,
+            ),
+            (
+                "resume-ordinary",
+                None,
+                75231,
+                Some(ordinary),
+                true,
+                true,
+                false,
+            ),
+            (
+                "resume-unknown",
+                None,
+                75231,
+                Some(unknown),
+                false,
+                false,
+                true,
             ),
         ] {
             let id = uuid::Uuid::new_v4().to_string();
             let transcript = root.path().join(format!("{id}.jsonl"));
             if let Some(record) = record {
-                std::fs::write(&transcript, record.replace("SESSION", &id)).unwrap();
+                let mut rows = record.replace("SESSION", &id);
+                if long {
+                    let content = "x".repeat(512 * 1024);
+                    let message = serde_json::json!({
+                        "type": "assistant", "sessionId": id, "entrypoint": "cli",
+                        "message": {"content": [{"type": "text", "text": content}]}
+                    });
+                    rows.push_str(&(message.to_string() + "\n").repeat(5));
+                }
+                std::fs::write(&transcript, rows).unwrap();
             }
             let native = (id.as_str(), record.map(|_| transcript.as_path()));
             let selector = if record.is_some() {
@@ -898,7 +963,6 @@ agents:
             let context = ProviderExecutionContext {
                 provider: "claude".into(),
                 agent_id: agent_id.map(str::to_string),
-                channel_id: channel.map(|id: u64| id.to_string()),
                 ..Default::default()
             };
             with_provider_execution_context(context, || {
@@ -921,12 +985,20 @@ agents:
                 )
                 .unwrap();
                 for (host, (env, args)) in [
-                    ("tmux", run_tmux(&format!("tmux-{case}"), native, channel)),
-                    ("herdr", run(&format!("herdr-{case}"), &herdr.command)),
+                    (
+                        "herdr",
+                        run(&format!("herdr-{case}"), &herdr.command, inherited),
+                    ),
+                    (
+                        "tmux",
+                        run_tmux(&format!("tmux-{case}"), native, channel, inherited),
+                    ),
                 ] {
                     let actual = env.get(CODE_MODE).map(String::as_str);
                     if actual != enabled.then_some("1") {
-                        mode_mismatches.push(format!("{host} {case}: {actual:?}"));
+                        mode_mismatches.push(format!(
+                            "{host}-{case}: expected enabled={enabled}, got {actual:?}"
+                        ));
                     }
                     assert!(
                         args.windows(2).any(|pair| pair == [selector, id.as_str()]),

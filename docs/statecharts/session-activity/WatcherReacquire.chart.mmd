@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> Read
+    Read --> Observed: Sample transcript
+    Observed --> Observed: Source changes, turn ends or evidence expires
+    Observed --> Leased: Current evidence and channel lease available
+    Observed --> Observed: Intake acquires lease or publishes row
+    Leased --> Leased: Transcript changes or intake publishes row
+    Leased --> WatcherOwned: Current evidence and absent row at CAS
+    Leased --> NoWatcherWrite: Evidence invalid or row occupied

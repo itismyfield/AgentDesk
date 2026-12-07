@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::de::{self, DeserializeOwned, Visitor};
 
 use super::*;
-use crate::config::{Config, RoutinesConfig};
+use crate::config::{Config, PoliciesConfig, RoutinesConfig};
 
 /// Captures the serde field names a derived `Deserialize` asks for, without values.
 struct FieldProbe<'a>(&'a mut Option<&'static [&'static str]>);
@@ -405,4 +405,30 @@ fn kanban_review_values_preserve_yaml_contract() {
     let input: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
     assert_eq!(serialized["kanban"], input["kanban"]);
     assert_eq!(serialized["review"], input["review"]);
+}
+
+#[test]
+fn policy_settings_preserve_yaml_defaults_and_diagnostic_overrides() {
+    let defaults = PoliciesConfig {
+        dir: PathBuf::from("./policies"),
+        hot_reload: true,
+        memory_limit_bytes: 128 * 1024 * 1024,
+        hook_timeout_ms: 5_000,
+    };
+    for yaml in ["server: {}", "server: {}\npolicies: {}"] {
+        let config: Config = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.policies, defaults);
+    }
+
+    let yaml = "server: {}
+policies:
+  dir: ./team-policies
+  hot_reload: false
+  memory_limit_bytes: 0
+  hook_timeout_ms: 0
+";
+    let config: Config = serde_yaml::from_str(yaml).unwrap();
+    let input: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+    let serialized = serde_yaml::to_value(&config).unwrap();
+    assert_eq!(serialized["policies"], input["policies"]);
 }

@@ -46,6 +46,7 @@ mod github_settings;
 mod kanban_review;
 mod mcp_values;
 mod peer_filter;
+mod policy_settings;
 mod prompt_manifest_retention;
 pub mod reload_classes;
 pub mod retired_providers;
@@ -61,6 +62,7 @@ pub use github_settings::GitHubConfig;
 pub use kanban_review::{KanbanConfig, ReviewConfig};
 pub use mcp_values::{McpConfig, McpServerAuthConfig, McpServerAuthType, McpServerConfig};
 pub use peer_filter::PeerFilterMode;
+pub use policy_settings::PoliciesConfig;
 pub use prompt_manifest_retention::{PromptManifestRetentionConfig, PromptManifestVisibilityKind};
 pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
@@ -212,22 +214,6 @@ pub fn default_cache_ttl_minutes_from_env() -> Option<u32> {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-pub struct PoliciesConfig {
-    #[serde(default = "default_policies_dir")]
-    pub dir: PathBuf,
-    #[serde(default = "default_true")]
-    pub hot_reload: bool,
-    /// QuickJS heap limit for policy runtimes. `0` disables the limit for
-    /// local diagnostics; release deployments should keep the default.
-    #[serde(default = "default_policy_memory_limit_bytes")]
-    pub memory_limit_bytes: usize,
-    /// Per-policy hook wall-clock deadline. `0` disables hook deadlines for
-    /// emergency diagnostics; hot-reload evals still use their own loader budget.
-    #[serde(default = "default_policy_hook_timeout_ms")]
-    pub hook_timeout_ms: u64,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct DataConfig {
     #[serde(default = "default_data_dir")]
     pub dir: PathBuf,
@@ -241,26 +227,21 @@ impl ClusterIntakeRoutingConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ClusterIntakeRoutingMode {
-    Disabled,
-    #[default]
-    Observe,
-    Enforce,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ClusterIntakeRoutingMode {
+        Disabled => "disabled",
+        #[default]
+        Observe => "observe",
+        Enforce => "enforce",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl ClusterIntakeRoutingMode {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Observe => "observe",
-            Self::Enforce => "enforce",
-        }
     }
 }
 
@@ -307,14 +288,17 @@ fn default_cluster_semaphore_capacity() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum ClusterSemaphoreScope {
-    #[serde(alias = "per_node")]
-    PerNode,
-    #[serde(alias = "per_cluster")]
-    PerCluster,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum ClusterSemaphoreScope {
+        #[serde(alias = "per_node")]
+        PerNode => "per-node",
+        #[serde(alias = "per_cluster")]
+        PerCluster => "per-cluster",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl Default for ClusterSemaphoreScope {
     fn default() -> Self {
@@ -323,13 +307,6 @@ impl Default for ClusterSemaphoreScope {
 }
 
 impl ClusterSemaphoreScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::PerNode => "per-node",
-            Self::PerCluster => "per-cluster",
-        }
-    }
-
     pub fn scope_key(self, instance_id: &str) -> String {
         match self {
             Self::PerNode => instance_id.to_string(),
@@ -878,17 +855,6 @@ mod compiled_defaults {
 fn default_provider() -> String {
     "claude".into()
 }
-fn default_policies_dir() -> PathBuf {
-    PathBuf::from("./policies")
-}
-
-fn default_policy_memory_limit_bytes() -> usize {
-    128 * 1024 * 1024
-}
-
-fn default_policy_hook_timeout_ms() -> u64 {
-    5_000
-}
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -939,17 +905,6 @@ pub fn runtime_root() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod runtime_root_tests;
-
-impl Default for PoliciesConfig {
-    fn default() -> Self {
-        Self {
-            dir: default_policies_dir(),
-            hot_reload: true,
-            memory_limit_bytes: default_policy_memory_limit_bytes(),
-            hook_timeout_ms: default_policy_hook_timeout_ms(),
-        }
-    }
-}
 
 #[cfg(test)]
 mod routine_config_unit_tests {

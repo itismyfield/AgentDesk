@@ -274,7 +274,7 @@ pub(crate) fn claude_transcript_entrypoint(path: &Path) -> ClaudeTranscriptEntry
 /// Claude keeps the last `repl-mode` record for the native session.
 #[cfg(unix)]
 pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> {
-    use std::io::{BufRead, BufReader, Read};
+    use std::io::{Read, Seek, SeekFrom};
 
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -286,31 +286,54 @@ pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> 
         repl_mode: Option<bool>,
     }
 
-    let file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let mut reader = BufReader::new(file.take(len));
-    let mut line = Vec::new();
-    let mut code_mode = None;
+    const BLOCK_BYTES: usize = 64 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut offset = file.metadata().ok()?.len();
+    let mut block = [0; BLOCK_BYTES];
+    let mut reversed_line = Vec::new();
     let mut interactive_turn = false;
-    loop {
-        line.clear();
-        reader.read_until(b'\n', &mut line).ok()?;
-        if line.last() != Some(&b'\n') {
-            break;
+    let mut skipping_tail = true;
+    while offset > 0 {
+        let len = offset.min(BLOCK_BYTES as u64) as usize;
+        offset -= len as u64;
+        let bytes = &mut block[..len];
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        file.read_exact(bytes).ok()?;
+        // Keep a split record across blocks and flush the first row at offset zero.
+        for byte in bytes
+            .iter()
+            .rev()
+            .copied()
+            .chain((offset == 0).then_some(b'\n'))
+        {
+            // Bytes after the last newline may belong to a record still being written.
+            if skipping_tail {
+                skipping_tail = byte != b'\n';
+                continue;
+            }
+            if byte != b'\n' {
+                reversed_line.push(byte);
+                continue;
+            }
+            reversed_line.reverse();
+            let record = serde_json::from_slice::<Record>(&reversed_line);
+            reversed_line.clear();
+            let Ok(record) = record else {
+                continue;
+            };
+            if record.session_id.as_deref() != Some(session_id) {
+                continue;
+            }
+            if record.kind == "repl-mode"
+                && let Some(mode) = record.repl_mode
+            {
+                return Some(mode);
+            }
+            interactive_turn |=
+                record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
         }
-        let Ok(record) = serde_json::from_slice::<Record>(&line) else {
-            continue;
-        };
-        if record.session_id.as_deref() != Some(session_id) {
-            continue;
-        }
-        if record.kind == "repl-mode" {
-            code_mode = record.repl_mode.or(code_mode);
-        }
-        interactive_turn |=
-            record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
     }
-    code_mode.or(interactive_turn.then_some(false))
+    interactive_turn.then_some(false)
 }
 
 /// True only when the transcript's recorded entrypoint is an SDK one.
