@@ -94,19 +94,34 @@ impl ClearAudit<'_> {
 
     #[cfg(unix)]
     async fn lookup_hosted_session_key(&self, session_id: i64) -> Option<String> {
-        match sqlx::query_scalar::<_, Option<String>>(
-            "SELECT session_key FROM sessions WHERE id = $1",
-        )
-        .bind(session_id)
-        .fetch_optional(self.pool)
-        .await
-        {
-            Ok(key) => key.flatten(),
-            Err(error) => {
+        let lookup = async {
+            let mut tx = self.pool.begin().await?;
+            sqlx::query("SET LOCAL lock_timeout = '900ms'")
+                .execute(&mut *tx)
+                .await?;
+            let key = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT session_key FROM sessions WHERE id = $1",
+            )
+            .bind(session_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(key.flatten())
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(1), lookup).await {
+            Ok(Ok(key)) => key,
+            Ok(Err(error)) => {
                 tracing::warn!(
                     session_id,
                     %error,
                     "could not resolve hosted session key for clear audit"
+                );
+                None
+            }
+            Err(_) => {
+                tracing::warn!(
+                    session_id,
+                    "timed out resolving hosted session key for clear audit"
                 );
                 None
             }

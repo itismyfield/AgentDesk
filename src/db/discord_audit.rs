@@ -68,6 +68,28 @@ struct StageRow<'a> {
     recorded_at: Option<DateTime<Utc>>,
 }
 
+const STAGE_ROW_SQL: &str = "INSERT INTO discord_audit_pending (event_key, entity_type, entity_id, action, actor, detail, recorded_at)
+ VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, now()))
+ ON CONFLICT (event_key) DO UPDATE SET
+     entity_type = CASE
+         WHEN discord_audit_pending.entity_type = 'session' AND EXCLUDED.entity_type <> 'session'
+         THEN discord_audit_pending.entity_type
+         ELSE EXCLUDED.entity_type
+     END,
+     entity_id = CASE
+         WHEN discord_audit_pending.entity_type = 'session' AND EXCLUDED.entity_type <> 'session'
+         THEN discord_audit_pending.entity_id
+         ELSE EXCLUDED.entity_id
+     END,
+     detail = EXCLUDED.detail
+ WHERE discord_audit_pending.action = 'reset'
+   AND COALESCE(discord_audit_pending.detail->>'outcome', '') <> 'cleared'
+   AND (
+       COALESCE(EXCLUDED.detail->>'outcome', '') = 'cleared'
+       OR discord_audit_pending.entity_type <> 'session'
+       OR EXCLUDED.entity_type = 'session'
+   )";
+
 async fn stage_once(
     pool: &PgPool,
     event: &Event<'_>,
@@ -84,6 +106,7 @@ async fn stage_once(
             detail: &event.detail,
             recorded_at,
         },
+        false,
     )
     .await
 }
@@ -100,35 +123,34 @@ async fn stage_owned(pool: &PgPool, entry: &SpooledEvent) -> Result<(), sqlx::Er
             detail: &entry.detail,
             recorded_at: Some(entry.recorded_at),
         },
+        true,
     )
     .await
 }
 
-async fn stage_row(pool: &PgPool, row: &StageRow<'_>) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL lock_timeout = '1s'")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "INSERT INTO discord_audit_pending (event_key, entity_type, entity_id, action, actor, detail, recorded_at)
-         VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, now()))
-         ON CONFLICT (event_key) DO UPDATE SET
-             entity_type = EXCLUDED.entity_type,
-             entity_id = EXCLUDED.entity_id,
-             detail = EXCLUDED.detail
-         WHERE discord_audit_pending.action = 'reset'
-           AND COALESCE(discord_audit_pending.detail->>'outcome', '') <> 'cleared'",
-    )
-    .bind(row.key)
-    .bind(row.entity_type)
-    .bind(row.entity_id)
-    .bind(row.action)
-    .bind(row.actor)
-    .bind(row.detail)
-    .bind(row.recorded_at)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await
+async fn stage_row(
+    pool: &PgPool,
+    row: &StageRow<'_>,
+    bounded_lock: bool,
+) -> Result<(), sqlx::Error> {
+    let query = sqlx::query(STAGE_ROW_SQL)
+        .bind(row.key)
+        .bind(row.entity_type)
+        .bind(row.entity_id)
+        .bind(row.action)
+        .bind(row.actor)
+        .bind(row.detail)
+        .bind(row.recorded_at);
+    if bounded_lock {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL lock_timeout = '1s'")
+            .execute(&mut *tx)
+            .await?;
+        query.execute(&mut *tx).await?;
+        tx.commit().await
+    } else {
+        query.execute(pool).await.map(|_| ())
+    }
 }
 
 /// One bounded batch. Removing pending rows and publishing them is one transaction.
@@ -152,11 +174,24 @@ pub async fn publish_pending(pool: &PgPool, key: Option<&str>) -> Result<(), sql
          SELECT event_key, entity_type, entity_id, action, actor, detail, recorded_at
          FROM pending ORDER BY recorded_at, event_key
          ON CONFLICT (discord_event_key) DO UPDATE SET
-             entity_type = EXCLUDED.entity_type,
-             entity_id = EXCLUDED.entity_id,
+             entity_type = CASE
+                 WHEN audit_logs.entity_type = 'session' AND EXCLUDED.entity_type <> 'session'
+                 THEN audit_logs.entity_type
+                 ELSE EXCLUDED.entity_type
+             END,
+             entity_id = CASE
+                 WHEN audit_logs.entity_type = 'session' AND EXCLUDED.entity_type <> 'session'
+                 THEN audit_logs.entity_id
+                 ELSE EXCLUDED.entity_id
+             END,
              detail = EXCLUDED.detail
          WHERE audit_logs.action = 'reset'
-           AND COALESCE(audit_logs.detail->>'outcome', '') <> 'cleared'",
+           AND COALESCE(audit_logs.detail->>'outcome', '') <> 'cleared'
+           AND (
+               COALESCE(EXCLUDED.detail->>'outcome', '') = 'cleared'
+               OR audit_logs.entity_type <> 'session'
+               OR EXCLUDED.entity_type = 'session'
+           )",
     )
     .bind(key)
     .bind(&blocked_keys)
