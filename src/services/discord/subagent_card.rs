@@ -229,7 +229,6 @@ struct Agent {
     description: String,
     thread: ThreadBinding,
     running: Option<Running>,
-    launch: String,
 }
 
 struct Running {
@@ -238,6 +237,7 @@ struct Running {
     message: MessageId,
     source: Option<(String, DateTime<Utc>)>,
     started: DateTime<Utc>,
+    resumed: bool,
     child: ChildCompletion,
     token_hash: Option<String>,
 }
@@ -311,15 +311,13 @@ impl Tail {
                             message.get(),
                         );
                     }
-                    if !resumed || child.launch.is_empty() {
-                        child.launch.clone_from(&tool);
-                    }
                     child.running = Some(Running {
                         tool: tool.clone(),
                         channel,
                         message,
                         source,
                         started: at,
+                        resumed,
                         child: ChildCompletion::default(),
                         token_hash: self.token_hash.clone(),
                     });
@@ -346,11 +344,10 @@ impl Tail {
                 let Some(run) = &child.running else {
                     return Ok(());
                 };
-                // A resumed run can receive a notice naming the original launch.
-                // Its timestamp still has to fall within the current run.
+                // A launch ID or agent-only notice cannot identify a resumed run.
+                // Use its own tool ID or the child rollout observed for that run.
                 let exact = tool.as_ref() == Some(&run.tool);
-                let legacy =
-                    notice_uuid.is_some() && tool.as_ref().is_none_or(|tool| *tool == child.launch);
+                let legacy = !run.resumed && tool.is_none() && notice_uuid.is_some();
                 if at < run.started
                     || !(exact || legacy)
                     || notice_uuid

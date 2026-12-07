@@ -337,17 +337,17 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
             "toolUseResult":result,
         })
     };
-    let completion = |id: &str, status: &str| {
+    let completion = |id: &str, tool: &str, status: &str| {
         json!({
             "timestamp":AT,"type":"user","uuid":id,"isMeta":true,
-            "message":{"content":format!("<task-notification><task-id>child</task-id><tool-use-id>launch</tool-use-id><status>{status}</status><usage><tool_uses>3</tool_uses><duration_ms>4000</duration_ms></usage></task-notification>")}
+            "message":{"content":format!("<task-notification><task-id>child</task-id><tool-use-id>{tool}</tool-use-id><status>{status}</status><usage><tool_uses>3</tool_uses><duration_ms>4000</duration_ms></usage></task-notification>")}
         })
     };
     let launch = ack(
         "launch",
         json!({"status":"async_launched","agentId":"child","description":"Scout"}),
     );
-    let done = completion("first-completion", "completed");
+    let done = completion("first-completion", "launch", "completed");
     writeln!(transcript, "{launch}\n{launch}\n{done}").unwrap();
     let since = AT.parse().unwrap();
     let mut tail = Tail::default();
@@ -374,7 +374,7 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
 
     let queued = ack("message", json!({"success":true,"queuedForAgent":true}));
     let resume = ack("resume", json!({"success":true,"resumedAgentId":"child"}));
-    let failed = completion("second-completion", "failed");
+    let failed = completion("second-completion", "resume", "failed");
     writeln!(transcript, "{queued}\n{resume}\n{done}\n{failed}").unwrap();
     await_within(
         tail.tick(&mock.http, ChannelId::new(SOURCE), transcript.path(), since),
@@ -515,7 +515,7 @@ mod subagent_card_regressions {
             &mut parent,
             "late",
             "first",
-            "2026-12-05T14:08:01Z",
+            "2026-12-05T14:08:03Z",
             "completed",
         );
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
@@ -523,6 +523,17 @@ mod subagent_card_regressions {
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].contains("/messages/871491") && calls[1].contains("완료"));
         assert!(calls[2].starts_with("POST") && calls[2].contains("진행 중"));
+        notice(
+            &mut parent,
+            "second-completion",
+            "resumed",
+            "2026-12-05T14:08:04Z",
+            "failed",
+        );
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let calls = mock.successful_requests_for(channel);
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        assert!(calls[3].contains("/messages/871492") && calls[3].contains("실패"));
     }
 
     fn notice(file: &mut tempfile::NamedTempFile, uuid: &str, tool: &str, at: &str, status: &str) {
@@ -537,9 +548,9 @@ mod subagent_card_regressions {
         const DONE: &str = "2026-12-05T14:08:01Z";
         const RESUME: &str = "2026-12-05T14:08:02Z";
         const FINAL: &str = "2026-12-05T14:08:04Z";
-        let completion = |id: &str, at: &str, tools: u64| {
+        let completion = |id: &str, tool: &str, at: &str, tools: u64| {
             json!({"timestamp":at,"type":"user","isMeta":true,"uuid":id,"message":{"content":format!(
-                "<task-notification><task-id>child</task-id><tool-use-id>first</tool-use-id><status>completed</status><usage><tool_uses>{tools}</tool_uses></usage></task-notification>"
+                "<task-notification><task-id>child</task-id><tool-use-id>{tool}</tool-use-id><status>completed</status><usage><tool_uses>{tools}</tool_uses></usage></task-notification>"
             )}})
         };
         for (channel, rollout_first) in [(871_485, true), (871_486, false)] {
@@ -558,7 +569,7 @@ mod subagent_card_regressions {
                     "message":{"stop_reason":"end_turn"}
                 }))).unwrap();
             } else {
-                writeln!(parent, "{}", completion("original", DONE, 3)).unwrap();
+                writeln!(parent, "{}", completion("original", "first", DONE, 3)).unwrap();
             }
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             assert!(mock.successful_requests_for(channel)[1].contains("완료"));
@@ -569,9 +580,10 @@ mod subagent_card_regressions {
                 RESUME,
                 json!({"success":true,"resumedAgentId":"child"}),
             );
-            let mut ambiguous = completion("", FINAL, 3);
-            ambiguous.as_object_mut().unwrap().remove("timestamp");
-            writeln!(parent, "{ambiguous}").unwrap();
+            if !rollout_first {
+                let same_payload = completion("new-uuid", "first", FINAL, 3);
+                writeln!(parent, "{same_payload}").unwrap();
+            }
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             let calls = mock.successful_requests_for(channel);
             assert_eq!(calls.len(), 3, "{calls:?}");
@@ -579,11 +591,8 @@ mod subagent_card_regressions {
 
             let tools = if rollout_first { 5 } else { 3 };
             let finished_at = if rollout_first { FINAL } else { RESUME };
-            let current = completion("resumed-completion", finished_at, tools);
+            let current = completion("resumed-completion", "resumed", finished_at, tools);
             writeln!(parent, "{current}").unwrap();
-            if rollout_first {
-                writeln!(parent, "{}", completion("original", DONE, 3)).unwrap();
-            }
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             let calls = mock.successful_requests_for(channel);
             assert_eq!(calls.len(), 4, "{calls:?}");
@@ -592,6 +601,11 @@ mod subagent_card_regressions {
                 calls[3].contains(&format!("Done ({tools} tools)")),
                 "{calls:?}"
             );
+            if rollout_first {
+                writeln!(parent, "{}", completion("late", "first", FINAL, 3)).unwrap();
+                assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+                assert_eq!(mock.successful_requests_for(channel), calls);
+            }
         }
     }
 
