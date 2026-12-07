@@ -270,7 +270,10 @@ pub async fn post_live<G: TurnGateway + ?Sized>(
     provider: &ProviderKind,
     summary: LiveSummary,
 ) {
-    if summary.output_claim.peek().unwrap_or(true)
+    if summary
+        .output_claim
+        .peek_o_owns_tui_output_for_channel()
+        .unwrap_or(true)
         || !SENT
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
