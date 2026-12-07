@@ -30,8 +30,11 @@ pub mod herdr_host;
 pub mod herdr_registry;
 pub mod host_decision;
 mod idle_cleanup;
+#[cfg(unix)]
+pub mod idle_workspaces;
 pub mod surface_policy;
 pub mod thread_host;
+pub mod thread_launch;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr_registry::HerdrRegistry;
 #[cfg(any(test, feature = "test-support"))]
@@ -82,7 +85,7 @@ pub mod herdr_registry_for_test {
 }
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr_host::HerdrHost;
-pub use idle_cleanup::{IdleCleanupPreserved, IdleCleanupRequest};
+pub use idle_cleanup::{IdleCleanupPreserved, IdleCleanupRequest, IdleWorkspaceSweep};
 
 pub use herdr::contract::ServerWitness;
 // Dedicated Herdr config upkeep: the boot pass, the 30-second task, doctor and health.

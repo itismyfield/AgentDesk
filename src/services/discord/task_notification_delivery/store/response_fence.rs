@@ -16,20 +16,14 @@ use super::response_identity::{ResponseTurnCoordinates, TurnRelation, parse_turn
 use super::{db_id, message_id};
 const RESPONSE_LEASE_SECONDS: i64 = 120;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResponseDeliveryOwner {
-    Sink,
-    Watcher,
-}
-
-impl ResponseDeliveryOwner {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Sink => "sink",
-            Self::Watcher => "watcher",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ResponseDeliveryOwner {
+        Sink => "sink",
+        Watcher => "watcher",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResponseDeliveryClaim {

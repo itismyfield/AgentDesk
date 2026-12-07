@@ -2,6 +2,7 @@
 //! with piped stdio. No admission route starts this service by default.
 
 mod journal;
+pub mod launch;
 mod transport;
 
 use std::collections::HashSet;

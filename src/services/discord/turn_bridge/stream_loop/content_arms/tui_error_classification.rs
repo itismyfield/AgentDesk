@@ -3,6 +3,7 @@
 use super::super::super::streaming_edit_text::{TuiErrorClassification, classify_raw_tui_error};
 use super::provider_error_presentation::{ProviderErrorPresentation, provider_error_presentation};
 use crate::services::provider::ProviderKind;
+use chrono::Utc;
 
 pub(super) struct ProviderErrorArmResolution {
     pub(super) presentation: ProviderErrorPresentation,
@@ -15,7 +16,12 @@ pub(super) fn resolve_tui_error(
     stderr: &str,
 ) -> ProviderErrorArmResolution {
     ProviderErrorArmResolution {
-        presentation: provider_error_presentation(message, stderr),
+        presentation: provider_error_presentation(
+            provider.display_name(),
+            message,
+            stderr,
+            Utc::now(),
+        ),
         // Classify the raw message before presentation folds `Error:` into a
         // spoiler. Finalization must not infer lifecycle behavior from UI text.
         tui_error_classification: classify_raw_tui_error(provider, message),

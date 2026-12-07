@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "tmux_output_stream/tool_transcript.rs"]
+mod tool_transcript;
+use tool_transcript::NativeClaudeRun;
+
 /// Tracks tool/thinking status during watcher output processing.
 #[derive(Clone)]
 pub struct WatcherToolState {
@@ -22,6 +26,7 @@ pub struct WatcherToolState {
     status_events: Vec<StatusEvent>,
     codex_rollout: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
     native_codex_enabled: bool,
+    native_claude_run: Option<NativeClaudeRun>,
     pub summary_outcome: crate::services::discord::turn_end_summary::WatcherOutcome,
 }
 
@@ -39,6 +44,7 @@ impl WatcherToolState {
             status_events: Vec::new(),
             codex_rollout: Default::default(),
             native_codex_enabled: false,
+            native_claude_run: None,
             summary_outcome: Default::default(),
         }
     }
@@ -98,12 +104,11 @@ impl WatcherToolState {
         push_transcript_event(
             &mut self.transcript_events,
             SessionTranscriptEvent {
-                kind: SessionTranscriptEventKind::Error,
-                tool_name: None,
                 summary: Some(diagnostic.summary().to_string()),
                 content: diagnostic.redacted_content().to_string(),
                 status: Some("error".to_string()),
                 is_error: true,
+                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Error)
             },
         );
     }
@@ -352,7 +357,7 @@ fn scan_watcher_lines_for_turn(
                                             // continuation, mid-inline-code span, or — r2,
                                             // folded into the predicate itself — inside an
                                             // open ``` code fence). content_block_delta
-                                            // (line ~360, qwen intra-block streaming) must
+                                            // (intra-block streaming) must
                                             // stay a bare push_str — a separator there would
                                             // fracture a single sentence.
                                             if !full_response.is_empty()
@@ -368,12 +373,9 @@ fn scan_watcher_lines_for_turn(
                                             push_transcript_event(
                                                 &mut tool_state.transcript_events,
                                                 SessionTranscriptEvent {
-                                                    kind: SessionTranscriptEventKind::Assistant,
-                                                    tool_name: None,
-                                                    summary: None,
                                                     content: text.to_string(),
                                                     status: Some("success".to_string()),
-                                                    is_error: false,
+                                                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
                                                 },
                                             );
                                             if tool_state.any_tool_used {
@@ -382,36 +384,7 @@ fn scan_watcher_lines_for_turn(
                                             tool_state.clear_current_tool_line();
                                         }
                                     } else if block_type == Some("tool_use") {
-                                        tool_state.any_tool_used = true;
-                                        tool_state.has_post_tool_text = false;
-                                        let name = block
-                                            .get("name")
-                                            .and_then(|n| n.as_str())
-                                            .unwrap_or("Tool");
-                                        let input_str = block
-                                            .get("input")
-                                            .map(|i| i.to_string())
-                                            .unwrap_or_default();
-                                        let summary = format_tool_input(name, &input_str);
-                                        let display = if summary.is_empty() {
-                                            format!("⚙ {}", name)
-                                        } else {
-                                            let truncated: String =
-                                                summary.chars().take(500).collect();
-                                            format!("⚙ {}: {}", name, truncated)
-                                        };
-                                        tool_state.set_current_tool_line(Some(display));
-                                        push_transcript_event(
-                                            &mut tool_state.transcript_events,
-                                            SessionTranscriptEvent {
-                                                kind: SessionTranscriptEventKind::ToolUse,
-                                                tool_name: Some(name.to_string()),
-                                                summary: (!summary.is_empty()).then_some(summary),
-                                                content: input_str,
-                                                status: Some("running".to_string()),
-                                                is_error: false,
-                                            },
-                                        );
+                                        tool_state.record_tool_use(&val, block);
                                     } else if block_type == Some("thinking") {
                                         tool_state.mark_thinking();
                                         push_transcript_event(
@@ -482,12 +455,6 @@ fn scan_watcher_lines_for_turn(
                     push_transcript_event(
                         &mut tool_state.transcript_events,
                         SessionTranscriptEvent {
-                            kind: if is_error {
-                                SessionTranscriptEventKind::Error
-                            } else {
-                                SessionTranscriptEventKind::Result
-                            },
-                            tool_name: None,
                             summary: Some(if result_str.trim().is_empty() {
                                 if is_error {
                                     "error".to_string()
@@ -500,6 +467,11 @@ fn scan_watcher_lines_for_turn(
                             content: result_str.clone(),
                             status: Some(if is_error { "error" } else { "success" }.to_string()),
                             is_error,
+                            ..SessionTranscriptEvent::new(if is_error {
+                                SessionTranscriptEventKind::Error
+                            } else {
+                                SessionTranscriptEventKind::Result
+                            })
                         },
                     );
 
@@ -543,7 +515,7 @@ fn scan_watcher_lines_for_turn(
                     // gating: the Codex legacy wrapper's terminal accounting is
                     // known-cumulative (top-level `input_tokens`/`output_tokens`
                     // marker) and is suppressed so CTW renders honest "unknown"
-                    // instead of a fabricated full window; Qwen-shaped per-call
+                    // instead of a fabricated full window; nested per-call
                     // usage is adopted unchanged. See
                     // `session_backend::adopt_terminal_result_usage`.
                     crate::services::session_backend::adopt_terminal_result_usage(&val, state);
@@ -1371,14 +1343,14 @@ mod tests {
     }
 
     /// #3344 fallback regression: a provider that legitimately reports per-call
-    /// token counts solely on the terminal `result.usage` (Qwen's tmux wrapper)
+    /// token counts solely on the terminal `result.usage`
     /// must keep flowing through the fallback unchanged — the cumulative-shape
     /// guard never trips for sane per-call magnitudes.
     #[test]
     fn process_watcher_lines_keeps_per_call_terminal_usage_fallback() {
         let mut buffer = concat!(
-            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"qwen reply\"}]}}\n",
-            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"qwen reply\",\"session_id\":\"sess-qwen\",\"duration_ms\":7,\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":300,\"cache_creation_input_tokens\":80,\"output_tokens\":256}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"assistant reply\"}]}}\n",
+            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"assistant reply\",\"session_id\":\"session-fixture\",\"duration_ms\":7,\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":300,\"cache_creation_input_tokens\":80,\"output_tokens\":256}}\n",
         )
         .to_string();
         let mut state = StreamLineState::new();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::session_identity::PaneEpoch;
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
@@ -157,11 +158,15 @@ impl Owner {
         head.confirmation_deadline_ms = Some(now.saturating_add(30_000));
         self.commit(next)
     }
-    pub fn bind_target(
-        &mut self,
-        key: &AttemptRef,
-        epoch: crate::services::tui_input::target_epoch::PaneEpoch,
-    ) -> Result<(), String> {
+    pub fn bind_target(&mut self, key: &AttemptRef, epoch: PaneEpoch) -> Result<(), String> {
+        if let Some(expected) = self
+            .attempt_readiness_hold(key)
+            .and_then(|hold| hold.cold_pane.as_ref())
+            .and_then(|hold| hold.epoch.as_ref())
+            && expected != &epoch
+        {
+            return Err("cold pane epoch changed".into());
+        }
         let mut next = self.snapshot.clone();
         let input = next
             .head_injection

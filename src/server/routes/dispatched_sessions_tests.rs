@@ -68,7 +68,7 @@ async fn retired_provider_session_row_lists_and_reads_as_unsupported_pg() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
     let host = crate::services::platform::hostname_short();
-    for id in ["gemini", "opencode"] {
+    for id in ["gemini", "grok", "opencode", "qwen"] {
         let tmux = format!("AgentDesk-{id}-dev");
         let key = format!("{id}/hash123/{host}:{tmux}");
         sqlx::query(
@@ -106,7 +106,7 @@ async fn retired_provider_session_row_lists_and_reads_as_unsupported_pg() {
         .filter_map(|row| row["provider"].as_str())
         .collect();
     listed.sort_unstable();
-    assert_eq!(listed, ["gemini", "opencode"]);
+    assert_eq!(listed, ["gemini", "grok", "opencode", "qwen"]);
     pool.close().await;
     pg_db.drop().await;
 }
@@ -2021,19 +2021,7 @@ async fn fenced_late_hook_skips_the_status_change_hook_pg() {
                 VALUES ($1, 'claude', 'disconnected', 't1', '{\"state\":\"retired\"}',
                         NOW() - INTERVAL '1 hour')";
     sqlx::query(seed).bind(&key).execute(&pool).await.unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let count = "agentdesk.registerPolicy({name: 'count', onSessionStatusChange: function() {
-        globalThis.__hits = (globalThis.__hits || 0) + 1; }});";
-    std::fs::write(dir.path().join("count.js"), count).unwrap();
-    let mut config = crate::config::Config::default();
-    config.policies.dir = dir.path().to_path_buf();
-    let mut state = pg_route_state(pool.clone(), None);
-    state.engine = crate::engine::PolicyEngine::new_with_pg(
-        &config,
-        Some(pool.clone()),
-        crate::services::discord::health::slot_row_host_refusal,
-    )
-    .unwrap();
+    let (_policy_dir, state) = count_session_status_changes(&pool);
     let read = "SELECT status || '/' || active_turn_nonce || '/'
                   || (last_heartbeat < NOW() - INTERVAL '30 minutes')::TEXT
                 FROM sessions WHERE session_key = $1";
@@ -2059,6 +2047,102 @@ async fn fenced_late_hook_skips_the_status_change_hook_pg() {
         assert_eq!((seen.as_str(), fired), (row, hits), "{nonce:?}");
     }
     pg_db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn late_session_webhook_release_keeps_active_dispatch_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('card', 'Card'), ('other', 'Other')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, kanban_card_id, created_at) VALUES
+         ('D1', 'card', '2026-01-01T00:00:00Z'),
+         ('D2', 'card', '2026-01-01T00:00:01Z'),
+         ('tie', 'card', '2026-01-01T00:00:01Z'),
+         ('D3', 'card', '2026-01-01T00:00:02Z'),
+         ('foreign', 'other', '2026-01-01T00:00:03Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_policy_dir, state) = count_session_status_changes(&pool);
+    let host = crate::services::platform::hostname_short();
+    let token = "discord_0123456789abcdef";
+    for (key, thread) in [
+        (format!("{host}:AgentDesk-claude-webhook"), None),
+        (
+            format!("claude/{token}/{host}:AgentDesk-claude-webhook-t81190201"),
+            Some("81190201"),
+        ),
+    ] {
+        let mut previous = serde_json::Value::Null;
+        for (status, id, expected_status, expected_id, applied) in [
+            ("disconnected", Some("D1"), "disconnected", None, true),
+            ("working", Some("D1"), "turn_active", Some("D1"), true),
+            ("working", Some("D2"), "turn_active", Some("D2"), true),
+            ("working", Some("D1"), "turn_active", Some("D2"), false),
+            ("working", Some("tie"), "turn_active", Some("D2"), false),
+            ("working", Some("foreign"), "turn_active", Some("D2"), false),
+            ("disconnected", None, "turn_active", Some("D2"), false),
+            ("aborted", Some("  "), "turn_active", Some("D2"), false),
+            ("disconnected", Some("D3"), "turn_active", Some("D2"), false),
+            ("disconnected", Some("D2"), "disconnected", None, true),
+        ] {
+            let before: i64 = state.engine.eval_js("globalThis.__hits || 0").unwrap();
+            let body = serde_json::json!({
+                "session_key": key, "provider": "claude", "status": status,
+                "dispatch_id": id, "session_info": status,
+                "thread_channel_id": thread, "channel_id": thread,
+                "identity_kind": thread.map(|_| "discord_channel"),
+                "discord_token_hash": thread.map(|_| token),
+            });
+            let (code, _) = super::hook_session(
+                State(state.clone()),
+                axum::extract::Query(Default::default()),
+                Json(serde_json::from_value(body).unwrap()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(code, StatusCode::OK);
+            let row: serde_json::Value =
+                sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s WHERE session_key = $1")
+                    .bind(&key)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let context = format!("{key} {status} {id:?}");
+            assert_eq!(row["status"].as_str(), Some(expected_status), "{context}");
+            assert_eq!(row["active_dispatch_id"].as_str(), expected_id, "{context}");
+            if !applied {
+                assert_eq!(row, previous, "{context}");
+            }
+            let after: i64 = state.engine.eval_js("globalThis.__hits || 0").unwrap();
+            assert_eq!(after - before, i64::from(applied), "{context}");
+            previous = row;
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+fn count_session_status_changes(pool: &sqlx::PgPool) -> (tempfile::TempDir, super::AppState) {
+    let dir = tempfile::tempdir().unwrap();
+    let count = "agentdesk.registerPolicy({name: 'count', onSessionStatusChange: function() {
+        globalThis.__hits = (globalThis.__hits || 0) + 1; }});";
+    std::fs::write(dir.path().join("count.js"), count).unwrap();
+    let mut config = crate::config::Config::default();
+    config.policies.dir = dir.path().to_path_buf();
+    let mut state = pg_route_state(pool.clone(), None);
+    state.engine = crate::engine::PolicyEngine::new_with_pg(
+        &config,
+        Some(pool.clone()),
+        crate::services::discord::health::slot_row_host_refusal,
+    )
+    .unwrap();
+    (dir, state)
 }
 
 #[path = "routines/session_patch_tests.rs"]

@@ -8,12 +8,15 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::codex_tui::busy_inject::{TurnVerdict, read_turn};
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
-use crate::services::discord::queue_io::input_owner::{claude_handoff, notice, target};
+use crate::services::discord::queue_io::input_owner::{
+    claude_handoff, drive::test_clock, notice, target,
+};
 use crate::services::session_host::herdr_socket_rig_tests::NODE;
 use crate::services::tui_prompt_dedupe::{
     TuiRuntimeBinding, clear_tmux_runtime_binding, register_tmux_runtime_binding,
 };
 use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::Value;
 
 #[derive(Clone, Default)]
@@ -104,10 +107,11 @@ async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies
         .await
         .unwrap();
     let (wake, mut woke) = tokio::sync::mpsc::unbounded_channel();
+    let mut clock = test_clock::handoff(channel.get(), claude_handoff::now_ms());
     counted::set_owner_wake_for_tests(
         channel,
         Some(Arc::new(move || {
-            let _ = wake.send(());
+            let _ = wake.send(claude_handoff::retry_now_ms(channel));
         })),
     );
     let _scope = Scope(channel);
@@ -145,7 +149,7 @@ async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies
             "a new suffix never inherits the original's failure budget"
         );
         let duplicate = Failure::claimed(&mailbox, &claim);
-        let before = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let before = claude_handoff::retry_now_ms(channel);
         assert_eq!(
             Failure::claimed(&mailbox, &claim)
                 .commit(
@@ -202,7 +206,44 @@ async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies
             .as_u64()
             .unwrap();
         let delay = 1_000u64 << attempt;
-        assert!(due >= before + delay);
+        assert_eq!(due, before + delay);
+        if attempt == 1 {
+            let mut following = original.clone();
+            following.message_id += 1;
+            following.text = "following input".into();
+            mailbox
+                .v2_admit_ticket(following, "handoff-following".into())
+                .await
+                .unwrap();
+        }
+        await_within(
+            async {
+                loop {
+                    let armed = clock.armed.recv().await.unwrap();
+                    if armed == due {
+                        break;
+                    }
+                    // A timer carried over from the preceding wake re-reads the deadline.
+                    let now = claude_handoff::retry_now_ms(channel);
+                    assert!((now..due).contains(&armed), "armed {armed}, due {due}");
+                    clock.advance_to(armed);
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+        // Re-adopt while the retry is pending to verify the persisted deadline and failure budget.
+        mailbox
+            .v2_adopt(path.clone(), namespace.clone())
+            .await
+            .unwrap();
+        let restored = state(&mailbox).await;
+        assert_eq!(
+            restored["unfinished_handoff"],
+            snapshot["unfinished_handoff"]
+        );
+        assert_eq!(restored["items"][0], snapshot["items"][0]);
+        clock.advance_to(due - 1);
         let front = grant(&mailbox).await;
         assert!(
             claude_handoff::prepare(
@@ -217,31 +258,14 @@ async fn restored_ended_retired_launch_retries_backoff_then_retains_and_notifies
             .is_err(),
             "an unrelated early wake cannot launch"
         );
-        if attempt == 1 {
-            let mut following = original.clone();
-            following.message_id += 1;
-            following.text = "following input".into();
-            mailbox
-                .v2_admit_ticket(following, "handoff-following".into())
-                .await
-                .unwrap();
-        }
         assert!(
             tokio::time::timeout(Duration::from_millis(100), woke.recv())
                 .await
                 .is_err(),
             "no immediate wake on launch failure"
         );
-        tokio::time::timeout(Duration::from_millis(delay + 2_000), woke.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(chrono::Utc::now().timestamp_millis().max(0) as u64 >= due);
-        // A process restart must preserve the failure budget and deadline.
-        mailbox
-            .v2_adopt(path.clone(), namespace.clone())
-            .await
-            .unwrap();
+        clock.advance_to(due);
+        assert_eq!(await_within(woke.recv(), WAIT_CAP).await, Some(due));
     }
     let snapshot = state(&mailbox).await;
     let retained = snapshot["retained_inputs"][0].clone();
@@ -599,5 +623,157 @@ mod clock_tests {
             let earlier = kept != Some(EARLIER) || clocks[0] == Some(json!(1_000));
             assert!(earlier, "{row}: the earlier clock");
         }
+    }
+}
+
+mod held_once_tests {
+    //! A person's refused front owes its hold-notice candidate and handback marker once per
+    //! hold, however often the owner drive re-judges it; A→B→A is a new hold each time.
+    use super::super::super::super::owner_drive_for_test as owner_drive;
+    use super::super::super::super::owner_input::held_effects::spy;
+    use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
+    use crate::services::discord::queue_io::input_owner::drive::{self, Front, Handoff};
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::{ChannelId, MessageId};
+    use serde_json::json;
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    type Requests = Arc<Mutex<Vec<String>>>;
+
+    /// A Discord REST client whose every request is recorded and whose every post fails.
+    async fn failing_rest() -> (Requests, Arc<crate::services::discord::serenity::Http>) {
+        use axum::http::{Method, StatusCode, Uri};
+        let requests = Requests::default();
+        let seen = requests.clone();
+        let app = axum::Router::new().fallback(move |method: Method, uri: Uri| {
+            seen.lock()
+                .unwrap()
+                .push(format!("{method} {}", uri.path()));
+            async { StatusCode::INTERNAL_SERVER_ERROR }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = crate::services::discord::serenity::HttpBuilder::new("test-token")
+            .proxy(proxy)
+            .ratelimiter_disabled(true)
+            .build();
+        (requests, Arc::new(http))
+    }
+
+    #[tokio::test]
+    async fn re_judging_one_hold_reaches_its_notice_and_marker_once() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let (channel, message) = (100_000_008_458_300, 100_000_008_458_301_u64);
+        // The owner's notice and marker read the channel through the runtime's own mailbox.
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let (requests, http) = failing_rest().await;
+        let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
+        shared.turn_view_reconciler.record_test_reactions(http);
+        let mailbox = shared.mailbox(ChannelId::new(channel));
+        let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
+        let path = dir.join(format!("codex/held-once/{channel}.json"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        mailbox
+            .v2_adopt(path.clone(), "input-owner".into())
+            .await
+            .unwrap();
+        let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
+            "message_id":message,"channel_id":channel,"source_message_ids":[message],
+            "queued_generation":1,"text":"held person input","queue_notice_claimed":false}))
+        .unwrap();
+        let admitted = admit(&mailbox, &original, AdmissionTicket::new()).await;
+        assert!(matches!(
+            admitted,
+            crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+        ));
+
+        // Five looks under one Modal hold whose detail changes, CopyMode, Modal and a repeat; a
+        // ninth look's reach proves the eighth settled, and it waits until all is observed.
+        const HOLDS: [&str; 8] = [
+            "Modal: /tmp/pane-a 1",
+            "Modal: /tmp/pane-b 2",
+            "Modal: /tmp/pane-c 3",
+            "Modal: /tmp/pane-d 4",
+            "Modal: /tmp/pane-e 5",
+            "CopyMode",
+            "Modal",
+            "Modal: /tmp/pane-f 6",
+        ];
+        let (looks, observed) = (Arc::new(AtomicUsize::new(0)), Arc::new(Notify::new()));
+        let (seen, held, release) = (looks.clone(), mailbox.clone(), observed.clone());
+        let idle: Handoff = Arc::new(move |front: Front| {
+            let (look, held) = (seen.fetch_add(1, Ordering::SeqCst), held.clone());
+            let release = release.clone();
+            Box::pin(async move {
+                let Some(hold) = HOLDS.get(look) else {
+                    release.notified().await;
+                    let ctx = QueuePersistenceContext::new(&ProviderKind::Codex, "held", None);
+                    let id = MessageId::new(front.1.message_id);
+                    held.cancel_queued_primary_message(id, ctx).await;
+                    return Ok(());
+                };
+                let held = held.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
+                held.await.unwrap();
+                Err(format!("NotSent({hold:?})"))
+            })
+        });
+        let at = (ProviderKind::Codex, channel);
+        let drive = owner_drive((mailbox.clone(), None), at, idle, Some(shared.clone()));
+        // After each look settled: the queue file's inode and bytes, REST requests, reaction ops.
+        let mut after = Vec::new();
+        for look in 1..=HOLDS.len() + 1 {
+            drive::wake(drive.clone());
+            let reached = async {
+                while looks.load(Ordering::SeqCst) < look {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            await_within(reached, WAIT_CAP).await;
+            let file = (
+                std::fs::metadata(&path).unwrap().ino(),
+                std::fs::read(&path).unwrap(),
+            );
+            let rest = requests.lock().unwrap().clone();
+            let ops = shared.turn_view_reconciler.ops();
+            let marks = ops.iter().filter(|op| op.add && op.emoji == '📬');
+            let marks = marks
+                .filter(|op| op.target.message_id.get() == message)
+                .count();
+            after.push((file, rest, (ops.len(), marks)));
+        }
+        assert_eq!(
+            spy::seen(channel),
+            (3, 3),
+            "one notice candidate and marker per hold: Modal, CopyMode, Modal again"
+        );
+        let (file, rest, ops) = &after[1];
+        // The first hold claimed its notice durably, tried its post once and added its marker.
+        let stored: serde_json::Value = serde_json::from_slice(&file.1).unwrap();
+        assert_eq!(stored["items"][0]["queue_notice_claimed"], true, "{stored}");
+        let posts = |rest: &[String]| rest.iter().filter(|r| r.starts_with("POST ")).count();
+        assert_eq!(posts(rest), 1, "one failed notice post: {rest:?}");
+        assert_eq!(ops.1, 1, "the first hold's one 📬 marker");
+        // Re-judging that hold published no queue write, sent nothing and touched no reaction.
+        for (look, later) in after[2..=5].iter().enumerate() {
+            assert_eq!(later.0.0, file.0, "look {}: no publish", look + 2);
+            assert_eq!(later.0.1, file.1, "look {}: same bytes", look + 2);
+            assert_eq!(later.1, *rest, "look {}: no request", look + 2);
+            assert_eq!(
+                later.2,
+                *ops,
+                "look {}: no reaction op of any kind",
+                look + 2
+            );
+        }
+        // The failed post is never retried by a later hold either: the claim stays spent.
+        assert_eq!(posts(&after[8].1), 1, "{:?}", after[8].1);
+        observed.notify_one();
     }
 }

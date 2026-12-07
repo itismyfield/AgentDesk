@@ -477,7 +477,9 @@ one of E-18's Herdr text-stop subcases, the report row still carries those rows
 and the contact fact.
 
 Post-deploy relay continuity uses a narrower operational wrapper around the
-same driver:
+same driver. Export `AGENTDESK_E2E_RELAY_POLICY` from the private deployment
+configuration before the live invocation.
+[Relay continuity runbook](../runbooks/post-deploy-relay-continuity-smoke.md#live-smoke)
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py --self-check

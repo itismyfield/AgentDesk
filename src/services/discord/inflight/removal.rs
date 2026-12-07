@@ -842,9 +842,17 @@ mod custody_notice_tests;
 #[cfg(test)]
 mod input_fence_reaper_tests;
 #[cfg(test)]
-mod nondestructive_loader_tests {
+pub(super) mod nondestructive_loader_tests {
     use super::boot_reaper::{BootReapOnce, BootReapReport, reap_inflight_rows_at_boot_in_root};
     use super::*;
+
+    #[cfg(unix)]
+    pub(in crate::services::discord::inflight) fn reap_orphan_sidecars(
+        root: &Path,
+        provider: &ProviderKind,
+    ) -> usize {
+        reap_inflight_rows_at_boot_in_root(root, provider).reaped_orphan_sidecars
+    }
 
     pub(super) use super::super::stale_read_test_support::{CLAUDE, Env, G, STALE, row};
     use super::super::stale_read_test_support::{seed_retirable, snapshot};
@@ -944,8 +952,46 @@ mod nondestructive_loader_tests {
         assert!(drains[1].exists(), "a drain row inside its window survives");
         assert!(
             malformed.with_extension("json.lock").exists(),
-            "lock sidecars are never reaped"
+            "new lock sidecars survive the reaper"
         );
+    }
+
+    #[test]
+    fn boot_reaper_removes_only_old_unlocked_orphan_sidecars() {
+        use std::time::{Duration, SystemTime};
+
+        let env = Env::new();
+        let paired_row = env.seed(&row(5_996_040, None), 0);
+        let locked_row = inflight_state_path(&env.dir(), &CLAUDE, 5_996_041);
+        let paired = paired_row.with_extension("json.lock");
+        let locked = locked_row.with_extension("json.lock");
+        let dir = paired_row.parent().unwrap();
+        let orphan = dir.join("5996042.json.lock");
+        let recent = dir.join("5996043.json.lock");
+        let now = SystemTime::now();
+        let day = Duration::from_secs(24 * 60 * 60);
+        for (path, age) in [(&paired, 8), (&locked, 8), (&orphan, 8), (&recent, 6)] {
+            fs::File::create(path)
+                .unwrap()
+                .set_modified(now - day * age)
+                .unwrap();
+        }
+        let held = lock_inflight_state_path(&locked_row).unwrap();
+
+        let report = env.reap();
+
+        assert!(
+            !orphan.exists(),
+            "an old unlocked orphan sidecar is removed"
+        );
+        assert!(locked.exists(), "a held sidecar is preserved");
+        assert!(paired.exists(), "a sidecar with a JSON row is preserved");
+        assert!(
+            recent.exists(),
+            "a sidecar younger than seven days is preserved"
+        );
+        assert_eq!(report.reaped_orphan_sidecars, 1);
+        drop(held);
     }
 
     // W4: a cancelled first caller does not reopen the gate; the next caller

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "98ad65a9fec418a5196ecd694665cd38bd82fbdb",
+  "measured_at_sha": "5fa04ff1dd88ee6065124e4b63c265f17a9bc6a7",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -11,8 +11,7 @@
         "src/cli/dcserver.rs": 1,
         "src/server/routes/provider_auth_profiles.rs": 1,
         "src/services/claude.rs": 1,
-        "src/services/codex.rs": 1,
-        "src/services/qwen/session_lifecycle.rs": 1
+        "src/services/codex.rs": 1
       }
     },
     "tmux_input_outside_adapter": {
@@ -21,14 +20,14 @@
         "src/server/routes/provider_auth_profiles.rs": 1,
         "src/services/claude.rs": 2,
         "src/services/codex.rs": 1,
-        "src/services/codex/tui_session_launch/first_input.rs": 1,
-        "src/services/qwen/session_lifecycle.rs": 1
+        "src/services/codex/tui_session_launch/first_input.rs": 1
       }
     },
     "tmux_observe_outside_adapter": {
       "files": {
         "src/cli/dcserver.rs": 2,
-        "src/cli/doctor/orchestrator.rs": 2,
+        "src/cli/doctor/orchestrator.rs": 1,
+        "src/cli/doctor/orchestrator/fd_headroom.rs": 1,
         "src/server/routes/provider_auth_profiles.rs": 2,
         "src/services/agents/turn.rs": 1,
         "src/services/claude.rs": 1,
@@ -72,7 +71,7 @@
     "tmux_command_args_outside_adapter": {
       "files": {
         "src/cli/dcserver.rs": 1,
-        "src/cli/doctor/orchestrator.rs": 1,
+        "src/cli/doctor/orchestrator/service_manager.rs": 1,
         "src/services/claude/session_handoff/pinned_tmux.rs": 1,
         "src/services/claude_tui/busy_inject.rs": 5,
         "src/services/claude_tui/input.rs": 1,
@@ -214,7 +213,7 @@
       "files": {
         "src/cli/dcserver.rs": 1,
         "src/cli/dcserver_restart_marker.rs": 4,
-        "src/cli/doctor/orchestrator.rs": 1,
+        "src/cli/doctor/orchestrator/fix_apply.rs": 1,
         "src/cli/doctor/startup.rs": 2,
         "src/cli/utils.rs": 1,
         "src/domain/atomic_write.rs": 1,
@@ -258,7 +257,7 @@
         "src/services/discord/inflight/clear_store/mod.rs": 7,
         "src/services/discord/inflight/rebind_reap.rs": 2,
         "src/services/discord/inflight/removal.rs": 1,
-        "src/services/discord/inflight/removal/boot_reaper.rs": 1,
+        "src/services/discord/inflight/removal/boot_reaper.rs": 2,
         "src/services/discord/inflight/removal/custody_notice/retention.rs": 1,
         "src/services/discord/queued_placeholders_store.rs": 3,
         "src/services/discord/recovery_engine/restore_inflight.rs": 1,
@@ -266,7 +265,6 @@
         "src/services/discord/runtime_bootstrap/deferred_restart.rs": 2,
         "src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs": 4,
         "src/services/discord/runtime_bootstrap/orphan_recovery.rs": 1,
-        "src/services/discord/session_runtime/worktree.rs": 1,
         "src/services/discord/settings/content.rs": 3,
         "src/services/discord/settings/write.rs": 3,
         "src/services/discord/status_panel_orphan_store.rs": 1,
@@ -277,16 +275,13 @@
         "src/services/discord/turn_view_reconciler/store.rs": 5,
         "src/services/discord/watchers/lifecycle/liveness.rs": 1,
         "src/services/discord/watchers/lifecycle/restore.rs": 1,
+        "src/services/git/worktree_cleanup.rs": 1,
         "src/services/herdr_launch/runtime_marker.rs": 1,
         "src/services/maintenance/jobs/hang_dump_cleanup.rs": 1,
-        "src/services/maintenance/jobs/worktree_orphan_sweep.rs": 2,
         "src/services/mcp_config.rs": 1,
         "src/services/memory/memento_writer_guard.rs": 1,
         "src/services/onboarding/mod.rs": 2,
         "src/services/provider_cli/upgrade.rs": 2,
-        "src/services/qwen.rs": 1,
-        "src/services/qwen/session_lifecycle.rs": 8,
-        "src/services/qwen_tmux_wrapper.rs": 3,
         "src/services/tmux_common.rs": 7,
         "src/services/tmux_common/spawn_markers.rs": 3,
         "src/services/tmux_diagnostics.rs": 2,

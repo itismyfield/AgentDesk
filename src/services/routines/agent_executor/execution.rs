@@ -1,11 +1,14 @@
 //! Durable execution choice: an attempt never guesses a tmux target for a process run.
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AgentExecutionMode {
-    Tmux,
-    Process,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum AgentExecutionMode {
+        Tmux => "tmux",
+        Process => "process",
+    }
+    pub(super) fn as_str(self) -> &'static str
+);
 
 impl AgentExecutionMode {
     pub(super) fn for_new(strategy: &str, headless_fresh_agents: bool) -> Self {
@@ -26,13 +29,6 @@ impl AgentExecutionMode {
             Self::Process
         } else {
             Self::Tmux
-        }
-    }
-
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Tmux => "tmux",
-            Self::Process => "process",
         }
     }
 
@@ -269,12 +265,12 @@ mod tests {
         );
         assert!(
             AgentExecutionMode::Process
-                .ensure_provider(&ProviderKind::Qwen)
+                .ensure_provider(&ProviderKind::Antigravity)
                 .is_err()
         );
         assert!(
             AgentExecutionMode::Tmux
-                .ensure_provider(&ProviderKind::Qwen)
+                .ensure_provider(&ProviderKind::Antigravity)
                 .is_ok()
         );
     }

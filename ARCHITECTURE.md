@@ -65,6 +65,7 @@ This table is generated from the current `src/` root and fails CI when a new top
 | `src/config.rs` | `agentdesk.yaml` parsing, configuration defaults, and shared test env helpers. |
 | `src/config_live_reload.rs` | Hot-reloads `agentdesk.yaml` without a restart: a debounced `notify` watcher pre-validates edits and atomically swaps a process-global config snapshot, keeping the running config on failure and reporting restart-required infra changes. |
 | `src/credential.rs` | Reads runtime credential files such as Discord bot tokens from the AgentDesk root. |
+| `src/enum_label_macros.rs` | Shared macro that defines enum variants alongside their string labels and generates an exhaustive `as_str` method. |
 | `src/error.rs` | Shared HTTP and policy error type with typed codes and JSON response helpers. |
 | `src/eventbus.rs` | In-process broadcast event bus (history/replay/batching) shared by the WS server layer and background services without a service→server backflow. |
 | `src/high_risk_recovery.rs` | PG-only high-risk recovery tests for boot reconciliation and review refire paths. |
@@ -122,10 +123,10 @@ This table is generated from the current `src/` root and fails CI when a new top
 
 | Path | Purpose |
 | --- | --- |
-| `src/services/claude.rs`, `codex.rs`, `gemini.rs`, `qwen.rs` | Provider-specific session execution and stream handling. |
-| `src/services/provider.rs` / `provider_exec.rs` / `provider_runtime.rs` | Provider abstraction, dispatch, runtime metadata. |
+| `src/services/claude.rs`, `codex.rs`, `src/services/stream_json_cli/dialects/agy.rs` | Provider-specific session execution and stream handling. |
+| `src/services/provider.rs` / `provider_exec.rs` | Provider abstraction, dispatch, runtime metadata. |
 | `src/services/session_backend.rs` | Child-process session backend for non-tmux execution paths. |
-| `src/services/tmux_wrapper.rs`, `codex_tmux_wrapper.rs`, `qwen_tmux_wrapper.rs` | Provider wrappers used inside tmux-managed sessions. |
+| `src/services/tmux_wrapper.rs`, `codex_tmux_wrapper.rs` | Provider wrappers used inside tmux-managed sessions. |
 | `src/services/process.rs` / `platform/` | Process-tree control, shell helpers, binary resolution, tmux/platform utilities. |
 | `src/services/queue.rs` / `turn_orchestrator.rs` / `turn_lifecycle.rs` | Per-channel queueing, cancellation, active turn bookkeeping. |
 
@@ -153,7 +154,7 @@ This table is generated from the current `src/` root and fails CI when a new top
 
 1. `src/services/discord/router/message_handler.rs` — intake, session/worktree selection, dispatch context hints.
 2. `src/services/discord/turn_bridge/mod.rs` — turn spawn, stream loop, completion path.
-3. Provider file: `src/services/claude.rs`, `codex.rs`, `gemini.rs`, or `qwen.rs`.
+3. Provider file: `src/services/claude.rs`, `codex.rs`, or `src/services/stream_json_cli/dialects/agy.rs`.
 
 ### Session died or output stopped
 
@@ -195,7 +196,7 @@ This table is generated from the current `src/` root and fails CI when a new top
 - Hook contracts live in `src/engine/hooks.rs`.
 - Policy loading and execution live in `src/engine/loader.rs` and `src/engine/mod.rs`.
 - Rust bridge functions live in `src/engine/ops.rs` plus `src/engine/ops/*.rs`.
-- Tick orchestration lives in `src/server/mod.rs` (`policy_tick_loop`) and the supervised workers in `src/server/worker_registry.rs`.
+- Tick orchestration lives in `src/server/policy_tick.rs` (`policy_tick_loop`) and the supervised workers in `src/server/worker_registry.rs`.
 
 ## Session Execution Paths
 

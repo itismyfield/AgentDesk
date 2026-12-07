@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
+use crate::services::agent_protocol::StreamMessage;
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::gateway::{GatewayFuture, HeadlessGateway, TurnGateway};
 use crate::services::discord::turn_bridge::{TurnBridgeContext, spawn_turn_bridge};
@@ -111,15 +111,16 @@ async fn actual_quiet_bridge_completion_retires_its_actor_and_durable_inflight()
                 0,
             );
             row.turn_nonce = fixture.token.turn_nonce().map(str::to_owned);
-            row.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
             row.silent_turn = silent;
             inflight::save_inflight_state(&row).unwrap();
-            assert!(
-                inflight::load_inflight_state_read_only(
-                    &fixture.shared.provider,
-                    fixture.channel.get()
-                )
-                .is_some()
+            let saved = inflight::load_inflight_state_read_only(
+                &fixture.shared.provider,
+                fixture.channel.get(),
+            )
+            .unwrap();
+            assert_eq!(
+                saved.runtime_kind, None,
+                "hostless bridge fixture runtime kind"
             );
             fixture.assert_same_actor_retained();
             crate::services::discord::increment_global_active(
@@ -246,13 +247,21 @@ async fn a_scheduled_bridge_completion_settles_on_the_next_poll_pg() {
             0,
         );
         row.turn_nonce = fixture.token.turn_nonce().map(str::to_owned);
-        row.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
         row.scheduled = ScheduledTurnMark::Scheduled {
             turn_id: TURN.into(),
             isolated: true,
             outcome: None,
         };
         inflight::save_inflight_state(&row).unwrap();
+        let saved = inflight::load_inflight_state_read_only(
+            &fixture.shared.provider,
+            fixture.channel.get(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved.runtime_kind, None,
+            "hostless bridge fixture runtime kind"
+        );
         crate::services::discord::increment_global_active(&fixture.shared, "test_i7420_bridge");
         let completion = lease.watch(tokio::spawn(async {}));
         let shown = Arc::new(RecordingDirectGateway::default());
@@ -331,11 +340,11 @@ async fn a_scheduled_bridge_completion_settles_on_the_next_poll_pg() {
 mod routine_presentation_tests;
 
 /// After two agy rollover parts, a Done starting with them (newlines aside) sends only the rest and
-/// ends the turn; one that changed them is replayed whole. Grok's last-message Done keeps the stream.
+/// ends the turn; one that changed them is replayed whole.
 #[tokio::test]
 async fn stream_json_long_done_keeps_frozen_parts_only_when_it_starts_with_them() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let cases: [(ProviderKind, fn(&str) -> String, bool); 6] = [
+    let cases: [(ProviderKind, fn(&str) -> String, bool); 5] = [
         (ProviderKind::Antigravity, |b| b.to_owned(), false),
         (
             ProviderKind::Antigravity,
@@ -353,7 +362,6 @@ async fn stream_json_long_done_keeps_frozen_parts_only_when_it_starts_with_them(
             |b| b.replacen("\n05 ", "\n    05 ", 1),
             true,
         ),
-        (ProviderKind::Grok, |_| "SHORT".into(), false),
     ];
     for (provider, done, replay) in cases {
         with_isolated_runtime_root(|| long_done_after_frozen_parts(provider, done, replay)).await;

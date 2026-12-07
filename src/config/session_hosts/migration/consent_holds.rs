@@ -55,7 +55,7 @@ impl HoldSource for ConsentHolds {
         if channels.is_empty() {
             return Ok(Vec::new());
         }
-        let (channels, candidate) = (channels.clone(), candidate.config().clone());
+        let (channels, candidate) = (channels.clone(), candidate.clone());
         tokio::task::spawn_blocking(move || {
             let mut held = BTreeSet::new();
             for (consent, intents) in store().unresolved()? {
@@ -84,7 +84,7 @@ impl HoldSource for ConsentHolds {
         channels: &BTreeSet<u64>,
     ) -> Result<(), String> {
         use crate::services::session_host::policy::consent::settlement::Resolution;
-        let (channels, approved) = (channels.clone(), approved.config().clone());
+        let (channels, approved) = (channels.clone(), approved.clone());
         tokio::task::spawn_blocking(move || {
             let store = store();
             for (consent, intents) in store.unresolved()? {

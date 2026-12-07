@@ -285,18 +285,17 @@ pub fn record_invariant_check(condition: bool, violation: InvariantViolation<'_>
     record_invariant_check_with_severity(condition, violation, InvariantSeverity::Error)
 }
 
-/// The tracing level and the persisted `invariant_violation` payload's `severity`.
-///
-/// `record_invariant_check` defaults to `Error`; callers pick `Warn`/`Debug` for lower-level conditions.
-/// All levels emit the event and share the `guard_fires` bucket; `Warn` adds `INVARIANT_WARN_DOWNGRADE_SUFFIX`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InvariantSeverity {
-    Error,
-    Warn,
-    Debug,
-}
-
-impl InvariantSeverity {
+enum_labels!(
+    /// The tracing level and the persisted `invariant_violation` payload's `severity`.
+    ///
+    /// `record_invariant_check` defaults to `Error`; callers pick `Warn`/`Debug` for lower-level conditions.
+    /// All levels emit the event and share the `guard_fires` bucket; `Warn` adds `INVARIANT_WARN_DOWNGRADE_SUFFIX`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum InvariantSeverity {
+        Error => "error",
+        Warn => "warn",
+        Debug => "debug",
+    }
     /// Stable wire name for the persisted `invariant_violation` payload.
     ///
     /// #5500: the analytics event previously carried no severity at all, so the
@@ -306,14 +305,8 @@ impl InvariantSeverity {
     /// every stored event.
     ///
     /// The field reports the level the call site chose.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            InvariantSeverity::Error => "error",
-            InvariantSeverity::Warn => "warn",
-            InvariantSeverity::Debug => "debug",
-        }
-    }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 const INVARIANT_WARN_DOWNGRADE_SUFFIX: &str = "(downgraded to WARN)";
 
@@ -603,6 +596,7 @@ pub fn emit_bridge_latency_spans(
     channel_id: u64,
     turn_start_to_first_output_ms: Option<u64>,
     turn_start_to_first_relay_ms: Option<u64>,
+    turn_id: Option<&str>,
 ) {
     emit_event(
         "bridge_latency_spans",
@@ -610,7 +604,7 @@ pub fn emit_bridge_latency_spans(
         Some(channel_id),
         None,
         None,
-        None,
+        turn_id,
         None,
         CounterDelta::default(),
         json!({

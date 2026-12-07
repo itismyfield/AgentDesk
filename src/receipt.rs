@@ -392,9 +392,8 @@ fn shorten_model(model: &str) -> String {
 /// Build a map from paths → agent names by scanning:
 /// 1. `~/.adk/*/workspaces/` — canonical workspace directories
 /// 2. `~/.adk/*/worktrees/`  — git worktrees, resolved to parent workspace via `.git` file
-fn build_workspace_map() -> HashMap<PathBuf, String> {
+fn build_workspace_map(home: &Path) -> HashMap<PathBuf, String> {
     let mut map = HashMap::new();
-    let home = dirs::home_dir().unwrap_or_default();
     let adk = home.join(".adk");
     let Ok(entries) = fs::read_dir(&adk) else {
         return map;
@@ -539,29 +538,6 @@ fn resolve_agent(
 fn find_jsonl(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk(root, &mut out);
-    out
-}
-
-fn scan_gemini_chats(home: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let root = home.join(".gemini").join("tmp");
-    let Ok(entries) = fs::read_dir(&root) else {
-        return out;
-    };
-
-    for entry in entries.flatten() {
-        let chats_dir = entry.path().join("chats");
-        let Ok(chat_entries) = fs::read_dir(&chats_dir) else {
-            continue;
-        };
-        for chat in chat_entries.flatten() {
-            let path = chat.path();
-            if path.extension().is_some_and(|ext| ext == "json") {
-                out.push(path);
-            }
-        }
-    }
-
     out
 }
 
@@ -837,101 +813,6 @@ fn parse_codex(
     (records, msgs, sid)
 }
 
-fn parse_gemini(
-    path: &Path,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-) -> (Vec<UsageRecord>, u64, Option<String>) {
-    let Ok(contents) = fs::read_to_string(path) else {
-        return (Vec::new(), 0, None);
-    };
-    let Ok(root) = serde_json::from_str::<Value>(&contents) else {
-        return (Vec::new(), 0, None);
-    };
-
-    let session_id = root
-        .get("sessionId")
-        .and_then(|value| value.as_str())
-        .map(String::from);
-    let start_time = root
-        .get("startTime")
-        .and_then(|value| value.as_str())
-        .and_then(parse_ts);
-
-    let Some(messages) = root.get("messages").and_then(|value| value.as_array()) else {
-        return (Vec::new(), 0, session_id);
-    };
-
-    let mut records = Vec::new();
-    for message in messages {
-        if message.get("type").and_then(|value| value.as_str()) != Some("gemini") {
-            continue;
-        }
-        let Some(tokens) = message.get("tokens") else {
-            continue;
-        };
-        let timestamp = message
-            .get("timestamp")
-            .and_then(|value| value.as_str())
-            .and_then(parse_ts)
-            .or(start_time);
-        let Some(timestamp) = timestamp else {
-            continue;
-        };
-        if timestamp < start || timestamp > end {
-            continue;
-        }
-
-        let input_tokens = tokens
-            .get("input")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0)
-            + tokens
-                .get("tool")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0);
-        let output_tokens = tokens
-            .get("output")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0);
-        let cache_read_tokens = tokens
-            .get("cached")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0);
-        let cache_creation_tokens = tokens
-            .get("thoughts")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0);
-
-        if input_tokens == 0
-            && output_tokens == 0
-            && cache_read_tokens == 0
-            && cache_creation_tokens == 0
-        {
-            continue;
-        }
-
-        records.push(UsageRecord {
-            timestamp,
-            model: message
-                .get("model")
-                .and_then(|value| value.as_str())
-                .unwrap_or("gemini")
-                .to_string(),
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_creation_tokens,
-            provider: "Gemini".into(),
-            agent: "gemini".into(),
-            session_id: session_id.clone(),
-        });
-    }
-
-    let msgs = records.len() as u64;
-    (records, msgs, session_id)
-}
-
 fn decode_qwen_project_path(encoded: &str) -> Option<String> {
     if encoded.is_empty() {
         return None;
@@ -1116,13 +997,12 @@ pub async fn ratelimit_window_start_pg(pool: &sqlx::PgPool) -> Option<DateTime<U
 
 // ── Collection entry point ─────────────────────────────────────
 
-fn scan_usage_records(start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageRecord> {
-    let home = dirs::home_dir().unwrap_or_default();
+fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageRecord> {
     let claude_files = written_since(find_jsonl(&home.join(".claude").join("projects")), start);
     let codex_files = written_since(find_jsonl(&home.join(".codex").join("sessions")), start);
-    let gemini_files = written_since(scan_gemini_chats(&home), start);
+    // Retired Qwen sessions remain part of historical usage reports.
     let qwen_files = written_since(find_jsonl(&home.join(".qwen").join("projects")), start);
-    let ws_map = build_workspace_map();
+    let ws_map = build_workspace_map(home);
 
     let mut all: Vec<UsageRecord> = Vec::new();
 
@@ -1132,10 +1012,6 @@ fn scan_usage_records(start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageReco
     }
     for f in &codex_files {
         let (recs, _, _) = parse_codex(f, start, end, &ws_map);
-        all.extend(recs);
-    }
-    for f in &gemini_files {
-        let (recs, _, _) = parse_gemini(f, start, end);
         all.extend(recs);
     }
     for f in &qwen_files {
@@ -1425,7 +1301,7 @@ fn build_heatmap(records: &[UsageRecord], end: DateTime<Utc>) -> Vec<TokenHeatma
 }
 
 pub fn collect(start: DateTime<Utc>, end: DateTime<Utc>, period_label: &str) -> ReceiptData {
-    let records = scan_usage_records(start, end);
+    let records = scan_usage_records(&dirs::home_dir().unwrap_or_default(), start, end);
     build_receipt_data(&records, start, end, period_label)
 }
 
@@ -1445,7 +1321,7 @@ pub fn collect_token_analytics(
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|| start - Duration::days(84));
 
-    let records = scan_usage_records(heatmap_start, end);
+    let records = scan_usage_records(&dirs::home_dir().unwrap_or_default(), heatmap_start, end);
     let filtered: Vec<UsageRecord> = records
         .iter()
         .filter(|record| record.timestamp >= start)
@@ -1494,6 +1370,45 @@ pub fn collect_token_analytics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_preserves_historical_qwen_usage() {
+        let home = tempfile::tempdir().expect("temporary usage home");
+        let chats = home.path().join(".qwen/projects/-tmp-project/chats");
+        fs::create_dir_all(&chats).unwrap();
+        let line = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-10-02T00:00:00Z",
+            "sessionId": "historical-qwen-session",
+            "model": "qwen3.5-plus",
+            "usageMetadata": {
+                "promptTokenCount": 20,
+                "candidatesTokenCount": 5,
+                "cachedContentTokenCount": 8,
+                "thoughtsTokenCount": 3,
+            },
+        });
+        fs::write(chats.join("session.jsonl"), format!("{line}\n")).unwrap();
+
+        let start = "2026-10-01T00:00:00Z".parse().unwrap();
+        let end = "2026-10-30T00:00:00Z".parse().unwrap();
+        let records = scan_usage_records(home.path(), start, end);
+        let receipt = build_receipt_data(&records, start, end, "October");
+
+        assert_eq!(receipt.stats.total_messages, 1);
+        assert_eq!(receipt.stats.total_sessions, 1);
+        let [model] = receipt.models.as_slice() else {
+            panic!(
+                "expected one historical Qwen model, got {:?}",
+                receipt.models
+            );
+        };
+        assert_eq!(model.provider, "Qwen");
+        assert_eq!(model.display_name, "Qwen3.5 Plus");
+        assert_eq!((model.input_tokens, model.cache_read_tokens), (12, 8));
+        assert_eq!(model.total_tokens, 28);
+        assert_eq!(model.cost, 0.0);
+    }
 
     fn usage_line(timestamp: &str) -> String {
         serde_json::json!({

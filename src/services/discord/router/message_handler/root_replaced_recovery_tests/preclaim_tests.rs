@@ -244,6 +244,7 @@ fn claimed_turn(
                     force_fresh: false,
                     system_prompt: None,
                     model: None,
+                    effort: None,
                     hook_endpoint: Some("http://127.0.0.1:1".into()),
                     cancel: None,
                 },
@@ -613,7 +614,7 @@ fn rr_wake_reader_completion_restarts_the_same_held_ingress_through_the_live_dri
         })
         .build()
         .unwrap();
-    let (probe, events) = owner::install_root_recovery_drive_probe(channel);
+    let (probe, events) = owner::install_root_recovery_drive_probe(channel, true);
     let completion = KickoffCompletion::install(channel);
     let effects = case.effects();
     case.fx.rig.exists(PROVIDER, true);

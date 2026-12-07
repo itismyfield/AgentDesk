@@ -14,10 +14,16 @@ use crate::services::dispatch_gate;
 use crate::services::platform::apply_binary_resolution;
 
 pub(crate) mod backoff;
+mod codex_usage;
+mod openai_usage;
+
+pub(super) use codex_usage::fetch_codex_oauth_usage;
+use openai_usage::fetch_openai_rate_limits;
+
+use super::rate_limit_fetch;
 use super::rate_limit_headers::{parse_header_i64, parse_header_reset};
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
-    fetch_codex_oauth_usage, fetch_openai_rate_limits, parse_claude_oauth_usage_buckets,
     refresh_dispatch_gate_snapshots, upsert_rate_limit_cache_entry,
 };
 
@@ -427,37 +433,7 @@ pub(super) async fn fetch_claude_oauth_usage(token: &str) -> Result<Buckets, any
     }
 
     let data: serde_json::Value = resp.json().await?;
-    Ok(parse_claude_oauth_usage_buckets(&data))
-}
-
-/// Fetch Grok CLI billing usage for a named provider profile.
-pub(super) async fn fetch_grok_billing_usage(
-    token: &str,
-) -> Result<Vec<serde_json::Value>, anyhow::Error> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()?;
-    let resp = client
-        .get("https://cli-chat-proxy.grok.com/v1/billing")
-        .header("authorization", format!("Bearer {token}"))
-        .header("xai-grok-cli", "1")
-        .header("accept", "application/json")
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        return Err(anyhow::anyhow!(
-            "Grok billing API returned {}",
-            resp.status()
-        ));
-    }
-    let data: serde_json::Value = resp.json().await?;
-    if let Some(buckets) = data.get("buckets").and_then(|value| value.as_array()) {
-        return Ok(buckets.clone());
-    }
-    Ok(vec![serde_json::json!({
-        "label": "grok",
-        "raw": data,
-    })])
+    Ok(rate_limit_fetch::parse_claude_oauth_usage_buckets(&data))
 }
 
 #[cfg(test)]
@@ -473,6 +449,113 @@ mod tests {
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
+    }
+
+    #[tokio::test]
+    async fn openai_rate_limits_keep_header_bucket_contract() {
+        use super::openai_usage::fetch_openai_rate_limits_from;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use axum::{Router, response::IntoResponse, routing::get};
+        use serde_json::json;
+
+        let listener = await_within(tokio::net::TcpListener::bind("127.0.0.1:0"), WAIT_CAP)
+            .await
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/models",
+            get(|headers: HeaderMap| async move {
+                match headers[reqwest::header::AUTHORIZATION].to_str().unwrap() {
+                    "Bearer with-limits" => [
+                        ("x-ratelimit-limit-tokens", "1000"),
+                        ("x-ratelimit-limit-requests", "60"),
+                        ("x-ratelimit-remaining-requests", "42"),
+                        ("x-ratelimit-reset-requests", "2000-01-01T00:00:00Z"),
+                    ]
+                    .into_response(),
+                    "Bearer without-limits" => {
+                        [("x-ratelimit-remaining-requests", "42")].into_response()
+                    }
+                    _ => panic!("unexpected bearer authorization"),
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for (api_key, expected) in [
+            (
+                "with-limits",
+                vec![
+                    json!({"name":"requests", "limit":60, "used":18, "remaining":42, "reset":946_684_800}),
+                    json!({"name":"tokens", "limit":1000, "used":0, "remaining":1000, "reset":0}),
+                ],
+            ),
+            ("without-limits", vec![]),
+        ] {
+            let buckets = await_within(fetch_openai_rate_limits_from(&origin, api_key), WAIT_CAP)
+                .await
+                .unwrap();
+            assert_eq!(buckets, expected, "{api_key}");
+        }
+
+        server.abort();
+        assert!(
+            await_within(server, WAIT_CAP)
+                .await
+                .unwrap_err()
+                .is_cancelled()
+        );
+    }
+
+    #[test]
+    fn codex_oauth_usage_keeps_window_bucket_contract() {
+        use super::codex_usage::parse_codex_oauth_usage_buckets;
+        use serde_json::json;
+
+        let cases = [
+            (
+                "inclusive 5h and 1d boundaries",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 18000, "used_percent": 12.49, "reset_at": 1000},
+                    "secondary_window": {"limit_window_seconds": 86400, "used_percent": 12.5, "reset_at": 2000}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":12,"remaining":88,"reset":1000}),
+                    json!({"name":"1d","limit":100,"used":13,"remaining":87,"reset":2000}),
+                ],
+            ),
+            (
+                "one second past each boundary in response order",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 86401, "used_percent": 99.5, "reset_at": 3000},
+                    "secondary_window": {"limit_window_seconds": 18001, "used_percent": 0.49, "reset_at": 4000}
+                }}),
+                vec![
+                    json!({"name":"7d","limit":100,"used":100,"remaining":0,"reset":3000}),
+                    json!({"name":"1d","limit":100,"used":0,"remaining":100,"reset":4000}),
+                ],
+            ),
+            (
+                "missing and nonnumeric window fields",
+                json!({"rate_limit": {
+                    "primary_window": {},
+                    "secondary_window": {"limit_window_seconds": "86401", "used_percent": "25", "reset_at": null}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":null,"remaining":null,"reset":null}),
+                    json!({"name":"7d","limit":100,"used":null,"remaining":null,"reset":null}),
+                ],
+            ),
+            ("missing rate_limit", json!({}), vec![]),
+        ];
+
+        for (case, response, expected) in cases {
+            assert_eq!(
+                parse_codex_oauth_usage_buckets(&response),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test]

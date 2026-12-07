@@ -4,6 +4,30 @@ use super::{Notice, NoticeKind};
 use crate::services::tui_input::human_frame::history::v2::native_delivery::Delivered;
 use std::path::Path;
 
+pub(super) fn queue_owns_notice(notice: &Notice, channel: u64, anchor: u64) -> bool {
+    let Some((provider_dir, root)) = notice.dir.parent().zip(notice.dir.ancestors().nth(3)) else {
+        return false;
+    };
+    let provider = provider_dir.file_name().and_then(|name| name.to_str());
+    notice.input_namespaces.iter().any(|namespace| {
+        let Some((prefix, token)) = namespace.split_once('/') else {
+            return false;
+        };
+        if Some(prefix) != provider
+            || Path::new(token).file_name() != Some(std::ffi::OsStr::new(token))
+        {
+            return false;
+        }
+        let path = root
+            .join("discord_pending_queue")
+            .join(namespace)
+            .join(format!("{channel}.json"));
+        crate::services::turn_orchestrator::queued_head::v2::actor::owns_retained_notice(
+            &path, namespace, anchor,
+        )
+    })
+}
+
 /// Withdraws the input notice of a message some native attempt has since delivered. `cache`
 /// holds the registry evidence read once for a pass over `root`'s custody.
 pub(super) fn drop_delivered_input(

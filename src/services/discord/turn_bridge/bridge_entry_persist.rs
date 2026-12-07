@@ -766,7 +766,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("entry-rowless".to_string()),
-            343_742_347_365_974_026,
+            100_000_000_000_047_603,
             77_701,
             0,
             "prompt".to_string(),

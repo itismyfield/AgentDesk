@@ -39,6 +39,18 @@ fn now_stamp() -> String {
 }
 
 impl Fixture {
+    async fn queued_for_clear(channel: u64, pool: &sqlx::PgPool) -> Self {
+        let fixture = Self::build_with_pool(
+            channel,
+            "all",
+            None,
+            pool.clone(),
+            format!("s2b-head-agent-{channel}"),
+        )
+        .await;
+        Self::seed_queue(fixture).await
+    }
+
     /// H's frame under `nonce`, in the paste block Claude records it in.
     fn wrapped_head(&self, head: MessageId, nonce: &str) -> String {
         let source = format!("discord:{}:{head}", self.channel);
@@ -197,8 +209,10 @@ async fn recorded_paste_left_unknown(channel: u64, moved: bool) {
 #[tokio::test(flavor = "current_thread")]
 async fn s3_a_clear_around_the_proof_neither_revives_nor_types_the_head_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
     {
-        let fixture = Fixture::new(6_813_447, "all").await;
+        let fixture = Fixture::queued_for_clear(6_813_447, &pool).await;
         let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
         let h = fixture.unknown_head().await;
         let nonce = fixture.recorded_nonce();
@@ -217,7 +231,7 @@ async fn s3_a_clear_around_the_proof_neither_revives_nor_types_the_head_pg() {
         assert!(fixture.pane.keys().is_empty());
     }
     {
-        let fixture = Fixture::new(6_813_448, "all").await;
+        let fixture = Fixture::queued_for_clear(6_813_448, &pool).await;
         let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
         let h = fixture.unknown_head().await;
         let nonce = fixture.recorded_nonce();
@@ -231,7 +245,7 @@ async fn s3_a_clear_around_the_proof_neither_revives_nor_types_the_head_pg() {
         assert!(fixture.pane.keys().is_empty(), "neither H nor B was typed");
     }
     {
-        let fixture = Fixture::new(6_813_449, "all").await;
+        let fixture = Fixture::queued_for_clear(6_813_449, &pool).await;
         let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
         let h = fixture.unknown_head().await;
         let nonce = fixture.recorded_nonce();
@@ -247,7 +261,7 @@ async fn s3_a_clear_around_the_proof_neither_revives_nor_types_the_head_pg() {
         assert!(fixture.pane.keys().is_empty());
     }
     {
-        let fixture = Fixture::new(6_813_475, "all").await;
+        let fixture = Fixture::queued_for_clear(6_813_475, &pool).await;
         let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
         let h = fixture.unknown_head().await;
         let nonce = fixture.recorded_nonce();

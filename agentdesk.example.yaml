@@ -71,6 +71,8 @@ cluster:
 discord:
   guild_id: "YOUR_GUILD_ID"
   owner_id: "YOUR_DISCORD_USER_ID"
+  # Optional positive channel or thread IDs for the message-read API. Defaults to [].
+  # message_read_channel_ids: [123456789012345678]
   # Optional recipients that every scheduled Discord push must mention.
   # Request-specific discordMentionUserIds are preserved and appended.
   # scheduled_message_required_mention_user_ids:
@@ -95,7 +97,7 @@ providers:
     # `claude -p` tmux-wrapper path. Operators must explicitly opt
     # into the alternative runtimes:
     #   - `runtime: tui`      → long-running interactive Claude TUI
-    #                           inside a tmux pane (keystroke relay).
+    #                           on the channel's selected host (keystroke relay).
     #                           Also enabled implicitly when only
     #                           `tui_hosting: true` is set and no
     #                           `runtime` field is present (back-compat).
@@ -111,15 +113,11 @@ providers:
     # for the per-channel override) to avoid confusion.
   codex:
     tui_hosting: true
-  qwen:
-    tui_hosting: false
-  gemini:
-    tui_hosting: false
 
 shared_prompt: "~/.adk/release/config/agents/_shared.prompt.md"
 
 # 런타임 MCP 서버 카탈로그입니다. 기본값은 비어 있으며, MEMENTO_ACCESS_KEY가 있으면 memento가 자동 보강됩니다.
-# Codex/Qwen/Gemini MCP 설정 동기화와 Claude MCP 인자 생성에 필요할 때만 추가하세요.
+# Codex/Antigravity MCP 설정 동기화와 Claude MCP 인자 생성에 필요할 때만 추가하세요.
 # mcp_servers:
 #   example-server:
 #     url: "http://127.0.0.1:8765/mcp"
@@ -139,6 +137,9 @@ agents:
     name: "TD"
     name_ko: "테크니컬 디렉터"
     provider: claude
+    # Optional. Defaults to false for new Claude TUI sessions.
+    # claude:
+    #   code_mode: true
     channels:
       claude:
         id: "123456789012345678"
@@ -194,8 +195,7 @@ agents:
     keywords: ["e2e", "claude", "tui"]
     department: devsecops
 
-  # claude-tui's tmux worker; adk-claude-tui-e2e above serves claude-herdr once
-  # its channel is mapped under session_hosts.herdr.
+  # Add this worker's channel to session_hosts.tmux_channels when enabling a Herdr default.
   - id: adk-claude-tui-2-e2e
     peer_directory: false
     name: "ADK Claude tui (tmux) E2E"
@@ -260,6 +260,21 @@ agents:
         runtime: pipe
     keywords: ["e2e", "orchestrator", "전체"]
     department: devsecops
+
+# Host selection takes effect on restart. Replace the sample ID with your Discord channel ID.
+# An explicit Herdr channel mapping overrides the default. List tmux exceptions in tmux_channels.
+# For tmux-only use, omit default_endpoint and list every Claude or Codex TUI channel in tmux_channels.
+# Enable runtime.herdr_turn_enabled for Claude and runtime.herdr_codex_turn_enabled for Codex on Herdr.
+# session_hosts:
+#   herdr:
+#     default_endpoint: example-local
+#     endpoints:
+#       example-local:
+#         execution_node: example-main-node
+#         socket_path: /example/herdr/herdr.sock
+#         herdr_home: /example/herdr
+#         herdr_session: agentdesk
+#   tmux_channels: ["123456789012345679"]
 
 github:
   repos:
@@ -338,7 +353,7 @@ runtime:
   rate_limit_warning_pct: 80
   rate_limit_danger_pct: 95
   rate_limit_stale_sec: 600
-  # StreamJson (Grok/AGY) silence before the first non-empty stdout line.
+  # Antigravity silence before the first non-empty stdout line.
   # Unset or zero retains the 60s default. This example explicitly allows
   # 300s for a slow model to emit its first line.
   stream_json_startup_output_timeout_secs: 300
@@ -388,7 +403,6 @@ prompt_manifest_retention:
 #   hardcoded numeric IDs.
 # - provider_suffix_map: overlays registry defaults. Add or replace a key;
 #   use null to remove a suffix. Empty preserves all registry defaults.
-#   The example adds -gem; -gm (gemini) and -gx (grok) remain registered.
 # - provider_options: reserved compatibility field; currently no runtime effect.
 # - default_provider: provider used when nothing else hints (empty = registry
 #   default, currently `claude`).
@@ -402,9 +416,7 @@ onboarding:
   provider_suffix_map:
     "-cc": claude
     "-cdx": codex
-    "-gem": gemini
-    "-qw": qwen
-    # "-gm": null # Uncomment to remove the registry's Gemini suffix.
+    "-ag": antigravity
   provider_options: []
   default_provider: claude
 

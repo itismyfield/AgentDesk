@@ -21,7 +21,7 @@ fn tui_turn(name: &str, clearance: Option<&TeardownClearance>) -> Result<(), Str
         name,
         clearance,
         None,
-        None,
+        Default::default(),
         Default::default(),
         None,
         endpoint,
@@ -245,6 +245,12 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(&transcript, "{}\n").unwrap();
     let (tx, _rx) = std::sync::mpsc::channel();
+    let elapsed = std::cell::Cell::new(Duration::ZERO);
+    let started = std::time::Instant::now();
+    let clock = session_handoff::ResumedStartClock {
+        now: &|| started + elapsed.get(),
+        sleep: &|interval| elapsed.set(elapsed.get() + interval),
+    };
     let error = execute_streaming_local_tui_tmux(
         "hello",
         Some(session),
@@ -254,7 +260,7 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
         NAME,
         Some(&TeardownClearance::Returned),
         None,
-        None,
+        clock,
         Default::default(),
         None,
         "http://127.0.0.1:9".to_string(),
@@ -389,7 +395,7 @@ esac
                     &name,
                     returned.then_some(&TeardownClearance::Returned),
                     None,
-                    None,
+                    Default::default(),
                     Default::default(),
                     None,
                     "http://127.0.0.1:9".into(),

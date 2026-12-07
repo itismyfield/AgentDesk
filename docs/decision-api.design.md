@@ -33,7 +33,7 @@
 
 handle은 기존 `src/bootstrap.rs:68`~`:79`의 `install_*` 패턴으로 기동 때 한 번 설치한다. 미설치 getter는 `Off(NotInstalled)`를 반환하므로 독립 CLI/시험이 키를 요구하지 않는다. `AppState` 필드와 전체 리터럴은 바꾸지 않는다. 소비자 진입점은 설치된 handle을 얻고 내부 helper에 `&DecisionGate`를 전달하며, 시험은 fake handle을 직접 주입한다. 프로세스 수명 handle 외에 새 실행기·DB 표·영구 요청 registry를 추가하지 않는다. G 단독으로는 키 조회를 활성화하지 않고 첫 소비자 I 착지에서 기동 배선과 함께 켠다.
 
-이미 main에 있는 것은 재구현하지 않는다: `reqwest` 의존성(`Cargo.toml:98`), redirect 금지·timeout client 패턴(`src/services/kakao.rs:179`), 공통 환경 비밀 등록(`src/config.rs:2122`, `src/utils/redact.rs:225`의 `API_KEY` 패턴), 비동기 GitHub CLI deadline·kill-on-drop(`src/github/mod.rs:110`, `:145`). 이것들은 접점 자체나 중복 판정이 이미 구현됐다는 뜻은 아니다.
+이미 main에 있는 것은 재구현하지 않는다: `reqwest` 의존성(`Cargo.toml:98`), redirect 금지·timeout client 패턴(`src/services/kakao.rs:179`), 공통 환경 비밀 등록(`src/config.rs`, `src/utils/redact.rs:225`의 `API_KEY` 패턴), 비동기 GitHub CLI deadline·kill-on-drop(`src/github/mod.rs:110`, `:145`). 이것들은 접점 자체나 중복 판정이 이미 구현됐다는 뜻은 아니다.
 
 ### 1.2 입력·출력 계약
 

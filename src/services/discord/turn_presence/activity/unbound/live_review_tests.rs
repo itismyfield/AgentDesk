@@ -190,15 +190,15 @@ fn s1e_runtime_marker_restore_preserves_legacy_and_canonical_priority() {
     )));
     let canonical = marker_path(&name, tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT);
     std::fs::create_dir_all(canonical.parent().unwrap()).unwrap();
-    std::fs::write(&legacy.0, "process_backend").unwrap();
+    std::fs::write(&legacy.0, "legacy_tmux_wrapper").unwrap();
     assert_eq!(
         local_trace(&name).runtime,
-        Ok(Some(RuntimeHandoffKind::ProcessBackend)),
+        Ok(Some(RuntimeHandoffKind::LegacyTmuxWrapper)),
         "legacy runtime evidence disappeared"
     );
     assert_eq!(
         tmux_common::resolve_tmux_runtime_kind_marker(&name),
-        Some(RuntimeHandoffKind::ProcessBackend)
+        Some(RuntimeHandoffKind::LegacyTmuxWrapper)
     );
     std::fs::write(&canonical, "claude_tui").unwrap();
     assert_eq!(

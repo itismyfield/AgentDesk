@@ -499,7 +499,7 @@ fn register_legacy_pid(
 /// tmux session. The session then dies, and the subsequent
 /// `tmux send-keys -t =name C-c` fails with "can't find pane". For Claude
 /// streaming this is masked because the session teardown also stops claude;
-/// but for handoff/restart turns where `child_pid` is `None` (Codex/Qwen TUI,
+/// but for handoff/restart turns where `child_pid` is `None` (Codex TUI,
 /// resumed runs) the SIGKILL is a no-op and only the C-c can stop the CLI.
 /// In that case the wrong order leaves the provider running and the user
 /// sees stop "fail".
@@ -866,20 +866,175 @@ fn restart_saved_response_for_discord(saved_response: &str) -> String {
     )
 }
 
-pub(super) fn is_dcserver_restart_command(input: &str) -> bool {
-    let lower = input.to_lowercase();
+pub(super) fn is_dcserver_restart_command(name: &str, input: &str) -> bool {
+    let tool = name.trim();
+    let tool = tool.strip_prefix("functions.").unwrap_or(tool);
+    if !formatting::is_command_tool_name(tool) && !tool.eq_ignore_ascii_case("run_shell_command") {
+        return false;
+    }
+    let parsed = crate::domain::tool_summary::tool_input_value(input);
+    let shell = match parsed.get("command").or_else(|| parsed.get("cmd")) {
+        Some(v) => v.as_str(),
+        None => parsed.as_str().or(parsed.is_null().then_some(input)),
+    };
+    let l = shell.unwrap_or(input).to_ascii_lowercase();
+    (l.contains(concat!("restart", "-dcserver"))
+        || l.contains("restart_agentdesk.sh")
+        || (l.contains("agentdesk-discord-smoke.sh") && l.contains("--deploy-live"))
+        || (l.contains("launchctl")
+            && l.contains("com.agentdesk.dcserver")
+            && (l.contains("kickstart") || l.contains("bootstrap") || l.contains("bootout"))))
+        && !shell.is_some_and(|s| is_read_only_shell(s).unwrap_or(false))
+}
 
-    if lower.contains("restart-dcserver") || lower.contains("restart_agentdesk.sh") {
+// Allowlisted read-only commands only; any ambiguity falls back to restart=true.
+fn is_read_only_shell(shell: &str) -> Option<bool> {
+    use regex::Regex;
+    static RE: std::sync::LazyLock<Option<(Regex, Regex)>> = std::sync::LazyLock::new(|| {
+        Some((
+            Regex::new(r#"(?:[\x20\t]|\\\n)+|(?<sep>\|\||&&|;|\||\n)|(?<redir>2>/dev/null)|(?<word>(?:'[^'\x00]*'|"(?:\\[^`$\x00]|[^"\\`$\x00])*"|\\[^\r\x00]|[^\s'";|&<>(){}`$#\r\x00\\])(?:'[^'\x00]*'|"(?:\\[^`$\x00]|[^"\\`$\x00])*"|\\[^\r\x00]|[^\s'";|&<>(){}`$\r\x00\\])*)"#).ok()?,
+            Regex::new(r"\A(?:[\x20\t;\n]*(?:(?:\$|[+~]?[0-9]+|/(?:\\[^\n]|[^/\\\[\n])*/[IM]*)(?:[\x20\t]*,[\x20\t]*(?:\$|[+~]?[0-9]+|/(?:\\[^\n]|[^/\\\[\n])*/[IM]*))?[\x20\t]*!?)?[\x20\t]*(?:[pP=ldDnN]|[qQ][0-9]*)[\x20\t]*(?:[;\n]+|\z))+\z").ok()?,
+        ))
+    });
+    let (tok, sed) = RE.as_ref()?;
+    let (mut pos, mut expect_cmd, mut cur) = (0usize, true, Vec::new());
+    let bad_end = |p: usize| shell[p..].starts_with(|c| !" \t\n;|&".contains(c));
+    for m in tok.captures_iter(shell) {
+        let all = m.get(0).filter(|a| a.start() == pos)?;
+        pos = all.end();
+        match (m.name("sep"), m.name("redir"), m.name("word")) {
+            (Some(s), _, _) if s.as_str() == "\n" && cur.is_empty() => {}
+            (Some(s), _, _) => {
+                (!cur.is_empty() && is_read_only_cmd(&cur, sed)).then_some(())?;
+                cur.clear();
+                expect_cmd = matches!(s.as_str(), "|" | "||" | "&&");
+            }
+            (_, Some(_), _) if cur.is_empty() || bad_end(pos) => return None,
+            (_, _, Some(w)) => {
+                cur.push(w.as_str());
+                expect_cmd = false;
+            }
+            _ => {}
+        }
+    }
+    Some(pos == shell.len() && !expect_cmd && (cur.is_empty() || is_read_only_cmd(&cur, sed)))
+}
+
+fn unquote_shell_word(raw: &str) -> (String, bool) {
+    let (mut out, mut q, mut it) = (String::new(), None, raw.chars());
+    let mut may_expand = raw.starts_with('~');
+    while let Some(c) = it.next() {
+        match (q, c) {
+            (None, '\'' | '"') => q = Some(c),
+            (Some(o), c) if c == o => q = None,
+            (None, '\\') => out.extend(it.next().filter(|&n| n != '\n')),
+            (Some('"'), '\\') => match it.next() {
+                Some(n @ ('"' | '\\')) => out.push(n),
+                Some(n) if n != '\n' => out.extend(['\\', n]),
+                _ => {}
+            },
+            (None, '*' | '?' | '[' | '$' | '`' | '{') => {
+                may_expand = true;
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    (out, may_expand)
+}
+
+fn is_read_only_printf(raw: &[&str]) -> bool {
+    let args: Vec<_> = raw.iter().copied().map(unquote_shell_word).collect();
+    // Only a leading -- is safe to skip. In particular, -v writes a variable.
+    let format_index = match args.as_slice() {
+        [(end, _), _, ..] if end == "--" => 1,
+        [(format, _), ..] if format == "-" || !format.starts_with('-') => 0,
+        _ => return false,
+    };
+    // Expansion can introduce an option or a variable-writing format.
+    if args[..=format_index].iter().any(|(_, expands)| *expands) {
+        return false;
+    }
+    // Bash's %n conversion writes to a shell variable.
+    let writes_variable = |conversion: &str| {
+        conversion
+            .trim_start_matches(|c: char| c.is_ascii_digit() || "#'-+ .*hjlLtz".contains(c))
+            .starts_with('n')
+    };
+
+    let mut format = args[format_index].0.as_str();
+    while let Some((_, conversion)) = format.split_once('%') {
+        if let Some(rest) = conversion.strip_prefix('%') {
+            format = rest;
+            continue;
+        }
+        if writes_variable(conversion) {
+            return false;
+        }
+        format = conversion;
+    }
+    true
+}
+
+fn is_read_only_cmd(words: &[&str], sed_re: &regex::Regex) -> bool {
+    let (cmd, raw) = (words[0], &words[1..]);
+    if ["grep", "echo", "cat", "head", "tail", "wc", "cut", "jq"].contains(&cmd) {
         return true;
     }
-
-    if lower.contains("agentdesk-discord-smoke.sh") && lower.contains("--deploy-live") {
-        return true;
+    if cmd == "printf" {
+        return is_read_only_printf(raw);
     }
-
-    lower.contains("launchctl")
-        && lower.contains("com.agentdesk.dcserver")
-        && (lower.contains("kickstart") || lower.contains("bootstrap") || lower.contains("bootout"))
+    if cmd == "rg" {
+        // Expansion can introduce an option, and a preceding option can consume `--`.
+        return raw.iter().all(|word| {
+            let (arg, may_expand) = unquote_shell_word(word);
+            !may_expand && !arg.starts_with("--pre") && !arg.starts_with("--hostname-bin")
+        });
+    }
+    let a: Vec<String> = raw.iter().map(|w| unquote_shell_word(w).0).collect();
+    let short = |t: &str, ok: &str| {
+        t.len() > 1 && t.starts_with('-') && t[1..].chars().all(|c| ok.contains(c))
+    };
+    match cmd {
+        "sort" => a.iter().all(|t| match t.strip_prefix("--") {
+            Some(l) => matches!(
+                l,
+                "" | "unique" | "reverse" | "numeric-sort" | "ignore-case"
+            ),
+            None => !t.strip_prefix('-').is_some_and(|s| s.contains('o')),
+        }),
+        "uniq" => {
+            !raw.iter().any(|w| w.contains(['*', '?', '[']))
+                && a.iter()
+                    .filter(|t| *t == "-" || !t.starts_with('-'))
+                    .count()
+                    <= 1
+                && a.iter()
+                    .all(|t| !t.starts_with('-') || t == "-" || short(t, "cdDiuz"))
+        }
+        "sed" => {
+            let (mut has_n, mut exprs, mut it) = (false, Vec::new(), a.iter());
+            while let Some(t) = it.next() {
+                if t == "--" {
+                    if exprs.is_empty() {
+                        exprs.extend(it.next().map(String::as_str));
+                    }
+                    break;
+                } else if t == "-e" {
+                    exprs.push(it.next().map_or("", String::as_str));
+                } else if t.len() > 1 && t.starts_with('-') {
+                    if !short(t, "nEruz") {
+                        return false;
+                    }
+                    has_n |= t.contains('n');
+                } else if exprs.is_empty() {
+                    exprs.push(t);
+                }
+            }
+            has_n && !exprs.is_empty() && exprs.into_iter().all(|e| sed_re.is_match(e))
+        }
+        _ => false,
+    }
 }
 
 /// Serializes tests that read the process-wide SIGINT record.

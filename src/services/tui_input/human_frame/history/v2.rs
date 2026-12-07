@@ -197,6 +197,8 @@ enum Ledger<'a> {
 }
 
 type PendingPublication = Option<(String, String)>;
+const CANDIDATE_UNCONFIRMED: &str = "history candidate durability unconfirmed";
+const PUBLICATION_UNCONFIRMED: &str = "history publication unconfirmed; preserve registration";
 
 #[derive(Clone)]
 pub struct Registry {
@@ -205,6 +207,8 @@ pub struct Registry {
     /// (old, candidate) of a publication whose durability is unconfirmed.
     pending: Arc<Mutex<PendingPublication>>,
     encode_fault: Arc<std::sync::atomic::AtomicBool>,
+    /// Active slot limit for this handle; only tests lower it below `CAPACITY`.
+    capacity: usize,
 }
 impl Registry {
     pub fn at(path: PathBuf) -> Self {
@@ -213,7 +217,11 @@ impl Registry {
             cached: Arc::default(),
             pending: Arc::new(Mutex::new(None)),
             encode_fault: Arc::default(),
+            capacity: CAPACITY,
         }
+    }
+    fn capacity(&self) -> usize {
+        self.capacity
     }
     pub fn runtime() -> Result<Self, String> {
         Ok(Self::shared(path()?))
@@ -269,11 +277,8 @@ impl Registry {
         lock.lock().map_err(|e| e.to_string())?;
         let context = || AtomicWriteContext::new("injected_frames_v2");
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let present = self.refresh_transaction_cache(
-            &mut cached,
-            &mut pending,
-            "history candidate durability unconfirmed",
-        )?;
+        let present =
+            self.refresh_transaction_cache(&mut cached, &mut pending, CANDIDATE_UNCONFIRMED)?;
         if keyless && present && cached.legacy() {
             cached.clear();
             return apply(Ledger::V1);
@@ -313,7 +318,7 @@ impl Registry {
                 if status.is_ok() {
                     *pending = old.map(|raw| (raw, candidate));
                 }
-                Err("history publication unconfirmed; preserve registration".into())
+                Err(PUBLICATION_UNCONFIRMED.into())
             }
         }
     }
@@ -348,6 +353,7 @@ impl Registry {
         {
             return Err("missing full attempt identity".into());
         }
+        let capacity = self.capacity();
         let bind = self.transaction(|state| {
             if let Some((registered, _)) = state.locate(namespace, &key) {
                 if registered.frame.hash != hash(frame)
@@ -361,7 +367,7 @@ impl Registry {
                 }
                 return Ok(registered.source.is_none() && source.is_some());
             }
-            if state.live.len() + state.planned.len() >= CAPACITY {
+            if state.live.len() + state.planned.len() >= capacity {
                 return Err("active frame slots full".into());
             }
             let registration = Registration {

@@ -44,6 +44,8 @@ struct Watch {
     generation: u64,
     message: u64,
     probe: Option<ScreenProbe>,
+    /// The newest probe of the same hold, read once the watched probe ends.
+    spare: Option<ScreenProbe>,
     stats: Option<WatchStats>,
     running: bool,
     #[cfg(any(test, feature = "test-support"))]
@@ -172,6 +174,12 @@ pub fn arm(channel: u64, probe: ScreenProbe) {
 /// Watches the pane that held `message` until its screen would submit, then wakes the drive once.
 /// One task runs per channel; a newer hold replaces the one it watches, never ending with it.
 pub fn watch(drive: Arc<Drive>, message: u64) {
+    rewatch(drive, message, false);
+}
+
+/// As [`watch`], except that a re-judgement of the same hold keeps the live watch of `message`
+/// and leaves the new probe as its spare, taken over if that watch ends; decided under one lock.
+pub fn rewatch(drive: Arc<Drive>, message: u64, same_hold: bool) {
     {
         let mut all = watches();
         let Some(watch) = all.get_mut(&drive.channel) else {
@@ -180,6 +188,11 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
         let Some(probe) = watch.armed.take() else {
             return;
         };
+        if same_hold && watch.running && watch.message == message {
+            watch.spare = Some(probe);
+            return;
+        }
+        watch.spare = None;
         watch.finish_stats(drive.channel, "replaced");
         watch.generation += 1;
         watch.stats = Some(WatchStats::new());
@@ -240,7 +253,14 @@ pub fn watch(drive: Arc<Drive>, message: u64) {
                     watch.warn_if_long(channel);
                     watch.probe = probe;
                 }
+                Verdict::End if watch.spare.is_some() => {
+                    watch.finish_stats(channel, "end");
+                    watch.generation += 1;
+                    watch.stats = Some(WatchStats::new());
+                    watch.probe = watch.spare.take();
+                }
                 Verdict::End | Verdict::Wake => {
+                    watch.spare = None;
                     let waking = look == Verdict::Wake;
                     watch.finish_stats(channel, if waking { "wake" } else { "end" });
                     watch.running = false;
@@ -272,10 +292,10 @@ async fn observe_front(
     let channel = drive.channel;
     let observed = drive.mailbox.v2_request(move |slot| {
         let Some(owner) = slot.as_mut() else {
-            return Ok((false, false));
+            return Ok((false, false, false));
         };
         let Some(front) = owner.front().filter(|front| front.1.message_id == message) else {
-            return Ok((false, false));
+            return Ok((false, false, false));
         };
         if crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel)
             && watches()
@@ -289,16 +309,23 @@ async fn observe_front(
                         && (owner.front_hold().is_none() || owner.front_awaits_boot_read()) =>
                 {
                     owner.keep_episode(&front, wall_ms(channel))?;
-                    return Ok((true, true));
+                    return Ok((true, true, false));
                 }
                 _ => {}
             }
         }
-        Ok((true, false))
+        let cold_ready = read == Some(Screen::Ready)
+            && owner
+                .front_hold()
+                .is_some_and(|hold| hold.cold_pane.is_some());
+        Ok((true, false, cold_ready))
     });
-    let (leads, arm) = observed.await?;
+    let (leads, arm, cold_ready) = observed.await?;
     if arm {
         arm_deadline(Arc::clone(drive));
+    }
+    if cold_ready && drive.mailbox.has_active_turn().await != Ok(false) {
+        return Err("cold launch still unwinding".into());
     }
     Ok(leads)
 }

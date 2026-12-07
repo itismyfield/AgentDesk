@@ -4,9 +4,11 @@ use super::*;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, register_tmux_runtime_binding};
 use std::io::Write;
-use std::sync::mpsc::{RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 
-use crate::services::claude_tui::input::submission::tests::wait;
+use crate::services::claude_tui::input::submission::tests::{
+    append_turn_answer, assert_turn_completed, wait,
+};
 use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::router::message_handler::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, ClaudeLegacyProbe,
@@ -121,7 +123,7 @@ fn answers(rig: &Rig) -> Answers {
             if !until(&format!("Enter {n}'s user row"), &recorded) {
                 return;
             }
-            write_answer(&transcript, &n.to_string());
+            write_answer(&transcript, &n.to_string(), None);
         }
         let read = finished.recv_timeout(Duration::from_secs(60));
         assert!(
@@ -157,13 +159,8 @@ fn user_row_landed(renderer: &Path, transcript: &Path) -> bool {
 }
 
 /// The AI turn's answer `n`, then the turn's end.
-fn write_answer(transcript: &Path, n: &str) {
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .open(transcript)
-        .unwrap();
-    let answer = ASSISTANT.replace("{n}", n);
-    writeln!(file, "{answer}\n{}", IDLE.trim_end()).unwrap();
+fn write_answer(transcript: &Path, n: &str, session: Option<&str>) {
+    append_turn_answer(transcript, &ASSISTANT.replace("{n}", n), session, IDLE);
 }
 
 /// An idle turn read on a scoped thread under the test's token, handing back its result or panic.
@@ -214,7 +211,7 @@ impl<'scope, T: Send + 'scope> ScopedTurn<'scope, T> {
 
     /// Answers `n` once the pane recorded this turn's Enter and the user row of its last paste. A
     /// turn that ended first gets no answer: its panic, or this one, fails the test.
-    fn answer(&mut self, n: &str) {
+    fn answer(&mut self, n: &str, session: Option<&str>) {
         let transcript = self.renderer.join("transcript");
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while !self.recorded(&transcript) {
@@ -230,7 +227,7 @@ impl<'scope, T: Send + 'scope> ScopedTurn<'scope, T> {
                 panic!("the turn ended before Enter {}'s user row", self.enter);
             }
         }
-        write_answer(&transcript, n);
+        write_answer(&transcript, n, session);
     }
 
     fn finish(mut self) -> T {
@@ -557,9 +554,9 @@ fn busy_arrival_before_row_handoff(merge: bool, missing: bool) {
         let busy_settled = on_settled.recv_timeout(Duration::from_secs(20));
         let before_end = rig.events();
         let kept = rig.snapshot();
-        first.answer("A");
-        let (result, _) = first.finish();
-        assert_eq!(result, Ok(()), "A's observer completes once");
+        let terminal = missing.then_some(session.as_str());
+        first.answer("A", terminal);
+        assert_turn_completed(first.finish(), terminal, "A");
         println!(
             "BUSY_ARRIVAL merge={merge} B_settled={busy_settled:?} handoffs={:?}",
             seen.lock().unwrap()
@@ -604,8 +601,8 @@ fn busy_arrival_before_row_handoff(merge: bool, missing: bool) {
                 });
                 let _close = CloseOnUnwind(rig.transcript());
                 let settled = on_settled.recv_timeout(Duration::from_secs(20));
-                next.answer("B");
-                assert_eq!(next.finish().0, Ok(()));
+                next.answer("B", terminal);
+                assert_turn_completed(next.finish(), terminal, "B");
                 assert!(settled.is_ok(), "B's idle submit settled once");
             });
             rig.runtime.block_on(rig.mailbox.finish_turn(
@@ -1055,7 +1052,7 @@ fn busy_hold_case(
                     idle_turn(&rig, at, cancel, front, |_| None)
                 });
                 let settled = settled_events.recv_timeout(Duration::from_secs(20));
-                started.answer("B");
+                started.answer("B", None);
                 assert_eq!(started.finish().0, Ok(()));
                 assert!(settled.is_ok(), "B's boundary input settled");
             });
@@ -1272,12 +1269,7 @@ fn idle_observer_with_mismatched_restored_binding(stale_exists: bool) {
     assert!(matches!(rig.bind(), TurnBind::Settled(_)));
 }
 
-/// After a person's turn ends, one wake hands two queued inputs to an idle pane whose transcript only
-/// its binding names: in order, each pasted, entered and answered once, then nothing more.
-#[test]
-fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = rig("oi-idle-d2", 7_272_595, "normal", view("", false), BUSY);
+fn admit_second_question(rig: &Rig) {
     let second: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
         "message_id":rig.original.message_id + 1,"channel_id":rig.channel,
         "source_message_ids":[rig.original.message_id + 1],"queued_generation":1,
@@ -1285,6 +1277,15 @@ fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
     .unwrap();
     let admitted = admit(&rig.mailbox, &second, AdmissionTicket::new());
     rig.runtime.block_on(admitted);
+}
+
+/// After a person's turn ends, one wake hands two queued inputs to an idle pane whose transcript only
+/// its binding names: in order, each pasted, entered and answered once, then nothing more.
+#[test]
+fn an_idle_pane_takes_each_queued_front_once_through_its_own_observer() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let rig = rig("oi-idle-d2", 7_272_595, "normal", view("", false), BUSY);
+    admit_second_question(&rig);
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
     let (idle, inbox) = handoff_inbox();
@@ -1922,13 +1923,7 @@ fn relaunch(
 fn a_pane_under_another_account_is_replaced_before_any_front_is_written() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let rig = rig("oi-idle-acct", 7_272_597, "normal", view("", false), BUSY);
-    let second: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":rig.original.message_id + 1,"channel_id":rig.channel,
-        "source_message_ids":[rig.original.message_id + 1],"queued_generation":1,
-        "text":"second question"}))
-    .unwrap();
-    let admitted = admit(&rig.mailbox, &second, AdmissionTicket::new());
-    rig.runtime.block_on(admitted);
+    admit_second_question(&rig);
     crate::services::tmux_common::write_tmux_session_auth_profile(&rig.name, "account-a").unwrap();
     let session = uuid::Uuid::new_v4().to_string();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -2253,9 +2248,11 @@ pub(crate) enum RootRecoveryDriveEvent {
     },
 }
 
-static ROOT_RECOVERY_DRIVE_PROBES: std::sync::LazyLock<
-    Mutex<std::collections::HashMap<ChannelId, Sender<RootRecoveryDriveEvent>>>,
-> = std::sync::LazyLock::new(Default::default);
+type RootRecoveryDriveProbes =
+    std::collections::HashMap<ChannelId, (Sender<RootRecoveryDriveEvent>, bool)>;
+
+static ROOT_RECOVERY_DRIVE_PROBES: std::sync::LazyLock<Mutex<RootRecoveryDriveProbes>> =
+    std::sync::LazyLock::new(Default::default);
 
 pub(crate) struct RootRecoveryDriveProbe {
     channel: ChannelId,
@@ -2284,10 +2281,8 @@ impl Drop for RootRecoveryDriveProbe {
 
 pub(crate) fn install_root_recovery_drive_probe(
     channel: ChannelId,
-) -> (
-    RootRecoveryDriveProbe,
-    std::sync::mpsc::Receiver<RootRecoveryDriveEvent>,
-) {
+    intercept_launch: bool,
+) -> (RootRecoveryDriveProbe, Receiver<RootRecoveryDriveEvent>) {
     let (sender, receiver) = std::sync::mpsc::channel();
     let (settled, _) = std::sync::mpsc::channel();
     let created = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2309,7 +2304,7 @@ pub(crate) fn install_root_recovery_drive_probe(
         ROOT_RECOVERY_DRIVE_PROBES
             .lock()
             .unwrap()
-            .insert(channel, sender)
+            .insert(channel, (sender, intercept_launch))
             .is_none()
     );
     (RootRecoveryDriveProbe { channel, created }, receiver)
@@ -2320,7 +2315,7 @@ pub(crate) fn observe_root_recovery_handoff(
     message: u64,
     result: &Result<(), String>,
 ) {
-    if let Some(sender) = ROOT_RECOVERY_DRIVE_PROBES
+    if let Some((sender, _)) = ROOT_RECOVERY_DRIVE_PROBES
         .lock()
         .unwrap()
         .get(&ChannelId::new(channel))
@@ -2361,7 +2356,7 @@ pub(crate) fn root_recovery_launch(
         .lock()
         .unwrap()
         .get(&channel)
-        .cloned();
+        .and_then(|(sender, intercept_launch)| intercept_launch.then(|| sender.clone()));
     if let Some(probe) = probe {
         let (reply, result) = std::sync::mpsc::sync_channel(1);
         if probe

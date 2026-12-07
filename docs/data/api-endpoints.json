@@ -1971,7 +1971,7 @@
         }
       },
       "response": {
-        "error": "provider must be one of claude|codex|qwen"
+        "error": "provider must be one of claude|codex"
       },
       "scenario": "error",
       "status": 400
@@ -2030,8 +2030,7 @@
         "description": "Provider for the agent channel",
         "enum": [
           "claude",
-          "codex",
-          "qwen"
+          "codex"
         ],
         "location": "body",
         "required": true,
@@ -6656,15 +6655,17 @@
   },
   {
     "category": "integrations",
-    "curl_example": "curl 'http://localhost:8787/api/discord/channels/example-id-19d-03/messages?limit=5'",
-    "description": "Read recent messages from a Discord channel or thread (proxy to Discord REST v10). The {id} accepts both regular channels and threads. A thread is allowed when either the thread itself or its parent channel is present in the role-map (agentdesk_config / org_schema). Unknown channels still return 403. See src/server/routes/discord.rs::channel_messages.",
+    "curl_example": "curl 'http://localhost:8787/api/discord/channels/123456789012345678/messages?limit=5'",
+    "description": "Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the announce bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the announce bot's message request. Check the bot's channel and message history permissions.",
     "error_example": {
       "request": {
         "path": {
-          "id": "example-id-19d-03"
+          "id": "234567890123456789"
         }
       },
       "response": {
+        "code": "discord",
+        "context": {},
         "error": "channel not in role-map"
       },
       "scenario": "error",
@@ -6673,7 +6674,7 @@
     "example": {
       "request": {
         "path": {
-          "id": "example-id-19d-03"
+          "id": "123456789012345678"
         },
         "query": {
           "limit": 5
@@ -6682,12 +6683,18 @@
       "response": {
         "messages": [
           {
+            "attachments": [
+              {
+                "filename": "gallery.png",
+                "id": "300"
+              }
+            ],
             "author": {
               "id": "100",
               "username": "bot"
             },
             "content": "hello",
-            "id": "example-id-19d-10"
+            "id": "200"
           }
         ]
       },
@@ -7058,7 +7065,7 @@
   },
   {
     "category": "routines",
-    "description": "Attach a file-backed routine row without starting an agent action.",
+    "description": "Attach a file-backed routine. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
     "example": {
       "request": {
         "body": {
@@ -7089,7 +7096,7 @@
         }
       },
       "scenario": "happy",
-      "status": 200
+      "status": 201
     },
     "method": "POST",
     "params": {
@@ -7111,6 +7118,12 @@
         "required": false,
         "type": "string"
       },
+      "execution_node": {
+        "description": "Optional cluster label or instance ID. An omitted, null, or blank value leaves the routine unassigned. Claims record the selector and the node that runs it.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
+      },
       "execution_strategy": {
         "description": "fresh or persistent",
         "location": "body",
@@ -7128,6 +7141,12 @@
         "location": "body",
         "required": false,
         "type": "integer"
+      },
+      "hook": {
+        "description": "Issue a webhook token and return its relative URL as hook.path",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       },
       "max_retries": {
         "description": "Maximum primary-agent retries before fallback/failure; default 0",
@@ -7246,6 +7265,12 @@
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "execution_node": {
+        "description": "Cluster label or instance ID. Omission preserves the setting, and null or a blank value clears it. This change applies to future claims.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "execution_strategy": {
         "description": "fresh or persistent",
@@ -7470,6 +7495,42 @@
       }
     },
     "path": "/api/routines/{id}/run-now"
+  },
+  {
+    "category": "routines",
+    "description": "Claim a token-enabled routine from loopback or the tailnet without an API bearer token. Maximum body size is 64 KiB. An unknown, disabled or unauthorized routine returns the same 404. A duplicate returns skip without a run ID. A new delivery during an active run returns 409 with Retry-After: 60.",
+    "example": {
+      "request": {
+        "body": {"event": "ready"},
+        "headers": {"Idempotency-Key": "delivery-1"},
+        "path_params": {"id": "routine-1", "token": "<attach token>"}
+      },
+      "response": {"action": "complete", "run_id": "run-1", "status": "succeeded"},
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "Idempotency-Key": {
+        "description": "Delivery ID. Falls back to X-GitHub-Delivery, then to a digest of the content type and body.",
+        "location": "header",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Routine ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "token": {
+        "description": "Webhook token from hook.path in the attach response",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/routines/{id}/hook/{token}"
   },
   {
     "category": "routines",
@@ -9202,7 +9263,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/qwen)",
+        "description": "Filter by provider id (claude/codex)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -9264,7 +9325,7 @@
         "type": "integer"
       },
       "provider": {
-        "description": "Filter by provider id (claude/codex/qwen)",
+        "description": "Filter by provider id (claude/codex)",
         "location": "query",
         "required": false,
         "type": "string"
@@ -9331,7 +9392,7 @@
   },
   {
     "category": "ops",
-    "description": "Audit logs",
+    "description": "List audit logs newest first (limit defaults to 20). Use entity=session for session logs, entityId for the session ID, actor for an exact actor match, and since for an inclusive RFC 3339 lower bound with Z or a numeric UTC offset (URL-encode + as %2B). An invalid since returns 400. Session responses include logs and daily_counts, an ascending array of {date, count} for matching rows with timestamps, bucketed at midnight KST (Asia/Seoul) before applying limit. entityType is an alias for entity. Kanban queries continue to accept entityType=kanban_card, entityId, and agentId (assigned agent).",
     "method": "GET",
     "path": "/api/audit-logs",
     "subcategory": "analytics"
@@ -9474,14 +9535,6 @@
                 25.0,
                 25.0
               ]
-            },
-            {
-              "current_pct": null,
-              "provider": "qwen",
-              "reason": "no telemetry yet",
-              "stale": false,
-              "unsupported": true,
-              "values": []
             }
           ],
           "unit": "percent"
@@ -9700,6 +9753,65 @@
     },
     "method": "GET",
     "path": "/api/skills-trend",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Bucketed p50/p95/max latency with a 60s cache and ETag. turn uses nonnegative stored turns.duration_ms values from the last 24 or 168 complete Asia/Seoul hours. The interval starts at window_start inclusive and ends at window_end exclusive, the start of the current hour. Empty buckets have count 0 and null latency values. as_of is the time the range was evaluated. discord_relay uses [now - window, now] with hourly buckets for 24h and six-hour KST-aligned buckets for 7d, including partial edge buckets. It covers turn-bridge relay spans and reports unattributed_count for legacy rows without turn_id that no single agent could own, counted only in unfiltered buckets.",
+    "example": {
+      "request": {
+        "query": {
+          "scope": "turn",
+          "window": "24h"
+        }
+      },
+      "response": {
+        "agent_id": null,
+        "as_of": "2026-12-03T10:30:00Z",
+        "bucket_ms": 3600000,
+        "buckets": [
+          {
+            "bucket_start": "2026-12-03T09:00:00Z",
+            "count": 12,
+            "max_ms": 95000,
+            "p50_ms": 41000.0,
+            "p95_ms": 88000.0
+          }
+        ],
+        "scope": "turn",
+        "source": "turns.duration_ms",
+        "target_ms": 60000,
+        "timezone": "Asia/Seoul",
+        "unattributed_count": null,
+        "window": "24h",
+        "window_end": "2026-12-03T10:00:00Z",
+        "window_start": "2026-12-02T10:00:00Z"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "agent_id": {
+        "description": "Optional filter on the stored turn agent ID. Relay samples are attributed through the emitting turn's turn_id when present.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "scope": {
+        "description": "turn (default, turns.duration_ms) or discord_relay (bridge_latency_spans turn_start_to_first_relay_ms)",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "window": {
+        "description": "24h (default) or 7d",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/telemetry/latency-range",
     "subcategory": "analytics"
   },
   {
@@ -10545,7 +10657,7 @@
   },
   {
     "category": "ops",
-    "description": "List current channel snapshots and migration states for all providers (codex, claude, qwen).",
+    "description": "List current channel snapshots and migration states for all providers (codex, claude).",
     "example": {
       "request": null,
       "response": {
@@ -10600,7 +10712,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Provider id: codex, claude, or qwen",
+        "description": "Provider id: codex or claude",
         "location": "path",
         "required": true,
         "type": "string"
@@ -10753,7 +10865,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Provider id (claude, codex, grok, qwen)",
+        "description": "Provider id (claude, codex)",
         "location": "path",
         "required": true,
         "type": "string"

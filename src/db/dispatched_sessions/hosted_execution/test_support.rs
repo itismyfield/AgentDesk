@@ -85,6 +85,7 @@ impl HostedObservation {
             raw,
             record: HostedRecord::Known(record),
             status: None,
+            claude_session_id: None,
         }
     }
 }

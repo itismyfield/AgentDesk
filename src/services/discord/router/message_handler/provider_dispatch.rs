@@ -13,7 +13,7 @@ use crate::services::discord::router::intake_dispatch::replay_admission::ReplayS
 use crate::services::provider::{CancelToken, LegacyDispatchKind, ProviderKind};
 use crate::services::provider_teardown::TeardownClearance;
 use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, ReturnPlan, TurnHost};
-use crate::services::{claude, claude_tui, codex, qwen};
+use crate::services::{claude, claude_tui, codex};
 
 #[cfg(unix)]
 mod owner_input;
@@ -27,8 +27,8 @@ pub(in crate::services::discord) use owner_input::{
 };
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use owner_input::{
-    install_root_recovery_launch, owner_drive as owner_drive_for_test, start_idle_for_test,
-    wake_drive_for_test,
+    RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
+    owner_drive as owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
 };
 pub(super) mod replay_scope;
 mod stream_json_turn;
@@ -499,21 +499,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
             },
             turn.codex_observation,
         ),
-        LegacyDispatchKind::Qwen => qwen::execute_command_streaming(
-            turn.prompt,
-            turn.session_id,
-            turn.working_dir,
-            sender,
-            turn.system_prompt,
-            Some(turn.allowed_tools),
-            Some(turn.cancel),
-            turn.tmux_session_name,
-            Some(turn.channel_id),
-            Some(turn.provider.clone()),
-            turn.model,
-            None,
-            turn.force_fresh,
-        ),
         LegacyDispatchKind::StreamJsonCli(dialect) => {
             stream_json_turn::execute(dialect, &turn, sender)
         }
@@ -650,6 +635,7 @@ mod herdr {
             force_fresh: turn.force_fresh,
             system_prompt: turn.system_prompt.filter(|prompt| !prompt.is_empty()),
             model: turn.model,
+            effort: turn.effort.filter(|level| *level == "ultra"),
             hook_endpoint: crate::services::claude_tui::hook_server::current_hook_endpoint(),
             cancel: Some(Arc::clone(&turn.cancel)),
         };

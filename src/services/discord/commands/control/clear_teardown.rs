@@ -10,7 +10,10 @@ use tokio::sync::OwnedMutexGuard;
 use super::super::super::SharedData;
 use super::super::super::turn_bridge::stop_active_turn_with_outcome;
 use super::{ClearReport, ManagedSessionClearBehavior, managed_session_clear_behavior};
-use crate::db::session_transcripts;
+use crate::db::session_transcripts::{
+    PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
+    record_recent_context_boundary,
+};
 use crate::services::provider::{CancelToken, ProviderKind};
 
 #[cfg(unix)]
@@ -28,18 +31,23 @@ pub(super) mod resume_fence;
 pub(super) async fn write_boundary(
     shared: &SharedData,
     channel_id: serenity::ChannelId,
+    previous: Result<Option<PreviousProviderSession>, String>,
     report: &mut ClearReport,
 ) {
     let Some(pool) = shared.pg_pool.as_ref() else {
         report.fail("pg_boundary", "postgres pool unavailable");
         return;
     };
-    let key = channel_id.get().to_string();
-    let key = key.as_str();
-    let write = move || async move {
-        let tx = session_transcripts::begin_channel_clear_boundary_tx(pool).await?;
-        session_transcripts::finish_channel_clear_boundary_tx(tx, key).await
+    let previous_session = previous.unwrap_or_else(|error| {
+        report.note_previous_session_error(&error);
+        None
+    });
+    let context = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session,
     };
+    let channel_key = channel_id.get().to_string();
+    let write = || record_recent_context_boundary(Some(pool), &channel_key, &context);
     report.attempt("pg_boundary", write).await;
 }
 
@@ -77,7 +85,14 @@ pub(super) async fn end_session(
     if decision.tmux_refusal().is_some() {
         drop(transition.take());
         clear_epoch.wait_idle().await;
-        match end_herdr(shared, session_key, &mut transition, report).await {
+        match end_herdr(
+            shared,
+            (channel_id.get(), session_key),
+            &mut transition,
+            report,
+        )
+        .await
+        {
             // A channel's own Herdr endpoint with a legacy row ends its managed session as before.
             HerdrEnd::NoExecution if herdr => {}
             // Held: a legacy row or none does not confirm tmux either, so nothing is ended.
@@ -168,7 +183,7 @@ enum HerdrEnd {
 #[cfg(unix)]
 async fn end_herdr(
     shared: &Arc<SharedData>,
-    session_key: Option<&str>,
+    (channel, session_key): (u64, Option<&str>),
     transition: &mut Option<OwnedMutexGuard<()>>,
     report: &mut ClearReport,
 ) -> HerdrEnd {
@@ -191,6 +206,7 @@ async fn end_herdr(
                 Some((id, record.execution_nonce))
             }
             (id, HostedRecord::Known(record)) => {
+                crate::services::codex_tui::execution_end::herdr::forget_ticket(channel, &record);
                 drop(transition.take());
                 let cleared = clear_retired_selector_pg(pool, id, &record).await;
                 note_retired_selector(cleared, report);
@@ -221,16 +237,24 @@ async fn end_herdr(
     }
     .after_retire(move |exclusion| async move {
         if let Some(record) = exclusion.execution() {
-            let _ =
-                answer.send(clear_retired_selector_pg(&selector_pool, session_id, record).await);
+            let end = crate::services::codex_tui::execution_end::herdr::record_clear(
+                exclusion.channel().get(),
+                record,
+            );
+            let cleared = clear_retired_selector_pg(&selector_pool, session_id, record).await;
+            let _ = answer.send((cleared, end));
         }
         drop(exclusion);
         TerminationResult::Retired
-    });
+    })
+    .for_clear();
     drop(transition.take());
     let result = terminate_explicit_herdr(request, shared.clone(), pool).await;
-    if let Ok(cleared) = forgotten.await {
+    if let Ok((cleared, end)) = forgotten.await {
         note_retired_selector(cleared, report);
+        if let Err(reason) = end {
+            report.fail("codex_retirement_capture", &reason);
+        }
     }
     if result == TerminationResult::Retired {
         // A retired execution's reply then names what its cleanup left behind, not a fresh session.

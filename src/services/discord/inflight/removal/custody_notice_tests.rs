@@ -121,6 +121,156 @@ async fn completed_turn_with_only_native_input_custody_enqueues_nothing_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
+async fn restart_notifies_an_original_once_across_custody_paths_pg() {
+    use crate::services::discord::queue_io::input_owner::notice::drain;
+    use crate::services::discord::queue_io::input_owner::{effect, recovery};
+    use crate::services::tui_input::human_frame::history::v2::Registry;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
+    use poise::serenity_prelude::ChannelId;
+
+    let (env, db, pool) = harness("restart custody notice for the same original")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let runtime = env.dir().with_file_name("");
+    let token = "boot-notice-test";
+    let namespace = format!("claude/{token}");
+    let queue = |channel| {
+        runtime
+            .join("discord_pending_queue")
+            .join(&namespace)
+            .join(format!("{channel}.json"))
+    };
+    let item = |channel, original, text: &str| -> PendingQueueItem {
+        serde_json::from_value(json!({
+            "author_id":7, "channel_id":channel, "message_id":original,
+            "queued_generation":1, "text":text
+        }))
+        .unwrap()
+    };
+    const ORIGINAL_BASE: u64 = 1_490_000_000_000_008_000;
+    for (channel, queued_notice) in [(851_u64, Some(true)), (861, None), (871, Some(false))] {
+        let original = ORIGINAL_BASE + channel;
+        // The same original has two independently retained attempts.
+        for incarnation in [1, 2] {
+            let fixture = Fixture::at_namespace(
+                runtime.join(format!("history-{original}-{incarnation}.json")),
+                channel,
+                original,
+                true,
+                json!({"host":"herdr","owner":"fixture-pane","root":"/test","execution_nonce":incarnation.to_string()}),
+                &namespace,
+            );
+            fixture
+                .history
+                .native_not_sent_blocking(&namespace, &fixture.ticket)
+                .unwrap();
+            let record = fixture
+                .history
+                .native_boot_record(&namespace, &fixture.ticket)
+                .unwrap();
+            persist_native_boot_record(&runtime, &record).unwrap();
+
+            if let Some(already_announced) = queued_notice
+                && incarnation == 1
+            {
+                let registry = ChannelMailboxRegistry::default();
+                let handle = registry.handle(ChannelId::new(channel));
+                handle
+                    .v2_adopt(queue(channel), namespace.clone())
+                    .await
+                    .unwrap();
+                handle
+                    .v2_admit_ticket(
+                        item(channel, original, "retained original"),
+                        "retained-original".into(),
+                    )
+                    .await
+                    .unwrap();
+                let attempt =
+                    serde_json::from_value(fixture.ticket.key["attempt"].clone()).unwrap();
+                handle
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("no input owner")?;
+                        let key = owner.reserve_unit(attempt, |item| {
+                            Some((String::new(), item.text.clone()))
+                        })?;
+                        drop(owner.arm(&key, 1)?);
+                        owner.tick(40_000)
+                    })
+                    .await
+                    .unwrap();
+                if already_announced {
+                    assert_eq!(drain(&pool, &handle, "claude", channel).await.unwrap(), 1);
+                    assert_eq!(
+                        sqlx::query("UPDATE message_outbox SET status='sent', sent_at=NOW() WHERE source='retained_input_notice'")
+                            .execute(&pool).await.unwrap().rows_affected(),
+                        1
+                    );
+                }
+            }
+        }
+    }
+
+    let custody = custody(&env);
+    assert_eq!(episode_dirs(&env).len(), 3);
+    enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+
+    // The V1 bootstrap leaves this read-only file to the V2 owner, including its owed notice.
+    use crate::services::turn_orchestrator::{load_pending_queues, v2_channels};
+    assert!(load_pending_queues(&CLAUDE, token).0.is_empty());
+    let channel = ChannelId::new(871);
+    assert!(v2_channels(&CLAUDE, token).contains(&channel));
+    let restarted = ChannelMailboxRegistry::default();
+    let handle = restarted.handle(channel);
+    let recover = || {
+        recovery::recover(
+            &handle,
+            (queue(channel.get()), namespace.clone()),
+            Registry::at(runtime.join("restarted-history.json")),
+            Some(&pool),
+            ("claude", channel.get(), 50_000),
+        )
+    };
+    assert_eq!(recover().await, Ok(1));
+    assert_eq!(recover().await, Ok(0));
+    let new_id = ORIGINAL_BASE + channel.get() + 1;
+    handle
+        .v2_admit_ticket(
+            item(channel.get(), new_id, "new human input"),
+            "new-original".into(),
+        )
+        .await
+        .unwrap();
+    handle.v2_request(|slot| {
+        let owner = slot.as_mut().ok_or("no input owner")?;
+        let attempt = serde_json::from_value(json!({"nonce":"fresh","provider":"claude",
+            "target":{"host":"herdr","owner":"fixture-pane","root":"/test","execution_nonce":"fresh"},
+            "source":{"kind":"pre_source"}})).map_err(|error| error.to_string())?;
+        owner.reserve_unit(attempt, |item| Some((String::new(), item.text.clone()))).map(drop)
+    }).await.unwrap();
+    let leaf: effect::Leaf = Box::new(|frame| {
+        assert_eq!(frame, "new human input");
+        Ok(effect::Completion::Submitted)
+    });
+    assert_eq!(
+        effect::run(&handle, Arc::new(|| 50_001), leaf).await,
+        Ok(effect::Completion::Submitted)
+    );
+
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    let pending: Vec<_> = notices.iter().filter(|row| row.6 == "pending").collect();
+    assert_eq!(
+        pending.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+        ["channel:861"],
+        "only the previously unannounced original can still post: {notices:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
 async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
     let (env, db, pool) = harness("native copies without execution")
         .await
@@ -239,17 +389,35 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     }
     let now = chrono::Utc::now();
     assert!(record(Some(&pool), &boot, TerminalOutcome::Completed, now).await);
-    for (state, status, nonce) in [
-        (&sent, "sent", sent.turn_nonce.as_deref()),
-        (&boot, "sent", sent.turn_nonce.as_deref()),
-        (&pending, "pending", pending.turn_nonce.as_deref()),
+    use crate::services::discord::outbound::notification_policy::{
+        HEADLESS_DELIVERY_REASON, SCHEDULED_ROUTINE_DELIVERY_REASON,
+    };
+    for (state, status, nonce, reason) in [
+        (
+            &sent,
+            "sent",
+            sent.turn_nonce.as_deref(),
+            SCHEDULED_ROUTINE_DELIVERY_REASON,
+        ),
+        (
+            &boot,
+            "sent",
+            sent.turn_nonce.as_deref(),
+            HEADLESS_DELIVERY_REASON,
+        ),
+        (
+            &pending,
+            "pending",
+            pending.turn_nonce.as_deref(),
+            HEADLESS_DELIVERY_REASON,
+        ),
     ] {
         let message = OutboxMessage {
             target: &format!("channel:{}", state.channel_id),
             content: "fixture body",
             bot: "claude",
             source: "headless_turn",
-            reason_code: Some("headless.delivery"),
+            reason_code: Some(reason),
             session_key: None,
         };
         let OutboxEnqueueOutcome::Enqueued { id } = enqueue_outbox_pg_with_exact_origin(

@@ -87,6 +87,7 @@ pub fn ensure_agent_setup_config(
         avatar_emoji: None,
         preferred_intake_node_labels: None,
         memory_group: None,
+        claude: Default::default(),
     });
 
     config.agents = next_agents;
@@ -96,13 +97,13 @@ pub fn ensure_agent_setup_config(
 
 fn agent_channel_for_setup(input: &AgentSetupConfigInput) -> Option<AgentChannel> {
     ProviderKind::from_str(&input.provider)?;
-    Some(AgentChannel::Detailed(AgentChannelConfig {
+    Some(AgentChannel::Detailed(Box::new(AgentChannelConfig {
         id: Some(input.channel_id.clone()),
         prompt_file: Some(input.prompt_file.clone()),
         workspace: Some(input.workspace.clone()),
         provider: Some(input.provider.clone()),
         ..AgentChannelConfig::default()
-    }))
+    })))
 }
 
 fn agent_setup_config_matches(agent: &AgentDef, input: &AgentSetupConfigInput) -> bool {
@@ -882,6 +883,11 @@ agents:
 
             assert!(policy.non_main_provider_channel);
             assert_eq!(policy.isolate_override, Some(false));
+            assert_eq!(
+                resolve_worktree_isolation_policy(ChannelId::new(100000000000000051), None)
+                    .and_then(|policy| policy.isolate_override),
+                Some(false)
+            );
         });
     }
 }

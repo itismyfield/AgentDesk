@@ -22,8 +22,6 @@ pub use public_catalog::{ProviderCatalogEntry, public_provider_catalog};
 pub enum ProviderKind {
     Claude,
     Codex,
-    Qwen,
-    Grok,
     Antigravity,
     Unsupported(String),
 }
@@ -33,8 +31,6 @@ impl ProviderKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::Qwen => "qwen",
-            Self::Grok => "grok",
             Self::Antigravity => "antigravity",
             Self::Unsupported(s) => s.as_str(),
         }
@@ -44,8 +40,6 @@ impl ProviderKind {
         match self {
             Self::Claude => "provider_claude",
             Self::Codex => "provider_codex",
-            Self::Qwen => "provider_qwen",
-            Self::Grok => "provider_grok",
             Self::Antigravity => "provider_antigravity",
             Self::Unsupported(_) => "provider_unsupported",
         }

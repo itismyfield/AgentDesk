@@ -1,9 +1,7 @@
 use super::*;
 
 #[cfg(test)]
-use super::deferred_restart::{
-    DeferredRestartCancellationGuard, begin_deferred_restart, restore_foreign_disposed_marker,
-};
+use super::deferred_restart::{DeferredRestartCancellationGuard, begin_deferred_restart};
 use super::deferred_restart::{
     commit_deferred_restart_sentinel, finish_deferred_restart, handoff_superseded_restart,
     identity_safe_dispose_restart_marker, prepare_deferred_restart, restart_commit_is_proven,
