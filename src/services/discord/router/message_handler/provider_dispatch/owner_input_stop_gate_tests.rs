@@ -354,6 +354,8 @@ exec "$d/fixture-tmux" "$@"
         LostEnterReply,
         UnobservedAtFirstKey,
         Replaced,
+        PaneReplaced,
+        ReplacedAfterBoot,
     }
     for (scenario, name, channel) in [
         (Scenario::Unobserved, "cold-recovered", 8_652_001),
@@ -361,13 +363,20 @@ exec "$d/fixture-tmux" "$@"
         (Scenario::LostEnterReply, "cold-uncertain", 8_652_003),
         (Scenario::UnobservedAtFirstKey, "cold-first-key", 8_652_004),
         (Scenario::Replaced, "cold-replaced", 8_652_005),
+        (Scenario::PaneReplaced, "cold-pane-replaced", 8_652_006),
+        (Scenario::ReplacedAfterBoot, "cold-boot-replaced", 8_652_007),
     ] {
         let waiting = scenario != Scenario::LostEnterReply;
-        let replaced = scenario == Scenario::Replaced;
+        let boot = scenario == Scenario::ReplacedAfterBoot;
+        let replaced = boot || scenario == Scenario::Replaced;
+        let pane_replaced = scenario == Scenario::PaneReplaced;
         let expired = scenario == Scenario::Expired;
-        let payloads = usize::from(!replaced && !expired);
+        let payloads = usize::from(boot || (!replaced && !pane_replaced && !expired));
+        let _staged = boot.then(|| {
+            crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel)
+        });
         let (target, transcript) = cold_claude_fixture(&fixture, name, channel, frame);
-        if scenario == Scenario::UnobservedAtFirstKey {
+        if pane_replaced || scenario == Scenario::UnobservedAtFirstKey {
             fs::write(root.join("first-identity"), "").unwrap();
         }
         if scenario == Scenario::LostEnterReply {
@@ -381,6 +390,9 @@ exec "$d/fixture-tmux" "$@"
         let keys = |file| fs::read(pane.join(file)).unwrap_or_default().len();
         let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
         let message = 8_000_000_000_000_000_000u64 + channel;
+        let path = queue.join(format!("{channel}.json"));
+        let live_target = Arc::new(std::sync::Mutex::new(target.clone()));
+        let next_frame = "later + attachments\nsecond source";
         let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
         let count_notices = |snapshot: &serde_json::Value| {
             ["retained_inputs", "refused_inputs", "refused_fronts"]
@@ -390,7 +402,7 @@ exec "$d/fixture-tmux" "$@"
                 .count()
         };
         runtime.block_on(async {
-            mailbox.v2_adopt(queue.join(format!("{channel}.json")), name.into()).await.unwrap();
+            mailbox.v2_adopt(path.clone(), name.into()).await.unwrap();
             let original = serde_json::from_value(json!({
                 "author_id":7, "channel_id":channel, "message_id":message,
                 "source_message_ids":[message], "queued_generation":1, "text":frame,
@@ -399,7 +411,7 @@ exec "$d/fixture-tmux" "$@"
             let idle: drive::Handoff = {
                     let mailbox = mailbox.clone();
                     let initial = AtomicBool::new(true);
-                    let (target, transcript) = (target.clone(), transcript.clone());
+                    let (live_target, transcript) = (live_target.clone(), transcript.clone());
                     Arc::new(move |front| {
                         let mailbox = mailbox.clone();
                         let first_submit = initial.swap(false, Ordering::SeqCst);
@@ -408,18 +420,21 @@ exec "$d/fixture-tmux" "$@"
                             sources: vec![],
                             attempt: json!({
                                 "nonce":uuid::Uuid::new_v4().simple().to_string(), "provider":"claude",
-                                "target":target, "source":{"kind":"pre_source","expected_session_id":SID,
+                                "target":*live_target.lock().unwrap(), "source":{"kind":"pre_source","expected_session_id":SID,
                                 "expected_transcript":transcript,"binding_watermark":null}
                             }),
                         };
                         let leaf = cold_claude(name.into(), transcript.display().to_string(), 0, Arc::default());
                         Box::pin(async move {
-                            let claim = drive::claim_turn(&mailbox, message, &front).await?
+                            let claim = drive::claim_turn(&mailbox, front.1.message_id, &front).await?
                                 .ok_or("cold front not granted")?;
-                            if !first_submit {
+                            if !first_submit && front.1.message_id == message {
                                 let result = execute_cold_retry_for_test(mailbox, claim, channel, name.into()).await;
                                 if replaced {
                                     assert_eq!(result, Err(unsent("cold pane execution unavailable".into())));
+                                }
+                                if pane_replaced {
+                                    assert!(result.as_ref().is_err_and(|e| effect::surely_unsent(e)), "{result:?}");
                                 }
                                 return result;
                             }
@@ -459,6 +474,52 @@ exec "$d/fixture-tmux" "$@"
                 }
                 assert_eq!(keys("received"), 0, "{name}");
                 assert_eq!(snapshot().await.unwrap()["readiness_holds"][0]["due_at_ms"], due);
+                if boot {
+                    let after_cap = held["readiness_holds"][0]["started_at_ms"].as_u64().unwrap() + 600_001;
+                    drive::test_clock::pin(channel, after_cap);
+                    mailbox.v2_adopt(path, name.into()).await.unwrap();
+                    mailbox.v2_request(move |slot| {
+                        let owner = slot.as_mut().unwrap();
+                        owner.boot_tick(after_cap)?;
+                        assert!(owner.front_awaits_boot_read());
+                        owner.tick(after_cap)?;
+                        assert_eq!(owner.front().unwrap().1.message_id, message);
+                        Ok(())
+                    }).await.unwrap();
+
+                    let replacement = publish_cold_execution(name, channel);
+                    assert_ne!(replacement["execution_nonce"], target["execution_nonce"]);
+                    *live_target.lock().unwrap() = replacement;
+                    fs::write(&identity, "").unwrap();
+                    drive::wake(drive.clone());
+                    await_within(passes.recv(), cap).await.unwrap();
+                    await_within(passes.recv(), cap).await.unwrap();
+                    let retained = snapshot().await.unwrap();
+                    assert_eq!(retained["items"], json!([]), "{retained}");
+                    assert!(retained["head_injection"].is_null(), "{retained}");
+                    assert_eq!(retained["retained_inputs"].as_array().unwrap().len(), 1, "{retained}");
+                    let original = &retained["retained_inputs"][0];
+                    assert_eq!(original["input"]["original"]["message_id"], message);
+                    assert_eq!(original["disposition"], "known_not_sent");
+                    assert_eq!(original["notice"]["kind"], "retained_retry_required");
+                    assert_eq!(count_notices(&retained), 1, "{retained}");
+                    assert_eq!(keys("received"), 0, "{name}");
+
+                    fs::write(pane.join("expected"), next_frame).unwrap();
+                    fs::write(pane.join("own"), crate::services::claude_tui::input::submission::tests::screen(next_frame)).unwrap();
+                    let next = serde_json::from_value(json!({
+                        "author_id":7, "channel_id":channel, "message_id":message + 1,
+                        "source_message_ids":[message + 1], "queued_generation":1, "text":next_frame,
+                    })).unwrap();
+                    mailbox.v2_admit_ticket(next, name.into()).await.unwrap();
+                    drive::wake(drive);
+                    await_within(passes.recv(), cap).await.unwrap();
+                    let after = snapshot().await.unwrap();
+                    assert_eq!(after["items"], json!([]), "{after}");
+                    assert!(after["head_injection"].is_null(), "{after}");
+                    assert_eq!(count_notices(&after), 1, "{after}");
+                    return;
+                }
                 if expired {
                     mailbox.v2_request(move |slot| {
                         let owner = slot.as_mut().unwrap();
@@ -471,9 +532,23 @@ exec "$d/fixture-tmux" "$@"
                     let replacement = publish_cold_execution(name, channel);
                     assert_ne!(replacement["execution_nonce"], target["execution_nonce"]);
                 }
+                if pane_replaced {
+                    let old = &held["readiness_holds"][0]["cold_pane"]["epoch"];
+                    assert_eq!(old["execution_nonce"], target["execution_nonce"]);
+                    fs::remove_file(pane.join("ready")).unwrap();
+                    let command = format!(
+                        "exec python3 '{}' '{}'",
+                        root.join("frame-renderer.py").display(),
+                        pane.display()
+                    );
+                    fixture.tmux(&["respawn-pane", "-k", "-t", name, &command]);
+                    wait("replacement pane", || pane.join("ready").is_file());
+                    let pid = fixture.tmux(&["display-message", "-p", "-t", name, "#{pane_pid}"]);
+                    assert_ne!(old["physical"][4], pid);
+                }
                 fs::write(&identity, "").unwrap();
                 let verdict = await_within(read, cap).await.unwrap().verdict;
-                if replaced {
+                if replaced || pane_replaced {
                     assert_eq!(verdict, held_watch::Verdict::End);
                     // A different source of wakes may still offer this front to dispatch.
                     drive::wake(drive.clone());
@@ -489,18 +564,31 @@ exec "$d/fixture-tmux" "$@"
                 } else {
                     assert_eq!(next["items"], json!([]));
                 }
+                if pane_replaced {
+                    assert_eq!(next["retained_inputs"][0]["disposition"], "known_not_sent");
+                    assert!(mailbox.v2_request(|slot| {
+                        Ok(slot.as_mut().unwrap().requeue_known_not_sent()?.is_empty())
+                    }).await.unwrap());
+                    drive::wake(drive);
+                    await_within(passes.recv(), cap).await.unwrap();
+                    assert!(snapshot().await.unwrap()["head_injection"].is_null());
+                    assert_eq!(keys("received"), 0, "{name}");
+                }
             } else {
                 assert_eq!(snapshot().await.unwrap()["head_injection"]["phase"], "unknown");
                 drive::wake(drive);
                 await_within(passes.recv(), cap).await.unwrap();
             }
-            assert_eq!(count_notices(&snapshot().await.unwrap()), usize::from(expired), "{name}");
+            assert_eq!(count_notices(&snapshot().await.unwrap()), usize::from(expired || pane_replaced), "{name}");
         });
         if payloads > 0 {
             crate::services::claude_tui::input::submission::tests::wait("first Enter", || {
                 keys("enters") > 0
             });
-            assert_eq!(fs::read_to_string(pane.join("frame")).unwrap(), frame);
+            assert_eq!(
+                fs::read_to_string(pane.join("frame")).unwrap(),
+                if boot { next_frame } else { frame }
+            );
         }
         assert_eq!(keys("payloads"), payloads, "{name}");
         assert_eq!(keys("enters"), payloads, "{name}");
@@ -510,7 +598,7 @@ exec "$d/fixture-tmux" "$@"
                 .windows(frame.len())
                 .filter(|bytes| *bytes == frame.as_bytes())
                 .count(),
-            payloads,
+            usize::from(payloads != 0 && !boot),
             "{name}"
         );
         fs::remove_file(identity).unwrap();

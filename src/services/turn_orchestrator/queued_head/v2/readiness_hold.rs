@@ -255,6 +255,14 @@ impl Owner {
             .is_some_and(|hold| self.awaits_boot_read(hold))
     }
 
+    /// A different execution leaves the same original waiting on its existing cap.
+    #[cfg(unix)]
+    pub fn hold_cold_execution_mismatch(&mut self, front: &Front) -> Result<(), String> {
+        self.hold_front(front)?;
+        self.finish_boot_read(&front.1);
+        Ok(())
+    }
+
     pub(super) fn finish_boot_read(&mut self, original: &PendingQueueItem) {
         if let Some(holds) = self
             .unread_boot_holds

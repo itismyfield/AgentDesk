@@ -27,7 +27,10 @@ pub(crate) fn with_first_prompt<R>(
         let Some(pin) = PaneIdentity::observe(session) else {
             return Err(hold(&scope).map_or_else(mismatch, SubmissionError::Held));
         };
-        observe_pin(session, &pin).map_err(|_| mismatch())?;
+        observe_pin(session, &pin).map_err(|_| {
+            super::vetoed("cold pane identity mismatch");
+            mismatch()
+        })?;
     }
     struct Restore(bool);
     impl Drop for Restore {

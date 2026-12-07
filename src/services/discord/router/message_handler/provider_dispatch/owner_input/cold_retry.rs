@@ -46,13 +46,17 @@ fn resume(
     else {
         return Err(effect::unsent("cold pane source unavailable".into()));
     };
-    if owner.phase != target::Phase::Idle || owner.attempt["target"] != json!(held.attempt.target) {
+    let execution_mismatch = owner.attempt["target"] != json!(held.attempt.target);
+    if execution_mismatch || owner.phase != target::Phase::Idle {
         let front = claim.front().clone();
-        tokio::runtime::Handle::current().block_on(
-            owner
-                .mailbox
-                .v2_request(move |slot| slot.as_mut().ok_or("owner missing")?.hold_front(&front)),
-        )?;
+        tokio::runtime::Handle::current().block_on(owner.mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("owner missing")?;
+            if execution_mismatch {
+                owner.hold_cold_execution_mismatch(&front)
+            } else {
+                owner.hold_front(&front)
+            }
+        }))?;
         return Err(effect::unsent("cold pane execution unavailable".into()));
     }
     let cancel = turn.cancel.clone();

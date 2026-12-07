@@ -397,8 +397,10 @@ impl RetainedInput {
 
 /// Refusals that no later look can turn into a submit; their originals stay retained.
 pub fn permanent_no_key(reason: &str) -> bool {
-    matches!(reason, "vetoed: frame_mismatch" | "vetoed: InvalidInput")
-        || reason.starts_with("vetoed: invalid_prompt:")
+    matches!(
+        reason,
+        "vetoed: frame_mismatch" | "vetoed: InvalidInput" | "vetoed: cold pane identity mismatch"
+    ) || reason.starts_with("vetoed: invalid_prompt:")
 }
 
 /// Whether the owner refused a retained input for a reason no later look clears.
