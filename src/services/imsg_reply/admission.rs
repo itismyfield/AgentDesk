@@ -14,6 +14,8 @@ use crate::db::imsg_reply::{
 };
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
+use super::audit_receipts;
+
 pub type AdmissionResponse = (StatusCode, Json<Value>);
 
 pub struct AdmissionInput<'a> {
@@ -76,20 +78,32 @@ async fn replay(
     }
     match row.admission.as_str() {
         "admitting" => {
-            if let Some(pending) = row
+            let path = audit_receipts::origin_path(pool, &row.origin_id, source, &row.request_hash);
+            let pending = row
                 .admission_result
-                .as_ref()
-                .filter(|result| result.get("pending_audit").is_some())
+                .clone()
+                .or_else(|| path.as_deref().and_then(audit_receipts::read));
+            if let Some(pending) = pending.filter(|result| result.get("pending_audit").is_some())
+                && let Some(response) = finish_audited(pool, identity.origin_id, &pending).await
             {
-                finish_audited(pool, identity.origin_id, pending)
-                    .await
-                    .unwrap_or_else(|| failure(StatusCode::ACCEPTED, "admission_pending"))
-            } else {
-                failure(StatusCode::ACCEPTED, "admission_pending")
+                if let Some(path) = path {
+                    audit_receipts::remove(&path);
+                }
+                return response;
             }
+            failure(StatusCode::ACCEPTED, "admission_pending")
         }
         "unknown" => failure(StatusCode::ACCEPTED, "admission_unknown"),
-        "admitted" | "refused" => stored_response(row.admission_result.as_ref()),
+        "admitted" => {
+            // A worker can exit after the database commits and before it removes its receipt.
+            if let Some(path) =
+                audit_receipts::origin_path(pool, &row.origin_id, source, &row.request_hash)
+            {
+                audit_receipts::remove(&path);
+            }
+            stored_response(row.admission_result.as_ref())
+        }
+        "refused" => stored_response(row.admission_result.as_ref()),
         _ => failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
     }
 }
@@ -280,23 +294,36 @@ where
         turn_id: turn_id.as_deref(),
     };
     if let Some(audit) = audit {
-        return match stage_audited_admission(pool, input.origin_id, &settlement, audit).await {
-            Ok(pending) => finish_audited(pool, input.origin_id, &pending)
-                .await
-                .unwrap_or_else(|| {
-                    failure(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "admission_settlement_failed",
-                    )
-                }),
-            Err(error) => {
-                tracing::warn!(%error, "turn delivery audit staging failed");
-                failure(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "admission_settlement_failed",
-                )
+        let pending = json!({
+            "pending_audit": audit,
+            "response": settlement.result,
+            "kind": settlement.kind,
+            "turn_id": settlement.turn_id,
+        });
+        let path = audit_receipts::origin_path(pool, input.origin_id, source, request_hash);
+        audit_receipts::save(path.as_deref(), &pending);
+        let mut staged = stage_audited_admission(pool, input.origin_id, &pending).await;
+        if matches!(
+            &staged,
+            Err(sqlx::Error::Database(_) | sqlx::Error::PoolTimedOut)
+        ) {
+            staged = stage_audited_admission(pool, input.origin_id, &pending).await;
+        }
+        match staged {
+            Ok(()) | Err(sqlx::Error::RowNotFound) => {
+                if let Some(response) = finish_audited(pool, input.origin_id, &pending).await {
+                    if let Some(path) = path {
+                        audit_receipts::remove(&path);
+                    }
+                    return response;
+                }
             }
-        };
+            Err(error) => tracing::warn!(%error, "turn delivery audit staging failed"),
+        }
+        return failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "admission_settlement_failed",
+        );
     }
     if matches!(
         settle_admission(pool, input.origin_id, &settlement).await,

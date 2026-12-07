@@ -257,8 +257,8 @@ pub async fn deliver_turn_input(
         metadata: Some(human_input),
         channel_name_hint,
     };
-    let audit =
-        audit::DeliveryAudit::new(pool, registry, &target, caller.auth_strength(&state.config));
+    imsg_reply::audit_receipts::flush_originless(pool).await;
+    let audit = audit::DeliveryAudit::new(pool, registry, &target, caller.auth_strength());
     if let Some(selection) = imsg_reply::agy_input::selected(&target.provider, channel_id) {
         return agy_input::deliver(
             &audit,
@@ -294,11 +294,8 @@ pub async fn deliver_turn_input(
                 deliver_without_origin(registry, thread.as_ref(), request).await,
             )
             .await;
-        if let Some(entry) = entry
-            && let Err(error) = entry.insert(pool).await
-        {
-            tracing::warn!(channel_id, %error, "turn delivery audit insert failed");
-            return failure(StatusCode::SERVICE_UNAVAILABLE, "delivery_audit_failed");
+        if let Some(entry) = entry {
+            imsg_reply::audit_receipts::record_originless(pool, entry).await;
         }
         delivery_response(channel_id, result)
     }
@@ -570,6 +567,23 @@ mod tests {
         .await
         .unwrap();
 
+        // Fail the first pane audit once, then both attempts for the next queued delivery.
+        sqlx::raw_sql(
+            "CREATE SEQUENCE turn_audit_attempt;
+             CREATE FUNCTION reject_turn_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.action = 'inject' AND nextval('turn_audit_attempt') IN (1, 3, 4) THEN
+                     RAISE EXCEPTION 'transient audit insert failure' USING ERRCODE = '40001';
+                 END IF;
+                 RETURN NEW;
+             END; $$;
+             CREATE TRIGGER reject_turn_audit BEFORE INSERT ON audit_logs
+             FOR EACH ROW EXECUTE FUNCTION reject_turn_audit();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
         let token = "turn-deliver-test-server-token";
         let claimed_agent = "turn-deliver-claimed-agent";
         let text = "turn-deliver-private-input";
@@ -594,6 +608,16 @@ mod tests {
             };
             let (status, body) =
                 answer(&app, request.body(Body::from(input.to_string())).unwrap()).await;
+            if *channel == channels[1] {
+                let audits: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM audit_logs WHERE detail->>'channel_id' = $1",
+                )
+                .bind(channel.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(audits, 0, "the next request must flush this deferred audit");
+            }
             let field = |name: &str| match body.get(name) {
                 None => "-".to_string(),
                 Some(value) => value.as_str().unwrap_or("null").to_string(),
@@ -661,7 +685,7 @@ mod tests {
             (
                 "channel",
                 &off_channel,
-                "api:loopback",
+                "api:unauthenticated",
                 &off_channel,
                 "queued",
             ),
@@ -688,7 +712,17 @@ mod tests {
                 ),
                 (kind, id, "inject", caller)
             );
-            assert_eq!(detail, &json!({"channel_id": channel, "outcome": outcome}));
+            let mut expected = json!({"channel_id": channel, "outcome": outcome});
+            if kind == "session" {
+                expected["session_key"] = json!(id);
+            }
+            if caller == "api:unauthenticated" {
+                expected["auth_strength"] = json!("none");
+            }
+            let mut detail = detail.clone();
+            let audit_id = detail.as_object_mut().unwrap().remove("audit_id").unwrap();
+            assert!(uuid::Uuid::parse_str(audit_id.as_str().unwrap()).is_ok());
+            assert_eq!(detail, expected);
             let detail = detail.to_string();
             for secret in [text, token, claimed_agent] {
                 assert!(!detail.contains(secret));

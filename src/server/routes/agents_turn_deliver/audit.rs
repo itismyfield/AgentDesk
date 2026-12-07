@@ -64,10 +64,12 @@ impl<'a> DeliveryAudit<'a> {
             None => ("channel", channel_id.as_str()),
         };
         let mut detail = serde_json::json!({ "channel_id": channel_id, "outcome": outcome });
+        if let Some(key) = session_key.as_deref() {
+            detail["session_key"] = serde_json::json!(key);
+        }
         let actor = match self.auth_strength {
             AuthStrength::ServerAdmin => "api:server-admin",
-            AuthStrength::Loopback => "api:loopback",
-            AuthStrength::None | AuthStrength::TailnetPeer => {
+            AuthStrength::None | AuthStrength::Loopback | AuthStrength::TailnetPeer => {
                 detail["auth_strength"] = serde_json::json!("none");
                 "api:unauthenticated"
             }

@@ -110,6 +110,15 @@ async fn owner_channel_external_hold_deliver_is_admitted_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn origin_retry_audits_the_already_delivered_input_once_pg() {
+    assert_origin_retry_audits_once(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn origin_retry_recovers_an_audit_when_staging_failed_pg() {
+    assert_origin_retry_audits_once(true).await;
+}
+
+async fn assert_origin_retry_audits_once(staging_failed: bool) {
     use std::sync::atomic::Ordering;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -141,12 +150,22 @@ async fn origin_retry_audits_the_already_delivered_input_once_pg() {
             super::ADMISSION_ENABLED_FOR_TEST.scope(false, deliver(&app, agent, &body)),
         )
     };
-    sqlx::query(
-        "ALTER TABLE audit_logs ADD CONSTRAINT reject_inject_audit CHECK (action <> 'inject')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    let (reject, restore) = if staging_failed {
+        (
+            "CREATE FUNCTION reject_audit_staging() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'staging unavailable' USING ERRCODE = '40001'; END; $$;
+             CREATE TRIGGER reject_audit_staging BEFORE UPDATE ON imsg_reply_obligations
+             FOR EACH ROW WHEN (OLD.admission_result IS NULL AND NEW.admission_result ? 'pending_audit')
+             EXECUTE FUNCTION reject_audit_staging();",
+            "DROP TRIGGER reject_audit_staging ON imsg_reply_obligations",
+        )
+    } else {
+        (
+            "ALTER TABLE audit_logs ADD CONSTRAINT reject_inject_audit CHECK (action <> 'inject')",
+            "ALTER TABLE audit_logs DROP CONSTRAINT reject_inject_audit",
+        )
+    };
+    sqlx::raw_sql(reject).execute(&pool).await.unwrap();
     let (status, response) = send().await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{response}");
     assert_eq!(response["error"], "admission_settlement_failed");
@@ -156,15 +175,23 @@ async fn origin_retry_audits_the_already_delivered_input_once_pg() {
     };
     assert_eq!(count_audits().await.unwrap(), 0);
     assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
-    sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_inject_audit")
-        .execute(&pool)
+    let pending = crate::db::imsg_reply::read_obligation(&pool, origin)
         .await
+        .unwrap()
         .unwrap();
+    assert_eq!(pending.admission, "admitting");
+    assert_eq!(pending.admission_result.is_none(), staging_failed);
+    sqlx::query(restore).execute(&pool).await.unwrap();
 
-    let (retry, concurrent_retry) = tokio::join!(send(), send());
+    let retry = if staging_failed {
+        send().await
+    } else {
+        let (retry, concurrent_retry) = tokio::join!(send(), send());
+        assert_eq!(concurrent_retry, retry);
+        retry
+    };
     assert_eq!(retry.0, StatusCode::OK, "{}", retry.1);
     assert_eq!(retry.1["delivery"], "queued");
-    assert_eq!(concurrent_retry, retry);
     assert_eq!(send().await, retry);
     assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
     assert_eq!(count_audits().await.unwrap(), 1);

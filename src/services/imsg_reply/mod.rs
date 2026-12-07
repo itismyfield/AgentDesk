@@ -2,6 +2,7 @@
 
 pub mod admission;
 pub mod agy_input;
+pub mod audit_receipts;
 mod contract;
 pub mod episode;
 

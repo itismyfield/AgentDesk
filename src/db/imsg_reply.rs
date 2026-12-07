@@ -225,31 +225,48 @@ impl DeliveryAuditEntry {
         .await?;
         Ok(())
     }
+
+    /// A deferred originless audit can be flushed by several requests or after a lost commit reply.
+    pub async fn insert_once(&self, pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 8646))")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM audit_logs
+             WHERE entity_type = $1 AND entity_id = $2 AND action = 'inject'
+               AND detail->>'audit_id' = $3::uuid::text)",
+        )
+        .bind(&self.entity_type)
+        .bind(&self.entity_id)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !exists {
+            self.insert(&mut *tx).await?;
+        }
+        tx.commit().await
+    }
 }
 
 /// Persist the completed backend result before attempting its audit. The origin remains reserved.
 pub async fn stage_audited_admission(
     pool: &PgPool,
     origin_id: &str,
-    settlement: &AdmissionSettlement<'_>,
-    audit: DeliveryAuditEntry,
-) -> Result<Value, sqlx::Error> {
-    let pending = serde_json::json!({
-        "pending_audit": audit,
-        "response": settlement.result,
-        "kind": settlement.kind,
-        "turn_id": settlement.turn_id,
-    });
+    pending: &Value,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE imsg_reply_obligations SET admission_result = $2
-         WHERE origin_id = $1 AND admission = 'admitting' AND admission_result IS NULL
+         WHERE origin_id = $1 AND admission = 'admitting'
+           AND (admission_result IS NULL OR admission_result = $2)
          RETURNING origin_id",
     )
     .bind(origin_id)
-    .bind(&pending)
+    .bind(pending)
     .fetch_one(pool)
     .await?;
-    Ok(pending)
+    Ok(())
 }
 
 /// Only the transaction that changes the reserved row can insert its audit entry.
@@ -266,7 +283,8 @@ pub async fn settle_audited_admission(
              admission_result = $2::jsonb->'response', admission_kind = $2::jsonb->>'kind',
              delivery_confirmed = TRUE,
              admitted_turn_id = COALESCE($2::jsonb->>'turn_id', admitted_turn_id)
-         WHERE origin_id = $1 AND admission = 'admitting' AND admission_result = $2",
+         WHERE origin_id = $1 AND admission = 'admitting'
+           AND (admission_result IS NULL OR admission_result = $2)",
     )
     .bind(origin_id)
     .bind(pending)
