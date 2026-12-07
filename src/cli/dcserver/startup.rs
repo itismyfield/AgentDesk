@@ -1,4 +1,7 @@
 //! Platform startup resource limits.
+
+use crate::services::skills_manifest_audit::{audit_skill_manifest_agents, manifest_audit_request};
+
 /// Raise the process file-descriptor soft limit toward `desired`, clamped to
 /// the inherited hard limit. Best-effort: logs and continues on failure so the
 /// server never refuses to start over an rlimit tweak.
@@ -67,22 +70,17 @@ pub(crate) fn spawn_skill_manifest_audit(config: &crate::config::Config, pool: &
     spawn_skill_manifest_audit_once(
         &STARTED,
         async move {
-            let request = crate::server::routes::skills_manifest_audit::manifest_audit_request(
-                &config, &pool,
-            )
-            .await;
-            tokio::task::spawn_blocking(move || {
-                crate::server::routes::skills_manifest_audit::audit_skill_manifest_agents(request)
-            })
-            .await
-            .map_or_else(
-                |error| {
-                    Some(format!(
-                        "skill manifest audit inspection_unavailable: {error}"
-                    ))
-                },
-                |report| report.warning(),
-            )
+            let request = manifest_audit_request(&config, &pool).await;
+            tokio::task::spawn_blocking(move || audit_skill_manifest_agents(request))
+                .await
+                .map_or_else(
+                    |error| {
+                        Some(format!(
+                            "skill manifest audit inspection_unavailable: {error}"
+                        ))
+                    },
+                    |report| report.warning(),
+                )
         },
         |message| tracing::warn!("{message}"),
     );

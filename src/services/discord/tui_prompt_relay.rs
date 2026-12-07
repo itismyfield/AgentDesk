@@ -29,18 +29,12 @@ use self::injected_prompt_policy::{
     format_ssh_direct_prompt_notification, format_system_continuation_note,
     injected_prompt_suppresses_user_turn_lifecycle,
 };
-#[cfg(test)]
-use self::injected_prompt_policy::{
-    format_subagent_notification_card, is_start_anchored_task_notification,
-};
 use super::session_notice::injected_prompt_policy;
 mod hook_observer;
 mod task_notification_prompt;
 use self::hook_observer::spawn_tui_prompt_relay_observer;
 #[cfg(test)]
-use self::hook_observer::{
-    HookObserverProbe, hook_observation_target, spawn_tui_prompt_relay_observer_inner,
-};
+use self::hook_observer::{HookObserverProbe, spawn_tui_prompt_relay_observer_inner};
 
 mod scheduled_prompt;
 mod slash_command_output;
@@ -58,8 +52,6 @@ pub(super) fn install_observer_publication() {
 }
 
 use super::tmux_watcher_registry::idle_tail_state::CLAUDE_IDLE_RESPONSE_TAILS;
-#[cfg(all(test, unix))]
-use super::tmux_watcher_registry::idle_tail_state::claude_idle_tail_running;
 mod idle_transcript_scan;
 use self::idle_transcript_scan::{
     ClaudeIdleTranscriptScan, CodexIdleRolloutScan, claude_idle_compaction_reanchor,
@@ -72,10 +64,7 @@ use self::idle_transcript_scan::{
 #[cfg(unix)]
 pub(in crate::services::discord) mod rehydration;
 #[cfg(all(unix, test))]
-use self::rehydration::{
-    claude_tui_session_is_dead_orphaned, evict_dead_orphaned_claude_tui_mirrors,
-    pane_is_confirmed_dead_orphaned,
-};
+use self::rehydration::pane_is_confirmed_dead_orphaned;
 #[cfg(unix)]
 use self::rehydration::{
     codex_tui_rehydrated_binding_from_rollout_path, rehydrate_existing_claude_tui_bindings,
@@ -135,10 +124,6 @@ pub(in crate::services::discord) use synthetic_start::bridge_handoff::capture_do
 mod synthetic_start_wiring; // #4002 shared Path-X wiring with #4082 neutral-note gate
 #[cfg(test)]
 use self::synthetic_start::build_tui_direct_synthetic_inflight_state;
-#[cfg(test)]
-use self::synthetic_start::pending_start_abort_cleanup_fn;
-#[cfg(test)]
-use self::synthetic_start::release_stale_ownerless_tui_direct_mailbox_if_current;
 #[cfg(test)]
 pub(in crate::services::discord) use self::synthetic_start::synthetic_start_offset_carry_forward;
 #[cfg(unix)]
@@ -209,6 +194,8 @@ use self::session_rotation_settle::settle_claude_session_rotations;
 
 const CODEX_IDLE_ROLLOUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+#[cfg(test)]
+pub(super) const CLAUDE_RECOVERY_PERIOD_FOR_TEST: Duration = CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
 const CLAUDE_IDLE_INFLIGHT_DRAIN_WAIT: Duration = Duration::from_secs(5);
 const CLAUDE_IDLE_INFLIGHT_DRAIN_POLL: Duration = Duration::from_millis(100);
 const TUI_DIRECT_SYNTHETIC_CLAIM_WAIT: Duration = Duration::from_secs(2);
@@ -289,7 +276,7 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
     );
 }
 
-async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: ObservedTuiPrompt) {
+pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: ObservedTuiPrompt) {
     let _unannounced_prompt_id = synthetic_start_wiring::UnannouncedPromptIdGuard(&prompt);
     let _unowned_native_turn = synthetic_start_wiring::UnownedNativeTurnGuard(&prompt);
     // Local-only controls were classified before publication, so this relay path

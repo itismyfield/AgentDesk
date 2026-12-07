@@ -1,10 +1,12 @@
 use super::*;
 use axum::{
     Json,
+    body::{Body, to_bytes},
     extract::{Path, State},
-    http::StatusCode,
+    http::{Request, StatusCode},
     response::IntoResponse,
 };
+use tower::ServiceExt;
 
 fn state(root: &std::path::Path) -> AppState {
     let mut config = crate::config::Config::default();
@@ -21,6 +23,36 @@ fn state(root: &std::path::Path) -> AppState {
         health_registry: None,
         cluster_instance_id: None,
     }
+}
+
+async fn assert_list_agents_db_error(pool: Option<sqlx::PgPool>, status: StatusCode) {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = state(root.path());
+    state.pg_pool = pool;
+    let app = Router::new().nest(
+        "/api",
+        domains::agents::router(state.clone()).with_state(state),
+    );
+    let response = app
+        .oneshot(Request::get("/api/agents").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), status);
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["code"], "database");
+}
+
+#[tokio::test]
+async fn list_agents_returns_503_without_a_pool() {
+    assert_list_agents_db_error(None, StatusCode::SERVICE_UNAVAILABLE).await;
+}
+
+#[tokio::test]
+async fn list_agents_returns_500_when_the_query_fails() {
+    let pool = sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused").unwrap();
+    pool.close().await;
+    assert_list_agents_db_error(Some(pool), StatusCode::INTERNAL_SERVER_ERROR).await;
 }
 
 #[tokio::test]

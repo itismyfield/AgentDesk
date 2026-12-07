@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use axum::http::StatusCode;
 use serde_json::Value;
 
@@ -16,6 +18,7 @@ use crate::utils::api::clamp_api_limit;
 
 use super::super::AppState;
 use super::PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF;
+use super::responses::store_error;
 
 pub(super) fn ensure_routine_runtime_runnable(
     config: &crate::config::RoutinesConfig,
@@ -37,6 +40,21 @@ pub(super) fn ensure_routine_runtime_runnable(
     Ok(())
 }
 
+pub(super) async fn load_run_now_scripts(dirs: &[PathBuf]) -> AppResult<RoutineScriptLoader> {
+    let dirs = dirs.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let loader = RoutineScriptLoader::new_shared(&dirs)?;
+        loader.load_dirs(&dirs)?;
+        Ok::<_, anyhow::Error>(loader)
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("routine loader task failed: {error}")))?
+    .map_err(|error| {
+        AppError::internal(format!("routine script registry load failed: {error}"))
+            .with_code(ErrorCode::Config)
+    })
+}
+
 pub(super) async fn migrated_launchd_metadata_for_state(
     state: &AppState,
     script_ref: &str,
@@ -44,33 +62,26 @@ pub(super) async fn migrated_launchd_metadata_for_state(
     if !is_migrated_launchd_script_ref(script_ref) {
         return Ok(None);
     }
-    let routine_script_dirs = state.config.routines.script_dirs();
-    let requested_script_ref = script_ref.to_string();
-    let script_ref_for_task = requested_script_ref.clone();
-    let script = tokio::task::spawn_blocking(move || {
-        let loader = RoutineScriptLoader::new_shared(&routine_script_dirs)
-            .map_err(|error| format!("routine script loader init failed: {error}"))?;
-        loader
-            .load_dirs(&routine_script_dirs)
-            .map_err(|error| format!("routine script registry load failed: {error}"))?;
-        loader
-            .get_script(&script_ref_for_task)
-            .map_err(|error| format!("routine script lookup failed: {error}"))
-    })
-    .await
-    .map_err(|error| {
-        AppError::internal(format!(
-            "routine script registry blocking task failed: {error}"
-        ))
-        .with_code(ErrorCode::Internal)
-    })?
-    .map_err(|error| AppError::internal(error).with_code(ErrorCode::Config))?;
-    let Some(script) = script else {
-        return Err(AppError::conflict(format!(
-            "migrated routine {requested_script_ref} is invalid: routine script not loaded"
-        )));
-    };
-    Ok(Some(script.metadata))
+    let loader = load_run_now_scripts(&state.config.routines.script_dirs()).await?;
+    migrated_launchd_metadata(&loader, script_ref)
+}
+
+pub(super) fn migrated_launchd_metadata(
+    loader: &RoutineScriptLoader,
+    script_ref: &str,
+) -> AppResult<Option<Value>> {
+    if !is_migrated_launchd_script_ref(script_ref) {
+        return Ok(None);
+    }
+    loader
+        .get_script(script_ref)
+        .map_err(store_error)?
+        .map(|script| Some(script.metadata))
+        .ok_or_else(|| {
+            AppError::conflict(format!(
+                "migrated routine {script_ref} is invalid: routine script not loaded"
+            ))
+        })
 }
 
 pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
@@ -85,6 +96,10 @@ pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
         std::sync::Arc::new(pool),
         state.config.routines.default_timezone.clone(),
         state.config.routines.max_checkpoint_bytes,
+    )
+    .with_claim_node(
+        state.cluster_instance_id.as_deref(),
+        state.config.cluster.lease_ttl_secs,
     ))
 }
 

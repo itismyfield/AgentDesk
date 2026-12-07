@@ -305,6 +305,11 @@ class E36EvidenceContract(unittest.TestCase):
                 reader.queue(request, {"inbound_message_id": "100", "deadline": 20})
             self.assertNotIn("queue", request)
 
+    def test_drained_docstring_omits_channel_snowflakes(self):
+        docstring = e36.drained.__doc__ or ""
+        if re.search(r"(?<![0-9])[0-9]{17,20}(?![0-9])", docstring):
+            self.fail("The drained docstring contains a channel snowflake.")
+
     def test_rowless_idle_reads_null_unread_bytes_as_drained_but_a_row_as_unmeasured(self):
         from types import SimpleNamespace
         rowless = {"unread_bytes": None, "inflight_state_present": False, "has_pending_queue": False}
@@ -1717,6 +1722,7 @@ class TargetHealthContract(unittest.TestCase):
             with self.subTest(options=options), self.assertRaisesRegex(assertions.AssertionError, "> 1"):
                 self.probe(options=options, counters=counters)
 
+    @patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": '{"allowed_degraded_reasons":[]}'})
     def test_all_zero_bound_consumers_bind_thread_and_provider_in_real_runner(self):
         consumers = []
         for path in (ROOT / "tests/e2e/tui_relay/scenarios").glob("*.yaml"):

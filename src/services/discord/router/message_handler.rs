@@ -19,8 +19,8 @@ pub(crate) use super::turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
 use super::turn_start::{
-    cli_just_spawned_for_emit, dispatch_reset_lifecycle_code, emit_session_strategy_lifecycle,
-    log_session_strategy_diagnostic, put_back_session_retry_context, put_back_turn_end_wip_warning,
+    dispatch_reset_lifecycle_code, emit_planned_session_strategy, log_session_strategy_diagnostic,
+    put_back_session_retry_context, put_back_turn_end_wip_warning,
     put_back_voluntary_feedback_reminder, refresh_session_strategy_after_pending_reset,
     release_mailbox_after_hosted_tui_busy_pre_submit,
     release_mailbox_after_placeholder_post_failure, take_and_merge_feedback_reminder,
@@ -70,6 +70,10 @@ pub(in crate::services::discord) use self::provider_dispatch::producer_error_tes
 #[cfg(test)]
 pub(in crate::services::discord) use self::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,
+};
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use self::provider_dispatch::{
+    RootRecoveryDriveEvent, install_root_recovery_drive_probe,
 };
 #[cfg(unix)]
 pub(in crate::services::discord) use self::provider_dispatch::{

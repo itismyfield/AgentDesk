@@ -8,6 +8,8 @@ use super::{
     host_input,
 };
 
+#[cfg(unix)]
+pub mod compact;
 mod literal_chunks;
 mod preparation_hold;
 pub mod submission;
@@ -24,8 +26,8 @@ pub use user_receipt::{PaneIdentity, UserReceipt};
 
 mod draft_hold;
 use draft_hold::admit_automatic_write;
-pub(super) use draft_hold::dismiss_startup_dialog;
 pub(crate) use draft_hold::{composer_refusal, stranded_draft_is_ours};
+pub(super) use draft_hold::{confirm_workspace_trust, dismiss_startup_dialog};
 #[cfg(test)]
 mod timeout_draft_tests;
 
@@ -45,6 +47,7 @@ pub enum PromptReadinessKind {
     FreshTurn,
     Followup,
     ProvenWarmFollowup,
+    LocalControl,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -89,14 +92,16 @@ impl PromptReadinessKind {
     fn timeout(self) -> Duration {
         match self {
             Self::FreshTurn => fresh_prompt_ready_timeout(),
-            Self::Followup | Self::ProvenWarmFollowup => followup_prompt_ready_timeout(),
+            Self::Followup | Self::ProvenWarmFollowup | Self::LocalControl => {
+                followup_prompt_ready_timeout()
+            }
         }
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::FreshTurn => "fresh",
-            Self::Followup | Self::ProvenWarmFollowup => "follow-up",
+            Self::Followup | Self::ProvenWarmFollowup | Self::LocalControl => "follow-up",
         }
     }
 
@@ -394,24 +399,17 @@ fn wait_for_prompt_ready_inner(
         readiness.timeout(),
         readiness,
     );
-    let unproven = prepared.as_ref().err().and_then(|stop| stop.unproven);
-    match prepared.map_err(|stop| stop.error) {
+    match prepared {
         Ok(_) => Ok(()),
-        Err(error) if is_prompt_ready_cancelled_error(&error) => Err(error),
-        Err(error) if !is_prompt_ready_timeout_error(&error) => Err(error),
-        Err(error) => {
-            let error = format!("{error}; readiness={}", readiness.label());
+        Err(stop) if !is_prompt_ready_timeout_error(&stop.error) => Err(stop.error),
+        Err(stop) if readiness == PromptReadinessKind::LocalControl => Err(stop.error),
+        Err(stop) => {
+            let error = format!("{}; readiness={}", stop.error, readiness.label());
+            if readiness == PromptReadinessKind::ProvenWarmFollowup {
+                return preparation_hold::warm_timeout(session_name, transcript_path, error, stop);
+            }
             if !host_input::legacy_pane_alive(session_name) {
                 return Err("claude tui session died before prompt input was ready".into());
-            }
-            if readiness == PromptReadinessKind::ProvenWarmFollowup {
-                super::readiness::watch_current(session_name, transcript_path);
-                return Err(SubmissionError::Held(PreparationHold::evidence_pending(
-                    session_name,
-                    error,
-                    unproven,
-                ))
-                .into_legacy());
             }
             let snapshot = prompt_readiness_snapshot(session_name);
             if prompt_ready_timeout_should_clear_followup_draft(
@@ -445,7 +443,7 @@ fn wait_for_prompt_ready_inner(
             Err(SubmissionError::Held(PreparationHold::evidence_pending(
                 session_name,
                 error,
-                unproven,
+                stop.unproven,
             ))
             .into_legacy())
         }

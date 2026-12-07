@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Forced {
     real_close: bool,
@@ -125,4 +126,25 @@ pub fn retry_waiting(channel: u64, handoff: &str) -> bool {
         .lock()
         .unwrap()
         .contains(&(channel, handoff.to_owned()))
+}
+
+/// Arms a timer whose scripted lookup failures start returning errors on every attempt
+/// once the script is exhausted. Returns the number of attempted lookups as it changes.
+pub fn schedule_with_lookup_fault(
+    shared: Shared,
+    channel: Channel,
+    id: String,
+    script: Vec<bool>,
+) -> Arc<AtomicUsize> {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = attempts.clone();
+    let mut script = script.into_iter();
+    arm(shared, channel, id, 0, 0, move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        script
+            .next()
+            .unwrap_or(true)
+            .then(|| "mailbox unreachable".into())
+    });
+    attempts
 }

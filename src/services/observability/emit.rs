@@ -285,43 +285,17 @@ pub fn record_invariant_check(condition: bool, violation: InvariantViolation<'_>
     record_invariant_check_with_severity(condition, violation, InvariantSeverity::Error)
 }
 
-/// #3552: the tracing level a recorded invariant violation is logged at, and
-/// (since #5500) the value persisted as the event payload's `severity`.
-///
-/// `Error` is the default — `record_invariant_check` picks it for every caller
-/// that does not opt out. `Warn` is chosen by a call site that judges an
-/// operator-facing ERROR to be inappropriate noise for that condition. That
-/// judgement belongs to the call site, and the reasons already differ. Two of
-/// the current `Warn` sites (not a complete list) are enough to rule out any
-/// single reading:
-///
-/// - `validate_inflight_state_for_save_with_delivery_rewind_reason` downgrades
-///   when the #3416 enforce guard SKIPS the backward inflight write, so the
-///   offset is preserved and nothing bad persists — but the same function also
-///   downgrades when its full-reset shape classifier matches (#3933), which the
-///   guard does NOT skip, so that backward write goes on to be written.
-/// - `observe_cross_channel_tmux_claim` records every cross-channel watcher
-///   claim at `Warn` — intended and unintended alike — with no guard involved
-///   and no claim about what was or was not persisted.
-///
-/// So `Warn` on its own does NOT mean "a downstream guard handled it" or "zero
-/// data loss". What this enum guarantees is narrow and mechanical: it selects
-/// the tracing level, and the same choice is carried on the structured
-/// `invariant_violation` event, so the level a stored violation was logged at
-/// is recoverable from the record. Any stronger reading has to come from the
-/// invariant's own payload fields. The `Warn` tracing line also carries the
-/// call-site-neutral `INVARIANT_WARN_DOWNGRADE_SUFFIX`.
-///
-/// Neither level suppresses the structured `invariant_violation` event. Where
-/// provider and channel are both present, both severity paths also update the
-/// same `guard_fires` bucket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InvariantSeverity {
-    Error,
-    Warn,
-}
-
-impl InvariantSeverity {
+enum_labels!(
+    /// The tracing level and the persisted `invariant_violation` payload's `severity`.
+    ///
+    /// `record_invariant_check` defaults to `Error`; callers pick `Warn`/`Debug` for lower-level conditions.
+    /// All levels emit the event and share the `guard_fires` bucket; `Warn` adds `INVARIANT_WARN_DOWNGRADE_SUFFIX`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum InvariantSeverity {
+        Error => "error",
+        Warn => "warn",
+        Debug => "debug",
+    }
     /// Stable wire name for the persisted `invariant_violation` payload.
     ///
     /// #5500: the analytics event previously carried no severity at all, so the
@@ -330,25 +304,16 @@ impl InvariantSeverity {
     /// are part of the event contract; changing them silently re-partitions
     /// every stored event.
     ///
-    /// The field reports which level the call site chose and nothing more; see
-    /// the `InvariantSeverity` docs for why `warn` does not by itself mean the
-    /// condition was handled or that nothing persisted.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            InvariantSeverity::Error => "error",
-            InvariantSeverity::Warn => "warn",
-        }
-    }
-}
+    /// The field reports the level the call site chose.
+    pub fn as_str(self) -> &'static str
+);
 
 const INVARIANT_WARN_DOWNGRADE_SUFFIX: &str = "(downgraded to WARN)";
 
-// Keep the tracing call and its test witness behind one token. A regression
-// that routes `Warn` through the `error` arm (or removes the arm entirely)
-// therefore changes both the real emission and the deterministic witness.
+// Keep the tracing call and its deterministic test witness together.
 macro_rules! emit_invariant_log {
-    (error, $invariant:expr, $violation:expr) => {{
-        tracing::error!(
+    ($level:ident, $severity:ident, $invariant:expr, $violation:expr $(, $path:expr)?) => {{
+        tracing::$level!(
             invariant = %$invariant,
             provider = $violation.provider.unwrap_or_default(),
             channel_id = $violation.channel_id.unwrap_or_default(),
@@ -356,13 +321,14 @@ macro_rules! emit_invariant_log {
             session_key = $violation.session_key.unwrap_or_default(),
             turn_id = $violation.turn_id.unwrap_or_default(),
             code_location = $violation.code_location,
+            $(path = $path,)?
             response_offset = $violation.details.get("response_offset").map(tracing::field::display),
             "[invariant] {}",
             $violation.message
         );
         #[cfg(any(test, feature = "test-support"))]
         invariant_log_test_capture::record(
-            InvariantSeverity::Error,
+            InvariantSeverity::$severity,
             &$invariant,
             format!("[invariant] {}", $violation.message),
         );
@@ -469,8 +435,18 @@ pub fn record_invariant_check_with_severity(
 
     let invariant = normalize_string(violation.invariant).unwrap_or_else(|| "unknown".to_string());
     match severity {
-        InvariantSeverity::Error => emit_invariant_log!(error, invariant, violation),
+        InvariantSeverity::Error => emit_invariant_log!(error, Error, invariant, violation),
         InvariantSeverity::Warn => emit_invariant_log!(warn, invariant, violation),
+        InvariantSeverity::Debug => emit_invariant_log!(
+            debug,
+            Debug,
+            invariant,
+            violation,
+            violation
+                .details
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+        ),
     }
 
     emit_event(
@@ -620,6 +596,7 @@ pub fn emit_bridge_latency_spans(
     channel_id: u64,
     turn_start_to_first_output_ms: Option<u64>,
     turn_start_to_first_relay_ms: Option<u64>,
+    turn_id: Option<&str>,
 ) {
     emit_event(
         "bridge_latency_spans",
@@ -627,7 +604,7 @@ pub fn emit_bridge_latency_spans(
         Some(channel_id),
         None,
         None,
-        None,
+        turn_id,
         None,
         CounterDelta::default(),
         json!({
@@ -936,6 +913,7 @@ pub(crate) mod tests {
         for (severity, expected, marker) in [
             (InvariantSeverity::Error, "error", "5500-error-marker"),
             (InvariantSeverity::Warn, "warn", "5500-warn-marker"),
+            (InvariantSeverity::Debug, "debug", "5500-debug-marker"),
         ] {
             assert!(!record_invariant_check_with_severity(
                 false,

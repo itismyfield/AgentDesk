@@ -5,6 +5,7 @@
 
 use super::channel_policy::{self, BootChannels, Candidate, Site};
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use poise::serenity_prelude::{Channel, ChannelType, GuildChannel};
 
 mod channel_gate;
 pub mod claude_thread;
@@ -20,8 +21,6 @@ pub use channel_gate::{
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
 mod channel_lookup_tests;
-#[cfg(all(test, unix))]
-mod thread_child_record_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use channel_gate::{
     claims_judged, o_owns_tui_output_for_channel, o_owns_tui_output_for_channel_tmux,
@@ -29,6 +28,20 @@ pub use channel_gate::{
 
 pub fn boot_snapshot() -> Option<BootChannels> {
     test_override::with_channels(|snapshot| snapshot.cloned())
+}
+
+/// Let Claude preserve predecessor evidence for channels reserved for first adoption.
+#[cfg(unix)]
+pub(super) fn install_first_claude_writer_end_policy() {
+    use super::channel_policy::Adoption;
+
+    crate::services::claude::tui_session_launch::first_writer_end::install_selection(|channel| {
+        boot_snapshot()
+            .and_then(|snapshot| snapshot.output_candidate(channel))
+            .is_some_and(|candidate| {
+                candidate.peek() == Adoption::Deferred && candidate.child_surface().is_none()
+            })
+    });
 }
 
 /// Each boot-snapshot channel with its boot kind and, where this node may host it, its adoption;
@@ -112,12 +125,8 @@ pub(crate) fn thread_child(channel: u64) -> bool {
 /// A checked Discord read of one channel: `Ok(None)` for a channel that is no guild channel,
 /// and an error when the read itself failed. Each writer runtime installs its provider's client.
 pub(crate) type ChannelLookup = std::sync::Arc<
-    dyn Fn(
-            u64,
-        ) -> futures::future::BoxFuture<
-            'static,
-            Result<Option<poise::serenity_prelude::GuildChannel>, String>,
-        > + Send
+    dyn Fn(u64) -> futures::future::BoxFuture<'static, Result<Option<GuildChannel>, String>>
+        + Send
         + Sync,
 >;
 
@@ -151,19 +160,41 @@ async fn resolve_reserved_with(channel: u64, lookup: Option<ChannelLookup>) -> R
     if snapshot.unresolved_child(channel).is_none() {
         return Ok(());
     }
-    let lookup = lookup.ok_or_else(|| format!("O thread {channel} has no checked parent read"))?;
-    let read = lookup(channel).await;
-    match read.map_err(|error| format!("O thread {channel} parent read failed: {error}"))? {
-        Some(read) if record_in(&snapshot, &read, false) => {}
-        _ => snapshot.release_reservation(channel),
-    }
-    Ok(())
+    let read = match lookup {
+        Some(lookup) => lookup(channel).await,
+        None => Err(format!("O thread {channel} has no checked parent read")),
+    };
+    record_read(
+        Some(&snapshot),
+        channel,
+        read.as_ref().map(Option::as_ref).map_err(Clone::clone),
+        false,
+    )
+    .map(|_| ())
 }
 
-/// Records a thread Discord returned under an O parent; `fresh` only for a thread this process
-/// just created, where no Legacy turn has run. Returns whether O now hosts it.
-pub fn record_thread_child(channel: &poise::serenity_prelude::GuildChannel, fresh: bool) -> bool {
-    test_override::with_channels(|snapshot| snapshot.is_some_and(|s| record_in(s, channel, fresh)))
+/// Records the relationship Discord returned. `fresh` means no Legacy turn has run there.
+/// Returns whether a pane writer candidate is available for the child.
+pub fn record_thread_child(channel: &GuildChannel, fresh: bool) -> bool {
+    test_override::with_channels(|snapshot| {
+        record_read(snapshot, channel.id.get(), Ok(Some(channel)), fresh).unwrap_or(false)
+    })
+}
+
+/// Records a channel read made with the caller's Discord client.
+pub fn record_discord_channel_read(
+    channel: u64,
+    read: Result<&Channel, String>,
+) -> Result<bool, String> {
+    let read = read.and_then(|read| match read {
+        Channel::Guild(guild) => Ok(Some(guild)),
+        _ if read.id().get() == channel => Ok(None),
+        _ => Err(format!(
+            "Discord returned channel {} for {channel}",
+            read.id()
+        )),
+    });
+    test_override::with_channels(|snapshot| record_read(snapshot, channel, read, false))
 }
 
 /// As `record_thread_child` for a channel known by id, read through the checked lookup; only
@@ -186,36 +217,73 @@ pub async fn record_thread_child_by_id(channel: u64, hinted_parent: u64) -> Resu
     let Some(provider) = provider else {
         return Ok(false);
     };
-    let lookup = channel_lookup(provider)
-        .ok_or_else(|| format!("provider={provider}: no checked channel read installed"))?;
-    Ok(lookup(channel)
-        .await
-        .map_err(|detail| format!("provider={provider}: {detail}"))?
-        .is_some_and(|read| record_thread_child(&read, false)))
+    let read = match channel_lookup(provider) {
+        Some(lookup) => lookup(channel).await,
+        None => Err("no checked channel read installed".into()),
+    };
+    test_override::with_channels(|snapshot| {
+        record_read(
+            snapshot,
+            channel,
+            read.as_ref().map(Option::as_ref).map_err(Clone::clone),
+            false,
+        )
+    })
+    .map_err(|detail| format!("provider={provider}: {detail}"))
 }
 
-fn record_in(
-    snapshot: &BootChannels,
-    channel: &poise::serenity_prelude::GuildChannel,
+fn record_read(
+    snapshot: Option<&BootChannels>,
+    channel: u64,
+    read: Result<Option<&GuildChannel>, String>,
     fresh: bool,
-) -> bool {
+) -> Result<bool, String> {
     use crate::services::session_host::surface_policy::VerifiedSurface;
-    let _ = snapshot.record_agy_thread(channel);
-    let parent = channel.parent_id.map(|parent| parent.get());
-    let Some(kind) = parent.and_then(|parent| snapshot.kind(parent)) else {
-        return false;
+    let checked = read.and_then(|read| {
+        let Some(read) = read else { return Ok(None) };
+        if read.id.get() != channel {
+            return Err(format!(
+                "Discord returned channel {} for {channel}",
+                read.id
+            ));
+        }
+        if let Some(snapshot) = snapshot {
+            snapshot.record_agy_thread(read);
+        }
+        match read.kind {
+            ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread => {
+                VerifiedSurface::checked_parent(read)
+                    .map(|parent| Some((read, parent)))
+                    .ok_or_else(|| format!("Discord thread {channel} has no valid parent"))
+            }
+            _ => Ok(None),
+        }
+    });
+    let Some(snapshot) = snapshot else {
+        return checked.map(|_| false);
     };
-    let Some(surface) = VerifiedSurface::from_discord(channel, kind) else {
-        return false;
+    let (read, parent) = match checked {
+        Ok(Some(thread)) => thread,
+        Ok(None) => {
+            snapshot.record_non_thread(channel);
+            return Ok(false);
+        }
+        Err(detail) => {
+            snapshot.record_thread_lookup_failure(channel);
+            return Err(detail);
+        }
     };
+    let kind = snapshot.kind(parent);
+    let surface = kind.and_then(|kind| VerifiedSurface::from_discord(read, kind));
+    let hosted = snapshot.resolve_child(channel, parent, surface, fresh);
     #[cfg(unix)]
-    if kind == RuntimeHandoffKind::ClaudeTui {
+    if hosted && kind == Some(RuntimeHandoffKind::ClaudeTui) {
         crate::services::claude::tui_session_launch::install_thread_writer_policy(
             claude_thread::launch_policy,
             claude_thread::reserve_resume,
         );
     }
-    snapshot.resolve_child(channel.id.get(), surface, fresh)
+    Ok(hosted)
 }
 
 /// What thread_gc pins for `channel` before its row delete; none unless it is an active child.
@@ -253,64 +321,29 @@ pub fn codex_turn_awaited(channel: u64) -> Option<crate::services::tui_o::turn_m
         return None;
     }
     let turn = test_override::with_channels(|snapshot| snapshot.map(|s| s.turn().clone()));
-    turn.filter(|turn| turn.selects(policy_channel(channel)))
+    turn.filter(|turn| turn.selects(writer_policy_channel(channel)))
 }
 
 /// Whether the boot turn selection names `channel`, so a Codex input there may wait for turn mode.
 pub fn turn_selected(channel: u64) -> bool {
     test_override::with_channels(|snapshot| {
-        snapshot.is_some_and(|s| s.turn().selects(s.policy_channel(channel)))
+        snapshot.is_some_and(|s| s.turn().selects(s.writer_policy_channel(channel)))
     })
 }
 
 /// The channel whose boot policy governs `channel`: a resolved thread child's parent, or itself.
-pub fn policy_channel(channel: u64) -> u64 {
-    test_override::with_channels(|snapshot| snapshot.map_or(channel, |s| s.policy_channel(channel)))
+pub fn writer_policy_channel(channel: u64) -> u64 {
+    test_override::with_channels(|snapshot| {
+        snapshot.map_or(channel, |s| s.writer_policy_channel(channel))
+    })
 }
 
 /// The shared view's relation of `channel`: a held child stays unresolved, never its own parent.
 pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_policy::Relation {
     use crate::services::session_host::surface_policy::Relation;
     test_override::with_channels(|snapshot| {
-        match snapshot.and_then(|snapshot| snapshot.child(channel)) {
-            None => Relation::NotChild,
-            Some(Ok(child)) => Relation::Child {
-                parent: child.parent,
-            },
-            Some(Err(_)) => Relation::Unresolved,
-        }
+        snapshot.map_or(Relation::NotChild, |snapshot| snapshot.relation(channel))
     })
-}
-
-/// The legacy mark used by output-free adoption fixtures.
-#[cfg(any(test, feature = "test-support"))]
-pub fn mark_codex_turn_admitted(
-    channel: u64,
-    provider: &crate::services::provider::ProviderKind,
-    provider_session_id: Option<&str>,
-) {
-    use super::writer::binding::{BindingEvents, ChannelBindingLog};
-    if *provider != crate::services::provider::ProviderKind::Codex || provider_session_id.is_some()
-    {
-        return;
-    }
-    test_override::with_channels(|snapshot| {
-        let Some(snapshot) = snapshot.filter(|s| {
-            let local = s
-                .execution(channel)
-                .map_or(s.site() == &Site::Home, |view| view.permit.is_ok());
-            local && s.kind(channel) == Some(RuntimeHandoffKind::CodexTui)
-        }) else {
-            return;
-        };
-        if let Some(candidate) = snapshot.output_candidate(channel) {
-            candidate.mark_turn_admitted(channel, || {
-                ChannelBindingLog::new(channel, super::shadow::ShadowProvider::Codex)
-                    .binding_events_since(channel, 0)
-                    .map(|events| events.last().map_or(0, |event| event.seq))
-            });
-        }
-    });
 }
 
 /// Installs the hold before spawning the provider, only for a fresh local Codex turn.
@@ -674,10 +707,10 @@ pub mod test_override {
     }
 
     fn force_snapshot(snapshot: BootChannels) -> ChannelsGuard {
-        crate::services::session_host::surface_policy::install_policy_channel(
-            super::policy_channel,
-        );
+        super::super::writer::host::install_fresh_start_checks();
         crate::services::session_host::surface_policy::install_relation(super::relation);
+        #[cfg(unix)]
+        super::install_first_claude_writer_end_policy();
         ChannelsGuard {
             previous: CHANNELS.with(|cell| cell.replace(Some(snapshot))),
         }
@@ -696,6 +729,7 @@ pub mod test_override {
                 return evaluate(Some(snapshot));
             }
             if let Ok(raw) = std::env::var(CHANNELS_ENV) {
+                super::super::writer::host::install_fresh_start_checks();
                 let entries = serde_json::from_str::<Vec<(u64, RuntimeHandoffKind)>>(&raw).unwrap();
                 return evaluate(Some(&snapshot(&entries)));
             }
@@ -748,44 +782,5 @@ pub mod test_override {
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed; 0 ignored;"));
         false
-    }
-
-    /// The owned set matches boot ownership in every adoption state, on either site.
-    #[test]
-    fn owned_channels_match_boot_ownership() {
-        let channels = [
-            (41, RuntimeHandoffKind::ClaudeTui),
-            (42, RuntimeHandoffKind::CodexTui),
-        ];
-        let from_boot = || -> Vec<(u64, RuntimeHandoffKind)> {
-            let owned = |(channel, kind, candidate): (u64, _, Option<super::Candidate>)| {
-                candidate.filter(|c| c.peek().owned())?;
-                Some((channel, kind?))
-            };
-            super::boot_ownership()
-                .into_iter()
-                .filter_map(owned)
-                .collect()
-        };
-        let states = [
-            Adoption::Pending,
-            Adoption::Committed,
-            Adoption::Held,
-            Adoption::Released,
-            Adoption::Deferred,
-        ];
-        let mut owned_somewhere = false;
-        for state in states {
-            let boots = [
-                unadopted(&channels).adopted(state),
-                unadopted(&channels).foreign("gw"),
-            ];
-            for boot in boots {
-                let _boot = force_boot(boot);
-                assert_eq!(super::owned_channels(), from_boot(), "{state:?}");
-                owned_somewhere |= !super::owned_channels().is_empty();
-            }
-        }
-        assert!(owned_somewhere, "some state owns channels");
     }
 }

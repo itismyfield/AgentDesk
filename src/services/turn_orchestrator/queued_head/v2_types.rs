@@ -246,6 +246,9 @@ pub(crate) struct RefusedInput {
     /// The refused unit and its one attempt, as its notice and the history name it.
     pub(crate) input: AttemptRef,
     pub(crate) members: Vec<RefusedMember>,
+    /// Execution context digests for scheduled tickets whose binds were removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduled_receipts: Option<std::collections::BTreeMap<String, String>>,
     pub(crate) reason: String,
     pub(crate) notice: NoticeIntent,
     pub(crate) refused_at_ms: u64,
@@ -334,6 +337,14 @@ impl ReadinessHold {
 pub(crate) struct HoldNotice {
     pub(crate) identity: QueueIdentity,
     pub(crate) fingerprint: String,
+    /// The episode start its first claim timed; a later grant of the same original keeps it, so
+    /// every stage and retry stays one message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) started_at_ms: Option<u64>,
+    /// Its episode ended while a request was open: the pin stays for that request, so its answer
+    /// and retries keep one message, and settling it unpins the notice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) episode_ended: bool,
     pub(crate) stage: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pending: Option<u8>,
@@ -356,6 +367,8 @@ pub(crate) struct FrontRef {
 pub(crate) struct RefusedFront {
     pub(crate) input: FrontRef,
     pub(crate) members: Vec<RefusedMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduled_receipts: Option<std::collections::BTreeMap<String, String>>,
     pub(crate) reason: String,
     pub(crate) notice: NoticeIntent,
     pub(crate) refused_at_ms: u64,

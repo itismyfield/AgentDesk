@@ -78,16 +78,20 @@ async fn tool_results_are_excluded_durably_for_strings_arrays_success_and_replay
     assert!(harness.port.posts().is_empty());
 }
 
-#[tokio::test]
-async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_across_replay() {
+fn interrupted_tool_result_rows() -> [CapturedRecord; 2] {
     let user = |text: &str| {
         record(serde_json::json!({"type":"user", "message":{"content":[
         {"type":"tool_result", "tool_use_id":"t", "is_error":true, "content":text}]}}))
     };
-    let rows = [
+    [
         user("[Tool call interrupted: the session ended before this call's result was recorded]"),
         user("Exit code 137"),
-    ];
+    ]
+}
+
+#[tokio::test]
+async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_across_replay() {
+    let rows = interrupted_tool_result_rows();
     let harness = Harness::new();
     harness.gate.acquired();
     // A restart re-reads the same lines into a fresh deriver.
@@ -107,57 +111,100 @@ async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_ac
     assert_eq!(harness.alarms.taken(), []);
 }
 
-#[tokio::test]
-async fn tool_result_suppression_preserves_assistant_text_and_provider_api_errors() {
-    let harness = Harness::new();
-    harness.gate.acquired();
-    let mut writer = harness.writer();
-    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
-    let rows = [
-        result("failed", serde_json::json!("raw traceback"), true),
-        record(
-            serde_json::json!({"type":"assistant", "uuid":"body", "apiBlockIndex":0,
-            "message":{"id":"body", "content":[{"type":"text", "text":"Exit code 1: I fixed the command."},
-            {"type":"tool_use", "id":"tool", "name":"Bash", "input":{"command":"private"}},
-            {"type":"text", "text":"The check now passes."}]}}),
-        ),
-        record(
-            serde_json::json!({"type":"assistant", "uuid":"api-error", "isApiErrorMessage":true,
-            "message":{"model":"<synthetic>", "content":[{"type":"text", "text":"API Error: 529 overloaded"}]}}),
-        ),
-    ];
-    for row in rows {
-        for item in deriver.derive(&row) {
-            assert_eq!(writer.deliver(&item).await, Step::Done);
-        }
-    }
-    assert_eq!(
-        harness.port.posts(),
-        [
-            "Exit code 1: I fixed the command.",
-            "The check now passes.",
-            "API Error: 529 overloaded"
-        ]
-    );
-    assert_eq!(harness.alarms.taken(), []);
-}
-
 #[test]
-fn codex_tool_results_are_excluded_for_each_supported_output_shape() {
-    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
-    for kind in [
-        "function_call_output",
-        "custom_tool_call_output",
-        "tool_search_output",
-    ] {
-        let row = record(serde_json::json!({"type":"response_item", "payload":{
-            "type":kind, "call_id":kind, "output":"Exit code 1: private data"}}));
-        let items = deriver.derive(&row);
-        assert!(
-            matches!(items.as_slice(), [Derived::Excluded { unit_key, reason }]
-            if unit_key.kind == UnitKind::ToolResult && reason == "tool_result_internal")
-        );
-    }
+fn nightly_replay_counts_blocked_claude_transcripts() {
+    use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::SourceCapture};
+    use crate::services::tui_o::writer::nightly_replay::{
+        NightlyReplaySummary, replay_snapshot, scan_claude_transcripts,
+    };
+    use std::fs::{self, File};
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [
+        "healthy",
+        "broken",
+        "missing",
+        "old",
+        "active",
+        "directory",
+        "dangling",
+        "later",
+    ]
+    .map(|name| dir.path().join(format!("{name}.jsonl")));
+    let [
+        healthy,
+        broken,
+        missing,
+        old,
+        active,
+        directory,
+        dangling,
+        later,
+    ] = &paths;
+    let as_of = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let week = Duration::from_secs(7 * 24 * 60 * 60);
+    let assistant = |text: &str| {
+        record(
+            serde_json::json!({"type":"assistant", "uuid":"row", "apiBlockIndex":0,
+            "message":{"id":"msg", "content":[{"type":"text", "text":text}]}}),
+        )
+    };
+    let write = |path: &Path, rows: &[CapturedRecord], extra: &[u8], modified| {
+        let mut file = File::create(path).unwrap();
+        for row in rows {
+            file.write_all(&row.line).unwrap();
+            file.write_all(b"\n").unwrap();
+        }
+        file.write_all(extra).unwrap();
+        file.set_modified(modified).unwrap();
+    };
+    let [placeholder, actual] = interrupted_tool_result_rows();
+    write(
+        healthy,
+        &[placeholder, actual, assistant("first transcript")],
+        b"{unfinished",
+        as_of,
+    );
+    write(broken, &[], b"{broken\n{also broken\n", as_of);
+    let second = Duration::from_secs(1);
+    write(old, &[], b"{broken\n", as_of - week - second);
+    write(active, &[], b"{broken\n", as_of + second);
+    fs::create_dir(directory).unwrap();
+    symlink(missing, dangling).unwrap();
+    write(later, &[assistant("later transcript")], b"", as_of - week);
+
+    let summary = scan_claude_transcripts(&paths, as_of);
+    assert_eq!(
+        summary,
+        NightlyReplaySummary {
+            scanned: 4,
+            blocked: 2,
+            read_failed: 1,
+        }
+    );
+    assert_eq!(
+        summary.to_string(),
+        "claude_transcript_replay scanned=4 blocked=2/4 read_failed=1"
+    );
+
+    // An empty snapshot goes straight to final validation. The open FD still holds the old file.
+    let path = dir.path().join("replaced.jsonl");
+    fs::write(&path, b"").unwrap();
+    let source = source_id_for("", &path).unwrap();
+    let file = File::open(&path).unwrap();
+    let capture = SourceCapture::from_snapshot(source.clone(), file, 0).unwrap();
+    fs::rename(&path, dir.path().join("retained.jsonl")).unwrap();
+    fs::write(&path, b"").unwrap();
+    let replacement = File::open(&path).unwrap();
+    assert!(SourceCapture::from_snapshot(source, replacement, 0).is_err());
+    assert_eq!(
+        replay_snapshot(capture, 0).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -273,4 +320,213 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
             );
         }
     }
+}
+
+fn image_row(id: &str, images: &[(&str, &str)]) -> CapturedRecord {
+    let content = images.iter().map(|(media_type, data)| {
+        serde_json::json!({"type":"image", "source":{"type":"base64", "media_type":media_type, "data":data}})
+    }).collect();
+    result(id, serde_json::Value::Array(content), false)
+}
+
+const PNG: (&str, &str) = ("image/png", "iVBORw0KGgo=");
+const JPEG: (&str, &str) = ("image/jpeg", "/9j/");
+
+fn image_work(writer: &mut Writer, row: &CapturedRecord) -> Vec<Derived> {
+    super::super::actor::fresh_resume::configured_deriver(
+        writer.channel(),
+        ShadowProvider::Claude,
+        writer.store().ledger(),
+    )
+    .derive(row)
+}
+
+#[tokio::test(start_paused = true)]
+async fn tool_image_post_restart_never_reposts_an_attempted_or_committed_image() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let old = image_row("before-activation", &[JPEG]);
+    for item in UnitDeriver::new(CHANNEL, ShadowProvider::Claude).derive(&old) {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    drop(writer);
+
+    let mut writer = harness.writer();
+    for item in image_work(&mut writer, &old) {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    assert!(harness.port.posts().is_empty());
+
+    let new = image_row("new-call", &[PNG]);
+    let work = image_work(&mut writer, &new);
+    let image = work
+        .first()
+        .expect("the row owes an image before its exclusion");
+    harness.port.lazy.store(true, Ordering::SeqCst);
+    let (_release, hold) = tokio::sync::oneshot::channel();
+    *harness.port.hold.lock().unwrap() = Some(hold);
+    {
+        let sending = writer.deliver(image);
+        let sending = std::pin::pin!(sending);
+        assert!(futures::poll!(sending).is_pending());
+        assert_eq!(harness.port.attachments.lock().unwrap().len(), 1);
+        assert_eq!(harness.port.history.lock().unwrap().len(), 1);
+    }
+    assert!(writer.store().ledger().unresolved().is_some());
+    assert!(writer.store().ledger().excluded(&key("new-call")).is_none());
+    drop(writer);
+
+    let mut writer = harness.writer();
+    for item in image_work(&mut writer, &new) {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    assert_eq!(harness.port.attachments.lock().unwrap().len(), 1);
+    assert!(writer.store().ledger().excluded(&key("new-call")).is_some());
+}
+
+#[tokio::test]
+async fn tool_image_post_same_hash_is_sent_once_across_calls_and_restart() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let provider = ShadowProvider::Codex;
+    for id in ["one", "two"] {
+        let mut writer = harness.writer();
+        let mut deriver = super::super::actor::fresh_resume::configured_deriver(
+            writer.channel(),
+            provider,
+            writer.store().ledger(),
+        );
+        let data_url = format!("data:{};base64,{}", PNG.0, PNG.1);
+        let rows = [
+            record(
+                serde_json::json!({"type":"event_msg","payload":{"type":"task_started","turn_id":id}}),
+            ),
+            record(serde_json::json!({"type":"response_item","payload":{
+                "type":"function_call_output","call_id":id,
+                "output":[{"type":"input_image","image_url":data_url}]}})),
+            record(
+                serde_json::json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":id}}),
+            ),
+        ];
+        for row in &rows {
+            for item in deriver.derive(row) {
+                assert_eq!(writer.deliver(&item).await, Step::Done);
+            }
+        }
+        assert!(
+            writer
+                .store()
+                .ledger()
+                .excluded(&UnitKey {
+                    provider,
+                    ..key(id)
+                })
+                .is_some()
+        );
+        assert_eq!(harness.port.attachments.lock().unwrap().len(), 1, "{id}");
+    }
+    let mut restarted = harness.writer();
+    let ledger = restarted.store().ledger();
+    assert_eq!(ledger.next_serial(), 1);
+    assert!(matches!(
+        ledger.piece(0).unwrap().outcome,
+        Some(PieceOutcome::Posted(1000))
+    ));
+    assert!(ledger.violation().is_none());
+}
+
+#[tokio::test]
+async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Refused(403));
+    let mut writer = harness.writer();
+    for item in image_work(&mut writer, &image_row("two-images", &[PNG, JPEG])) {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    assert_eq!(
+        writer.deliver(&piece("next", "next body")).await,
+        Step::Done
+    );
+    drop(writer);
+
+    let mut writer = harness.writer();
+    let ledger = writer.store().ledger();
+    assert!(matches!(ledger.piece(0).unwrap().outcome.as_ref(),
+        Some(PieceOutcome::Unresolved(reason)) if reason == "image_refused:403"));
+    assert!(matches!(
+        ledger.piece(1).unwrap().outcome,
+        Some(PieceOutcome::Posted(_))
+    ));
+    for serial in [0, 1] {
+        let image = ledger.piece(serial).unwrap();
+        assert_eq!(image.unit_key.kind, UnitKind::ToolImage);
+        assert_eq!(ledger.excluded(&image.unit_key), Some("image_attempted"));
+    }
+    assert_eq!(ledger.blocked(), None);
+    assert_eq!(ledger.violation(), None);
+    assert_eq!(harness.alarms.taken(), []);
+    let attachments = harness.port.attachments.lock().unwrap();
+    assert_eq!(attachments.len(), 2);
+    assert!(attachments[0].0.ends_with(".png"));
+    assert!(attachments[1].0.ends_with(".jpeg"));
+    assert_eq!(harness.port.posts().last().unwrap(), "next body");
+}
+
+#[tokio::test]
+async fn tool_image_post_gateway_refusal_leaves_the_image_eligible() {
+    let harness = Harness::new();
+    let mut writer = harness.writer();
+    let work = image_work(&mut writer, &image_row("waits", &[PNG]));
+    assert_eq!(writer.deliver(&work[0]).await, Step::NoGateway);
+    assert_eq!(writer.store().ledger().next_serial(), 0);
+    assert!(harness.port.posts().is_empty());
+    harness.gate.acquired();
+    assert_eq!(writer.deliver(&work[0]).await, Step::Done);
+    assert_eq!(harness.port.attachments.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn tool_image_post_open_image_closes_at_boot_without_lookup() {
+    use sha2::{Digest, Sha256};
+
+    let harness = Harness::new();
+    let mut store = harness.channel();
+    let sha256 = format!("{:x}", Sha256::digest(b"\x89PNG\r\n\x1a\n"));
+    let unit_key = UnitKey {
+        kind: UnitKind::ToolImage,
+        ..unit(&format!("img:older-turn:{sha256}"))
+    };
+    store
+        .append_ledger(LedgerEntry::Prepared {
+            serial: 0,
+            unit_key,
+            piece_index: 0,
+            payload: "same caption".into(),
+            anchor_id: 100,
+            epoch: 1,
+            reply_to: Some(None),
+            local_retry: None,
+            notice_origin: None,
+        })
+        .unwrap();
+    drop(store);
+    harness.port.say(BOT, "same caption");
+
+    let mut writer = harness.writer();
+    let ledger = writer.store().ledger();
+    assert!(ledger.unresolved().is_none());
+    assert!(matches!(
+        ledger.piece(0).unwrap().outcome,
+        Some(PieceOutcome::Unresolved(_))
+    ));
+    assert_eq!(harness.port.history_reads.load(Ordering::SeqCst), 0);
+    assert_eq!(harness.port.message_reads.load(Ordering::SeqCst), 0);
+    assert_eq!(harness.alarms.taken(), []);
 }

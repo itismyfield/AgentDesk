@@ -39,7 +39,7 @@ def jobs_of(name):
     n_gate, own = EXPECTED[name]
     build_gate = ["rust_build", *[term for term in n_gate if term != "rust_tests"]]
     return {"rust_build": build_gate, "test_evidence": build_gate,
-            "base_compare": n_gate, "rust_tests": n_gate, **own}
+            "base_compare": n_gate, "rust_tests": n_gate, "test_non_lib": n_gate, **own}
 
 
 def off(outputs, terms):
@@ -138,6 +138,24 @@ class RequiredGate(unittest.TestCase):
         self.assertIn("::error::CI required: needs job win32_build_token is judged by no context", out)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(nci.main(["required-gate", "--needs-json", "{", "--summary-out", ""]), 1)
+
+    def test_reuse_only_waives_the_jobs_covered_by_its_proof(self):
+        partial = dict.fromkeys(("rust_tests", "test_non_lib", "test_evidence"), "skipped")
+        full = dict.fromkeys(ALL_JOBS, "skipped")
+        cases = (
+            ("sweep", partial, "success", 0),
+            ("sweep", {**partial, "base_compare": "skipped"}, "success", 1),
+            ("full", full, "success", 0),
+            ("full", {**full, "scripts": "cancelled"}, "success", 1),
+            ("full", full, "failure", 1),
+            ("unexpected", {}, "success", 1),
+        )
+        for mode, results, pins, expected in cases:
+            with self.subTest(mode=mode, results=results, pins=pins):
+                rc, out, _ = self.gate({**ON, "sweep_cache": mode}, results, pins=pins)
+                self.assertEqual(rc, expected, out)
+        with mock.patch.dict(os.environ, RUN_CANCELLED="true"):
+            self.assertEqual(self.gate({**ON, "sweep_cache": "full"}, full)[0], 1)
 
 
 class ComparisonBase(Fixture):

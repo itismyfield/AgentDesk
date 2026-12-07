@@ -40,10 +40,12 @@ dependencies = [
  "libc",
  "notify",
  "poise",
+ "pulldown-cmark",
  "rand 0.8.8",
  "regex",
  "reqwest",
  "rquickjs",
+ "same-file",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -181,6 +183,16 @@ name = "adk-test-support"
 version = "0.1.0"
 dependencies = [
  "tokio",
+]
+
+[[package]]
+name = "adk-upper-relay"
+version = "0.1.3"
+dependencies = [
+ "adk-discord",
+ "adk-runtime",
+ "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]

@@ -6,12 +6,15 @@ use crate::db::session_agent_resolution::normalize_thread_channel_id;
 
 #[path = "dispatched_sessions/listing.rs"]
 mod listing;
+pub use listing::SessionListingMode;
 pub use listing::{DispatchedSessionSnapshot, list_dispatched_session_snapshots_pg};
 
 #[path = "dispatched_sessions/force_kill.rs"]
 mod force_kill;
 #[path = "dispatched_sessions/hosted_execution.rs"]
 pub mod hosted_execution;
+mod provider_session_selector;
+pub use provider_session_selector::{ProviderSessionIds, load_provider_session_ids_pg};
 #[path = "dispatched_sessions/provider_resume_fence.rs"]
 pub mod provider_resume_fence;
 #[cfg(unix)]
@@ -28,7 +31,8 @@ pub use force_kill::{
 #[path = "dispatched_sessions/thread_gc.rs"]
 mod thread_gc;
 pub use thread_gc::{
-    delete_stale_thread_cleanup_row_pg, gc_stale_fixed_working_sessions_filtered_pg,
+    StaleFixedWorkingSession, delete_stale_thread_cleanup_row_pg,
+    disconnect_stale_fixed_working_session_pg, load_stale_fixed_working_sessions_pg,
     load_stale_thread_cleanup_rows_pg, thread_session_exists_pg,
 };
 
@@ -672,15 +676,6 @@ pub async fn attach_retry_dispatch_on_pg_tx(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod selector_cleanup_tests {
-    #[cfg(test)]
-    use super::{
-        HookSessionUpsert, clear_session_id_by_key_pg, clear_stale_session_id_pg,
-        disconnect_stale_fixed_session_by_key_pg, gc_stale_fixed_working_sessions_db_pg,
-        load_provider_session_ids_pg, mark_raw_provider_transcript_growth_if_observed_pg,
-        reconcile_orphaned_tmuxless_session_pg, update_raw_provider_transcript_len_watermark_pg,
-        upsert_hook_session_pg,
-    };
-
     pub struct TestPostgresDb {
         _lifecycle: crate::db::postgres::PostgresTestLifecycleGuard,
         admin_url: String,
@@ -796,6 +791,8 @@ pub mod selector_cleanup_tests {
         claude_session_id: Option<&str>,
         raw_provider_session_id: Option<&str>,
     ) {
+        use super::{HookSessionUpsert, upsert_hook_session_pg};
+
         upsert_hook_session_pg(
             pool,
             HookSessionUpsert {
@@ -825,52 +822,14 @@ pub mod selector_cleanup_tests {
     // their bodies reach a PG fixture.
     #[cfg(test)]
     mod session_authority_pg_tests {
+        use super::super::{
+            clear_session_id_by_key_pg, clear_stale_session_id_pg,
+            disconnect_stale_fixed_session_by_key_pg, load_provider_session_ids_pg,
+            mark_raw_provider_transcript_growth_if_observed_pg,
+            reconcile_orphaned_tmuxless_session_pg,
+            update_raw_provider_transcript_len_watermark_pg,
+        };
         use super::*;
-
-        #[tokio::test]
-        async fn gc_stale_fixed_working_sessions_db_pg_preserves_provider_selectors() {
-            use crate::services::session_host::{
-                HostLiveness, HostSessionRef, test_support::InjectedLivenessGuard as Guard,
-            };
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let host = crate::services::platform::session_host_label();
-            let orphan_key = format!("claude/selector-gc/{host}:selector-gc-stale");
-            let remote_key = "claude/selector-gc/remote-selector-gc:selector-gc-remote";
-            let live_key = format!("claude/selector-gc/{host}:selector-gc-live");
-            for (key, dispatch) in [
-                (&*orphan_key, "dispatch-gc-orphan"),
-                (remote_key, "dispatch-gc-remote"),
-                (&*live_key, "dispatch-gc-live"),
-            ] {
-                seed_session_with_selectors(&pool, key, "turn_active", Some(dispatch)).await;
-                sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
-                    .bind(dispatch)
-                    .execute(&pool)
-                    .await
-                    .expect("seed dispatch");
-            }
-            let t = HostSessionRef::tmux;
-            let _o = Guard::set(t("selector-gc-stale"), HostLiveness::DeadOrAbsent);
-            let _l = Guard::set(t("selector-gc-live"), HostLiveness::Live);
-            let cleared = gc_stale_fixed_working_sessions_db_pg(&pool).await;
-            assert_cleanup_preserved_selectors(&pool, &orphan_key).await;
-            let remote = session_state(&pool, remote_key).await;
-            let live = session_state(&pool, &live_key).await;
-            let dispatches: Vec<String> = sqlx::query_scalar(
-                "SELECT status FROM task_dispatches WHERE id LIKE 'dispatch-gc-%' ORDER BY id",
-            )
-            .fetch_all(&pool)
-            .await
-            .expect("load dispatches");
-            pool.close().await;
-            pg_db.drop().await;
-            for (s, d) in [(remote, "dispatch-gc-remote"), (live, "dispatch-gc-live")] {
-                assert_eq!((&*s.0, s.1.as_deref()), ("turn_active", Some(d)));
-            }
-            assert_eq!(dispatches, ["dispatched", "failed", "dispatched"]);
-            assert_eq!(cleared, 1);
-        }
 
         #[tokio::test]
         async fn disconnect_stale_fixed_session_by_key_pg_preserves_provider_selectors() {
@@ -1651,12 +1610,6 @@ pub async fn refresh_session_heartbeat_by_key_to_unix_nanos_pg(
     }
 }
 
-/// Mark stale fixed-channel working sessions as disconnected without clearing
-/// provider selectors needed for resume after runtime cleanup.
-pub async fn gc_stale_fixed_working_sessions_db_pg(pool: &PgPool) -> usize {
-    gc_stale_fixed_working_sessions_filtered_pg(pool, |_, _| true).await
-}
-
 pub async fn disconnect_stale_fixed_session_by_key_pg(pool: &PgPool, session_key: &str) -> usize {
     let resolved_session_key =
         match resolve_session_locator_pg(pool, session_key, "stale session").await {
@@ -1801,6 +1754,8 @@ pub struct HookSessionUpsert<'a> {
     /// "really zero" and silently zeroed out real values.
     pub tokens: Option<i64>,
     pub cwd: Option<&'a str>,
+    /// Candidate link for a live report. On disconnect or abort, identifies the dispatch
+    /// releasing the link. A release without an ID needs an actor fence to clear an occupied link.
     pub active_dispatch_id: Option<&'a str>,
     pub thread_channel_id: Option<&'a str>,
     /// #3207 (part 2) P0: the unique Discord channel the turn runs in (thread id
@@ -1817,17 +1772,6 @@ pub struct HookSessionUpsert<'a> {
 pub struct DeleteSessionResult {
     pub session_id: Option<i64>,
     pub deleted: u64,
-}
-
-pub struct ProviderSessionIds {
-    pub resolved_session_key: String,
-    pub claude_session_id: Option<String>,
-    pub raw_provider_session_id: Option<String>,
-    pub cwd: Option<String>,
-    pub cache_entry_age_secs: Option<i64>,
-    pub raw_provider_transcript_len_watermark: Option<i64>,
-    pub raw_provider_transcript_watermark_session_id: Option<String>,
-    pub raw_provider_transcript_growth_proven: bool,
 }
 
 pub struct UpdateSessionParams<'a> {
@@ -1889,67 +1833,6 @@ pub async fn apply_session_delete_pg(
         session_id,
         deleted,
     })
-}
-
-pub async fn load_provider_session_ids_pg(
-    pool: &PgPool,
-    session_key: &str,
-    provider: Option<&str>,
-) -> Result<Option<ProviderSessionIds>, String> {
-    let resolved_session_key =
-        resolve_session_locator_pg(pool, session_key, "provider-session").await?;
-    let Some(resolved_session_key) = resolved_session_key else {
-        return Ok(None);
-    };
-    let result = if let Some(provider) = provider {
-        sqlx::query(
-            "SELECT claude_session_id, raw_provider_session_id, cwd,
-                    EXTRACT(EPOCH FROM (NOW() - COALESCE(claude_session_id_recorded_at, created_at)))::BIGINT
-                        AS cache_entry_age_secs,
-                    raw_provider_transcript_len_watermark,
-                    raw_provider_transcript_watermark_session_id,
-                    raw_provider_transcript_growth_proven
-             FROM sessions
-             WHERE session_key = $1 AND provider = $2",
-        )
-        .bind(&resolved_session_key)
-        .bind(provider)
-        .fetch_optional(pool)
-        .await
-    } else {
-        sqlx::query(
-            "SELECT claude_session_id, raw_provider_session_id, cwd,
-                    EXTRACT(EPOCH FROM (NOW() - COALESCE(claude_session_id_recorded_at, created_at)))::BIGINT
-                        AS cache_entry_age_secs,
-                    raw_provider_transcript_len_watermark,
-                    raw_provider_transcript_watermark_session_id,
-                    raw_provider_transcript_growth_proven
-             FROM sessions
-             WHERE session_key = $1",
-        )
-        .bind(&resolved_session_key)
-        .fetch_optional(pool)
-        .await
-    };
-
-    let row = result.map_err(|error| format!("{error}"))?;
-    row.map(|row| {
-        Ok(ProviderSessionIds {
-            resolved_session_key: resolved_session_key.clone(),
-            claude_session_id: row.try_get("claude_session_id")?,
-            raw_provider_session_id: row.try_get("raw_provider_session_id")?,
-            cwd: row.try_get("cwd")?,
-            cache_entry_age_secs: row.try_get("cache_entry_age_secs")?,
-            raw_provider_transcript_len_watermark: row
-                .try_get("raw_provider_transcript_len_watermark")?,
-            raw_provider_transcript_watermark_session_id: row
-                .try_get("raw_provider_transcript_watermark_session_id")?,
-            raw_provider_transcript_growth_proven: row
-                .try_get("raw_provider_transcript_growth_proven")?,
-        })
-    })
-    .transpose()
-    .map_err(|error: sqlx::Error| format!("{error}"))
 }
 
 pub async fn update_raw_provider_transcript_len_watermark_pg(

@@ -17,6 +17,7 @@ pub mod input_facts;
 pub mod input_notices;
 pub mod late_adopt;
 pub mod local_retry;
+pub mod nightly_replay;
 pub mod owed;
 pub mod pieces;
 pub mod progress;
@@ -36,8 +37,6 @@ pub(crate) mod suspension;
 pub mod switch;
 mod tool_cards;
 pub(crate) mod tool_images;
-#[cfg(test)]
-mod tool_images_tests;
 mod tool_results;
 pub(crate) mod turn_summary;
 #[cfg(test)]
@@ -103,6 +102,11 @@ pub enum PostOutcome {
 /// Discord operations used for guarded sends and bounded history confirmation.
 pub trait DiscordPort: Send + Sync + 'static {
     fn bot_id(&self) -> u64;
+    #[cfg(any(test, feature = "test-support"))]
+    fn settlement_look_delays(&self) -> (std::time::Duration, std::time::Duration) {
+        (confirm::FIRST_LOOK, confirm::LAST_LOOK)
+    }
+
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         None
     }
@@ -130,7 +134,8 @@ pub trait DiscordPort: Send + Sync + 'static {
         }
     }
 
-    /// `post_origin` for one writer unit; the gateway uses `kind` for the push decision.
+    /// `post_origin` for one writer unit; the gateway uses `kind` and `progress` for the push decision.
+    /// Every piece of a thinking or pre-tool text unit is progress.
     fn post_unit(
         &self,
         channel: u64,
@@ -139,8 +144,9 @@ pub trait DiscordPort: Send + Sync + 'static {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         kind: crate::services::tui_o::shadow::UnitKind,
+        progress: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        let _ = kind;
+        let _ = (kind, progress);
         self.post_origin(channel, content, origin)
     }
 
@@ -153,10 +159,11 @@ pub trait DiscordPort: Send + Sync + 'static {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         kind: crate::services::tui_o::shadow::UnitKind,
+        progress: bool,
         reply_to: Option<u64>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let _ = reply_to;
-        self.post_unit(channel, content, origin, kind)
+        self.post_unit(channel, content, origin, kind, progress)
     }
 
     /// Marks an input confirmed to have joined a running turn; a port without reactions skips it.
@@ -207,6 +214,17 @@ pub trait DeliveryLease: Send + Sync {
     /// The channel's writer stopped for good; its verified episodes become Unknown, not settled.
     fn writer_unavailable(&self, _channel: u64) {}
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetainedReaderReason {
+    AgeEligible,
+    AgeUnknown,
+    AgeUnverified,
+    AgeScanPending,
+    ProviderPolicy,
+}
+
+pub type RetainedReader = (String, RetainedReaderReason);
 
 /// Raised from the first occurrence; A1-5 routes these to health and the operator channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,6 +306,7 @@ pub enum WriterAlarm {
     ReaderRetentionStalled {
         reading: usize,
         retained: usize,
+        sources: Vec<RetainedReader>,
     },
     /// A retired source grew; it is read again.
     RetiredSourceGrew {
@@ -318,7 +337,13 @@ pub trait AlarmSink: Send + Sync {
     /// No overdue work remains; a later overdue wait is a new incident.
     fn waiting_cleared(&self, _channel: u64) {}
     fn reconcile_reader_count(&self, _channel: u64, _count: usize) {}
-    fn reconcile_retained_readers(&self, _channel: u64, _reading: usize, _retained: &[String]) {}
+    fn reconcile_retained_readers(
+        &self,
+        _channel: u64,
+        _reading: usize,
+        _retained: &[RetainedReader],
+    ) {
+    }
     /// Pending boundaries of selected sources after a successful restore or capture.
     fn reconcile_boundary_pending(&self, _channel: u64, _count: usize) {}
     /// Whether the host will start the halted writer again after a wait.
@@ -348,6 +373,3 @@ pub(crate) mod tests;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod source_read_support;
-
-#[cfg(test)]
-pub(crate) mod source_read_tests;

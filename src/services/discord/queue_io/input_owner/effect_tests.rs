@@ -101,6 +101,118 @@ fn cold_claude_first_prompt_is_one_owner_attempt() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_workspace_trust_key_held_by_tmux_keeps_original_custody() {
+    use crate::services::claude_tui::readiness::tests::Rig;
+    use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
+
+    const CHANNEL: u64 = 8_653_001;
+    const ATTEMPT: &str = "workspace-trust-first-key";
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _policy = owner_input::force_pre_key_hold_for_test(CHANNEL);
+    let rig = Rig::new();
+    let tmux = Fixture::after_shared_test_env_lock();
+    let pane = tmux.session_with_screen(
+        &rig.session,
+        &format!(
+            "Accessing workspace:\r\n\r\n{}/trust-fixture\r\n\r\nQuick safety check\r\n\r\n❯ No, exit\r\n  Yes, I trust this folder\r\n\r\nEnter to confirm · Esc to cancel\r\n",
+            dirs::home_dir().unwrap().display()
+        ),
+    );
+    let replacement = tmux.tmux(&[
+        "split-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        &pane,
+        &tmux.receiver("replacement"),
+    ]);
+    let result_file = tmux.root.path().join("trust-key-result");
+    tmux.prepend_shim_commands(&format!(
+        r#"if [ "$2" = if-shell ]; then
+  "$0" select-pane -t '{replacement}' || exit $?
+  result=$('{real}' -L '{socket}' "$@") || exit $?
+  printf '%s\n' "$result" | tee '{result_file}'
+  exit
+fi"#,
+        real = tmux.real.display().to_string().replace('\'', "'\\''"),
+        socket = tmux.socket,
+        result_file = result_file.display(),
+    ));
+
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(CHANNEL));
+    v2_cold_fixture(
+        &mailbox,
+        root.path().join("runtime/workspace-trust.json"),
+        json!({"nonce":ATTEMPT,"provider":"claude",
+            "target":{"host":"tmux","owner":rig.session,"root":rig.ctx.owner_runtime_root,
+                      "execution_nonce":rig.ctx.execution_nonce},
+            "source":{"kind":"pre_source","expected_session_id":null,
+                "expected_transcript":null,"binding_watermark":null}}),
+        "original waiting for workspace trust".into(),
+        CHANNEL,
+    )
+    .await
+    .unwrap();
+    let before = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    let leaf = cold_claude(
+        rig.session.clone(),
+        rig.path.display().to_string(),
+        0,
+        Arc::default(),
+    );
+    let inspect = mailbox.clone();
+    let completion = run(
+        &mailbox,
+        Arc::new(|| 10_000),
+        Box::new(move |frame| {
+            let result = leaf(frame);
+            let bootstrapping = tokio::runtime::Handle::current().block_on(
+                inspect.v2_request(|slot| Ok(slot.as_ref().unwrap().bootstrapping(ATTEMPT))),
+            )?;
+            assert!(bootstrapping, "payload-start must not have run");
+            result
+        }),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(result_file)
+            .unwrap_or_else(|error| panic!(
+                "tmux never evaluated the startup key: {error}; {completion:?}"
+            ))
+            .trim(),
+        "PINNED_KEY_HELD"
+    );
+    for receiver in [rig.session.as_str(), "replacement"] {
+        assert!(
+            std::fs::read(tmux.root.path().join(receiver).join("received"))
+                .unwrap_or_default()
+                .is_empty(),
+            "{receiver} received a key"
+        );
+    }
+    // Only a matching NotSentProof lets run settle the attempt as NotSent.
+    assert!(
+        matches!(completion, Completion::NotSent(_)),
+        "{completion:?}"
+    );
+    let after = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert!(after["head_injection"].is_null(), "{after}");
+    assert_eq!(after["items"], before["items"]);
+    assert_eq!(after["items"][0], before["head_injection"]["original"]);
+}
+
 /// A scripted busy Claude pane with `composer` typed in it and `chip` shown in its box instead.
 fn drafted_pane(composer: &str, chip: Option<&str>) -> tempfile::TempDir {
     let root =
@@ -217,14 +329,34 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
         (
             1,
             "preparation window ended",
-            Completion::Refused as fn(String) -> Completion,
+            (|r| Ok(Completion::Refused(r))) as fn(String) -> Result<Completion, String>,
             true,
             false,
         ),
-        (2, "writer_unbound", Completion::NotSent, true, false),
-        (3, "owner_refused", Completion::NotSent, true, false),
-        (4, "InvalidInput", Completion::NotSent, true, true),
-        (5, "no proof", Completion::NotSent, false, false),
+        (
+            2,
+            "writer_unbound",
+            |r| Ok(Completion::NotSent(r)),
+            true,
+            false,
+        ),
+        (
+            3,
+            "owner_refused",
+            |r| Ok(Completion::NotSent(r)),
+            true,
+            false,
+        ),
+        (
+            4,
+            "InvalidInput",
+            |r| Ok(Completion::NotSent(r)),
+            true,
+            true,
+        ),
+        (5, "no proof", |r| Ok(Completion::NotSent(r)), false, false),
+        // A vetoed leaf that also returns Err (cold source execution changed) still holds.
+        (6, "cold source execution changed", Err, true, false),
     ] {
         let channel = 8_459_200 + offset;
         let _switch = owner_input::force_pre_key_hold_for_test(channel);
@@ -250,7 +382,7 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
                     if proven {
                         owner_input::vetoed(reason);
                     }
-                    Ok(leaf(reason.into()))
+                    leaf(reason.into())
                 }),
             )
             .await
@@ -353,6 +485,182 @@ fn warm_pre_key_hold(runtime: &tokio::runtime::Runtime, channel: u64, moved: boo
     assert_eq!(snapshot["items"][0]["text"], "warm original");
     assert_eq!(snapshot["readiness_holds"][0]["started_at_ms"], 10_000);
     assert_eq!(snapshot["retained_inputs"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirmed_external_claude_turn_keeps_the_front_until_one_submission() {
+    for (channel, staged) in [(8_323_001, false), (8_323_002, true)] {
+        external_turn_keeps_front(channel, staged).await;
+    }
+}
+
+async fn external_turn_keeps_front(channel: u64, staged: bool) {
+    use super::super::drive::{self, Drive, Front};
+    use super::super::held_watch;
+    use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view};
+    use crate::services::claude_tui::readiness::tests::Rig;
+    use adk_test_support::test_support::wait::await_within;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    const MESSAGE: u64 = 8_000_000_000_008_323;
+    const TEXT: &str = "original queued during a direct terminal turn";
+    const TICKET: &str = "external-turn-original";
+    const START: u64 = 1_000;
+    const PAST_DUE: u64 = 11_001;
+    const PAST_CAP: u64 = 1_000_000;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _policy = staged.then(|| owner_input::force_pre_key_hold_for_test(channel));
+    let rig = Rig::new();
+    rig.assistant("external turn still running");
+    let tmux = ScriptedTmux::new(&view("", false));
+    tmux.set_dead(false);
+    tmux.enable_pinned_input();
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
+    mailbox
+        .v2_adopt(
+            root.path().join("runtime/claude-external-turn.json"),
+            "claude-external-turn".into(),
+        )
+        .await
+        .unwrap();
+    let original = serde_json::from_value(json!({
+        "author_id":7, "channel_id":channel, "message_id":MESSAGE,
+        "source_message_ids":[MESSAGE], "queued_generation":1, "text":TEXT,
+    }))
+    .unwrap();
+    mailbox
+        .v2_admit_ticket(original, TICKET.into())
+        .await
+        .unwrap();
+    assert_eq!(owner_input::pre_key_hold_enabled(channel), staged);
+    let front = mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            let front = owner.front().unwrap();
+            owner.hold_readiness(&front, "idle_evidence_pending", START)?;
+            Ok(front)
+        })
+        .await
+        .unwrap();
+    assert_eq!(front.0.as_deref(), Some(TICKET));
+
+    let pane = busy_inject::Pane::with_program(
+        &rig.session,
+        crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
+            "tmux".into(),
+        ),
+    )
+    .unwrap();
+    let clock = Arc::new(AtomicU64::new(START));
+    let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        notice: None,
+        settled: Some(Arc::new(move || {
+            let _ = settled.send(());
+            Box::pin(async {})
+        })),
+        handoff: {
+            let (mailbox, session, nonce, root, clock) = (
+                mailbox.clone(),
+                rig.session.clone(),
+                rig.ctx.execution_nonce.clone(),
+                rig.ctx.owner_runtime_root.clone(),
+                clock.clone(),
+            );
+            Arc::new(move |front: Front| {
+                let mailbox = mailbox.clone();
+                let clock = clock.clone();
+                let prepared = PreparedPayload {
+                    frame: front.1.text.clone(),
+                    sources: vec![],
+                    attempt: json!({
+                        "nonce": uuid::Uuid::new_v4().simple().to_string(), "provider":"claude",
+                        "target":{"host":"tmux", "owner":session, "execution_nonce":nonce,
+                            "root":root},
+                        "source":{"kind":"pre_source", "expected_session_id":null,
+                            "expected_transcript":null, "binding_watermark":null},
+                    }),
+                };
+                let send = idle_claude(
+                    pane.clone(),
+                    session.clone(),
+                    channel,
+                    Arc::new(crate::services::provider::CancelToken::new()),
+                );
+                let leaf: Leaf = Box::new(move |frame| {
+                    use crate::services::claude_tui::input::FOLLOWUP_TIMEOUT_FOR_TESTS;
+                    FOLLOWUP_TIMEOUT_FOR_TESTS.with(|slot| {
+                        let previous = slot.replace(Some(Duration::from_millis(250)));
+                        let result = send(frame);
+                        slot.set(previous);
+                        result
+                    })
+                });
+                Box::pin(async move {
+                    let claim = drive::claim_turn(&mailbox, front.1.message_id, &front).await?;
+                    let claim = claim.ok_or("front not granted")?;
+                    match pump::submit_front(
+                        &mailbox,
+                        Some(claim),
+                        prepared,
+                        Arc::new(move || clock.load(Ordering::SeqCst)),
+                        leaf,
+                    )
+                    .await?
+                    {
+                        Completion::Submitted => Ok(()),
+                        other => Err(format!("{other:?}")),
+                    }
+                })
+            })
+        },
+    });
+    drive::test_clock::pin(channel, START);
+    drive::wake(drive.clone());
+    let wait_cap = Duration::from_secs(8);
+    await_within(passes.recv(), wait_cap).await.unwrap();
+
+    if staged {
+        // Two consecutive unproven looks start a clock under the staged policy.
+        for _ in 0..2 {
+            let (_, observed) = held_watch::watch_observed(drive.clone(), MESSAGE);
+            await_within(observed, wait_cap).await.unwrap();
+        }
+    }
+    let elapsed = if staged { PAST_CAP } else { PAST_DUE };
+    clock.store(elapsed, Ordering::SeqCst);
+    let (kept, snapshot) = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().unwrap();
+            owner.tick(elapsed)?;
+            Ok((owner.front(), owner.json()?))
+        })
+        .await
+        .unwrap();
+    assert!(tmux.sends().is_empty());
+    assert_eq!(snapshot["retained_inputs"], json!([]));
+    assert_eq!(
+        kept.as_ref()
+            .map(|kept| (&kept.0, kept.1.message_id, &kept.1.text)),
+        Some((&front.0, MESSAGE, &front.1.text)),
+        "the external turn must keep the original ticket at {elapsed}: {snapshot}",
+    );
+
+    rig.terminal();
+    await_within(passes.recv(), wait_cap).await.unwrap();
+    let snapshot = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert_eq!(snapshot["items"], json!([]), "{snapshot}");
+    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
+    assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
+    assert_eq!(tmux.body(), TEXT);
 }
 
 // Under the staged policy a refusal a later look may clear holds its original past the hold's due,

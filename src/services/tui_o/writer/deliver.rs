@@ -13,7 +13,7 @@ use futures::FutureExt;
 use tokio::sync::{oneshot, watch};
 
 use super::confirm::{self, Verdict};
-use super::pieces::{Derived, PieceWork};
+use super::pieces::{Derived, ImageAttachment, PieceWork};
 use super::{AlarmSink, DeliveryLease, DiscordPort, PostOutcome, SeenMessage, WriterAlarm};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::repost::admission::OriginalGate;
@@ -25,8 +25,7 @@ use crate::services::tui_o::repost::send::{DispatchReport, WireOutcome};
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{
-    LedgerEntry, LedgerState, LocalRetryMark, PieceDisposition, PieceOutcome, PieceRecord,
-    PostConfirmation, Unsent,
+    LedgerEntry, LedgerState, LocalRetryMark, PieceDisposition, PieceOutcome, PieceRecord, Unsent,
 };
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::EpisodePermissionRecord;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin;
@@ -36,6 +35,7 @@ mod notice_migration;
 #[path = "input_notices/retry.rs"]
 mod notice_retry;
 mod prepared;
+mod repost;
 mod usage_footer;
 // Test seams for the writer tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
@@ -188,7 +188,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) notice_owners: crate::services::tui_input::human_frame::history::notice_owner::Batch,
     pub(super) notice_cache:
         crate::services::tui_input::human_frame::history::notice_owner::generation::WorkCache,
-    pub(super) notice_pending: HashMap<(SourceId, u64, u64), String>,
+    pub(super) notice_pending: super::input_notices::NoticePending,
     pub(super) notice_missing: std::collections::HashSet<UnitKey>,
     pub(super) boot: super::boot::Trace,
     pub(super) suspension: super::suspension::Suspension,
@@ -274,6 +274,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             reply_anchors: None,
         };
         writer.exclude_stored_tool_results();
+        let _ = writer.close_open_image();
         let ledger = writer.store.ledger();
         seed_last_posted(channel, ledger);
         let refused = writer.receipts.blocked(ledger);
@@ -335,32 +336,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         )
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn repost_posts_counter(&mut self) -> Arc<AtomicUsize> {
-        let channel = self.channel;
-        self.posts
-            .get_or_insert_with(|| {
-                with_in_flight(|counts| Arc::clone(counts.entry(channel).or_default()))
-            })
-            .clone()
-    }
-
-    /// One re-post turn, after this poll's owed pieces; nothing without a turn or once stopped.
-    pub(crate) async fn repost_turn(&mut self) {
-        let allowed = self.suspension.is_empty();
-        if !allowed {
-            return;
-        }
-        if self.is_stopped() {
-            return;
-        }
-        let Some(mut hook) = self.repost.take() else {
-            return;
-        };
-        hook.turn(self).await;
-        self.repost = Some(hook);
-    }
-
     pub fn store(&mut self) -> &mut ChannelStore {
         &mut self.store
     }
@@ -412,7 +387,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.alarms.reconcile_reader_count(self.channel, count);
     }
 
-    pub fn reconcile_retained_readers(&self, reading: usize, retained: &[String]) {
+    pub fn reconcile_retained_readers(&self, reading: usize, retained: &[super::RetainedReader]) {
         self.alarms
             .reconcile_retained_readers(self.channel, reading, retained);
     }
@@ -503,6 +478,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     .map_or_else(|step| step, |()| Step::Done)
             }
             Derived::Piece(piece) => self.deliver_piece(piece, admission).await,
+            Derived::Image(piece, attachment) => {
+                self.deliver_image(piece, attachment, admission).await
+            }
         }
     }
 
@@ -514,9 +492,26 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         local_retry: Option<LocalRetryMark>,
         approved: Option<u64>,
     ) -> Step {
+        self.send_prepared(piece, admission, local_retry, approved, None)
+            .await
+    }
+
+    async fn send_prepared(
+        &mut self,
+        piece: &PieceWork,
+        admission: Option<Admission<'_>>,
+        local_retry: Option<LocalRetryMark>,
+        approved: Option<u64>,
+        attachment: Option<&ImageAttachment>,
+    ) -> Step {
         if let Some(step) = self.exclude_tool_result(&piece.unit_key) {
             return step;
         }
+        use super::reply_anchor::ReplyRef;
+        let progress = matches!(
+            piece.reply,
+            Some(ReplyRef::Thinking(..) | ReplyRef::Progress(_))
+        );
         let reply_to = match self.reply_for(piece).await {
             Ok(reply_to) => reply_to,
             Err(step) => return step,
@@ -558,9 +553,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             local_retry: local_retry.clone(),
                             reply_to: Some(reply_to),
                         };
-                        let origin = piece.output_origin.clone();
-                        prepared::append_origins(store, serial, origin, reply_to)
-                            .map_err(Refusal::Violation)?;
+                        if attachment.is_some() {
+                            // The live port still receives the origin for authorization. Persisting
+                            // it separately here could leave it attached to a later body after a crash.
+                            store.append_ledger(prepared::image_attempt(piece)).map_err(|error| {
+                                Refusal::Store { detail: format!("{error:?}"), unsent: None }
+                            })?;
+                        } else {
+                            prepared::append_origins(store, serial, piece.output_origin.clone(), reply_to)
+                                .map_err(Refusal::Violation)?;
+                        }
                         store
                             .append_ledger(prepared())
                             .map_err(|error| Refusal::Store {
@@ -575,20 +577,23 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                                 "[tui_o] operator approval consumed by Prepared");
                         }
                         let running = posts.take().map(Running::start);
-                        let post = port.post_unit_reply(
-                            channel,
-                            piece.payload.clone(),
-                            piece.output_origin.clone(),
-                            piece.unit_key.kind,
-                            reply_to,
-                        );
+                        let post: Request = match attachment {
+                            Some(image) => Box::pin(port.post_unit_attachment(
+                                channel, piece.payload.clone(), piece.output_origin.clone(),
+                                piece.unit_key.kind, image.bytes.clone(), image.filename.clone(),
+                            )),
+                            None => Box::pin(port.post_unit_reply(
+                                channel, piece.payload.clone(), piece.output_origin.clone(),
+                                piece.unit_key.kind, progress, reply_to,
+                            )),
+                        };
                         // `map` forwards each poll to the request; the count ends when it is ready or dropped.
                         let mut request: Request = match running {
                             Some(running) => Box::pin(post.map(move |outcome| {
                                 drop(running);
                                 outcome
                             })),
-                            None => Box::pin(post),
+                            None => post,
                         };
                         boot.first_post(serial, epoch);
                         Ok(match request.as_mut().poll(cx) {
@@ -673,76 +678,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 (outcome, returned.await.ok())
             }
         };
-        let step = self.record_outcome(serial, &piece.payload, outcome).await;
+        let step = if attachment.is_some() {
+            self.record_image_outcome(serial, outcome)
+        } else {
+            self.record_outcome(serial, &piece.payload, outcome).await
+        };
         drop(held);
         step
-    }
-
-    async fn record_outcome(&mut self, serial: u64, payload: &str, outcome: PostOutcome) -> Step {
-        let entry = match outcome {
-            PostOutcome::Created(message) if message.author_id == self.port.bot_id() => {
-                let content_matches = message.content.trim() == payload.trim();
-                if !content_matches {
-                    self.alarms
-                        .raise(self.channel, WriterAlarm::ContentTransform { serial });
-                }
-                LedgerEntry::Posted {
-                    serial,
-                    msg_id: message.id,
-                    confirmation: (message.id != 0 && content_matches)
-                        .then(|| {
-                            self.store
-                                .ledger()
-                                .piece(serial)
-                                .filter(|piece| piece.payload == payload)
-                                .map(|piece| {
-                                    Box::new(PostConfirmation::new(
-                                        serial,
-                                        piece,
-                                        message.id,
-                                        self.port.bot_id(),
-                                    ))
-                                })
-                        })
-                        .flatten(),
-                }
-            }
-            PostOutcome::Withheld(reason) => {
-                if let Err(step) = self.record(LedgerEntry::Unresolved {
-                    serial,
-                    reason: reason.clone(),
-                }) {
-                    return step;
-                }
-                return self.stop(WriterAlarm::Unresolved { serial, reason });
-            }
-            PostOutcome::Refused(status) => {
-                let reason = if self.store.ledger().piece(serial).is_some_and(|piece| {
-                    matches!(piece.local_retry, Some(LocalRetryMark::Attempt { .. }))
-                }) {
-                    "local retry budget exhausted"
-                } else {
-                    "blocked serial; fix the refusal and use /clear for a fresh session"
-                };
-                tracing::warn!(
-                    channel = self.channel,
-                    serial,
-                    status,
-                    "[tui_o] POST rejected; {reason}"
-                );
-                if let Err(step) = self.record(LedgerEntry::Rejected { serial, status }) {
-                    return step;
-                }
-                return self.stop(WriterAlarm::Blocked { status });
-            }
-            PostOutcome::Created(_) | PostOutcome::Uncertain(_) => {
-                return self
-                    .settle_open()
-                    .await
-                    .map_or_else(|step| step, |()| Step::Done);
-            }
-        };
-        self.record(entry).map_or_else(|step| step, |()| Step::Done)
     }
 
     /// Settles the one `Prepared` without a result, if any, before anything else is posted.
@@ -751,6 +693,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let Some((serial, open)) = ledger.unresolved() else {
             return Ok(());
         };
+        if open.unit_key.kind == crate::services::tui_o::shadow::UnitKind::ToolImage {
+            return self.close_open_image();
+        }
         let (payload, anchor) = (open.payload.clone(), ledger.anchor());
         let earlier_same_payload =
             (0..serial)
@@ -974,11 +919,4 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> TurnWriter for ChannelWrite
         let live = live && self.stopped.is_none();
         self.repost_live.0.store(live, Ordering::SeqCst);
     }
-}
-
-#[cfg(test)]
-pub(super) fn forget_posts_for_test(channel: u64) {
-    with_in_flight(|counts| {
-        counts.remove(&channel);
-    });
 }

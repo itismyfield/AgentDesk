@@ -1171,6 +1171,51 @@ def load_scenarios(scenarios_dir: Path, *, cell: str) -> list[dict[str, Any]]:
     return scenarios
 
 
+def resolve_live_scenario_policy(scenario: dict[str, Any], *, cell: str) -> dict[str, Any]:
+    """Resolve the operator's readiness waivers and E-22 exception channel."""
+    steps = scenario.get("steps", [])
+    baseline_steps = [
+        (index, action)
+        for index, step in enumerate(steps)
+        for action in ("restart_dcserver", "assert_health")
+        if isinstance(options := step.get(action), dict)
+        and options.get("allowed_degraded_reasons") == "operator_baseline"
+    ]
+    needs_e22_channel = cell == "claude-tui" and known_gap.captures_e22(scenario)
+    if not baseline_steps and not needs_e22_channel:
+        return scenario
+
+    setting = "AGENTDESK_E2E_RELAY_POLICY"
+    try:
+        policy = json.loads(os.environ.get(setting, "null"))
+    except json.JSONDecodeError:
+        raise ValueError(f"{setting} must be a JSON object") from None
+    if not isinstance(policy, dict):
+        raise ValueError(f"{setting} must be set to a JSON object")
+
+    resolved = dict(scenario)
+    if baseline_steps:
+        reasons = policy.get("allowed_degraded_reasons")
+        # Queue depth bounds come from the scenario's allowed_target_queue_depth.
+        if not isinstance(reasons, list) or any(
+            not isinstance(reason, str) or not reason or reason.strip() != reason
+            or "*" in reason or health_readiness.TARGET_QUEUE.fullmatch(reason)
+            for reason in reasons
+        ):
+            raise ValueError(f"{setting}.allowed_degraded_reasons must be an array of exact nonempty reasons")
+        resolved_steps = list(steps)
+        for index, action in baseline_steps:
+            step = steps[index]
+            resolved_steps[index] = {**step, action: {**step[action], "allowed_degraded_reasons": reasons}}
+        resolved["steps"] = resolved_steps
+    if needs_e22_channel:
+        channel_id = policy.get("e22_channel_id")
+        if not isinstance(channel_id, str) or health_readiness.channel_id(channel_id) is None:
+            raise ValueError(f"{setting}.e22_channel_id must be a Discord channel ID string")
+        resolved["_e22_expected_channel_id"] = channel_id
+    return resolved
+
+
 def is_destructive(scenario: dict[str, Any]) -> bool:
     if scenario.get("destructive") is True:
         return True
@@ -3508,6 +3553,8 @@ def run_scenario(
         return result
     try:
         restart_guard.validate_binding(scenario, args)
+        if not args.dry_run:
+            scenario = resolve_live_scenario_policy(scenario, cell=cell)
     except ValueError as error:
         result.update(status="fail", reason=str(error))
         result["failure_attribution"] = _failure_attribution("config", str(error))
@@ -3902,12 +3949,11 @@ def run_one_cell(
     setup_marker_id = str(setup_resp.get("message_id") or setup_resp.get("id") or "")
     after_id = setup_marker_id
     window = assertions.Window(setup_marker_id=setup_marker_id)
-    if scenario_id == "E-22" and any(
-        "no_duplicate_marker_with_known_gap" in spec for spec in scenario.get("assertions", [])
-    ):
+    if known_gap.captures_e22(scenario):
         record["_known_gap_captures"] = []
         record["_known_gap_binding"] = {
             "scenario": scenario_id, "cell": cell, "channel_id": channel_id,
+            "expected_channel_id": scenario.get("_e22_expected_channel_id"),
             "bot_id": known_gap.BOT_ID, "after_id": str(int(setup_marker_id) - 1),
         }
         client = replace(client, captures=record["_known_gap_captures"],
@@ -5264,7 +5310,7 @@ def run_assertion(
             def classify_gap() -> dict[str, Any]:
                 decision = known_gap.evaluate_e22_known_gap(
                     captures, run_id=run_id, **{key: binding.get(key) for key in
-                        ("scenario", "cell", "channel_id", "bot_id", "after_id")})
+                        ("scenario", "cell", "channel_id", "expected_channel_id", "bot_id", "after_id")})
                 if decision["classification"] in {"KNOWN_GAP", "PENDING"}:
                     current = {m["id"]: m for m in window.raw_messages if known_gap.PRE in m.get("content", "")}
                     captured = {m["id"]: m for m in captures[-1]["pages"][0]["messages"] if m["id"] in decision["message_ids"]}
@@ -5476,6 +5522,10 @@ def coverage_class_violations(results: list[dict[str, Any]]) -> list[dict[str, A
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["cell-release"]:
+        from tui_relay import cell_release
+
+        return cell_release.main(sys.argv[2:])
     args = parse_args()
     if getattr(args, "herdr_restart_observe_only", None):
         return herdr_restart.run(sys.modules[__name__], args)

@@ -581,12 +581,15 @@ struct ResolvedChannelMapping {
     resolution: ChannelResolutionKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum OnboardingRerunPolicy {
-    ReuseExisting,
-    ReplaceExisting,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OnboardingRerunPolicy {
+        ReuseExisting => "reuse_existing",
+        ReplaceExisting => "replace_existing",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl OnboardingRerunPolicy {
     fn parse(raw: Option<&str>) -> Result<Self, String> {
@@ -596,32 +599,18 @@ impl OnboardingRerunPolicy {
             Some(other) => Err(format!("unsupported rerun_policy '{other}'")),
         }
     }
+}
 
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::ReuseExisting => "reuse_existing",
-            Self::ReplaceExisting => "replace_existing",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OnboardingCompletionStage {
+        ChannelsResolved => "channels_resolved",
+        ArtifactsPersisted => "artifacts_persisted",
+        Completed => "completed",
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum OnboardingCompletionStage {
-    ChannelsResolved,
-    ArtifactsPersisted,
-    Completed,
-}
-
-impl OnboardingCompletionStage {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::ChannelsResolved => "channels_resolved",
-            Self::ArtifactsPersisted => "artifacts_persisted",
-            Self::Completed => "completed",
-        }
-    }
-}
+    fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct OnboardingCompletionChannelState {
@@ -1212,7 +1201,6 @@ fn onboarding_config_path(runtime_root: &Path) -> PathBuf {
 fn default_secondary_command_provider(primary_provider: &str) -> &'static str {
     match primary_provider {
         "codex" => "claude",
-        "opencode" => "claude",
         "qwen" => "claude",
         _ => "codex",
     }
@@ -1228,7 +1216,7 @@ mod secondary_command_provider_tests {
             ("claude", "codex"),
             ("codex", "claude"),
             ("gemini", "codex"),
-            ("opencode", "claude"),
+            ("opencode", "codex"),
             ("qwen", "claude"),
             ("unknown-provider", "codex"),
         ];
@@ -1331,7 +1319,7 @@ fn channel_config_from_existing(
     current: Option<crate::config::AgentChannel>,
 ) -> crate::config::AgentChannelConfig {
     match current {
-        Some(crate::config::AgentChannel::Detailed(config)) => config,
+        Some(crate::config::AgentChannel::Detailed(config)) => *config,
         Some(crate::config::AgentChannel::Legacy(raw)) => {
             let mut config = crate::config::AgentChannelConfig::default();
             let trimmed = raw.trim();
@@ -1595,6 +1583,7 @@ fn write_agentdesk_channel_bindings(
                 avatar_emoji: None,
                 preferred_intake_node_labels: None,
                 memory_group: None,
+                claude: Default::default(),
             });
             config.agents.len() - 1
         };
@@ -1620,9 +1609,10 @@ fn write_agentdesk_channel_bindings(
         channel.name = Some(mapping.channel_name.clone());
         channel.workspace = Some(workspace);
         channel.provider = Some(provider.to_string());
-        agent
-            .channels
-            .insert(provider, crate::config::AgentChannel::Detailed(channel));
+        agent.channels.insert(
+            provider,
+            crate::config::AgentChannel::Detailed(Box::new(channel)),
+        );
     }
 
     crate::config::save_to_path(&config_path, &config)

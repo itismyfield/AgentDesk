@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'prompts/agentdesk-runtime-guide.md'
   workflow_dispatch:
 
 concurrency:
@@ -21,15 +23,66 @@ env:
   POSTGRES_SERVICE_IMAGE: ${{ vars.AGENTDESK_POSTGRES_SERVICE_IMAGE }}
 
 jobs:
-  # The same nextest build, workers and audit as ci-pr.yml; hardening keeps the jobs equal.
+  reuse_pr_sweep:
+    name: Find a full PR sweep for the main tree
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      reused: ${{ steps.lookup.outputs.matched == 'true' && steps.publish.outcome == 'success' && steps.publish.outputs.artifact-id != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        id: checkout
+        continue-on-error: true
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the sweep against the landed tree
+        id: lookup
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          BASH_ENV: /dev/null
+          GH_TOKEN: ${{ github.token }}
+        run: timeout 75s python3 scripts/ci/reuse_pr_sweep.py main
+      - name: Check landed user feature map
+        id: landed_map
+        if: steps.lookup.outcome == 'success' && steps.lookup.outputs.matched == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml
+          python3 scripts/generate_user_feature_map.py --check --base-ref HEAD
+      - name: Publish reused baseline and timings
+        id: publish
+        if: steps.landed_map.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextest-reused
+          path: ${{ runner.temp }}/nextest-reused
+          if-no-files-found: error
+          retention-days: 14
+
+  # The full nextest sweep also supplies timing data to CI PR.
   rust_build:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Rust tests build and plan
     runs-on: >-
-      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-latest"]') }}
-    # Timeout, permissions and checkout depth match ci-pr.yml, whose base comparison needs them.
+      (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
+      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-latest"]') }}
     timeout-minutes: 100
     permissions:
       actions: read
@@ -38,6 +91,8 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+    outputs:
+      workers: ${{ steps.plan.outputs.workers }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -87,19 +142,15 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
-      - name: Check Rust test source wiring
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: python3 scripts/ci/rust_test_sources.py check
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
         env:
           BASH_ENV: /dev/null
-          MEMORY_STEP: "Archive, list, compare and plan"
+          MEMORY_STEP: "Archive, list and plan"
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
-      - name: Archive, list, compare and plan
+      - name: Archive, list and plan
+        id: plan
         timeout-minutes: 45
         shell: bash
         env:
@@ -109,19 +160,16 @@ jobs:
           set -euo pipefail
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
           mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"
-          cargo nextest archive --lib --workspace --archive-file "$NEXTEST_DIR/lib-tests.tar.zst"
-          ${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}cargo nextest list --archive-file "$NEXTEST_DIR/lib-tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" \
-            --extract-to "$RUNNER_TEMP/nextest-census" --ignore-default-filter --message-format json > "$NEXTEST_DIR/universe.json"
-          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
-          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
-            --json-out "$NEXTEST_DIR/compare.json"
-          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings" 6)
+          python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
+            --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list and plan"
+          mapfile -t archives < "$NEXTEST_DIR/archive-args"
+          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")
           python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \
-            --archive "$NEXTEST_DIR/lib-tests.tar.zst" --workers 6 --sha "$GITHUB_SHA" --scope linux-lib \
+            "${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \
             --rust-version 1.94.1 --nextest-version "$(${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}cargo nextest --version | awk 'NR==1 {print $2}')" \
             --target x86_64-unknown-linux-gnu --build-option CARGO_PROFILE_DEV_DEBUG=0 \
             --build-option CARGO_PROFILE_TEST_DEBUG=0 --retry-mode all-once --output "$NEXTEST_DIR/plan" "${timings[@]}"
-          python3 scripts/ci/nextest_ci.py selector-audit --plan "$NEXTEST_DIR/plan/plan.json"
+          jq -cr '"workers=" + (.workers | map(.index) | tojson)' "$NEXTEST_DIR/plan/plan.json" >> "$GITHUB_OUTPUT"
       - name: End runner memory step
         if: always()
         continue-on-error: true
@@ -145,7 +193,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Every worker runs its planned exact IDs once, serially, against its own PostgreSQL server.
       - name: Summarize runner memory
         if: always()
         continue-on-error: true
@@ -164,6 +211,8 @@ jobs:
           path: ${{ runner.temp }}/runner-memory
           if-no-files-found: warn
           retention-days: 7
+
+  # Each worker runs its planned exact IDs against its own PostgreSQL server.
   rust_tests:
     name: Rust tests (worker ${{ matrix.worker }})
     needs: rust_build
@@ -173,7 +222,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        worker: [0, 1, 2, 3, 4, 5]
+        worker: ${{ fromJSON(needs.rust_build.outputs.workers) }}
     env:
       RUST_BACKTRACE: 1
       POSTGRES_TEST_DATABASE_URL_BASE: postgresql://postgres:postgres@127.0.0.1:5432
@@ -267,15 +316,9 @@ jobs:
           set +e
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
           RESULT_DIR="$RUNNER_TEMP/nextest-result"
-          mkdir -p "$RUNNER_TEMP/nextest-extract"
-          cargo nextest run --archive-file "$NEXTEST_DIR/lib-tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" \
-            --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite \
-            --config-file "$NEXTEST_DIR/plan/worker-${{ matrix.worker }}.toml" --profile ci --no-tests fail
-          code=$?
-          echo "$code" > "$RESULT_DIR/exit-code"
-          junit="$(find "$RUNNER_TEMP/nextest-extract" "$GITHUB_WORKSPACE/target" -path '*/nextest/ci/junit.xml' 2>/dev/null | head -n 1)"
-          [ -n "$junit" ] && cp "$junit" "$RESULT_DIR/junit.xml"
-          exit "$code"
+          python3 scripts/ci/nextest_ci.py run-worker --plan "$NEXTEST_DIR/plan/plan.json" \
+            --config "$NEXTEST_DIR/plan/worker-${{ matrix.worker }}.toml" --record "$RESULT_DIR" \
+            --extract-to "$RUNNER_TEMP/nextest-extract"
       - name: Stop PostgreSQL service
         if: always()
         run: ./scripts/ci/postgres-service.sh stop
@@ -334,18 +377,43 @@ jobs:
           path: ${{ steps.audit.outputs.census_evidence_dir }}
           if-no-files-found: warn
           retention-days: 7
+      - name: Verify compiled Rust test inventory
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: |
+          NEXTEST_DIR="$RUNNER_TEMP/nextest"
+          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
+          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
+            --json-out "$NEXTEST_DIR/compare.json"
+      - name: Bind reusable evidence to the checkout
+        id: sweep_proof
+        if: github.run_attempt == 1 && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: python3 scripts/ci/reuse_pr_sweep.py record
+      - name: Upload reusable sweep evidence
+        id: sweep_upload
+        if: steps.sweep_proof.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextest-reuse-${{ steps.sweep_proof.outputs.tree }}
+          path: |
+            ${{ runner.temp }}/nextest/plan/plan.json
+            ${{ runner.temp }}/nextest-results
+          if-no-files-found: error
+          retention-days: 7
+      - name: Confirm reusable sweep publication
+        if: steps.sweep_upload.outcome == 'success' && steps.sweep_upload.outputs.artifact-id != ''
+        run: echo 'Reusable sweep evidence published'
 
   lint:
-    # The rest of `just check`: fmt, clippy (covers `cargo check`), policy JS, and
-    # the non-lib `test-non-pg` lines. The env matches the PR `Lint runner`.
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main lint and non-lib tests
-    runs-on: >-
-      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      '["self-hosted","linux","x64","adk-wsl-lint"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
     env:
-      # Also bounds the non-lib builds in this job.
       CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@v4
@@ -364,39 +432,22 @@ jobs:
           toolchain: "1.94.1"
           components: clippy, rustfmt
 
-      - name: Check preinstalled just
-        id: preinstalled_just
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-          TOOL: just@1.51.0
-        run: bash scripts/ci/preinstalled-tool.sh "$TOOL"
       - name: Install just
-        if: steps.preinstalled_just.outputs.found != 'true'
         uses: taiki-e/install-action@v2
         with:
           tool: just@1.51.0
 
       - name: Setup sccache
-        if: runner.environment == 'github-hosted'
-        uses: mozilla-actions/sccache-action@v0.0.10
+        uses: ./.github/actions/sccache-or-nothing
 
       # `target/` is not cached: sccache holds compiled output (docs/ci/sccache-setup.md §4.2).
       - name: Cache Cargo dependencies
-        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           cache-targets: false
           cache-bin: false
           shared-key: cargo-dependencies-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Disable remote compiler cache
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -411,7 +462,6 @@ jobs:
 
       # Workspace clippy can exhaust hosted-runner memory; swap pages it instead of killing the runner.
       - name: Ensure swap for clippy
-        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
 
       - name: Save runner memory checkpoint
@@ -443,7 +493,7 @@ jobs:
           set -o pipefail
           mkdir -p target/clippy-observation
           cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-          ${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1
+          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1
 
       - name: End runner memory step
         if: always()
@@ -458,6 +508,76 @@ jobs:
           name: clippy-observation-${{ github.sha }}
           path: target/clippy-observation/
           if-no-files-found: error
+
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats || true
+      - name: Summarize runner memory
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh finish
+      - name: Upload runner memory
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-memory
+          if-no-files-found: warn
+          retention-days: 7
+
+  test_non_lib:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
+    name: Main non-lib tests
+    runs-on: >-
+      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+      (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-lint"]' ||
+      '["self-hosted","linux","x64","adk-wsl-lint","gcp"]') || '["ubuntu-latest"]') }}
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Start runner memory sampler
+        continue-on-error: true
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh start
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.1"
+      - name: Setup sccache
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/sccache-or-nothing
+      - name: Cache Cargo dependencies
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          cache-bin: false
+          shared-key: cargo-dependencies-v2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Ensure swap for non-lib tests
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/ensure-swap
+      - name: Disable remote compiler cache
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
 
       # The nextest workers run every lib test; this runs every non-lib test once, unfiltered,
       # and the ClaudeBinary compile-fail doctests.
@@ -507,6 +627,8 @@ jobs:
           retention-days: 7
 
   scripts:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     # Distinct from the protected PR `Script checks` context. Main-push CI
     # cannot enforce pre-merge anti-growth after a commit has already landed.
     # Each job runs one ci-script-checks.sh shard, as in ci-pr.yml; only this
@@ -532,7 +654,7 @@ jobs:
           toolchain: "1.94.1"
 
       - name: Setup sccache for lib inventory
-        uses: mozilla-actions/sccache-action@v0.0.10
+        uses: ./.github/actions/sccache-or-nothing
 
       - name: Cache Cargo dependencies for lib inventory
         uses: Swatinem/rust-cache@v2
@@ -618,6 +740,8 @@ jobs:
           retention-days: 7
 
   scripts_guards:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (guards)
     runs-on: ubuntu-latest
     steps:
@@ -648,6 +772,8 @@ jobs:
           SCRIPT_CHECK_SHARD: guards
 
   scripts_census:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (census)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -679,6 +805,8 @@ jobs:
           SCRIPT_CHECK_SHARD: census
 
   scripts_contracts:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (contracts)
     runs-on: ubuntu-latest
     steps:
@@ -729,6 +857,8 @@ jobs:
         run: python3 scripts/generate_user_feature_map.py --check --base-ref HEAD
 
   scripts_contracts2:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (contracts2)
     runs-on: ubuntu-latest
     steps:

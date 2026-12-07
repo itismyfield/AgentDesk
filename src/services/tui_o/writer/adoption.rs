@@ -357,7 +357,7 @@ struct Turns {
 
 /// What neither Legacy nor O posts: turn ends and the TUI's own bookkeeping. Anything else
 /// may post or start a turn.
-fn quiet(record: &Value) -> bool {
+pub(super) fn quiet(record: &Value) -> bool {
     let field = |value: &Value, key| value.get(key).and_then(Value::as_str).map(str::to_owned);
     let attachment = record.get("attachment").unwrap_or(&Value::Null);
     match field(record, "type").as_deref() {
@@ -859,10 +859,6 @@ impl LegacyView for NoLegacy {
 #[cfg(test)]
 #[path = "adoption_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "late_pin_tests.rs"]
-mod late_pin_tests;
 
 #[cfg(all(test, unix))]
 #[path = "adoption_terminal_tests.rs"]

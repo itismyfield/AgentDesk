@@ -90,6 +90,7 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "adk_engine_lib.rs": "Library root of the `adk-engine` workspace crate; builds the engine modules (policy engine, dispatch, kanban, auto-queue, turn orchestration, services) in place, which the parent re-exports under their old paths.",
     "adk_runtime_lib.rs": "Library root of the `adk-runtime` workspace crate; builds the runtime modules (config, db, logging, the provider/TUI/session services) in place, which the parent re-exports under their old paths.",
     "adk_test_support_lib.rs": "Library root of the `adk-test-support` workspace crate; builds the `test_support` capped waits, serialized runtimes, lock holder records and source lexer in place for dev-dependencies only, which the parent re-exports under `#[cfg(test)]`.",
+    "upper_relay_lib.rs": "Library root of the `adk-upper-relay` workspace crate; builds the relay lib tests that left the root lib-test binary in place under their root module paths, so a moved test keeps its name and only its binary ID changes.",
     "api_caller_observability.rs": "Request-principal classification and uniform log-only API caller attribution records for identity-consuming mutation paths.",
     "bootstrap.rs": "Builds config, database, policy engine, and shared app state before launch.",
     "cli/": "Operator-facing CLI commands, direct API shims, migrations, and Discord send helpers.",
@@ -103,6 +104,7 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "dispatch/": "Dispatch context construction, review metadata, and worktree targeting.",
     "domain/": "Shared pure values and static contracts.",
     "engine/": "QuickJS policy runtime, hook wiring, transition logic, and Rust-JS bridge ops.",
+    "enum_label_macros.rs": "Shared macro that defines enum variants alongside their string labels and generates an exhaustive `as_str` method.",
     "error.rs": "Shared HTTP and policy error type with typed codes and JSON response helpers.",
     "eventbus.rs": "In-process broadcast event bus (history/replay/batching) shared by the WS server layer and background services without a service→server backflow.",
     "github/": "GitHub sync, issue triage, and Definition-of-Done mirroring.",
@@ -1920,12 +1922,11 @@ def replace_generated_block(
 
 def render_architecture_doc() -> str:
     current = read_text(ARCHITECTURE_DOC)
-    src_tree = "\n".join(["```text", *render_ascii_tree(SRC_ROOT), "```"])
     current = replace_generated_block(
         current,
         ARCHITECTURE_SRC_TREE_START,
         ARCHITECTURE_SRC_TREE_END,
-        src_tree,
+        "Run `python3 scripts/generate_inventory_docs.py --src-tree` for the current source tree.",
     )
     return replace_generated_block(
         current,
@@ -2135,7 +2136,7 @@ def write_documents(documents: dict[Path, str], check: bool) -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate deterministic code inventories and ARCHITECTURE.md source snapshots."
+        description="Generate deterministic code inventories or print the current source tree."
     )
     parser.add_argument(
         "--check",
@@ -2146,12 +2147,20 @@ def parse_args() -> argparse.Namespace:
                         help="write only ARCHITECTURE, route and worker tracked inventories")
     parser.add_argument("--sync-giant-docs", action="store_true",
                         help="refresh the measured giant-path block in change-surfaces.md")
-    return parser.parse_args()
+    parser.add_argument("--src-tree", action="store_true",
+                        help="print the current src/ tree to stdout without generating documents")
+    args = parser.parse_args()
+    if args.src_tree and (args.check or args.review_docs_only or args.sync_giant_docs):
+        parser.error("--src-tree cannot be combined with document generation options")
+    return args
 
 
 def main() -> int:
     args = parse_args()
     try:
+        if args.src_tree:
+            print("\n".join(render_ascii_tree(SRC_ROOT)))
+            return 0
         documents = generated_documents()
         if args.review_docs_only:
             documents = {path: content for path, content in documents.items()

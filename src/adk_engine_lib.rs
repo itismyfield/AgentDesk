@@ -6,7 +6,6 @@
 #![deny(clippy::correctness)]
 // The parent's crate-wide style/complexity debt list, carried with the modules it covered.
 #![allow(
-    clippy::absurd_extreme_comparisons,
     clippy::assertions_on_constants,
     clippy::bind_instead_of_map,
     clippy::bool_assert_comparison,
@@ -28,7 +27,6 @@
     clippy::iter_cloned_collect,
     clippy::let_and_return,
     clippy::let_unit_value,
-    clippy::let_underscore_future,
     clippy::manual_clamp,
     clippy::manual_contains,
     clippy::manual_inspect,
@@ -53,7 +51,6 @@
     clippy::nonminimal_bool,
     clippy::obfuscated_if_else,
     clippy::option_as_ref_deref,
-    clippy::overly_complex_bool_expr,
     clippy::print_literal,
     clippy::ptr_arg,
     clippy::question_mark,
@@ -63,7 +60,6 @@
     clippy::redundant_pattern_matching,
     clippy::single_char_add_str,
     clippy::single_match,
-    clippy::suspicious_open_options,
     clippy::trim_split_whitespace,
     clippy::unnecessary_cast,
     clippy::unnecessary_filter_map,
@@ -91,6 +87,9 @@ pub(crate) use adk_runtime::phase_gate;
 pub(crate) use adk_runtime::pipeline;
 pub(crate) use adk_runtime::runtime_layout;
 pub(crate) use adk_runtime::utils;
+
+#[macro_use]
+mod enum_label_macros;
 
 pub mod api_caller_observability;
 pub mod app_state;
@@ -121,7 +120,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
     pub(crate) use adk_runtime::services::observability;
-    pub(crate) use adk_runtime::services::opencode;
     pub(crate) use adk_runtime::services::pane_readiness;
     pub(crate) use adk_runtime::services::pipeline_override;
     pub(crate) use adk_runtime::services::pipeline_routes;
@@ -229,6 +227,82 @@ pub mod services {
         pub mod recovery_known_ids;
         pub mod synthetic_headless_message_id;
         pub mod tmux_error_detect;
+    }
+
+    // Keep the original module paths for tests moved from the root binary.
+    #[cfg(test)]
+    #[path = "."]
+    mod krx_config_tests {
+        #[path = "../logging/auto_queue_tests.rs"]
+        mod auto_queue_tests;
+        #[path = "krx_config_tests/logging_filter_tests.rs"]
+        mod logging_filter_tests;
+        #[cfg(unix)]
+        #[path = "krx_config_tests/tmux_readiness_tests.rs"]
+        mod tmux_readiness_tests;
+    }
+
+    #[cfg(test)]
+    #[path = "."]
+    mod krx_db_b_tests {
+        #[path = "krx_db_b_tests/auto_queue_dispatch_failure_tests.rs"]
+        mod auto_queue_dispatch_failure_tests;
+        #[path = "krx_db_b_tests/auto_queue_entries_tests.rs"]
+        mod auto_queue_entries_tests;
+        #[path = "../db/replay_disposition_tests/compatibility_tests.rs"]
+        mod replay_disposition_compatibility;
+        #[path = "../db/replay_disposition_tests/consumer_tests.rs"]
+        mod replay_disposition_consumer;
+        #[path = "../db/session_observability/background_ordering_pg_tests.rs"]
+        mod session_observability_background_ordering_pg;
+        #[path = "../db/status_check_migration_tests.rs"]
+        mod status_check_migration;
+    }
+
+    #[cfg(test)]
+    #[path = "."]
+    mod krx_db_tests {
+        #[path = "../db/auto_queue/phase_gates/reconcile_phase_gate_pg_tests.rs"]
+        mod auto_queue_reconcile_phase_gate_pg;
+        #[path = "krx_db_tests/dispatched_sessions_authority_tests.rs"]
+        mod dispatched_sessions_authority_tests;
+        #[path = "krx_db_tests/dispatches_outbox_delivery_tests.rs"]
+        mod dispatches_outbox_delivery_tests;
+        #[path = "../db/scheduled_messages/image_lifecycle_tests.rs"]
+        mod scheduled_messages_image_lifecycle;
+        #[path = "../db/server_campaigns/storage_tests.rs"]
+        mod server_campaigns_storage;
+    }
+
+    #[cfg(all(test, unix))]
+    #[path = "."]
+    mod krx_db_unix_tests {
+        #[path = "../db/turns/receipt_tests.rs"]
+        mod turns_receipt;
+    }
+}
+
+#[cfg(test)]
+#[path = "."]
+mod ke_engine_test_host {
+    #[path = "engine/ops/exec_ops/exec_allowlist_tests.rs"]
+    mod exec_allowlist_tests;
+}
+
+#[cfg(all(test, unix))]
+#[path = "."]
+mod ke_services_unix_test_host {
+    #[path = "services/turn_orchestrator/queued_head/v2/owner_tests.rs"]
+    mod queued_head_owner_tests;
+}
+
+#[cfg(test)]
+#[path = "."]
+mod launch {
+    #[path = "."]
+    mod ke_turn_tests {
+        #[path = "services/turn_orchestrator/queued_head/v2/origin_tests.rs"]
+        mod queued_head_v2_origin;
     }
 }
 

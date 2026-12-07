@@ -94,7 +94,6 @@ pub use adk_engine::services::queue;
 pub use adk_engine::services::qwen;
 pub use adk_engine::services::qwen_tmux_wrapper;
 pub(crate) use adk_runtime::services::legacy_body_census;
-pub use adk_runtime::services::opencode;
 pub(crate) use adk_runtime::services::org_catalog;
 pub use adk_runtime::services::pipeline_override;
 pub use adk_runtime::services::pipeline_routes;
@@ -119,6 +118,7 @@ pub use adk_engine::services::scheduled_messages;
 pub(crate) use adk_engine::services::scheduling;
 pub use adk_engine::services::session_activity;
 pub use adk_engine::services::session_resume;
+pub(crate) mod skills_manifest_audit;
 pub use adk_engine::services::slo;
 pub(crate) use adk_engine::services::stale_turn_reconciler;
 #[cfg(test)]
@@ -194,13 +194,9 @@ pub(crate) use adk_runtime::services::turn_summary_line;
 #[cfg(test)]
 pub(crate) mod krx_claude_tests;
 #[cfg(test)]
-mod krx_config_tests;
-#[cfg(test)]
 mod krx_db_b_tests;
 #[cfg(test)]
 pub(crate) mod krx_db_tests;
-#[cfg(all(test, unix))]
-mod krx_db_unix_tests;
 #[cfg(test)]
 mod provider_output_guard_tests;
 

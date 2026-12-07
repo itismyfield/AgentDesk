@@ -1,6 +1,7 @@
-//! Placement may precede restoration only for a real, owned and running writer.
+//! Fresh placement may precede source restoration while this host owns the channel.
 
 use super::*;
+use crate::services::tui_o::writer::resume;
 use std::time::Duration;
 
 pub fn initial_fresh_refusal(channel: u64) -> Option<&'static str> {
@@ -15,6 +16,9 @@ pub fn initial_fresh_refusal(channel: u64) -> Option<&'static str> {
     }
     if *live.stopping.borrow() {
         return Some("stopping");
+    }
+    if live.halted_fresh {
+        return None;
     }
     if live.resumed.has_changed().is_err() {
         return Some("actor_closed");
@@ -82,7 +86,7 @@ pub(super) async fn wait_metadata(
     store: &ChannelStore,
     alarms: &impl AlarmSink,
     stopping: &watch::Receiver<bool>,
-) -> bool {
+) -> Result<bool, &'static str> {
     let channel = store.init().channel;
     let started = tokio::time::Instant::now();
     let grace = BOOT_GATE_GRACE;
@@ -102,7 +106,7 @@ pub(super) async fn wait_metadata(
                 if warned {
                     alarms.halt_cleared(channel);
                 }
-                return true;
+                return Ok(true);
             }
             Some("channel_gate_unready") => {
                 if !pending {
@@ -121,8 +125,7 @@ pub(super) async fn wait_metadata(
                 if pending {
                     alarms.resume_pending(channel, false);
                 }
-                hold(alarms, channel, reason);
-                return false;
+                return Err(reason);
             }
         }
         let delay = if warned {
@@ -141,12 +144,8 @@ pub(super) async fn wait_metadata(
             if clear {
                 alarms.halt_cleared(channel);
             }
-            return false;
+            return Ok(false);
         }
         wait = (wait * 2).min(resume::FIRST_WAIT);
     }
 }
-
-#[cfg(test)]
-#[path = "fresh_input_tests.rs"]
-mod tests;

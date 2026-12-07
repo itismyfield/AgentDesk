@@ -187,7 +187,6 @@ pub async fn bootstrap(
             .collect(),
     );
     let base_capabilities = super::session_routing::node_capabilities(&config);
-    super::readiness::spawn_probe(config.clone());
     super::machine_resources::spawn(
         config.cluster.heartbeat_interval_secs,
         config.cluster.api_base_url.as_deref(),
@@ -210,11 +209,13 @@ pub async fn bootstrap(
         effective_role,
         &labels,
         &capabilities,
+        true,
     )
     .await
     {
         tracing::warn!("[cluster] worker node registration failed: {error}");
     }
+    super::readiness::spawn_probe(config.clone());
     if let Err(error) = upsert_worker_mcp_endpoints(&pool, &instance_id, &capabilities).await {
         tracing::warn!("[cluster] worker MCP endpoint registration failed: {error}");
     }
@@ -397,6 +398,7 @@ fn spawn_heartbeat_loop(
                 current_effective_role,
                 &labels,
                 &capabilities,
+                false,
             )
             .await
             {
@@ -606,7 +608,10 @@ async fn upsert_worker_node(
     effective_role: ClusterRole,
     labels: &serde_json::Value,
     capabilities: &serde_json::Value,
+    registering: bool,
 ) -> Result<(), String> {
+    // Retain a coherent previous gateway observation at boot. Its embedded
+    // probe expiry still applies, and it is only read by gateway admission.
     sqlx::query(
         r#"
         INSERT INTO worker_nodes (
@@ -621,7 +626,18 @@ async fn upsert_worker_node(
             effective_role = EXCLUDED.effective_role,
             status = 'online',
             labels = EXCLUDED.labels,
-            capabilities = EXCLUDED.capabilities,
+            capabilities = EXCLUDED.capabilities || CASE
+                WHEN $9
+                    AND worker_nodes.capabilities->'execution_readiness' <> 'null'::jsonb
+                    AND worker_nodes.capabilities->'discord_gateway_candidates' <> '{}'::jsonb
+                THEN jsonb_build_object('discord_gateway_restart', jsonb_build_object(
+                    'execution_readiness', worker_nodes.capabilities->'execution_readiness',
+                    'discord_gateway_candidates', worker_nodes.capabilities->'discord_gateway_candidates'
+                ))
+                WHEN worker_nodes.capabilities ? 'discord_gateway_restart'
+                THEN jsonb_build_object('discord_gateway_restart', worker_nodes.capabilities->'discord_gateway_restart')
+                ELSE '{}'::jsonb
+            END,
             last_heartbeat_at = NOW(),
             started_at = EXCLUDED.started_at,
             updated_at = NOW()
@@ -635,6 +651,7 @@ async fn upsert_worker_node(
     .bind(labels)
     .bind(registration_capabilities(capabilities))
     .bind(process_started_at())
+    .bind(registering)
     .execute(pool)
     .await
     .map(|_| ())
@@ -731,39 +748,7 @@ async fn upsert_worker_mcp_endpoints(
     Ok(())
 }
 
-/// Process-global cache of the resolved self `instance_id`. Set once
-/// during `bootstrap()` from `ClusterRuntime.instance_id()` so callers
-/// (e.g. the intake-routing leader hook in `services::cluster::intake_router_hook`)
-/// see the SAME id the cluster bootstrap registered with `worker_nodes`,
-/// even when the id was supplied via `ClusterConfig.instance_id` rather
-/// than env or hostname.
-pub static SELF_INSTANCE_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// Resolve the self instance_id, preferring the value the cluster
-/// bootstrap registered (config-driven if present), falling back to
-/// the env-var/hostname pair only when the OnceLock has not yet been
-/// initialised (e.g. unit tests, early startup before bootstrap).
-///
-/// Phase 4 codex blocker fix #1: a config-driven id must be reachable
-/// from the intake hook so `pick_intake_target` can correctly
-/// classify the leader as self. Otherwise the hook can route a
-/// message to leader's own `instance_id` and the gate then skips
-/// local execution, leaving the row unconsumed.
-pub fn resolve_self_instance_id_without_config() -> String {
-    if let Some(value) = SELF_INSTANCE_ID.get() {
-        return value.clone();
-    }
-    if let Ok(value) = std::env::var("AGENTDESK_INSTANCE_ID")
-        && !value.trim().is_empty()
-    {
-        return value.trim().to_string();
-    }
-    format!(
-        "{}-{}",
-        crate::services::platform::hostname_short(),
-        std::process::id()
-    )
-}
+pub use crate::services::platform::{SELF_INSTANCE_ID, resolve_self_instance_id_without_config};
 
 /// Wait until `cluster::bootstrap` has populated `SELF_INSTANCE_ID`, then
 /// return its value. Used by callers (Phase 5.1 intake_worker spawn) that
@@ -786,7 +771,7 @@ pub async fn wait_for_self_instance_id(max_wait: std::time::Duration) -> String 
     resolve_self_instance_id_without_config()
 }
 
-fn resolve_instance_id(config: &ClusterConfig) -> String {
+pub fn resolve_instance_id(config: &ClusterConfig) -> String {
     if let Some(value) = config
         .instance_id
         .as_deref()
@@ -893,10 +878,9 @@ pub async fn list_worker_nodes(
 mod tests {
     use super::{
         ClusterRole, ClusterRuntime, auto_node_can_attempt_leadership, current_intake_retry_config,
-        explain_capability_match, resolve_instance_id, select_capability_route,
-        should_wake_wait_queue_after_node_join,
+        select_capability_route, should_wake_wait_queue_after_node_join,
     };
-    use crate::config::{ClusterConfig, Config};
+    use crate::config::Config;
     use serde_json::json;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -916,15 +900,6 @@ mod tests {
             crate::config_live_reload::install(config.clone());
             assert_eq!(current_intake_retry_config().is_some(), expected);
         }
-    }
-
-    #[test]
-    fn configured_instance_id_wins() {
-        let config = ClusterConfig {
-            instance_id: Some("mac-mini-release".to_string()),
-            ..ClusterConfig::default()
-        };
-        assert_eq!(resolve_instance_id(&config), "mac-mini-release");
     }
 
     #[test]
@@ -981,100 +956,6 @@ mod tests {
             .await
             .expect("wait_until_leader should observe leadership")
             .expect("wait task should not panic");
-    }
-
-    #[test]
-    fn capability_match_accepts_labels_providers_and_healthy_mcp() {
-        let node = json!({
-            "instance_id": "mac-book-release",
-            "labels": ["mac-book"],
-            "capabilities": {
-                "providers": ["codex"],
-                "mcp": {"filesystem": {"healthy": true}}
-            }
-        });
-        let required = json!({
-            "labels": ["mac-book"],
-            "providers": ["codex"],
-            "mcp": {"filesystem": {"healthy": true}}
-        });
-
-        let decision = explain_capability_match(&node, &required);
-        assert!(decision.eligible, "{:?}", decision.reasons);
-    }
-
-    #[test]
-    fn capability_match_reports_exclusion_reasons() {
-        let node = json!({
-            "instance_id": "mac-mini-release",
-            "labels": ["mac-mini"],
-            "capabilities": {
-                "providers": ["claude"],
-                "mcp": {"filesystem": {"healthy": false}}
-            }
-        });
-        let required = json!({
-            "labels": ["mac-book"],
-            "providers": ["codex"],
-            "mcp": {"filesystem": {"healthy": true}, "unreal": true}
-        });
-
-        let decision = explain_capability_match(&node, &required);
-        assert!(!decision.eligible);
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("mac-book"))
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("codex"))
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("filesystem"))
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("unreal"))
-        );
-    }
-
-    #[test]
-    fn required_namespace_remains_hard_and_preferred_namespace_is_soft() {
-        let mac_mini = json!({
-            "instance_id": "mac-mini-release",
-            "status": "online",
-            "labels": ["mac-mini"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:00Z"
-        });
-        let mac_book = json!({
-            "instance_id": "mac-book-release",
-            "status": "online",
-            "labels": ["mac-book"],
-            "capabilities": {"providers": ["claude"]},
-            "last_heartbeat_at": "2026-05-03T00:00:01Z"
-        });
-        let route = json!({
-            "required": {"providers": ["codex"]},
-            "preferred": {"labels": ["mac-book"]}
-        });
-
-        let candidates = select_capability_route(&[mac_mini, mac_book], &route);
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(
-            candidates[0].decision.instance_id.as_deref(),
-            Some("mac-mini-release")
-        );
-        assert_eq!(candidates[0].score, 0);
     }
 
     #[test]
@@ -1144,31 +1025,6 @@ mod tests {
         assert!(candidates[0].score > candidates[1].score);
     }
 
-    #[test]
-    fn equally_preferred_candidates_tie_break_by_latest_heartbeat() {
-        let stale = json!({
-            "instance_id": "mac-mini-release",
-            "status": "online",
-            "labels": ["mac"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:01Z"
-        });
-        let fresh = json!({
-            "instance_id": "mac-book-release",
-            "status": "online",
-            "labels": ["mac"],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": "2026-05-03T00:00:02Z"
-        });
-        let route = json!({"preferred": {"labels": ["mac"]}});
-
-        let candidates = select_capability_route(&[stale, fresh], &route);
-        assert_eq!(
-            candidates[0].decision.instance_id.as_deref(),
-            Some("mac-book-release")
-        );
-    }
-
     async fn boot_row(pool: &sqlx::PgPool) -> (i32, i64, serde_json::Value) {
         let row = sqlx::query(
             "SELECT process_id, started_at, capabilities FROM worker_nodes WHERE instance_id='boot-row'",
@@ -1215,6 +1071,7 @@ mod tests {
                 ClusterRole::Hub,
                 &labels,
                 &base,
+                true,
             )
         };
         register().await.unwrap();

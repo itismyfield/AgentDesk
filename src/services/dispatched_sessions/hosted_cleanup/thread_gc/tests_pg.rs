@@ -280,3 +280,52 @@ async fn thread_gc_keeps_unknown_host_and_probe_failure_before_delete_pg() {
     db.drop().await;
     drop(root_guard);
 }
+
+#[tokio::test]
+async fn gc_stale_fixed_working_sessions_db_pg_preserves_provider_selectors() {
+    use crate::db::dispatched_sessions::selector_cleanup_tests::{
+        TestPostgresDb, assert_cleanup_preserved_selectors, seed_session_with_selectors,
+        session_state,
+    };
+    use crate::services::session_host::{
+        HostLiveness, HostSessionRef, test_support::InjectedLivenessGuard as Guard,
+    };
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    let host = crate::services::platform::session_host_label();
+    let orphan_key = format!("claude/selector-gc/{host}:selector-gc-stale");
+    let remote_key = "claude/selector-gc/remote-selector-gc:selector-gc-remote";
+    let live_key = format!("claude/selector-gc/{host}:selector-gc-live");
+    for (key, dispatch) in [
+        (&*orphan_key, "dispatch-gc-orphan"),
+        (remote_key, "dispatch-gc-remote"),
+        (&*live_key, "dispatch-gc-live"),
+    ] {
+        seed_session_with_selectors(&pool, key, "turn_active", Some(dispatch)).await;
+        sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
+            .bind(dispatch)
+            .execute(&pool)
+            .await
+            .expect("seed dispatch");
+    }
+    let t = HostSessionRef::tmux;
+    let _o = Guard::set(t("selector-gc-stale"), HostLiveness::DeadOrAbsent);
+    let _l = Guard::set(t("selector-gc-live"), HostLiveness::Live);
+    let cleared = super::gc_stale_fixed_working_sessions_filtered_pg(&pool, |_, _| true).await;
+    assert_cleanup_preserved_selectors(&pool, &orphan_key).await;
+    let remote = session_state(&pool, remote_key).await;
+    let live = session_state(&pool, &live_key).await;
+    let dispatches: Vec<String> = sqlx::query_scalar(
+        "SELECT status FROM task_dispatches WHERE id LIKE 'dispatch-gc-%' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("load dispatches");
+    pool.close().await;
+    pg_db.drop().await;
+    for (s, d) in [(remote, "dispatch-gc-remote"), (live, "dispatch-gc-live")] {
+        assert_eq!((&*s.0, s.1.as_deref()), ("turn_active", Some(d)));
+    }
+    assert_eq!(dispatches, ["dispatched", "failed", "dispatched"]);
+    assert_eq!(cleared, 1);
+}

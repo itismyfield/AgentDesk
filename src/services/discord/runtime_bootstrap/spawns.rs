@@ -1,9 +1,7 @@
 use super::*;
 
 #[cfg(test)]
-use super::deferred_restart::{
-    DeferredRestartCancellationGuard, begin_deferred_restart, restore_foreign_disposed_marker,
-};
+use super::deferred_restart::{DeferredRestartCancellationGuard, begin_deferred_restart};
 use super::deferred_restart::{
     commit_deferred_restart_sentinel, finish_deferred_restart, handoff_superseded_restart,
     identity_safe_dispose_restart_marker, prepare_deferred_restart, restart_commit_is_proven,
@@ -11,88 +9,217 @@ use super::deferred_restart::{
 };
 #[cfg(test)]
 use super::gateway_lease_recovery::{TerminalProof, terminal_proof};
+#[cfg(unix)]
+use crate::logging::observation::Change;
+#[cfg(unix)]
+use health::reachability::observation::{self, ReachabilityObservationState};
 
 #[cfg(unix)]
-use crate::logging::observation::{Change, Observations};
-#[cfg(unix)]
-use std::sync::LazyLock;
+type WatcherCancel = Arc<std::sync::atomic::AtomicBool>;
 
 #[cfg(unix)]
-#[derive(Clone, PartialEq, Eq)]
-enum ReachabilityLogState {
-    Waiting,
-    Unavailable(String),
-    Available,
-}
-
-#[cfg(unix)]
-impl ReachabilityLogState {
-    fn unavailable(reason: impl std::fmt::Debug) -> Self {
-        Self::Unavailable(format!("{reason:?}"))
-    }
-}
-
-#[cfg(unix)]
-fn log_reachability_observation(
-    provider: &ProviderKind,
-    channel_id: u64,
-    session: &str,
-    state: ReachabilityLogState,
-) {
-    type Watcher = (ProviderKind, u64, String);
-    static OBSERVATIONS: LazyLock<Observations<Watcher, ReachabilityLogState>> =
-        LazyLock::new(Observations::default);
-    let change = OBSERVATIONS.record(
-        (provider.clone(), channel_id, session.to_owned()),
-        state.clone(),
-    );
-    match state {
-        ReachabilityLogState::Unavailable(reason) => adk_runtime::log_observation!(
-            change,
-            WARN,
-            target: module_path!(),
-            provider = provider.as_str(),
-            channel_id,
-            %reason,
-            "reachability observation unavailable; provider runtime continues"
-        ),
-        ReachabilityLogState::Available if change == Change::Changed => tracing::info!(
-            provider = provider.as_str(),
-            channel_id,
-            "reachability observation available again"
-        ),
-        _ => {}
-    }
+struct ReachabilityWatcherCapture {
+    binding: tmux_watcher_registry::TmuxWatcherBinding,
+    cancel: Option<WatcherCancel>,
+    snapshot: Option<observation::WatcherIncarnationCapture>,
 }
 
 #[cfg(unix)]
 fn capture_reachability_watcher_incarnation(
-    shared: &SharedData,
+    watchers: &TmuxWatcherRegistry,
     tmux_session_name: &str,
-) -> Option<(
-    crate::services::discord::tmux_watcher_registry::TmuxWatcherBinding,
-    Option<health::reachability::observation::WatcherIncarnationCapture>,
-)> {
+) -> Option<ReachabilityWatcherCapture> {
     // Reuse the registry's existing handoff mutex so the binding identity,
     // generation, and spawn nonce are captured from one live watcher view.
     let _registry_guard =
         crate::services::discord::tmux_watcher_registry::lock_tmux_watcher_registry();
-    let channel = shared
-        .tmux_watchers
-        .owner_channel_for_tmux_session(tmux_session_name)?;
-    let binding = shared.tmux_watchers.channel_binding(&channel)?;
+    let channel = watchers.owner_channel_for_tmux_session(tmux_session_name)?;
+    let binding = watchers.channel_binding(&channel)?;
     if binding.tmux_session_name != tmux_session_name {
         return None;
     }
+    let cancel = watchers
+        .by_tmux_session
+        .get(tmux_session_name)
+        .map(|handle| Arc::clone(&handle.cancel));
     let snapshot = binding.output_path.as_deref().map(|transcript_path| {
-        health::reachability::observation::capture_watcher_incarnation(
+        observation::capture_watcher_incarnation(
             std::path::Path::new(transcript_path),
             &binding.tmux_session_name,
             outbound::delivery_record::current_generation_mtime_ns(&binding.tmux_session_name),
             tmux::execution_identity::capture_spawn_nonce(&binding.tmux_session_name),
         )
     });
-    Some((binding, snapshot))
+    Some(ReachabilityWatcherCapture {
+        binding,
+        cancel,
+        snapshot,
+    })
+}
+
+#[cfg(unix)]
+#[derive(Clone, PartialEq, Eq)]
+enum ReachabilityObservationFailure {
+    MissingTranscript,
+    MissingLedgerPath,
+    /// Debug-rendered reason; this wiring may not name the verdict module.
+    Unknown(String),
+}
+
+#[cfg(unix)]
+type ReachabilityObservationFailures =
+    std::collections::HashMap<ChannelId, (Option<WatcherCancel>, ReachabilityObservationFailure)>;
+
+#[cfg(unix)]
+fn warn_reachability_failure(
+    failures: &mut ReachabilityObservationFailures,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    cancel: Option<WatcherCancel>,
+    failure: ReachabilityObservationFailure,
+) {
+    // The registry uses the cancel token's allocation to identify a watcher generation.
+    // A repeated failure on the same generation stays visible at DEBUG only.
+    let change = if failures.get(&channel).is_some_and(|(previous, reason)| {
+        previous.as_ref().map(Arc::as_ptr) == cancel.as_ref().map(Arc::as_ptr) && *reason == failure
+    }) {
+        Change::Repeated
+    } else {
+        Change::Changed
+    };
+    failures.insert(channel, (cancel, failure.clone()));
+    let provider = provider.as_str();
+    let channel_id = channel.get();
+    match failure {
+        ReachabilityObservationFailure::MissingTranscript => {
+            adk_runtime::log_observation!(
+                change,
+                WARN,
+                target: module_path!(),
+                provider,
+                channel_id,
+                "reachability observation has no watcher transcript"
+            );
+        }
+        ReachabilityObservationFailure::MissingLedgerPath => {
+            adk_runtime::log_observation!(
+                change,
+                WARN,
+                target: module_path!(),
+                provider,
+                channel_id,
+                "reachability observation has no runtime ledger path"
+            );
+        }
+        ReachabilityObservationFailure::Unknown(reason) => {
+            adk_runtime::log_observation!(
+                change,
+                WARN,
+                target: module_path!(),
+                provider,
+                channel_id,
+                %reason,
+                "reachability observation unavailable; provider runtime continues"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+fn log_reachability_recovered(
+    failures: &mut ReachabilityObservationFailures,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) {
+    if failures.remove(&channel).is_some() {
+        tracing::info!(
+            provider = provider.as_str(),
+            channel_id = channel.get(),
+            "reachability observation available again"
+        );
+    }
+}
+
+#[cfg(unix)]
+fn observe_reachability_watcher(
+    watchers: &TmuxWatcherRegistry,
+    provider: &ProviderKind,
+    capture: ReachabilityWatcherCapture,
+    failures: &mut ReachabilityObservationFailures,
+) {
+    let ReachabilityWatcherCapture {
+        binding,
+        cancel,
+        snapshot,
+    } = capture;
+    let channel = binding.owner_channel_id;
+    let observe = || {
+        use ReachabilityObservationFailure::*;
+        let snapshot = snapshot.ok_or(MissingTranscript)?;
+        let ledger_path = health::reachability::ledger::ledger_path(provider, channel.get())
+            .ok_or(MissingLedgerPath)?;
+        let snapshot = snapshot.map_err(|reason| Unknown(format!("{reason:?}")))?;
+        let observed_at_epoch_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        Ok(observation::observe_channel_at(
+            &ledger_path,
+            snapshot,
+            observed_at_epoch_ms,
+            || {
+                capture_reachability_watcher_incarnation(watchers, &binding.tmux_session_name)
+                    .and_then(|capture| capture.snapshot.and_then(Result::ok))
+            },
+        ))
+    };
+    match observe() {
+        Ok(ReachabilityObservationState::Bootstrapped) => {
+            log_reachability_recovered(failures, provider, channel);
+            tracing::debug!(
+                provider = provider.as_str(),
+                channel_id = channel.get(),
+                "reachability observation bootstrapped"
+            );
+        }
+        Ok(ReachabilityObservationState::Recorded {
+            commit,
+            unknown_reason,
+        }) => {
+            log_reachability_recovered(failures, provider, channel);
+            tracing::debug!(
+                provider = provider.as_str(),
+                channel_id = channel.get(),
+                obligations_appended = commit.obligations_appended,
+                extinctions = commit.extinctions.len(),
+                ?unknown_reason,
+                "reachability observation recorded"
+            );
+        }
+        Ok(ReachabilityObservationState::SkippedStaleIncarnation { .. }) => {}
+        Ok(ReachabilityObservationState::Unknown { reason }) => {
+            warn_reachability_failure(
+                failures,
+                provider,
+                channel,
+                cancel,
+                ReachabilityObservationFailure::Unknown(format!("{reason:?}")),
+            );
+        }
+        Err(failure) => warn_reachability_failure(failures, provider, channel, cancel, failure),
+    }
+}
+
+#[cfg(unix)]
+fn observe_reachability_tick(
+    watchers: &TmuxWatcherRegistry,
+    provider: &ProviderKind,
+    sessions: Vec<String>,
+    failures: &mut ReachabilityObservationFailures,
+) {
+    for session in sessions {
+        if let Some(capture) = capture_reachability_watcher_incarnation(watchers, &session) {
+            observe_reachability_watcher(watchers, provider, capture, failures);
+        }
+    }
+    failures.retain(|channel, _| watchers.channel_binding(channel).is_some());
 }
 
 /// Observe every canonical watcher binding on the stall-watchdog cadence.
@@ -109,9 +236,9 @@ pub(super) fn run_bot_spawn_reachability_observation(
     let provider = provider_for_setup.clone();
     let name = format!("{}:reachability_observation", provider.as_str());
     crate::services::resident_loops::spawn_resident(name, async move {
-        let cadence = std::time::Duration::from_secs(
-            health::reachability::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS,
-        );
+        let cadence =
+            std::time::Duration::from_secs(observation::REACHABILITY_OBSERVATION_INTERVAL_SECS);
+        let failures = Arc::new(std::sync::Mutex::new(ReachabilityObservationFailures::new()));
         loop {
             tokio::time::sleep(cadence).await;
 
@@ -124,95 +251,18 @@ pub(super) fn run_bot_spawn_reachability_observation(
                 .collect();
             let provider_for_tick = provider.clone();
             let shared_for_tick = shared.clone();
+            let failures_for_tick = Arc::clone(&failures);
 
             let tick = tokio::task::spawn_blocking(move || {
-                for session in sessions {
-                    let Some((binding, snapshot)) = capture_reachability_watcher_incarnation(
-                        &shared_for_tick,
-                        &session,
-                    ) else {
-                        continue;
-                    };
-                    let log_observation = |state| {
-                        log_reachability_observation(
-                            &provider_for_tick, binding.owner_channel_id.get(), &session, state,
-                        );
-                    };
-                    if binding.output_path.is_none() {
-                        log_observation(ReachabilityLogState::Waiting);
-                        tracing::warn!(
-                            provider = provider_for_tick.as_str(),
-                            channel_id = binding.owner_channel_id.get(),
-                            "reachability observation has no watcher transcript"
-                        );
-                        continue;
-                    }
-                    let Some(ledger_path) = health::reachability::ledger::ledger_path(
-                        &provider_for_tick,
-                        binding.owner_channel_id.get(),
-                    ) else {
-                        log_observation(ReachabilityLogState::Waiting);
-                        tracing::warn!(
-                            provider = provider_for_tick.as_str(),
-                            channel_id = binding.owner_channel_id.get(),
-                            "reachability observation has no runtime ledger path"
-                        );
-                        continue;
-                    };
-                    let snapshot = match snapshot.expect("output path checked above") {
-                        Ok(snapshot) => snapshot,
-                        Err(reason) => {
-                            log_observation(ReachabilityLogState::unavailable(reason));
-                            continue;
-                        }
-                    };
-                    let observed_at_epoch_ms =
-                        chrono::Utc::now().timestamp_millis().max(0) as u64;
-                    let session_for_revalidation = binding.tmux_session_name.clone();
-                    let state = health::reachability::observation::observe_channel_at(
-                        &ledger_path,
-                        snapshot,
-                        observed_at_epoch_ms,
-                        || {
-                            capture_reachability_watcher_incarnation(
-                                &shared_for_tick,
-                                &session_for_revalidation,
-                            )
-                            .and_then(|(_, snapshot)| snapshot.and_then(Result::ok))
-                        },
-                    );
-
-                    match state {
-                        health::reachability::observation::ReachabilityObservationState::Bootstrapped => {
-                            log_observation(ReachabilityLogState::Available);
-                            tracing::debug!(
-                                provider = provider_for_tick.as_str(),
-                                channel_id = binding.owner_channel_id.get(),
-                                "reachability observation bootstrapped"
-                            );
-                        }
-                        health::reachability::observation::ReachabilityObservationState::Recorded {
-                            commit,
-                            unknown_reason,
-                        } => {
-                            log_observation(ReachabilityLogState::Available);
-                            tracing::debug!(
-                                provider = provider_for_tick.as_str(),
-                                channel_id = binding.owner_channel_id.get(),
-                                obligations_appended = commit.obligations_appended,
-                                extinctions = commit.extinctions.len(),
-                                ?unknown_reason,
-                                "reachability observation recorded"
-                            );
-                        }
-                        health::reachability::observation::ReachabilityObservationState::SkippedStaleIncarnation { .. } => {}
-                        health::reachability::observation::ReachabilityObservationState::Unknown {
-                            reason,
-                        } => {
-                            log_observation(ReachabilityLogState::unavailable(reason));
-                        }
-                    }
-                }
+                let mut failures = failures_for_tick
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                observe_reachability_tick(
+                    &shared_for_tick.tmux_watchers,
+                    &provider_for_tick,
+                    sessions,
+                    &mut failures,
+                );
             })
             .await;
             if let Err(error) = tick {
@@ -669,3 +719,106 @@ pub(super) fn run_bot_spawn_queue_exit_clear_retry(shared: &Arc<SharedData>) {
 mod tests;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use tests::carried_restart_marked;
+
+#[cfg(all(test, unix))]
+mod reachability_tests {
+    use std::fs;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tracing_subscriber::{Layer, layer::SubscriberExt};
+
+    use super::*;
+
+    struct WarningCount(Arc<AtomicUsize>);
+
+    impl<S: tracing::Subscriber> Layer<S> for WarningCount {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let metadata = event.metadata();
+            if *metadata.level() == tracing::Level::WARN
+                && metadata.target().ends_with("::runtime_bootstrap::spawns")
+            {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[test]
+    fn warnings_follow_failures_and_recovery_per_watcher() {
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            root.path(),
+        );
+        let watchers = TmuxWatcherRegistry::new_with_coords(Arc::default());
+        let register = |channel, session: &str, transcript: &Path| {
+            watchers.insert(
+                channel,
+                TmuxWatcherHandle {
+                    tmux_session_name: session.into(),
+                    output_path: transcript.to_str().unwrap().into(),
+                    paused: Arc::default(),
+                    resume_offset: Arc::default(),
+                    cancel: Arc::default(),
+                    pause_epoch: Arc::default(),
+                    turn_delivered: Arc::default(),
+                    last_heartbeat_ts_ms: Arc::default(),
+                },
+            );
+        };
+        let first = ChannelId::new(6_449_001);
+        let session = "reachability-warnings-first";
+        let transcript = root.path().join("first.jsonl");
+        register(first, session, &transcript);
+        let provider = ProviderKind::Codex;
+        let ledger = health::reachability::ledger::ledger_path(&provider, first.get()).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        crate::logging::test_capture::pin_callsite_interest();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(WarningCount(Arc::clone(&count))),
+        );
+        let mut failures = ReachabilityObservationFailures::new();
+        let mut tick = |expected| {
+            let sessions = watchers.iter().map(|entry| entry.key().clone()).collect();
+            observe_reachability_tick(&watchers, &provider, sessions, &mut failures);
+            assert_eq!(count.load(Ordering::Relaxed), expected);
+        };
+
+        for _ in 0..3 {
+            tick(1);
+        }
+        register(
+            ChannelId::new(6_449_002),
+            "reachability-warnings-second",
+            &root.path().join("second.jsonl"),
+        );
+        tick(2);
+        tick(2);
+
+        let generation = crate::services::tmux_common::session_temp_path(session, "generation");
+        fs::create_dir_all(Path::new(&generation).parent().unwrap()).unwrap();
+        fs::write(generation, "1").unwrap();
+        fs::write(&transcript, "").unwrap();
+        fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        fs::write(&ledger, "malformed").unwrap();
+        tick(3);
+        tick(3);
+
+        fs::remove_file(&ledger).unwrap();
+        tick(3);
+        assert!(health::reachability::ledger::read_ledger_at(&ledger).is_some());
+        fs::write(&ledger, "malformed").unwrap();
+        tick(4);
+        tick(4);
+
+        assert!(watchers.remove(&first).is_some());
+        register(first, session, &transcript);
+        tick(5);
+        tick(5);
+    }
+}

@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::agy_acp;
+use crate::services::agy_acp::plan::{Driver, ExecutionPlan};
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::router::TurnKind;
 use crate::services::imsg_reply::agy_input;
@@ -17,6 +18,7 @@ use crate::services::stream_json_cli::{
 };
 use crate::services::tui_o::store::agy_spool::{AgyReservation, AgySpool, ImessageSource};
 
+use super::super::provider_isolation::ROUTINE_EXECUTION_MODE;
 use super::StreamingTurn;
 
 #[derive(Clone)]
@@ -48,7 +50,10 @@ impl AgyForeground {
     ) {
         if let Some(claim) = agy_input::claimed() {
             state.agy_imessage_source_sha256 = Some(claim.source.digest().to_string());
-            state.input_origin_ids = vec![claim.guid];
+            state
+                .input_origin_ids
+                .retain(|id| crate::services::agents::origin_metadata::is_receipt_reference(id));
+            state.input_origin_ids.push(claim.guid);
             state.logical_channel_id = Some(claim.selection.logical_channel);
         }
     }
@@ -194,7 +199,7 @@ fn execute_request(
     request: ProviderTurnRequest,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
-    if acp_selected(dialect, turn)
+    if execution_plan(dialect, turn).driver == Driver::Acp
         && let Some(input) = &turn.agy_foreground
     {
         // ACP never resumes the `-p` conversation; the shared session value passes through untouched.
@@ -218,13 +223,25 @@ fn execute_request(
     {
         return agy::execute_recorded(request, sender, &mut spool);
     }
+    if matches!(dialect, StreamJsonDialectId::Agy)
+        && crate::services::platform::active_provider_context(turn.provider.as_str()).is_some_and(
+            |context| context.execution_mode.as_deref() == Some(ROUTINE_EXECUTION_MODE),
+        )
+    {
+        return agy::execute_routine(request, sender);
+    }
     execute_streaming(dialect, request, sender)
 }
 
-/// The boot-time switch is read first, so a turn that stays on `-p` locks or spawns nothing extra.
-fn acp_selected(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> bool {
-    agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
-        && matches!(dialect, StreamJsonDialectId::Agy)
+/// The turn's execution plan at the adapter boundary. The boot-time switch is read first, so a
+/// turn that stays on `-p` locks or spawns nothing extra; no recorded host is offered here yet.
+fn execution_plan(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> ExecutionPlan {
+    let enabled = agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+    ExecutionPlan::select(enabled, enabled && acp_eligible(dialect, turn), None)
+}
+
+fn acp_eligible(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> bool {
+    matches!(dialect, StreamJsonDialectId::Agy)
         && *turn.provider == ProviderKind::Antigravity
         && turn.registration_origin == Some(false)
         && turn.dispatch_type.is_none()

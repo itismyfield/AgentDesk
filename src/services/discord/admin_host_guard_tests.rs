@@ -192,7 +192,15 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
         assert!(refused, "{case:?}: {reset:?}");
         let pending = &shared.overrides.model_session_reset_pending;
         pending.insert(channel);
-        reset_provider_session_if_pending(&http, &shared, &provider, channel, channel).await;
+        let discord = Recorder::start().await;
+        reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
+            .await;
+        let notices = discord.take();
+        assert_eq!(notices.len(), 1, "{case:?}: {notices:?}");
+        assert!(
+            !notices[0].contains("model session reset pending"),
+            "{notices:?}"
+        );
         assert!(
             pending.contains(&channel),
             "{case:?}: the pending reset is kept"
@@ -1079,7 +1087,7 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
     let shared = shared_on(&pool).await;
     let api = Recorder::start().await;
     crate::services::discord::internal_api::init(api.port, None);
-    let (provider, http) = (ProviderKind::OpenCode, Arc::new(Http::new("")));
+    let (provider, http) = (ProviderKind::Grok, Arc::new(Http::new("")));
     assert!(!provider.uses_managed_tmux_backend());
     let channel = ChannelId::new(1_479_671_302_387_077_000);
     let _hosts = crate::config::session_hosts::force_for_test(

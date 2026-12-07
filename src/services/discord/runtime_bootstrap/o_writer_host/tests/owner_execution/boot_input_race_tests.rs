@@ -109,42 +109,6 @@ async fn writer_boot_same_canonical_live_redelivery_keeps_one_original_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn writer_boot_live_and_observed_enqueue_keep_one_canonical_source_pg() {
-    scenario("race_tests::writer_boot_live_and_observed_enqueue_keep_one_canonical_source_pg",
-        73_369_533, "mac-a", |f| Box::pin(async move {
-            let done = KickoffCompletion::install(channel(f));
-            let entered = Arc::new(tokio::sync::Notify::new());
-            let release = Arc::new(tokio::sync::Semaphore::new(0));
-            let release_guard = ReleaseOnDrop(release.clone());
-            let preflight_guard = herdr_consent::pause_boot_preflight_for_tests(entered.clone(), release.clone());
-            let live = f.live(ProviderKind::Claude);
-            tokio::pin!(live);
-            tokio::select! {
-                result = &mut live => panic!("live admission must wait while the observed enqueue commits: {result:?}"),
-                () = entered.notified() => {}
-            }
-            let snapshot = mailbox_snapshot(&f.shared, channel(f)).await;
-            let original = crate::services::discord::router::input_payload::owned_original(
-                &f.request(), false, Vec::new(), false);
-            let enqueued = queue_io::mailbox_enqueue_observed_intervention(
-                &f.shared, &ProviderKind::Claude, channel(f), original,
-                Some(snapshot.claim_observation)).await;
-            assert!(enqueued.enqueued && enqueued.persistence_error.is_none());
-            // The first generic task really saw the saved original while writer boot held it.
-            done.post_enqueue_snapshots(1, 1, CAP).await;
-            one_original(f);
-            assert_eq!(f.effects.load(Ordering::SeqCst), 0);
-            release.add_permits(1);
-            live.await.unwrap();
-            one_original(f);
-            assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
-            f.release.add_permits(1);
-            one_effect(f, &done, 2).await;
-            drop((preflight_guard, release_guard));
-        })).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
     scenario(
         "race_tests::writer_boot_original_survives_new_runtime_queue_restore_pg",

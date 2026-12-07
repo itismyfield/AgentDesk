@@ -3,7 +3,7 @@ pub(in crate::services::discord) use super::handoff_fixture_test_support::{
 };
 use super::*;
 use crate::services::discord::inflight::{GuardedSaveOutcome, save_inflight_state};
-#[cfg(unix)]
+
 #[tokio::test]
 async fn transient_runtime_stamp_io_error_restores_local_and_requeues_exact_handoff() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -60,6 +60,7 @@ async fn transient_runtime_stamp_io_error_restores_local_and_requeues_exact_hand
         serde_json::to_value(&baseline).unwrap(),
         "transient stamp failure must restore the exact pre-mutation local snapshot"
     );
+    assert_eq!(state.request_owner_user_id, 42_001);
 }
 
 async fn assert_reowned_watcher_handoff_has_no_side_effects(

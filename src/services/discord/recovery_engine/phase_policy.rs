@@ -148,6 +148,8 @@ mod tests {
     use super::*;
     use crate::services::provider::ProviderKind;
 
+    const SYNTHETIC_REQUEST_OWNER_USER_ID: u64 = 8_476_001;
+
     #[test]
     fn ownerless_live_inflight_with_partial_response_can_reattach_watcher() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -155,9 +157,9 @@ mod tests {
 
         let mut state = inflight::InflightTurnState::new(
             ProviderKind::Codex,
-            1_479_671_301_387_059_200,
+            4_000_000_000_008_477_400,
             Some("adk-cdx".to_string()),
-            343_742_347_365_974_026,
+            SYNTHETIC_REQUEST_OWNER_USER_ID,
             1_518_710_986_180_137_051,
             1_518_719_883_708_207_285,
             "diagnose relay".to_string(),
@@ -175,6 +177,10 @@ mod tests {
             recovery_phase_for_existing_inflight_rebind(&state),
             RecoveryPhase::InflightRestore,
             "relay recovery must be able to reattach a watcher to a real live inflight whose watcher owner was lost"
+        );
+        assert!(
+            state.request_owner_user_id == SYNTHETIC_REQUEST_OWNER_USER_ID,
+            "reattach fixture must use the synthetic request owner"
         );
     }
 }

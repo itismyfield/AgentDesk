@@ -1,6 +1,75 @@
+use super::discord_checks::discord_bot_check_from_health;
+use super::report_assembly::build_report;
 use super::*;
 use CheckStatus::{Fail, Pass, Warn};
 use stale_mailbox_repair::apply_stale_mailbox_fixes_with_post;
+
+#[test]
+fn optional_connector_checks_keep_doctor_contract() {
+    use super::optional_connector_checks::optional_connector_check;
+    use crate::services::operator_connectors::{OptionalConnectorState, OptionalConnectorStatus};
+
+    let prompts_setup = "Set AGENTDESK_OBSIDIAN_AGENTS_SRC to an existing directory.";
+    let missing_config = optional_connector_check(OptionalConnectorStatus {
+        id: "obsidian_agent_prompts",
+        name: "Obsidian agent prompts",
+        state: OptionalConnectorState::MissingConfig,
+        optional: true,
+        env_var: "AGENTDESK_OBSIDIAN_AGENTS_SRC",
+        source: None,
+        reason: Some("home_unavailable"),
+        detail: "state=missing_config reason=home_unavailable".into(),
+        setup_actions: vec![prompts_setup.into()],
+        capabilities: vec!["obsidian_agent_prompts"],
+    });
+    let evidence = json!({
+        "connector": "obsidian_agent_prompts",
+        "state": "missing_config",
+        "source": null,
+        "reason": "home_unavailable",
+        "optional": true,
+        "env_var": "AGENTDESK_OBSIDIAN_AGENTS_SRC",
+        "capabilities": ["obsidian_agent_prompts"],
+        "setup_actions": [prompts_setup],
+    });
+    assert_eq!(missing_config.status, Pass);
+    assert_eq!(missing_config.id, "optional_obsidian_agents");
+    assert_eq!(missing_config.evidence, Some(evidence));
+    assert!(missing_config.guidance.is_none());
+    assert!(missing_config.next_steps.is_empty());
+
+    let path = "/missing/obsidian-skills";
+    let skills_setup = "Create the configured directory: /missing/obsidian-skills";
+    let missing_path = optional_connector_check(OptionalConnectorStatus {
+        id: "obsidian_skill_root",
+        name: "Obsidian skill root",
+        state: OptionalConnectorState::MissingPath,
+        optional: true,
+        env_var: "AGENTDESK_OBSIDIAN_SKILL_ROOT",
+        source: Some(path.into()),
+        reason: Some("missing_path"),
+        detail: "state=missing_path reason=missing_path".into(),
+        setup_actions: vec![skills_setup.into()],
+        capabilities: vec!["obsidian_skill_root"],
+    });
+    let evidence = json!({
+        "connector": "obsidian_skill_root",
+        "state": "missing_path",
+        "source": path,
+        "reason": "missing_path",
+        "optional": true,
+        "env_var": "AGENTDESK_OBSIDIAN_SKILL_ROOT",
+        "capabilities": ["obsidian_skill_root"],
+        "setup_actions": [skills_setup],
+    });
+    let guidance = "AGENTDESK_OBSIDIAN_SKILL_ROOT is not ready (state=missing_path). Core runtime can continue, but connector-backed routines stay disabled until setup is fixed.";
+    assert_eq!(missing_path.status, Warn);
+    assert_eq!(missing_path.id, "optional_obsidian_skill_root");
+    assert_eq!(missing_path.path.as_deref(), Some(path));
+    assert_eq!(missing_path.evidence, Some(evidence));
+    assert_eq!(missing_path.guidance.as_deref(), Some(guidance));
+    assert_eq!(missing_path.next_steps, [skills_setup]);
+}
 
 fn fixture() -> Value {
     json!({"status":"healthy", "degraded_reasons":[], "global_active":0,
@@ -17,6 +86,64 @@ fn snapshot(body: Value) -> HealthSnapshot {
         body: Some(body),
         error: None,
     }
+}
+
+#[test]
+fn provider_bindings_module_preserves_health_evidence() {
+    let cfg = config::Config::default();
+    let health = snapshot(json!({
+        "providers": [
+            {"name": "slack", "connected": false},
+            {"name": "discord", "connected": true},
+            {"name": "slack", "connected": false},
+            {"name": "discord", "connected": false},
+        ]
+    }));
+
+    let check = super::provider_bindings::check_provider_bindings(&cfg, &health);
+
+    assert_eq!(check.id, "provider_bindings");
+    assert_eq!(check.status, Warn);
+    assert_eq!(check.severity, Severity::Warning);
+    assert_eq!(
+        check.evidence,
+        Some(json!({
+            "bindings": [],
+            "duplicate_providers": ["discordx2", "slackx2"],
+            "disconnected_providers": ["discord", "slack"],
+            "missing_channels": [],
+            "missing_runtime_providers": [],
+            "missing_auth_hints": [],
+        }))
+    );
+}
+
+#[test]
+fn qwen_checks_keep_doctor_contract() {
+    let temp = tempfile::tempdir().unwrap();
+    let defaults_path = temp.path().join("settings.json");
+    fs::write(&defaults_path, "{}").unwrap();
+    let _defaults =
+        crate::config::TestEnvVarGuard::set_path("QWEN_CODE_SYSTEM_DEFAULTS_PATH", &defaults_path);
+
+    let snapshot = snapshot(json!({"providers": [{"name": "qwen"}]}));
+    let checks = build_provider_checks(&config::Config::default(), &snapshot);
+    let qwen_checks: Vec<_> = checks
+        .iter()
+        .filter(|check| check.id.starts_with("provider_qwen_"))
+        .collect();
+    assert_eq!(
+        qwen_checks.iter().map(|check| check.id).collect::<Vec<_>>(),
+        [
+            "provider_qwen_settings",
+            "provider_qwen_auth",
+            "provider_qwen_runtime",
+        ],
+    );
+    let settings = qwen_checks[0];
+    let expected_path = format!("system defaults={}", defaults_path.display());
+    assert_eq!(settings.status, Pass);
+    assert_eq!(settings.path.as_deref(), Some(expected_path.as_str()));
 }
 
 fn replace(body: &mut Value, key: &str, value: Option<Value>) {
@@ -122,7 +249,7 @@ fn observations_preserve_unmeasured_diagnostics() {
     ] {
         let mut body = fixture();
         replace(&mut body, "degraded_reasons", value);
-        let check = check_degraded_reasons(&snapshot(body.clone()));
+        let check = runtime_checks::check_degraded_reasons(&snapshot(body.clone()));
         assert_eq!(check.status, expected, "{body}");
         if !field.is_empty() {
             assert_eq!(check.fix_safety, FixSafety::NotFixable);
@@ -130,7 +257,7 @@ fn observations_preserve_unmeasured_diagnostics() {
             assert!(check.detail.contains("unmeasured"));
             let mut degraded = body.clone();
             degraded["status"] = json!("degraded");
-            let server = check_server_running(&snapshot(degraded.clone()));
+            let server = runtime_checks::check_server_running(&snapshot(degraded.clone()));
             assert!(server.detail.contains("unmeasured"));
             assert!(
                 server
@@ -146,7 +273,10 @@ fn observations_preserve_unmeasured_diagnostics() {
                     .contains("unmeasured")
             );
         }
-        assert_eq!(check_server_running(&snapshot(body.clone())).status, Pass);
+        assert_eq!(
+            runtime_checks::check_server_running(&snapshot(body.clone())).status,
+            Pass
+        );
         assert_eq!(
             discord_bot_check_from_health("injected", &body).status,
             Pass
@@ -346,7 +476,7 @@ fn repair_response_report(response: Value, run_context: RunContext) -> DoctorRep
         });
     assert_eq!(calls, 1, "exactly one initial POST, no retry");
     assert_eq!(actions.len(), 1);
-    build_json_report(&options, &[], &actions)
+    build_report(&options, &[], &actions)
 }
 
 #[test]
@@ -520,7 +650,7 @@ fn reason_aggregation_and_human_checks_preserve_safety_restrictions() {
         "inspect the response",
     )
     .with_fix_safety(FixSafety::SafeIdleTmuxRepair);
-    let report = build_json_report(
+    let report = build_report(
         &repair_response_options(RunContext::ManualCli),
         &[check],
         &[],
@@ -729,7 +859,7 @@ fn unanswered_snapshot_read_withholds_only_the_active_count() {
                 );
                 // `ok` means no failure, so a withheld count leaves it true and stays a warning.
                 let report =
-                    serde_json::to_value(build_json_report(&options, &checks, &actions)).unwrap();
+                    serde_json::to_value(build_report(&options, &checks, &actions)).unwrap();
                 let warned: Vec<_> = report["checks"]
                     .as_array()
                     .unwrap()

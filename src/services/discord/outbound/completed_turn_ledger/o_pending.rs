@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::*;
 use crate::services::discord::{SharedData, inflight::InflightTurnState, serenity};
-use crate::services::tui_o::{cutover, store::delivery_evidence};
+use crate::services::tui_o::{cutover, shadow::IDENTITY_VERSION, store::delivery_evidence};
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -15,6 +15,8 @@ use tokio::time::Instant;
 struct Pending {
     version: u8,
     id: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    source_ids: Vec<u64>,
     nonce: String,
     session: Option<String>,
     path: Option<PathBuf>,
@@ -85,17 +87,18 @@ fn build(
     let root = crate::config::runtime_root()?;
     let path = captured.path.as_ref()?;
     let end = std::fs::metadata(path).ok()?.len();
-    let plan = manifest::build(
-        &root,
-        Query {
-            provider,
-            channel,
-            path,
-            file: captured.file?,
-            range: (captured.start?, end),
-        },
-        deadline,
-    )?;
+    let query = Query {
+        provider,
+        channel,
+        path,
+        file: captured.file?,
+        range: (captured.start?, end),
+    };
+    let plan = if captured.manifest.is_some() {
+        manifest::build_from_spool(&root, query, deadline)
+    } else {
+        manifest::build(&root, query, deadline)
+    }?;
     if !plan.completed
         || plan.source.session_id != *captured.session.as_ref()?
         || plan.input.as_deref() != Some(captured.input.as_str())
@@ -104,6 +107,19 @@ fn build(
         return None;
     }
     Some(plan)
+}
+
+async fn build_from_source(
+    provider: &ProviderKind,
+    channel: u64,
+    captured: &Pending,
+    deadline: Instant,
+) -> Option<Manifest> {
+    let (provider, captured) = (provider.clone(), captured.clone());
+    tokio::task::spawn_blocking(move || build(&provider, channel, &captured, deadline))
+        .await
+        .ok()
+        .flatten()
 }
 
 fn can_mark_input_done(row: &InflightTurnState) -> bool {
@@ -128,7 +144,7 @@ pub(in crate::services::discord) async fn mark_o_done(
     message: serenity::MessageId,
 ) {
     if o_answers_input(row) {
-        mark_done(shared, row, message).await;
+        mark_done(shared, row, message, "bridge_o_turn_done").await;
     }
 }
 
@@ -137,6 +153,7 @@ pub(in crate::services::discord) async fn mark_done(
     shared: &Arc<SharedData>,
     row: &InflightTurnState,
     message: serenity::MessageId,
+    source: &'static str,
 ) {
     if !can_mark_input_done(row) {
         return;
@@ -144,7 +161,7 @@ pub(in crate::services::discord) async fn mark_done(
     let done =
         crate::services::discord::turn_view_reconciler::note_intake_turn_completed_via_shared;
     let channel = serenity::ChannelId::new(row.channel_id);
-    done(shared, channel, message, row.born_generation, "o_turn_done").await;
+    done(shared, channel, message, row.born_generation, source).await;
 }
 
 pub async fn capture(provider: &ProviderKind, row: &InflightTurnState) {
@@ -172,6 +189,7 @@ fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: 
     let mut captured = Pending {
         version: 1,
         id: row.user_msg_id,
+        source_ids: row.source_message_ids.clone(),
         nonce: nonce.clone(),
         session: row.session_id.clone(),
         path: row.output_path.as_ref().map(PathBuf::from),
@@ -192,13 +210,17 @@ fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: 
             .iter_mut()
             .find(|p| p.id == captured.id && p.nonce == captured.nonce)
         {
-            if old.manifest.is_none()
-                && old.path == captured.path
+            if old.path == captured.path
                 && old.file == captured.file
                 && old.start == captured.start
                 && old.input == captured.input
             {
-                old.manifest = captured.manifest;
+                if old.manifest.is_none() {
+                    old.manifest = captured.manifest;
+                }
+                old.source_ids.extend(captured.source_ids);
+                old.source_ids.sort_unstable();
+                old.source_ids.dedup();
             }
         } else {
             pending.push(captured);
@@ -238,7 +260,45 @@ fn insert(ledger: &mut CompletedTurnLedger, pending: &Pending, posted_ms: u64) {
     }
 }
 
-/// Unknowns stay durable until another eligible projection call; quiet sweeps need not call here.
+async fn publish_shared_delivery(
+    pool: &sqlx::PgPool,
+    provider: &ProviderKind,
+    channel: u64,
+    captured: &Pending,
+    posted_ms: u64,
+) -> anyhow::Result<()> {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
+    let mut sources = read_ledger(provider, channel).map_or_else(Vec::new, |ledger| {
+        ledger.absorbed_by_episode(captured.id, &captured.nonce)
+    });
+    sources.extend(&captured.source_ids);
+    sources.sort_unstable();
+    sources.dedup();
+    let origins =
+        crate::services::discord::receipt_settle::delivery_origins(channel, captured.id, &sources)
+            .collect::<Vec<_>>();
+    let confirmed_at = i64::try_from(posted_ms)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .unwrap_or_else(chrono::Utc::now);
+    record_turn_receipt(
+        pool,
+        &TurnReceipt {
+            turn_id: &discord_turn_id(channel, captured.id),
+            channel_id: &channel.to_string(),
+            agent_id: None,
+            provider: provider.as_str(),
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &origins,
+            outcome: TerminalOutcome::Completed,
+            confirmed_at,
+        },
+    )
+    .await
+}
+
+/// Retain captured inputs while proof or receipt publication is pending, including on quiet sweeps.
 pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64) {
     let Some(path) = path(provider, channel) else {
         return;
@@ -272,29 +332,67 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
         if Instant::now() >= deadline {
             break;
         }
-        let plan = if let Some(plan) = captured.manifest.clone() {
-            Some(plan)
-        } else {
-            let (provider, captured) = (provider.clone(), captured.clone());
-            tokio::task::spawn_blocking(move || build(&provider, channel, &captured, deadline))
-                .await
-                .ok()
-                .flatten()
-        };
-        let Some(plan) = plan else {
+        let stored = captured.manifest.as_ref();
+        let mut proof = None;
+        if let Some(plan) = stored {
+            proof =
+                o_delivery_evidence::episode(&root, shared.pg_pool.as_ref(), &port, plan, deadline)
+                    .await;
+        }
+        let derived =
+            if proof.is_none() && stored.is_none_or(|plan| plan.version < IDENTITY_VERSION) {
+                build_from_source(provider, channel, &captured, deadline)
+                    .await
+                    .filter(|current| {
+                        stored.is_none_or(|old| {
+                            current.source == old.source
+                                && current.range == old.range
+                                && current.input == old.input
+                                && current.body == old.body
+                        })
+                    })
+            } else {
+                None
+            };
+        if let Some(plan) = derived.as_ref() {
+            proof =
+                o_delivery_evidence::episode(&root, shared.pg_pool.as_ref(), &port, plan, deadline)
+                    .await;
+        }
+        if proof.is_none() && (stored.is_some() || derived.is_none()) {
             continue;
+        }
+        let shared_published = match (shared.pg_pool.as_ref(), proof.as_ref()) {
+            (Some(pool), Some(proof)) => {
+                let publish =
+                    publish_shared_delivery(pool, provider, channel, &captured, proof.posted_ms);
+                let result = tokio::time::timeout_at(deadline, publish).await;
+                if !matches!(&result, Ok(Ok(()))) {
+                    tracing::warn!(
+                        channel_id = channel,
+                        ?result,
+                        "O shared completion retained for retry"
+                    );
+                }
+                matches!(result, Ok(Ok(())))
+            }
+            _ => true,
         };
-        let proof =
-            o_delivery_evidence::episode(&root, shared.pg_pool.as_ref(), &port, &plan, deadline)
-                .await;
         let (path, provider) = (path.clone(), provider.clone());
         let publication = tokio::task::spawn_blocking(move || -> Option<()> {
             let _lock = delivery_record::lock_record_path(&path).ok()?;
             let mut pending = read(&path)?;
             let position = pending.iter().position(|p| *p == captured)?;
-            let Some(proof) = proof else {
+            let retained = if (proof.is_none() || !shared_published)
+                && let Some(plan) = derived
+            {
                 pending[position].manifest = Some(plan);
-                return save(&path, &pending);
+                save(&path, &pending)
+            } else {
+                Some(())
+            };
+            let Some(proof) = proof else {
+                return retained;
             };
             let ledger_path = ledger_path(&provider, channel)?;
             let outcome = mutate_at(&ledger_path, now_epoch_ms(), |ledger| {
@@ -303,8 +401,11 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
             if !matches!(outcome, Ok(Publication::Published(ParentSync::Flushed))) {
                 return None;
             }
-            pending.remove(position);
-            save(&path, &pending)
+            if shared_published {
+                pending.remove(position);
+                save(&path, &pending)?;
+            }
+            retained
         })
         .await
         .ok()

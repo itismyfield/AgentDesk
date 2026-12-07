@@ -155,6 +155,7 @@ async fn watchdog(driver: &TerminalDeliveryDriver, open: bool) {
         debt: 0,
         unsealed: false,
         serial: 96,
+        ..ChannelProgress::default()
     });
     health::o_witness_backdate_for_tests(channel.get(), 96, 400);
     let mut registry = health::HealthRegistry::new();

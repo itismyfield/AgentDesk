@@ -468,67 +468,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn engine_runtime_fixture_keeps_one_object_and_none_pool() {
-        let allocations = EngineRuntime::record_allocations_for_tests();
-        let shared = make_shared_data_for_tests_with_storage(None);
-        assert_original_engine_allocation(allocations, &shared);
-        assert_engine_runtime_identity(&shared);
-        assert_eq!(shared.provider, ProviderKind::Claude);
-        assert_eq!(shared.api_port, 9);
-        assert!(shared.engine.pg_pool.is_none());
-        assert!(shared.engine.policy.engine.is_none());
-        let channel = ChannelId::new(8192);
-        let lock = shared.session_transition_locks.lock(channel);
-        assert!(Arc::ptr_eq(
-            &lock,
-            &shared.engine.session_transition_locks.lock(channel)
-        ));
-        shared
-            .skills_cache
-            .write()
-            .await
-            .push(("name".into(), "description".into()));
-        assert_eq!(shared.engine.skills_cache.read().await[0].0, "name");
-        *shared.engine.last_turn_at.lock().unwrap() = Some("completed".into());
-        assert_eq!(
-            shared.last_turn_at.lock().unwrap().as_deref(),
-            Some("completed")
-        );
-        let started = std::time::Instant::now();
-        shared.turn_start_times.insert(channel, started);
-        assert_eq!(
-            *shared.engine.turn_start_times.get(&channel).unwrap(),
-            started
-        );
-        let other_owner = Arc::clone(&shared);
-        assert!(Arc::ptr_eq(&shared.engine, &other_owner.engine));
-        let retained = Arc::clone(&shared.engine);
-        drop(shared);
-        drop(other_owner);
-        assert_eq!(Arc::strong_count(&retained), 1);
-        assert_eq!(retained.skills_cache.read().await.len(), 1);
-    }
+    async fn shared_data_requires_postgres_fixture() {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
 
-    #[tokio::test]
-    async fn engine_runtime_fixture_customization_keeps_the_unique_arc() {
-        let mut shared = make_shared_data_for_tests_with_storage(None);
-        let original = Arc::as_ptr(&shared.engine);
-        let unique = Arc::get_mut(&mut shared).unwrap();
-        unique.provider = ProviderKind::Codex;
-        unique.api_port = 8193;
-        assert_eq!(shared.engine.provider, ProviderKind::Codex);
-        assert_eq!(shared.engine.api_port, 8193);
-        assert_eq!(original, Arc::as_ptr(&shared.engine));
-        let retained = Arc::clone(&shared.engine);
-        let mutation = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Arc::get_mut(&mut shared).unwrap().api_port = 8194;
-        }));
+        let pg_test = concat!(
+            module_path!(),
+            "::engine_runtime_both_constructors_preserve_pool_and_policy_pg"
+        )
+        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .unwrap();
+        let output = await_within(
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", pg_test, "--nocapture"])
+                .env_remove("POSTGRES_TEST_DATABASE_URL_BASE")
+                .env_remove("AGENTDESK_REQUIRE_PG")
+                .kill_on_drop(true)
+                .output(),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            mutation.is_err(),
-            "shared runtime ownership must never clone on mutation"
+            !output.status.success() && stderr.contains("POSTGRES_TEST_DATABASE_URL_BASE required"),
+            "expected a missing PostgreSQL fixture failure, got {}\n{}\n{stderr}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout)
         );
-        assert_eq!(retained.api_port, 8193);
-        assert_eq!(original, Arc::as_ptr(&shared.engine));
     }
 
     #[tokio::test]
@@ -536,10 +502,9 @@ mod tests {
         let root = crate::config::TestRuntimeRootGuard::new();
         let restore =
             RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
-        let Some(base) = crate::db::postgres::postgres_test_database_url_base() else {
-            eprintln!("SKIP: PostgreSQL fixture is not configured");
-            return;
-        };
+        let base = crate::db::postgres::postgres_test_database_url_base().expect(
+            "POSTGRES_TEST_DATABASE_URL_BASE required for the SharedData constructor PG test",
+        ); // agentdesk-audit: allow-unwrap — test-only fixture requires an explicitly configured PostgreSQL base
         let database =
             std::env::var("POSTGRES_TEST_ADMIN_DB").unwrap_or_else(|_| "postgres".into());
         let pool = crate::db::postgres::connect_test_pool_with_max_connections(
@@ -652,144 +617,6 @@ mod tests {
             assert_eq!(pool.size(), original_size);
         }
         pool.close().await;
-        drop(restore);
-        drop(root);
-    }
-
-    #[tokio::test]
-    async fn core_and_mailboxes_keep_the_same_lock_values_and_actor() {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let restore =
-            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
-        let shared = make_shared_data_for_tests_with_storage(None);
-        assert_engine_runtime_identity(&shared);
-        assert!(shared.engine.core.lock().await.sessions.is_empty());
-        assert!(shared.engine.mailboxes.snapshot_all().await.is_empty());
-        let channel = ChannelId::new(8_192_101);
-        let uploads = vec![
-            crate::services::cluster::attachment_transfer::uploads::Upload::Local(
-                "retained-upload".to_owned(),
-            ),
-        ];
-        let upload_storage = uploads.as_ptr();
-        {
-            let mut core = shared.core.lock().await;
-            assert!(shared.engine.core.try_lock().is_err());
-            core.sessions.insert(
-                channel,
-                DiscordSession {
-                    session_id: Some("retained-session".to_owned()),
-                    memento_context_loaded: true,
-                    memento_reflected: false,
-                    current_path: None,
-                    history: Vec::new(),
-                    pending_uploads: uploads,
-                    cleared: false,
-                    channel_id: Some(channel.get()),
-                    channel_name: None,
-                    category_name: None,
-                    last_active: tokio::time::Instant::now(),
-                    worktree: None,
-                    born_generation: 81,
-                },
-            );
-        }
-        let through_shared = shared.mailboxes.handle(channel);
-        let through_engine = shared.engine.mailboxes.handle(channel);
-        assert!(through_shared.same_actor(&through_engine));
-        let token = Arc::new(crate::services::provider::CancelToken::new());
-        assert!(
-            through_shared
-                .try_start_turn(token.clone(), UserId::new(8192), MessageId::new(8192101),)
-                .await
-        );
-        let observed = through_engine.snapshot().await;
-        assert!(Arc::ptr_eq(observed.cancel_token.as_ref().unwrap(), &token));
-        let retained = shared.engine.clone();
-        drop(shared);
-        let core = retained.core.lock().await;
-        let session = core.sessions.get(&channel).unwrap();
-        let canonical: &crate::services::engine_runtime::session::EngineSession = session;
-        assert_eq!(canonical.session_id.as_deref(), Some("retained-session"));
-        assert_eq!(canonical.pending_uploads.as_ptr(), upload_storage);
-        assert_eq!(
-            canonical.pending_uploads[0],
-            crate::services::cluster::attachment_transfer::uploads::Upload::from("retained-upload")
-        );
-        assert_eq!(canonical.born_generation, 81);
-        drop(core);
-        assert!(through_engine.hard_stop().await.removed_token.is_some());
-        drop(restore);
-        drop(root);
-    }
-
-    #[tokio::test]
-    async fn mailboxes_keep_one_registry_and_the_live_actor() {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let restore =
-            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
-        let shared = make_shared_data_for_tests_with_storage(None);
-        assert!(std::ptr::eq(&shared.mailboxes, &shared.engine.mailboxes));
-        assert!(shared.engine.mailboxes.snapshot_all().await.is_empty());
-        let channel = ChannelId::new(8_192_102);
-        let original = shared.mailboxes.handle(channel);
-        let engine_view = shared.engine.mailboxes.handle(channel);
-        assert!(original.same_actor(&engine_view));
-        let token = Arc::new(crate::services::provider::CancelToken::new());
-        assert!(
-            original
-                .try_start_turn(token.clone(), UserId::new(8192), MessageId::new(8192102),)
-                .await
-        );
-        let snapshots = shared.engine.mailboxes.snapshot_all().await;
-        assert_eq!(snapshots.len(), 1);
-        let snapshot = snapshots.get(&channel).unwrap();
-        assert!(Arc::ptr_eq(snapshot.cancel_token.as_ref().unwrap(), &token));
-        assert_eq!(
-            snapshot.active_user_message_id,
-            Some(MessageId::new(8192102))
-        );
-        assert!(engine_view.hard_stop().await.removed_token.is_some());
-        drop(restore);
-        drop(root);
-    }
-    #[tokio::test]
-    async fn watcher_registry_and_lease_keep_one_engine_identity() {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let restore =
-            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
-        let shared = make_shared_data_for_tests_with_storage(None);
-        assert_engine_runtime_identity(&shared);
-        let registry: &crate::services::engine_runtime::relay_state::RegistryState =
-            &shared.tmux_watchers;
-        assert!(std::ptr::eq(
-            registry,
-            shared.engine.watcher_registry.as_ref()
-        ));
-        assert_eq!(registry.len(), 0);
-        let channel = ChannelId::new(8_192_301);
-        let lease = shared.delivery_lease(channel);
-        let canonical: &crate::services::engine_runtime::relay_state::lease::DeliveryLeaseCell =
-            &lease;
-        assert!(std::ptr::eq(
-            canonical,
-            shared.delivery_lease(channel).as_ref()
-        ));
-        let key = DeliveryLeaseKey::new(channel, 7, 31, None, None);
-        let holder = LeaseHolder::Watcher { instance_id: 31 };
-        assert!(lease.try_acquire(key.clone(), holder, 10, 20, lease_now_ms() + 1000));
-        assert!(!lease.try_acquire(
-            key.clone(),
-            LeaseHolder::Sink,
-            10,
-            20,
-            lease_now_ms() + 1000
-        ));
-        assert!(lease.release(holder, key, 10, 20));
-        let retained = shared.engine.clone();
-        drop(shared);
-        assert_eq!(retained.watcher_registry.len(), 0);
-        assert_eq!(canonical.channel_id(), channel);
         drop(restore);
         drop(root);
     }

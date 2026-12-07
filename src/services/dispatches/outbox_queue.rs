@@ -424,66 +424,72 @@ pub async fn dispatch_outbox_loop(
         "[dispatch-outbox] Worker started (adaptive backoff 500ms-5s)"
     );
 
+    let sampled_pool = pg_pool.clone();
     let notifier = RealOutboxNotifier::new(pg_pool, slot_row_guard);
     let mut pressure = pressure::OutboxPressure::new(Instant::now());
     let wake_interval =
         Duration::from_secs(cluster_config.dispatch_routing.wake_interval_secs.max(1));
     let mut last_wake = Instant::now() - wake_interval;
-    loop {
-        tokio::time::sleep(pressure.poll_interval()).await;
+    // Pool samples run on their own timer so a drain blocked in acquire cannot stall them.
+    crate::logging::pg_census::sampling_pool_while(sampled_pool.as_ref(), async move {
+        loop {
+            tokio::time::sleep(pressure.poll_interval()).await;
 
-        // #3651: under foreground pool pressure, back this background drain off
-        // to the max poll interval and skip this tick entirely. Outbox claiming
-        // is the AC-named contention source; it self-resumes on the next tick
-        // once in_flight drops below the background budget. Foreground turn
-        // ingestion never goes through this loop, so backing off never delays a
-        // turn relay.
-        let snapshot = crate::db::postgres::pressure_snapshot(notifier.pg_pool.as_ref());
-        if pressure.yield_tick(snapshot, &claim_owner, Instant::now()) {
-            continue;
-        }
-
-        async {
-            if cluster_runtime.is_leader() && last_wake.elapsed() >= wake_interval {
-                match crate::services::dispatches::wait_queue::wake_waiting_dispatch_outbox_pg(
-                    notifier.pg_pool.as_ref(),
-                    &cluster_config,
-                    "periodic",
-                )
-                .await
-                {
-                    Ok(summary) if !summary.is_empty() => {
-                        tracing::info!(
-                            trigger = summary.trigger,
-                            reassigned = summary.reassigned,
-                            timed_out = summary.timed_out,
-                            still_waiting = summary.still_waiting,
-                            "[dispatch-outbox] wait queue wake-up"
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => tracing::warn!(
-                        error,
-                        "[dispatch-outbox] wait queue periodic wake-up failed"
-                    ),
-                }
-                last_wake = Instant::now();
+            // #3651: under foreground pool pressure, back this background drain off
+            // to the max poll interval and skip this tick entirely. Outbox claiming
+            // is the AC-named contention source; it self-resumes on the next tick
+            // once in_flight drops below the background budget. Foreground turn
+            // ingestion never goes through this loop, so backing off never delays a
+            // turn relay.
+            let snapshot = crate::db::postgres::pressure_snapshot(notifier.pg_pool.as_ref());
+            if pressure.yield_tick(snapshot, &claim_owner, Instant::now()) {
+                crate::logging::pg_census::record_yield(notifier.pg_pool.as_ref(), snapshot);
+                continue;
             }
 
-            pressure
-                .drain(
-                    process_outbox_batch_with_pg(
-                        Some(notifier.pg_pool.as_ref()),
-                        &notifier,
-                        Some(&claim_owner),
-                    ),
-                    Instant::now,
-                )
-                .await;
+            async {
+                if cluster_runtime.is_leader() && last_wake.elapsed() >= wake_interval {
+                    match crate::services::dispatches::wait_queue::wake_waiting_dispatch_outbox_pg(
+                        notifier.pg_pool.as_ref(),
+                        &cluster_config,
+                        "periodic",
+                    )
+                    .await
+                    {
+                        Ok(summary) if !summary.is_empty() => {
+                            tracing::info!(
+                                trigger = summary.trigger,
+                                reassigned = summary.reassigned,
+                                timed_out = summary.timed_out,
+                                still_waiting = summary.still_waiting,
+                                "[dispatch-outbox] wait queue wake-up"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(error) => tracing::warn!(
+                            error,
+                            "[dispatch-outbox] wait queue periodic wake-up failed"
+                        ),
+                    }
+                    last_wake = Instant::now();
+                }
+
+                pressure
+                    .drain(
+                        process_outbox_batch_with_pg(
+                            Some(notifier.pg_pool.as_ref()),
+                            &notifier,
+                            Some(&claim_owner),
+                        ),
+                        Instant::now,
+                    )
+                    .await;
+            }
+            .instrument(crate::logging::pg_census::path("dispatch_outbox"))
+            .await;
         }
-        .instrument(crate::logging::pg_census::path("dispatch_outbox"))
-        .await;
-    }
+    })
+    .await
 }
 
 #[cfg(test)]

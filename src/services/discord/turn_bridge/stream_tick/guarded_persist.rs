@@ -308,8 +308,6 @@ async fn persist_stream_tick_state_with_candidate_cleanup_mode<G: TurnGateway + 
     // epoch, which is what a same-authority durable epoch advance produces —
     // leaves the created message bound to nothing, so it is deleted here.
     // Nothing downstream carries the id, so skipping the delete strands it.
-    // Asserted by
-    // `abandoned_local_rollover_is_deleted_when_the_fence_adopts_a_durable_epoch`.
     let Some(candidate) = *context.pending_current_message_candidate else {
         return outcome;
     };

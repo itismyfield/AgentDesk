@@ -269,6 +269,16 @@ var rules = {
     // #197: e2e-test dispatches — handled by deploy-pipeline policy
     if (dispatch.dispatch_type === "e2e-test") return;
 
+    if (card.latest_dispatch_id && card.latest_dispatch_id !== dispatch.id) {
+      agentdesk.log.warn("[kanban] dropped late dispatch completion " + JSON.stringify({
+        dispatch_id: dispatch.id,
+        card_id: card.id,
+        current_dispatch_id: card.latest_dispatch_id,
+        reason: "not_latest_dispatch"
+      }));
+      return;
+    }
+
     // #3605 (T2) + #3594 (T3): scope-assessment dispatch completed. First record
     // the depth on the card metadata (T2 recorder, fail-safe to "full"). This is
     // a side-path (the card never advanced to in_progress on attach — see

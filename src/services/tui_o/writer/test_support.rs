@@ -90,11 +90,13 @@ pub struct FakePort {
     pub hold: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     pub on_post: PostHook,
     pub history_reads: AtomicUsize,
+    pub(super) message_reads: AtomicUsize,
     pub on_construct: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Each POST answers only after this long.
     pub delay: Mutex<Option<std::time::Duration>>,
     pub(crate) reply_to: Mutex<Vec<Option<u64>>>,
     pub(crate) joined: Mutex<Vec<u64>>,
+    pub(super) attachments: Mutex<Vec<(String, Vec<u8>)>>,
 }
 
 impl FakePort {
@@ -129,10 +131,11 @@ impl DiscordPort for FakePort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         kind: UnitKind,
+        progress: bool,
         reply_to: Option<u64>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         self.reply_to.lock().unwrap().push(reply_to);
-        self.post_unit(channel, content, origin, kind)
+        self.post_unit(channel, content, origin, kind, progress)
     }
 
     fn mark_joined(
@@ -146,6 +149,19 @@ impl DiscordPort for FakePort {
 
     fn bot_id(&self) -> u64 {
         BOT
+    }
+
+    fn post_unit_attachment(
+        &self,
+        channel: u64,
+        caption: String,
+        _: Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
+        _: UnitKind,
+        bytes: Vec<u8>,
+        filename: String,
+    ) -> impl Future<Output = PostOutcome> + Send + 'static {
+        self.attachments.lock().unwrap().push((filename, bytes));
+        self.post(channel, caption)
     }
 
     fn post(
@@ -243,6 +259,7 @@ impl DiscordPort for FakePort {
         _channel: u64,
         id: u64,
     ) -> impl Future<Output = Result<Option<SeenMessage>, String>> + Send {
+        self.message_reads.fetch_add(1, Ordering::SeqCst);
         let found = match self.unreadable.load(Ordering::SeqCst) {
             true => Err("HTTP 403 Forbidden".to_owned()),
             false => Ok(self
@@ -358,11 +375,8 @@ impl Harness {
         channel_id: u64,
         sources: impl FnOnce(&std::path::Path) -> Vec<InitSource>,
     ) -> Self {
-        let runtime = tempfile::tempdir().unwrap();
-        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
-            .unwrap()
-            .unwrap();
-        let sources = sources(runtime.path());
+        let harness = Self::before_adoption(channel_id);
+        let sources = sources(harness._runtime.path());
         let init = |channel| {
             let (initial_anchor, build_digest, at) = (100, "b".to_string(), Utc::now());
             Ok(Initialized {
@@ -374,8 +388,17 @@ impl Harness {
                 at,
             })
         };
-        store
+        harness
+            .store
             .begin_fixture_era(&[channel_id], Utc::now(), init)
+            .unwrap();
+        harness
+    }
+
+    pub fn before_adoption(channel_id: u64) -> Self {
+        let runtime = tempfile::tempdir().unwrap();
+        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
+            .unwrap()
             .unwrap();
         let port = Arc::new(FakePort::default());
         let ledger = runtime
@@ -422,6 +445,21 @@ impl Harness {
             self.alarms.clone(),
         )
     }
+}
+
+/// Derives assistant output through the scoped writer path. Assistant rows have no input notice origin.
+pub fn derive_scoped_output(
+    deriver: &mut UnitDeriver,
+    source: &SourceId,
+    record: &CapturedRecord,
+) -> Vec<Derived> {
+    deriver.derive_scoped(
+        record,
+        source,
+        crate::services::tui_o::shadow::IDENTITY_VERSION,
+        Err("input notice candidate absent".into()),
+        || None,
+    )
 }
 
 pub fn unit(native_key: &str) -> UnitKey {

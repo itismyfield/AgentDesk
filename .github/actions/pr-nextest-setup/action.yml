@@ -7,19 +7,25 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Configure PostgreSQL connection
+      shell: bash
+      run: |
+        port="${POSTGRES_SERVICE_PORT:-5432}"
+        printf 'PGPORT=%s\nPOSTGRES_TEST_DATABASE_URL_BASE=postgresql://postgres:postgres@127.0.0.1:%s\n' "$port" "$port" >> "$GITHUB_ENV"
     - name: Start PostgreSQL service
       shell: bash
       run: ./scripts/ci/postgres-service.sh start
     # Rollback rehearsal executes the runbook's literal rg command.
     - name: Install ripgrep
       id: ripgrep
+      if: runner.environment == 'github-hosted'
       continue-on-error: true
       uses: taiki-e/install-action@v2
       with:
         tool: ripgrep
     # A release download outage must not stop the workers; any packaged rg runs the runbook command.
     - name: Install ripgrep from the OS package manager
-      if: steps.ripgrep.outcome != 'success'
+      if: runner.environment == 'github-hosted' && steps.ripgrep.outcome != 'success'
       shell: bash
       run: |
         echo "::warning title=ripgrep download failed::installing ripgrep from the ${RUNNER_OS} package manager"
@@ -31,11 +37,28 @@ runs:
     - name: Require ripgrep
       shell: bash
       run: rg --version
+    - name: Ensure tmux for test fixtures
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        if ! command -v tmux >/dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y tmux
+        fi
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@master
       with:
         toolchain: "1.94.1"
+    - name: Check preinstalled cargo-nextest
+      id: preinstalled_nextest
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      env:
+        BASH_ENV: /dev/null
+        TOOL: cargo-nextest@0.9.149
+      run: bash scripts/ci/preinstalled-tool.sh "$TOOL"
     - name: Install cargo-nextest
+      if: steps.preinstalled_nextest.outputs.found != 'true'
       uses: taiki-e/install-action@v2
       with:
         tool: cargo-nextest@0.9.149

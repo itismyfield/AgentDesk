@@ -15,6 +15,7 @@ use std::{
 use crate::services::discord::{formatting::ReplaceLongMessageOutcome, gateway::GatewayFuture};
 use tracing_subscriber::fmt::MakeWriter;
 
+mod o_done_reaction_tests;
 mod provider_failure_tests;
 #[cfg(all(test, unix))]
 pub(crate) mod recovery_retry_guard_tests;

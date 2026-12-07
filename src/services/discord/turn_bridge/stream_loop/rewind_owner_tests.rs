@@ -13,7 +13,7 @@ fn rejected_error_rewind_keeps_a_successor_episode_out_of_the_local_7219() {
         provider.clone(),
         channel.get(),
         Some("rewind-owner-7219".into()),
-        343_742_347_365_974_026,
+        42_001,
         77_219,
         18,
         "prompt".into(),

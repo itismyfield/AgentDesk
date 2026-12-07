@@ -12,6 +12,17 @@ impl TurnViewReconciler {
             .clone()
     }
 
+    pub(super) fn existing_target_lock(
+        &self,
+        target: TurnViewTarget,
+    ) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        self.target_locks
+            .lock()
+            .expect("turn view target lock registry")
+            .get(&target)
+            .cloned()
+    }
+
     pub(super) fn discard_target_locked(
         &self,
         target: TurnViewTarget,
@@ -24,30 +35,26 @@ impl TurnViewReconciler {
     pub(super) fn finalize_target_locked(
         &self,
         target: TurnViewTarget,
-        finalized_generation: u64,
+        current: &AppliedTarget,
         source: &'static str,
         target_lock: &Arc<tokio::sync::Mutex<()>>,
     ) {
-        self.remember_recently_finalized(target, finalized_generation);
+        self.recently_finalized
+            .lock()
+            .expect("turn view recently finalized guard")
+            .remember(target, current.owner.generation, current.applied);
         self.finish_target_locked(target, source, target_lock, false);
     }
 
-    pub(super) fn recently_finalized_blocks_queued(
+    pub(super) fn recently_finalized_state(
         &self,
         target: TurnViewTarget,
         generation: u64,
-    ) -> bool {
+    ) -> Option<TurnViewState> {
         self.recently_finalized
             .lock()
             .expect("turn view recently finalized guard")
-            .blocks_queued(target, generation)
-    }
-
-    pub(super) fn remember_recently_finalized(&self, target: TurnViewTarget, generation: u64) {
-        self.recently_finalized
-            .lock()
-            .expect("turn view recently finalized guard")
-            .remember(target, generation);
+            .state(target, generation)
     }
 
     pub(super) fn finish_target_locked(
@@ -313,6 +320,8 @@ impl TurnViewReconciler {
             identity,
             record.start_attempt_id.map(TurnStartAttempt),
         );
+        target.early_accept =
+            target.start_attempt.is_some() && record.start_attempt_id == record.accept_attempt_id;
         target.legacy_queue_reactions = legacy_queue_reactions;
         Some(target)
     }
@@ -361,6 +370,10 @@ impl TurnViewReconciler {
             identity_label: applied.identity.label.clone(),
             token_hash: applied.identity.token_hash.clone(),
             start_attempt_id: applied.start_attempt.map(TurnStartAttempt::get),
+            accept_attempt_id: applied
+                .start_attempt
+                .filter(|_| applied.early_accept)
+                .map(TurnStartAttempt::get),
         };
         let Ok(json) = serde_json::to_string_pretty(&record) else {
             return;

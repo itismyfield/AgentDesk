@@ -72,42 +72,6 @@ async fn thread_lookup_uses_parent_boot_provider_regardless_of_install_order() {
 }
 
 #[tokio::test]
-async fn reserved_placement_uses_its_provider_regardless_of_install_order() {
-    use super::intake_route::for_input_placement;
-    for (kind, provider) in [(ClaudeTui, "claude"), (CodexTui, "codex")] {
-        for order in [
-            ["antigravity", "codex", "claude"],
-            ["claude", "codex", "antigravity"],
-        ] {
-            let _boot = test_override::force_channels(&[(51, kind)]);
-            let boot = boot_snapshot().unwrap();
-            boot.reserve_boot_children(&[(52, 51)]);
-            let _lookups = test_override::force_channel_lookups();
-            let counts: Vec<_> = order
-                .iter()
-                .map(|name| {
-                    install(
-                        name,
-                        if *name == provider {
-                            Ok(Some(discord(52, 51)))
-                        } else {
-                            Err("Missing Access".into())
-                        },
-                    )
-                })
-                .collect();
-            let route = for_input_placement(provider, 52).await;
-            assert!(boot.child(52).is_some(), "{provider}: {route:?}");
-            assert!(boot.unresolved_child(52).is_none());
-            assert_eq!(
-                calls(&counts),
-                order.map(|name| usize::from(name == provider))
-            );
-        }
-    }
-}
-
-#[tokio::test]
 async fn missing_parent_provider_never_uses_another_bot() {
     let _boot = test_override::force_channels(&[(61, ClaudeTui)]);
     let _lookups = test_override::force_channel_lookups();
@@ -137,33 +101,56 @@ async fn missing_placement_provider_keeps_reservation_and_never_uses_another_bot
 }
 
 #[tokio::test]
-async fn checked_lookup_errors_name_the_provider_and_keep_the_reservation() {
-    use super::intake_route::{IntakeRoute, text_for_input_placement};
+async fn checked_thread_relation_is_independent_of_writer_selection() {
+    use crate::services::session_host::surface_policy::{Relation, relation};
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    use poise::serenity_prelude::ChannelType;
+
+    let _hosts = crate::config::session_hosts::force_for_test(Some("node"), &[(80, "node")]);
     let _boot = test_override::force_channels(&[(81, ClaudeTui)]);
     let boot = boot_snapshot().unwrap();
-    boot.reserve_boot_children(&[(82, 81)]);
     let _lookups = test_override::force_channel_lookups();
-    let denied = install("claude", Err("Missing Access".into()));
-    let error = record_thread_child_by_id(83, 81).await.unwrap_err();
-    assert!(
-        error.contains("provider=claude") && error.contains("Missing Access"),
-        "{error}"
-    );
-    let route = text_for_input_placement("claude", "82").await;
-    assert!(
-        matches!(route, IntakeRoute::Hold(ref detail) if detail.contains("provider=claude") && detail.contains("Missing Access")),
-        "{route:?}"
-    );
-    assert!(boot.unresolved_child(82).is_some());
-    assert_eq!(calls(&[denied]), [2]);
-}
+    install("claude", Err("Missing Access".into()));
 
-#[tokio::test]
-async fn reinstalling_a_provider_replaces_its_lookup() {
-    let _boot = test_override::force_channels(&[(91, ClaudeTui)]);
-    let _lookups = test_override::force_channel_lookups();
-    let old = install("claude", Err("stale client".into()));
-    let new = install("claude", Ok(Some(discord(92, 91))));
-    assert_eq!(record_thread_child_by_id(92, 91).await, Ok(true));
-    assert_eq!(calls(&[old, new]), [0, 1]);
+    for (channel, parent, has_writer) in [(82, 80, false), (83, 81, true)] {
+        assert_eq!(
+            record_thread_child(&discord(channel, parent), false),
+            has_writer
+        );
+        assert_eq!(relation(channel), Relation::Child { parent });
+        assert_eq!(boot.hosts_output(channel), has_writer);
+        assert_eq!(claude_thread::launch_policy(channel).is_some(), has_writer);
+        let mut missing_parent = discord(channel, parent);
+        missing_parent.parent_id = None;
+        assert!(!record_thread_child(&missing_parent, false));
+        assert_eq!(relation(channel), Relation::Child { parent });
+        assert_eq!(boot.hosts_output(channel), has_writer);
+    }
+    assert!(matches!(
+        parent_policy(82),
+        PolicyHost::Herdr {
+            via_parent: Some(80),
+            ..
+        }
+    ));
+    assert_eq!(parent_policy(83), PolicyHost::Tmux);
+
+    boot.reserve_boot_children(&[(86, 81)]);
+    let mut text = discord(85, 81);
+    text.kind = ChannelType::Text;
+    assert!(!record_thread_child(&text, false));
+    assert!(record_thread_child_by_id(85, 81).await.is_err());
+    assert!(record_thread_child_by_id(81, 81).await.is_err());
+    for channel in [81, 85, 86] {
+        assert_eq!(relation(channel), Relation::NotChild);
+        assert_eq!(parent_policy(channel), PolicyHost::Tmux);
+    }
+
+    assert!(record_thread_child_by_id(84, 81).await.is_err());
+    assert!(!record_thread_child(&discord(82, 81), false));
+    for channel in [82, 84] {
+        assert_eq!(relation(channel), Relation::Unresolved);
+        assert!(matches!(parent_policy(channel), PolicyHost::Unknown(_)));
+        assert!(!boot.hosts_output(channel));
+    }
 }

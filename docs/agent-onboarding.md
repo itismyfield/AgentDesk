@@ -58,7 +58,7 @@ validation/body builders in `setupWizardHelpers.ts`. The step IDs are stable
 | Field        | Required | Notes                                                                          |
 |--------------|----------|--------------------------------------------------------------------------------|
 | `channel_id` | yes      | Existing Discord channel snowflake (10–32 digits). The wizard does **not** create channels — see §7. |
-| `provider`   | yes      | `claude` / `codex` / `gemini` / `qwen` / `opencode` / `copilot` / `antigravity` / `api`. |
+| `provider`   | yes      | `claude` / `codex` / `gemini` / `qwen` / `copilot` / `antigravity` / `api`. |
 | Suffix hint  | auto     | `setupWizardHelpers.detectProviderSuffix` auto-fills the provider when `channel_id`'s human name ends with `-cc` / `-cdx` / `-gem` / etc. |
 
 The provider determines which DB column the channel lands in
@@ -192,6 +192,9 @@ failure.
 2. **Remove the agent block from `agentdesk.yaml`**: open the file, delete
    the entry under `agents:` whose `id:` matches the new agent. (Validated
    by `agentdesk config audit --dry-run`.)
+   The audit checks TUI host coverage. For a tmux-only installation, list
+   each remaining Claude or Codex TUI channel in `session_hosts.tmux_channels`.
+   For a mixed installation, see the [Herdr host selection runbook](agent-maintenance/herdr-runbook.md#11-실행-선택).
 3. **Remove the prompt destination**:
    `rm -rf config/agents/<agent_id>/`
 4. **Remove the workspace seed**:

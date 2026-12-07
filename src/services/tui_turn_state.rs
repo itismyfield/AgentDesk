@@ -12,6 +12,8 @@ mod claude_meta;
 pub(crate) use claude_meta::{
     CompactionStep, IdleCompaction, closed_compactions as claude_closed_compactions,
     completed_reply as claude_completed_reply, idle_metadata as claude_idle_metadata,
+    measured_turn_duration as claude_measured_turn_duration,
+    quiet_stop_summary as claude_quiet_stop_summary,
 };
 #[path = "tui_turn_state/completion_scan.rs"]
 mod completion_scan;
@@ -30,24 +32,18 @@ pub use self::tool_open::{
     ToolCalls, latest_provider_record_unix_nanos_widening, provider_tool_calls,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TuiTurnState {
-    Idle,
-    Streaming,
-    UserSubmitted,
-    Unknown,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TuiTurnState {
+        Idle => "idle",
+        Streaming => "streaming",
+        UserSubmitted => "user_submitted",
+        Unknown => "unknown",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl TuiTurnState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Streaming => "streaming",
-            Self::UserSubmitted => "user_submitted",
-            Self::Unknown => "unknown",
-        }
-    }
-
     pub fn is_busy(self) -> bool {
         matches!(self, Self::Streaming | Self::UserSubmitted)
     }
@@ -461,9 +457,8 @@ fn observe_jsonl_window_turn_state(
     }
 }
 
-/// Result of a bounded tail read: the parsed lines plus whether the window
-/// reached the start of the file. `window_covers_file` is `false` when bytes
-/// precede the window — i.e. there may be an older terminator we did not read.
+/// Bounded tail read: parsed lines, and `window_covers_file` = false when bytes
+/// precede the window (an older terminator may be unread).
 struct JsonlTailWindow {
     lines: Vec<String>,
     window_covers_file: bool,
