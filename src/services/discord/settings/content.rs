@@ -198,6 +198,13 @@ mod role_prompt_cache_tests {
 ///
 /// Files without any markers behave exactly like before (whole content kept).
 pub fn load_shared_prompt_for_profile(profile: &str) -> Option<String> {
+    load_shared_prompt_with_bindings(profile, std::convert::identity)
+}
+
+pub(in crate::services::discord) fn load_shared_prompt_with_bindings(
+    profile: &str,
+    render_section: impl Fn(String) -> String,
+) -> Option<String> {
     let path_str = agentdesk_config::load_shared_prompt_path().or_else(|| {
         if org_schema::org_schema_exists() {
             org_schema::load_shared_prompt_path()
@@ -206,22 +213,33 @@ pub fn load_shared_prompt_for_profile(profile: &str) -> Option<String> {
         }
     })?;
 
-    read_shared_prompt_for_profile(Path::new(&path_str), profile)
+    read_profile_prompt(Path::new(&path_str), profile, 12_000, render_section)
 }
 
 fn read_shared_prompt_for_profile(path: &Path, profile: &str) -> Option<String> {
+    read_profile_prompt(path, profile, 12_000, std::convert::identity)
+}
+
+pub(in crate::services::discord) fn read_profile_prompt(
+    path: &Path,
+    profile: &str,
+    max_chars: usize,
+    render_section: impl Fn(String) -> String,
+) -> Option<String> {
     let raw = fs::read_to_string(path).ok()?;
-    let sections = matching_profile_sections(&raw, profile);
-    const MAX_CHARS: usize = 12_000;
-    let (filtered, truncated) = join_complete_sections_with_limit(&sections, MAX_CHARS);
+    let sections: Vec<_> = matching_profile_sections(&raw, profile)
+        .into_iter()
+        .map(render_section)
+        .collect();
+    let (filtered, truncated) = join_complete_sections_with_limit(&sections, max_chars);
     if truncated {
         tracing::warn!(
             target: "agentdesk.shared_prompt",
             path = %path.display(),
             profile,
-            max_chars = MAX_CHARS,
+            max_chars,
             kept_chars = filtered.chars().count(),
-            "shared prompt exceeded character budget; truncated at a complete section boundary"
+            "profile prompt exceeded character budget; truncated at a complete section boundary"
         );
     }
     if filtered.trim().is_empty() {

@@ -1,8 +1,9 @@
 //! A headless turn into a thread whose stored Claude session nothing verified starts fresh.
 use super::*;
-use crate::services::discord::router::message_handler::unverified_thread_resume::tests::thread_child;
+use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::platform::tmux::PaneLiveness;
 use crate::services::tmux_diagnostics::PaneLivenessOverrideGuard as Pane;
+use crate::services::tui_o::cutover::test_override::force_candidates;
 
 #[tokio::test]
 async fn an_api_turn_into_an_unverified_thread_starts_fresh_pg() {
@@ -13,7 +14,10 @@ async fn an_api_turn_into_an_unverified_thread_starts_fresh_pg() {
     }
     let fixture = fixture().await;
     fixture._tmux.serve(Tmux::Missing);
-    let _policy = thread_child(THREAD.get(), PRIMARY.get());
+    let _policy = force_candidates(&[(PRIMARY.get(), ClaudeTui)]);
+    // The headless start records the relationship from its checked Discord response.
+    fixture.discord.unname_channel(THREAD.get());
+    fixture.discord.add_thread(THREAD.get(), PRIMARY.get());
     let pane = ProviderKind::Claude.build_tmux_session_name("thread-agent");
     let _gone = Pane::set(&pane, PaneLiveness::DeadOrAbsent);
     let started = start_reserved_headless_agent_turn_with_owner_channel(

@@ -255,6 +255,12 @@ async fn discard_waiting(
     .await;
     match discarded {
         Ok(mut cleared) => {
+            super::super::super::queue_io::clear_discarded_early(
+                shared,
+                channel,
+                &cleared.discarded_message_ids,
+            )
+            .await;
             let mut excluded = excluded.clone();
             excluded.extend(cleared.persistence.not_waiting.iter().copied());
             let readable =

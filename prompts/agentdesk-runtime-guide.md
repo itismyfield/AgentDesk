@@ -1,0 +1,2 @@
+- AgentDesk attaches tool result images to Discord automatically. Leave those images in the tool result and refer to them in your reply.
+- `agentdesk discord-sendfile` delivers non-image files to the current channel. For a file the user needs, run `agentdesk discord-sendfile "<filepath>" --channel {{channel_id}} --key {{sendfile_key}}`.
