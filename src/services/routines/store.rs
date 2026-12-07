@@ -328,7 +328,7 @@ impl RoutineStore {
 
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            claimed.push(self.insert_running_run(&mut tx, candidate, false).await?);
+            claimed.push(self.insert_scheduled_run(&mut tx, candidate).await?);
         }
 
         tx.commit().await?;

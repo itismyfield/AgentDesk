@@ -9,7 +9,8 @@ pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
 pub use runtime_settings::{
-    ExecutionIdentityMode, PublicationPermitMode, RelayVerdictSource, RuntimeSettingsConfig,
+    ExecutionIdentityMode, ProviderConfig, PublicationPermitMode, RelayVerdictSource,
+    RuntimeSettingsConfig, default_provider_tui_hosting,
 };
 /// Runtime-validation fixtures for the tests mounted in the root test host.
 #[cfg(any(test, feature = "test-support"))]
@@ -170,33 +171,6 @@ pub struct Config {
     /// Failed edits/watchers retain the last value; `reload_classes::FIELDS` lists when fields act.
     #[serde(default = "default_true")]
     pub config_hot_reload: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct ProviderConfig {
-    #[serde(default, alias = "tuiHosting", skip_serializing_if = "Option::is_none")]
-    pub tui_hosting: Option<bool>,
-    /// `pipe` or `tui` overrides `tui_hosting`; unknown values use legacy derivation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime: Option<String>,
-    /// Extra Claude config homes that `/resume` may copy a transcript from into the active home.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transcript_homes: Vec<String>,
-}
-
-pub fn default_provider_tui_hosting(provider: &str) -> bool {
-    matches!(provider.trim().to_ascii_lowercase().as_str(), "claude")
-}
-
-impl Config {
-    pub fn provider_tui_hosting_enabled(&self, provider: &str) -> bool {
-        let key = provider.trim().to_ascii_lowercase();
-        self.providers
-            .get(&key)
-            .and_then(|config| config.tui_hosting)
-            .unwrap_or_else(|| default_provider_tui_hosting(&key))
-    }
 }
 
 /// Read the retained global prompt-cache TTL selector from the environment
@@ -478,6 +452,30 @@ pub const INTAKE_DELIVERY_SWEEP_LOCK_TIMEOUT_SECS: u64 = 3;
 #[cfg(test)]
 mod runtime_hook_registry_config_tests {
     use super::*;
+
+    #[test]
+    fn provider_values_keep_yaml_contract() {
+        let parsed: Config = serde_yaml::from_str(concat!(
+            "server: {}\nproviders:\n",
+            "  claude: {tuiHosting: false, runtime: pipe, transcript_homes: [/old/.claude]}\n",
+            "  codex: {}\n",
+        ))
+        .unwrap();
+        assert_eq!(parsed.providers["claude"].tui_hosting, Some(false));
+        assert_eq!(parsed.providers["codex"], ProviderConfig::default());
+        assert!(!parsed.provider_tui_hosting_enabled(" CLAUDE "));
+        assert!(Config::default().provider_tui_hosting_enabled(" CLAUDE "));
+
+        let yaml = serde_yaml::to_string(&parsed).unwrap();
+        let serialized: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        let expected: serde_yaml::Value = serde_yaml::from_str(
+            "claude: {tui_hosting: false, runtime: pipe, transcript_homes: [/old/.claude]}\ncodex: {}\n",
+        )
+        .unwrap();
+        assert_eq!(serialized["providers"], expected);
+        let reparsed: Config = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(reparsed.providers, parsed.providers);
+    }
 
     // The keys survive a YAML round-trip with their types intact, and an absent
     // section deserializes to `None` (defaults applied by the consumer).
