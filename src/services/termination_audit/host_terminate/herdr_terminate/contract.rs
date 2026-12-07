@@ -10,7 +10,7 @@ pub struct OperatorTerminateWarrant<'a> {
 
 pub(crate) enum OperatorCloseProof<'a> {
     Recorded(HerdrTarget, Option<&'a TerminationFence>),
-    Placed(PlacedPendingClose, &'a TerminationFence),
+    Placed(Box<PlacedPendingClose>, &'a TerminationFence),
 }
 
 #[derive(Debug, PartialEq, Eq)]

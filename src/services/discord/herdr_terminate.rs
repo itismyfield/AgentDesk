@@ -490,7 +490,7 @@ async fn terminate_scoped(
     enum CloseTarget {
         Retired,
         Recorded(HerdrTarget),
-        Placed(PlacedPendingTarget, std::time::SystemTime),
+        Placed(Box<PlacedPendingTarget>, std::time::SystemTime),
     }
     let (target, fence) = if placed_pending {
         if let Some(asked) = never_started {
@@ -500,7 +500,10 @@ async fn terminate_scoped(
             .placed_pending_target(record)
             .ok_or_else(|| Refused("missing placed Pending endpoint".into()))?;
         let (fence, created) = never_started::placed_fence(channel, record, &target)?;
-        (CloseTarget::Placed(target, created), Arc::new(fence))
+        (
+            CloseTarget::Placed(Box::new(target), created),
+            Arc::new(fence),
+        )
     } else if retired {
         let probe = herdr_endpoints()
             .retired_probe(record)
@@ -558,7 +561,7 @@ async fn terminate_scoped(
                 }
                 Ok(())
             };
-            never_started::end_placed(target, created, &fence, unsent, current).await?;
+            never_started::end_placed(*target, created, &fence, unsent, current).await?;
             retire_confirmed(pool, &row, record).await?;
         }
         CloseTarget::Retired => {}

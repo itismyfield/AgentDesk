@@ -76,7 +76,7 @@ pub mod herdr_terminate {
 
         pub fn issue_placed(placed: PlacedPendingClose, fence: &'a TerminationFence) -> Self {
             Self {
-                proof: OperatorCloseProof::Placed(placed, fence),
+                proof: OperatorCloseProof::Placed(Box::new(placed), fence),
             }
         }
     }
