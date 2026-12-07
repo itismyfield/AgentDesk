@@ -22,6 +22,8 @@ use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store};
 // the reconciler's private target store and persistence helpers.
 mod orphan_sweep;
 // #4554: mailbox-truth repair is isolated to keep this giant module net-zero.
+#[cfg(unix)]
+mod accept_pending;
 mod api;
 mod apply;
 mod injected;
@@ -257,6 +259,7 @@ struct AppliedTarget {
     applied: TurnViewState,
     identity: ResolvedIdentity,
     start_attempt: Option<TurnStartAttempt>,
+    early_accept: bool,
     legacy_queue_reactions: Vec<char>,
 }
 
@@ -335,6 +338,8 @@ struct PersistedTargetState {
     token_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start_attempt_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accept_attempt_id: Option<u64>,
 }
 
 #[derive(Default)]
@@ -417,6 +422,7 @@ impl TurnViewReconciler {
             start_attempt: (applied == TurnViewState::Pending)
                 .then_some(start_attempt)
                 .flatten(),
+            early_accept: false,
             legacy_queue_reactions: Vec::new(),
         }
     }
@@ -436,6 +442,7 @@ impl TurnViewReconciler {
             applied: TurnViewState::Pending,
             identity: current.identity.clone(),
             start_attempt: Some(start_attempt),
+            early_accept: false,
             legacy_queue_reactions: current.legacy_queue_reactions.clone(),
         };
         self.targets.insert(target, updated.clone());
