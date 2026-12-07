@@ -910,6 +910,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     let held_spool_lock = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
+        .truncate(false)
         .open(spool_file.with_extension("lock"))
         .unwrap();
     held_spool_lock.lock().unwrap();

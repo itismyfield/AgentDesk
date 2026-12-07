@@ -277,6 +277,7 @@ fn append_primary_spool(layout: &SpoolLayout, line: &str) -> io::Result<()> {
     let lock = OpenOptions::new()
         .create(true)
         .write(true)
+        .truncate(false)
         .open(&layout.lock_path)?;
     try_lock_bounded(&lock, SPOOL_LOCK_TIMEOUT)?;
     let mut file = OpenOptions::new()
@@ -406,6 +407,7 @@ async fn drain_primary_spool(
         let lock = OpenOptions::new()
             .create(true)
             .write(true)
+            .truncate(false)
             .open(&read_lock)?;
         try_lock_bounded(&lock, SPOOL_LOCK_TIMEOUT)?;
         let content = fs::read_to_string(&read_data)?;
@@ -456,6 +458,7 @@ async fn drain_primary_spool(
             let lock = OpenOptions::new()
                 .create(true)
                 .write(true)
+                .truncate(false)
                 .open(&lock_path)?;
             try_lock_bounded(&lock, SPOOL_LOCK_TIMEOUT)?;
             // Abort compaction on any re-read error so unflushed records are never overwritten.
