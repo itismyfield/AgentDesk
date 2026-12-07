@@ -645,6 +645,10 @@ impl SocketHerdrLaunchHost {
         if let Err(detail) = fence(configured, witness) {
             return unconfirmed(detail);
         }
+        let without_command = |detail| HerdrCreateOutcome::CreatedWithoutCommand {
+            pane_id: pane.pane_id.clone(),
+            detail,
+        };
         let call = self.call(HerdrRequest::WorkspaceReportMetadata {
             workspace_id: pane.workspace_id.clone(),
             source: "agentdesk".into(),
@@ -653,7 +657,7 @@ impl SocketHerdrLaunchHost {
         let outcome = transport.call_with_witness(&call, witness);
         match contract::mutation_result(&call, outcome, &pane.pane_id) {
             Ok(HostMutation::Confirmed) => {}
-            other => return unconfirmed(format!("launch token: {other:?}")),
+            other => return without_command(format!("launch token: {other:?}")),
         }
         if let Err(detail) = fence(configured, witness) {
             return unconfirmed(detail);
@@ -664,7 +668,7 @@ impl SocketHerdrLaunchHost {
         });
         let outcome = transport.call_with_witness(&call, witness);
         if let Err(error) = contract::renamed_result(&call, outcome) {
-            return unconfirmed(format!("workspace rename: {error:?}"));
+            return without_command(format!("workspace rename: {error:?}"));
         }
         if let Err(detail) = fence(configured, witness) {
             return unconfirmed(detail);

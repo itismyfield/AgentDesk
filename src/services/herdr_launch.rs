@@ -150,6 +150,12 @@ pub enum HerdrCreateOutcome {
     NotSent(String),
     /// The server may have acted without a usable reply: lost ACK, wrong id, remote error.
     Indeterminate(String),
+    /// Workspace setup failed before provider input. Keep the Pending unplaced so recovery can
+    /// find the shell by its launch marker or token and dispose of it before retrying.
+    CreatedWithoutCommand {
+        pane_id: String,
+        detail: String,
+    },
     /// The pane exists but its command was not confirmed to start (cwd mismatch, policy lost,
     /// unclear input reply). The pane is recorded; nothing is resent or killed.
     CreatedUnconfirmed {
@@ -676,6 +682,9 @@ pub(crate) async fn launch_with_preparation(
         Some(HerdrCreateOutcome::NotSent(detail)) => {
             let error = HerdrLaunchError::NotSent(detail);
             return Err(retire_unsent(pool, &owner, &nonce, error).await);
+        }
+        Some(HerdrCreateOutcome::CreatedWithoutCommand { pane_id, detail }) => {
+            return Ok(indeterminate(format!("pane {pane_id}: {detail}")));
         }
         Some(HerdrCreateOutcome::Indeterminate(detail)) => return Ok(indeterminate(detail)),
         None => return Ok(indeterminate("create call did not return".into())),
