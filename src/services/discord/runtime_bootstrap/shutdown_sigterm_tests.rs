@@ -2,108 +2,213 @@ use super::*;
 use crate::domain::lifecycle::InflightRestartMode;
 
 #[cfg(unix)]
-#[test]
-fn b2b_real_sigterm_provider_persists_then_exits_its_original_process() {
+#[tokio::test]
+async fn real_sigterm_persists_state_and_settles_active_agy_before_exit() {
+    use crate::services::dcserver_singleton::Singleton;
+    use crate::services::platform::BinaryResolution;
+    use crate::services::process::{ProcessIdentity, kill_pid_tree_if_identity_matches};
+    use crate::services::stream_json_cli::{child_ownership, codec::AgyCodec, runner};
+    use crate::services::tui_o::store::agy_spool::{AgyReservation, AgySpool, CHECKPOINT, SEGMENT};
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use std::{fs, num::NonZeroU64, process::Stdio, time::Duration};
+
     const MARKER: &str = "I3A_B2B_REAL_PROVIDER_SIGTERM";
     const CHANNEL: u64 = 6_325_811;
+    const READY: &str = "agy-ready";
+
+    fn live_members(group: i32) -> Vec<u32> {
+        let output = std::process::Command::new("/bin/ps")
+            .args(["-ax", "-o", "pid=,pgid=,stat="])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let group = group.to_string();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let pid = fields.next()?;
+                let pgid = fields.next()?;
+                let state = fields.next()?;
+                (pgid == group && !state.starts_with('Z')).then(|| pid.parse().unwrap())
+            })
+            .collect()
+    }
+
+    struct Cleanup(Vec<(u32, ProcessIdentity)>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for (pid, identity) in self.0.drain(..) {
+                kill_pid_tree_if_identity_matches(pid, identity);
+            }
+        }
+    }
+
     if std::env::var_os(MARKER).is_some() {
         let _environment = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let mut original: libc::sigaction = unsafe { std::mem::zeroed() };
-        assert_eq!(
-            unsafe { libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut original) },
-            0
+        let root = std::env::current_dir().unwrap();
+        let singleton = Singleton::acquire(Some(&root)).unwrap();
+        child_ownership::initialize(Some(&root), singleton.recovery_root().as_ref());
+
+        let shared = crate::services::discord::make_shared_data_for_tests_with_barrier(
+            None,
+            Arc::new(std::sync::atomic::AtomicUsize::new(1)),
         );
-        assert_eq!(original.sa_sigaction, libc::SIG_DFL);
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
+        shared
+            .last_message_ids
+            .insert(ChannelId::new(CHANNEL), CHANNEL + 1);
+        let checkpoint = runtime_store::last_message_root()
             .unwrap()
-            .block_on(async {
-                let shared = crate::services::discord::make_shared_data_for_tests();
-                shared
-                    .restart
-                    .shutdown_remaining
-                    .store(1, std::sync::atomic::Ordering::SeqCst);
-                shared
-                    .last_message_ids
-                    .insert(ChannelId::new(CHANNEL), CHANNEL + 1);
-                let checkpoint = runtime_store::last_message_root()
-                    .unwrap()
-                    .join("claude")
-                    .join(format!("{CHANNEL}.txt"));
-                std::fs::write(
-                    std::env::var_os("I3A_B2B_CHECKPOINT_PATH").unwrap(),
-                    checkpoint.to_string_lossy().as_bytes(),
-                )
-                .unwrap();
-                let _handler = run_bot_spawn_sigterm_handler(&shared, ProviderKind::Claude);
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-                loop {
-                    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
-                    assert_eq!(
-                        unsafe { libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut current) },
-                        0
-                    );
-                    if current.sa_sigaction != libc::SIG_DFL {
-                        break;
-                    }
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "production SIGTERM listener was never installed"
-                    );
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                }
-                eprintln!("B2B_REAL_PROVIDER_SIGTERM {MARKER}");
-                assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
-                std::future::pending::<()>().await;
-            });
+            .join("claude")
+            .join(format!("{CHANNEL}.txt"));
+        fs::write(
+            root.join("checkpoint-path"),
+            checkpoint.as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        let _handler = run_bot_spawn_sigterm_handler(&shared, ProviderKind::Claude);
+        let _turn = tokio::task::spawn_blocking(move || {
+            let mut spool = AgySpool::reserve(
+                &root,
+                AgyReservation {
+                    destination: CHANNEL,
+                    logical_channel: CHANNEL,
+                    message: CHANNEL + 1,
+                    nonce: uuid::Uuid::new_v4(),
+                    session_key: "discord:sigterm",
+                    writer_generation: NonZeroU64::MIN,
+                    resume: None,
+                },
+            )
+            .unwrap();
+            let (tx, _rx) = std::sync::mpsc::channel();
+            runner::run_prepared_recorded(
+                runner::PreparedCommand {
+                    executable: "/bin/sh".into(),
+                    resolution: BinaryResolution {
+                        requested_binary: "agy".into(),
+                        resolved_path: Some("/bin/sh".into()),
+                        canonical_path: None,
+                        source: None,
+                        attempts: vec![],
+                        failure_kind: None,
+                        exec_path: None,
+                    },
+                    args: vec![
+                        "-c".into(),
+                        r#"/bin/sleep 120 &
+printf '%s\n' "$$" > "$1.pending"
+/bin/mv "$1.pending" "$1"
+wait"#
+                            .into(),
+                        "--print".into(),
+                        READY.into(),
+                    ],
+                    redacted_args: vec![],
+                    current_dir: root,
+                    env: vec![],
+                    unset_env: vec![],
+                    codec: Box::new(AgyCodec::new()),
+                },
+                tx,
+                Duration::ZERO,
+                None,
+                &mut spool,
+            )
+            .unwrap();
+        });
+        std::future::pending::<()>().await;
         unreachable!();
     }
+
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap();
-    std::fs::create_dir(root.join("home")).unwrap();
-    let path = root.join("checkpoint-path");
+    fs::create_dir(root.join("home")).unwrap();
+    fs::create_dir(root.join("runtime")).unwrap();
     let selector = concat!(
         module_path!(),
-        "::b2b_real_sigterm_provider_persists_then_exits_its_original_process"
+        "::real_sigterm_persists_state_and_settles_active_agy_before_exit"
     );
     let selector = selector
         .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
         .unwrap_or(selector);
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .current_dir(&root)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", root.join("home"))
         .env("TMPDIR", &root)
         .env("AGENTDESK_ROOT_DIR", &root)
         .env(MARKER, "1")
-        .env("I3A_B2B_CHECKPOINT_PATH", &path)
         .args(["--exact", selector, "--nocapture", "--test-threads=1"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let output = crate::services::process::wait_with_output_timeout(
-        child,
-        std::time::Duration::from_secs(15),
-        "real provider SIGTERM child",
+    let pid = poll_within(
+        async || {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "SIGTERM fixture exited before admission"
+            );
+            fs::read_to_string(root.join(READY))
+                .map_err(|error| error.to_string())
+                .map(|pid| pid.trim().parse().unwrap())
+        },
+        WAIT_CAP,
+        "active agy print",
     )
+    .await
     .unwrap();
+    let group = unsafe { libc::getpgid(pid) };
+    assert!(group > 1);
+    let members = live_members(group);
+    let _cleanup = Cleanup(
+        members
+            .iter()
+            .map(|&pid| (pid, ProcessIdentity::capture(pid)))
+            .collect(),
+    );
+    assert!(members.len() >= 3, "guardian, agy, and tool must be live");
+    assert_eq!(
+        unsafe { libc::kill(child.id().unwrap() as i32, libc::SIGTERM) },
+        0
+    );
+    let output = await_within(child.wait_with_output(), WAIT_CAP)
+        .await
+        .unwrap();
     assert_eq!(
         output.status.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("B2B_REAL_PROVIDER_SIGTERM"));
-    let checkpoint = std::path::PathBuf::from(std::fs::read_to_string(path).unwrap());
+    assert!(live_members(group).is_empty(), "agy group survived SIGTERM");
+
+    let spool = root.join(format!("o_store/{CHANNEL}/agy/v1/{}", CHANNEL + 1));
+    let checkpoint: serde_json::Value =
+        serde_json::from_slice(&fs::read(spool.join(CHECKPOINT)).unwrap()).unwrap();
+    let segment = fs::read(spool.join(SEGMENT)).unwrap();
+    let committed = &segment[..checkpoint["committed_bytes"].as_u64().unwrap() as usize];
+    let terminal = serde_json::Deserializer::from_slice(committed)
+        .into_iter::<serde_json::Value>()
+        .last()
+        .unwrap()
+        .unwrap();
+    assert_eq!(terminal["kind"], "failed");
+    assert_eq!(terminal["data"]["reason"], "cancelled");
+
+    let checkpoint =
+        std::path::PathBuf::from(fs::read_to_string(root.join("checkpoint-path")).unwrap());
     assert!(checkpoint.starts_with(&root));
     assert_eq!(
-        std::fs::read_to_string(checkpoint).unwrap().trim(),
+        fs::read_to_string(checkpoint).unwrap().trim(),
         (CHANNEL + 1).to_string()
     );
 }
+
 use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePersistenceContext};
 
 /// The actual handler marks every row it can from async code (an open row included),
