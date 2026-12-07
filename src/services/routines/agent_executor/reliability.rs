@@ -253,25 +253,6 @@ impl RoutineAgentExecutor {
                     ),
                     HostLiveness::DeadOrAbsent,
                 ),
-                PaneLiveness::Live if provider_name == "qwen" => {
-                    let target = session_name.clone();
-                    let pane = tokio::task::spawn_blocking(move || {
-                        crate::services::platform::tmux::capture_pane_timeout(
-                            &target,
-                            -40,
-                            std::time::Duration::from_secs(2),
-                        )
-                    })
-                    .await
-                    .ok()
-                    .flatten()?;
-                    let error =
-                        crate::services::provider_error_transcript::qwen_terminal_api_error(&pane)?;
-                    (
-                        format!("routine Qwen terminal API failure: {error}"),
-                        HostLiveness::Live,
-                    )
-                }
                 PaneLiveness::Live | PaneLiveness::ProbeError => return None,
             };
         let channel_id = recorded_channel_id(result_json.get("channel_id"));

@@ -148,11 +148,9 @@ fn allowed_output_roots(provider: &ProviderKind) -> Vec<PathBuf> {
                 .chain(crate::services::tmux_common::persistent_sessions_dir())
                 .collect()
         }
-        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Qwen => {
-            crate::services::tmux_common::persistent_sessions_dir()
-                .into_iter()
-                .collect()
-        }
+        ProviderKind::Antigravity => crate::services::tmux_common::persistent_sessions_dir()
+            .into_iter()
+            .collect(),
         ProviderKind::Unsupported(_) => Vec::new(),
     }
 }
@@ -426,7 +424,7 @@ mod tests {
         std::fs::write(&wrapper_output, b"{}\n").expect("wrapper output");
         std::fs::write(&outside, b"{}\n").expect("outside output");
 
-        for provider in [ProviderKind::Grok, ProviderKind::Qwen] {
+        for provider in [ProviderKind::Antigravity] {
             ManualRebindOverrides::validated(
                 &provider,
                 Some(wrapper_output.to_str().expect("utf8 path")),
@@ -477,10 +475,10 @@ mod tests {
         let missing_runtime_root = root.path().join("missing-runtime-root");
         let _env =
             crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", &missing_runtime_root);
-        let output = root.path().join("grok.jsonl");
+        let output = root.path().join("antigravity.jsonl");
         std::fs::write(&output, b"{}\n").expect("output");
         assert!(
-            allowed_output_roots(&ProviderKind::Grok)
+            allowed_output_roots(&ProviderKind::Antigravity)
                 .into_iter()
                 .all(|candidate| std::fs::canonicalize(candidate).is_err()),
             "test requires every allowed root to be unavailable"
@@ -488,12 +486,12 @@ mod tests {
 
         assert_eq!(
             ManualRebindOverrides::validated(
-                &ProviderKind::Grok,
+                &ProviderKind::Antigravity,
                 Some(output.to_str().expect("utf8 path")),
                 None,
             )
             .unwrap_err(),
-            "grok output_path override must be under an allowed session directory"
+            "antigravity output_path override must be under an allowed session directory"
         );
     }
 }

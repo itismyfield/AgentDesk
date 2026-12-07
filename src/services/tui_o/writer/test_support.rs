@@ -375,8 +375,11 @@ impl Harness {
         channel_id: u64,
         sources: impl FnOnce(&std::path::Path) -> Vec<InitSource>,
     ) -> Self {
-        let harness = Self::before_adoption(channel_id);
-        let sources = sources(harness._runtime.path());
+        Self::before_adoption(channel_id).initialize(sources)
+    }
+
+    pub fn initialize(self, sources: impl FnOnce(&std::path::Path) -> Vec<InitSource>) -> Self {
+        let sources = sources(self._runtime.path());
         let init = |channel| {
             let (initial_anchor, build_digest, at) = (100, "b".to_string(), Utc::now());
             Ok(Initialized {
@@ -388,11 +391,10 @@ impl Harness {
                 at,
             })
         };
-        harness
-            .store
-            .begin_fixture_era(&[channel_id], Utc::now(), init)
+        self.store
+            .begin_fixture_era(&[self.channel_id], Utc::now(), init)
             .unwrap();
-        harness
+        self
     }
 
     pub fn before_adoption(channel_id: u64) -> Self {

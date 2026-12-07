@@ -58,6 +58,7 @@ pub fn find_channel_binding<'a>(
     for agent in &config.agents {
         for (provider_key, channel) in agent.channels.iter() {
             let Some(provider_key) = crate::services::provider::intern_provider_id(provider_key)
+                .or_else(|| crate::domain::provider::retired_provider_id(provider_key))
             else {
                 continue;
             };
@@ -86,7 +87,7 @@ pub fn binding_provider(
     channel
         .provider()
         .or_else(|| Some(provider_key.to_string()))
-        .and_then(|raw| ProviderKind::from_str(&raw))
+        .and_then(|raw| ProviderKind::from_str_or_retired(&raw))
 }
 
 pub fn role_projection_from_channel(
@@ -179,7 +180,7 @@ pub(crate) fn org_role_binding(
         .provider
         .as_deref()
         .or(agent_def.provider.as_deref())
-        .and_then(ProviderKind::from_str);
+        .and_then(ProviderKind::from_str_or_retired);
 
     let model = ch_binding.model.clone().or_else(|| agent_def.model.clone());
     let peer_agents_enabled = ch_binding

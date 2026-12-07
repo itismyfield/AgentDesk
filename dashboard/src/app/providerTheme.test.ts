@@ -21,8 +21,6 @@ const PROVIDERS = [
   "claude",
   "codex",
   "gemini",
-  "qwen",
-  "opencode",
   "copilot",
   "antigravity",
   "api",
@@ -36,7 +34,6 @@ describe("providerTheme catalog", () => {
 
   it("normalizes case and whitespace before lookup", () => {
     expect(getProviderAccent("  CLAUDE  ")).toBe("var(--claude)");
-    expect(getProviderLabel(" qwen ")).toBe("Qwen");
   });
 
   it("falls back to a neutral foreground token for unknown providers", () => {

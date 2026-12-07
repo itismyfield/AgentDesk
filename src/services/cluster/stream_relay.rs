@@ -1,6 +1,6 @@
 //! `StreamRelay` — per-session task that forwards provider stream frames into
 //! the Discord-side delivery path, regardless of provider (claude / codex /
-//! qwen / gemini / opencode).
+//! Antigravity).
 //!
 //! Epic #2285 / E3 (issue #2345). The relay's lifetime is **session-bound,
 //! NOT turn-bound** — see the epic for the rationale. Sub-agent invocation,

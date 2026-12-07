@@ -108,7 +108,7 @@ impl RestartProbe {
         }
     }
 
-    /// Codex and Qwen keep the name-only probe that reads anything but a death as alive.
+    /// Codex keeps the name-only probe that reads anything but a death as alive.
     fn legacy(self) -> Self {
         if self == Self::Defer {
             Self::Alive
