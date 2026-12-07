@@ -76,20 +76,16 @@ pub(in crate::services::discord) fn turn_message_rejection(
     known_slash_commands: Option<&std::collections::HashSet<String>>,
 ) -> Option<TurnMessageRejection> {
     use super::serenity::model::channel::MessageType::{InlineReply, Regular};
-    // Recovery advances its checkpoint for rejected mentions and commands.
-    if mentions_other_humans(message, current_bot_id) {
-        return Some(TurnMessageRejection::HumanMention);
-    }
-    if should_skip_human_slash_message(message.author.bot, &message.content, known_slash_commands) {
-        return Some(TurnMessageRejection::RegisteredSlash);
-    }
     if !matches!(message.kind, Regular | InlineReply) {
         return Some(TurnMessageRejection::SystemKind);
     }
     if Some(message.author.id.get()) == current_bot_id {
         return Some(TurnMessageRejection::SelfAuthored);
     }
-    None
+    if should_skip_human_slash_message(message.author.bot, &message.content, known_slash_commands) {
+        return Some(TurnMessageRejection::RegisteredSlash);
+    }
+    mentions_other_humans(message, current_bot_id).then_some(TurnMessageRejection::HumanMention)
 }
 
 pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity::UserId) -> bool {
@@ -99,10 +95,11 @@ pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity
 
 /// Discord also lists the authors of replies here; bot reply targets remain eligible.
 fn mentions_other_humans(message: &serenity::Message, current_bot_user_id: Option<u64>) -> bool {
-    message
-        .mentions
-        .iter()
-        .any(|user| !user.bot && Some(user.id.get()) != current_bot_user_id)
+    !message.author.bot
+        && message
+            .mentions
+            .iter()
+            .any(|user| !user.bot && Some(user.id.get()) != current_bot_user_id)
 }
 
 pub(super) fn should_skip_for_missing_required_mention(
@@ -249,9 +246,19 @@ mod tests {
             message.author.bot = true;
             assert!(turn_message_rejection(&message, None, Some(&commands)).is_none());
         }
+        let mut person = serenity::User::default();
+        person.id = serenity::UserId::new(43);
+        message.mentions.push(person);
+        message.kind = serenity::model::channel::MessageType::InlineReply;
+        assert!(turn_message_rejection(&message, None, None).is_none());
         assert!(matches!(
             turn_message_rejection(&message, Some(42), None),
             Some(TurnMessageRejection::SelfAuthored)
+        ));
+        message.author.bot = false;
+        assert!(matches!(
+            turn_message_rejection(&message, None, None),
+            Some(TurnMessageRejection::HumanMention)
         ));
         message.kind = serenity::model::channel::MessageType::ThreadCreated;
         assert!(matches!(
