@@ -1,9 +1,21 @@
-//! Session-key values and parsing for legacy and namespaced wire formats.
+//! Session identity values and parsing for legacy and namespaced wire formats.
 
 pub mod managed;
 pub mod naming;
 
 use crate::domain::provider::ProviderKind;
+use serde::{Deserialize, Serialize};
+
+/// Persisted identity of the physical pane observed for an execution.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PaneEpoch {
+    pub host: String,
+    pub endpoint: String,
+    pub owner: String,
+    pub root: String,
+    pub execution_nonce: String,
+    pub physical: [String; 5],
+}
 
 /// Parsed legacy or namespaced session key and its embedded tmux name.
 #[derive(Debug, Clone, PartialEq, Eq)]
