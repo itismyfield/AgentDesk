@@ -348,6 +348,7 @@ jobs:
               # restart-v2 per-platform fs backend, listed by hand until now.
               - 'src/services/discord/admin_host_guard.rs'
               - 'src/services/discord/agentdesk_config.rs'
+              - 'src/services/discord/announce_audit.rs'
               - 'src/services/discord/bot_runtime.rs'
               - 'src/services/discord/busy_followup_retry_store/**'
               - 'src/services/discord/catch_up/**'
