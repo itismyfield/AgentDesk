@@ -32,11 +32,7 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
             termination_reason_code: Some("test_stop"),
         },
     ];
-    let providers = [
-        ProviderKind::Claude,
-        ProviderKind::Codex,
-        ProviderKind::Qwen,
-    ];
+    let providers = [ProviderKind::Claude, ProviderKind::Codex];
     with_executor_dispatch_seam(|| {
         run(async {
             let mut n = 0;
@@ -107,22 +103,21 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
     });
 }
 
-// Codex and Qwen on Herdr are refused before any I/O: no host, E7 or tmux call.
+// This stop path refuses Codex on Herdr before any host, E7 or tmux call.
 #[test]
 fn a_herdr_stop_for_another_provider_is_refused_before_any_io() {
     let fx = Fixture::new();
     run(async {
-        for provider in [ProviderKind::Codex, ProviderKind::Qwen] {
-            let session = format!("AgentDesk-{}-p6ao-herdr", provider.as_str());
-            let token = bound_token(&provider, &session);
-            let host = FakeHerdr::new(Ok(HostMutation::Confirmed));
-            let target = herdr_target(&provider, &session, host.clone(), Ok(()));
-            assert!(matches!(target, StopTarget::Refused { .. }), "{provider:?}");
-            let policy = TmuxCleanupPolicy::PreserveSession;
-            stop_active_turn_on(&target, &provider, &token, policy, "explicit_stop").await;
-            assert!(host.ops.lock().unwrap().is_empty(), "{provider:?}");
-            assert!(token.cancelled.load(Ordering::SeqCst));
-            assert_eq!(fx.take_calls(), Vec::<String>::new());
-        }
+        let provider = ProviderKind::Codex;
+        let session = "AgentDesk-codex-p6ao-herdr";
+        let token = bound_token(&provider, session);
+        let host = FakeHerdr::new(Ok(HostMutation::Confirmed));
+        let target = herdr_target(&provider, session, host.clone(), Ok(()));
+        assert!(matches!(target, StopTarget::Refused { .. }));
+        let policy = TmuxCleanupPolicy::PreserveSession;
+        stop_active_turn_on(&target, &provider, &token, policy, "explicit_stop").await;
+        assert!(host.ops.lock().unwrap().is_empty());
+        assert!(token.cancelled.load(Ordering::SeqCst));
+        assert_eq!(fx.take_calls(), Vec::<String>::new());
     });
 }

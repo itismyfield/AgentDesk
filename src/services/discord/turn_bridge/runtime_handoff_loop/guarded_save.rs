@@ -44,7 +44,7 @@ fn injected_atomic_stamp_failure() -> bool {
 /// clobber this guard removes. `output_path` is NOT pinned
 /// (restamp variant): a warm follow-up legitimately re-points the row at the
 /// resolved legacy `/tmp` session path (`resolve_session_temp_path`;
-/// claude.rs/codex.rs/qwen.rs follow-up arms), which differs from the intake
+/// claude.rs/codex.rs follow-up arms), which differs from the intake
 /// seed (codex r1 on the strict variant).
 ///
 /// A declined save (`RowAbsent` or any identity-mismatch variant) is surfaced

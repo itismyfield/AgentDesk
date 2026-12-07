@@ -1,15 +1,5 @@
 //! Serializable epoch evidence is separate from a live observation that admits writes.
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct PaneEpoch {
-    pub host: String,
-    pub endpoint: String,
-    pub owner: String,
-    pub root: String,
-    pub execution_nonce: String,
-    pub physical: [String; 5],
-}
+pub use crate::domain::session_identity::PaneEpoch;
 
 #[cfg(unix)]
 pub(crate) struct LiveEpoch(PaneEpoch);
@@ -21,6 +11,21 @@ impl LiveEpoch {
         target: &serde_json::Value,
         pin: &crate::services::tui_input::submission_tmux::guarded::PaneIdentity,
     ) -> Result<Self, String> {
+        let context = Self::authority(provider, target)?;
+        Ok(Self(PaneEpoch {
+            host: "tmux".into(),
+            endpoint: context.host.ok_or("unknown host")?,
+            owner: context.tmux_session,
+            root: context.owner_runtime_root,
+            execution_nonce: context.execution_nonce,
+            physical: pin.epoch_fields(),
+        }))
+    }
+
+    pub(crate) fn authority(
+        provider: &str,
+        target: &serde_json::Value,
+    ) -> Result<crate::services::tui_prompt_dedupe::binding_context::BindingContext, String> {
         use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
         let owner = target["owner"].as_str().ok_or("missing owner")?;
         let SpawnNonceMarker::Known(nonce) = binding_context::observe_spawn_nonce_marker(owner)
@@ -36,14 +41,7 @@ impl LiveEpoch {
         {
             return Err("epoch authority mismatch".into());
         }
-        Ok(Self(PaneEpoch {
-            host: "tmux".into(),
-            endpoint: context.host.ok_or("unknown host")?,
-            owner: owner.into(),
-            root: context.owner_runtime_root,
-            execution_nonce: nonce,
-            physical: pin.epoch_fields(),
-        }))
+        Ok(context)
     }
     pub(crate) fn record(&self) -> PaneEpoch {
         self.0.clone()

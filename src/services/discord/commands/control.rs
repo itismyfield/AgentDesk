@@ -75,12 +75,12 @@ enum PendingAction {
 
 fn managed_session_clear_behavior(provider: &ProviderKind) -> ManagedSessionClearBehavior {
     match provider {
-        // Claude/Codex/Qwen keep reusable local wrapper state; `/clear` must
+        // Claude and Codex keep reusable local wrapper state; `/clear` must
         // drop that process/tmux state instead of sending provider-native keys.
-        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Qwen => {
+        ProviderKind::Claude | ProviderKind::Codex => {
             ManagedSessionClearBehavior::ResetManagedProcess
         }
-        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
+        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
             ManagedSessionClearBehavior::Noop
         }
     }
@@ -89,10 +89,8 @@ fn managed_session_clear_behavior(provider: &ProviderKind) -> ManagedSessionClea
 fn managed_session_reset_behavior(provider: &ProviderKind) -> ManagedSessionResetBehavior {
     match provider {
         ProviderKind::Claude => ManagedSessionResetBehavior::ResetManagedProcess,
-        ProviderKind::Codex | ProviderKind::Qwen => {
-            ManagedSessionResetBehavior::ResetManagedProcess
-        }
-        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
+        ProviderKind::Codex => ManagedSessionResetBehavior::ResetManagedProcess,
+        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
             ManagedSessionResetBehavior::Noop
         }
     }

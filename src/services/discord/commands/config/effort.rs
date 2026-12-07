@@ -132,6 +132,17 @@ fn local_tui(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool)
             == ProviderSessionDriver::TuiHosting
 }
 
+fn herdr_claude_tui(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool) -> bool {
+    use crate::services::provider_hosting::{
+        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
+    };
+    matches!(provider, ProviderKind::Claude)
+        && herdr
+        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
+            .driver
+            == ProviderSessionDriver::TuiHosting
+}
+
 /// Whether `channel`'s operation acts on a Herdr execution now.
 pub(in crate::services::discord) async fn herdr_now(
     shared: &SharedData,
@@ -192,10 +203,7 @@ async fn read_entry_capability<T: Send + 'static>(
     channel: serenity::ChannelId,
     read: impl FnOnce(&super::super::effort_capability::Capability) -> T + Send + 'static,
 ) -> Result<T, String> {
-    use super::super::effort_capability::{for_model, herdr_claude, refused};
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
+    use super::super::effort_capability::{for_model, refused};
     if let Err(error) = shared.check_settings_owner(provider, channel).await {
         return Ok(read(&refused(error.to_string())));
     }
@@ -207,17 +215,7 @@ async fn read_entry_capability<T: Send + 'static>(
     tokio::task::spawn_blocking(move || {
         let known = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
         let capability = if known && herdr {
-            let driver = resolve_provider_session_selection_with_channel(
-                &provider,
-                true,
-                Some(channel.get()),
-            )
-            .driver;
-            if matches!(provider, ProviderKind::Claude)
-                && driver == ProviderSessionDriver::TuiHosting
-            {
-                herdr_claude()
-            } else if codex {
+            if herdr_claude_tui(&provider, channel, herdr) || codex {
                 for_model(&provider, model.as_deref(), channel, cwd.as_deref())
             } else if let Some(reason) = thread_codex {
                 refused(reason.into())
@@ -282,7 +280,8 @@ pub(in crate::services::discord) async fn update_channel_effort(
         return Err(io::Error::other(reason));
     }
     let local = local_tui(provider, channel, herdr);
-    if !local && !herdr_codex(provider, channel, herdr) {
+    let claude_launch = level == "ultra" && herdr_claude_tui(provider, channel, herdr);
+    if !local && !claude_launch && !herdr_codex(provider, channel, herdr) {
         return Err(io::Error::other(not_local(provider)));
     }
     if !EFFORT_LEVELS.contains(&level) {

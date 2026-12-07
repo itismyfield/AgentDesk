@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn retired_gemini_binding_is_refused_with_reason_instead_of_default_provider() {
-        for id in ["gemini", "opencode"] {
+        for id in ["gemini", "grok", "opencode", "qwen"] {
             let bindings = binding(id, "1470000000000000001");
 
             assert_eq!(bindings.resolved_primary_provider_kind(), None);
@@ -227,20 +227,6 @@ mod tests {
                 format!("agent old-agent provider '{id}' is retired; its binding does not run")
             );
         }
-    }
-
-    #[test]
-    fn resolved_primary_provider_preserves_qwen_primary_binding() {
-        let bindings = binding("qwen", "1470000000000000002");
-
-        assert_eq!(
-            bindings.resolved_primary_provider_kind(),
-            Some(ProviderKind::Qwen)
-        );
-        assert_eq!(
-            bindings.primary_channel().as_deref(),
-            Some("1470000000000000002")
-        );
     }
 
     #[test]
@@ -292,25 +278,6 @@ mod tests {
         };
 
         assert_eq!(bindings.resolved_primary_provider_kind(), None);
-    }
-
-    #[test]
-    fn resolved_primary_provider_does_not_treat_claude_fallback_as_qwen() {
-        let bindings = AgentChannelBindings {
-            provider: Some("qwen".to_string()),
-            discord_channel_id: Some("1470000000000000004".to_string()),
-            discord_channel_cc: Some("1470000000000000004".to_string()),
-            ..AgentChannelBindings::default()
-        };
-
-        assert_eq!(
-            bindings.resolved_primary_provider_kind(),
-            Some(ProviderKind::Claude)
-        );
-        assert_eq!(
-            bindings.primary_channel().as_deref(),
-            Some("1470000000000000004")
-        );
     }
 
     /// #3594 (T3, codex R2 Finding 2): the dispatch-channel resolver

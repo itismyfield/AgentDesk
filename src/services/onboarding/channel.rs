@@ -41,7 +41,11 @@ pub(super) fn apply_config_defaults(
             .trim()
             .to_string();
     }
-    if body.provider.is_none() {
+    if body
+        .provider
+        .as_deref()
+        .is_none_or(|value| value.trim().is_empty())
+    {
         body.provider = config
             .onboarding
             .effective_default_provider()
@@ -300,7 +304,38 @@ mod tests {
     }
 
     fn config() -> crate::config::Config {
-        serde_yaml::from_str("server: {}\ndiscord: {guild_id: '111'}\nonboarding:\n  guild_id: '222'\n  default_provider: qwen\n  default_categories: {dev: '333'}\n").unwrap()
+        serde_yaml::from_str("server: {}\ndiscord: {guild_id: '111'}\nonboarding:\n  guild_id: '222'\n  default_provider: codex\n  default_categories: {dev: '333'}\n").unwrap()
+    }
+
+    #[tokio::test]
+    async fn onboarding_complete_rejects_retired_config_default_before_persistence() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let policies = tempfile::tempdir().unwrap();
+        let mut config = config();
+        config.onboarding.default_provider = Some("qwen".into());
+        config.policies.dir = policies.path().into();
+        config.policies.hot_reload = false;
+        let state = AppState::<()> {
+            pg_pool: None,
+            engine: crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap(),
+            config: std::sync::Arc::new(config),
+            broadcast_tx: crate::eventbus::new_broadcast(),
+            batch_buffer: Default::default(),
+            health_registry: None,
+            cluster_instance_id: None,
+        };
+        let body = request();
+        assert_eq!(body.provider, None);
+        let (status, Json(response)) = super::super::complete(&state, body).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(response["provider"], "qwen");
+        assert_eq!(
+            response["error"],
+            "provider \"qwen\" is retired; select a supported provider"
+        );
+        assert_eq!(response["partial_apply"], false);
+        assert!(!crate::runtime_layout::config_dir(root.path()).exists());
     }
 
     #[test]
@@ -328,14 +363,14 @@ mod tests {
             assert_eq!(body.guild_id, explicit.unwrap_or("222"));
             let policy = onboarding::OnboardingRerunPolicy::ReuseExisting;
             let ctx = onboarding::CompleteErrorContext {
-                provider: "qwen",
+                provider: "codex",
                 rerun_policy: policy,
                 explicit_rerun_policy: false,
             };
             let mut checkpoint = onboarding::build_onboarding_completion_state(
                 "test",
                 &body.guild_id,
-                "qwen",
+                "codex",
                 policy,
                 onboarding::OnboardingCompletionStage::ChannelsResolved,
                 false,
@@ -347,7 +382,7 @@ mod tests {
                 &ctx,
                 root,
                 &body,
-                "qwen",
+                "codex",
                 &[],
                 &mut checkpoint,
             );
@@ -368,20 +403,20 @@ mod tests {
         let config = config();
         let body = apply_config_defaults(&config, &request());
         assert_eq!(body.guild_id, "222");
-        assert_eq!(body.provider.as_deref(), Some("qwen"));
+        assert_eq!(body.provider.as_deref(), Some("codex"));
         assert_eq!(body.channels[0].category.as_deref(), Some("333"));
-        let first = super::super::requested_channel_fingerprint(&body, "qwen").unwrap();
+        let first = super::super::requested_channel_fingerprint(&body, "codex").unwrap();
         let mut whitespace = body.clone();
         whitespace.channels[0].role_id.push(' ');
         assert_eq!(
             first,
-            super::super::requested_channel_fingerprint(&whitespace, "qwen").unwrap()
+            super::super::requested_channel_fingerprint(&whitespace, "codex").unwrap()
         );
         let mut other = body.clone();
         other.channels[0].category = Some("444".into());
         assert_ne!(
             first,
-            super::super::requested_channel_fingerprint(&other, "qwen").unwrap()
+            super::super::requested_channel_fingerprint(&other, "codex").unwrap()
         );
         other.guild_id = "555".into();
         other.provider = Some("claude".into());

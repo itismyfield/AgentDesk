@@ -352,7 +352,7 @@ pub async fn submit_verdict(
                                 StatusCode::BAD_REQUEST,
                                 json!({
                                     "error": format!(
-                                        "unknown provider '{}' — expected a supported provider like 'claude', 'codex', 'opencode', or 'qwen'",
+                                        "unknown provider '{}' — expected a supported provider like 'claude', 'codex', or 'antigravity'",
                                         raw_submitter
                                     )
                                 }),
