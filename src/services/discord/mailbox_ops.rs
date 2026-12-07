@@ -32,16 +32,12 @@ pub async fn mailbox_snapshot(
 }
 
 pub fn infer_inflight_tmux_session_for_channel(channel_id: ChannelId) -> Option<String> {
-    [
-        ProviderKind::Claude,
-        ProviderKind::Codex,
-        ProviderKind::Qwen,
-    ]
-    .into_iter()
-    .find_map(|provider| {
-        inflight::load_inflight_state(&provider, channel_id.get())
-            .and_then(|state| state.tmux_session_name)
-    })
+    [ProviderKind::Claude, ProviderKind::Codex]
+        .into_iter()
+        .find_map(|provider| {
+            inflight::load_inflight_state(&provider, channel_id.get())
+                .and_then(|state| state.tmux_session_name)
+        })
 }
 
 #[cfg(unix)]

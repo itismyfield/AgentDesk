@@ -23,8 +23,6 @@ export type CliProvider =
   | "claude"
   | "codex"
   | "gemini"
-  | "qwen"
-  | "opencode"
   | "copilot"
   | "antigravity"
   | "api";
