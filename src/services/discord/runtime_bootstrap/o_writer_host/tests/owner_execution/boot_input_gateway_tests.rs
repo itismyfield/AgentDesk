@@ -419,7 +419,11 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
     )) {
         return;
     }
-    for (channel, v2) in [(73_369_546, false), (73_369_547, true)] {
+    for (channel, v2, after_activation) in [
+        (73_369_546, false, false),
+        (73_369_547, true, false),
+        (73_369_550, true, true),
+    ] {
         scenario(CASE, channel, "mac-a", move |f| {
             Box::pin(async move {
                 use crate::services::tui_o::{
@@ -432,7 +436,21 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 let _boot =
                     cutover::test_override::force_boot(snapshot.adopted(Adoption::Committed));
                 let root = crate::config::runtime_root().unwrap();
-                std::fs::remove_file(root.join(STORE_DIR_NAME).join(ERA_FILE)).unwrap();
+                let store = root.join(STORE_DIR_NAME);
+                if after_activation {
+                    use crate::services::tui_o::writer::activation::test_hook::{self, Step};
+                    std::fs::remove_dir_all(&store).unwrap();
+                    cutover::boot_snapshot().unwrap().install_execution(f.channel, None);
+                    crate::services::discord::runtime_bootstrap::owner_execution::prepare(
+                        &ProviderKind::Claude,
+                        f.shared.pg_pool.as_ref(),
+                    ).await;
+                    test_hook::set(f.channel, Step::AfterWrite, move || {
+                        std::fs::remove_file(store.join(ERA_FILE)).map_err(|error| error.to_string())
+                    });
+                } else {
+                    std::fs::remove_file(store.join(ERA_FILE)).unwrap();
+                }
                 let event = gateway_message(f);
                 let channel = serenity::ChannelId::new(f.channel);
                 use crate::services::discord::{queue_io::input_ingress, runtime_store};
@@ -480,6 +498,9 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 )
                 .await
                 .unwrap();
+                if after_activation {
+                    assert_eq!(host::channel_startup_failure(f.channel).as_deref(), Some("no writer era"));
+                }
                 let held_notice = "⛔ 실행 조건을 확인할 수 없습니다. writer 저장소를 복구해야 합니다. 보관했던 입력은 실행하지 않았습니다.";
                 crate::test_support::wait::poll_within(async || {
                     let snapshot = crate::services::discord::mailbox_snapshot(&f.shared, channel).await;
@@ -805,4 +826,144 @@ async fn writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg() 
             release_and_assert_one_effect(f).await;
         }),
     ).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
+    scenario_with_lock_timeout(
+        "boot_input_gateway_tests::ready_v2_writer_retries_locked_channel_home_with_custody_pg",
+        73_369_549,
+        "mac-a",
+        Some("100ms"),
+        |f| {
+            Box::pin(async move {
+                use crate::services::discord::{queue_io::input_ingress, runtime_store};
+                use crate::test_support::wait::poll_within;
+
+                prepare_gateway(f).await;
+                f.release.add_permits(1);
+                poll_within(
+                    async || {
+                        host::channel_accepts(f.channel)
+                            .then_some(())
+                            .ok_or_else(|| "writer starting".into())
+                    },
+                    Duration::from_secs(5),
+                    "ready writer before the PG fault",
+                )
+                .await
+                .unwrap();
+
+                let _generation =
+                    runtime_store::allocate_and_publish_process_generation_for_tests(true);
+                let pool = f.shared.pg_pool.as_ref().unwrap();
+                let mut lock = pool.begin().await.unwrap();
+                sqlx::query("LOCK TABLE channel_home_preferences IN ACCESS EXCLUSIVE MODE")
+                    .execute(&mut *lock)
+                    .await
+                    .unwrap();
+                let proxy = f.proxy.as_ref().unwrap();
+                proxy.reset_executions();
+                let channel = serenity::ChannelId::new(f.channel);
+                let event = gateway_message(f);
+                input_ingress::ADOPTS
+                    .scope(true, async {
+                        assert_eq!(
+                            input_ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
+                            Ok(true)
+                        );
+                        deliver_gateway(f, &event).await;
+                    })
+                    .await;
+
+                assert_eq!(
+                    crate::services::discord::mailbox_snapshot(&f.shared, channel)
+                        .await
+                        .queue_depth(),
+                    1
+                );
+                assert_eq!(
+                    f.shared.last_message_ids.get(&channel).map(|id| *id),
+                    Some(f.message)
+                );
+                let attempts = || {
+                    proxy
+                        .executions()
+                        .iter()
+                        .filter(|sql| sql.starts_with("SELECT mode, home_instance_id"))
+                        .count()
+                };
+                poll_within(
+                    async || {
+                        (attempts() >= 4)
+                            .then_some(())
+                            .ok_or_else(|| "waiting for repeated home admission".into())
+                    },
+                    Duration::from_secs(9),
+                    "retry even while SELECT 1 succeeds",
+                )
+                .await
+                .unwrap();
+                let previous = attempts();
+                let started = tokio::time::Instant::now();
+                poll_within(
+                    async || {
+                        (attempts() >= previous + 2)
+                            .then_some(())
+                            .ok_or_else(|| "waiting for the next retries".into())
+                    },
+                    Duration::from_secs(7),
+                    "repeated holds recheck on the retry clock",
+                )
+                .await
+                .unwrap();
+                assert!(
+                    started.elapsed() >= Duration::from_secs(2),
+                    "ready writer spins through the locked lookup"
+                );
+
+                let notice =
+                    "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
+                poll_within(
+                    async || {
+                        (f.gateway_posts.post_count(f.channel, notice) == 1)
+                            .then_some(())
+                            .ok_or_else(|| "waiting for the custody notice".into())
+                    },
+                    Duration::from_secs(35),
+                    "one notice despite a ready writer and a healthy SQL ping",
+                )
+                .await
+                .unwrap();
+                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+                assert!(
+                    f.gateway_posts
+                        .written_texts()
+                        .iter()
+                        .all(|text| !text.starts_with("⛔"))
+                );
+
+                lock.rollback().await.unwrap();
+                poll_within(
+                    async || {
+                        (f.effects.load(Ordering::SeqCst) == 1
+                            && crate::services::discord::mailbox_snapshot(&f.shared, channel)
+                                .await
+                                .queue_depth()
+                                == 0)
+                            .then_some(())
+                            .ok_or_else(|| "waiting for the original to drain".into())
+                    },
+                    Duration::from_secs(7),
+                    "drain the original after unlocking its lookup",
+                )
+                .await
+                .unwrap();
+                deliver_gateway(f, &event).await;
+                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
+                assert_eq!(f.gateway_posts.post_count(f.channel, notice), 1);
+            })
+        },
+    )
+    .await;
 }

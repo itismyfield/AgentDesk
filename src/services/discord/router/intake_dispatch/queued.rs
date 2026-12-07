@@ -430,7 +430,7 @@ pub(crate) async fn start_owner_front(
         IntakeAdmission::DeferredWriterBoot(_) => Err(super::WRITER_HELD.into()),
         IntakeAdmission::Transient(reason) => {
             super::boot_custody::watch_transient(deps, &submission, reason);
-            Err(super::WRITER_HELD.into())
+            Err(super::TRANSIENT_HELD.into())
         }
         IntakeAdmission::DeferredTurnMode(_) => Err(super::TURN_MODE_AWAITED.into()),
         _ => Err("NotSent(\"owner_front_not_admitted\")".into()),

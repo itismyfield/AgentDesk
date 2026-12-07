@@ -159,6 +159,10 @@ impl ReadinessClaim {
         self.clear(true);
     }
 
+    fn record_startup_failure(&self, detail: &str) {
+        locked(&self.readiness.startup_failures).insert(self.channel, detail.to_owned());
+    }
+
     fn clear(&self, release: bool) {
         let readiness = &self.readiness;
         let mut hosted = locked(&readiness.hosted);
@@ -169,6 +173,8 @@ impl ReadinessClaim {
         locked(&readiness.live).remove(&self.channel);
         if release {
             hosted.remove(&self.channel);
+        } else if !self.settled.load(Ordering::SeqCst) {
+            self.record_startup_failure("writer actor ended abnormally");
         }
     }
 }
@@ -419,10 +425,14 @@ pub fn channel_startup_failure(channel: u64) -> Option<String> {
 }
 
 pub(crate) fn channel_starting(channel: u64) -> bool {
-    let starting = locked(&PROCESS.live).get(&channel).map(|live| {
+    let hosted = locked(&PROCESS.hosted);
+    let live = locked(&PROCESS.live);
+    if !hosted.contains_key(&channel) || locked(&PROCESS.startup_failures).contains_key(&channel) {
+        return false;
+    }
+    live.get(&channel).is_none_or(|live| {
         !*live.stopping.borrow() && live.resumed.has_changed().is_ok() && !*live.resumed.borrow()
-    });
-    starting.unwrap_or_else(|| PROCESS.is_hosted(channel))
+    })
 }
 /// [`Readiness::rotation_unsettled`] of this process's writer.
 pub(crate) fn rotation_unsettled(channel: u64) -> Option<usize> {
@@ -634,7 +644,7 @@ async fn host_channel<I: HostIo>(
                 &runtime_root,
                 fresh,
                 &candidate,
-                (&gate, &stopping),
+                (&gate, &stopping, claim),
             );
             let Some(started) = started.await else {
                 return;
@@ -644,16 +654,21 @@ async fn host_channel<I: HostIo>(
             started.store
         }
         Err(error) => {
-            locked(&claim.readiness.startup_failures).insert(channel, error.detail.clone());
+            claim.record_startup_failure(&error.detail);
             return hold(&alarms, channel, &error.detail);
         }
     };
     // Seeded before the port wait, so a recovered panel tick already knows O's newest post.
     let phase = boot.phase("wait_metadata");
     let metadata = fresh_input::wait_metadata(&store, &alarms, &stopping).await;
-    phase.finish(if metadata { "ok" } else { "held" });
-    if !metadata {
-        return;
+    phase.finish(if metadata == Ok(true) { "ok" } else { "held" });
+    match metadata {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(reason) => {
+            claim.record_startup_failure(reason);
+            return hold(&alarms, channel, reason);
+        }
     }
     super::deliver::seed_last_posted(channel, store.ledger());
     let phase = boot.phase("port");
@@ -875,6 +890,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     claim.clear(false);
     let aborted = after_abort.await;
     claim.release();
+    locked(&readiness.startup_failures).remove(&channel);
     (starting, aborted)
 }
 

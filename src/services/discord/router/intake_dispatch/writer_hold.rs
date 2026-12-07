@@ -37,7 +37,9 @@ pub(super) async fn admit(
                     super::turn_mode_uploads(deps, submission, channel_id).await,
                 ));
             }
-            if super::boot_custody::can_hold(provider, channel) {
+            if !intake_route::fresh_input_refused(&detail)
+                && super::boot_custody::can_hold(provider, channel)
+            {
                 return Some(IntakeAdmission::DeferredWriterBoot(
                     super::turn_mode_uploads(deps, submission, channel_id).await,
                 ));

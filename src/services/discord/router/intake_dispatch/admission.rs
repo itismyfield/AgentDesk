@@ -238,17 +238,21 @@ pub(super) async fn admit_after_remote_check(
     let self_instance_id =
         crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let request_owner_id = request.request_owner.get().to_string();
-    let node_override =
-        match super::super::super::commands::channel_node_override(deps.shared, request.channel_id)
-            .await
-        {
-            Ok(home) => home,
-            Err(detail) => {
-                return IntakeAdmission::Blocked {
-                    reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
-                };
-            }
-        };
+    let node_override = match super::super::super::commands::channel_node_override(
+        pool,
+        &deps.shared.provider,
+        request.channel_id,
+    )
+    .await
+    {
+        Ok(home) => home,
+        Err(error) => {
+            return dependency_refusal(IntakeBlockedReason::postgres(
+                "shared home read failed",
+                error,
+            ));
+        }
+    };
     let turn_kind = match request.turn_kind {
         super::super::TurnKind::Foreground => "foreground",
         super::super::TurnKind::BackgroundTrigger => "background_trigger",

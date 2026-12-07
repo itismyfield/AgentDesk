@@ -250,19 +250,19 @@ BootRestartRaw ==
     /\ UNCHANGED <<bootHandler, bootCustody, bootNotice, bootCheckpoint, bootExecutions,
                    bootPermanent, bootPersistFails, bootNoticeFails, bootCatchup,
                    bootHeld, bootReason>>
-GatewayArrival == GatewayArrivalRaw /\ UNCHANGED <<vars, routeVars, restart>>
-GatewayClassify == GatewayClassifyRaw /\ UNCHANGED <<vars, routeVars, restart>>
-GatewayCustody == GatewayCustodyRaw /\ UNCHANGED <<vars, routeVars, restart>>
-GatewayCustodyFailure == GatewayCustodyFailureRaw /\ UNCHANGED <<vars, routeVars, restart>>
-NoticeFailure == NoticeFailureRaw /\ UNCHANGED <<vars, routeVars, restart>>
-NoticeDelivered == NoticeDeliveredRaw /\ UNCHANGED <<vars, routeVars, restart>>
-NoticeRetry == NoticeRetryRaw /\ UNCHANGED <<vars, routeVars, restart>>
-GatewayComplete == GatewayCompleteRaw /\ UNCHANGED <<vars, routeVars, restart>>
-WriterReady == WriterReadyRaw /\ UNCHANGED <<vars, routeVars, restart>>
-ReadyWake == ReadyWakeRaw /\ UNCHANGED <<vars, routeVars, restart>>
-ExecuteSource == ExecuteSourceRaw /\ UNCHANGED <<vars, routeVars, restart>>
-CatchupSameSource == CatchupSameSourceRaw /\ UNCHANGED <<vars, routeVars, restart>>
-BootRestart == BootRestartRaw /\ UNCHANGED <<vars, routeVars, restart>>
+GatewayArrival == GatewayArrivalRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+GatewayClassify == GatewayClassifyRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+GatewayCustody == GatewayCustodyRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+GatewayCustodyFailure == GatewayCustodyFailureRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+NoticeFailure == NoticeFailureRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+NoticeDelivered == NoticeDeliveredRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+NoticeRetry == NoticeRetryRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+GatewayComplete == GatewayCompleteRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+WriterReady == WriterReadyRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+ReadyWake == ReadyWakeRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+ExecuteSource == ExecuteSourceRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+CatchupSameSource == CatchupSameSourceRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
+BootRestart == BootRestartRaw /\ UNCHANGED <<vars, routeVars, restart, transient>>
 BootDone == UNCHANGED bootAll
 BootNext ==
     /\ (GatewayArrival \/ GatewayClassify \/ GatewayCustody \/ GatewayCustodyFailure \/ NoticeFailure \/ NoticeDelivered \/ NoticeRetry \/ GatewayComplete \/ WriterReady \/ ReadyWake \/ ExecuteSource \/ CatchupSameSource \/ BootRestart \/ BootDone)
@@ -303,7 +303,7 @@ RouteOwnerHold ==
                    bootExecutions, bootReady, bootPermanent, bootPersistFails,
                    bootNoticeFails, bootCatchup, bootRestarted, bootHeld, bootReason,
                    routeGateway, routeBadWake>>
-    /\ UNCHANGED restart
+    /\ UNCHANGED <<restart, transient>>
 RouteSelfWakeRecheck ==
     /\ routeCheck /\ bootExecutions = 0
     /\ LET current == Case = "boot_route_current"
@@ -315,12 +315,12 @@ RouteSelfWakeRecheck ==
                    bootExecutions, bootReady, bootPermanent, bootPersistFails,
                    bootNoticeFails, bootCatchup, bootRestarted, bootHeld, bootReason,
                    routeGateway>>
-    /\ UNCHANGED restart
+    /\ UNCHANGED <<restart, transient>>
 \* A source/owner fact becoming eligible is not itself this code's notification.
 RouteGatewayOpens ==
     /\ ~routeGateway /\ routeGateway' = TRUE
     /\ UNCHANGED <<vars, bootVars, routeCheck, routeBadWake>>
-    /\ UNCHANGED restart
+    /\ UNCHANGED <<restart, transient>>
 \* Existing owner/start/reconcile notifications remain an external event, not a self-poll.
 RouteExistingOwnerWake ==
     /\ bootReady /\ routeGateway /\ bootCustody /\ ~routeCheck
@@ -329,7 +329,7 @@ RouteExistingOwnerWake ==
                    bootExecutions, bootReady, bootPermanent, bootPersistFails,
                    bootNoticeFails, bootCatchup, bootRestarted, bootHeld, bootReason,
                    routeVars>>
-    /\ UNCHANGED restart
+    /\ UNCHANGED <<restart, transient>>
 RouteExecute ==
     /\ bootReady /\ routeGateway /\ bootCustody /\ bootWake
     /\ ~routeCheck /\ bootExecutions = 0
@@ -337,7 +337,7 @@ RouteExecute ==
     /\ UNCHANGED <<vars, bootHandler, bootCustody, bootNotice, bootCheckpoint,
                    bootReady, bootPermanent, bootPersistFails, bootNoticeFails,
                    bootCatchup, bootRestarted, bootHeld, bootReason, routeVars>>
-    /\ UNCHANGED restart
+    /\ UNCHANGED <<restart, transient>>
 RouteDone == UNCHANGED bootAll
 RouteNext == (RouteOwnerHold \/ RouteSelfWakeRecheck \/ RouteGatewayOpens \/
              RouteExistingOwnerWake \/ RouteExecute \/ RouteDone) /\ UNCHANGED <<restart, transient>>

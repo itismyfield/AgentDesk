@@ -4,6 +4,12 @@ use super::{IntakeRoute, RemoteWriter, RuntimeHandoffKind, TransientIntake};
 use crate::services::tui_o::writer::host;
 use crate::services::tui_prompt_dedupe::clear_relaunch;
 
+const FRESH_REFUSAL: &str = "O writer refused fresh input";
+
+pub fn fresh_input_refused(detail: &str) -> bool {
+    detail.starts_with(FRESH_REFUSAL)
+}
+
 pub async fn for_input_placement(provider: &str, channel: u64) -> IntakeRoute {
     classify_input_placement(provider, channel)
         .await
@@ -172,17 +178,17 @@ fn judge_at(
         }
         if let Some(refusal) = host::initial_fresh_refusal(channel) {
             reason = refusal;
-            return super::writer_unready(channel);
+            return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {refusal}"));
         }
         // The turn host judges the retired row; placement only sees the pin and the vacant pane.
         let herdr = clear_relaunch::herdr_bootstrap::local_eligible(channel).is_ok();
         if !herdr && clear_relaunch::input_reason_for_channel(channel).is_none() {
             reason = clear_relaunch::input_hold_reason_for_channel(channel);
-            return super::writer_unready(channel);
+            return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {reason}"));
         }
         if let Some(refusal) = host::initial_fresh_refusal(channel) {
             reason = refusal;
-            return super::writer_unready(channel);
+            return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {refusal}"));
         }
         if herdr && phase == "placement" {
             tracing::info!(

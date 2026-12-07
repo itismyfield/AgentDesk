@@ -1081,7 +1081,12 @@ async fn start_idle(
         }
     }
     let turn_mode = crate::services::discord::router::intake_dispatch::TURN_MODE_AWAITED;
+    use crate::services::discord::router::intake_dispatch::TRANSIENT_HELD;
     match (answer.await, started) {
+        (_, Err(error)) if error == TRANSIENT_HELD => {
+            hold_start(&holder, channel, &held).await;
+            Err(error)
+        }
         (_, Err(error)) if error == WRITER_HELD => {
             if let Some(probe) =
                 bootstrap_probe(Some(&shared), &shared.provider, channel.get(), None).await

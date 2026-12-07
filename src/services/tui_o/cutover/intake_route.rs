@@ -8,8 +8,8 @@ use crate::services::cluster::intake_router_hook::TransientIntake;
 mod input;
 pub use input::{
     classify_input_placement, classify_text_input_placement, for_claimed_input,
-    for_input_placement, held_input_channels, observe_input_placement, selected_codex_input,
-    text_for_input_placement, transient_placement,
+    for_input_placement, fresh_input_refused, held_input_channels, observe_input_placement,
+    selected_codex_input, text_for_input_placement, transient_placement,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]

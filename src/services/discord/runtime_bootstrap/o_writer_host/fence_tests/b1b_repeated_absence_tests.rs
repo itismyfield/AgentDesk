@@ -344,3 +344,22 @@ pub(super) async fn repeat_absence(
         watch,
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn owned_codex_without_fresh_host_refuses_instead_of_waiting_for_writer() {
+    use crate::services::tui_o::ownership;
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::owned_codex_without_fresh_host_refuses_instead_of_waiting_for_writer"
+    )) {
+        return;
+    }
+    let _selected = test_override::force_channels(&[(CANARY_CHANNEL, CodexTui)]);
+    let gate = ownership::gate("codex");
+    gate.acquired();
+    let route = cutover::intake_route::classify_input_placement("codex", CANARY_CHANNEL).await;
+    gate.lost();
+    assert!(
+        matches!(route, Ok(cutover::intake_route::IntakeRoute::Hold(detail)) if detail.contains("host_missing"))
+    );
+}

@@ -54,6 +54,7 @@ pub(in crate::services::discord) use attachment::prepare_catch_up_uploads;
 pub(crate) use attachment::resolve_attachment_admission;
 pub(in crate::services::discord) use boot_custody::{WRITER_HELD, writer_boot_held};
 use notice::notify_blocked_intake;
+pub(in crate::services::discord) const TRANSIENT_HELD: &str = "NotSent(\"intake_transient_held\")";
 #[cfg(unix)]
 pub(in crate::services::discord) use queued::fail_writer_front;
 pub(in crate::services::discord::router) use queued::hand_back_race_lost;

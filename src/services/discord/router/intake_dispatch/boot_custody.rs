@@ -52,7 +52,6 @@ mod retry {
         }
         let watch = Watch(key);
         let deadline = Instant::now() + NOTICE_AFTER;
-        let lease = ownership::gate(provider.as_str()).subscribe();
         tracing::info!(
             provider = provider.as_str(),
             channel_id = channel.get(),
@@ -63,7 +62,7 @@ mod retry {
         );
         task_supervisor::spawn_observed("transient_intake_retry", async move {
             let _watch = watch;
-            retry(shared, provider, channel, input, http, deadline, lease).await;
+            retry(shared, provider, channel, input, http, deadline).await;
         });
     }
 
@@ -121,7 +120,6 @@ mod retry {
         input: MessageId,
         http: Arc<Http>,
         deadline: Instant,
-        mut lease: tokio::sync::watch::Receiver<ownership::GatewayOwnership>,
     ) {
         let mut was_ready = false;
         let mut noticed = false;
@@ -148,7 +146,8 @@ mod retry {
                     "intake_hold recovered"
                 );
             }
-            if failed || (available && !was_ready) {
+            // Placement readiness does not prove that the next admission read will succeed.
+            if failed || available {
                 queue_io::schedule_writer_ready_queue_kick(
                     shared.clone(),
                     provider.clone(),
@@ -158,7 +157,6 @@ mod retry {
             was_ready = available;
             let now = Instant::now();
             if !failed
-                && !available
                 && !noticed
                 && now >= deadline
                 && crate::services::tui_input::input_key::is_discord_key(input.get())
@@ -192,10 +190,12 @@ mod retry {
                 }
             }
             let next = now + RECHECK;
-            tokio::select! {
-                () = sleep_until(if !failed && now < deadline { next.min(deadline) } else { next }) => {},
-                _ = lease.changed() => {},
-            }
+            sleep_until(if !failed && now < deadline {
+                next.min(deadline)
+            } else {
+                next
+            })
+            .await;
         }
     }
 }
@@ -268,7 +268,9 @@ pub(in crate::services::discord) async fn writer_boot_held(
             }
             true
         }
-        Ok(IntakeRoute::Hold(_)) => can_hold(provider.as_str(), channel),
+        Ok(IntakeRoute::Hold(detail)) => {
+            !intake_route::fresh_input_refused(&detail) && can_hold(provider.as_str(), channel)
+        }
         _ => false,
     }
 }

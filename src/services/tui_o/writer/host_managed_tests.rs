@@ -26,3 +26,41 @@ fn managed(
         parts,
     )
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn aborted_writer_reservation_is_terminal_for_intake() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::cluster::intake_router_hook::TransientIntake;
+    use crate::services::tui_o::{cutover, ownership, writer::host};
+    use cutover::intake_route::{IntakeRoute, classify_input_placement};
+
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::aborted_writer_reservation_is_terminal_for_intake"
+    )) {
+        return;
+    }
+    let channel = 73_369_551;
+    let _selected = cutover::test_override::force_channels(&[(channel, ClaudeTui)]);
+    ownership::gate("claude").acquired();
+    host::after_actor_abort_for_test(
+        channel,
+        async {
+            assert!(host::channel_starting(channel));
+            assert_eq!(
+                classify_input_placement("claude", channel).await,
+                Err(TransientIntake::WriterStarting)
+            );
+        },
+        async {
+            assert!(host::process_readiness().is_hosted(channel));
+            assert!(!host::channel_starting(channel));
+            assert!(cutover::intake_route::startup_failed("claude", channel));
+            assert!(matches!(
+                classify_input_placement("claude", channel).await,
+                Ok(IntakeRoute::Hold(_))
+            ));
+        },
+    )
+    .await;
+}
