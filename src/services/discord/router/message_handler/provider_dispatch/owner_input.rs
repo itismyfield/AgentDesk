@@ -188,7 +188,9 @@ pub(in crate::services::discord) fn owner_drive(
             idle.clone(),
             runtime.clone(),
         );
-        Box::pin(async move {
+        #[cfg(unix)]
+        let settle = (runtime.clone(), front.1.message_id);
+        let handoff = async move {
             use crate::services::discord::queue_io::input_ingress as ingress;
             let original = front.clone();
             #[cfg(unix)]
@@ -346,7 +348,12 @@ pub(in crate::services::discord) fn owner_drive(
             #[cfg(test)]
             tests::idle::observe_root_recovery_handoff(channel, original.1.message_id, &result);
             result
-        })
+        };
+        #[cfg(unix)]
+        let handoff = crate::services::discord::queue_io::input_owner::early_pending::after_handoff(
+            settle.0, channel, settle.1, handoff,
+        );
+        Box::pin(handoff)
     });
     let settled: Option<Owed> = drains.map(|pool| {
         let settled: Owed = std::sync::Arc::new(move || {
@@ -1011,15 +1018,8 @@ async fn start_idle(
         refusal: refusal.clone(),
     };
     let now = (std::time::SystemTime::now(), std::time::Instant::now());
-    let restore = crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-    let mut intervention = restore(front.1, now.0, now.1);
-    // The merged originals start as one input, joined as the legacy queue joins them.
-    for item in owner.claim.followers() {
-        intervention.text = format!("{}\n{}", intervention.text, item.text);
-        intervention
-            .pending_uploads
-            .extend(item.pending_uploads.iter().cloned());
-    }
+    let join = crate::services::turn_orchestrator::pending_queue_persistence::joined_intervention;
+    let intervention = join(front.1, owner.claim.followers(), now);
     #[cfg(test)]
     let owner = match tests::idle::root_recovery_launch(channel, owner, &intervention.text) {
         Ok(owner) => owner,

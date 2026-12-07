@@ -53,7 +53,7 @@ package "CLI  (src/cli/)" as CLIPkg #Lavender {
 package "Server  (src/server/)" as ServerPkg #Honeydew {
     [mod.rs\n(Axum boot)] as ServerBoot
     [ws.rs\n(WebSocket /ws)] as WS
-    [mod.rs policy_tick_loop\n(3-Tier Tick)] as Tick
+    [policy_tick.rs policy_tick_loop\n(3-Tier Tick)] as Tick
     [worker_registry.rs] as Workers
 
     package "Routes  (src/server/routes/)" as RoutesPkg #MintCream {

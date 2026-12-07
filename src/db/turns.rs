@@ -401,17 +401,60 @@ pub async fn find_origin_receipt(
 }
 
 /// Whether `turn_id` committed a `completed` terminal, still in `turns` or moved to the archive.
-/// Cancelled, failed and empty terminals may be retried, so they do not count.
+/// A delivered input also counts when it was merged or completed on a later attempt.
 pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {
+    Ok(!find_completed_turn_ids(pool, &[turn_id], true)
+        .await?
+        .is_empty())
+}
+
+/// For catch-up, only a receipt carrying proof of Discord delivery can settle an input.
+pub async fn delivered_discord_turn_ids(pool: &PgPool, turn_ids: &[&str]) -> Result<Vec<String>> {
+    find_completed_turn_ids(pool, turn_ids, false).await
+}
+
+async fn find_completed_turn_ids(
+    pool: &PgPool,
+    turn_ids: &[&str],
+    include_execution_terminal: bool,
+) -> Result<Vec<String>> {
+    let markers: Vec<_> = turn_ids.iter().map(|id| delivery_origin(id)).collect();
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM turns WHERE turn_id = $1 AND terminal_outcome = 'completed')
-             OR EXISTS(SELECT 1 FROM turns_archive
-                        WHERE turn_id = $1 AND terminal_outcome = 'completed')",
+        "WITH requested AS (
+            SELECT * FROM unnest($1::TEXT[], $2::TEXT[]) AS input(turn_id, marker)
+         ), proven AS (
+            SELECT unnest(consumed_origin_ids) AS marker FROM turns
+             WHERE consumed_origin_ids && $2
+            UNION ALL
+            SELECT unnest(consumed_origin_ids) AS marker FROM turns_archive
+             WHERE consumed_origin_ids && $2
+         )
+         SELECT requested.turn_id FROM requested JOIN proven USING (marker)
+         UNION
+         SELECT turn_id FROM turns WHERE $3 AND turn_id = ANY($1) AND terminal_outcome = 'completed'
+         UNION
+         SELECT turn_id FROM turns_archive
+          WHERE $3 AND turn_id = ANY($1) AND terminal_outcome = 'completed'",
     )
-    .bind(turn_id)
-    .fetch_one(pool)
+    .bind(turn_ids)
+    .bind(markers)
+    .bind(include_execution_terminal)
+    .fetch_all(pool)
     .await
     .map_err(|e| anyhow!("read turn completion failed: {e}"))
+}
+
+pub fn discord_turn_id(channel_id: u64, message_id: u64) -> String {
+    format!("discord:{channel_id}:{message_id}")
+}
+
+/// The `dlg:` prefix is reserved for server-minted origins at public ingress.
+pub fn discord_delivery_origin(channel_id: u64, message_id: u64) -> String {
+    delivery_origin(&discord_turn_id(channel_id, message_id))
+}
+
+fn delivery_origin(turn_id: &str) -> String {
+    format!("dlg:{turn_id}#delivered")
 }
 
 fn normalized_opt(value: Option<&str>) -> Option<String> {
