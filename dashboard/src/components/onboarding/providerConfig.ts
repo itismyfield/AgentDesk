@@ -1,6 +1,6 @@
 import type { CommandBotEntry } from "../onboardingDraft";
 
-export const COMMAND_PROVIDERS = ["claude", "codex", "opencode", "qwen"] as const;
+export const COMMAND_PROVIDERS = ["claude", "codex"] as const;
 
 const PROVIDER_CONFIG = {
   claude: {
@@ -32,26 +32,6 @@ const PROVIDER_CONFIG = {
     loginHintKo: "로그인: gemini",
     loginHintEn: "Login: gemini",
     loginCommand: "gemini",
-  },
-  opencode: {
-    suffix: "oc",
-    label: "OpenCode",
-    cliName: "OpenCode",
-    installHintKo: "설치: npm install -g opencode-ai",
-    installHintEn: "Install: npm install -g opencode-ai",
-    loginHintKo: "로그인: opencode 실행 후 provider 인증 확인",
-    loginHintEn: "Login: run opencode, then verify provider auth",
-    loginCommand: "opencode",
-  },
-  qwen: {
-    suffix: "qw",
-    label: "Qwen",
-    cliName: "Qwen Code",
-    installHintKo: "설치: npm install -g @qwen-code/qwen-code@latest",
-    installHintEn: "Install: npm install -g @qwen-code/qwen-code@latest",
-    loginHintKo: "로그인: qwen 실행 후 /auth",
-    loginHintEn: "Login: run qwen, then /auth",
-    loginCommand: "qwen -> /auth",
   },
 } as const satisfies Record<CommandBotEntry["provider"], {
   suffix: string;

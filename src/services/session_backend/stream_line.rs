@@ -23,7 +23,7 @@ pub struct StreamLineState {
     pub accum_output_tokens: u64,
     /// True once any per-message `usage` block has been observed in the
     /// stream. Lets the result-event handler fall back to `result.usage`
-    /// only for providers (e.g. Qwen) that emit token counts solely on the
+    /// only for providers that emit token counts solely on the
     /// terminal result event.
     pub saw_per_message_usage: bool,
     pub final_result: Option<String>,

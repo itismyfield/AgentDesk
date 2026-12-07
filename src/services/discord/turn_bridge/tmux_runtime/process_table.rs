@@ -297,9 +297,7 @@ fn provider_command_match_score(command: &str, provider: &ProviderKind) -> u8 {
 #[cfg(unix)]
 fn command_is_agentdesk_provider_wrapper(command: &str) -> bool {
     let lower = command.to_ascii_lowercase();
-    lower.contains(" codex-tmux-wrapper")
-        || lower.contains(" qwen-tmux-wrapper")
-        || lower.contains(" tmux-wrapper")
+    lower.contains(" codex-tmux-wrapper") || lower.contains(" tmux-wrapper")
 }
 
 #[cfg(unix)]
@@ -307,8 +305,7 @@ fn provider_cli_binary_name(provider: &ProviderKind) -> Option<&'static str> {
     match provider {
         ProviderKind::Claude => Some("claude"),
         ProviderKind::Codex => Some("codex"),
-        ProviderKind::Qwen => Some("qwen"),
-        ProviderKind::Grok | ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
+        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
     }
 }
 

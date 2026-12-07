@@ -123,10 +123,10 @@ This table is generated from the current `src/` root and fails CI when a new top
 
 | Path | Purpose |
 | --- | --- |
-| `src/services/claude.rs`, `codex.rs`, `gemini.rs`, `qwen.rs` | Provider-specific session execution and stream handling. |
-| `src/services/provider.rs` / `provider_exec.rs` / `provider_runtime.rs` | Provider abstraction, dispatch, runtime metadata. |
+| `src/services/claude.rs`, `codex.rs`, `src/services/stream_json_cli/dialects/agy.rs` | Provider-specific session execution and stream handling. |
+| `src/services/provider.rs` / `provider_exec.rs` | Provider abstraction, dispatch, runtime metadata. |
 | `src/services/session_backend.rs` | Child-process session backend for non-tmux execution paths. |
-| `src/services/tmux_wrapper.rs`, `codex_tmux_wrapper.rs`, `qwen_tmux_wrapper.rs` | Provider wrappers used inside tmux-managed sessions. |
+| `src/services/tmux_wrapper.rs`, `codex_tmux_wrapper.rs` | Provider wrappers used inside tmux-managed sessions. |
 | `src/services/process.rs` / `platform/` | Process-tree control, shell helpers, binary resolution, tmux/platform utilities. |
 | `src/services/queue.rs` / `turn_orchestrator.rs` / `turn_lifecycle.rs` | Per-channel queueing, cancellation, active turn bookkeeping. |
 
@@ -154,7 +154,7 @@ This table is generated from the current `src/` root and fails CI when a new top
 
 1. `src/services/discord/router/message_handler.rs` — intake, session/worktree selection, dispatch context hints.
 2. `src/services/discord/turn_bridge/mod.rs` — turn spawn, stream loop, completion path.
-3. Provider file: `src/services/claude.rs`, `codex.rs`, `gemini.rs`, or `qwen.rs`.
+3. Provider file: `src/services/claude.rs`, `codex.rs`, or `src/services/stream_json_cli/dialects/agy.rs`.
 
 ### Session died or output stopped
 

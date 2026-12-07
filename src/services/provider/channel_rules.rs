@@ -19,19 +19,19 @@ pub(crate) fn warnings(config: &OnboardingConfig) -> Vec<String> {
             ));
         }
         if let Some(provider) = provider {
-            if ProviderKind::from_str(provider).is_none() {
+            if ProviderKind::from_str_or_retired(provider).is_none() {
                 warnings.push(format!(
                     "provider_suffix_map[{suffix:?}] has unknown provider {provider:?}; ignored"
                 ));
             }
         }
     }
-    if let Some(provider) = &config.default_provider {
-        if ProviderKind::from_str(provider).is_none() {
-            warnings.push(format!(
-                "default_provider has unknown provider {provider:?}; using registry default"
-            ));
-        }
+    if let Some(provider) = config.default_provider.as_deref().filter(|provider| {
+        !provider.trim().is_empty() && ProviderKind::from_str_or_retired(provider).is_none()
+    }) {
+        warnings.push(format!(
+            "default_provider has unknown provider {provider:?}; using registry default"
+        ));
     }
     let merged = config.merged_provider_suffix_map();
     let suffixes: Vec<_> = merged.keys().collect();
@@ -109,7 +109,7 @@ mod tests {
             return;
         }
         let mut config = crate::config::Config::default();
-        for default in ["claude", "qwen", "grok"] {
+        for default in ["claude", "codex", "antigravity"] {
             config.onboarding.default_provider = Some(default.into());
             crate::config_live_reload::install(config.clone());
             assert_eq!(
@@ -131,9 +131,10 @@ mod tests {
         let historical = [
             ("-cc", "claude"),
             ("-cdx", "codex"),
+            ("-ag", "antigravity"),
             ("-qw", "qwen"),
             ("-gx", "grok"),
-            ("-ag", "antigravity"),
+            ("-oc", "opencode"),
         ];
         assert_eq!(config.merged_provider_suffix_map().len(), historical.len());
         for (suffix, provider) in historical {
@@ -161,11 +162,11 @@ mod tests {
     #[test]
     fn onboarding_routing_add_override_delete_and_longest_match() {
         let config = parse(
-            "provider_suffix_map: {'-gem': grok, '-cc': codex, '-qw': null, ' LONG-CC ': qwen}\ndefault_provider: grok",
+            "provider_suffix_map: {'-gem': antigravity, '-cc': codex, '-qw': null, ' LONG-CC ': codex}\ndefault_provider: antigravity",
         );
         assert_eq!(
             config.provider_from_channel_suffix("dev-gem"),
-            Some("grok".into())
+            Some("antigravity".into())
         );
         assert_eq!(
             config.provider_from_channel_suffix("dev-cc"),
@@ -174,12 +175,15 @@ mod tests {
         assert_eq!(config.provider_from_channel_suffix("dev-qw"), None);
         assert_eq!(
             config.provider_from_channel_suffix("dev-long-cc"),
-            Some("qwen".into())
+            Some("codex".into())
         );
-        assert_eq!(config.provider_from_channel_suffix("dev-oc"), None);
+        assert_eq!(
+            config.provider_from_channel_suffix("dev-oc"),
+            Some("opencode".into())
+        );
         assert_eq!(
             config.effective_default_provider(),
-            Some(ProviderKind::Grok)
+            Some(ProviderKind::Antigravity)
         );
         let roundtrip: OnboardingConfig =
             serde_yaml::from_str(&serde_yaml::to_string(&config).unwrap()).unwrap();
@@ -238,11 +242,11 @@ mod tests {
         // snapshot so this regression cannot contaminate parallel unit tests.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agentdesk.yaml");
-        std::fs::write(&path, "server: {}\nonboarding:\n  provider_suffix_map: {'-gem': grok, '-cc': codex, '-qw': null}\n  default_provider: qwen\n").unwrap();
+        std::fs::write(&path, "server: {}\nonboarding:\n  provider_suffix_map: {'-gem': antigravity, '-cc': codex, '-old-cc': qwen, '-qw': null}\n  default_provider: codex\n").unwrap();
         crate::config_live_reload::install(crate::config::load_from_path(&path).unwrap());
         assert_eq!(
             ProviderKind::from_channel_suffix("dev-gem"),
-            Some(ProviderKind::Grok)
+            Some(ProviderKind::Antigravity)
         );
         assert_eq!(
             ProviderKind::from_channel_suffix("dev-cc"),
@@ -251,17 +255,52 @@ mod tests {
         assert_eq!(ProviderKind::from_channel_suffix("dev-qw"), None);
         assert_eq!(
             ProviderKind::default_channel_provider(),
-            Some(ProviderKind::Qwen)
+            Some(ProviderKind::Codex)
         );
         assert_eq!(
             ProviderKind::resolve_channel_provider(Some("dev"), None),
-            Some(ProviderKind::Qwen)
+            Some(ProviderKind::Codex)
         );
-        assert!(ProviderKind::Grok.is_channel_supported(Some("dev-gem"), false, None));
+        for (name, retired) in [
+            ("dev-old-cc", "qwen"),
+            ("dev-gx", "grok"),
+            ("dev-oc", "opencode"),
+        ] {
+            assert_eq!(
+                ProviderKind::resolve_channel_provider(Some(name), None),
+                Some(ProviderKind::Unsupported(retired.into()))
+            );
+            assert!(!ProviderKind::Codex.is_channel_supported(Some(name), false, None));
+        }
+        assert!(ProviderKind::Antigravity.is_channel_supported(Some("dev-gem"), false, None));
         assert!(!ProviderKind::Claude.is_channel_supported(Some("dev-cc"), false, None));
         assert_eq!(
             ProviderKind::resolve_channel_provider(Some("dev-gem"), Some(&ProviderKind::Claude)),
             Some(ProviderKind::Claude)
         );
+        for (suffix_map, default, expected) in [
+            ("{}", "codex", ProviderKind::Unsupported("qwen".into())),
+            ("{'-qw': null}", "codex", ProviderKind::Codex),
+            ("{'-qw': codex}", "claude", ProviderKind::Codex),
+        ] {
+            std::fs::write(
+                &path,
+                format!(
+                    "server: {{}}\nonboarding:\n  provider_suffix_map: {suffix_map}\n  default_provider: {default}\n"
+                ),
+            )
+            .unwrap();
+            crate::config_live_reload::install(crate::config::load_from_path(&path).unwrap());
+            assert_eq!(
+                ProviderKind::resolve_channel_provider(Some("dev-qw"), None),
+                Some(expected.clone()),
+                "{suffix_map}"
+            );
+            assert_eq!(
+                ProviderKind::Codex.is_channel_supported(Some("dev-qw"), false, None),
+                expected == ProviderKind::Codex,
+                "{suffix_map}"
+            );
+        }
     }
 }

@@ -7,7 +7,7 @@ use super::{ReadSource, SourceStamp};
 /// the sink to route + format without re-reading the rollout file.
 ///
 /// The `payload` is intentionally a `String` rather than a structured event:
-/// providers emit different schemas (Claude / Codex / qwen / ...), and E3's
+/// providers emit different schemas (Claude / Codex / Antigravity), and E3's
 /// job is purely to ship bytes from session → Discord. E4 (or a later epic)
 /// will add structured parsing where it's worth the maintenance cost.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -93,7 +93,6 @@ describe("SessionInfoCard", () => {
   it("infers context limits from model identifiers", () => {
     expect(inferSessionContextLimit(null)).toBe(200_000);
     expect(inferSessionContextLimit("claude-opus-4-6[1m]")).toBe(1_000_000);
-    expect(inferSessionContextLimit("qwen-coder")).toBe(256_000);
     expect(inferSessionContextLimit("gpt-4o")).toBe(128_000);
   });
 });

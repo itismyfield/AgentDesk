@@ -723,7 +723,6 @@ def run_smoke_profile(profile: str, runner: Runner, *, strict: bool = True) -> l
         "pipx": ("pipx", "--version"),
         "jq": ("jq", "--version"),
         "ripgrep": ("rg", "--version"),
-        "opencode": ("opencode", "--version"),
     }
     if profile in simple:
         if profile == "tmux":
