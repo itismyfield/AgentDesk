@@ -878,6 +878,75 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     }
     row_lock_tx.rollback().await.unwrap();
 
+    // Contended primary spool .lock + locked PG audit table must not block /clear queue discard.
+    let lock_contended_channel = ChannelId::new(1_479_671_305_340_258_000);
+    let lock_contended_name = format!("adk-clear-spoollock-{}", uuid::Uuid::new_v4().simple());
+    map_channel(rig.shared(), lock_contended_channel, &lock_contended_name).await;
+    let lock_contended_key = rig.key(lock_contended_channel).await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+         VALUES ($1, $2, 'idle', 'sid')",
+    )
+    .bind(&lock_contended_key)
+    .bind(PROVIDER.as_str())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    for (offset, author) in [(1, 12), (2, 13)] {
+        assert!(
+            rig.shared()
+                .mailbox(lock_contended_channel)
+                .enqueue(
+                    input(
+                        MessageId::new(lock_contended_channel.get() + offset),
+                        author
+                    ),
+                    rig.persistence(),
+                )
+                .await
+                .enqueued
+        );
+    }
+    let held_spool_lock = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(spool_file.with_extension("lock"))
+        .unwrap();
+    held_spool_lock.lock().unwrap();
+    let mut contended_tx = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *contended_tx)
+        .await
+        .unwrap();
+    let contended_replies = crate::test_support::wait::await_within(
+        rig.clear(Entry::Slash, lock_contended_channel),
+        std::time::Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(contended_replies.len(), 1);
+    assert!(contended_replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+    assert!(
+        rig.shared()
+            .mailbox(lock_contended_channel)
+            .snapshot()
+            .await
+            .intervention_queue
+            .is_empty()
+    );
+    let contended_restart = ChannelMailboxRegistry::default().handle(lock_contended_channel);
+    contended_restart
+        .hydrate_pending_queue_from_disk(rig.persistence())
+        .await;
+    assert!(
+        contended_restart
+            .snapshot()
+            .await
+            .intervention_queue
+            .is_empty()
+    );
+    contended_tx.rollback().await.unwrap();
+    drop(held_spool_lock);
+
     // Spool replay must honor the 1s lock timeout instead of blocking maintenance indefinitely.
     let mut lock_tx = locker.begin().await.unwrap();
     sqlx::query("LOCK TABLE discord_audit_pending IN ACCESS EXCLUSIVE MODE")
@@ -945,6 +1014,12 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             row_locked_key,
             OWNER.to_string(),
             "partial".into(),
+        ),
+        (
+            "session".into(),
+            lock_contended_key,
+            OWNER.to_string(),
+            "cleared".into(),
         ),
     ];
     expected.sort_by(|a, b| a.1.cmp(&b.1));
@@ -1152,12 +1227,33 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         std::time::Duration::from_secs(6),
     )
     .await;
+    let fallback_count = |dir: &std::path::Path| -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.contains(".fallback.") && name.ends_with(".jsonl"))
+            })
+            .count()
+    };
+    assert!(
+        fallback_count(&spool_dir) >= 2,
+        "blocked primary spool must persist durable fallback files on disk"
+    );
     held_lock.rollback().await.unwrap();
     std::fs::remove_dir(&spool_file).unwrap();
     std::fs::rename(&backup_spool, &spool_file).unwrap();
     crate::db::discord_audit::publish_pending(&restarted, None)
         .await
         .unwrap();
+    assert_eq!(
+        fallback_count(&spool_dir),
+        0,
+        "drained fallback spool files must be retired after recovery"
+    );
     let recovered_after_unwritable_spool: Vec<(String, String, String, String, String)> =
         sqlx::query_as(
             "SELECT entity_type, entity_id, action, actor, detail->>'outcome'
@@ -1183,6 +1279,118 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
                 "sess-fail-open".into(),
                 "reset".into(),
                 OWNER.to_string(),
+                "cleared".into(),
+            ),
+        ],
+    );
+
+    // Compaction must abort and keep the original spool if re-reading fails with EACCES.
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&spool_file)
+            .unwrap();
+        for (spool_id, key, sess) in [
+            ("compact-1", "reset:compact-keep-1", "sess-compact-1"),
+            ("compact-2", "reset:compact-keep-2", "sess-compact-2"),
+        ] {
+            let line = serde_json::json!({
+                "spool_id": spool_id,
+                "key": key,
+                "entity_type": "session",
+                "entity_id": sess,
+                "action": "reset",
+                "actor": owner,
+                "detail": {"command": "/clear", "outcome": "cleared"},
+                "recorded_at": chrono::Utc::now(),
+            });
+            writeln!(f, "\n{line}").unwrap();
+        }
+        f.sync_all().unwrap();
+    }
+    sqlx::raw_sql(
+        "CREATE FUNCTION delay_and_reject_compact_keep2() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.event_key = 'reset:compact-keep-2' THEN
+                 PERFORM pg_sleep(0.4);
+                 RAISE EXCEPTION 'reject compact keep2';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER delay_and_reject_compact_keep2 BEFORE INSERT ON discord_audit_pending
+             FOR EACH ROW EXECUTE FUNCTION delay_and_reject_compact_keep2();",
+    )
+    .execute(&restarted)
+    .await
+    .unwrap();
+    let revoke_before_compact = async {
+        use std::os::unix::fs::PermissionsExt;
+        crate::test_support::wait::await_within(
+            async {
+                loop {
+                    let seen: Option<i64> = sqlx::query_scalar(
+                        "SELECT 1::bigint FROM discord_audit_pending
+                         WHERE event_key = 'reset:compact-keep-1'",
+                    )
+                    .fetch_optional(&restarted)
+                    .await
+                    .unwrap();
+                    if seen.is_some() {
+                        std::fs::set_permissions(
+                            &spool_file,
+                            std::fs::Permissions::from_mode(0o000),
+                        )
+                        .unwrap();
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            },
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+    };
+    let (compact_res, ()) = tokio::join!(
+        crate::db::discord_audit::publish_pending(&restarted, None),
+        revoke_before_compact
+    );
+    compact_res.unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&spool_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    sqlx::raw_sql(
+        "DROP TRIGGER delay_and_reject_compact_keep2 ON discord_audit_pending;
+         DROP FUNCTION delay_and_reject_compact_keep2();",
+    )
+    .execute(&restarted)
+    .await
+    .unwrap();
+    crate::db::discord_audit::publish_pending(&restarted, None)
+        .await
+        .unwrap();
+    let compact_recovered: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT discord_event_key, entity_id, detail->>'outcome'
+         FROM audit_logs
+         WHERE discord_event_key IN ('reset:compact-keep-1', 'reset:compact-keep-2')
+         ORDER BY discord_event_key",
+    )
+    .fetch_all(&restarted)
+    .await
+    .unwrap();
+    assert_eq!(
+        compact_recovered,
+        [
+            (
+                "reset:compact-keep-1".into(),
+                "sess-compact-1".into(),
+                "cleared".into(),
+            ),
+            (
+                "reset:compact-keep-2".into(),
+                "sess-compact-2".into(),
                 "cleared".into(),
             ),
         ],
