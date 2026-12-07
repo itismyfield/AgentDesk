@@ -7,6 +7,8 @@ pub mod closed;
 pub mod cold;
 pub mod delay_notice;
 pub mod drive;
+#[cfg(unix)]
+pub mod early_pending;
 pub mod effect;
 pub(crate) mod effort_continue;
 pub mod held_watch;
