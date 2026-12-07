@@ -389,17 +389,35 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     }
     let now = chrono::Utc::now();
     assert!(record(Some(&pool), &boot, TerminalOutcome::Completed, now).await);
-    for (state, status, nonce) in [
-        (&sent, "sent", sent.turn_nonce.as_deref()),
-        (&boot, "sent", sent.turn_nonce.as_deref()),
-        (&pending, "pending", pending.turn_nonce.as_deref()),
+    use crate::services::discord::outbound::notification_policy::{
+        HEADLESS_DELIVERY_REASON, SCHEDULED_ROUTINE_DELIVERY_REASON,
+    };
+    for (state, status, nonce, reason) in [
+        (
+            &sent,
+            "sent",
+            sent.turn_nonce.as_deref(),
+            SCHEDULED_ROUTINE_DELIVERY_REASON,
+        ),
+        (
+            &boot,
+            "sent",
+            sent.turn_nonce.as_deref(),
+            HEADLESS_DELIVERY_REASON,
+        ),
+        (
+            &pending,
+            "pending",
+            pending.turn_nonce.as_deref(),
+            HEADLESS_DELIVERY_REASON,
+        ),
     ] {
         let message = OutboxMessage {
             target: &format!("channel:{}", state.channel_id),
             content: "fixture body",
             bot: "claude",
             source: "headless_turn",
-            reason_code: Some("headless.delivery"),
+            reason_code: Some(reason),
             session_key: None,
         };
         let OutboxEnqueueOutcome::Enqueued { id } = enqueue_outbox_pg_with_exact_origin(
