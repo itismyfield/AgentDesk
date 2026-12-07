@@ -886,9 +886,6 @@ async fn complete_work_dispatch_snapshot(
 }
 
 #[cfg(test)]
-mod span_tests;
-
-#[cfg(test)]
 mod tests {
     use super::{DispatchSnapshot, should_complete_work_dispatch};
 

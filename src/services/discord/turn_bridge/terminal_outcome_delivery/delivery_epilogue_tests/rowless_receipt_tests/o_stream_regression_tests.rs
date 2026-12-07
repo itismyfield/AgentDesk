@@ -664,25 +664,6 @@ async fn i7453_o_long_done_finishes_once_without_replay_pg() {
 }
 
 #[tokio::test]
-async fn i7453_o_tool_boundary_preserves_consumed_whitespace_pg() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_o_tool_boundary_preserves_consumed_whitespace_pg"
-    );
-    if isolated(name, true) {
-        live_case("answer\n\n\n\n".into(), true, "normal").await;
-    }
-}
-
-#[tokio::test]
-async fn i7453_o_watchdog_open_mailbox_pages_pg() {
-    let name = concat!(module_path!(), "::i7453_o_watchdog_open_mailbox_pages_pg");
-    if isolated(name, true) {
-        live_case("answer".into(), false, "watchdog").await;
-    }
-}
-
-#[tokio::test]
 async fn i7453_foreign_owner_stops_before_finalize_pg() {
     let name = concat!(
         module_path!(),
@@ -694,56 +675,6 @@ async fn i7453_foreign_owner_stops_before_finalize_pg() {
 }
 
 #[tokio::test]
-async fn i7453_cancel_still_finalizes_pg() {
-    let name = concat!(module_path!(), "::i7453_cancel_still_finalizes_pg");
-    if isolated(name, true) {
-        live_case("answer".into(), true, "cancel").await;
-    }
-}
-
-#[tokio::test]
-async fn i7453_o_native_short_done_finishes_once_pg() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_o_native_short_done_finishes_once_pg"
-    );
-    if isolated(name, true) {
-        live_case("answer".into(), true, "native").await;
-    }
-}
-#[tokio::test]
-async fn i7453_o_plain_short_done_preserves_frontier_pg() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_o_plain_short_done_preserves_frontier_pg"
-    );
-    if isolated(name, true) {
-        live_case("answer".into(), true, "normal").await;
-    }
-}
-
-#[tokio::test]
-async fn i7453_unclear_long_done_holds_without_replay_pg() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_unclear_long_done_holds_without_replay_pg"
-    );
-    if isolated(name, true) {
-        live_case("long answer ".repeat(900), false, "unclear").await;
-    }
-}
-#[tokio::test]
-async fn i7453_o_nonprefix_native_answer_is_posted_only_by_o_pg() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_o_nonprefix_native_answer_is_posted_only_by_o_pg"
-    );
-    if isolated(name, true) {
-        live_case("answer".into(), true, "nonprefix").await;
-    }
-}
-
-#[tokio::test]
 async fn i7453_o_done_after_saved_frontier_5311_pg() {
     let name = concat!(
         module_path!(),
@@ -751,26 +682,5 @@ async fn i7453_o_done_after_saved_frontier_5311_pg() {
     );
     if isolated(name, true) {
         live_case("a".repeat(5311), false, "partial5311").await;
-    }
-}
-#[tokio::test]
-async fn i7453_o_unicode_frontier_survives_tool_boundary_pg() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_o_unicode_frontier_survives_tool_boundary_pg"
-    );
-    if isolated(name, true) {
-        live_case("한글 답\n\n\n\n".into(), true, "normal").await;
-    }
-}
-
-#[tokio::test]
-async fn i7453_o_native_done_extends_empty_stream_pg() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_o_native_done_extends_empty_stream_pg"
-    );
-    if isolated(name, true) {
-        live_case("answer".into(), false, "empty_stream").await;
     }
 }

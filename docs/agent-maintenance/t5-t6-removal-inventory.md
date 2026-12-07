@@ -308,7 +308,7 @@ tests net **+5,828**, generated net **+337**, tooling net **+6**이다.
 `tests/test_fast_check_ci_wiring.py` 를 같은 커밋에서 함께 갱신했다. 레인 `minimum` 은 1 그대로이며
 어떤 캡·베이스라인도 올리지 않았다. tool-arm 쪽
 `the_restart_fence_asks_the_cohort_and_a_vanished_row_still_ends_the_arm` 은
-`a_vanished_row_suppresses_the_restart_fence_without_ending_the_arm` 로 개명했다(레지스트리 밖).
+`a_vanished_row_suppresses_the_restart_fence_without_ending_the_arm` 로 개명했다(레지스트리 밖, 이후 #8463에서 삭제).
 
 **슬라이스 독립성:** D1-P 와 D1-T 는 분리 불가다. 게이트 인자를 지우는 순간 그 인자를 넘기는
 테스트 호출지점이 컴파일되지 않으므로 한 커밋으로 착지해야 하고 되돌릴 때도 한 덩어리다.
@@ -408,7 +408,7 @@ registry·standalone 두 조립점을 함께 고정하는
 `retired_observation_blocks_are_absent_from_both_health_response_arms` 로, anchor 정리는
 `cleanup_deletes_the_candidate_and_queues_it_only_when_delete_fails` 로 바꿨다. 스트림 게이트의
 (bridge 의도·행은 위임) 칸은 `visible_authority_distinguishes_bridge_self_delegation_and_foreign_projection`
-에 단언 1개로 남겼다.
+에 단언 1개로 남겼다(이후 #8463에서 해당 시험 삭제).
 
 **남은 참조(후속 슬라이스 몫):** `config.rs` 의 `records_authority_observations`/`consults_cohort` 와
 `cohort::admits` 는 소비자가 0 이 되어 T6-3 에서 다이얼과 함께 회수한다(그때까지 rustc dead_code
