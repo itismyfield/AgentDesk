@@ -870,6 +870,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     let claim = readiness
         .claim(channel)
         .expect("fixture channel already hosted");
+    assert!(channel_starting(channel));
     let starting = before_start.await;
     let (gate, gate_rx) = watch::channel(GatewayOwnership::Lost);
     let (resumed, resumed_rx) = watch::channel(false);
@@ -888,6 +889,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     assert!(!claim.settled.load(Ordering::SeqCst));
     drop((gate, resumed));
     claim.clear(false);
+    assert!(!channel_starting(channel));
     let aborted = after_abort.await;
     claim.release();
     locked(&readiness.startup_failures).remove(&channel);

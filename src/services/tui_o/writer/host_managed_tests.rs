@@ -46,7 +46,6 @@ async fn aborted_writer_reservation_is_terminal_for_intake() {
     host::after_actor_abort_for_test(
         channel,
         async {
-            assert!(host::channel_starting(channel));
             assert_eq!(
                 classify_input_placement("claude", channel).await,
                 Err(TransientIntake::WriterStarting)
@@ -54,7 +53,6 @@ async fn aborted_writer_reservation_is_terminal_for_intake() {
         },
         async {
             assert!(host::process_readiness().is_hosted(channel));
-            assert!(!host::channel_starting(channel));
             assert!(cutover::intake_route::startup_failed("claude", channel));
             assert!(matches!(
                 classify_input_placement("claude", channel).await,
