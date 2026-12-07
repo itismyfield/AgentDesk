@@ -1201,7 +1201,7 @@ pub(crate) mod residue {
     use std::time::Duration;
 
     use super::super::herdr::contract::{self, CloseEffect, HerdrTransport, ServerWitness};
-    use super::super::herdr::model::{HerdrRequest, HerdrSnapshot};
+    use super::super::herdr::model::{HerdrRequest, HerdrSnapshot, HerdrWorkspace};
     use super::super::herdr::pane_probe::{self, PaneOccupant, ProcessOs, RecordedProcess};
     use super::{close_call, deliver_close, next_call};
     use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
@@ -1296,36 +1296,25 @@ pub(crate) mod residue {
 
     /// The launch identity must name exactly one workspace, with only the residue pane.
     fn untouched(snapshot: &HerdrSnapshot, residue: &CreateResidue) -> bool {
-        single_pane(
-            snapshot,
-            &residue.label,
-            &residue.pane_id,
-            residue.token.as_deref(),
-        )
+        single_pane(snapshot, &residue.pane_id, |workspace| {
+            workspace.label == residue.label
+                && residue
+                    .token
+                    .as_deref()
+                    .is_none_or(|token| workspace.launch_token() == Some(token))
+        })
     }
 
-    /// Exactly one workspace carries the label, with one tab and one pane, and that pane is the residue.
-    pub(super) fn single_labeled_pane(
+    /// Exactly one matching workspace has a single tab and pane, and contains the named pane.
+    pub(super) fn single_pane(
         snapshot: &HerdrSnapshot,
-        label: &str,
         pane_id: &str,
-    ) -> bool {
-        single_pane(snapshot, label, pane_id, None)
-    }
-
-    fn single_pane(
-        snapshot: &HerdrSnapshot,
-        label: &str,
-        pane_id: &str,
-        token: Option<&str>,
+        owns: impl Fn(&HerdrWorkspace) -> bool,
     ) -> bool {
         let Some(workspaces) = &snapshot.workspaces else {
             return false;
         };
-        let mut matching = workspaces.iter().filter(|workspace| {
-            workspace.label == label
-                && token.is_none_or(|token| workspace.launch_token() == Some(token))
-        });
+        let mut matching = workspaces.iter().filter(|workspace| owns(workspace));
         let Some(workspace) = matching.next() else {
             return false;
         };
