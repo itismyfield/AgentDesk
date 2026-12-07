@@ -386,6 +386,8 @@ input-single-path/ClaudeReadinessDualInvalid.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualRecovery.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualStaleLedger.cfg	ClaudeReadiness	-	-
 input-single-path/ClaudeReadinessDualValid.cfg	ClaudeReadiness	-	-
+input-single-path/ClaudeReadinessTrustBefore.cfg	ClaudeReadiness	TrustNoEnterOnNo	-
+input-single-path/ClaudeReadinessTrustFixed.cfg	ClaudeReadiness	-	-
 input-single-path/CodexHerdrBusySourceFixAnyHostHerdr.cfg	CodexHerdrBusySource	-	-
 input-single-path/CodexHerdrBusySourceFixAnyHostTmux.cfg	CodexHerdrBusySource	NoForeignSourceKey	-
 input-single-path/CodexHerdrBusySourceFixHerdrHerdr.cfg	CodexHerdrBusySource	-	-
@@ -1686,6 +1688,7 @@ routine-run/RoutineRunHeadlessStartedRetry.cfg	RoutineRun	NoDuplicateTurn,Succes
 routine-run/RoutineRunHeadlessWideRowClose.cfg	RoutineRun	PrimaryRowKept	-
 routine-run/RoutineRunNoDeadlineCancel.cfg	RoutineRun	NoLateDispatch,TerminalLeavesNothingQueued	-
 routine-run/RoutineRunNoRecoveryCancel.cfg	RoutineRun	NoLateDispatch,TerminalLeavesNothingQueued	-
+routine-run/RoutineRunPlacement.cfg	RoutineRun	-	-
 routine-run/RoutineRunResendUnknown.cfg	RoutineRun	NoDuplicateTurn,NoLateDispatch,SuccessfulAgentExactlyOne	-
 routine-run/RoutineRunScript.cfg	RoutineRun	-	-
 routine-run/RoutineRunScriptAgent.cfg	RoutineRun	ScriptHasNoAgentTurn	-
@@ -2563,6 +2566,7 @@ tui-o-writer/WriterWakeMain.cfg	WriterWake	NoQuietReboot	WaitingInputGetsFirstRe
 tui-o-writer/WriterWakePark.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeSupersededMain.cfg	WriterWake	-	NewSourceGetsFirstReply
 tui-o-writer/WriterWakeSupersededPark.cfg	WriterWake	-	-
+tui-o-writer/WriterWakeTransient.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeUnsafeLoss.cfg	WriterWake	-	-
 turn-mailbox/DeleteOwnershipAfterS1b.cfg	DeleteOwnership	-	-
 turn-mailbox/DeleteOwnershipBefore.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-

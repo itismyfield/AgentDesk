@@ -753,6 +753,14 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             .collect(),
     );
     main.run(&pool).await.unwrap();
+    sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('legacy-routine', 'legacy.js', 'Legacy')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO routine_runs (id, routine_id, status) VALUES ('legacy-run', 'legacy-routine', 'succeeded')")
+        .execute(&pool)
+        .await
+        .unwrap();
     let before = sqlx::query_as::<_, MigrationRow>(RECORDS)
         .fetch_all(&pool)
         .await
@@ -1027,9 +1035,29 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (
+            214,
+            &["column:channel_session_clear_boundaries.recent_context"],
+        ),
+        (
             216,
             &["validated_constraint:public.intake_outbox:intake_outbox_admission_kind_check"],
         ),
+        (
+            217,
+            &["validated_constraint:public.message_outbox:message_outbox_cancelled_metadata"],
+        ),
+        (
+            218,
+            &[
+                "validated_constraint:public.message_outbox:message_outbox_circuit_stamp_complete",
+                "validated_constraint:public.message_outbox:message_outbox_circuit_stamp_values",
+            ],
+        ),
+        (
+            219,
+            &["validated_constraint:public.intake_outbox:intake_outbox_status_check"],
+        ),
+        (220, &["column:routines.execution_node"]),
     ];
     assert_eq!(
         expected
@@ -1074,6 +1102,16 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             );
         }
     }
+    let legacy: (Option<String>, Option<serde_json::Value>) = sqlx::query_as(
+        "SELECT routines.execution_node, routine_runs.run_spec
+         FROM routines JOIN routine_runs ON routines.id = routine_runs.routine_id
+         WHERE routine_runs.id = 'legacy-run'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(legacy, (None, None));
+
     let previous = Migrator::with_migrations(
         embedded
             .iter()

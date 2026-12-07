@@ -136,7 +136,6 @@
 ["src/services/codex_tui/input.rs", "cfg-test-item", "# [ cfg ( test ) ] fn snapshot_allows_warm_followup_submit ( snapshot : & PromptReadinessSnapshot ) - > bool", "site", 1]
 ["src/services/codex_tui/input.rs", "cfg-test-item", "# [ cfg ( test ) ] use std : : process : : Output ;", "site", 1]
 ["src/services/codex_tui/input.rs", "cfg-test-item", "# [ cfg ( test ) ] use super : : host_input : : { TuiActionExecutor , run_actions_with_executor }", "site", 1]
-["src/services/codex_tui/rollout_tail.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) use discovery : : find_rollout_by_session_id_under ;", "site", 1]
 ["src/services/codex_tui/rollout_tail.rs", "cfg-test-item", "# [ cfg ( test ) ] use options : : DEFAULT_PANE_BUSY_VETO_CAP_SECS ;", "site", 1]
 ["src/services/codex_tui/rollout_tail.rs", "cfg-test-item", "# [ cfg ( test ) ] use serde_json : : Value ;", "site", 1]
 ["src/services/codex_tui/rollout_tail/following_source.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( super ) fn tail_with_clock < L : Into < PaneLiveness > > ( location : ( & Path , u64 , Option < String > ) , sender : & Sender < StreamMessage > , is_alive : impl FnMut ( ) - > L , options : RolloutTailOptions , clock : & impl TailClock , ) - > Result < ( ReadOutputResult , RolloutTailOutcome ) , String >", "site", 1]

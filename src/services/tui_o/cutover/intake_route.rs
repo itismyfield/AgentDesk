@@ -3,11 +3,13 @@
 //! and ends a pending adoption on it. Every other channel routes as before.
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::cluster::intake_router_hook::TransientIntake;
 
 mod input;
 pub use input::{
-    for_claimed_input, for_input_placement, held_input_channels, observe_input_placement,
-    selected_codex_input, text_for_input_placement,
+    classify_input_placement, classify_text_input_placement, for_claimed_input,
+    for_input_placement, fresh_input_refused, held_input_channels, observe_input_placement,
+    selected_codex_input, text_for_input_placement, transient_placement,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,6 +221,52 @@ fn writer_unready(channel: u64) -> IntakeRoute {
     IntakeRoute::Hold(format!(
         "O channel {channel} runs only on the gateway with its writer ready"
     ))
+}
+
+/// A known terminal startup failure of this provider's current local O writer.
+pub fn startup_failed(provider: &str, channel: u64) -> bool {
+    crate::services::tui_o::writer::host::channel_startup_failure(channel).is_some()
+        && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))
+        && remote_writer(provider, channel).is_none()
+        && super::codex_turn_awaited(channel).is_none()
+}
+
+/// The saved local permit is still evidence for custody while its execution gate is uncertain.
+fn writer_wait(provider: &str, channel: u64) -> Option<TransientIntake> {
+    use crate::services::tui_o::{ownership, writer::host};
+    use ownership::GatewayOwnership::{Lost, Unknown};
+    let gateway = ownership::gate(provider).current();
+    if gateway == Lost || host::channel_startup_failure(channel).is_some() {
+        return None;
+    }
+    let snapshot = super::boot_snapshot()?;
+    let execution = snapshot.execution(channel);
+    if let Some(view) = execution {
+        if view.temporary
+            && view.remote_owner.is_none()
+            && (view.verified().is_some() || matches!(snapshot.site(), super::Site::Home))
+        {
+            return Some(TransientIntake::ExecutionRead);
+        }
+        let permit = view.verified()?;
+        if permit.identity.provider() != provider
+            || permit.identity.raw_channel_id() != channel.to_string()
+        {
+            return None;
+        }
+        match permit.gate().current() {
+            Lost => return None,
+            Unknown => return Some(TransientIntake::ExecutionRead),
+            _ => {}
+        }
+    } else if !matches!(snapshot.site(), super::Site::Home) {
+        return None;
+    }
+    if gateway == Unknown {
+        return Some(TransientIntake::GatewayLease);
+    }
+    (host::channel_starting(channel) || !host::process_readiness().is_hosted(channel))
+        .then_some(TransientIntake::WriterStarting)
 }
 
 pub(super) fn accepts(channel: u64) -> bool {

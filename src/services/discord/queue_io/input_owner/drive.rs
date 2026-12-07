@@ -106,6 +106,11 @@ fn lane(channel: u64) -> Arc<Lane> {
     lane
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn running_for_test(channel: u64) -> bool {
+    lane(channel).running.load(Ordering::SeqCst)
+}
+
 /// Starts the channel's drive unless one runs; a running drive looks at the front once more.
 pub fn wake(drive: Arc<Drive>) {
     crate::services::tui_o::store::wake_writer(drive.channel);

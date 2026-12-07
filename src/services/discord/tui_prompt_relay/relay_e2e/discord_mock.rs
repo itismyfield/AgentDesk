@@ -69,6 +69,7 @@ pub(in crate::services::discord) struct DiscordMockState {
     /// seeds it, which is the "nothing to catch up" answer.
     pub(super) history: Arc<Mutex<Vec<Value>>>,
     pub(super) history_queries: Arc<Mutex<Vec<HistoryQuery>>>,
+    reject_next_history: Arc<AtomicBool>,
     /// When set, the next history `GET` waits for `release_held_history`
     /// after signalling `history_held`, then pages over the history as it is then.
     pub(super) hold_next_history: Arc<AtomicBool>,
@@ -113,6 +114,7 @@ impl DiscordMockState {
             transport_probes: Arc::new(AtomicUsize::new(0)),
             history: Arc::new(Mutex::new(Vec::new())),
             history_queries: Arc::new(Mutex::new(Vec::new())),
+            reject_next_history: Arc::new(AtomicBool::new(false)),
             hold_next_history: Arc::new(AtomicBool::new(false)),
             history_held: Arc::new(Notify::new()),
             release_held_history: Arc::new(Notify::new()),
@@ -140,6 +142,21 @@ impl DiscordMockState {
             .map(|(_, text)| text)
             .chain(minted.into_values().map(|(_, text)| text))
             .collect()
+    }
+
+    pub(in crate::services::discord) fn fail_next_history_read(&self) {
+        self.reject_next_history.store(true, Ordering::SeqCst);
+    }
+
+    pub(in crate::services::discord) fn history_reads(&self) -> usize {
+        self.history_queries
+            .lock()
+            .expect("mock history queries")
+            .len()
+    }
+
+    pub(in crate::services::discord) fn seed_history_message(&self, message: Value) {
+        self.history.lock().expect("mock history").push(message);
     }
 
     pub(in crate::services::discord) fn refuse_message_writes(&self, refuse: bool) {
@@ -516,13 +533,23 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
 
     // `catch_up` reads this before it can reach its dedup branch; an unseeded
     // channel answers "nothing to catch up" rather than an error.
-    if method == Method::GET && path == format!("/api/v10/channels/{CHANNEL_ID}/messages") {
+    if method == Method::GET
+        && let Some(channel_id) = message_channel
+        && (channel_id == CHANNEL_ID || channel_allowed)
+    {
         if let Ok(Query(query)) = Query::<HistoryQuery>::try_from_uri(request.uri()) {
             state
                 .history_queries
                 .lock()
                 .expect("history queries")
                 .push(query.clone());
+            if state.reject_next_history.swap(false, Ordering::SeqCst) {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"message":"fixture history temporarily unavailable","code":0})),
+                )
+                    .into_response();
+            }
             if state.hold_next_history.swap(false, Ordering::SeqCst) {
                 state.history_held.notify_one();
                 state.release_held_history.notified().await;

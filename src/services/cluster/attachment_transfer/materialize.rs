@@ -86,11 +86,16 @@ pub async fn prepare(
     let mut bundles = Vec::new();
     let mut total = 0;
     for upload in uploads {
-        if let Upload::Bundle(reference) = upload {
-            let bundle =
+        let bundle = match upload {
+            Upload::Local(_) => continue,
+            Upload::Bundle(reference) => {
                 super::store::load(pool.ok_or("attachment storage unavailable")?, reference)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())?
+            }
+            Upload::Staged(reference) => super::staged::load(reference.clone()).await?,
+        };
+        {
             total += bundle
                 .as_bundle()
                 .entries
@@ -117,7 +122,7 @@ pub async fn prepare(
         for upload in uploads {
             match upload {
                 Upload::Local(record) => records.push(record),
-                Upload::Bundle(_) => {
+                Upload::Bundle(_) | Upload::Staged(_) => {
                     let bundle = bundles.next().ok_or("attachment preparation mismatch")?;
                     let root = directory
                         .as_ref()
