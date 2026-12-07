@@ -415,7 +415,7 @@ pub async fn tmux_output_watcher_with_restore(
                         data_start_offset,
                         epoch_snapshot,
                         source_authority,
-                    } => (data, data_start_offset, epoch_snapshot, source_authority),
+                    } => (data, data_start_offset, epoch_snapshot, *source_authority),
                     PollOutcome::ContinueWatcherLoop => continue,
                     PollOutcome::DiscardPendingBufferAndContinue => {
                         discard_watcher_pending_buffer_after_suppressed_turn(

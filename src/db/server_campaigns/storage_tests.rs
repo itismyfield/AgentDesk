@@ -1035,6 +1035,10 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (214, &["column:routines.execution_node"]),
+        (
+            216,
+            &["validated_constraint:public.intake_outbox:intake_outbox_admission_kind_check"],
+        ),
     ];
     assert_eq!(
         expected
