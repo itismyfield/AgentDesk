@@ -75,7 +75,7 @@ pub(in crate::services::discord) fn turn_message_rejection(
     current_bot_id: Option<u64>,
     known_slash_commands: Option<&std::collections::HashSet<String>>,
 ) -> Option<TurnMessageRejection> {
-    use serenity::model::channel::MessageType::{InlineReply, Regular};
+    use super::serenity::model::channel::MessageType::{InlineReply, Regular};
     if !matches!(message.kind, Regular | InlineReply) {
         return Some(TurnMessageRejection::SystemKind);
     }
