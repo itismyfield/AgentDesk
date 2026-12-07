@@ -183,13 +183,13 @@ DrainRestart/HotSwapHandoff는 서버 재시작과 inflight 원본 복원 정책
 
 ## 검증 계획
 
-이 레그의 실행 범위는 정적 읽기와 상태 차트다. 아래는 구현 후 격리 시험 채널에서 에이전트가 직접 수행할 절차이며, 현재 Discord 메시지 전송 금지를 넘어서 실행하지 않았다. agent-desktop와 agent-browser SKILL.md 및 설치 CLI 도움말로 사용 가능한 관측/입력 수단을 확인했다.
+이 레그의 실행 범위는 정적 읽기와 상태 차트다. 아래는 구현 후 격리 시험 채널에서 에이전트가 직접 수행할 절차이며, 현재 Discord 메시지 전송 금지를 넘어서 실행하지 않았다. 시험 전에 macOS 앱 조작은 `cua-driver call get_guide '{}' --text`, 웹 검증은 `ego-browser skill`로 설치 버전의 사용법을 확인한다.
 
 1. 수정 전 새 수용 시험이 실제 old code에서 RED인지 먼저 확인한다. fake tmux/Herdr·임시 runtime root·격리 PG fixture·mock Discord transport만 쓴다. SQL 시험은 격리 pool이 실제 실행됐는지 기록한다. production 15432를 쓰지 않는다.
 2. capability true/false/unknown, active/idle, tmux/Herdr, Claude/Codex, submit 전/후, delayed/duplicate completion, restart failure와 복원, 연속 effort 2회, 새 사용자 2개를 표로 시험한다.
 3. 원인 제거 mutant는 (a) old boundary 소비 제거, (b) continuation barrier 제거, (c) ticket 새로 생성, (d) witness 전 checkpoint, (e) owner wake 제거, (f) ultracode:false 제거, (g) model 지원 무시다. 각 표적 시험이 RED여야 하며 mutant 원복은 byte 동일성을 남긴다.
-4. 사용자에게 시험을 부탁하기 전에 agent-desktop로 Discord 앱을 snapshot하고 시험 채널명이 맞는지 확인한다. 설치 platform/core skill을 읽고 현재 ref의 composer에서 /effort autocomplete를 선택·실행한다. ref가 stale이면 다시 snapshot한다. action 결과가 may-have-delivered면 다시 Enter하지 않고 관측한다. 물리 입력이 필요한 앱이면 사용자 승인 없는 --headed 전환으로 우회하지 않는다.
-5. agent-browser는 같은 시험 채널 웹 UI나 앱 대시보드에서 선택지·ACK·중단 안내 1회·후속 답을 확인한다. 사용 가능한 로그인된 browser를 독립 세션/tab에 연결하고 snapshot/ref로 조작한다. 실제 Herdr/Claude/Codex pane에는 시험 에이전트가 키를 직접 보내지 않으며 입력은 Discord /effort 제품 경로로만 한다.
+4. 사용자에게 시험을 부탁하기 전에 `cua-driver call list_windows '{}'`에서 Discord의 PID와 창 ID를 찾고 `cua-driver call get_window_state`에 `session`, `pid`, `window_id`를 넘겨 시험 채널명을 확인한다. 같은 세션의 최신 `element_token`으로 메시지 입력란을 조작해 `/effort` 자동 완성 항목을 선택·실행한다. 토큰이 만료되면 같은 창의 상태를 다시 읽는다. 전송 여부가 불확실하면 창과 채널 응답만 관측한다. 전면 입력으로 전환하려면 사용자 승인을 받는다. 작업을 마치면 `cua-driver call end_session`으로 세션을 닫는다.
+5. 로그인된 ego lite에서 `ego-browser nodejs`로 시험용 TaskSpace의 탭을 열고, 같은 시험 채널의 웹 UI나 대시보드에서 `page.snapshot()`으로 선택지·ACK·중단 안내 1회·후속 답을 확인한다. 페이지 조작에는 최신 스냅샷의 ref를 쓴다. 시험 입력은 Discord의 `/effort` 제품 경로로만 보낸다.
 6. 긴 진행 작업 A와 컨텍스트 표식 K를 만든 뒤 /effort ultra, 재기동 중 B와 C를 입력한다. A 중단 안내 1, continuation native input 1, B/C FIFO, old body 중복 0, placeholder 고착 0, prompt 원문 재전송 0을 관측한다. idle 상태에서는 continuation 0이어야 한다.
 7. launch 증거는 시험 PID만 지정해 ps의 필요한 argv를 추출하고 credential/env 전체를 기록하지 않는다. Claude는 같은 --resume ID와 hook payload 안의 ultracode:true/false 설정, **실제 get_settings active 값 또는 실제 TUI Ultracode 표시**를 함께 확인한다. statusline effort.level이나 --settings 요청값만으로 GREEN 처리하지 않는다.
 8. Codex는 새 PID의 resume ID와 -c model_reasoning_effort로 launch를 확인한다. C 또는 첫 후속 사용자 입력 뒤 생성된 rollout의 그 turn_context.reasoning_effort로 실제 적용을 비동기 확인한다. idle 재기동이면 입력 0을 유지하고 적용 확인 대기로 표시한다. 오래된 turn_context를 증거로 쓰지 않는다. --model을 전달하지 않은 모델은 rollout의 실제 model과 지원 metadata도 확인한다.
