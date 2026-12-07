@@ -157,6 +157,12 @@ mod greeting {
 
     /// The ended rollout and the O cursor at `behind` bytes before its EOF.
     pub(super) fn ended_source(behind: u64) -> (SourceId, PathBuf) {
+        ended_source_with(behind, |source| {
+            with_binding_log(|| record_fixture_source(source));
+        })
+    }
+
+    fn ended_source_with(behind: u64, bind: impl FnOnce(&SourceId)) -> (SourceId, PathBuf) {
         let runtime = crate::config::runtime_root().unwrap();
         let native = uuid::Uuid::new_v4().to_string();
         let root = runtime.join("codex/sessions");
@@ -188,38 +194,100 @@ mod greeting {
         };
         let file = dir.join(format!("{}.json", source.session_id));
         std::fs::write(&file, serde_json::to_vec(&cursor).unwrap()).unwrap();
-        with_binding_log(|| {
-            let path = binding_events::log_path(CHANNEL).unwrap().unwrap();
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let prior = binding_events::binding_events_since(CHANNEL, 0).unwrap();
-            let now = chrono::Utc::now();
-            let event = BindingEvent {
-                seq: prior.last().map_or(1, |last| last.seq + 1),
-                channel_id: CHANNEL,
-                provider: "codex".into(),
-                tmux_session: owner().logical_key,
-                execution_nonce: Some("00112233445566778899aabbccddeeff".into()),
-                old: prior.last().and_then(|last| match &last.new {
-                    BindingTarget::Source(source) => Some(source.clone()),
-                    _ => None,
-                }),
-                new: BindingTarget::Source(source.clone()),
-                cause: BindingCause::Startup,
-                parent_hint: None,
-                evidence: BindingEvidence {
-                    hook_event: Some("SessionStart".into()),
-                    received_at: now,
-                },
-                committed_at: now,
-            };
-            let mut log = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .unwrap();
-            writeln!(log, "{}", serde_json::to_string(&event).unwrap()).unwrap();
-        });
+        bind(&source);
         (source, file)
+    }
+
+    fn record_fixture_source(source: &SourceId) {
+        let path = binding_events::log_path(CHANNEL).unwrap().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let prior = binding_events::binding_events_since(CHANNEL, 0).unwrap();
+        let now = chrono::Utc::now();
+        let event = BindingEvent {
+            seq: prior.last().map_or(1, |last| last.seq + 1),
+            channel_id: CHANNEL,
+            provider: "codex".into(),
+            tmux_session: owner().logical_key,
+            execution_nonce: Some("00112233445566778899aabbccddeeff".into()),
+            old: prior.last().and_then(|last| match &last.new {
+                BindingTarget::Source(source) => Some(source.clone()),
+                _ => None,
+            }),
+            new: BindingTarget::Source(source.clone()),
+            cause: BindingCause::Startup,
+            parent_hint: None,
+            evidence: BindingEvidence {
+                hook_event: Some("SessionStart".into()),
+                received_at: now,
+            },
+            committed_at: now,
+        };
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(log, "{}", serde_json::to_string(&event).unwrap()).unwrap();
+    }
+
+    fn bind_through_herdr_hook(source: &SourceId, pending_path: &Path) {
+        use crate::services::claude_tui::hook_server::{
+            adoption_retry::DurableKind, observation_ingress::IngressOutcome,
+        };
+        use crate::services::tui_prompt_dedupe::{
+            self as dedupe,
+            binding_context::{BindingContext, CapturedContext, HookBindingEnvelope},
+            binding_events::HookSignal,
+        };
+        let HostedRecord::Known(row) = retired() else {
+            unreachable!()
+        };
+        let context: BindingContext = serde_json::from_value(serde_json::json!({
+            "schema": 1, "provider": "codex", "created_at": chrono::Utc::now(),
+            "execution_nonce": row.execution_nonce, "tmux_session": row.owner.logical_key,
+            "channel_id": CHANNEL,
+            "owner_runtime_root": crate::services::tmux_common::current_tmux_owner_marker(),
+            "launch_mode": "fresh", "provider_root": source.path.parent().unwrap(),
+        }))
+        .unwrap();
+        let logical = &context.tmux_session;
+        let nonce = &context.execution_nonce;
+        let marker = crate::services::tmux_common::session_temp_path(logical, "spawn_nonce");
+        std::fs::write(&marker, nonce).unwrap();
+        dedupe::install_herdr_execution(logical, nonce);
+        dedupe::register_codex_herdr_placeholder(logical, CHANNEL);
+        let envelope = HookBindingEnvelope {
+            context: CapturedContext::Captured(context.clone().into()),
+            observed: Default::default(),
+        };
+        let hook = HookSignal {
+            event: "session_start".into(),
+            source: Some("startup".into()),
+            transcript_path: Some(source.path.display().to_string()),
+            received_at: chrono::Utc::now(),
+            published_at: None,
+        };
+        let pending = HookSignal {
+            transcript_path: Some(pending_path.display().to_string()),
+            ..hook.clone()
+        };
+        let observe =
+            |hook| dedupe::observe_codex_herdr_hook(&source.session_id, hook, Some(&envelope));
+        let waiting = source.path.with_extension("waiting");
+        with_binding_log(|| {
+            std::fs::rename(&source.path, &waiting).unwrap();
+            assert_eq!(
+                observe(&pending),
+                Some(IngressOutcome::Durable(DurableKind::Pending))
+            );
+            std::fs::rename(waiting, &source.path).unwrap();
+            assert_eq!(
+                observe(&hook),
+                Some(IngressOutcome::Durable(DurableKind::Adopted))
+            );
+        });
+        dedupe::release_herdr_execution(logical, nonce);
+        dedupe::clear_tmux_runtime_binding(logical);
     }
 
     fn launch(row: &HostedRecord, greeting: bool) -> HerdrLaunch {
@@ -274,7 +342,8 @@ mod greeting {
     #[tokio::test]
     async fn only_a_restart_greeting_resumes_the_ended_native_session_at_its_o_boundary() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let (source, _) = ended_source(0);
+        let (source, _) =
+            ended_source_with(0, |source| bind_through_herdr_hook(source, &source.path));
         let row = retired();
         let ordinary = launch(&row, false);
         assert!(
@@ -300,6 +369,19 @@ mod greeting {
             !after.resume,
             "the intent ends with the greeting's own turn"
         );
+    }
+
+    #[tokio::test]
+    async fn restart_refuses_a_resolution_to_another_rollout_path() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        ended_source_with(0, |source| {
+            let other = source
+                .path
+                .with_file_name(format!("rollout-other-{}.jsonl", source.session_id));
+            bind_through_herdr_hook(source, &other);
+        });
+        let row = retired();
+        assert!(!launch(&row, true).resume);
     }
 
     #[tokio::test]

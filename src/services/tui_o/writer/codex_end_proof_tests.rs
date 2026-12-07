@@ -209,13 +209,24 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, SourceRef,
     };
+    use crate::services::claude_tui::hook_server::{
+        adoption_retry::DurableKind, observation_ingress::IngressOutcome,
+    };
+    use crate::services::codex::herdr_turn::restart_intent::live_source;
     use crate::services::codex_tui::execution_end::{attempt, herdr};
     use crate::services::codex_tui::session::source_observation::{
         CodexHookSourceClaim, CodexRolloutSource, verify_codex_hook_source,
     };
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::tui_o::writer::binding::BindingLog;
-    use crate::services::tui_prompt_dedupe::binding_events::{self, HookSignal};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        CapturedContext, HookBindingEnvelope,
+    };
+    use crate::services::tui_prompt_dedupe::binding_events::{self, BindingTarget, HookSignal};
+    use crate::services::tui_prompt_dedupe::{
+        install_herdr_execution, observe_codex_herdr_hook, register_codex_herdr_placeholder,
+        release_herdr_execution,
+    };
     use std::io::Write;
 
     let _contexts = contexts();
@@ -234,12 +245,6 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     }
     let _binding_root = RestoreBindingRoot(binding_events::test_root());
     binding_events::set_test_root(Some(&root));
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(&fixture.old_path)
-        .unwrap()
-        .write_all(&answer("late", "old final"))
-        .unwrap();
     let bind = |context: &BindingContext, source: &SourceId| {
         let verified = verify_codex_hook_source(
             context.provider_root.as_deref().unwrap(),
@@ -262,7 +267,6 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
                 .unwrap()
         );
     };
-    bind(&fixture.old_context, &fixture.old);
     let old = &fixture.old_context;
     let owner = HostedOwner {
         provider: old.provider.clone(),
@@ -298,6 +302,87 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
         named_session: endpoint.herdr_session.clone(),
         pane_id: "pane-test".into(),
     });
+    install_herdr_execution(&old.tmux_session, &old.execution_nonce);
+    let marker = crate::services::tmux_common::session_temp_path(&old.tmux_session, "spawn_nonce");
+    std::fs::write(&marker, &old.execution_nonce).unwrap();
+    register_codex_herdr_placeholder(&old.tmux_session, CHANNEL);
+    let envelope = HookBindingEnvelope {
+        context: CapturedContext::Captured(old.clone().into()),
+        observed: Default::default(),
+    };
+    let hook = |path: &Path| {
+        let hook = HookSignal {
+            event: "session_start".into(),
+            source: Some("startup".into()),
+            transcript_path: Some(path.display().to_string()),
+            received_at: Utc::now(),
+            published_at: None,
+        };
+        observe_codex_herdr_hook(&fixture.old.session_id, &hook, Some(&envelope)).unwrap()
+    };
+    let temporarily_unavailable = fixture.old_path.with_extension("waiting");
+    std::fs::rename(&fixture.old_path, &temporarily_unavailable).unwrap();
+    assert_eq!(
+        hook(&fixture.old_path),
+        IngressOutcome::Durable(DurableKind::Pending)
+    );
+    assert!(live_source(CHANNEL, &execution).is_err());
+    std::fs::rename(temporarily_unavailable, &fixture.old_path).unwrap();
+    assert_eq!(
+        hook(&fixture.old_path),
+        IngressOutcome::Durable(DurableKind::Adopted)
+    );
+    let events = binding_events::binding_events_since(CHANNEL, 0).unwrap();
+    assert!(matches!(
+        &events[..],
+        [pending, resolved] if matches!(pending.new, BindingTarget::Pending { .. })
+            && matches!(&resolved.new, BindingTarget::Resolved { pending_seq, source }
+                if *pending_seq == pending.seq && *source == fixture.old)
+    ));
+    assert!(
+        binding_events::codex::settled::read(CHANNEL, &old.tmux_session)
+            .unwrap()
+            .is_none(),
+        "a bare Herdr pair does not grant verified tmux authority"
+    );
+    // Capture an ordinary metadata row so the live cursor is durable before the clear.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.old_path)
+        .unwrap()
+        .write_all(&codex_line(
+            serde_json::json!({"type": "turn_context", "payload": {}}),
+        ))
+        .unwrap();
+    let now = SystemTime::now();
+    let mut sources = Sources::new(CHANNEL, ShadowProvider::Codex, Arc::new(BindingLog));
+    let mut writer = fixture.harness.writer();
+    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+    let mut owed = VecDeque::new();
+    sources
+        .resume_at(&mut writer, &mut deriver, &mut owed, now)
+        .unwrap();
+    sources.follow(&mut writer).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let mut wrong_execution = execution.clone();
+    wrong_execution.execution_nonce = fixture.new_context.execution_nonce.clone();
+    assert!(live_source(CHANNEL, &wrong_execution).is_err());
+    assert_eq!(
+        live_source(CHANNEL, &execution)
+            .expect("resolved Herdr cursor")
+            .1,
+        fixture.old
+    );
+    release_herdr_execution(&old.tmux_session, &old.execution_nonce);
+    let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&old.tmux_session);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.old_path)
+        .unwrap()
+        .write_all(&answer("late", "old final"))
+        .unwrap();
     let streaming = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
     streaming.finish_spawn();
     herdr::record_clear(CHANNEL, &execution).unwrap();
@@ -316,14 +401,6 @@ async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
     let ends = codex_end::read_durable(&root, CHANNEL).unwrap();
     assert_eq!(ends.len(), 1);
     assert_eq!(ends[0].successor.as_ref().unwrap().source, fixture.new);
-    let now = SystemTime::now();
-    let mut sources = Sources::new(CHANNEL, ShadowProvider::Codex, Arc::new(BindingLog));
-    let mut writer = fixture.harness.writer();
-    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
-    let mut owed = VecDeque::new();
-    sources
-        .resume_at(&mut writer, &mut deriver, &mut owed, now)
-        .unwrap();
     sources.follow(&mut writer).unwrap();
     sources
         .capture(&mut writer, &mut deriver, &mut owed)
