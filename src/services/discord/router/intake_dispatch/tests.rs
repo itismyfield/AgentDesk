@@ -9,6 +9,7 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::services::discord::router::TurnKind;
 use crate::services::discord::router::message_handler::{IntakeDeps, IntakeRequest};
 use crate::services::provider::ProviderKind;
+#[cfg(unix)]
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
 #[cfg(unix)]
@@ -129,6 +130,7 @@ fn request(channel_id: ChannelId, message_id: u64, text: &str) -> IntakeRequest 
     }
 }
 
+#[cfg(unix)]
 fn queued_intervention(
     message_id: u64,
     pending_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,

@@ -58,7 +58,7 @@ impl HeadlessTurnReservation {
 }
 
 pub(super) fn discord_turn_id(channel_id: ChannelId, user_msg_id: MessageId) -> String {
-    format!("discord:{}:{}", channel_id.get(), user_msg_id.get())
+    crate::db::turns::discord_turn_id(channel_id.get(), user_msg_id.get())
 }
 
 #[cfg(test)]

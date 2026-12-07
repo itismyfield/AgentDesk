@@ -25,6 +25,12 @@ git -C "$FIXTURE_REPO" add -- "$guide"
 git -C "$FIXTURE_REPO" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=test \
     -c user.email=test@example.invalid commit --quiet -m guide
 GUIDE_SOURCE="$(git -C "$FIXTURE_REPO" rev-parse HEAD)"
+printf 'new code\n' >"$FIXTURE_REPO/code"
+printf 'guide with new code\n' >"$FIXTURE_REPO/$guide"
+git -C "$FIXTURE_REPO" add -- code "$guide"
+git -C "$FIXTURE_REPO" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=test \
+    -c user.email=test@example.invalid commit --quiet -m mixed
+git -C "$FIXTURE_REPO" update-ref refs/remotes/origin/main HEAD
 git -C "$FIXTURE_REPO" rm --quiet -- "$guide"
 git -C "$FIXTURE_REPO" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=test \
     -c user.email=test@example.invalid commit --quiet -m deleted
@@ -252,14 +258,22 @@ assert_absent "policy backup dropped" "$ADK_REL/policies.prev"
 assert_absent "no transient policy dir left" "$ADK_REL/policies.old"
 assert_eq "default guide comes from the staged source" 'guide from staged source' \
     "$(cat "$ADK_REL/$guide" 2>/dev/null || true)"
-deploy_gen 3 none FIXTURE_GUIDE_TARGET="$(git -C "$FIXTURE_REPO" rev-parse HEAD)"
+deploy_gen 3 none FIXTURE_GUIDE_TARGET="$GUIDE_SOURCE"
+assert_eq "the pinned rollout exits zero" 0 "$DEPLOY_RC"
+assert_eq "pinned rollout keeps the guide at the pinned SHA" 'guide from staged source' \
+    "$(cat "$ADK_REL/$guide" 2>/dev/null || true)"
+deploy_gen 4 none FIXTURE_GUIDE_TARGET="$(git -C "$FIXTURE_REPO" rev-parse origin/main)"
+assert_eq "the mixed rollout exits zero" 0 "$DEPLOY_RC"
+assert_eq "a regular rollout of the mixed SHA installs its guide" 'guide with new code' \
+    "$(cat "$ADK_REL/$guide" 2>/dev/null || true)"
+deploy_gen 5 none FIXTURE_GUIDE_TARGET="$(git -C "$FIXTURE_REPO" rev-parse HEAD)"
 assert_eq "deploy with the deleted guide exits zero" 0 "$DEPLOY_RC"
 assert_absent "the deleted default guide is removed" "$ADK_REL/$guide"
 assert_eq "configuration override survives install and deletion" 'local override' \
     "$(cat "$ADK_REL/config/${guide##*/}")"
 rmdir "$ADK_REL/prompts"
 ln -s "$ADK_REL/config" "$ADK_REL/prompts"
-deploy_gen 4 none FIXTURE_GUIDE_TARGET="$GUIDE_SOURCE"
+deploy_gen 6 none FIXTURE_GUIDE_TARGET="$GUIDE_SOURCE"
 assert_eq "a guide install error preserves the healthy deployment" 0 "$DEPLOY_RC"
 assert_out "the guide install error is reported" "Could not install the release runtime guide"
 assert_absent "binary backup still drops after a guide install error" "$ADK_REL/bin/agentdesk.prev"
