@@ -70,6 +70,7 @@ _runtime_guide_only_since_running_binary() {
     source="${source%% *}"
     [ -n "$source" ] || return 1
     _runtime_guide_git merge-base --is-ancestor "$source" "$target" 2>/dev/null || return 1
+    # A guide-only push may follow code that neither node has deployed yet.
     changed="$(_runtime_guide_git diff-tree --no-commit-id -r --name-only --no-renames \
         --ignore-submodules=none "$source" "$target")" || return 1
     [ "$changed" = "$RUNTIME_GUIDE_PATH" ]
@@ -159,7 +160,7 @@ _try_sync_release_guides() {
 }
 
 _prepare_release_runtime_guide() {
-    # A verified build identity takes precedence over the checkout when available.
+    # Publish the guide from the same source as the staged release binary, including pinned rollouts.
     RELEASE_GUIDE_TARGET="${STAGED_SOURCE_ID%% *}"
     RELEASE_GUIDE_TARGET="${RELEASE_GUIDE_TARGET:-${DEPLOY_TARGET_SHA:-HEAD}}"
     RELEASE_GUIDE_BLOB="$(_runtime_guide_blob "$RELEASE_GUIDE_TARGET")"
@@ -182,7 +183,7 @@ _dispatch_runtime_guide_deploy() {
     case "$status" in
         0) echo "═══ Deploy Complete ═══"; exit 0 ;;
         3) [ "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}" = 1 ] || return 0
-           echo "✗ Guide-only target is incompatible with the two-node release" >&2
+           echo "✗ Guide-only target is incompatible with the two-node release. The guide will be applied by a regular deployment of that source." >&2
            exit 1 ;;
         *) exit "$status" ;;
     esac
