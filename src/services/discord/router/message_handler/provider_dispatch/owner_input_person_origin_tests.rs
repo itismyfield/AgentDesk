@@ -187,6 +187,64 @@ async fn busy_rig(channel: u64, pool: sqlx::PgPool) -> IntakeRig {
     rig
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn imessage_rechecks_when_session_transition_unlocks_without_a_wake_pg() {
+    if !creator_child(concat!(
+        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::person_origin::",
+        "imessage_rechecks_when_session_transition_unlocks_without_a_wake_pg"
+    )) {
+        return;
+    }
+    use crate::services::discord::queue_io::input_owner::{drive, held_watch};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let rig = busy_rig(7_896_418, pool.clone()).await;
+    assert!(!crate::services::claude_tui::owner_input::pre_key_hold_enabled(rig.channel.get()));
+    let lock = rig.shared.session_transition_locks.lock(rig.channel);
+    let transition = await_within(lock.lock_owned(), WAIT_CAP).await;
+    start_input(&rig, "imessage", "transition-lock-recheck").await;
+    let (drive, mut settled) = rig.drive();
+    drive::wake(drive);
+    assert_eq!(
+        await_within(settled.recv(), WAIT_CAP).await,
+        Some(Err("NotSent(\"session_transition_busy\")".into()))
+    );
+    assert!(events(&rig.renderer).is_empty());
+    let held = rig.state().await;
+    assert_eq!(held["items"].as_array().map(Vec::len), Some(1), "{held}");
+    assert_eq!(held["items"][0]["text"], PROMPT);
+    assert!(held["head_injection"].is_null(), "{held}");
+    assert!(!held_watch::has_watch(rig.channel.get()));
+
+    let cap = Duration::from_secs(10);
+    drop(transition);
+    await_within(
+        async {
+            assert_eq!(
+                await_within(settled.recv(), cap).await,
+                Some(Ok(())),
+                "{}",
+                rig.trace.text()
+            );
+            let after = rig.state().await;
+            assert_eq!(after["items"], json!([]), "{after}");
+            assert!(after["head_injection"].is_null(), "{after}");
+            assert_eq!(after["retained_inputs"], json!([]), "{after}");
+            assert_eq!(await_within(settled.recv(), cap).await, None);
+            assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
+            assert_eq!(rig.mailbox.has_active_turn().await, Ok(true));
+        },
+        cap,
+    )
+    .await;
+    drop(rig);
+    pool.close().await;
+    db.drop().await;
+}
+
 async fn start_input(rig: &IntakeRig, source: &str, origin: &str) {
     // A Decision original takes its event's stable id, as `start::original` gives it.
     let metadata = json!({"human_input": {"origin_id": origin}});
